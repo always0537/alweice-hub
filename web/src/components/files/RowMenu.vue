@@ -8,7 +8,7 @@ import type { MachineId } from '../../api'
 import { clipboard } from '../../files/clipboard'
 import { filesManage } from '../../files/manage'
 import { usePane } from '../../files/panes'
-import { filesTransfer } from '../../files/transfers'
+import { filesTransfer, noTransferText } from '../../files/transfers'
 import {
   contextOf,
   menuActionsFor,
@@ -102,10 +102,7 @@ function transferNotes(t: { row: EntryRow; rows: EntryRow[] }): string[] {
   if (filesManage(from) !== 'ok' || filesManage(machine) !== 'ok') return []
   return [from, machine]
     .filter((m) => filesTransfer(m) === 'outdated')
-    .map((m) => {
-      const view = machineOf(m)
-      return texts.transferOutdated(view?.name ?? m, view?.remoteVersion ?? texts.versionUnknown)
-    })
+    .map((m) => noTransferText(m, 'outdated'))
 }
 
 /**

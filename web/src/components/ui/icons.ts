@@ -30,6 +30,7 @@ export const iconPaths = {
   moon: '<path d="M12.8 9.9A5.2 5.2 0 0 1 6.1 3.2a5.3 5.3 0 1 0 6.7 6.7z"/>',
   search: '<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>',
   copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2"/>',
+  paste: '<path d="M5.5 3.5H4a1 1 0 0 0-1 1V13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V4.5a1 1 0 0 0-1-1h-1.5"/><rect x="5.5" y="2" width="5" height="3" rx="1"/><path d="M5.75 8.5h4.5M5.75 11h3"/>',
   check: '<path d="M3 8.5l3.2 3.2L13 4.8"/>',
   pin: '<path d="M9.5 2L14 6.5l-1.7.6-2.4 2.4.2 2.7-1.1 1.1L2.7 7l1.1-1.1 2.7.2 2.4-2.4z"/><path d="M5.8 10.2L2.5 13.5"/>',
   pinFilled: '<path d="M9.5 2L14 6.5l-1.7.6-2.4 2.4.2 2.7-1.1 1.1L2.7 7l1.1-1.1 2.7.2 2.4-2.4z" fill="currentColor"/><path d="M5.8 10.2L2.5 13.5"/>',

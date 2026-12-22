@@ -15,6 +15,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, wa
 import type { MachineId } from '../../api'
 import { filesSupport } from '../../files/api'
 import { isCut } from '../../files/clipboard'
+import { dragSource, dropHint } from '../../files/dragging'
 import { paneShown } from '../../files/extraPanes'
 import { forgetLoaded, keepsScroll, loadedBefore } from '../../files/keptScroll'
 import { filesManage } from '../../files/manage'
@@ -95,12 +96,20 @@ const scrollTop = ref(0)
 // rows coming into view as the window grows must be drawn. No layout (jsdom): the window's.
 const height = ref(window.innerHeight)
 const viewport = () => height.value
+/** Where the tree starts on screen. */
+let startsAt = 0
 
 function measure() {
   const before = height.value
+  const wasAt = startsAt
   height.value = treeEl.value?.clientHeight || window.innerHeight
+  startsAt = treeEl.value?.getBoundingClientRect().top ?? 0
   // Shorter (a bar or a notice came at the panel's bottom): the row with the focus stays in view.
-  if (height.value < before && focused.value && current.value >= 0) bringIntoView(current.value)
+  // Not for a line more at the panel's top (Paste), nor for a row that was out of view already.
+  if (height.value >= before || startsAt !== wasAt || !focused.value || current.value < 0) return
+  const top = current.value * ROW_HEIGHT
+  const wasInView = top + ROW_HEIGHT > scrollTop.value && top < scrollTop.value + before
+  if (wasInView) bringIntoView(current.value)
 }
 const resizes = new ResizeObserver(measure)
 onMounted(() => {
@@ -223,16 +232,21 @@ const range = computed(() => {
 
 const menu = useTemplateRef<InstanceType<typeof RowMenu>>('menu')
 const menuKey = computed(() => menu.value?.openKey ?? null)
+/** The row a drag started on, until it ends. */
+const dragKey = ref<string | null>(null)
 
 /** The rows drawn, with their index, in the order of the rows. */
 const drawn = computed(() => {
   const { first, last } = range.value
-  // The row with the focus, and the one whose menu is open, stay drawn: scrolled out and taken
-  // away, the focus would be lost and the menu would have no row.
+  // The row with the focus, the one whose menu is open and the one dragged stay drawn: scrolled out
+  // and taken away, the focus would be lost, the menu would have no row, and a browser would not
+  // say that the drag ended.
   const keep = new Set<number>()
   const c = current.value
   if (focused.value && c >= 0) keep.add(c)
-  if (menuKey.value !== null) keep.add(rows.value.findIndex((r) => r.key === menuKey.value))
+  for (const key of [menuKey.value, dragKey.value]) {
+    if (key !== null) keep.add(rows.value.findIndex((r) => r.key === key))
+  }
   // And the row a name is typed in: its field has the focus.
   keep.add(editAt.value)
   const before = [...keep].filter((k) => k >= 0 && k < first).sort((a, b) => a - b)
@@ -591,6 +605,7 @@ function targetRows(row: EntryRow): EntryRow[] {
 }
 
 function onDragStart(row: EntryRow, e: DragEvent) {
+  dragKey.value = row.key
   startRowDrag(targetRows(row), e, machine)
 }
 
@@ -631,6 +646,9 @@ function dropAt(e: DragEvent) {
 
 function onDragOver(e: DragEvent) {
   const at = dropAt(e)
+  // Said only of rows from this window: of others it is not known before the drop.
+  dropHint.value =
+    at?.effect && dragSource() ? { effect: at.effect, x: e.clientX, y: e.clientY } : null
   if (!at) {
     dropKey.value = null
     return
@@ -642,12 +660,15 @@ function onDragOver(e: DragEvent) {
 
 function onDragLeave(e: DragEvent) {
   const to = e.relatedTarget
-  if (!(to instanceof Node && treeEl.value?.contains(to))) dropKey.value = null
+  if (to instanceof Node && treeEl.value?.contains(to)) return
+  dropKey.value = null
+  dropHint.value = null
 }
 
 function onDrop(e: DragEvent) {
   const at = dropAt(e)
   dropKey.value = null
+  dropHint.value = null
   if (!at) return
   e.preventDefault()
   at.handler.drop(at.into, e)
@@ -721,8 +742,9 @@ const rootDrop = computed(() => {
   <div
     ref="tree"
     role="tree"
+    tabindex="-1"
     :aria-label="texts.files"
-    class="scroll-thin min-h-0 flex-1 overflow-y-auto"
+    class="scroll-thin min-h-0 flex-1 overflow-y-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
     :class="[stale ? 'opacity-60' : '', rootDrop ? 'bg-accent-tint' : '']"
     :data-stale="stale || undefined"
     :data-drop="rootDrop || undefined"
@@ -762,6 +784,7 @@ const rootDrop = computed(() => {
           :data-drop="dropKey === row.key || undefined"
           :draggable="draggable ? 'true' : undefined"
           @dragstart="onDragStart(row, $event)"
+          @dragend="dragKey = null"
           @contextmenu="onContextMenu(row, $event)"
           :aria-level="row.depth + 1"
           :aria-expanded="row.dir ? row.expanded : undefined"

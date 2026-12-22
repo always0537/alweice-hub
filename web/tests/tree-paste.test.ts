@@ -15,6 +15,7 @@ import {
   file,
   hello,
   itemOf,
+  job,
   LIST,
   menuItems,
   openMenu,
@@ -42,22 +43,6 @@ afterEach(() => {
 })
 
 const JOBS = 'POST /api/files/jobs'
-const job = (over: Partial<Job> = {}): Job => ({
-  id: 'J1',
-  op: 'move',
-  dest: '/w/p/docs',
-  state: 'checking',
-  conflicts: [],
-  done: 0,
-  ok: 0,
-  total: 0,
-  bytes: 0,
-  totalBytes: 0,
-  current: null,
-  results: [],
-  at: 1,
-  ...over,
-})
 const started = (over: Partial<Job> = {}) => ({ status: 200, body: { job: job(over) } })
 const noticeText = () => byTest('file-notice-text').text()
 async function details() {

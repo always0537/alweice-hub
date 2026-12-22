@@ -2,18 +2,21 @@
 // the folder a drop goes in, and what the drop takes from what was dragged (V8).
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { setClipboard } from '../src/files/clipboard'
-import type { Job } from '../src/files/jobs'
-import { hideNotice } from '../src/files/notice'
+import { hideNotice, noticeState } from '../src/files/notice'
 import { resetPasteResults } from '../src/files/pasteResults'
 import { resetTree } from '../src/files/tree'
 import { clearSelection } from '../src/files/treeActions'
 import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
 import { answer, settle, useFakeCore, wrapper } from './harness'
 import {
+  Carried,
   dir,
+  DRAGGED,
   file,
+  fire,
   hello,
   itemOf,
+  job,
   LIST,
   openPanel,
   page,
@@ -37,48 +40,7 @@ afterEach(() => {
   hideNotice()
 })
 
-const TYPE = 'application/x-alweice-paths'
 const JOBS = 'POST /api/files/jobs'
-const job: Job = {
-  id: 'J1',
-  op: 'move',
-  dest: '/w/p',
-  state: 'checking',
-  conflicts: [],
-  done: 0,
-  ok: 0,
-  total: 0,
-  bytes: 0,
-  totalBytes: 0,
-  current: null,
-  results: [],
-  at: 1,
-}
-
-/** What a browser's DataTransfer keeps, which jsdom does not have. */
-class Carried {
-  data = new Map<string, string>()
-  effectAllowed = 'uninitialized'
-  // No files: the upload, given what is dragged as `Files`, finds nothing to send.
-  items = []
-  files = []
-  get types() {
-    return [...this.data.keys()]
-  }
-  setData(type: string, value: string) {
-    this.data.set(type, value)
-  }
-  getData(type: string) {
-    return this.data.get(type) ?? ''
-  }
-}
-
-function fire(el: Element, type: string, carried: Carried, keys: { ctrlKey?: boolean } = {}) {
-  const e = new MouseEvent(type, { bubbles: true, cancelable: true, ...keys })
-  Object.defineProperty(e, 'dataTransfer', { value: carried })
-  el.dispatchEvent(e)
-  return e
-}
 
 /** Drags the row of `from` and drops it on `on` (a row's path, or the tree itself). */
 async function dragTo(from: string, on: string | null, keys: { ctrlKey?: boolean } = {}) {
@@ -97,7 +59,7 @@ async function local() {
   signedIn()
   answer(LIST('/w/p'), P)
   answer(LIST('/w/p/docs'), page('/w/p/docs', [file('x.txt')], { parent: '/w/p' }))
-  answer(JOBS, { status: 200, body: { job } })
+  answer(JOBS, { status: 200, body: { job: job() } })
   await openPanel()
 }
 
@@ -107,7 +69,7 @@ describe('dragging rows (V8)', () => {
     expect(rowOf('/w/p/a.txt').attributes('draggable')).toBe('true')
     const carried = new Carried()
     fire(rowOf('/w/p/a.txt').element, 'dragstart', carried)
-    expect(JSON.parse(carried.getData(TYPE))).toEqual({ machine: 'local', paths: ['/w/p/a.txt'] })
+    expect(JSON.parse(carried.getData(DRAGGED))).toEqual({ machine: 'local', paths: ['/w/p/a.txt'] })
     expect(carried.effectAllowed).toBe('copyMove')
   })
 
@@ -154,7 +116,7 @@ describe('dragging rows (V8)', () => {
     ])
   })
 
-  it("files from the computer, or rows of another machine, are not this drop's", async () => {
+  it("files from the computer are not this drop's; rows of a machine that cannot send, it says why", async () => {
     await local()
     // Files are the upload's (PRD38-S7), which takes them instead.
     const files = new Carried()
@@ -163,10 +125,11 @@ describe('dragging rows (V8)', () => {
     fire(rowOf('/w/p/docs').element, 'drop', files)
 
     const other = new Carried()
-    other.setData(TYPE, JSON.stringify({ machine: 'm1', paths: ['/r/x/a.txt'] }))
+    other.setData(DRAGGED, JSON.stringify({ machine: 'm1', paths: ['/r/x/a.txt'] }))
     expect(fire(rowOf('/w/p/docs').element, 'dragover', other).defaultPrevented).toBe(true)
     fire(rowOf('/w/p/docs').element, 'drop', other)
     await settle()
     expect(sent(JOBS)).toEqual([])
+    expect(noticeState.notice?.details).toEqual([{ name: 'a.txt', reason: 'm1 is offline.' }])
   })
 })

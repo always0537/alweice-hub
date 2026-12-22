@@ -1,7 +1,9 @@
 // What the tests of the tree's menu and its actions (PRD-38 S6a) share: a conversation in `/w/p`
-// on this machine or on machine m1, its folder's pages, and finding rows and the menu.
+// on this machine or on machine m1, its folder's pages, finding rows and the menu, a paste job, and
+// dragging rows.
 import type { MachineView, Session } from '../src/api'
 import type { DirEntry } from '../src/files/api'
+import type { Job } from '../src/files/jobs'
 import { openRightPanel } from '../src/workspace/layout'
 import { answer, calls, lastSocket, open, sessionOf, settle, state, wrapper } from './harness'
 
@@ -149,4 +151,54 @@ export async function openMenu(path: string) {
 export async function pick(label: string) {
   await menuItem(label).trigger('click')
   await settle()
+}
+
+/** A paste job just started. */
+export const job = (over: Partial<Job> = {}): Job => ({
+  id: 'J1',
+  op: 'move',
+  dest: '/w/p/docs',
+  state: 'checking',
+  conflicts: [],
+  done: 0,
+  ok: 0,
+  total: 0,
+  bytes: 0,
+  totalBytes: 0,
+  current: null,
+  results: [],
+  at: 1,
+  ...over,
+})
+
+/** The type rows dragged in a file list carry. */
+export const DRAGGED = 'application/x-alweice-paths'
+
+/** A browser's DataTransfer, which jsdom does not have: not readable while dragged over something. */
+export class Carried {
+  data = new Map<string, string>()
+  readable = true
+  effectAllowed = 'uninitialized'
+  dropEffect = 'none'
+  // No files: the upload, given what is dragged as `Files`, finds nothing to send.
+  items = []
+  files = []
+  get types() {
+    return [...this.data.keys()]
+  }
+  setData(type: string, value: string) {
+    this.data.set(type, value)
+  }
+  getData(type: string) {
+    return this.readable ? (this.data.get(type) ?? '') : ''
+  }
+}
+
+/** The drag event `type` on `el`, carrying `carried`. */
+export function fire(el: Element, type: string, carried: Carried, over: MouseEventInit = {}) {
+  const e = new MouseEvent(type, { bubbles: true, cancelable: true, ...over })
+  carried.readable = type === 'dragstart' || type === 'drop'
+  Object.defineProperty(e, 'dataTransfer', { value: carried })
+  el.dispatchEvent(e)
+  return e
 }

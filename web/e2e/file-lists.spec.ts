@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Locator, Page } from '@playwright/test'
 import { coreUrl, expect, sidebarOf, signIn, test, work } from './helpers'
@@ -152,4 +152,35 @@ test('the buttons of a list wrap where they do not fit, its machine staying wide
     expect((await boxOf(last.getByTestId(name))).right, name).toBeLessThanOrEqual(right)
   }
   expect((await boxOf(last.getByTestId('panel-machine'))).width).toBeGreaterThanOrEqual(96)
+})
+
+test('a file dragged from one list to another says Move on the way, and is moved', async ({
+  page,
+}) => {
+  const sub = join(folder, 'sub')
+  mkdirSync(sub)
+  writeFileSync(join(sub, 'there'), 'x')
+  await openLists(page, 1280, 1)
+  const [main, added] = [lists(page).first(), lists(page).last()]
+  await added.getByTestId('panel-path').fill(sub)
+  await added.getByTestId('panel-path').press('Enter')
+  const there = added.getByTestId('tree-row').filter({ hasText: 'there' })
+  await expect(there).toBeVisible()
+
+  const middleOf = async (locator: Locator) => {
+    const box = await boxOf(locator)
+    return [box.x + box.width / 2, box.y + box.height / 2] as const
+  }
+  const f03 = page.getByTestId('tree-row').filter({ hasText: 'f03' })
+  await page.mouse.move(...(await middleOf(f03)))
+  await page.mouse.down()
+  await page.mouse.move(...(await middleOf(there)), { steps: 5 })
+  await expect(page.getByTestId('drop-hint')).toHaveText('Move')
+  await page.mouse.up()
+
+  await expect(added.getByTestId('tree-row').filter({ hasText: 'f03' })).toBeVisible()
+  await expect(main.getByTestId('tree-row').filter({ hasText: 'f03' })).toHaveCount(0)
+  await expect(page.getByTestId('drop-hint')).toHaveCount(0)
+  expect(existsSync(join(sub, 'f03'))).toBe(true)
+  expect(existsSync(join(folder, 'f03'))).toBe(false)
 })

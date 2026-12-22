@@ -442,6 +442,8 @@ export const texts = {
   // Cut, copy and paste in the tree (PRD-38 S6b); Copy is `copy`.
   cut: 'Cut',
   paste: 'Paste',
+  /** Beside the pointer while dragging rows; for a copy it is `copy`. */
+  dropMove: 'Move',
   copyingProgress: (i: number, n: number, done: string, total: string) =>
     `Copying ${i} of ${n} · ${done} / ${total}`,
   movingProgress: (i: number, n: number, done: string, total: string) =>

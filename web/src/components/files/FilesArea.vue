@@ -12,6 +12,7 @@ import { allPanes, MAIN } from '../../files/panes'
 import { transfersView } from '../../files/transfersView'
 import { narrowScreen } from '../../workspace/layout'
 import ConflictDialog from './ConflictDialog.vue'
+import DropHint from './DropHint.vue'
 import FilePanel from './FilePanel.vue'
 import JobQuestions from './JobQuestions.vue'
 import PaneResize from './PaneResize.vue'
@@ -75,5 +76,6 @@ watch(
     <PanelFooter scope="area" />
     <JobQuestions />
     <ConflictDialog />
+    <DropHint />
   </div>
 </template>

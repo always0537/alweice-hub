@@ -3,8 +3,9 @@
 // `registerTopAction`, done on the panel's root. One that changes files cannot be pressed while
 // the machine cannot change them or the root takes nothing; an older remote Hub says why in its
 // tip. A button with more to offer has a small arrow beside it with those items.
-import { computed } from 'vue'
+import { computed, useTemplateRef, watch } from 'vue'
 import type { MachineId } from '../../api'
+import { focusDrawn, paneElement } from '../../files/extraPanes'
 import { filesManage } from '../../files/manage'
 import { usePane } from '../../files/panes'
 import { closeTransfers } from '../../files/transfersView'
@@ -43,6 +44,28 @@ const shown = computed(() => {
   )
 })
 
+const buttons = useTemplateRef<HTMLElement>('buttons')
+
+/** The row the keys are on in this list's tree; the tree itself when that row is not drawn. */
+function treeFocus(): HTMLElement | null {
+  const tree = paneElement(pane.id)?.querySelector<HTMLElement>('[data-test=tree]')
+  return (
+    tree?.querySelector<HTMLElement>('[data-test=tree-item][tabindex="0"]:not(:disabled)') ??
+    tree ??
+    null
+  )
+}
+
+// A button that goes with the focus on it (Paste, what was cut now pasted) leaves it to the tree;
+// a focus the user took elsewhere meanwhile stays there.
+watch(shown, () => {
+  const had = document.activeElement
+  if (had === null || !buttons.value?.contains(had)) return
+  void focusDrawn(() =>
+    had.isConnected || document.activeElement !== document.body ? null : treeFocus(),
+  )
+})
+
 function disabled(a: TopAction): boolean {
   const r = root.value
   if (r === null) return true
@@ -70,7 +93,7 @@ const iconBtn =
 </script>
 
 <template>
-  <div v-if="shown.length > 0" class="flex shrink-0 items-center gap-1.5">
+  <div v-if="shown.length > 0" ref="buttons" class="flex shrink-0 items-center gap-1.5">
     <div v-for="a in shown" :key="a.id" class="flex items-center">
       <button
         type="button"

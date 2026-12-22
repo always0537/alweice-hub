@@ -5,20 +5,22 @@ import { ApiError, type MachineId, Unreachable } from '../api'
 import PasteProgress from '../components/files/PasteProgress.vue'
 import WorkFoldersAsk from '../components/files/WorkFoldersAsk.vue'
 import { texts } from '../texts'
-import { clipboard, setClipboard } from './clipboard'
+import { type Clip, clipboard, setClipboard } from './clipboard'
+import { type Dragged, dragSource, endDragging, startDragging } from './dragging'
 import { addPanelFooter } from './footer'
 import { filesManage } from './manage'
 import { notify } from './notice'
 import { outermost } from './panel'
 import { startPaste } from './pasteResults'
 import { baseName } from './path'
-import { filesTransfer, planAndStart } from './transfers'
+import { filesTransfer, noTransferText, planAndStart } from './transfers'
 import {
   clearSelection,
   confirmWorkFolders,
   onDropOnFolder,
   onRowDrag,
   registerRowAction,
+  registerTopAction,
   type EntryRow,
   type RowContext,
 } from './treeActions'
@@ -100,15 +102,23 @@ function canPasteOn(m: MachineId): boolean {
   return filesTransfer(clip.machine) === 'ok' && filesTransfer(m) === 'ok'
 }
 
+/** What was cut and is being pasted, which can take a while to start: not pasted twice meanwhile. */
+let moving: Clip | null = null
+
 async function paste(m: MachineId, dest: string) {
   const clip = clipboard.value
-  if (!clip) return
-  const started =
-    clip.machine === m
-      ? await sendItems(m, clip.op, clip.paths, dest)
-      : await sendAcross(clip.op, clip.machine, clip.paths, m, dest)
-  // What was cut is pasted once; what was copied can be pasted again.
-  if (started && clip.op === 'move' && clipboard.value === clip) setClipboard(null)
+  if (!clip || clip === moving) return
+  if (clip.op === 'move') moving = clip
+  try {
+    const started =
+      clip.machine === m
+        ? await sendItems(m, clip.op, clip.paths, dest)
+        : await sendAcross(clip.op, clip.machine, clip.paths, m, dest)
+    // What was cut is pasted once; what was copied can be pasted again.
+    if (started && clip.op === 'move' && clipboard.value === clip) setClipboard(null)
+  } finally {
+    if (moving === clip) moving = null
+  }
 }
 
 registerRowAction({
@@ -147,6 +157,17 @@ registerRowAction({
   run: (rows, ctx) => paste(ctx.machine, rows[0]!.path),
 })
 
+// Also when the machine it was cut or copied on cannot send it now: pressed, it says why.
+registerTopAction({
+  id: 'paste-root',
+  label: () => texts.paste,
+  icon: 'paste',
+  order: 30,
+  mutates: true,
+  when: () => clipboard.value !== null,
+  run: ({ machine, root }) => void paste(machine, root),
+})
+
 /**
  * Rows dragged in the tree carry their own type, so a drop knows them from files dragged in from
  * the computer (`Files`, taken by the upload).
@@ -155,24 +176,57 @@ const DRAGGED = 'application/x-alweice-paths'
 
 onRowDrag((rows, e, machine) => {
   if (!e.dataTransfer || rows.length === 0) return
-  e.dataTransfer.setData(DRAGGED, JSON.stringify({ machine, paths: rows.map((r) => r.path) }))
+  const dragged = { machine, paths: rows.map((r) => r.path) }
+  e.dataTransfer.setData(DRAGGED, JSON.stringify(dragged))
   e.dataTransfer.effectAllowed = 'copyMove'
+  startDragging(dragged)
 })
 
+/** What was dragged, as dropped; `null` when it is not as this page writes it. */
+function draggedIn(e: DragEvent): Dragged | null {
+  let data: unknown
+  try {
+    data = JSON.parse(e.dataTransfer?.getData(DRAGGED) ?? '')
+  } catch {
+    return null
+  }
+  const { machine, paths } = (data ?? {}) as { machine?: unknown; paths?: unknown }
+  if (typeof machine !== 'string' || !Array.isArray(paths)) return null
+  return paths.every((p): p is string => typeof p === 'string') ? { machine, paths } : null
+}
+
+/** Why one of `machines` cannot be an end of a transfer now; `null` when all can. */
+function transferError(...machines: MachineId[]): ApiError | null {
+  for (const m of machines) {
+    const why = filesTransfer(m)
+    if (why === 'ok') continue
+    const code = why === 'offline' ? 'MACHINE_UNAVAILABLE' : 'MACHINE_OUTDATED'
+    return new ApiError(0, code, noTransferText(m, why))
+  }
+  return null
+}
+
+// On its own machine moved, or copied with Ctrl (PRD-38 decision 9); to another machine always
+// copied (PRD-43 decision 33).
 onDropOnFolder({
-  // While dragging, the browser gives the types only; what was dragged is read on the drop.
   accepts: (e) => [...(e.dataTransfer?.types ?? [])].includes(DRAGGED),
-  drop: (target, e) => {
-    let dragged: { machine?: unknown; paths?: unknown }
-    try {
-      dragged = JSON.parse(e.dataTransfer?.getData(DRAGGED) ?? '') as typeof dragged
-    } catch {
+  effect: ({ machine }, e) => {
+    const from = dragSource()?.machine
+    // From another window, which machine's is not known before the drop: anything goes until then.
+    if (from === undefined || from === machine) return e.ctrlKey ? 'copy' : 'move'
+    return transferError(from, machine) === null ? 'copy' : null
+  },
+  drop: ({ machine: to, folder }, e) => {
+    endDragging()
+    const dragged = draggedIn(e)
+    if (dragged === null || dragged.paths.length === 0) return
+    const { machine: from, paths } = dragged
+    if (from === to) {
+      void sendItems(to, e.ctrlKey ? 'copy' : 'move', paths, folder)
       return
     }
-    const paths = dragged.paths
-    if (dragged.machine !== target.machine || !Array.isArray(paths)) return
-    if (!paths.every((p): p is string => typeof p === 'string')) return
-    // Moved by default, copied with Ctrl (PRD-38 decision 9).
-    void sendItems(target.machine, e.ctrlKey ? 'copy' : 'move', paths, target.folder)
+    const error = transferError(from, to)
+    if (error === null) void sendAcross('copy', from, paths, to, folder)
+    else notifyFailed(from, 'copy', paths, error)
   },
 })
