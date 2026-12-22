@@ -48,6 +48,14 @@ pub(crate) enum OnExists<'a> {
 /// system that says every name is taken) cannot keep the loop going.
 const KEEP_BOTH_TRIES: usize = 10_000;
 
+/// The name of the file whose new content `name`, as [`PartFile::beside_edited`] makes it, is for;
+/// `None` for any other name.
+pub(crate) fn edited_name(name: &str) -> Option<&str> {
+    let (edited, id) = name.strip_prefix('.')?.rsplit_once(".alweice-edit-")?;
+    let is_id = id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    (is_id && !edited.is_empty()).then_some(edited)
+}
+
 /// Deletes the part file it holds when dropped, unless [`PartFile::keep`] says it was placed: a
 /// failed write, and a request whose future is dropped half way, leave nothing behind.
 pub(crate) struct PartFile {

@@ -40,7 +40,7 @@ fn hub_info_with_the_token_and_with_a_cookie() {
             hub_platform::HostOs::Windows => "windows",
             hub_platform::HostOs::Linux => "linux",
         },
-        "features": ["files", "files-manage", "files-transfer"],
+        "features": ["files", "files-manage", "files-transfer", "files-edit"],
     });
     // No password yet: the token works, a request without anything is refused.
     let r = c.req("GET", "/api/hub", &[("Authorization", &bearer)], None);

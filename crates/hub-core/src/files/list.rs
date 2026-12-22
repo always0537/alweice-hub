@@ -17,6 +17,7 @@ use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::manage::place::edited_name;
 use super::manage::protect::{Lock, protected};
 use crate::auth::Auth;
 use crate::error::ApiError;
@@ -101,8 +102,9 @@ pub(super) fn open_dir(path: &Path) -> Result<(fs::Metadata, fs::ReadDir), ListE
     Ok((meta, read))
 }
 
-/// Lists the folder at `path`, already normalized. Nothing is left out or cut off: hiding and
-/// paging are the caller's.
+/// Lists the folder at `path`, already normalized. Only the part files of saves
+/// ([`edited_name`]) are left out: they come and go with every save. Hiding and paging are the
+/// caller's.
 pub(crate) fn list_entries(path: &Path) -> Result<Listing, ListError> {
     let (meta, read) = open_dir(path)?;
     let mut entries: Vec<Entry> = read
@@ -121,6 +123,7 @@ pub(crate) fn list_entries(path: &Path) -> Result<Listing, ListError> {
                     .is_ok_and(|m| hub_platform::has_hidden_attribute(&m));
             Entry { name, kind, hidden }
         })
+        .filter(|e| e.kind == Kind::Dir || edited_name(&e.name).is_none())
         .collect();
     entries.sort_by(order);
     Ok(Listing {

@@ -7,6 +7,7 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use axum::body::Body;
 use axum::extract::State;
@@ -24,7 +25,7 @@ use crate::auth::Auth;
 use crate::error::ApiError;
 use crate::files::manage::errors::{ItemCode, ItemError};
 use crate::files::manage::names;
-use crate::files::manage::place::{PartFile, PlaceError, place_no_replace};
+use crate::files::manage::place::{PartFile, PlaceError, edited_name, place_no_replace};
 use crate::files::manage::protect::{Protected, path_locked, protected};
 use crate::files::upload::{check_upload_headers, idle_limited};
 use crate::files::view::read_text;
@@ -37,6 +38,8 @@ use crate::server::AppState;
 /// written to.
 const FAR_COPIES: &str = "edit-backups";
 const UTF_8: &str = "utf-8";
+/// Older than any save still running: a part file this old was left by a core that stopped.
+const LEFTOVER_AGE: Duration = Duration::from_secs(60 * 60);
 /// As many links as Linux follows in one path.
 const MAX_LINKS: usize = 40;
 
@@ -237,11 +240,15 @@ async fn save_in_turn(state: &AppState, body: axum::body::Bytes) -> Result<Value
         .turn(hub_platform::dir_key(&target.path))
         .await;
     let (log, data_dir) = (state.log.clone(), state.config.data_dir.clone());
-    blocking(state, move || match (&request.base, target.exists) {
-        (Some(base), true) => replace(&request, base, &target.path, &data_dir, &log),
-        (None, false) => make(&request, &target.path, &protected, &log),
-        (Some(_), false) => Err(ItemError::gone().into_api()),
-        (None, true) => Err(changed()),
+    blocking(state, move || {
+        let saved = match (&request.base, target.exists) {
+            (Some(base), true) => replace(&request, base, &target.path, &data_dir, &log),
+            (None, false) => make(&request, &target.path, &protected, &log),
+            (Some(_), false) => Err(ItemError::gone().into_api()),
+            (None, true) => Err(changed()),
+        }?;
+        remove_leftovers(&target.path);
+        Ok(saved)
     })
     .await
 }
@@ -324,6 +331,32 @@ fn saved(path: &Path, content: &[u8]) -> Result<Value, ApiError> {
         "size": content.len(),
         "mtime": millis(meta.modified()),
     }))
+}
+
+/// Deletes what stopped saves of the file at `target` left beside it. What cannot be deleted stays:
+/// this save is done either way.
+fn remove_leftovers(target: &Path) {
+    let (Some(folder), Some(name)) = (target.parent(), target.file_name()) else {
+        return;
+    };
+    let Ok(items) = fs::read_dir(folder) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for item in items.filter_map(Result::ok) {
+        let is_old = |meta: Metadata| {
+            let age = meta
+                .modified()
+                .ok()
+                .and_then(|t| now.duration_since(t).ok());
+            meta.is_file() && age.is_some_and(|age| age > LEFTOVER_AGE)
+        };
+        if edited_name(&item.file_name().to_string_lossy()).is_some_and(|of| name == of)
+            && item.metadata().is_ok_and(is_old)
+        {
+            let _ = fs::remove_file(item.path());
+        }
+    }
 }
 
 /// `<name>.alweice-backup-<random>`.

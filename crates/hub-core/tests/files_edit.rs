@@ -972,3 +972,31 @@ fn a_browser_edits_another_cores_file() {
     assert_saved(&r, &path, b"text more");
     assert!(!a.home().join("work").exists());
 }
+
+#[test]
+fn old_leftovers_of_the_same_file_go() {
+    let (c, cookie) = core();
+    let path = file(&c, "a.txt", b"text");
+    let now = std::time::SystemTime::now();
+    let left = |name: String, hours: u64| {
+        let at = file(&c, &name, b"left");
+        let then = now - std::time::Duration::from_secs(hours * 60 * 60);
+        let opened = fs::File::options().write(true).open(at).unwrap();
+        opened.set_modified(then).unwrap();
+        name
+    };
+    let id = |n: u8| format!("{n:032x}");
+    let old = left(format!(".a.txt.alweice-edit-{}", id(1)), 2);
+    let mut want = vec![
+        "a.txt".to_string(),
+        left(format!(".a.txt.alweice-edit-{}", id(2)), 0),
+        left(format!(".b.txt.alweice-edit-{}", id(3)), 2),
+        left(format!("a.txt.alweice-backup-{}", id(4)), 24 * 365),
+    ];
+    want.sort();
+    let body = edits(&path, b"text", "text", &[(0, 0, "x")]);
+    assert_saved(&save(&c, &cookie, &body), &path, b"xtext");
+    let names = names_in(path.parent().unwrap());
+    assert!(!names.contains(&old), "{names:?}");
+    assert_eq!(names, want);
+}

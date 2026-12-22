@@ -448,6 +448,7 @@ fn an_edits_part_file_has_its_own_name_and_goes_when_dropped() {
     let id = name.strip_prefix(".a.txt.alweice-edit-").unwrap();
     assert_eq!(id.len(), 32, "{name}");
     assert!(id.bytes().all(|b| b.is_ascii_hexdigit()), "{name}");
+    assert_eq!(edited_name(name), Some("a.txt"));
     fs::write(&path, b"half").unwrap();
     drop(part);
     assert!(!path.exists());
