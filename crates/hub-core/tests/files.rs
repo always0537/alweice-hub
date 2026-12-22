@@ -855,3 +855,28 @@ fn links_are_for_a_signed_in_browser_only() {
         assert_eq!(r.code(), "BAD_REQUEST", "{path} {body}");
     }
 }
+
+#[test]
+fn the_files_of_a_save_are_not_listed() {
+    let (c, cookie) = core();
+    let id = "0123456789abcdef0123456789abcdef";
+    let left_out = format!(".a.txt.alweice-edit-{id}");
+    let listed = [
+        "a.txt".to_string(),
+        format!("a.txt.alweice-edit-{id}"),
+        format!(".a.txt.alweice-edit-{}", &id[1..]),
+        format!(".a.txt.alweice-edit-{id}0"),
+        format!(".a.txt.alweice-edit-{}g", &id[1..]),
+        format!("a.txt.alweice-backup-{id}"),
+    ];
+    let mut files: Vec<&str> = listed.iter().map(String::as_str).collect();
+    files.push(&left_out);
+    let dir = folder(&c, "saving", &files, &[]);
+    let body = list(&c, &cookie, &dir, "").json();
+    let mut shown = names(&body);
+    shown.sort();
+    let mut want = listed.to_vec();
+    want.sort();
+    assert_eq!(shown, want);
+    assert_eq!(body["total"], json!(listed.len()));
+}

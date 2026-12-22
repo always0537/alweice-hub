@@ -1,13 +1,14 @@
 //! Putting an item at its name without replacing what is there (I4b), and walking a tree
 //! without following links. Nothing here renames with `std::fs::rename`, which replaces.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
+use super::Os;
 use super::errors::{ItemCode, ItemError};
 use super::names;
 use crate::ids::new_hex_id;
@@ -48,6 +49,33 @@ pub(crate) enum OnExists<'a> {
 /// system that says every name is taken) cannot keep the loop going.
 const KEEP_BOTH_TRIES: usize = 10_000;
 
+/// The longest name most file systems take: bytes on Linux, UTF-16 units on Windows.
+const MAX_NAME: usize = 255;
+
+/// `name`, or as much of its start as leaves room for `more` ASCII characters in one name.
+pub(crate) fn with_room(os: Os, name: &OsStr, more: usize) -> OsString {
+    let length = |text: &str| match os {
+        Os::Windows => text.encode_utf16().count(),
+        Os::Linux => text.len(),
+    };
+    let mut start = name.to_string_lossy().into_owned();
+    if length(&start) + more <= MAX_NAME {
+        return name.to_os_string();
+    }
+    while length(&start) + more > MAX_NAME {
+        start.pop();
+    }
+    start.into()
+}
+
+/// The name of the file whose new content `name`, as [`PartFile::beside_edited`] makes it, is for,
+/// cut short if that one was; `None` for any other name.
+pub(crate) fn edited_name(name: &str) -> Option<&str> {
+    let (edited, id) = name.strip_prefix('.')?.rsplit_once(".alweice-edit-")?;
+    let is_id = id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    (is_id && !edited.is_empty()).then_some(edited)
+}
+
 /// Deletes the part file it holds when dropped, unless [`PartFile::keep`] says it was placed: a
 /// failed write, and a request whose future is dropped half way, leave nothing behind.
 pub(crate) struct PartFile {
@@ -59,10 +87,21 @@ impl PartFile {
     /// A new part file's name beside `dest` (`.<name>.alweice-part-<random>`), not made yet;
     /// `None` when `dest` has no name.
     pub(crate) fn beside(dest: &Path) -> Option<PartFile> {
+        PartFile::named(dest, "part")
+    }
+
+    /// As [`PartFile::beside`], for the new content of a file being edited
+    /// (`.<name>.alweice-edit-<random>`).
+    pub(crate) fn beside_edited(dest: &Path) -> Option<PartFile> {
+        PartFile::named(dest, "edit")
+    }
+
+    fn named(dest: &Path, what: &str) -> Option<PartFile> {
         let (parent, name) = (dest.parent()?, dest.file_name()?);
+        let end = format!(".alweice-{what}-{}", new_hex_id());
         let mut part_name = OsString::from(".");
-        part_name.push(name);
-        part_name.push(format!(".alweice-part-{}", new_hex_id()));
+        part_name.push(with_room(hub_platform::host_os(), name, 1 + end.len()));
+        part_name.push(end);
         Some(PartFile {
             path: parent.join(part_name),
             placed: false,

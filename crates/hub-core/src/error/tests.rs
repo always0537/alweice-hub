@@ -109,3 +109,16 @@ async fn nothing_to_update_is_400_with_its_message() {
         json!({"error": {"code": "NOTHING_TO_UPDATE", "message": "Nothing to update."}})
     );
 }
+
+#[tokio::test]
+async fn a_detail_stands_beside_the_message() {
+    let resp = ApiError::bad_request("No.")
+        .with_detail('😀')
+        .into_response();
+    let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        body,
+        json!({"error": {"code": "BAD_REQUEST", "message": "No.", "detail": "😀"}})
+    );
+}

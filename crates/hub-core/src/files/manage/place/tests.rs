@@ -436,3 +436,33 @@ async fn place_part_hands_the_old_one_to_the_replacer() {
     assert_eq!(fs::read(aside.join("x.txt")).unwrap(), b"old");
     assert!(!part.exists());
 }
+
+#[test]
+fn an_edits_part_file_has_its_own_name_and_goes_when_dropped() {
+    let t = tempfile::tempdir().unwrap();
+    let dest = t.path().join("a.txt");
+    let part = PartFile::beside_edited(&dest).unwrap();
+    let path = part.path().to_path_buf();
+    assert_eq!(path.parent(), Some(t.path()));
+    let name = path.file_name().unwrap().to_str().unwrap();
+    let id = name.strip_prefix(".a.txt.alweice-edit-").unwrap();
+    assert_eq!(id.len(), 32, "{name}");
+    assert!(id.bytes().all(|b| b.is_ascii_hexdigit()), "{name}");
+    assert_eq!(edited_name(name), Some("a.txt"));
+    fs::write(&path, b"half").unwrap();
+    drop(part);
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_long_name_is_cut_to_leave_room() {
+    let cut = |os, name: &str| with_room(os, OsStr::new(name), 47);
+    let (fits, long) = ("a".repeat(208), "a".repeat(209));
+    let chinese = "中".repeat(70);
+    for os in [Os::Linux, Os::Windows] {
+        assert_eq!(cut(os, &fits), OsStr::new(&fits));
+        assert_eq!(cut(os, &long), OsStr::new(&fits));
+    }
+    assert_eq!(cut(Os::Windows, &chinese), OsStr::new(&chinese));
+    assert_eq!(cut(Os::Linux, &chinese), OsStr::new(&"中".repeat(69)));
+}

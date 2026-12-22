@@ -12,8 +12,8 @@
 //! connected machine's disk.
 //!
 //! A request's body is read whole so it can be sent again with a new token, except an upload
-//! (`PUT files/upload`, ADR-38-3): it has no size limit, so it is passed on as it comes, with its
-//! `Content-Length`, and sent once only ([`send_upload`]).
+//! (`PUT files/upload`, ADR-38-3) and a save (`PUT files/edit`): they may be large, so they are
+//! passed on as they come, with their `Content-Length`, and sent once only ([`send_upload`]).
 //!
 //! Every answer that is not the remote's own comes with this core's error body and never as
 //! `504` or a bare 5xx (the web app takes those for this core being unreachable). The remote's
@@ -41,8 +41,8 @@ use crate::files::{VIA_BROWSER, VIA_HEADER};
 use crate::lock;
 use crate::server::{AppState, BODY_LIMIT};
 
-/// The `<rest>` of a streamed upload ([`send_upload`]).
-const UPLOAD_REST: &str = "files/upload";
+/// The `<rest>` of each request streamed when it is a `PUT` ([`send_upload`]).
+const STREAMED: [&str; 2] = ["files/upload", "files/edit"];
 
 #[cfg(test)]
 mod tests;
@@ -229,8 +229,8 @@ async fn forward(
         Route::Incompatible if list => return cached_list(&state, &id, "incompatible").await,
         Route::Incompatible => return ApiError::machine_incompatible().into_response(),
     };
-    if req.method() == Method::PUT && rest == UPLOAD_REST && raw == UPLOAD_REST {
-        return send_upload(&state, &id, first, req, extra).await;
+    if req.method() == Method::PUT && rest == raw && STREAMED.contains(&raw.as_str()) {
+        return send_upload(&state, &id, first, &raw, req, extra).await;
     }
     let (parts, body) = req.into_parts();
     // Whole, so the request can be sent again; the body limit layer bounds it.
@@ -438,13 +438,14 @@ async fn send(http: &HttpClient, to: &Target, out: &Outgoing<'_>) -> Result<Trie
     exchange(http, to, req, out.page_host).await
 }
 
-/// `files/upload` (ADR-38-3): the body goes on as it comes, never read whole, so the request
-/// cannot be sent again. When the remote's sign-in turns it away, the machine's token is read
-/// again for the next upload and this one fails; the web app sends the file once more.
+/// A `PUT` of `rest`, one of [`STREAMED`] (ADR-38-3): the body goes on as it comes, never read
+/// whole, so the request cannot be sent again. When the remote's sign-in turns it away, the machine's token is read
+/// again for the next request and this one fails; the web app sends it once more.
 async fn send_upload(
     state: &AppState,
     id: &MachineId,
     to: Target,
+    rest: &str,
     req: Request,
     extra: HeaderMap,
 ) -> Response {
@@ -461,7 +462,7 @@ async fn send_upload(
     );
     let Ok(mut out) = axum::http::Request::builder()
         .method(Method::PUT)
-        .uri(format!("{}/api/{UPLOAD_REST}{query}", to.base))
+        .uri(format!("{}/api/{rest}{query}", to.base))
         .body(Body::from_stream(data))
     else {
         return ApiError::not_found().into_response();

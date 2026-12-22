@@ -11,10 +11,12 @@ use encoding_rs::{
     Decoder, Encoder, EncoderResult, Encoding, ISO_2022_JP, REPLACEMENT, UTF_8, UTF_16BE, UTF_16LE,
     X_USER_DEFINED,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::files::content::{ENCODING_SAMPLE, sniff};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Eol {
     Lf,
     Crlf,
@@ -90,7 +92,7 @@ fn one_line_end(text: &str) -> String {
 }
 
 /// Replaces `from..to` of the text with `insert`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Change {
     pub from: usize,
     pub to: usize,

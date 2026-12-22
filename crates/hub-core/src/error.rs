@@ -1,5 +1,6 @@
 //! The error body every non-2xx response carries:
 //! `{"error": {"code": "NOT_FOUND", "message": "Not found."}}`. The web app shows `message` as is.
+//! An error about one thing the web app names itself has it in `detail`, beside `message`.
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -13,6 +14,8 @@ pub struct ApiError {
     pub status: StatusCode,
     pub code: &'static str,
     pub message: String,
+    /// Left out of the body when there is none.
+    pub detail: Option<String>,
 }
 
 impl ApiError {
@@ -21,6 +24,14 @@ impl ApiError {
             status,
             code,
             message: message.into(),
+            detail: None,
+        }
+    }
+
+    pub fn with_detail(self, detail: impl Into<String>) -> ApiError {
+        ApiError {
+            detail: Some(detail.into()),
+            ..self
         }
     }
 
@@ -496,7 +507,10 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = json!({ "error": { "code": self.code, "message": self.message } });
+        let mut body = json!({ "error": { "code": self.code, "message": self.message } });
+        if let Some(detail) = self.detail {
+            body["error"]["detail"] = json!(detail);
+        }
         (self.status, axum::Json(body)).into_response()
     }
 }
