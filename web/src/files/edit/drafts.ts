@@ -5,6 +5,10 @@
 // Transactions on one store run in the order they were made, so a word written before the file
 // was saved cannot come back after its record was deleted. That holds as long as each is made at
 // once, not after waiting for something else, which would also end a transaction already made.
+//
+// Each window keeps its own records, under an id that lasts as long as its `sessionStorage`. The
+// windows of this address ask each other over a BroadcastChannel; who does not answer in time is
+// taken for closed, though it may only be frozen by the browser.
 import { effectScope, type EffectScope, onScopeDispose, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { machinesState } from '../../machines'
@@ -20,6 +24,11 @@ const PAUSE_MS = 300
 /** The longest base (in UTF-16 code units) kept with the first words; a longer one waits. */
 const BASE_LENGTH = 1024 * 1024
 const BASE_MS = 3000
+/** The sessionStorage key of this window's id. */
+const WINDOW_KEY = 'alweice-window'
+const CHANNEL = 'alweice-edits'
+/** How long the other windows have to answer. */
+const ANSWER_MS = 200
 
 /** `[window, machine, path]`, the path as it was spelled when written. */
 type Key = [string, MachineId, string]
@@ -46,7 +55,105 @@ const isKept = (f: Kept) => files.get(fileKey(f.machine, f.path)) === f
 
 /** Nothing is kept before `startEdits`, nor after signing out. */
 let on = false
-const me = 'window'
+/** This window's id; settled (`knowMe`) before anything is read or written. */
+let me = ''
+
+// The other windows
+
+/** `ask` is the number of the question, repeated in its answer. */
+type Message =
+  /** Who uses window id `id`? `at` and `nonce`: when the one asking was loaded. */
+  | { type: 'who-is'; ask: string; id: string; at: number; nonce: string }
+  | { type: 'i-am'; ask: string }
+
+let channel: BroadcastChannel | null = null
+/** The questions waiting for an answer, by number. */
+const asking = new Map<string, (answered: boolean) => void>()
+
+/** `crypto.randomUUID` is only there on https and localhost. */
+const randomId = () =>
+  [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('')
+
+/** Whether another window answers. Without BroadcastChannel none does. */
+function askOthers(question: (ask: string) => Message): Promise<boolean> {
+  const to = channel
+  if (to === null) return Promise.resolve(false)
+  const ask = randomId()
+  return new Promise((resolve) => {
+    const end = (answered: boolean) => {
+      clearTimeout(timer)
+      asking.delete(ask)
+      resolve(answered)
+    }
+    const timer = setTimeout(() => end(false), ANSWER_MS)
+    asking.set(ask, end)
+    to.postMessage(question(ask))
+  })
+}
+
+type Loaded = { at: number; nonce: string }
+const isLater = (a: Loaded, b: Loaded) => (a.at === b.at ? a.nonce > b.nonce : a.at > b.at)
+
+function heard({ data }: MessageEvent): void {
+  const d = data as Message
+  if (d?.type === 'i-am') {
+    asking.get(d.ask)?.(true)
+  } else if (d?.type === 'who-is' && d.id === (me || claim?.id)) {
+    // Both being loaded: the one loaded later gives the id up, and does not claim it here.
+    if (claim && isLater(claim, d)) claim.giveUp()
+    else channel?.postMessage({ type: 'i-am', ask: d.ask } satisfies Message)
+  }
+}
+
+function openChannel(): void {
+  if (channel !== null || typeof BroadcastChannel !== 'function') return
+  try {
+    channel = new BroadcastChannel(CHANNEL)
+    channel.onmessage = heard
+  } catch {
+    // The browser refuses it here: as without one.
+  }
+}
+
+/** While it is not known whether the id found is this window's: it, and when this one asked. */
+let claim: { id: string; at: number; nonce: string; giveUp: () => void } | null = null
+let knowing: Promise<void> | null = null
+
+function newId(): string {
+  const id = randomId()
+  try {
+    sessionStorage.setItem(WINDOW_KEY, id)
+  } catch {
+    // Not there after a reload: then its records are another window's.
+  }
+  return id
+}
+
+/** Settles `me`, once for each time the page is loaded. */
+function knowMe(): Promise<void> {
+  knowing ??= (async () => {
+    let id: string | null = null
+    try {
+      id = sessionStorage.getItem(WINDOW_KEY)
+    } catch {
+      // As a new window.
+    }
+    if (id) {
+      // Loaded again, or a copy of another tab: browsers copy its `sessionStorage` too.
+      let givenUp = false
+      const mine = { id, at: Date.now(), nonce: randomId(), giveUp: () => (givenUp = true) }
+      claim = mine
+      const { at, nonce } = mine
+      const used = await askOthers((ask) => ({ type: 'who-is', ask, id: mine.id, at, nonce }))
+      // Closed meanwhile (tests).
+      if (claim !== mine) return
+      claim = null
+      if (used || givenUp) id = null
+    }
+    me = id || newId()
+  })()
+  return knowing
+}
 
 // The database
 
@@ -101,7 +208,10 @@ function withDb(use: Use): void {
   }
 }
 
-/** Runs `run` in one transaction; `done` hears whether everything in it was done. */
+/**
+ * Runs `run` in one transaction, once `me` is known; `done` hears whether everything in it was
+ * done.
+ */
 function transact(
   mode: IDBTransactionMode,
   run: (store: IDBObjectStore) => void,
@@ -109,6 +219,10 @@ function transact(
   again = true,
 ): void {
   if (!on) return done(false)
+  if (me === '') {
+    void knowMe().then(() => transact(mode, run, done, again))
+    return
+  }
   withDb((d) => {
     if (d === null) return done(false)
     let tx: IDBTransaction
@@ -405,6 +519,7 @@ export function startEdits(): Promise<void> {
   on = true
   // Before anything is awaited: a file opened from now on waits for its record.
   setDraftHooks(hooks)
+  openChannel()
   follow()
   forgetMachines()
   reading = restore()
@@ -436,5 +551,11 @@ export function resetDrafts(): void {
   forget()
   scope?.stop()
   scope = null
+  channel?.close()
+  channel = null
+  asking.clear()
+  claim = null
+  knowing = null
+  me = ''
   setDraftHooks(null)
 }

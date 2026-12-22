@@ -137,8 +137,8 @@ async function load(paths: string[]) {
     watchSignIn,
     setTabs,
     storage: () => storage,
-    /** `startEdits`, on this window's `sessionStorage`, until everything is settled. */
-    async start(ms = 0) {
+    /** `startEdits`, and what it asks the other windows for `ms`, until everything is settled. */
+    async start(ms = 200) {
       const started = drafts.startEdits()
       storage = { ...sessionStorage }
       await wait(ms)
