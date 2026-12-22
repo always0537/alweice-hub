@@ -38,6 +38,9 @@ import { sessionsOf, titleOf } from '../sessions'
 import { texts } from '../texts'
 import { setRightDrawer, ui } from '../ui'
 import { focusContent } from './layout'
+import { asTab, tabKey } from './parts'
+
+export { tabKey }
 
 export type Tab =
   | { kind: 'session'; machine: MachineId; id: string }
@@ -86,13 +89,6 @@ function forgetCodes(): void {
   codeOfTab.clear()
   fileOfCode.clear()
   resolving = null
-}
-
-/** What tells a tab from every other one. */
-export function tabKey(tab: Tab): string {
-  return tab.kind === 'session'
-    ? `session\u0000${tab.machine}\u0000${tab.id}`
-    : `file\u0000${tab.machine}\u0000${tab.path}`
 }
 
 const sessionTab = (m: MachineId, id: string): Tab => ({ kind: 'session', machine: m, id })
@@ -325,20 +321,6 @@ const ready = () => session.phase === 'ready' && session.signedIn && !lockState.
 type Saved = { tabs: Tab[]; active: string | null }
 
 const isText = (x: unknown): x is string => typeof x === 'string'
-
-/** `x` as a tab; `null` when it is not one. */
-function asTab(x: unknown): Tab | null {
-  if (typeof x !== 'object' || x === null) return null
-  const t = x as Record<string, unknown>
-  if (!isText(t.machine)) return null
-  if (t.kind === 'session' && isText(t.id)) return sessionTab(t.machine, t.id)
-  if (t.kind !== 'file' || !isText(t.path)) return null
-  const tab: Tab = { kind: 'file', machine: t.machine, path: t.path }
-  if (t.mode === 'edit') tab.mode = 'edit'
-  if (t.line === undefined) return tab
-  if (!Number.isInteger(t.line) || (t.line as number) < 1) return null
-  return { ...tab, line: t.line as number }
-}
 
 /** What `storage` keeps under `key`; `null` when nothing, or nothing that can be read. */
 function readSaved(storage: () => Storage, key: string): Saved | null {
