@@ -92,6 +92,8 @@ function configured(state: EditorState): EditorState {
 // --- Scrolling ---
 
 function topOf(v: EditorView): Place {
+  // Scrolls first to where it was told to and could not yet, as a hidden page draws nothing.
+  v.lineBlockAtHeight(0)
   const y = v.scrollDOM.scrollTop
   const block = v.lineBlockAtHeight(y)
   return { line: v.state.doc.lineAt(block.from).number - 1, offset: Math.max(0, y - block.top) }
@@ -127,8 +129,19 @@ function goToLine(v: EditorView, n: number) {
   })
 }
 
+/** `scrollTop` as the last scroll event, or a shift, left it. */
+let knownTop = 0
 const stopBarsShift = inject(onBarsShiftKey, null)?.((delta) => {
-  if (view) view.scrollDOM.scrollTop = Math.max(0, view.scrollDOM.scrollTop + delta)
+  if (!view) return
+  const { scrollDOM } = view
+  let from = scrollDOM.scrollTop
+  // With more room at the end of the text the browser has scrolled back by itself already, by up
+  // to all of it, and its event for that is still to come.
+  if (delta < 0 && from >= scrollDOM.scrollHeight - scrollDOM.clientHeight - 1) {
+    from = Math.min(Math.max(from, knownTop), from - delta)
+  }
+  scrollDOM.scrollTop = Math.max(0, from + delta)
+  knownTop = scrollDOM.scrollTop
 })
 
 // A phone's keyboard covers the bottom of the page without making it smaller.
@@ -164,6 +177,8 @@ onMounted(() => {
       v.update(trs)
     },
   })
+  const { scrollDOM } = view
+  scrollDOM.addEventListener('scroll', () => (knownTop = scrollDOM.scrollTop), { passive: true })
   const { line } = props
   const { scroll } = entry
   if (line !== undefined && (entry.lineShown !== line || scroll === null)) goToLine(view, line)

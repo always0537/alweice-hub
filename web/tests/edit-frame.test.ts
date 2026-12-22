@@ -409,9 +409,26 @@ describe('what is above the editor', () => {
     expect(scrollDOM.scrollTop).toBe(500)
     setHeight(72)
     scrollDOM.scrollTop = 10
+    scrollDOM.dispatchEvent(new Event('scroll'))
     setHeight(32)
     expect(scrollDOM.scrollTop).toBe(0)
     expect(w.get('[data-test=text-editor]').element.shadowRoot!.activeElement).toBe(contentOf(w))
+  })
+
+  it('getting lower at the end of the text does not either (V17)', async () => {
+    fakeFile(PATH, numbered(300))
+    const { w } = await open()
+    const { scrollDOM } = viewOf(w)
+    let room = 560
+    vi.spyOn(scrollDOM, 'scrollHeight', 'get').mockReturnValue(1000)
+    vi.spyOn(scrollDOM, 'clientHeight', 'get').mockImplementation(() => room)
+    scrollDOM.scrollTop = 430
+    scrollDOM.dispatchEvent(new Event('scroll'))
+    // What the browser does before it tells of the new height.
+    room = 600
+    scrollDOM.scrollTop = 400
+    setHeight(-8)
+    expect(scrollDOM.scrollTop).toBe(390)
   })
 
   it('tells what is in the middle instead, from when it is there (V17)', async () => {
