@@ -13,7 +13,6 @@
 // waits for the agent); the button stays disabled until the answer, since sending twice would
 // start two conversations. Messages come from the core as it wrote them.
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import {
   ApiError,
   createSession,
@@ -25,9 +24,10 @@ import {
   type ExistingSession,
   type Session,
 } from '../../api'
-import { addSession, sessionRoute } from '../../sessions'
+import { addSession } from '../../sessions'
 import { texts } from '../../texts'
 import { openAgentSettings, ui } from '../../ui'
+import { openSession } from '../../workspace/tabs'
 import Btn from '../ui/Btn.vue'
 import FolderField from '../ui/FolderField.vue'
 import FolderPicker from '../ui/FolderPicker.vue'
@@ -38,7 +38,6 @@ import Select from '../ui/Select.vue'
 // A working folder given by the sidebar's folder +: filled in and not to be changed.
 const { preset = null } = defineProps<{ preset?: { cwd: string } | null }>()
 const emit = defineEmits<{ close: [] }>()
-const router = useRouter()
 // The machine the conversation starts on (PRD-33); App.vue mounts a new dialog for another one.
 const machine = ui.machine
 
@@ -242,7 +241,7 @@ async function send() {
     }
     addSession(added, machine)
     emit('close')
-    await router.push(sessionRoute(machine, added.id))
+    openSession(machine, added.id)
   } catch (e) {
     // What was typed stays, to fix and send again.
     if (!(e instanceof ApiError)) return

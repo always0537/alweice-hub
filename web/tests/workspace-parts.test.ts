@@ -350,6 +350,62 @@ describe('putting a layout back (V30)', () => {
   })
 })
 
+describe('the sidebar and a new conversation (V25)', () => {
+  const card = (id: string) => wrapper.get(`[data-test=session][href="/sessions/${id}"]`)
+
+  /** Clicks with `init`: whether the browser was left to follow the link itself. */
+  function click(id: string, init: MouseEventInit): boolean {
+    let left = false
+    const seen = (e: Event) => {
+      left = !e.defaultPrevented
+      // jsdom cannot follow a link.
+      e.preventDefault()
+    }
+    window.addEventListener('click', seen, { once: true })
+    card(id).element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...init }))
+    return left
+  }
+
+  it('a plain click opens it here, going to where it is; any other is the browser\'s', async () => {
+    await two()
+    const { push, replace } = spies()
+    expect(click('S1', { button: 0 })).toBe(false)
+    expect(shown()).toEqual(['[S1* S2]', 'S3*'])
+    await settle()
+    expect(push).toHaveBeenCalledOnce()
+    expect(replace).not.toHaveBeenCalled()
+
+    const before = layout.value
+    for (const init of [
+      { ctrlKey: true },
+      { shiftKey: true },
+      { altKey: true },
+      { metaKey: true },
+      { button: 1 },
+    ]) {
+      expect(click('S4', init)).toBe(true)
+    }
+    await settle()
+    expect(layout.value).toBe(before)
+    expect(push).toHaveBeenCalledOnce()
+  })
+
+  it('the focus goes to the content, or stays in the input a draft brings it to', async () => {
+    await opened('S1')
+    await card('S2').trigger('click')
+    await settle()
+    expect(document.activeElement?.id).toBe('workspace-content')
+    // As a view that takes the focus while it is drawn.
+    const input = document.createElement('input')
+    document.getElementById('workspace-content')!.append(input)
+    openSession('local', 'S1')
+    input.focus()
+    await settle()
+    expect(document.activeElement).toBe(input)
+    input.remove()
+  })
+})
+
 describe('the address', () => {
   it('push for a tab, replace for a part and for a tab closed (V18)', async () => {
     await two()

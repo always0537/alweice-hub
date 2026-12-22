@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { defineComponent, effectScope, h, ref } from 'vue'
+import { defineComponent, type EffectScope, effectScope, h, ref } from 'vue'
 import { createMemoryHistory, type Router } from 'vue-router'
 import type { Agent, BackgroundItem, MachineView, Session, SessionFolder } from '../src/api'
 import MachineRow from '../src/components/sidebar/MachineRow.vue'
@@ -22,6 +22,7 @@ import {
 import { texts } from '../src/texts'
 import { useTheme } from '../src/theme'
 import { closeDialog, ui } from '../src/ui'
+import { startTabs } from '../src/workspace/tabs'
 import { answer, calls, error, lastSocket, later, sessionOf, useFakeCore } from './harness'
 
 useFakeCore()
@@ -41,6 +42,7 @@ const AGENTS = [agentOf('A1', 'claude', 'work'), agentOf('A2', 'other', 'job')]
 
 let w: VueWrapper
 let router: Router
+let tabsScope: EffectScope | undefined
 
 beforeEach(() => {
   localStorage.removeItem('alweice-hub-sidebar')
@@ -54,6 +56,7 @@ beforeEach(() => {
 
 afterEach(() => {
   w?.unmount()
+  tabsScope?.stop()
   vi.useRealTimers()
 })
 
@@ -64,6 +67,13 @@ async function settle() {
   }
 }
 
+/** What App does for the sidebar's cards: a click on one changes the address. */
+function followAddress() {
+  tabsScope?.stop()
+  tabsScope = effectScope()
+  tabsScope.run(() => startTabs(router))
+}
+
 /** The sidebar alone, on `path`, with these sessions and agents on the lists. */
 async function mountSidebar(path: string, sessions: Session[] | null, agents: Agent[] = AGENTS) {
   sessionsState.sessions = sessions
@@ -71,6 +81,7 @@ async function mountSidebar(path: string, sessions: Session[] | null, agents: Ag
   sessionsState.hasAgents = agents.length > 0
   router = makeRouter(createMemoryHistory())
   await router.push(path)
+  followAddress()
   w = mount(Sidebar, {
     props: { width: 280, 'onUpdate:width': (v: number) => w.setProps({ width: v }) },
     global: { plugins: [router] },
@@ -1822,6 +1833,7 @@ describe('machines in the sidebar (PRD-33)', () => {
   async function mountLayered(path: string) {
     router = makeRouter(createMemoryHistory())
     await router.push(path)
+    followAddress()
     w = mount(Sidebar, {
       props: { width: 280, 'onUpdate:width': (v: number) => w.setProps({ width: v }) },
       global: { plugins: [router] },
