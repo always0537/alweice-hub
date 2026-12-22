@@ -33,11 +33,16 @@ struct Rig {
 }
 
 fn rig() -> Rig {
+    rig_with(|_, fake| Arc::new(FakeSides(fake)))
+}
+
+/// A rig whose sides `sides` makes, from its database and fake machines.
+fn rig_with(sides: impl FnOnce(Db, Arc<Fake>) -> Arc<dyn Sides>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::new(crate::store::open(dir.path()).unwrap());
     let fake = Fake::new();
     let clock = Arc::new(ManualClock::new(NOW));
-    let sides: Arc<dyn Sides> = Arc::new(FakeSides(fake.clone()));
+    let sides = sides(db.clone(), fake.clone());
     let runner = Runner::new(db.clone(), sides.clone(), clock.clone());
     let published: Arc<std::sync::Mutex<Vec<(String, Value)>>> = Arc::default();
     let out = published.clone();
@@ -975,6 +980,97 @@ async fn an_end_and_a_stuck_wait_are_noticed() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+// ---- PRD39-S5 V11: a wait of an hour reaches the notices ----
+
+/// A machine that stays offline.
+struct Offline;
+
+#[async_trait::async_trait]
+impl crate::transfers::wait::Links for Offline {
+    async fn client(
+        &self,
+        _m: &crate::machines::MachineId,
+    ) -> Result<crate::machines::datalink::TransferClient, LinkError> {
+        Err(LinkError::MachineOffline)
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::transfers::wait::Probe for Offline {
+    async fn reason(&self, _m: &crate::machines::MachineId) -> Option<crate::transfers::wait::Why> {
+        Some(crate::transfers::wait::Why::Offline)
+    }
+
+    async fn connect(&self, _m: &crate::machines::MachineId) {}
+}
+
+/// The fake machines, waited for by a real waiter.
+struct WaiterSides {
+    fake: Arc<Fake>,
+    waiter: crate::transfers::wait::Waiter,
+}
+
+#[async_trait::async_trait]
+impl Sides for WaiterSides {
+    async fn side(
+        &self,
+        m: &crate::machines::MachineId,
+    ) -> Result<Arc<dyn crate::transfers::run::side::Side>, SideError> {
+        FakeSides(self.fake.clone()).side(m).await
+    }
+
+    async fn wait(
+        &self,
+        t: &TransferId,
+        m: &crate::machines::MachineId,
+        cancel: &tokio_util::sync::CancellationToken,
+        _broke: Option<crate::transfers::run::side::BrokeOff>,
+    ) -> Result<Arc<dyn crate::transfers::run::side::Side>, crate::transfers::wait::Cancelled> {
+        self.waiter.until_usable(t, m, cancel).await?;
+        Ok(self.fake.clone())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_transfer_that_waits_an_hour_is_noticed_stuck() {
+    let queue: Arc<std::sync::OnceLock<Transfers>> = Arc::default();
+    let told = queue.clone();
+    let r = rig_with(move |db, fake| {
+        let waiter = crate::transfers::wait::Waiter::new(
+            db,
+            Arc::new(Offline),
+            Arc::new(|_: &TransferId| {}),
+            Arc::new(move |t: &TransferId| {
+                if let Some(transfers) = told.get() {
+                    transfers.stuck(t);
+                }
+            }),
+        );
+        Arc::new(WaiterSides { fake, waiter })
+    });
+    let _ = queue.set(r.transfers.clone());
+    let down = Arc::new(AtomicBool::new(true));
+    let _held = down_and_held(&r.fake, "m1", down, B);
+    r.add(A, 0, "m1").await;
+    let mut notices = r.transfers.notices();
+    r.transfers.enqueue(&A.to_string()).await;
+    r.until(A, "waiting").await;
+    r.idle(3590).await;
+    assert!(notices.try_recv().is_err(), "not yet");
+    r.idle(20).await;
+    match notices.try_recv().unwrap() {
+        TransferNotice::Stuck { id, to, wait, .. } => {
+            assert_eq!((id.as_str(), to.as_str()), (A, "m1"));
+            assert_eq!(
+                wait,
+                json!({"machine": "m1", "why": "offline", "need": null})
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(notices.try_recv().is_err(), "told once");
 }
 
 // ---- A stalled engine is set aside under one lock (review of 5dbca9f) ----

@@ -1461,6 +1461,32 @@ async fn cancelling_a_small_file_drops_nothing() {
 struct Links {
     up: std::sync::atomic::AtomicBool,
     asked: Mutex<Vec<tokio::time::Instant>>,
+    connected: Mutex<Vec<tokio::time::Instant>>,
+}
+
+impl Links {
+    fn new(up: bool) -> Arc<Links> {
+        Arc::new(Links {
+            up: std::sync::atomic::AtomicBool::new(up),
+            asked: Mutex::default(),
+            connected: Mutex::default(),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::transfers::wait::Probe for Links {
+    async fn reason(&self, _m: &crate::machines::MachineId) -> Option<crate::transfers::wait::Why> {
+        (!self.up.load(std::sync::atomic::Ordering::SeqCst))
+            .then_some(crate::transfers::wait::Why::Offline)
+    }
+
+    async fn connect(&self, _m: &crate::machines::MachineId) {
+        self.connected
+            .lock()
+            .unwrap()
+            .push(tokio::time::Instant::now());
+    }
 }
 
 #[async_trait::async_trait]
@@ -1525,10 +1551,7 @@ async fn a_machine_that_goes_away_is_waited_for_and_the_file_goes_on() {
         }
         _ => None,
     });
-    let links = Arc::new(Links {
-        up: std::sync::atomic::AtomicBool::new(false),
-        asked: Mutex::default(),
-    });
+    let links = Links::new(false);
     let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let changed = changes.clone();
     let sides = WaiterSides {
@@ -1539,6 +1562,7 @@ async fn a_machine_that_goes_away_is_waited_for_and_the_file_goes_on() {
             Arc::new(move |_: &crate::transfers::TransferId| {
                 changed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }),
+            Arc::new(|_: &crate::transfers::TransferId| {}),
         ),
     };
     let r = Runner::new(
@@ -1559,10 +1583,24 @@ async fn a_machine_that_goes_away_is_waited_for_and_the_file_goes_on() {
         wait_json(&s.db).await,
         Some(serde_json::json!({"machine": "m1", "why": "offline", "need": null}))
     );
-    tokio::time::sleep(Duration::from_secs(12)).await;
-    let asked = links.asked.lock().unwrap().clone();
-    assert_eq!(asked.len(), 2, "asked at 5 and 10 seconds");
-    assert_eq!(asked[1] - asked[0], Duration::from_secs(5));
+    let waited = tokio::time::Instant::now();
+    tokio::time::sleep(Duration::from_secs(62)).await;
+    let connected: Vec<u64> = links
+        .connected
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|at| at.duration_since(waited).as_secs())
+        .collect();
+    assert_eq!(
+        connected,
+        vec![0, 60],
+        "connected at once, then a minute later"
+    );
+    assert!(
+        links.asked.lock().unwrap().is_empty(),
+        "no link while offline"
+    );
     // The reason was written already.
     assert_eq!(changes.load(std::sync::atomic::Ordering::SeqCst), 0);
     links.up.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -2001,15 +2039,13 @@ async fn a_link_that_stays_up_while_requests_fail_is_asked_every_5_seconds() {
             (writes <= 3).then_some(Act::Fail(SideError::Machine(LinkError::MachineOffline)))
         })?
     });
-    let links = Arc::new(Links {
-        up: std::sync::atomic::AtomicBool::new(true),
-        asked: Mutex::default(),
-    });
+    let links = Links::new(true);
     let sides = WaiterSides {
         fake: s.fake.clone(),
         waiter: crate::transfers::wait::Waiter::new(
             s.db.clone(),
             links,
+            Arc::new(|_: &crate::transfers::TransferId| {}),
             Arc::new(|_: &crate::transfers::TransferId| {}),
         ),
     };

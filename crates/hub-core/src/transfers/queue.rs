@@ -442,6 +442,12 @@ impl Transfers {
         tokio::spawn(async move { me.publish(&t).await });
     }
 
+    /// For a wait's `on_stuck`, which must not wait: tells that transfer `t` is stuck, soon.
+    pub(crate) fn stuck(&self, t: &TransferId) {
+        let (me, t) = (self.clone(), t.clone());
+        tokio::spawn(async move { me.notify_stuck(&t).await });
+    }
+
     async fn row(&self, t: &str) -> Result<Option<Row>, String> {
         let t = t.to_string();
         self.0
@@ -872,9 +878,7 @@ impl Transfers {
         }
     }
 
-    /// For PRD39-S5: transfer `t` has waited an hour; tells why it waits.
-    // Called by the reconnecting of PRD39-S5, which comes later.
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    /// Transfer `t` has waited an hour; tells why it waits.
     pub(crate) async fn notify_stuck(&self, t: &TransferId) {
         match self.row(t).await {
             Ok(Some(row)) => {
