@@ -41,6 +41,7 @@ import { baseName } from '../../files/path'
 import { useWrap } from '../../files/textPrefs'
 import { texts } from '../../texts'
 import { useTheme } from '../../theme'
+import Btn from '../ui/Btn.vue'
 
 const props = defineProps<{ machine: MachineId; path: string; doc: EditDoc }>()
 
@@ -51,6 +52,7 @@ const dark = computed(() => theme.value === 'monokai')
 const hostEl = useTemplateRef<HTMLDivElement>('host')
 /** What the disk has, and the language both are colored in. */
 const shown = shallowRef<{ theirs: Text; language: Extension | null } | null>(null)
+const failed = ref(false)
 
 const screen = window.matchMedia('(min-width: 761px)')
 const wide = ref(screen.matches)
@@ -59,11 +61,12 @@ screen.addEventListener('change', followScreen)
 
 interface Drawn {
   views: EditorView[]
+  scroller: HTMLElement
   destroy: () => void
 }
 let drawn: Drawn | null = null
 
-/** Goes up when the answer to a read is of no use any more. */
+/** Goes up with each read: only the answer to the last one counts, whichever comes last. */
 let reading = 0
 
 async function read() {
@@ -74,11 +77,19 @@ async function read() {
     languageOf(baseName(props.machine, props.path)),
   ])
   if (seq !== reading) return
-  setSeen(props.doc, theirs.hash)
-  shown.value = { theirs: textOf(theirs.text), language }
+  // Without a hash it could not be read, which is not the same as being empty.
+  failed.value = theirs.hash === ''
+  setSeen(props.doc, theirs.hash || null)
+  shown.value = failed.value ? null : { theirs: textOf(theirs.text), language }
+}
+
+function retry() {
+  failed.value = false
+  void read()
 }
 
 function draw() {
+  const top = drawn?.scroller.scrollTop ?? 0
   drawn?.destroy()
   drawn = null
   const mine = props.doc.state?.doc
@@ -99,7 +110,7 @@ function draw() {
       root,
       parent: root,
     })
-    drawn = { views: [merge.a, merge.b], destroy: () => merge.destroy() }
+    drawn = { views: [merge.a, merge.b], scroller: merge.dom, destroy: () => merge.destroy() }
   } else {
     // It puts the lines of `original` above those of the document.
     const view = new EditorView({
@@ -111,8 +122,9 @@ function draw() {
       root,
       parent: root,
     })
-    drawn = { views: [view], destroy: () => view.destroy() }
+    drawn = { views: [view], scroller: view.scrollDOM, destroy: () => view.destroy() }
   }
+  drawn.scroller.scrollTop = top
 }
 
 watch([shown, wide], draw, { flush: 'post' })
@@ -126,6 +138,11 @@ watch(
   },
 )
 
+// The disk changed once more, or the file has another name.
+watch([() => props.doc.theirsHash, () => props.path], ([hash]) => {
+  if (hash !== null) void read()
+})
+
 onMounted(() => void read())
 onBeforeUnmount(() => {
   reading++
@@ -138,7 +155,11 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="flex min-h-0 min-w-0 flex-1 flex-col" data-test="compare-view">
-    <p v-if="shown === null" class="p-6 text-[13.5px] text-muted" data-test="compare-loading">
+    <div v-if="failed" class="p-6 text-[13.5px] text-muted">
+      <p data-test="compare-error">{{ texts.fileUnreadable }}</p>
+      <Btn class="mt-4" data-test="compare-retry" @click="retry">{{ texts.retry }}</Btn>
+    </div>
+    <p v-else-if="shown === null" class="p-6 text-[13.5px] text-muted" data-test="compare-loading">
       {{ texts.loading }}
     </p>
     <template v-else>

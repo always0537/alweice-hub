@@ -1,16 +1,19 @@
 // Comparing what was typed with what others wrote (PRD-40), in place of the editor.
 import { EditorView } from '@codemirror/view'
 import { describe, expect, it, vi } from 'vitest'
+import { setKept } from '../src/files/edit/draftHooks'
 import { setWrap } from '../src/files/textPrefs'
 import { useTheme } from '../src/theme'
-import { type FakeFile, fakeFile } from './edit-helpers'
+import { arrive, type FakeFile, fakeFile } from './edit-helpers'
 import {
   button,
   has,
   heard,
   inEditor,
+  machine,
   open,
   PATH,
+  pause,
   press,
   rowsOf,
   useEditViews,
@@ -32,20 +35,22 @@ const editors = (w: View) => all(w, '.cm-editor').map((x) => EditorView.findFrom
 const onDisk = (w: View) => editors(w).at(-1)!.state.doc.toString()
 
 /** `two` made `mine` in the editor, the cursor after it, then others make `theirs` of it. */
-async function conflict(): Promise<{ file: FakeFile } & Awaited<ReturnType<typeof open>>> {
-  const file = fakeFile(PATH, 'one\ntwo\nthree')
-  const opened = await open()
+async function conflict(m = 'local'): Promise<{ file: FakeFile } & Awaited<ReturnType<typeof open>>> {
+  const file = fakeFile(PATH, 'one\ntwo\nthree', {}, m)
+  const opened = await open(m)
   viewOf(opened.w).dispatch({
     changes: { from: 4, to: 7, insert: 'mine' },
     selection: { anchor: 8 },
     userEvent: 'input.type',
   })
   file.set('one\ntheirs\nthree')
-  await heard()
+  // Another machine's events have a socket of their own: there the save finds out.
+  if (m === 'local') await heard()
+  else await pause()
   return { file, ...opened }
 }
-async function compared() {
-  const made = await conflict()
+async function compared(m = 'local') {
+  const made = await conflict(m)
   await press(made.w, 'edit-compare')
   return made
 }
@@ -176,5 +181,196 @@ describe('Compare', () => {
     expect(viewOf(w).state.doc.toString()).toBe('one\nmine\nthree')
     expect(rowsOf(w)).toEqual([[CHANGED, 'Compare', 'Keep mine', 'Use theirs']])
     expect(file.saves).toHaveLength(0)
+  })
+})
+
+describe('while comparing', () => {
+  it('shows what others write next, which Keep mine then is about (V12)', async () => {
+    const { file, w, doc } = await compared()
+    const scroller = () => all(w, '.cm-mergeView')[0]!
+    scroller().scrollTop = 40
+    file.set('one\nnewer\nthree')
+    await heard()
+    expect(onDisk(w)).toBe('one\nnewer\nthree')
+    expect(textsOf(w, '.cm-merge-b .cm-changedLine')).toEqual(['newer'])
+    expect(all(w, '.cm-mergeView')).toHaveLength(1)
+    expect(scroller().scrollTop).toBe(40)
+    const { hash } = file
+    const keep = vi.spyOn(doc, 'keepMine')
+    await press(w, 'edit-keep-mine')
+    expect(keep).toHaveBeenCalledExactlyOnceWith(hash)
+    expect(file.text).toBe('one\nmine\nthree')
+  })
+
+  it('Keep mine is about what is shown, not about what is still being read (V12)', async () => {
+    const { file, w, doc } = await compared()
+    const shown = file.hash
+    let release = () => {}
+    const real = doc.theirs
+    vi.spyOn(doc, 'theirs').mockImplementation(async () => {
+      await new Promise<void>((resolve) => (release = resolve))
+      return real()
+    })
+    file.set('one\nnewer\nthree')
+    await heard()
+    expect(doc.theirsHash).toBe(file.hash)
+    expect(onDisk(w)).toBe('one\ntheirs\nthree')
+    const keep = vi.spyOn(doc, 'keepMine')
+    await press(w, 'edit-keep-mine')
+    expect(keep).toHaveBeenCalledExactlyOnceWith(shown)
+    expect(file.text).toBe('one\nnewer\nthree')
+    release()
+    await arrive()
+    expect(onDisk(w)).toBe('one\nnewer\nthree')
+  })
+
+  it('an answer that comes after a newer one is not shown (V12)', async () => {
+    const { w, doc } = await conflict()
+    const answers: ((text: string) => void)[] = []
+    vi.spyOn(doc, 'theirs').mockImplementation(
+      () => new Promise((resolve) => answers.push((text) => resolve({ text, hash: `h-${text}` }))),
+    )
+    await press(w, 'edit-compare')
+    doc.theirsHash = 'h-newer'
+    await arrive()
+    expect(answers).toHaveLength(2)
+    answers[1]!('newer')
+    await arrive()
+    answers[0]!('older')
+    await arrive()
+    expect(onDisk(w)).toBe('newer')
+  })
+
+  it('changed as Keep mine is pressed: left alone, and shown (V13)', async () => {
+    const { file, w } = await compared()
+    file.set('one\nunseen\nthree')
+    await press(w, 'edit-keep-mine')
+    expect(file.text).toBe('one\nunseen\nthree')
+    expect(onDisk(w)).toBe('one\nunseen\nthree')
+    expect(rowsOf(w)).toEqual([COMPARING])
+    await press(w, 'edit-keep-mine')
+    expect(file.text).toBe('one\nmine\nthree')
+  })
+
+  it.each([
+    ['DISK_FULL', undefined, 'Could not save: disk is full'],
+    ['UNENCODABLE', '😀', 'UTF-8 can\'t store "😀".'],
+  ])('Keep mine that fails (%s) says why, and can be pressed again (V13)', async (code, detail, why) => {
+    const { file, w } = await compared()
+    file.failSaves(code, 400, detail)
+    await press(w, 'edit-keep-mine')
+    expect(rowsOf(w)).toEqual([COMPARING, [why]])
+    expect(onDisk(w)).toBe('one\ntheirs\nthree')
+    for (const name of ['edit-back', 'edit-keep-mine', 'edit-use-theirs']) {
+      expect(button(w, name).disabled, name).toBe(false)
+    }
+    file.failSaves(null)
+    await press(w, 'edit-keep-mine')
+    expect(file.text).toBe('one\nmine\nthree')
+    expect(has(w, 'compare-view')).toBe(false)
+  })
+
+  it.each([
+    ['edit-keep-mine', 'one\nmine\nthree'],
+    ['edit-use-theirs', 'one\ntheirs\nthree'],
+  ])('%s goes back to the editor once it is done (V14)', async (name, text) => {
+    const { file, w } = await compared()
+    // As a browser that gives a button clicked no focus.
+    ;(document.activeElement as HTMLElement).blur()
+    button(w, name).click()
+    await arrive()
+    expect(file.text).toBe(text)
+    expect(has(w, 'compare-view')).toBe(false)
+    expect(has(w, 'edit-bar')).toBe(false)
+    expect(viewOf(w).state.doc.toString()).toBe(text)
+    expect(inEditor(w)).toBe(true)
+  })
+})
+
+describe('when there is nothing to compare any more', () => {
+  it.each([
+    ['deleted', (file: FakeFile) => file.remove(), 'deleted'],
+    ['as it was again', (file: FakeFile) => file.set('one\ntwo\nthree'), undefined],
+  ])('the file %s: the editor is back (V15)', async (_, change, kind) => {
+    const { file, w, doc } = await compared()
+    change(file)
+    await heard()
+    expect(doc.notice?.kind).toBe(kind)
+    expect(has(w, 'compare-view')).toBe(false)
+    expect(inEditor(w)).toBe(true)
+  })
+
+  it('its machine offline: the editor is back, and stays when the machine is (V15)', async () => {
+    await machine()
+    const { w } = await compared('m1')
+    expect(has(w, 'compare-view')).toBe(true)
+    await machine({ state: 'offline' })
+    expect(has(w, 'compare-view')).toBe(false)
+    expect(inEditor(w)).toBe(true)
+    await machine()
+    expect(rowsOf(w)).toEqual([[CHANGED, 'Compare', 'Keep mine', 'Use theirs']])
+    expect(has(w, 'compare-view')).toBe(false)
+  })
+
+  it('it does not take the focus from elsewhere (V15)', async () => {
+    const { file, w } = await compared()
+    const other = document.body.appendChild(document.createElement('input'))
+    other.focus()
+    file.remove()
+    await heard()
+    expect(has(w, 'compare-view')).toBe(false)
+    expect(document.activeElement).toBe(other)
+  })
+
+  it('words the browser cannot keep are no reason to close it (V15)', async () => {
+    const { w } = await compared()
+    setKept('local', PATH, false)
+    await arrive()
+    expect(rowsOf(w)[1]).toEqual(COMPARING)
+    expect(has(w, 'compare-view')).toBe(true)
+    expect(document.activeElement).toBe(button(w, 'edit-back'))
+  })
+
+  it('it is still there in a tab come back to, unless that ended meanwhile (V15)', async () => {
+    const { file, w } = await compared()
+    w.unmount()
+    file.set('one\nnewer\nthree')
+    await heard()
+    const { w: again } = await open()
+    expect(onDisk(again)).toBe('one\nnewer\nthree')
+    again.unmount()
+    file.remove()
+    await heard()
+    file.set('one\nback\nthree')
+    await heard()
+    const { w: last } = await open()
+    expect(rowsOf(last)[0]![0]).toBe(CHANGED)
+    expect(has(last, 'compare-view')).toBe(false)
+  })
+})
+
+describe('the disk cannot be read', () => {
+  it('says so, and reads again when asked (V16)', async () => {
+    const { file, w } = await conflict()
+    file.failReads('IO')
+    await press(w, 'edit-compare')
+    expect(w.get('[data-test=compare-error]').text()).toBe('Cannot read this file.')
+    expect(button(w, 'compare-retry').textContent).toContain('Retry')
+    expect(has(w, 'compare-host')).toBe(false)
+    expect(button(w, 'edit-keep-mine').disabled).toBe(true)
+    file.failReads(null)
+    await press(w, 'compare-retry')
+    expect(has(w, 'compare-error')).toBe(false)
+    expect(onDisk(w)).toBe('one\ntheirs\nthree')
+    expect(button(w, 'edit-keep-mine').disabled).toBe(false)
+  })
+
+  it('an empty file is not one that cannot be read (V16)', async () => {
+    const { file, w } = await conflict()
+    file.set('')
+    await heard()
+    await press(w, 'edit-compare')
+    expect(has(w, 'compare-error')).toBe(false)
+    expect(onDisk(w)).toBe('')
   })
 })

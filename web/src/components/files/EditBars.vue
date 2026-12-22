@@ -2,7 +2,7 @@
 // Why what was typed into a file is not saved, above its editor (PRD-40 decision 31), and the
 // buttons that settle it. Which notice that is, and what a button leads to, the `EditDoc` knows;
 // there is only ever one bar, with a row for each notice under the first.
-import { computed, inject, nextTick, ref, useTemplateRef } from 'vue'
+import { computed, inject, nextTick, ref, useTemplateRef, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { closeCompare, comparing, openCompare, seenHash } from '../../files/edit/compare'
 import { focusEditorKey } from '../../files/edit/editor'
@@ -124,6 +124,14 @@ function focusedButton(): HTMLElement | null {
   const el = document.activeElement
   return el instanceof HTMLElement && barEl.value?.contains(el) ? el : null
 }
+
+// Before the bar is drawn again, which may take the button with the focus away.
+watch(
+  () => comparing(props.doc),
+  (on) => {
+    if (!on && focusedButton()) focusEditor()
+  },
+)
 
 async function run(action: Action, event: MouseEvent) {
   if (action.view) {
