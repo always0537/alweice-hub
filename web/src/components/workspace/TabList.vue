@@ -4,7 +4,7 @@
 // closes the list; its × or a middle click closes the tab and leaves the list open. Rows cannot be
 // dragged: the order is changed on the tab bar.
 import { computed, useId, useTemplateRef } from 'vue'
-import { closeQuestion } from '../../files/edit/tabEdits'
+import { closeQuestion, isStuck } from '../../files/edit/tabEdits'
 import { sessionsOf, kindOf } from '../../sessions'
 import { texts } from '../../texts'
 import {
@@ -20,6 +20,7 @@ import {
 import { useAnchoredPopover } from '../ui/anchoredPopover'
 import AgentLogo from '../ui/AgentLogo.vue'
 import Icon from '../ui/Icon.vue'
+import StuckDot from './StuckDot.vue'
 
 const { variant } = defineProps<{ variant: 'more' | 'count' }>()
 
@@ -52,6 +53,7 @@ const onKey = (e: KeyboardEvent) => void onEscape(e)
 const label = computed(() =>
   variant === 'more' ? texts.allTabs : texts.tabCount(tabs.value.length),
 )
+const anyStuck = computed(() => tabs.value.some(isStuck))
 const currentKey = computed(() => (activeTab.value ? tabKey(activeTab.value) : null))
 
 function kindOfTab(t: Tab & { kind: 'session' }): string {
@@ -70,9 +72,9 @@ function pick(t: Tab) {
   <button
     ref="button"
     type="button"
-    class="inline-grid h-7 min-w-7 shrink-0 place-items-center rounded-md px-1 text-[12.5px] text-muted transition-colors duration-100 hover:bg-sunken hover:text-fg"
+    class="relative inline-grid h-7 min-w-7 shrink-0 place-items-center rounded-md px-1 text-[12.5px] text-muted transition-colors duration-100 hover:bg-sunken hover:text-fg"
     :class="[open ? 'bg-sunken text-fg' : '', variant === 'count' ? 'border border-line-strong' : '']"
-    :aria-label="label"
+    :aria-label="variant === 'count' && anyStuck ? `${label} · ${texts.editNotSaved}` : label"
     :data-tip="label"
     :aria-expanded="open"
     :aria-controls="panelId"
@@ -81,7 +83,12 @@ function pick(t: Tab) {
     @keydown="onKey"
   >
     <Icon v-if="variant === 'more'" name="more" />
-    <template v-else>{{ tabs.length }}</template>
+    <template v-else>
+      {{ tabs.length }}
+      <span v-if="anyStuck" class="absolute -top-1 -right-1 grid" aria-hidden="true">
+        <StuckDot on />
+      </span>
+    </template>
   </button>
   <div
     :id="panelId"
@@ -115,6 +122,7 @@ function pick(t: Tab) {
         <AgentLogo v-if="t.kind === 'session'" :kind="kindOfTab(t)" />
         <Icon v-else name="file" :size="14" />
         <span class="min-w-0 truncate">{{ tabLabel(t).title }}</span>
+        <StuckDot v-if="t.kind === 'file'" :on="isStuck(t)" />
         <span v-if="tabLabel(t).detail" class="min-w-0 shrink-0 truncate text-faint" data-test="tab-detail">
           · {{ tabLabel(t).detail }}
         </span>

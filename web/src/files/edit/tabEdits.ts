@@ -8,6 +8,9 @@ import { type EditDoc, editOf } from './edits'
 const docOf = (tab: Tab | null): EditDoc | null =>
   tab?.kind === 'file' ? editOf(tab.machine, tab.path) : null
 
+/** The tab's file has words that need the user: they are not going to be saved by themselves. */
+export const isStuck = (tab: Tab): boolean => docOf(tab)?.stuck ?? false
+
 /** A file's tab about to be closed, whose words cannot be saved. */
 interface Question {
   key: string

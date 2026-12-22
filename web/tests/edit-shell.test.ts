@@ -257,3 +257,66 @@ describe('closing a tab', () => {
     expect(router.currentRoute.value.fullPath).toBe(there)
   })
 })
+
+describe('the dots on the tabs', () => {
+  const dotIn = (root: ParentNode) => root.querySelector<HTMLElement>('[data-test=tab-dot]')
+  const isOn = (root: ParentNode) => !dotIn(root)!.classList.contains('invisible')
+  const row = (n: number) =>
+    wrapper.findAll<HTMLElement>('[data-test=narrow-bar] [data-test=tab-list-item]')[n]!.element
+
+  it('come when words cannot be saved and go once they are, not while typing (V5)', async () => {
+    const file = fakeFile(A, 'ab')
+    fakeFile(B, 'b')
+    await start()
+    const doc = await openTab(A)
+    typeAtEnd(doc, 'c')
+    await arrive()
+    expect(doc.status).toBe('saving')
+    expect(isOn(barItem(A))).toBe(false)
+    file.failSaves('DISK_FULL')
+    await wait(1000)
+    expect(isOn(barItem(A))).toBe(true)
+    await openTab(B)
+    expect(isOn(barItem(A))).toBe(true)
+    expect(isOn(barItem(B))).toBe(false)
+    file.failSaves(null)
+    await doc.retry()
+    await arrive()
+    expect(isOn(barItem(A))).toBe(false)
+
+    file.set('theirs')
+    typeAtEnd(doc, 'd')
+    await wait(1000)
+    expect(isOn(barItem(A))).toBe(true)
+    doc.discard()
+    await arrive()
+    expect(isOn(barItem(A))).toBe(false)
+  })
+
+  it('keep their place, outside the name cut short, and show in the list and on its button (V6)', async () => {
+    const file = fakeFile(A, 'ab')
+    await start()
+    const doc = await openTab(A)
+    const session = wrapper.findAll('[data-test=tab-bar] [data-test=tab]')[0]!.element
+    expect(dotIn(session)).toBeNull()
+    expect(dotIn(row(0))).toBeNull()
+    const dot = dotIn(barItem(A))!
+    const title = barItem(A).querySelector('[data-test=tab-title]')!
+    expect(title.nextElementSibling).toBe(dot)
+    expect(title.contains(dot)).toBe(false)
+    const count = el('tab-count')
+    expect(count.attributes('aria-label')).toBe('2 tabs')
+    expect(dotIn(count.element)).toBeNull()
+
+    typeAtEnd(doc, 'c')
+    file.failSaves('DISK_FULL')
+    await wait(1000)
+    expect(dotIn(barItem(A))).toBe(dot)
+    expect(isOn(barItem(A))).toBe(true)
+    expect(dot.getAttribute('role')).toBe('img')
+    expect(dot.getAttribute('aria-label')).toBe('Not saved')
+    expect(isOn(row(1))).toBe(true)
+    expect(isOn(count.element)).toBe(true)
+    expect(count.attributes('aria-label')).toBe('2 tabs · Not saved')
+  })
+})

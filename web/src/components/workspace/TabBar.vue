@@ -5,6 +5,7 @@
 // dragged onto another takes that one's place. The focus on a closed tab goes to the tab current
 // after it.
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
+import { isStuck } from '../../files/edit/tabEdits'
 import { kindOf, sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
 import { focusContent, rightPanel, toggleRightPanel } from '../../workspace/layout'
@@ -21,6 +22,7 @@ import {
 } from '../../workspace/tabs'
 import AgentLogo from '../ui/AgentLogo.vue'
 import Icon from '../ui/Icon.vue'
+import StuckDot from './StuckDot.vue'
 import TabList from './TabList.vue'
 
 defineProps<{ collapsed: boolean }>()
@@ -125,6 +127,7 @@ function onDrop(at: number) {
           <AgentLogo v-if="t.kind === 'session'" :kind="kindOfTab(t)" />
           <Icon v-else name="file" :size="14" />
           <span class="min-w-0 truncate" data-test="tab-title">{{ tabLabel(t).title }}</span>
+          <StuckDot v-if="t.kind === 'file'" :on="isStuck(t)" />
           <span v-if="tabLabel(t).detail" class="shrink-0 text-faint" data-test="tab-detail">
             · {{ tabLabel(t).detail }}
           </span>
