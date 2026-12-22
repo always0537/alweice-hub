@@ -288,8 +288,8 @@ export class NoAnswer extends Error {}
 export class Aborted extends Error {}
 
 /**
- * PUTs `body` to `path` of machine `m` as an upload; `done` gives the answer's JSON. For what
- * `request` cannot do: say how much was sent (`onProgress`), and wait for as long as something
+ * PUTs `body` to `path` of machine `m` as an upload; `done` gives the answer's JSON, `null` for
+ * a 204. For what `request` cannot do: say how much was sent (`onProgress`), and wait for as long as something
  * goes on. `idleMs`: that long without upload progress, or without an answer once all is sent,
  * is `NoAnswer`; without it nothing limits the time. An error answer is an ApiError, after
  * `reactToApiError`. `proxied`: an answer of a sign-in proxy is dealt with as `request` does.
@@ -325,7 +325,7 @@ export function putByXhr(
       let err: ApiError | null = null
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
-          resolve(JSON.parse(xhr.responseText))
+          resolve(xhr.status === 204 ? null : JSON.parse(xhr.responseText))
         } catch {
           reject(new ApiError(xhr.status, '', xhr.statusText))
         }

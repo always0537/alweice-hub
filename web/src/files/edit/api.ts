@@ -1,17 +1,16 @@
 // The core's two routes for editing a text file (PRD-40, `GET` and `PUT /api/files/edit`), on any
 // machine. Both are quiet: the page stays when the Hub cannot be reached (the editing state says
 // so), and a failure of this machine's core keeps its reason.
-import {
-  ApiError,
-  type MachineId,
-  NoAnswer,
-  putByXhr,
-  request,
-  Unreachable,
-} from '../../api'
+import { ApiError, type MachineId, request } from '../../api'
 import { machineOf } from '../../machines'
-import { texts } from '../../texts'
-import { type FilesSupport, filesSupport, timeoutOf } from '../api'
+import {
+  FETCH_BYTES,
+  type FilesSupport,
+  filesSupport,
+  noAnswer,
+  putLarge,
+  timeoutOf,
+} from '../api'
 import type { Check } from './check'
 
 export type Eol = 'lf' | 'crlf'
@@ -64,12 +63,6 @@ export interface Saved {
   mtime: number
 }
 
-/** The largest body sent with `fetch`, and the most bytes that may be on the way with
- *  `keepalive`: browsers refuse more than 64 KiB of them together. */
-export const FETCH_BYTES = 60 * 1024
-/** How long a large save may go without progress or an answer. */
-export const IDLE_MS = 60_000
-
 /** Whether files on machine `m` can be edited now: `outdated` also for a Hub that only reads. */
 export function editSupport(m: MachineId): FilesSupport {
   const support = filesSupport(m)
@@ -79,12 +72,6 @@ export function editSupport(m: MachineId): FilesSupport {
 
 /** The core's code for `error`; `null` when nothing answered. */
 export const codeOf = (error: unknown) => (error instanceof ApiError ? error.code : null)
-
-/** What failing to get an answer from machine `m` is, as `request` throws it. */
-const noAnswer = (m: MachineId) =>
-  m === 'local'
-    ? new Unreachable()
-    : new ApiError(0, 'MACHINE_UNREACHABLE', texts.machineUnreachable)
 
 /**
  * The file `path` on machine `m` as text. `encoding`: only one the user picked, else the core
@@ -128,7 +115,7 @@ export function resetKeepalive(): void {
 export async function saveEdit(m: MachineId, body: SaveBody, leaving = false): Promise<Saved> {
   const text = JSON.stringify(body)
   const bytes = text.length > FETCH_BYTES ? Infinity : new TextEncoder().encode(text).length
-  if (bytes > FETCH_BYTES) return saveLarge(m, text)
+  if (bytes > FETCH_BYTES) return (await putLarge(m, '/api/files/edit', text)) as Saved
   const keepalive = leaving && keepaliveBytes + bytes <= FETCH_BYTES
   if (keepalive) keepaliveBytes += bytes
   let res: Response
@@ -147,19 +134,5 @@ export async function saveEdit(m: MachineId, body: SaveBody, leaving = false): P
     return (await res.json()) as Saved
   } catch {
     throw noAnswer(m)
-  }
-}
-
-async function saveLarge(m: MachineId, text: string): Promise<Saved> {
-  try {
-    const { done } = putByXhr(m, '/api/files/edit', text, { idleMs: IDLE_MS, proxied: true })
-    return (await done) as Saved
-  } catch (e) {
-    if (e instanceof NoAnswer) throw noAnswer(m)
-    // An answer without the core's words: cut on its way, or not the core's.
-    if (e instanceof ApiError && e.code === '' && (e.status < 300 || e.status >= 500)) {
-      throw noAnswer(m)
-    }
-    throw e
   }
 }
