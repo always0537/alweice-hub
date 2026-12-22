@@ -7,13 +7,14 @@ import { ApiError, type MachineId, Unreachable } from '../../api'
 import { cancelJob, type Job, jobs } from '../../files/jobs'
 import { filesManage } from '../../files/manage'
 import { notify } from '../../files/notice'
-import { panelReady, panelState } from '../../files/panel'
+import { panelReady } from '../../files/panel'
+import { panes } from '../../files/panes'
 import { baseName } from '../../files/path'
 import { followJobs } from '../../files/pasteResults'
 import { texts } from '../../texts'
 
 const machine = computed<MachineId | null>(() => {
-  const m = panelState.location?.machine ?? null
+  const m = panes.main.location?.machine ?? null
   if (m === null || !panelReady()) return null
   return filesManage(m) === 'ok' ? m : null
 })

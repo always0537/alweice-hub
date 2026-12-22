@@ -1,13 +1,14 @@
-// Where the files panel is (PRD-37 C5): the machine, the root folder at its top and the folders
-// open below it. Each conversation keeps its own place: the panel follows the current tab's
-// conversation (its owner); a file's tab leaves it where it is and marks that file in it.
+// Where the main file list is (PRD-37 C5): each conversation keeps its own place, and the list
+// follows the current tab's conversation (its owner); a file's tab leaves it where it is and marks
+// that file in it. Also what every list (panes.ts) needs done as it moves: its root read, and the
+// folders none shows forgotten.
 //
 // The places are kept per browser window (sessionStorage, so loading the page again restores
 // them), and every change is also written to localStorage, where a new window starts from. At
 // most `PANEL_MAX` conversations are kept, the one used longest ago dropped first: the map's key
 // order is that order. Signing out forgets both. The panel is not drawn while closed, so all of
 // this lives here and not in its component.
-import { effectScope, reactive, watch, type EffectScope } from 'vue'
+import { effectScope, watch, type EffectScope } from 'vue'
 import type { MachineId } from '../api'
 import { lockState } from '../lock'
 import { machineOf, machinesState } from '../machines'
@@ -16,15 +17,9 @@ import { sessionsOf } from '../sessions'
 import { openRightPanel, rightPanelShown } from '../workspace/layout'
 import { activeTab, tabs, type Tab } from '../workspace/tabs'
 import { filesSupport } from './api'
-import { movedPath, osOf, pathKey } from './path'
-import {
-  dropFoldersOutside,
-  folderOf,
-  loadFolder,
-  rekeyFolder,
-  resetTree,
-  retargetFolders,
-} from './tree'
+import { allPanes, moveTo, type Pane, panelState, panes, reveal, setRoot, settleRoot } from './panes'
+import { osOf, pathKey } from './path'
+import { dropFoldersOutside, folderOf, loadFolder, resetTree } from './tree'
 
 export type PanelLocation = { machine: MachineId; root: string; expanded: string[] }
 
@@ -34,15 +29,6 @@ export const PANEL_KEY = 'alweice-hub-panel'
 export const PANEL_LAST_KEY = 'alweice-hub-panel-last'
 /** The most conversations whose place is kept. */
 export const PANEL_MAX = 200
-
-export const panelState = reactive({
-  /** The conversation whose place this is (`machine/id`); `null` for none. */
-  owner: null as string | null,
-  /** `null` while the owner's list is still loading: the place is not known yet. */
-  location: null as PanelLocation | null,
-  /** The file to mark in the tree, wherever it shows. */
-  revealed: null as { machine: MachineId; path: string } | null,
-})
 
 let records: Record<string, PanelLocation> = {}
 let scope: EffectScope | null = null
@@ -125,32 +111,34 @@ function record(owner: string, loc: PanelLocation): void {
 const machineGone = (m: MachineId) =>
   m !== 'local' && machinesState.loaded && !machinesState.order.includes(m)
 
-let moves = 0
-
-/**
- * How many times the panel moved (the user, another conversation, signing out): an answer asked
- * for before a move is out of date. The root read as the machine spells it is not a move.
- */
-export function moveCount(): number {
-  return moves
+/** Keeps where the main list is for its owner, when there is one. */
+export function keepMain(): void {
+  const loc = panes.main.location
+  if (loc && panelState.owner !== null) record(panelState.owner, loc)
 }
 
-/** The panel is at `loc` now (`null`: not known yet), kept nowhere. */
-function setLocation(loc: PanelLocation | null): void {
-  moves++
-  panelState.location = loc && copy(loc)
-}
-
-/** Puts the panel at `loc`, kept for the owner when there is one. */
+/** Puts the main list at `loc`, kept for the owner when there is one. */
 function place(loc: PanelLocation): void {
-  setLocation(loc)
-  if (panelState.owner !== null) record(panelState.owner, loc)
+  moveTo(panes.main, loc)
+  keepMain()
 }
 
-/** A change the user made: it replaces a first place still waiting for its list. */
-function change(loc: PanelLocation): void {
+/** A change the user made to the main list: it replaces a first place still waiting for its list. */
+export function changeMain(loc: PanelLocation): void {
   pending = null
   place(loc)
+}
+
+/** Replaces the place kept for each conversation with what `retarget` makes of it. */
+export function retargetRecords(retarget: (loc: PanelLocation) => PanelLocation): void {
+  let changed = false
+  for (const [owner, saved] of Object.entries(records)) {
+    const next = retarget(saved)
+    if (next === saved) continue
+    records[owner] = next
+    changed = true
+  }
+  if (changed) writeRecords()
 }
 
 /** Whether `path` is inside folder `folder` (not the folder itself) on machine `m`. */
@@ -179,97 +167,15 @@ export function outermost(m: MachineId, paths: string[]): string[] {
   return paths.filter((_, i) => !keys.some((base) => keyUnder(keys[i]!, base, seps)))
 }
 
-/**
- * Moves the panel's places on machine `m` from `from` and everything in it to where they are
- * once `from` became `to` (renamed or moved in the Hub): the place shown, every conversation's,
- * and the folders the tree read. Not a move of the panel (`moveCount` stays): nothing the user
- * asked for changed, the same folders are shown under their new paths.
- */
-export function retargetRoots(m: MachineId, from: string, to: string): void {
-  const moved = (path: string) => movedPath(m, path, from, to) ?? path
-  const retarget = (loc: PanelLocation): PanelLocation =>
-    loc.machine !== m
-      ? loc
-      : { machine: m, root: moved(loc.root), expanded: loc.expanded.map(moved) }
-  retargetFolders(m, from, to)
-  const loc = panelState.location
-  if (loc) panelState.location = retarget(loc)
-  const shown = panelState.revealed
-  if (shown?.machine === m) panelState.revealed = { machine: m, path: moved(shown.path) }
-  let changed = false
-  for (const [owner, saved] of Object.entries(records)) {
-    const next = retarget(saved)
-    if (next === saved) continue
-    records[owner] = next
-    changed = true
-  }
-  if (changed) writeRecords()
-}
-
-/** Machine `m`, at its home folder. */
-export function setMachine(m: MachineId): void {
-  change(home(m))
-}
-
-/**
- * Makes `path` the root; the open folders inside it stay open when `keepUnder`, none otherwise.
- */
-export function setRoot(path: string, keepUnder = true): void {
-  const loc = panelState.location
-  if (!loc) return
-  const expanded = keepUnder ? loc.expanded.filter((e) => isUnder(loc.machine, e, path)) : []
-  change({ machine: loc.machine, root: path, expanded })
-}
-
-/** Makes `parent` the root, the root before open in it. */
-export function goUp(parent: string): void {
-  const loc = panelState.location
-  if (!loc) return
-  const m = loc.machine
-  const expanded = loc.expanded.filter((e) => isUnder(m, e, parent))
-  if (!expanded.some((e) => pathKey(m, e) === pathKey(m, loc.root))) expanded.push(loc.root)
-  change({ machine: m, root: parent, expanded })
-}
-
-/** Opens folder `path` in the tree, or closes it with every folder open inside it. */
-export function toggleExpanded(path: string): void {
-  const loc = panelState.location
-  if (!loc) return
-  const m = loc.machine
-  const key = pathKey(m, path)
-  const open = loc.expanded.some((e) => pathKey(m, e) === key)
-  const expanded = open
-    ? loc.expanded.filter((e) => pathKey(m, e) !== key && !isUnder(m, e, path))
-    : [...loc.expanded, path]
-  change({ ...loc, expanded })
-}
-
-/** The root as the machine spells it, once read (`~` becomes the home folder's path). */
-export function settleRoot(normalized: string): void {
-  const loc = panelState.location
-  if (!loc || loc.root === normalized) return
-  rekeyFolder(loc.machine, loc.root, normalized)
-  loc.root = normalized
-  if (panelState.owner !== null) record(panelState.owner, loc)
-}
-
-/** Opens the panel at folder `path` of machine `m` (PRD-37 I11). */
+/** Opens the panel, the main list at folder `path` of machine `m` (PRD-37 I11). */
 export function showFolder(m: MachineId, path: string): void {
   openRightPanel()
-  const loc = panelState.location
+  const loc = panes.main.location
   if (!loc || loc.machine !== m) {
-    change({ machine: m, root: path, expanded: [] })
+    changeMain({ machine: m, root: path, expanded: [] })
     return
   }
-  setRoot(path)
-}
-
-/**
- * Marks file or folder `path` of machine `m` where the tree shows it; nothing moves when it does
- * not (PRD-37 I11, decision 26).
- */
-export function reveal(m: MachineId, path: string): void {
-  panelState.revealed = { machine: m, path }
+  setRoot(panes.main, path)
 }
 
 /** The first place of conversation `id` of machine `m`, once its list is there. */
@@ -291,10 +197,10 @@ function settlePending(): void {
   // An offline machine's list may never come: the panel waits on that machine, kept nowhere.
   if (m !== 'local' && machinesState.loaded && machineOf(m)?.state !== 'connected') {
     pending.provisional = true
-    setLocation(home(m))
+    moveTo(panes.main, home(m))
     return
   }
-  if (!pending.provisional) setLocation(null)
+  if (!pending.provisional) moveTo(panes.main, null)
 }
 
 /** The panel follows conversation `id` of machine `m`. */
@@ -335,7 +241,7 @@ function followTab(tab: Tab | null): void {
     const list = tabs.value
     const near = first && tab ? nearestSession(list, list.indexOf(tab)) : null
     if (near) enterOwner(near.machine, near.id)
-    else if (panelState.location === null && pending === null) setLocation(home())
+    else if (panes.main.location === null && pending === null) moveTo(panes.main, home())
   }
   if (tab?.kind === 'file') reveal(tab.machine, tab.path)
 }
@@ -345,13 +251,38 @@ const signedOut = () => session.phase === 'ready' && !session.signedIn
 function signOut(): void {
   forgetRecords()
   panelState.owner = null
-  setLocation(null)
+  moveTo(panes.main, null)
+  panes.extra = []
   panelState.revealed = null
   pending = null
   tabSeen = false
   resetTree()
 }
 
+/**
+ * The roots shown but not read yet, on machines whose files can be read now: not offline, nor
+ * with an older Hub. A machine that comes back is among them then.
+ */
+function unreadRoots(): PanelLocation[] {
+  if (!rightPanelShown.value || !panelReady()) return []
+  return allPanes()
+    .map((p) => p.location)
+    .filter((loc) => loc !== null)
+    .filter(
+      (loc) =>
+        filesSupport(loc.machine) === 'ok' && folderOf(loc.machine, loc.root) === undefined,
+    )
+}
+
+/** The lists whose root the machine spells another way, with that spelling. */
+function rootsToSettle(): { pane: Pane; path: string }[] {
+  return allPanes().flatMap((pane) => {
+    const loc = pane.location
+    const state = loc ? folderOf(loc.machine, loc.root) : undefined
+    if (state?.status !== 'ready' || state.path === loc?.root) return []
+    return [{ pane, path: state.path }]
+  })
+}
 
 /**
  * Follows the current tab, the lists, locking and signing out. App calls it in its setup after
@@ -360,7 +291,8 @@ function signOut(): void {
 export function startFilePanel(): void {
   scope?.stop()
   panelState.owner = null
-  panelState.location = null
+  panes.main.location = null
+  panes.extra = []
   panelState.revealed = null
   pending = null
   tabSeen = false
@@ -399,14 +331,14 @@ export function startFilePanel(): void {
       },
       () => settlePending(),
     )
-    // A machine removed takes its place with it.
+    // A machine removed takes the main list's place with it.
     watch(
       () => {
-        const loc = panelState.location
+        const loc = panes.main.location
         return loc !== null && machineGone(loc.machine)
       },
       (gone) => {
-        if (gone) change(home())
+        if (gone) changeMain(home())
       },
     )
     // Locking forgets the folders read; unlocking reads them again where the panel was.
@@ -416,43 +348,44 @@ export function startFilePanel(): void {
         if (locked) resetTree()
       },
     )
-    // Memory holds only the folders of where the panel is.
+    // Memory holds only the folders of where the lists are. While the main one's place is not
+    // known, what was read stays: it may be shown again.
     watch(
+      () =>
+        allPanes()
+          .map((p) => p.location && [p.location.machine, p.location.root, ...p.location.expanded])
+          .map((parts) => parts?.join('\u0000') ?? '')
+          .join('\u0001'),
       () => {
-        const loc = panelState.location
-        return loc && [loc.machine, loc.root, ...loc.expanded].join('\u0000')
-      },
-      () => {
-        if (panelState.location) dropFoldersOutside([panelState.location])
+        if (panes.main.location === null) return
+        dropFoldersOutside(allPanes().flatMap((p) => (p.location ? [p.location] : [])))
       },
     )
-    // The root is read once the panel shows a place it has not read, on a machine whose files
-    // can be read now; another machine coming back reads it then (offline, older Hub: not).
+    // A root is read once a list shows a place not read.
     watch(
+      () =>
+        unreadRoots()
+          .map((loc) => pathKey(loc.machine, loc.root))
+          .join('\u0001'),
       () => {
-        const loc = panelState.location
-        if (!loc || !rightPanelShown.value || !panelReady()) return null
-        if (filesSupport(loc.machine) !== 'ok') return null
-        if (folderOf(loc.machine, loc.root) !== undefined) return null
-        return pathKey(loc.machine, loc.root)
-      },
-      (key) => {
-        const loc = panelState.location
-        if (key !== null && loc) void loadFolder(loc.machine, loc.root)
+        for (const { machine, root } of unreadRoots()) {
+          // Two lists at the same root: read once.
+          if (folderOf(machine, root) === undefined) void loadFolder(machine, root)
+        }
       },
       { immediate: true },
     )
-    // The root once read, whoever read it (also Retry, or the machine back): its spelling on the
+    // A root once read, whoever read it (also Retry, or the machine back): its spelling on the
     // machine replaces the one asked for (`~` becomes the home folder).
     watch(
+      () =>
+        rootsToSettle()
+          .map(({ pane, path }) => `${pane.id}\u0000${path}`)
+          .join('\u0001'),
       () => {
-        const loc = panelState.location
-        if (!loc) return null
-        const state = folderOf(loc.machine, loc.root)
-        return state?.status === 'ready' && state.path !== loc.root ? state.path : null
-      },
-      (path) => {
-        if (path !== null) settleRoot(path)
+        // Worked out before any is settled: settling one list's root moves the folder read, which
+        // another list at the same root then no longer finds under the old spelling.
+        for (const { pane, path } of rootsToSettle()) settleRoot(pane, path)
       },
       { immediate: true },
     )

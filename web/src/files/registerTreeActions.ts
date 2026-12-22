@@ -9,7 +9,7 @@ import { downloadUrl } from './api'
 import { deleteItems } from './deleteItems'
 import { addPanelFooter } from './footer'
 import { downloadMany, filesManage } from './manage'
-import { setRoot } from './panel'
+import { panes, setRoot } from './panes'
 import {
   registerRowAction,
   registerTopAction,
@@ -89,7 +89,7 @@ registerRowAction({
   order: 90,
   mutates: false,
   when: (row) => row.dir,
-  run: (rows) => setRoot(rows[0]!.path),
+  run: (rows) => setRoot(panes.main, rows[0]!.path),
 })
 
 // Touch has no Ctrl or Shift: selecting starts from a row's menu.

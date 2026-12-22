@@ -5,6 +5,7 @@
 import { ref } from 'vue'
 import { texts } from '../../texts'
 import { setRightDrawer, ui } from '../../ui'
+import { panes } from '../../files/panes'
 import { RIGHT_PANEL_WIDTH, rightPanel } from '../../workspace/layout'
 import FilePanel from '../files/FilePanel.vue'
 import Icon from '../ui/Icon.vue'
@@ -73,7 +74,7 @@ function onResizeKey(e: KeyboardEvent) {
         <Icon name="close" />
       </button>
     </div>
-    <FilePanel />
+    <FilePanel :pane="panes.main" />
     <div
       role="separator"
       aria-orientation="vertical"

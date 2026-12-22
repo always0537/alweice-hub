@@ -7,7 +7,7 @@ import FileNotice from '../src/components/files/FileNotice.vue'
 import FilePanel from '../src/components/files/FilePanel.vue'
 import { addPanelFooter, panelFooter } from '../src/files/footer'
 import { hideNotice, notify } from '../src/files/notice'
-import { panelState } from '../src/files/panel'
+import { panes } from '../src/files/panes'
 import { resetTree } from '../src/files/tree'
 import { session } from '../src/session'
 import { useFakeCore } from './harness'
@@ -166,7 +166,7 @@ describe('the bottom of the files panel', () => {
   afterEach(() => {
     panel?.unmount()
     panel = null
-    panelState.location = null
+    panes.main.location = null
     panelFooter.splice(0)
     resetTree()
   })
@@ -179,9 +179,9 @@ describe('the bottom of the files panel', () => {
     addPanelFooter('bar', 10, part('bar'))
     addPanelFooter('paste', 20, part('paste'))
     addPanelFooter('bar', 10, part('bar'))
-    panelState.location = { machine: 'local', root: '/w', expanded: [] }
+    panes.main.location = { machine: 'local', root: '/w', expanded: [] }
     notify({ action: 'Copied', items: items('a') })
-    panel = mount(FilePanel, { attachTo: document.body })
+    panel = mount(FilePanel, { props: { pane: panes.main }, attachTo: document.body })
     await flushPromises()
     const root = panel.find('[data-test=file-panel]').element
     const tree = panel.find('[data-test=tree]').element

@@ -11,7 +11,8 @@ import type { MachineId } from '../../api'
 import { filesSupport } from '../../files/api'
 import { isCut } from '../../files/clipboard'
 import { filesManage } from '../../files/manage'
-import { panelReady, panelState, toggleExpanded } from '../../files/panel'
+import { panelReady } from '../../files/panel'
+import { MAIN, panelState, toggleExpanded, usePane } from '../../files/panes'
 import { parentOf, pathKey } from '../../files/path'
 import { folderOf, loadFolder, loadMore, type TreeRow } from '../../files/tree'
 import {
@@ -40,6 +41,8 @@ const { rows: given, machine, stale } = defineProps<{
   /** The machine is offline or does not match: what was read stays, greyed, nothing to press. */
   stale: boolean
 }>()
+
+const pane = usePane()
 
 /** Where a new folder's name is typed: the first row of the folder it goes in. */
 type InputRow = { kind: 'input'; key: string; folder: string; depth: number }
@@ -109,6 +112,7 @@ function scrollTo(top: number) {
 
 function onScroll() {
   scrollTop.value = treeEl.value?.scrollTop ?? 0
+  pane.scrollTop = scrollTop.value
 }
 
 /** Scrolls just enough for row `i` to be in view. */
@@ -243,7 +247,7 @@ function activate(row: EntryRow) {
   if (stale) return
   menu.value?.close(false)
   focusOn(row, rows.value.indexOf(row))
-  if (row.dir) toggleExpanded(row.path)
+  if (row.dir) toggleExpanded(pane, row.path)
   else openFile(machine, row.path)
 }
 
@@ -310,14 +314,14 @@ function onKey(e: KeyboardEvent) {
       break
     case 'ArrowRight':
       if (row.dir && !row.expanded) {
-        if (!stale) toggleExpanded(row.path)
+        if (!stale) toggleExpanded(pane, row.path)
       } else if (row.dir && rows.value[i + 1]?.depth === row.depth + 1) {
         to = nextEntry(i, 1)
       }
       break
     case 'ArrowLeft':
       if (row.dir && row.expanded) {
-        if (!stale) toggleExpanded(row.path)
+        if (!stale) toggleExpanded(pane, row.path)
       } else {
         for (let j = i - 1; j >= 0; j--) {
           const r = rows.value[j]
@@ -409,7 +413,7 @@ watch(
 )
 
 watch(
-  () => panelState.location && `${panelState.location.machine}\u0000${panelState.location.root}`,
+  () => pane.location && `${pane.location.machine}\u0000${pane.location.root}`,
   () => {
     scrollTo(0)
     focusKey.value = null
@@ -418,19 +422,20 @@ watch(
   },
 )
 
-// A file marked comes into view once its row is there; not again as rows come above it.
+/** The file marked, when this list is the one that scrolls to it. */
+const toShow = computed(() => {
+  const r = panelState.revealed
+  return r !== null && (r.scrollIn ?? MAIN) === pane.id ? r : null
+})
+// It comes into view once its row is there; not again as rows come above it.
 const revealedAt = computed(() =>
   revealedKey.value === null ? -1 : rows.value.findIndex((r) => r.key === revealedKey.value),
 )
-watch(
-  () => `${revealedKey.value}\u0000${revealedAt.value >= 0}`,
-  () => {
-    if (revealedAt.value >= 0) bringIntoView(revealedAt.value)
-  },
-)
-onMounted(() => {
-  if (revealedAt.value >= 0) bringIntoView(revealedAt.value)
-})
+function showRevealed() {
+  if (toShow.value !== null && revealedAt.value >= 0) bringIntoView(revealedAt.value)
+}
+watch([toShow, () => revealedAt.value >= 0], showRevealed)
+onMounted(showRevealed)
 
 const actionShown = () =>
   touchPrimary()
@@ -463,7 +468,7 @@ const dropKey = ref<string | null>(null)
  * folder a file row is in, the root anywhere else in the tree.
  */
 function dropFolderOf(e: DragEvent): { path: string; row: EntryRow | null } | null {
-  const loc = panelState.location
+  const loc = pane.location
   if (!loc || loc.machine !== machine) return null
   const el = e.target instanceof Element ? e.target.closest('[data-test=tree-row]') : null
   const row = el ? rows.value[Number((el as HTMLElement).dataset.index)] : undefined
@@ -569,7 +574,7 @@ function onMenuClosed(refocus: boolean) {
 }
 
 const rootDrop = computed(() => {
-  const loc = panelState.location
+  const loc = pane.location
   return loc !== null && dropKey.value !== null && dropKey.value === pathKey(machine, loc.root)
 })
 </script>

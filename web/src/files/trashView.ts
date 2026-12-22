@@ -5,17 +5,17 @@
 import { effectScope, reactive, watch, type EffectScope } from 'vue'
 import { lockState } from '../lock'
 import { session } from '../session'
-import { moveCount, panelState } from './panel'
+import { panes } from './panes'
 
 export const trashView = reactive({ open: false })
 
 /** What had the focus when the view opened, to give it back on the way out. */
 let returnTo: HTMLElement | null = null
-/** `moveCount` when the view opened. */
+/** The list's `moves` when the view opened. */
 let openedAt = 0
 
 export function openTrash(): void {
-  openedAt = moveCount()
+  openedAt = panes.main.moves
   const el = document.activeElement
   returnTo = el instanceof HTMLElement && el !== document.body ? el : null
   trashView.open = true
@@ -35,7 +35,7 @@ export function focusBefore(): HTMLElement | null {
 let scope: EffectScope | null = null
 
 const keyOf = () => {
-  const loc = panelState.location
+  const loc = panes.main.location
   return loc && `${loc.machine}\u0000${loc.root}`
 }
 
@@ -46,16 +46,16 @@ export function startTrashView(): void {
   returnTo = null
   scope = effectScope()
   scope.run(() => {
-    // A move (`moveCount`) to another machine or root leaves. The tree closing a folder found gone
+    // A move (`moves`) to another machine or root leaves. The tree closing a folder found gone
     // is a move that keeps the root, and the root read as the machine spells it, or renamed in
     // the Hub, is no move: the view stays for both. Places picking the root shown leaves too, but
     // from Places itself.
     let shown = keyOf()
     watch(
-      () => [panelState.location, keyOf()] as const,
+      () => [panes.main.location, keyOf()] as const,
       ([, key]) => {
-        const moved = moveCount() !== openedAt
-        openedAt = moveCount()
+        const moved = panes.main.moves !== openedAt
+        openedAt = panes.main.moves
         if (moved && key !== shown) closeTrash()
         shown = key
       },

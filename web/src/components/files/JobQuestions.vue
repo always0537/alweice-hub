@@ -9,13 +9,14 @@ import { askConflicts } from '../../files/conflicts'
 import { answerJob, cancelJob, type Job, jobs, refreshJobs } from '../../files/jobs'
 import { filesManage } from '../../files/manage'
 import { notify } from '../../files/notice'
-import { panelReady, panelState } from '../../files/panel'
+import { panelReady } from '../../files/panel'
+import { panes } from '../../files/panes'
 import { baseName } from '../../files/path'
 import { texts } from '../../texts'
 import { rightPanelShown } from '../../workspace/layout'
 
 const machine = computed<MachineId | null>(() => {
-  const m = panelState.location?.machine ?? null
+  const m = panes.main.location?.machine ?? null
   if (m === null || !rightPanelShown.value || !panelReady()) return null
   return filesManage(m) === 'ok' ? m : null
 })

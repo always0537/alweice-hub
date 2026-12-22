@@ -12,7 +12,7 @@ import { askConflicts, resetConflicts, type ConflictQuestion } from '../src/file
 import { type Job, resetJobs } from '../src/files/jobs'
 import { restoreAsking } from '../src/files/manage'
 import { hideNotice } from '../src/files/notice'
-import { panelState } from '../src/files/panel'
+import { panes } from '../src/files/panes'
 import { machinesState } from '../src/machines'
 import { session } from '../src/session'
 import { closeRightPanel, openRightPanel, resetRightPanel } from '../src/workspace/layout'
@@ -41,7 +41,7 @@ afterEach(() => {
   hideNotice()
   stopEvents()
   closeRightPanel()
-  panelState.location = null
+  panes.main.location = null
   machinesState.list = []
 })
 
@@ -185,7 +185,7 @@ describe('JobQuestions', () => {
 
   beforeEach(() => {
     machinesState.list = [m1]
-    panelState.location = { machine: 'm1', root: '/w', expanded: [] }
+    panes.main.location = { machine: 'm1', root: '/w', expanded: [] }
     openRightPanel()
     startEvents(0, 'R0')
     lastSocket().serverOpen()

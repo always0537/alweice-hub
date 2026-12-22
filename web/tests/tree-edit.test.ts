@@ -2,7 +2,7 @@
 // core's reasons beside the field, Escape, and a Windows rename that changes only case
 // (V8–V11a).
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { panelState } from '../src/files/panel'
+import { panes } from '../src/files/panes'
 import { resetTree } from '../src/files/tree'
 import { clearSelection, provideConfirmWorkFolders, selection } from '../src/files/treeActions'
 import { treeEdit } from '../src/files/treeEdit'
@@ -327,7 +327,7 @@ describe('a Windows rename of case only (V11a)', () => {
     expect(sent(RENAME)).toEqual([{ path: 'C:\\w\\Foo', name: 'foo' }])
     expect(names()).toEqual(['foo', 'x.txt'])
     expect(rowOf('C:\\w\\foo\\x.txt').attributes('data-path')).toBe('C:\\w\\foo\\x.txt')
-    expect(panelState.location?.expanded).toEqual(['C:\\w\\foo'])
+    expect(panes.main.location?.expanded).toEqual(['C:\\w\\foo'])
     expect(activeTab.value).toEqual({ kind: 'file', machine: 'local', path: 'C:\\w\\foo\\x.txt' })
     expect(listed(LIST('C:\\w\\Foo'))).toBe(1)
     expect(listed(LIST('C:\\w\\foo'))).toBe(0)

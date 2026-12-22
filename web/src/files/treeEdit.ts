@@ -6,7 +6,8 @@ import { reactive, watch } from 'vue'
 import { ApiError, type MachineId, Unreachable } from '../api'
 import { texts } from '../texts'
 import { mkdir, rename, retargetPath } from './manage'
-import { panelReady, panelState, toggleExpanded } from './panel'
+import { panelReady } from './panel'
+import { panes, toggleExpanded } from './panes'
 import { parentOf, pathKey } from './path'
 import { refreshFolder } from './tree'
 import { confirmWorkFolders, retargetSelection, type EntryRow } from './treeActions'
@@ -27,7 +28,7 @@ export const treeEdit = reactive({
 // what it was opened in.
 watch(
   () => {
-    const loc = panelState.location
+    const loc = panes.main.location
     return loc && panelReady() ? pathKey(loc.machine, loc.root) : null
   },
   () => {
@@ -41,9 +42,9 @@ watch(
 export function startNewFolder(m: MachineId, folder: string, root: boolean): void {
   treeEdit.edit = { kind: 'new', machine: m, folder, root, error: null }
   treeEdit.busy = false
-  const loc = panelState.location
+  const loc = panes.main.location
   if (root || !loc) return
-  if (!loc.expanded.some((e) => pathKey(m, e) === pathKey(m, folder))) toggleExpanded(folder)
+  if (!loc.expanded.some((e) => pathKey(m, e) === pathKey(m, folder))) toggleExpanded(panes.main, folder)
 }
 
 export function startRename(m: MachineId, row: EntryRow): void {

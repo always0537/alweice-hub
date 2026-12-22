@@ -6,7 +6,7 @@
 import { computed } from 'vue'
 import type { MachineId } from '../../api'
 import { filesManage } from '../../files/manage'
-import { panelState } from '../../files/panel'
+import { usePane } from '../../files/panes'
 import { closeTransfers } from '../../files/transfersView'
 import { folderOf } from '../../files/tree'
 import { contextOf, registeredTopActions, type TopAction } from '../../files/treeActions'
@@ -18,8 +18,9 @@ import TopActionMore from './TopActionMore.vue'
 
 const { machine } = defineProps<{ machine: MachineId }>()
 
+const pane = usePane()
 const root = computed(() => {
-  const loc = panelState.location
+  const loc = pane.location
   return loc && loc.machine === machine ? loc.root : null
 })
 const manage = computed(() => filesManage(machine))

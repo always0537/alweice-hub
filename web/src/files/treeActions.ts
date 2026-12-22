@@ -5,7 +5,8 @@
 import { computed, reactive, ref, shallowReactive, watch, type Ref } from 'vue'
 import { ApiError, type MachineId, Unreachable } from '../api'
 import { filesManage } from './manage'
-import { panelReady, panelState } from './panel'
+import { panelReady } from './panel'
+import { panes } from './panes'
 import { baseName, movedPath, pathKey } from './path'
 import { folderOf, type TreeRow } from './tree'
 
@@ -249,7 +250,7 @@ export async function runAction(action: RowAction, rows: EntryRow[], ctx: RowCon
 // signing out or locking ends it.
 watch(
   () => {
-    const loc = panelState.location
+    const loc = panes.main.location
     return [loc?.machine ?? null, loc ? pathKey(loc.machine, loc.root) : null, panelReady()] as const
   },
   ([m, root, ready], [, rootBefore]) => {

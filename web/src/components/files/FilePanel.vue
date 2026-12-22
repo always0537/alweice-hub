@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// What the files panel holds (PRD-37 C5): the bar at its top, a notice when the machine cannot
+// One file list of the files panel (PRD-37 C5, PRD-43): the bar at its top, a notice when the machine cannot
 // be read or the root cannot be opened, the tree, the one part that scrolls, and the bottom
 // (PRD-38: bars added by later parts, the result of a change). The notices sit outside the tree:
 // one coming or going changes the tree's height, never its scroll position. The questions about
@@ -18,7 +18,8 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { filesSupport, type StatItem } from '../../files/api'
-import { panelReady, panelState, toggleExpanded } from '../../files/panel'
+import { panelReady } from '../../files/panel'
+import { type Pane, providePane, toggleExpanded } from '../../files/panes'
 import { transfersView } from '../../files/transfersView'
 import { trashView } from '../../files/trashView'
 import { joinPath, parentOf, pathKey } from '../../files/path'
@@ -50,7 +51,10 @@ import PanelFooter from './PanelFooter.vue'
 import TransfersView from './TransfersView.vue'
 import TrashView from './TrashView.vue'
 
-const loc = computed(() => panelState.location)
+const { pane } = defineProps<{ pane: Pane }>()
+providePane(pane)
+
+const loc = computed(() => pane.location)
 const machine = computed(() => loc.value?.machine ?? 'local')
 const view = computed(() => (machine.value === 'local' ? null : machineOf(machine.value)))
 const name = computed(() => view.value?.name ?? machine.value)
@@ -222,7 +226,7 @@ function forgetGone(m: MachineId, path: string) {
   for (const e of l.expanded) {
     const parent = parentOf(m, e)
     if (parent === null || pathKey(m, parent) !== key || there.has(pathKey(m, e))) continue
-    if (panelState.location?.expanded.includes(e)) toggleExpanded(e)
+    if (pane.location?.expanded.includes(e)) toggleExpanded(pane, e)
   }
 }
 

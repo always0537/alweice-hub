@@ -6,7 +6,7 @@
 import { computed, ref, watch } from 'vue'
 import { ApiError, Unreachable } from '../../api'
 import { listDir, statPaths } from '../../files/api'
-import { goUp, moveCount, panelState, reveal, setMachine, setRoot } from '../../files/panel'
+import { goUp, reveal, setMachine, setRoot, usePane } from '../../files/panes'
 import { parentOf } from '../../files/path'
 import { closeTransfers } from '../../files/transfersView'
 import { folderOf } from '../../files/tree'
@@ -22,7 +22,8 @@ import TransfersButton from './TransfersButton.vue'
 
 const emit = defineEmits<{ fail: [message: string | null] }>()
 
-const loc = computed(() => panelState.location)
+const pane = usePane()
+const loc = computed(() => pane.location)
 const machine = computed(() => loc.value?.machine ?? 'local')
 
 const options = computed<SelectOption[]>(() =>
@@ -47,19 +48,19 @@ const picked = computed({
   set: (id: string) => {
     if (id !== machine.value || !loc.value) {
       closeTransfers()
-      setMachine(id)
+      setMachine(pane, id)
     }
   },
 })
 
 function goUpTo(parent: string) {
   closeTransfers()
-  goUp(parent)
+  goUp(pane, parent)
 }
 
 function pickDrive(r: string) {
   closeTransfers()
-  setRoot(r, false)
+  setRoot(pane, r, false)
 }
 
 /** The root as read: its folder, or an error reading it. */
@@ -85,12 +86,12 @@ const drives = computed(() =>
 const typed = ref(loc.value?.root ?? '')
 // Moved, the field shows the new root. The root read as the machine spells it (`~` becoming the
 // home folder) is no move: it replaces only the root shown, not what is being typed.
-let shownAt = moveCount()
+let shownAt = pane.moves
 watch(
   () => loc.value && `${loc.value.machine}\u0000${loc.value.root}`,
   (_, before) => {
-    const moved = moveCount() !== shownAt
-    shownAt = moveCount()
+    const moved = pane.moves !== shownAt
+    shownAt = pane.moves
     const was = before?.split('\u0000')[1]
     if (moved || typed.value === was) typed.value = loc.value?.root ?? ''
   },
@@ -106,22 +107,22 @@ async function go() {
   if (!text || !l) return
   const m = l.machine
   const mine = ++generation
-  const moves = moveCount()
-  const stale = () => mine !== generation || moveCount() !== moves
+  const moves = pane.moves
+  const stale = () => mine !== generation || pane.moves !== moves
   try {
     const [item] = await statPaths(m, [text])
     if (stale() || !item) return
     if (item.kind === 'dir') {
       emit('fail', null)
       closeTransfers()
-      setRoot(item.path)
+      setRoot(pane, item.path)
       return
     }
     if (item.kind === 'file') {
       emit('fail', null)
       closeTransfers()
-      setRoot(parentOf(m, item.path) ?? item.path)
-      reveal(m, item.path)
+      setRoot(pane, parentOf(m, item.path) ?? item.path)
+      reveal(m, item.path, pane.id)
       openFile(m, item.path)
       return
     }
@@ -130,7 +131,7 @@ async function go() {
     if (stale()) return
     emit('fail', null)
     closeTransfers()
-    setRoot(page.path)
+    setRoot(pane, page.path)
   } catch (e) {
     if (stale()) return
     // Can't reach the core: the app says so.
@@ -147,7 +148,7 @@ const iconBtn =
   <div class="flex shrink-0 flex-col gap-2 border-b border-line p-2">
     <div class="flex min-w-0 items-center gap-1.5">
       <span id="panel-machine-label" class="sr-only">{{ texts.panelMachine }}</span>
-      <div class="min-w-0 flex-1">
+      <div class="min-w-0 flex-1" data-test="panel-machine">
         <Select
           id="panel-machine"
           v-model="picked"
