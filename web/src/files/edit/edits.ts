@@ -19,6 +19,7 @@ import {
   entries,
   type Entry,
   findEntry,
+  hasNoWords,
   isKept,
   refresh,
   showDraft,
@@ -35,6 +36,7 @@ import {
   retrySave,
   saveAgain,
   saveLeaving,
+  saveTo,
   stopTimer,
   theirs,
   typed,
@@ -229,14 +231,54 @@ export function stuckOn(m: MachineId): number {
   return [...entries.values()].filter((e) => e.machine === m && e.doc.stuck).length
 }
 
+interface Moving {
+  key: string
+  e: Entry
+  path: string
+  /** Has the path already, and words of the user: of a file deleted before. */
+  inTheWay: Entry | null
+}
+
+function movingOf(m: MachineId, from: string, to: string): Moving[] {
+  const newPath = (e: Entry) => (e.machine === m ? movedPath(m, e.path, from, to) : null)
+  return [...entries].flatMap(([key, e]) => {
+    const path = newPath(e)
+    if (path === null) return []
+    const there = findEntry(m, path)
+    const inTheWay = there && newPath(there) === null && hasOwnWords(there) ? there : null
+    return [{ key, e, path, inTheWay }]
+  })
+}
+const isHidden = (e: Entry) => e.draft !== null || e.heldBack
+const hasOwnWords = (e: Entry) => isHidden(e) || (unsaved(e) && !hasNoWords(e))
+
+/**
+ * Before `retargetEdits`: where a file goes to a path that has unsaved words of a deleted one,
+ * saves its own, so that those can stay.
+ */
+export async function saveBeforeRetarget(m: MachineId, from: string, to: string): Promise<void> {
+  await Promise.all(
+    [...entries.values()].filter((e) => e.machine === m && e.finding).map((e) => e.found),
+  )
+  await Promise.all(
+    movingOf(m, from, to).map(({ e, path, inTheWay }) => (inTheWay ? saveTo(e, path) : null)),
+  )
+}
+
 /**
  * Everything open under `from` on machine `m` goes on under `to`, with what is unsaved and its
  * undo history. Called before the tabs change, or their files would count as closed.
+ *
+ * One with nothing unsaved gives way to the unsaved words of a deleted file at its new path: they
+ * go on, and the file there now is one that others changed.
  */
 export function retargetEdits(m: MachineId, from: string, to: string): void {
-  const moving = [...entries].flatMap(([key, e]) => {
-    const path = e.machine === m ? movedPath(m, e.path, from, to) : null
-    return path === null ? [] : [{ key, e, path }]
+  const moving = movingOf(m, from, to).filter(({ e, inTheWay }) => {
+    if (inTheWay === null || unsaved(e) || isHidden(e)) return true
+    drop(e)
+    inTheWay.ask = true
+    look(inTheWay)
+    return false
   })
   // Not opened yet, there may still be a draft of them.
   for (const t of tabs.value) {

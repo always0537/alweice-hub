@@ -698,7 +698,14 @@ async function moveLeft(m: MachineId, from: string, to: string): Promise<void> {
           const draft = got.result as Stored
           if (key[0] === me && !isSettled(draft)) return
           store.delete(key)
-          store.put(draft, [key[0], m, path] satisfies Key)
+          const target: Key = [key[0], m, path]
+          const there = store.get(target)
+          there.onsuccess = () => {
+            const words = there.result as Stored | undefined
+            // One without words does not take the place of those of a file deleted there.
+            if (isSettled(draft) && words && !isSettled(words)) return
+            store.put(draft, target)
+          }
         }
       }
     }

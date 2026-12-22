@@ -172,6 +172,23 @@ export async function flush(e: Entry): Promise<boolean> {
   return !unsaved(e)
 }
 
+/**
+ * Saves what is unsaved to `path`, where the file is by now: before `e` itself goes there, as
+ * another file's words still have that path. Whether nothing is left to save.
+ */
+export async function saveTo(e: Entry, path: string): Promise<boolean> {
+  while (isKept(e) && unsaved(e)) {
+    if (e.running) {
+      await e.running
+      continue
+    }
+    // That it is gone from the path it had says nothing.
+    if (!canWrite(e) || e.doc.readonly !== null || e.theirs !== null) return false
+    if ((await exclusive(e, () => send(e, planOf(e), { path }))) !== null) return false
+  }
+  return true
+}
+
 /** The page is going away or about to lock: what is not saved goes now. */
 export function saveLeaving(e: Entry): void {
   if (!unsaved(e)) return
@@ -189,7 +206,7 @@ async function save(e: Entry, leaving = false, convert = false): Promise<boolean
 async function send(
   e: Entry,
   plan: Plan,
-  { leaving = false, convert = false } = {},
+  { leaving = false, convert = false, path }: { leaving?: boolean; convert?: boolean; path?: string } = {},
 ): Promise<unknown> {
   stopTimer(e)
   const doc = e.doc.state!.doc
@@ -202,7 +219,7 @@ async function send(
   e.sents = [...e.sents.filter((s) => !s.doc.eq(doc)), sent]
   refresh(e)
   const body: SaveBody = {
-    path: e.path,
+    path: path ?? e.path,
     base: plan.base,
     encoding: plan.encoding,
     eol: plan.eol,
@@ -222,7 +239,7 @@ async function send(
     } catch (error) {
       if (!isKept(e)) return error
       // Renamed in the Hub while the save was on its way.
-      if (codeOf(error) === 'ITEM_GONE' && body.path !== e.path) {
+      if (path === undefined && codeOf(error) === 'ITEM_GONE' && body.path !== e.path) {
         body.path = e.path
         continue
       }
