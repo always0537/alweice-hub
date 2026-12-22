@@ -495,17 +495,17 @@ watch(
   { flush: 'sync' },
 )
 
-/** Whether `list` had every row there was when `pane.scrollTop` was noted. */
-function isWhole(list: Row[]): boolean {
-  const loc = pane.location
-  if (!loc || list.some((r) => r.kind === 'loading')) return false
-  return [loc.root, ...loc.expanded].every((path) => {
-    const state = folderOf(machine, path)
-    if (state?.status !== 'ready') return true
-    const want = Math.min(loadedBefore(pane, pathKey(machine, path)), state.total)
-    return state.entries.length >= want
-  })
-}
+/**
+ * Whether `list` surely had every row there was when `pane.scrollTop` was noted. Told from the rows
+ * alone: the folders may have been read further since.
+ */
+const isWhole = (list: Row[]) =>
+  !list.some(
+    (r) =>
+      r.kind === 'loading' ||
+      ((r.kind === 'more' || r.kind === 'error') &&
+        loadedBefore(pane, pathKey(machine, r.folder)) > 0),
+  )
 
 // The first row fully in view keeps its place on screen as the rows change. Behind another list's
 // tab, where the user can stay long, the place to go back to moves along instead; behind another

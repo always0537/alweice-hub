@@ -8,6 +8,7 @@ import { PANES_KEY, PANES_LAST_KEY } from '../src/files/savedPanes'
 import { refreshFolder, resetTree } from '../src/files/tree'
 import { openTransfers, transfersView } from '../src/files/transfersView'
 import { openTrash } from '../src/files/trashView'
+import { lockNow } from '../src/lock'
 import { machinesState } from '../src/machines'
 import { resetSession } from '../src/session'
 import { resetSessions } from '../src/sessions'
@@ -18,6 +19,7 @@ import { give, useAnyCore } from './any-core'
 import {
   answer,
   lastSocket,
+  later,
   open,
   sessionOf,
   setScreenWidth,
@@ -219,6 +221,40 @@ describe('going between them (V3)', () => {
       expect(nameAt(top())).toBe(name)
     },
   )
+
+  it('the same row on top where the tab was left while the folders were read after a lock', async () => {
+    const PAGE = 2000
+    const big = Array.from({ length: 2100 }, (_, i) => file(`b${i}`))
+    const part = (offset: number) => {
+      const p = page('/w/x/a', big.slice(offset, offset + PAGE), { parent: '/w/x' })
+      return { ...p, body: { ...p.body, total: big.length, offset } }
+    }
+    for (const offset of [0, PAGE]) give(LIST('/w/x/a', offset), part(offset))
+    answer('POST /api/unlock', { status: 204 })
+    await start()
+    const [p1] = (await add('/w/x')) as [string]
+    toggleExpanded(panes.extra[0]!, '/w/x/a')
+    await settle()
+    await scrollTree(p1, (PAGE - 5) * 28)
+    // `f10`, below the folder and its 2100 files.
+    const top = (1 + 2100 + 10) * 28
+    await scrollTree(p1, top)
+    const second = later()
+    give(LIST('/w/x/a', PAGE), second.reply)
+
+    lockNow()
+    await settle()
+    await wrapper.get('[data-test=lock-password]').setValue('pw')
+    await wrapper.get('[data-test=lock-screen] form').trigger('submit')
+    await settle()
+    expect(shown()).toEqual([p1])
+    await go(MAIN)
+    second.give(part(PAGE))
+    await settle()
+    await go(p1)
+    expect(treeOf(p1).scrollTop).toBe(top)
+    expect(listOf(p1).get('[data-index="2111"] [data-test=tree-name]').text()).toBe('f10')
+  })
 
   it('Recently deleted too, also with an item more in it meanwhile', async () => {
     const items = (n: number) => ({
