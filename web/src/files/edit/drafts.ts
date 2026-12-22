@@ -14,7 +14,7 @@ import { effectScope, type EffectScope, onScopeDispose, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { machinesState } from '../../machines'
 import { tabs } from '../../workspace/tabs'
-import { pathKey } from '../path'
+import { movedPath, pathKey } from '../path'
 import { type Draft, type DraftHooks, restoreEdit, setDraftHooks, setKept } from './draftHooks'
 import { editOf } from './edits'
 
@@ -25,6 +25,8 @@ const PAUSE_MS = 300
 /** The longest base (in UTF-16 code units) kept with the first words; a longer one waits. */
 const BASE_LENGTH = 1024 * 1024
 const BASE_MS = 3000
+/** How long opening the database may take before files go on without it. */
+const OPEN_MS = 3000
 /** The sessionStorage key of this window's id. */
 const WINDOW_KEY = 'alweice-window'
 const CHANNEL = 'alweice-edits'
@@ -188,31 +190,56 @@ function knowMe(): Promise<void> {
 type Use = (db: IDBDatabase | null) => void
 
 let db: IDBDatabase | null = null
-/** Who waits for the database while it opens; `null` while it does not. */
-let waiting: Use[] | null = null
+/** The newest attempt to open it, until it is answered. */
+interface Opening {
+  /** Who waits for it; `null` once it took too long, and nobody waits any more. */
+  uses: Use[] | null
+  timer: ReturnType<typeof setTimeout> | undefined
+}
+let opening: Opening | null = null
 
 function close(): void {
   db?.close()
   db = null
 }
 
+/** Whoever waits goes on without the database. */
+function giveUp(o: Opening): void {
+  clearTimeout(o.timer)
+  o.timer = undefined
+  const { uses } = o
+  o.uses = null
+  for (const use of uses ?? []) use(null)
+}
+
 /** Calls `use` with the database, at once when it is open; with `null` when it cannot be had. */
 function withDb(use: Use): void {
   if (db) return use(db)
-  if (waiting) {
-    waiting.push(use)
+  if (opening?.uses) {
+    opening.uses.push(use)
     return
   }
-  const mine = [use]
-  waiting = mine
-  const opened = (got: IDBDatabase | null) => {
-    if (waiting !== mine) {
+  // It took too long before: nobody waits as long again, but it is tried again.
+  const late = opening !== null
+  if (late) use(null)
+  if (late && opening?.timer !== undefined) return
+  const o: Opening = { uses: late ? null : [use], timer: undefined }
+  opening = o
+  // A window that does not let go of its connection holds up deleting the database (signing out),
+  // and that holds up every attempt to open it, without a word.
+  o.timer = setTimeout(() => giveUp(o), OPEN_MS)
+  const end = (got: IDBDatabase | null) => {
+    // Overtaken by another attempt, or signed out since.
+    if (opening !== o) {
       got?.close()
       return
     }
-    waiting = null
+    opening = null
+    clearTimeout(o.timer)
     db = got
-    for (const u of mine) u(got)
+    if (o.uses) for (const u of o.uses) u(got)
+    // What was typed meanwhile could not be written.
+    else if (got) for (const f of files.values()) write(f)
   }
   try {
     const req = indexedDB.open(DB_NAME, 1)
@@ -227,12 +254,12 @@ function withDb(use: Use): void {
       got.onclose = () => {
         if (db === got) db = null
       }
-      opened(got)
+      end(got)
     }
-    req.onerror = () => opened(null)
+    req.onerror = () => end(null)
   } catch {
     // No IndexedDB, or the browser refuses it here.
-    opened(null)
+    end(null)
   }
 }
 
@@ -298,15 +325,15 @@ function query<T>(
 
 type Found = { key: Key; draft: Stored }
 
-/** Every record of this window. */
+/** Every record of this window; `null` when they cannot be read. */
 const readOwn = () =>
-  query<Found[]>('readonly', (store, found) => {
+  query<Found[] | null>('readonly', (store, found) => {
     const mine = IDBKeyRange.bound([me], [me, []])
     const keys = store.getAllKeys(mine)
     const drafts = store.getAll(mine)
     drafts.onsuccess = () =>
       found(keys.result.map((key, i) => ({ key: key as Key, draft: drafts.result[i] as Stored })))
-  }, [])
+  }, null)
 
 /** Calls `use` with the keys of a file's records, of any window and however its path is spelled. */
 function keysOf(store: IDBObjectStore, m: MachineId, path: string, use: (keys: Key[]) => void) {
@@ -622,23 +649,54 @@ const hooks: DraftHooks = {
       files.set(fileKey(m, to), f)
     }
     transact('readwrite', (store) => move(store, me, m, from, to))
-    const done = moveLeft(m, from, to).finally(() => moving.delete(done))
-    moving.add(done)
+    retargetDrafts(m, from, to)
   },
 }
 
 /** The renames whose records left by closed windows are not moved yet. */
 const moving = new Set<Promise<void>>()
 
-/** Moves what closed windows left of a file; those still open move their own. */
+/**
+ * `from` on machine `m` became `to`: what closed windows left of it, and of everything in it,
+ * goes along, whether or not this window has a tab of it.
+ */
+export function retargetDrafts(m: MachineId, from: string, to: string): void {
+  const done = moveLeft(m, from, to).finally(() => moving.delete(done))
+  moving.add(done)
+}
+
+/** The windows still open move their own, and this one only what is settled: that has no tab. */
 async function moveLeft(m: MachineId, from: string, to: string): Promise<void> {
-  const keys = await query<Key[]>('readonly', (store, found) => keysOf(store, m, from, found), [])
-  const others = keys.map(([id]) => id).filter((id) => id !== me)
-  const open = await Promise.all(others.map(isOpen))
-  const closed = others.filter((_, i) => !open[i])
-  if (closed.length === 0) return
+  const under = (keys: Key[]) =>
+    keys.flatMap((key) => {
+      const path = key[1] === m ? movedPath(m, key[2], from, to) : null
+      return path === null || path === key[2] ? [] : [{ key, path }]
+    })
+  const keys = await query<Key[]>('readonly', (store, found) => {
+    const req = store.getAllKeys()
+    req.onsuccess = () => found(req.result as Key[])
+  }, [])
+  const ids = [...new Set(under(keys).map(({ key }) => key[0]))]
+  if (ids.length === 0) return
+  const open = await Promise.all(ids.map((id) => id !== me && isOpen(id)))
+  const mine = new Set(ids.filter((_, i) => !open[i]))
+  for (const l of leaving) {
+    if (l.machine === m) l.path = movedPath(m, l.path, from, to) ?? l.path
+  }
   await query<null>('readwrite', (store) => {
-    for (const id of closed) move(store, id, m, from, to)
+    const req = store.getAllKeys()
+    req.onsuccess = () => {
+      for (const { key, path } of under(req.result as Key[])) {
+        if (!mine.has(key[0])) continue
+        const got = store.get(key)
+        got.onsuccess = () => {
+          const draft = got.result as Stored
+          if (key[0] === me && !isSettled(draft)) return
+          store.delete(key)
+          store.put(draft, [key[0], m, path] satisfies Key)
+        }
+      }
+    }
   }, null)
 }
 
@@ -692,6 +750,12 @@ function forgetMachines(): void {
 async function restore(): Promise<void> {
   const own = await readOwn()
   if (!on) return
+  if (own === null) {
+    // There may be some all the same. Under a new id nothing typed from now on is written over
+    // them; they are found as those of a closed window.
+    if (files.size === 0) me = newId()
+    return
+  }
   const open = new Set(
     tabs.value.flatMap((t) => (t.kind === 'file' ? [pathKey(t.machine, t.path)] : [])),
   )
@@ -754,10 +818,10 @@ function forget(): void {
   on = false
   for (const f of files.values()) stopTimers(f)
   files.clear()
-  const unopened = waiting ?? []
-  waiting = null
+  const unopened = opening
+  opening = null
   close()
-  for (const use of unopened) use(null)
+  if (unopened) giveUp(unopened)
 }
 
 /** Signed out: deletes the whole database, also what other windows kept. */

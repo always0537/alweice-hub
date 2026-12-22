@@ -690,3 +690,106 @@ describe('a machine that was removed', () => {
     expect(calls.filter((c) => c.path.includes('/files/edit'))).toEqual([])
   })
 })
+
+describe('a database that does not open', () => {
+  /** Attempts to open it are answered only from when the function returned is called. */
+  function hold(): () => void {
+    const real = indexedDB
+    const held: (() => void)[] = []
+    let on = true
+    vi.stubGlobal('indexedDB', {
+      open(name: string, version: number) {
+        if (!on) return real.open(name, version)
+        const req: Partial<Record<keyof IDBOpenDBRequest, unknown>> = {}
+        held.push(() => {
+          const r = real.open(name, version)
+          r.onupgradeneeded = () => {
+            req.result = r.result
+            ;(req.onupgradeneeded as () => void)()
+          }
+          r.onsuccess = () => {
+            req.result = r.result
+            ;(req.onsuccess as () => void)()
+          }
+        })
+        return req
+      },
+      deleteDatabase: (name: string) => real.deleteDatabase(name),
+      databases: () => real.databases(),
+    })
+    return () => {
+      on = false
+      for (const go of held) go()
+    }
+  }
+
+  it('files open after 3 seconds, and are saved; it is used once it opens', async () => {
+    const release = hold()
+    file = fakeFile(PATH, 'ab')
+    win = await openWindow(PATH)
+    void win.startEdits()
+    doc = await win.opened()
+    await wait(2999)
+    expect(doc.phase).toBe('loading')
+    await wait(1)
+    expect(doc.phase).toBe('ready')
+    typeAtEnd(doc, 'c')
+    await wait(1000)
+    expect(file.text).toBe('abc')
+    expect(doc).toMatchObject({ status: 'saved', notice: null })
+
+    // The next one does not wait as long again.
+    const other = '/w/b.txt'
+    fakeFile(other, 'x')
+    expect((await win.opened(other)).phase).toBe('ready')
+
+    file.failSaves('DISK_FULL', 507)
+    typeAtEnd(doc, 'd')
+    await wait(4000)
+    const next = { kind: 'failed', detail: 'DISK_FULL' }
+    expect(doc.notice).toEqual({ kind: 'cannot-keep', next })
+    release()
+    await arrive()
+    expect(doc.notice).toEqual(next)
+    expect(wordsOf((await only())[1])).toBe('abcd')
+
+    // None of the attempts holds up signing out.
+    win.close()
+    win.clearEditDrafts()
+    await arrive()
+    expect(await databases()).toEqual([])
+  })
+
+  it('signed out before it opened: what comes late is closed', async () => {
+    const release = hold()
+    win = await openWindow()
+    void win.startEdits()
+    await wait(4000)
+    win.clearEditDrafts()
+    release()
+    await arrive()
+    indexedDB.deleteDatabase('alweice-edits')
+    await arrive()
+    expect(await databases()).toEqual([])
+  })
+
+  it('words kept before are not written over: they are there the next time', async () => {
+    await opened()
+    file.failSaves('DISK_FULL', 507)
+    typeAtEnd(doc, 'old')
+    await wait(1000)
+    win = await win.reload(PATH)
+    const release = hold()
+    void win.startEdits()
+    doc = await win.opened()
+    await wait(200)
+    await wait(3000)
+    expect(doc.text()).toBe('ab')
+    typeAtEnd(doc, 'new')
+    await wait(1000)
+    release()
+    await arrive()
+    const words = [...(await kept()).values()].map((row) => wordsOf(row))
+    expect(words.sort()).toEqual(['abnew', 'abold'])
+  })
+})

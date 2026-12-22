@@ -421,6 +421,78 @@ describe('a file another window has unsaved words of', () => {
     })
   }
 
+  for (const [name, from, to] of [
+    ['the file', PATH, '/w/b.txt'],
+    ['a folder above it', '/w', '/v'],
+  ] as const) {
+    it(`renamed (${name}) by a window without a tab of it: taken over all the same`, async () => {
+      const one = await openWindow(PATH, '/w/s/c.txt', '/x.txt')
+      await one.start()
+      await stuck(one, 'c')
+      for (const [path, text] of [
+        ['/w/s/c.txt', 's'],
+        ['/x.txt', 'x'],
+      ] as const) {
+        fakeFile(path, text).failSaves('DISK_FULL', 507)
+        typeAtEnd(await one.opened(path), '!')
+      }
+      await wait(300)
+      one.close()
+
+      const two = await openWindow()
+      await two.start()
+      const path = to === '/v' ? '/v/a.txt' : to
+      file.move(path)
+      await two.retargetFiles('local', from, to)
+      // Opened at once, while the windows are still being asked.
+      const doc = await two.opened(path)
+      for (let i = 0; i < 3; i++) await wait(200)
+      expect(doc.text()).toBe('abc')
+      const id = idOf(one)
+      expect(await keys()).toEqual(
+        [
+          recordOf(id, path),
+          recordOf(idOf(two), path),
+          recordOf(id, to === '/v' ? '/v/s/c.txt' : '/w/s/c.txt'),
+          recordOf(id, '/x.txt'),
+        ].sort(),
+      )
+      doc.discard()
+      await wait(200)
+      expect(await keys()).toHaveLength(2)
+    })
+  }
+
+  it('given up, the page gone at once, renamed without a tab: they do not come back', async () => {
+    const { two, doc } = await takenOver()
+    doc.discard()
+    await wait(100)
+    two.close()
+    const three = await openWindow()
+    await three.start()
+    file.move('/w/b.txt')
+    await three.retargetFiles('local', PATH, '/w/b.txt')
+    const again = await three.opened('/w/b.txt')
+    for (let i = 0; i < 3; i++) await wait(200)
+    expect(again.text()).toBe('ab')
+    expect(await keys()).toEqual([])
+  })
+
+  it('nothing kept: a rename asks nobody and waits for nothing', async () => {
+    const one = await openWindow()
+    await one.retargetFiles('local', '/w', '/v')
+    await one.start()
+    const post = vi.spyOn(FakeBroadcastChannel.prototype, 'postMessage')
+    await one.retargetFiles('local', '/w', '/v')
+    await arrive()
+    expect(post).not.toHaveBeenCalled()
+    vi.stubGlobal('indexedDB', undefined)
+    const two = await openWindow()
+    await two.start()
+    await two.retargetFiles('local', '/w', '/v')
+    await arrive()
+  })
+
   it('renamed while a third window has words: what the closed one left goes along', async () => {
     const one = await openWindow(PATH)
     await one.start()

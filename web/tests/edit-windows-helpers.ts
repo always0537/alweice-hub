@@ -99,7 +99,7 @@ async function load(paths: string[]) {
   const drafts = await import('../src/files/edit/drafts')
   const hooks = await import('../src/files/edit/draftHooks')
   const edits = await import('../src/files/edit/edits')
-  const { tabs } = await import('../src/workspace/tabs')
+  const { retargetFiles, tabs } = await import('../src/workspace/tabs')
   const { session } = await import('../src/session')
   const { lockState } = await import('../src/lock')
   const { machinesState } = await import('../src/machines')
@@ -134,6 +134,7 @@ async function load(paths: string[]) {
     lockState,
     machinesState,
     watchSignIn,
+    retargetFiles,
     setTabs,
     storage: () => storage,
     /** `startEdits`, and what it asks the other windows for `ms`, until everything is settled. */
