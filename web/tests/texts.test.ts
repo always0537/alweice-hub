@@ -68,6 +68,39 @@ describe('texts', () => {
     )
   })
 
+  it('texts about edits not saved say what PRD-40 says', () => {
+    expect(texts.editChanged).toBe('This file was changed while you were editing.')
+    expect(texts.editDeleted).toBe('This file was deleted or moved while you were editing.')
+    expect(texts.editOffline('box')).toBe(
+      'box is offline. Your text is kept in this browser and will be saved when it is back.',
+    )
+    expect(texts.editNoHub).toBe(
+      "Can't reach Alweice Hub. Your text is kept in this browser and will be saved when it is back.",
+    )
+    expect(texts.editIncompatible).toBe(
+      "This machine's Alweice Hub version doesn't match this one. Your text is kept in this browser.",
+    )
+    expect(texts.editUnencodable('Big5', '😀')).toBe('Big5 can\'t store "😀".')
+    expect(texts.editFailed(texts.reasonInUse)).toBe('Could not save: in use by another program')
+    expect(texts.reasonDenied).toBe('permission denied')
+    expect(texts.reasonDiskFull).toBe('disk is full')
+    expect(texts.reasonUnknown).toBe('something went wrong')
+    expect(texts.editCannotKeep).toBe(
+      "Not saved. This browser can't keep your text, so don't close this page.",
+    )
+    expect(texts.editCompare).toBe('Compare')
+    expect(texts.editBack).toBe('Back to editing')
+    expect(texts.editMine).toBe('Mine')
+    expect(texts.editOnDisk).toBe('On disk')
+    expect(texts.editMoreLines(3)).toBe('3 more lines')
+    expect(texts.editKeepMine).toBe('Keep mine')
+    expect(texts.editUseTheirs).toBe('Use theirs')
+    expect(texts.editSaveAgain).toBe('Save it again')
+    expect(texts.editDiscard).toBe('Discard')
+    expect(texts.editConvert).toBe('Convert to UTF-8')
+    expect(texts.tryAgain).toBe('Try again')
+  })
+
   it('new texts say what PRD-07 says', () => {
     const plain = {
       untitledConversation: 'New conversation',
