@@ -586,6 +586,23 @@ describe('the address', () => {
     expect(shown()).toEqual(['S1* S2', '[S3 S4 /w/a.md*]'])
   })
 
+  it('back from a line of a file goes to that file, also from one without an address', async () => {
+    answer(LINK, code('c1'), { status: 403, body: { error: { code: 'NO', message: 'no' } } })
+    await opened('S1')
+    openFile('local', '/w/a.md')
+    await settle()
+    openFile('local', '/w/a.md', 2)
+    await settle()
+    openFile('local', '/w/b.md')
+    await settle()
+    expect(active()).toBe('/w/b.md')
+    expect(address()).toBe('/files/c1?line=2')
+    router.back()
+    await settle()
+    expect(address()).toBe('/files/c1')
+    expect(active()).toBe('/w/a.md')
+  })
+
   it('with some of its query taken away, takes no tab back', async () => {
     await two()
     await go('/sessions/S4?from=notification')

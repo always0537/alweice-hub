@@ -762,11 +762,15 @@ function presence(t: Tab): string {
   return t.kind === 'session' && sessionsOf(t.machine).sessions === null ? 'unknown' : 'there'
 }
 
-/** `to` is `from` with some of its query taken away: whoever did that did not go anywhere. */
+/**
+ * `to` is `from` with some of its query taken away: whoever did that did not go anywhere. Not the
+ * line: that is another place in the file, as going back from it.
+ */
 function isStripped(from: RouteLocationNormalizedLoaded, to: RouteLocationNormalizedLoaded): boolean {
   const left = Object.keys(to.query)
   return (
     from.path === to.path &&
+    from.query.line === to.query.line &&
     left.length < Object.keys(from.query).length &&
     left.every((k) => to.query[k] === from.query[k])
   )
