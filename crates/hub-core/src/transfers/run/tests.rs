@@ -1189,6 +1189,61 @@ async fn a_running_transfer_has_a_speed_after_2_seconds() {
     assert_eq!(to_end(h).await.0, EndState::Done);
 }
 
+#[tokio::test(start_paused = true)]
+async fn bytes_that_arrive_are_told_within_2_seconds() {
+    const SIZE: u64 = 12 * MIB;
+    const LIMIT: Duration = Duration::from_secs(2);
+    let s = setup("copy", None, vec![dir(""), file("big", SIZE)]).await;
+    // Held once all bytes are sent, so the last of them must be told before the end tells them.
+    let gate = Arc::new(Semaphore::new(0));
+    let held = gate.clone();
+    s.fake.hook(move |call| match call {
+        "read /x/src/big@0" => Some(Act::Slow(Duration::from_millis(700))),
+        "finish 1 file" => Some(Act::Hold(held.clone())),
+        _ => None,
+    });
+    let mut h = start(&s);
+    let mut arrived: Vec<(tokio::time::Instant, u64)> = Vec::new();
+    // What a reader of the transfer sees at each `Progress`.
+    let mut told: Vec<(tokio::time::Instant, u64)> = Vec::new();
+    loop {
+        tokio::select! {
+            e = h.events.recv() => match e.unwrap() {
+                RunEvent::Progress => {
+                    let at = tokio::time::Instant::now();
+                    told.push((at, transfer(&s.db).await.done_bytes as u64));
+                }
+                RunEvent::Ended(end) => {
+                    assert_eq!(end, EndState::Done);
+                    break;
+                }
+                _ => {}
+            },
+            _ = tokio::time::sleep(Duration::from_millis(10)) => {
+                let now = tokio::time::Instant::now();
+                let bytes = h.shared.progress().1;
+                match arrived.last() {
+                    Some((at, last)) if *last == bytes => {
+                        if bytes == SIZE && now - *at > LIMIT {
+                            gate.add_permits(1);
+                        }
+                    }
+                    _ => arrived.push((now, bytes)),
+                }
+            }
+        }
+    }
+    arrived.retain(|(_, bytes)| *bytes > 0);
+    assert_eq!(arrived.len() as u64, SIZE / MIB, "{arrived:?}");
+    for (at, bytes) in arrived {
+        assert!(
+            told.iter()
+                .any(|(when, seen)| *when >= at && *when - at <= LIMIT && *seen >= bytes),
+            "{bytes} at {at:?}: {told:?}"
+        );
+    }
+}
+
 // ---- V7: a file that keeps breaking off waits for its machine ----
 
 fn interrupted() -> Act {
@@ -1318,6 +1373,42 @@ async fn an_original_in_use_stays_and_its_file_failed() {
     assert_eq!(transfer(&s.db).await.failed, 1);
     // Y has every file.
     assert_eq!(s.fake.y.lock().unwrap().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_original_whose_copy_failed_stays() {
+    let s = setup("move", None, three_files()).await;
+    s.fake.hook(|call| match call {
+        "put_small 2" => Some(fail_with("DISK_FULL")),
+        // What X answers while `b` is still in the top.
+        c if c.starts_with("trash \"\"") => Some(fail_with("NOT_EMPTY")),
+        _ => None,
+    });
+    assert_eq!(run(&s).await, EndState::Partial);
+    let trashed: Vec<String> = s
+        .fake
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("trash"))
+        .collect();
+    assert_eq!(
+        trashed,
+        vec![
+            "trash \"a\" entry=None forever=false",
+            "trash \"c\" entry=Some(\"E1\") forever=false",
+            "trash \"\" entry=Some(\"E1\") forever=false",
+        ]
+    );
+    assert_eq!(
+        items(&s.db).await,
+        vec![
+            ("done".into(), None),
+            ("done".into(), None),
+            ("failed".into(), Some("DISK_FULL".into())),
+            ("done".into(), None),
+        ]
+    );
+    assert_eq!(transfer(&s.db).await.failed, 1);
 }
 
 #[tokio::test(start_paused = true)]
