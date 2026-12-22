@@ -36,7 +36,18 @@ export const canAsk = (e: Entry) =>
  * did not answer the last time.
  */
 export function look(e: Entry, again = false): void {
-  if (!isKept(e) || e.finding || e.asking !== null || e.running || !canAsk(e)) return
+  if (!isKept(e) || e.finding || e.running) return
+  if (e.reach === 'outdated') {
+    // It waited only for the unsaved words. Whether a save of words given up arrived does not
+    // matter any more: this Hub would not take another one after it.
+    if (e.doc.state !== null && hasNoWords(e)) {
+      clearContent(e, 'ready')
+      refresh(e)
+      cannotEdit(e)
+    }
+    return
+  }
+  if (e.asking !== null || !canAsk(e)) return
   if (e.away !== null && !again) return
   const changed = e.stat !== null && statKey(e.stat) !== e.known
   if (!changed) e.stat = null
@@ -261,6 +272,8 @@ export function cannotEdit(e: Entry): void {
   e.draft = null
   e.told = null
   clearContent(e, 'ready')
+  e.touched = false
+  e.doc.status = null
   e.doc.readonly = 'outdated'
 }
 

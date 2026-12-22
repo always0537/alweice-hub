@@ -20,7 +20,10 @@ import { filesSupport, statPaths, type StatItem, timeoutOf } from './api'
 import { osOf, pathKey } from './path'
 
 export type WatchChange =
-  /** The first stat of each path (where it starts from); after that, only when it changed. */
+  /**
+   * The first stat of each path (where it starts from); after that, only when it changed, or each
+   * one for a watcher of `every`.
+   */
   | { type: 'changed'; item: StatItem }
   /** The machine went offline (or a request said it is offline or cannot be reached). */
   | { type: 'offline' }
@@ -35,6 +38,7 @@ export const FALLBACK_MS = 2_000
 interface Watcher {
   keys: Map<string, string>
   onChange: (c: WatchChange) => void
+  every: boolean
   /** The last stat it was told of, by path key. */
   seen: Map<string, StatItem>
 }
@@ -95,15 +99,19 @@ const live = (mw: MachineWatch) => machines.get(mw.m) === mw
  * Watches `paths` on machine `m`: `onChange` hears the first stat of each, every change of one
  * (`mtime`, `size` or `kind`), and the machine going offline and coming back. Returns how to
  * stop. Nothing happens for a machine whose Hub has no file routes.
+ *
+ * `every`: also hears the stats that say the same as the last one, for a caller that learns of
+ * changes elsewhere too: the path may be back to what was said here last.
  */
 export function watchStat(
   m: MachineId,
   paths: string[],
   onChange: (c: WatchChange) => void,
+  { every = false } = {},
 ): () => void {
   if (filesSupport(m) === 'outdated') return () => {}
   const mw = machines.get(m) ?? start(m)
-  const w: Watcher = { keys: new Map(), onChange, seen: new Map() }
+  const w: Watcher = { keys: new Map(), onChange, every, seen: new Map() }
   for (const path of paths) w.keys.set(pathKey(m, path), path)
   mw.watchers.add(w)
   for (const [key, path] of w.keys) {
@@ -374,7 +382,7 @@ function compare(mw: MachineWatch, key: string, item: StatItem) {
   for (const w of [...mw.watchers]) {
     if (!w.keys.has(key) || !mw.watchers.has(w)) continue
     const last = w.seen.get(key)
-    if (last && same(last, item)) continue
+    if (!w.every && last && same(last, item)) continue
     w.seen.set(key, item)
     tell(w, { type: 'changed', item })
   }

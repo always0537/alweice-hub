@@ -24,6 +24,7 @@ import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
 import { Unreachable, type MachineId } from '../api'
 import { setKeptConversations } from '../conversations'
 import { encodeFileLink, resolveFileLink } from '../files/api'
+import { retargetDrafts } from '../files/edit/drafts'
 import { retargetEdits } from '../files/edit/edits'
 import { retargetFileTabs } from '../files/fileTabs'
 import { baseName, movedPath, parentOf, pathKey } from '../files/path'
@@ -477,6 +478,9 @@ function resolve(r: Router, at: string, code: string): void {
  * had (the core cannot be reached) nothing does: those tabs say the file is not there.
  */
 export async function retargetFiles(m: MachineId, from: string, to: string): Promise<void> {
+  // Also of files without a tab, and before anything is waited for: the new path may be opened
+  // right away.
+  retargetDrafts(m, from, to)
   const moving = list.value.flatMap((t) => {
     if (t.kind !== 'file' || t.machine !== m) return []
     const path = movedPath(m, t.path, from, to)

@@ -128,12 +128,18 @@ function watchFile(e: Entry): void {
   if (lockState.locked) return
   // In this scope: what `watchStat` follows would end with the view that opened the file.
   e.stopWatch = scope!.run(() =>
-    watchStat(e.machine, [e.path], (c) => {
-      // That the machine went and came back is followed by itself (`reachChanged`).
-      if (c.type !== 'changed') return
-      e.stat = c.item
-      look(e)
-    }),
+    watchStat(
+      e.machine,
+      [e.path],
+      (c) => {
+        // That the machine went and came back is followed by itself (`reachChanged`).
+        if (c.type !== 'changed') return
+        e.stat = c.item
+        look(e)
+      },
+      // What the disk has is known from reads and saves too: `look` compares with that.
+      { every: true },
+    ),
   )!
 }
 
@@ -164,7 +170,8 @@ function addEntry(m: MachineId, path: string): Entry {
 /** Starts a file from its draft when there is one, else from the disk. */
 async function begin(e: Entry): Promise<void> {
   const hooks = draftHooks()
-  if (e.reach === 'outdated') {
+  const outdated = () => e.reach === 'outdated'
+  if (outdated()) {
     cannotEdit(e)
   } else if (hooks === null) {
     beginWith(e, null)
@@ -172,7 +179,10 @@ async function begin(e: Entry): Promise<void> {
     e.finding = true
     const draft = await hooks.find(e.machine, e.path)
     e.finding = false
-    if (isKept(e)) beginWith(e, draft)
+    if (!isKept(e)) return
+    // Its Hub was replaced meanwhile: the draft stays where it is kept.
+    if (outdated()) cannotEdit(e)
+    else beginWith(e, draft)
   }
 }
 
@@ -221,6 +231,12 @@ export function retargetEdits(m: MachineId, from: string, to: string): void {
     const path = e.machine === m ? movedPath(m, e.path, from, to) : null
     return path === null ? [] : [{ key, e, path }]
   })
+  // Not opened yet, there may still be a draft of them.
+  for (const t of tabs.value) {
+    if (t.kind !== 'file' || t.machine !== m || findEntry(m, t.path)) continue
+    const path = movedPath(m, t.path, from, to)
+    if (path !== null) draftHooks()?.moved(m, t.path, path)
+  }
   for (const { key } of moving) entries.delete(key)
   for (const { e, path } of moving) {
     const replaced = findEntry(m, path)
@@ -285,11 +301,13 @@ function reachChanged(e: Entry): void {
   if (before === 'outdated') watchFile(e)
   if (now === 'outdated') {
     if (!unsaved(e)) cannotEdit(e)
+    else look(e)
   } else if (now === 'ok') {
     if (e.doc.readonly === 'outdated') {
       e.doc.phase = 'loading'
       e.doc.readonly = null
-      void begin(e)
+      // One still asking for its draft goes on by itself.
+      if (!e.finding) void begin(e)
     } else {
       recover(e)
     }
