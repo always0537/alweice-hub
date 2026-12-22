@@ -9,7 +9,7 @@ const ROOTS = '/api/files/roots'
 /** The records each machine has not answered yet. */
 const unanswered = new Map<MachineId, Promise<unknown>>()
 
-/** Tells machine `m` that its folder `path` was made root. */
+/** Call it without waiting for the folder to be read: the core keeps none it cannot read. */
 export async function recordRoot(m: MachineId, path: string): Promise<void> {
   const sent = request('POST', ROOTS, { path }, timeoutOf(m), { machine: m, quiet: true }).catch(
     () => {
