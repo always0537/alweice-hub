@@ -4,14 +4,15 @@ import { undo, undoDepth } from '@codemirror/commands'
 import { ChangeSet, Text } from '@codemirror/state'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetKeepalive } from '../src/files/edit/api'
-import { type EditDoc, editOf } from '../src/files/edit/edits'
+import { resetDrafts } from '../src/files/edit/drafts'
+import { type EditDoc, editOf, resetEdits } from '../src/files/edit/edits'
 import { resetFileTabs } from '../src/files/fileTabs'
 import { retargetPath } from '../src/files/manage'
-import { activeTab, openFile, tabs } from '../src/workspace/tabs'
+import { activeTab, closeTab, openFile, tabKey, tabs, type Tab } from '../src/workspace/tabs'
 import { type FakeFile, fakeFile, typeAtEnd } from './edit-helpers'
 import { viewOf } from './edit-view-helpers'
 import { arrive, fakeBrowser, kept, wait } from './edit-windows-helpers'
-import { answer, open, router, sessionOf, state, useFakeCore, wrapper } from './harness'
+import { answer, later, open, router, sessionOf, state, useFakeCore, wrapper } from './harness'
 
 useFakeCore()
 
@@ -27,7 +28,7 @@ afterEach(() => {
 
 const LINK = 'POST /api/files/link'
 const code = (c: string) => ({ status: 200, body: { code: c } })
-const file = (path: string) => ({ kind: 'file', machine: 'local', path })
+const file = (path: string): Tab => ({ kind: 'file', machine: 'local', path })
 const docOf = (path: string) => editOf('local', path)!
 const press = async (name: string) => {
   await wrapper.get(`[data-test=${name}]`).trigger('click')
@@ -159,6 +160,55 @@ describe.each(ways)('renaming %s to the path of a deleted one with words', (_, A
     expect(undo(viewOf(wrapper))).toBe(true)
     expect(shownText()).toBe('BBB')
   })
+
+  it.each(['its new address is asked for', 'its words are being saved'])(
+    'its tab closed while %s: the deleted one keeps its tab and its words',
+    async (when) => {
+      for (const shown of ['from', 'to', 'another'] as const) {
+        const { moved, doc } = await deletedWithWords(A, B, shown === 'from' ? 'from' : 'to')
+        if (shown === 'another') {
+          fakeFile('/w/c.txt', 'c')
+          answer(LINK, code('c2'))
+          openFile('local', '/w/c.txt')
+          await arrive()
+        }
+        moved.move(B)
+        const link = later()
+        answer(LINK, link.reply)
+        let release = () => {}
+        if (when === 'its words are being saved') {
+          typeAtEnd(docOf(A), '?')
+          release = moved.holdSaves()
+          link.give(code('nn'))
+        }
+        const done = retargetPath('local', from, to)
+        await arrive()
+        const closed = closeTab(tabKey(file(A)))
+        await arrive()
+        release()
+        link.give(code('nn'))
+        await done
+        await arrive()
+        await closed
+        // Without events here, the watch hears that the file is there again this late.
+        await wait(30_000)
+        const others = shown === 'another' ? [file('/w/c.txt')] : []
+        expect(tabs.value).toEqual([file(B), ...others])
+        expect(activeTab.value).toEqual(tabs.value.at(-1))
+        expect(docOf(B)).toBe(doc)
+        expect(doc.notice).toEqual({ kind: 'changed' })
+        expect(doc.text()).toBe('BBB!')
+        expect(await drafts()).toEqual([[B, 'BBB!']])
+        wrapper.unmount()
+        resetDrafts()
+        resetEdits()
+        resetFileTabs()
+        sessionStorage.clear()
+        localStorage.clear()
+        fakeBrowser()
+      }
+    },
+  )
 
   it('no words in the deleted one: the file moved goes on', async () => {
     const { moved, doc } = await deletedWithWords(A, B, 'to')

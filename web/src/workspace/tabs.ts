@@ -555,8 +555,11 @@ export async function retargetFiles(m: MachineId, from: string, to: string): Pro
   retargetEdits(m, from, to)
   const moved = new Map<string, Tab & { kind: 'file' }>()
   const oldCodes = new Map<string, string>()
-  moving.forEach(({ tab, path }, i) => {
-    const key = tabKey(tab)
+  moving.forEach(({ tab: before, path }, i) => {
+    const key = tabKey(before)
+    // As it is by now; closed meanwhile, it takes no other one's place.
+    const tab = list.value.find((t) => tabKey(t) === key)
+    if (tab?.kind !== 'file') return
     const next: Tab & { kind: 'file' } = { ...tab, path }
     moved.set(key, next)
     const old = codeOfTab.get(key)
