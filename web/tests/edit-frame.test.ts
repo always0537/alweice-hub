@@ -3,10 +3,10 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { EditorView } from '@codemirror/view'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, inject, nextTick, type Slot } from 'vue'
+import { defineComponent, h, inject, nextTick, onBeforeUnmount, type Slot } from 'vue'
 import type { MachineView } from '../src/api'
 import EditFrame from '../src/components/files/EditFrame.vue'
-import { focusEditorKey } from '../src/files/edit/editor'
+import { focusEditorKey, onBarsShiftKey } from '../src/files/edit/editor'
 import { type EditDoc, openEdit } from '../src/files/edit/edits'
 import { fileTabEntry, resetFileTabs } from '../src/files/fileTabs'
 import { resetTextPrefs, TEXT_WRAP_KEY } from '../src/files/textPrefs'
@@ -14,7 +14,7 @@ import { machinesState } from '../src/machines'
 import { session } from '../src/session'
 import { arrive, fakeFile } from './edit-helpers'
 import { box, filesChanged, numbered, openEvents } from './file-tab-helpers'
-import { useFakeCore } from './harness'
+import { setTouchPrimary, useFakeCore } from './harness'
 
 useFakeCore()
 
@@ -361,5 +361,113 @@ describe('the slots', () => {
     expect(document.activeElement).toBe(host)
     expect(host.shadowRoot!.activeElement).toBe(contentOf(frame))
     expect(viewOf(frame).state.selection.main.head).toBe(2)
+  })
+})
+
+describe('what is above the editor', () => {
+  const isAbove = (el: Element) =>
+    el.parentElement?.getAttribute('data-test') === 'edit-frame' &&
+    el === el.parentElement.firstElementChild
+  let resized: (() => void)[] = []
+  let height = 32
+  beforeEach(() => {
+    resized = []
+    height = 32
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(readonly fn: () => void) {}
+        observe(el: Element) {
+          if (isAbove(el)) resized.push(this.fn)
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    const real = Element.prototype.getBoundingClientRect
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return isAbove(this) ? new DOMRect(0, 0, 100, height) : real.call(this)
+    })
+  })
+  afterEach(() => void vi.unstubAllGlobals())
+  function setHeight(px: number) {
+    height = px
+    for (const fn of resized) fn()
+  }
+
+  it('getting higher or lower does not move the line being read (V17)', async () => {
+    fakeFile(PATH, numbered(300))
+    const { w } = await open()
+    const { scrollDOM } = viewOf(w)
+    viewOf(w).focus()
+    scrollDOM.scrollTop = 500
+    setHeight(72)
+    expect(scrollDOM.scrollTop).toBe(540)
+    setHeight(72)
+    expect(scrollDOM.scrollTop).toBe(540)
+    setHeight(32)
+    expect(scrollDOM.scrollTop).toBe(500)
+    setHeight(72)
+    scrollDOM.scrollTop = 10
+    setHeight(32)
+    expect(scrollDOM.scrollTop).toBe(0)
+    expect(w.get('[data-test=text-editor]').element.shadowRoot!.activeElement).toBe(contentOf(w))
+  })
+
+  it('tells what is in the middle instead, from when it is there (V17)', async () => {
+    fakeFile(PATH, 'one')
+    const told: number[] = []
+    const Middle = defineComponent({
+      setup() {
+        onBeforeUnmount(inject(onBarsShiftKey)!((delta) => told.push(delta)))
+        return () => h('p')
+      },
+    })
+    const Host = defineComponent({
+      props: { other: Boolean },
+      setup: (p) => () =>
+        h(EditFrame, { machine: 'local', path: PATH }, p.other ? { default: () => [h(Middle)] } : {}),
+    })
+    const w = mount(Host, { attachTo: document.body })
+    mounted.push(w)
+    await arrive()
+    height = 50
+    await w.setProps({ other: true })
+    setHeight(50)
+    expect(told).toEqual([])
+    setHeight(90)
+    expect(told).toEqual([40])
+    await w.setProps({ other: false })
+    setHeight(50)
+    expect(told).toEqual([40])
+  })
+})
+
+describe('the Undo button', () => {
+  it('is on a phone: takes back what was typed, the focus where it was (V18)', async () => {
+    setTouchPrimary(true)
+    fakeFile(PATH, 'one')
+    const { w, doc } = await open()
+    const button = () => w.get<HTMLButtonElement>('[data-test=edit-undo]')
+    expect(button().text()).toBe('Undo')
+    expect(button().element.disabled).toBe(true)
+    viewOf(w).focus()
+    await type(w, 'a')
+    expect(button().element.disabled).toBe(false)
+    for (const name of ['pointerdown', 'mousedown']) {
+      const e = new Event(name, { bubbles: true, cancelable: true })
+      button().element.dispatchEvent(e)
+      expect(e.defaultPrevented, name).toBe(true)
+    }
+    await button().trigger('click')
+    expect(doc.text()).toBe('one')
+    expect(button().element.disabled).toBe(true)
+    expect(w.get('[data-test=text-editor]').element.shadowRoot!.activeElement).toBe(contentOf(w))
+  })
+
+  it('is not on a computer (V18)', async () => {
+    fakeFile(PATH, 'one')
+    const { w } = await open()
+    expect(has(w, 'edit-undo')).toBe(false)
   })
 })

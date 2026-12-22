@@ -3,19 +3,29 @@
 // `state`. The `EditDoc` outlives this view and is told of every transaction, so a view made
 // later goes on from it, undo history and cursor included. The other way, only a new `rev` puts
 // its `state` in here: setting it after a save would end a composition of the input method.
-import { defaultKeymap, historyKeymap, indentWithTab } from '@codemirror/commands'
+import { defaultKeymap, historyKeymap, indentWithTab, undo } from '@codemirror/commands'
 import { indentUnit } from '@codemirror/language'
 import { type EditorState, type Extension, StateEffect } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
-import { computed, onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
+import {
+  computed,
+  inject,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import type { MachineId } from '../../api'
 import {
   changeBase,
   editorBase,
   indentOf,
+  keyboardHeight,
   languageOf,
   markedLine,
   mountInShadow,
+  onBarsShiftKey,
   type Place,
   placeAfter,
   selectionAfter,
@@ -62,7 +72,12 @@ function extensions(state: EditorState): Extension {
   ]
 }
 
-defineExpose({ focus: () => view?.focus() })
+defineExpose({
+  focus: () => view?.focus(),
+  undo: () => {
+    if (view) undo(view)
+  },
+})
 
 const configured = (state: EditorState) =>
   state.update({
@@ -108,6 +123,29 @@ function goToLine(v: EditorView, n: number) {
   })
 }
 
+const stopBarsShift = inject(onBarsShiftKey, null)?.((delta) => {
+  if (view) view.scrollDOM.scrollTop = Math.max(0, view.scrollDOM.scrollTop + delta)
+})
+
+// A phone's keyboard covers the bottom of the page without making it smaller.
+const viewport = window.visualViewport
+const covered = ref(0)
+let seenHeight = viewport?.height ?? 0
+
+function followKeyboard() {
+  if (!viewport) return
+  covered.value = keyboardHeight(window.innerHeight, viewport)
+  const shrank = viewport.height < seenHeight
+  seenHeight = viewport.height
+  // Not while only reading: zooming in makes it smaller too.
+  if (shrank && view?.hasFocus) {
+    view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head) })
+  }
+}
+followKeyboard()
+viewport?.addEventListener('resize', followKeyboard)
+viewport?.addEventListener('scroll', followKeyboard)
+
 // --- Mounting ---
 
 onMounted(() => {
@@ -129,6 +167,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopBarsShift?.()
+  viewport?.removeEventListener('resize', followKeyboard)
+  viewport?.removeEventListener('scroll', followKeyboard)
   if (!view) return
   entry.scroll = topOf(view)
   void doc.flush()
@@ -184,5 +225,10 @@ watch(
 </script>
 
 <template>
-  <div ref="host" class="flex min-h-0 min-w-0 flex-1 flex-col" data-test="text-editor" />
+  <div
+    ref="host"
+    class="flex min-h-0 min-w-0 flex-1 flex-col"
+    :style="{ paddingBottom: `${covered}px` }"
+    data-test="text-editor"
+  />
 </template>

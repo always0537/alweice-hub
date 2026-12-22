@@ -42,6 +42,14 @@ export function mountInShadow(host: HTMLElement): ShadowRoot {
  */
 export const focusEditorKey: InjectionKey<() => void> = Symbol('focusEditor')
 
+/**
+ * Asks to be told how much higher (or lower, when negative) what is above the middle of the frame
+ * became, in px: what is shown there then scrolls as much, so that what is being read stays where
+ * it is on the screen. Returns what ends it.
+ */
+export const onBarsShiftKey: InjectionKey<(fn: (delta: number) => void) => () => void> =
+  Symbol('onBarsShift')
+
 export interface BaseOptions {
   dark: boolean
   wrap: boolean
@@ -184,6 +192,14 @@ export function indentOf(text: Text): string {
     if (indent) return indent[0]
   }
   return '  '
+}
+
+/** How much of the bottom of the window a phone's keyboard covers, in px. */
+export function keyboardHeight(
+  windowHeight: number,
+  viewport: { offsetTop: number; height: number },
+): number {
+  return Math.max(0, windowHeight - (viewport.offsetTop + viewport.height))
 }
 
 /** Marks the line that starts at this position, and no other one; `null`: none. */

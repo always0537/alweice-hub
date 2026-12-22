@@ -70,6 +70,8 @@ if (typeof Range.prototype.getClientRects !== 'function') {
   Range.prototype.getClientRects = () => [] as unknown as DOMRectList
   Range.prototype.getBoundingClientRect = () => new DOMRect()
 }
+// CodeMirror takes jsdom for Safari, where it finds the selection in a shadow root with this.
+if (typeof document.execCommand !== 'function') document.execCommand = () => false
 // Nor ResizeObserver: one that never reports (heights are e2e's).
 if (typeof window.ResizeObserver !== 'function') {
   window.ResizeObserver = class {

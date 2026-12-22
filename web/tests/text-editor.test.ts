@@ -13,6 +13,7 @@ import {
   changeBase,
   editorBase,
   indentOf,
+  keyboardHeight,
   languageOf,
   mountInShadow,
   placeAfter,
@@ -294,6 +295,45 @@ describe('the editor', () => {
     expect(replaced).not.toHaveBeenCalled()
   })
 
+  it('keeps the cursor above a phone keyboard, and never brings it up (V19)', async () => {
+    const viewport = Object.assign(new EventTarget(), { height: 768, offsetTop: 0 })
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport })
+    vi.stubGlobal('innerHeight', 768)
+    try {
+      fakeFile(PATH, numbered(300))
+      const resize = async (height: number) => {
+        viewport.height = height
+        viewport.dispatchEvent(new Event('resize'))
+        await arrive()
+      }
+      const first = await open()
+      expect(document.activeElement).toBe(document.body)
+      close(first.w)
+      const { w } = await open()
+      expect(document.activeElement).toBe(document.body)
+
+      const host = w.element as HTMLElement
+      const scroll = vi.spyOn(EditorView, 'scrollIntoView')
+      expect(host.style.paddingBottom).toBe('0px')
+      await resize(700)
+      expect(host.style.paddingBottom).toBe('68px')
+      expect(scroll).not.toHaveBeenCalled()
+      await resize(768)
+
+      viewOf(w).dispatch({ selection: { anchor: 40 } })
+      viewOf(w).focus()
+      await resize(400)
+      expect(host.style.paddingBottom).toBe('368px')
+      expect(scroll.mock.calls).toEqual([[40]])
+      await resize(768)
+      expect(host.style.paddingBottom).toBe('0px')
+      expect(scroll).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllGlobals()
+      delete (window as { visualViewport?: unknown }).visualViewport
+    }
+  })
+
   it('indents with Tab as the file does (V3)', async () => {
     fakeFile(PATH, 'a\n\tb\n')
     const { doc, w } = await open()
@@ -350,6 +390,12 @@ describe('where things are after others changed the file (V8)', () => {
     expect(moved(5, 12, Text.of(['one', 't']))).toEqual([5, 5])
     expect(moved(5, 12, Text.empty)).toEqual([0, 0])
   })
+})
+
+it('a keyboard covers what is below the visual viewport (V19)', () => {
+  expect(keyboardHeight(800, { offsetTop: 0, height: 500 })).toBe(300)
+  expect(keyboardHeight(800, { offsetTop: 100, height: 500 })).toBe(200)
+  expect(keyboardHeight(800, { offsetTop: 0, height: 810 })).toBe(0)
 })
 
 it('one step of indentation is what the first indented line has, or two spaces', () => {
