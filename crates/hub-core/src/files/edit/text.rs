@@ -7,7 +7,10 @@
 #[cfg(test)]
 mod tests;
 
-use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
+use encoding_rs::{
+    Decoder, Encoder, EncoderResult, Encoding, ISO_2022_JP, REPLACEMENT, UTF_8, UTF_16BE, UTF_16LE,
+    X_USER_DEFINED,
+};
 
 use crate::files::content::{ENCODING_SAMPLE, sniff};
 
@@ -83,5 +86,427 @@ fn one_line_end(text: &str) -> String {
         text.replace("\r\n", "\n").replace('\r', "\n")
     } else {
         text.to_string()
+    }
+}
+
+/// Replaces `from..to` of the text with `insert`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Change {
+    pub from: usize,
+    pub to: usize,
+    pub insert: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ApplyError {
+    /// `ch` would not read back as itself; `at` is its position in the changed text.
+    Unencodable {
+        ch: char,
+        at: usize,
+    },
+    BadChanges,
+    BadEncoding,
+}
+
+/// `changes`, in order and apart from each other, put into `bytes`. What they do not touch is
+/// copied as it is: encoding it again could change it (Big5 has two spellings of some
+/// characters). Reading the result gives the text with the changes, or this is an error.
+pub(crate) fn apply(
+    bytes: &[u8],
+    encoding: &str,
+    eol: Eol,
+    changes: &[Change],
+) -> Result<Vec<u8>, ApplyError> {
+    let encoding = writable(encoding)?;
+    if changes.is_empty() {
+        return Ok(bytes.to_vec());
+    }
+    let mark = mark_length(bytes, encoding);
+    let (spots, broken) = locate(bytes, mark, encoding, changes)?;
+    let mut out = Output::new(encoding, eol);
+    out.bytes.extend_from_slice(&bytes[..mark]);
+    let mut kept_from = &Spot::between(mark);
+    let mut old_position = 0;
+    for (change, [from, to]) in changes.iter().zip(spots.as_chunks().0) {
+        let next_position = out.position + (change.from - old_position);
+        out.keep(bytes, kept_from, from, next_position)?;
+        out.write(&one_line_end(&change.insert))?;
+        kept_from = to;
+        old_position = change.to;
+    }
+    out.write(&kept_from.tail)?;
+    out.copy(&bytes[kept_from.end..]);
+    let out = out.bytes;
+    if mark == 0 && mark_length(&out, encoding) > 0 {
+        return Err(ApplyError::Unencodable {
+            ch: '\u{feff}',
+            at: 0,
+        });
+    }
+    if broken {
+        // Bytes that cannot be read may join what is put next to them.
+        reads_as(&out, encoding, &changed(bytes, encoding, changes))?;
+    }
+    Ok(out)
+}
+
+/// The encoding named `name`, if a character can be put anywhere in a file without looking at
+/// what is before it.
+fn writable(name: &str) -> Result<&'static Encoding, ApplyError> {
+    Encoding::for_label(name.as_bytes())
+        .filter(|e| ![ISO_2022_JP, REPLACEMENT, X_USER_DEFINED].contains(e))
+        .ok_or(ApplyError::BadEncoding)
+}
+
+fn utf16_length(text: &str) -> usize {
+    text.chars().map(char::len_utf16).sum()
+}
+
+/// Where a position of the text is in the bytes: between two sequences, or inside one that reads
+/// as more than one character.
+#[derive(Debug, Clone)]
+struct Spot {
+    /// The sequence around the position; empty when it is between two.
+    start: usize,
+    end: usize,
+    /// What that sequence reads as, before and after the position.
+    head: String,
+    tail: String,
+}
+
+impl Spot {
+    fn between(at: usize) -> Spot {
+        Spot {
+            start: at,
+            end: at,
+            head: String::new(),
+            tail: String::new(),
+        }
+    }
+}
+
+/// The spots of each change's `from` and `to`, in one pass; and whether something up to the last
+/// one could not be read.
+fn locate(
+    bytes: &[u8],
+    mark: usize,
+    encoding: &'static Encoding,
+    changes: &[Change],
+) -> Result<(Vec<Spot>, bool), ApplyError> {
+    let positions = || changes.iter().flat_map(|c| [c.from, c.to]);
+    if !positions().is_sorted() {
+        return Err(ApplyError::BadChanges);
+    }
+    let mut positions = positions().peekable();
+    let mut spots = Vec::with_capacity(changes.len() * 2);
+    let mut sequences = Sequences::new(bytes, mark, encoding);
+    let mut position = 0;
+    let mut text = String::new();
+    loop {
+        while positions.next_if_eq(&position).is_some() {
+            spots.push(Spot::between(sequences.at));
+        }
+        if positions.peek().is_none() {
+            return Ok((spots, sequences.broken));
+        }
+        if let Some(length) =
+            sequences.skip_block(|length| positions.peek().is_some_and(|p| *p >= position + length))
+        {
+            position += length;
+            continue;
+        }
+        let start = sequences.at;
+        text.clear();
+        if !sequences.read(&mut text) {
+            return Err(ApplyError::BadChanges);
+        }
+        if text.ends_with('\r') {
+            if bytes[sequences.at..].starts_with(sequences.lf) {
+                sequences.read(&mut text);
+            }
+            text = one_line_end(&text);
+        }
+        let next = position + utf16_length(&text);
+        while let Some(inside) = positions.next_if(|p| *p < next) {
+            let split = byte_index(&text, inside - position).ok_or(ApplyError::BadChanges)?;
+            spots.push(Spot {
+                start,
+                end: sequences.at,
+                head: text[..split].to_string(),
+                tail: text[split..].to_string(),
+            });
+        }
+        position = next;
+    }
+}
+
+/// `None` inside a surrogate pair.
+fn byte_index(text: &str, position: usize) -> Option<usize> {
+    let mut at = 0;
+    for (index, ch) in text.char_indices() {
+        if at >= position {
+            return (at == position).then_some(index);
+        }
+        at += ch.len_utf16();
+    }
+    (at == position).then_some(text.len())
+}
+
+/// Reads bytes one sequence at a time: the fewest bytes that read as something.
+struct Sequences<'a> {
+    bytes: &'a [u8],
+    at: usize,
+    decoder: Decoder,
+    ascii: bool,
+    ended: bool,
+    broken: bool,
+    lf: &'static [u8],
+    /// Where the last block looked at ends, so no block is looked at twice.
+    block_end: usize,
+}
+
+/// More than any sequence reads as, so a decoder never stops for lack of room.
+const ROOM: usize = 64;
+/// How much [`Sequences::skip_block`] reads at once.
+const BLOCK: usize = 64 * 1024;
+
+impl<'a> Sequences<'a> {
+    fn new(bytes: &'a [u8], at: usize, encoding: &'static Encoding) -> Sequences<'a> {
+        Sequences {
+            bytes,
+            at,
+            decoder: encoding.new_decoder_without_bom_handling(),
+            ascii: encoding.is_ascii_compatible(),
+            ended: false,
+            broken: false,
+            lf: line_end_bytes(encoding).1,
+            block_end: at,
+        }
+    }
+
+    /// Reads whole lines at once, which is many times faster than one sequence at a time, and
+    /// skips them if `skip` says so of the length of their text. No sequence goes past a `\n`,
+    /// not even one that cannot be read, so what follows can be read on its own.
+    fn skip_block(&mut self, skip: impl FnOnce(usize) -> bool) -> Option<usize> {
+        if self.at < self.block_end {
+            return None;
+        }
+        let rest = &self.bytes[self.at..];
+        let rest = &rest[..rest.len().min(BLOCK)];
+        let lines = rest.chunks(self.lf.len()).rposition(|unit| unit == self.lf);
+        let Some(last) = lines else {
+            self.block_end = self.at + rest.len();
+            return None;
+        };
+        let block = &rest[..(last + 1) * self.lf.len()];
+        self.block_end = self.at + block.len();
+        let (text, errors) = self.decoder.encoding().decode_without_bom_handling(block);
+        let length = utf16_length(&text) - text.matches("\r\n").count();
+        if !skip(length) {
+            return None;
+        }
+        self.broken |= errors;
+        self.at = self.block_end;
+        Some(length)
+    }
+
+    /// Adds what the next sequence reads as to `text`; `false` at the end.
+    fn read(&mut self, text: &mut String) -> bool {
+        let before = text.len();
+        // The decoder is between two sequences here, where an ASCII byte is always itself.
+        if let Some(byte) = self.bytes.get(self.at)
+            && self.ascii
+            && byte.is_ascii()
+        {
+            text.push(char::from(*byte));
+            self.at += 1;
+            return true;
+        }
+        text.reserve(ROOM);
+        while text.len() == before && !self.ended {
+            let next = self.bytes.get(self.at..=self.at).unwrap_or_default();
+            self.ended = next.is_empty();
+            let (_, _, errors) = self.decoder.decode_to_string(next, text, self.ended);
+            self.broken |= errors;
+            self.at += next.len();
+        }
+        text.len() > before
+    }
+}
+
+/// `\r` and `\n` in `encoding`.
+fn line_end_bytes(encoding: &'static Encoding) -> (&'static [u8], &'static [u8]) {
+    if encoding == UTF_16LE {
+        (b"\r\0", b"\n\0")
+    } else if encoding == UTF_16BE {
+        (b"\0\r", b"\0\n")
+    } else {
+        (b"\r", b"\n")
+    }
+}
+
+/// The file being written.
+struct Output {
+    bytes: Vec<u8>,
+    /// How much text is in `bytes`; [`Output::copy`] leaves it to its caller.
+    position: usize,
+    encoding: &'static Encoding,
+    eol: Eol,
+    encoder: Encoder,
+    decoder: Decoder,
+    read_back: String,
+}
+
+impl Output {
+    fn new(encoding: &'static Encoding, eol: Eol) -> Output {
+        Output {
+            bytes: Vec::new(),
+            position: 0,
+            encoding,
+            eol,
+            encoder: encoding.new_encoder(),
+            decoder: encoding.new_decoder_without_bom_handling(),
+            read_back: String::with_capacity(ROOM),
+        }
+    }
+
+    /// The part of the old file between two changes, which ends at `position` of the new text.
+    fn keep(
+        &mut self,
+        old: &[u8],
+        from: &Spot,
+        to: &Spot,
+        position: usize,
+    ) -> Result<(), ApplyError> {
+        if from.end > to.start {
+            // Both are inside the same sequence.
+            return self.write(&from.tail[..from.tail.len() - to.tail.len()]);
+        }
+        self.write(&from.tail)?;
+        self.copy(&old[from.end..to.start]);
+        self.position = position - utf16_length(&to.head);
+        self.write(&to.head)
+    }
+
+    fn copy(&mut self, bytes: &[u8]) {
+        let (_, lf) = line_end_bytes(self.encoding);
+        if bytes.starts_with(lf) {
+            self.part_line_ends();
+        }
+        self.bytes.extend_from_slice(bytes);
+    }
+
+    fn write(&mut self, text: &str) -> Result<(), ApplyError> {
+        if text.starts_with('\n') && self.eol == Eol::Lf {
+            self.part_line_ends();
+        }
+        for ch in text.chars() {
+            if !self.write_char(ch) {
+                return Err(ApplyError::Unencodable {
+                    ch,
+                    at: self.position,
+                });
+            }
+            self.position += ch.len_utf16();
+        }
+        Ok(())
+    }
+
+    /// Call before a `\n`: a lone `\r` at the end would become one line end with it.
+    fn part_line_ends(&mut self) {
+        let (cr, lf) = line_end_bytes(self.encoding);
+        if !self.bytes.ends_with(cr) {
+            return;
+        }
+        match self.eol {
+            Eol::Crlf => self.bytes.extend_from_slice(lf),
+            Eol::Lf => {
+                // Every `\r` of a run: the one before would join the `\n` this one becomes.
+                let mut start = self.bytes.len();
+                while self.bytes[..start].ends_with(cr) {
+                    start -= cr.len();
+                    self.bytes[start..start + lf.len()].copy_from_slice(lf);
+                }
+            }
+        }
+    }
+
+    /// `false` when `ch` would not read back as itself.
+    fn write_char(&mut self, ch: char) -> bool {
+        let (cr, lf) = line_end_bytes(self.encoding);
+        if ch == '\n' {
+            if self.eol == Eol::Crlf {
+                self.bytes.extend_from_slice(cr);
+            }
+            self.bytes.extend_from_slice(lf);
+        } else if self.encoding == UTF_16LE {
+            for unit in ch.encode_utf16(&mut [0; 2]) {
+                self.bytes.extend_from_slice(&unit.to_le_bytes());
+            }
+        } else if self.encoding == UTF_16BE {
+            for unit in ch.encode_utf16(&mut [0; 2]) {
+                self.bytes.extend_from_slice(&unit.to_be_bytes());
+            }
+        } else if ch.is_ascii() || self.encoding == UTF_8 {
+            let mut buffer = [0; 4];
+            self.bytes
+                .extend_from_slice(ch.encode_utf8(&mut buffer).as_bytes());
+        } else {
+            return self.write_legacy(ch);
+        }
+        true
+    }
+
+    fn write_legacy(&mut self, ch: char) -> bool {
+        let mut encoded = [0; 16];
+        let (result, _, length) = self.encoder.encode_from_utf8_without_replacement(
+            ch.encode_utf8(&mut [0; 4]),
+            &mut encoded,
+            false,
+        );
+        if result != EncoderResult::InputEmpty {
+            return false;
+        }
+        let encoded = &encoded[..length];
+        // Shift_JIS and EUC-JP write `¥`, `‾` and `−` as other characters without an error.
+        self.read_back.clear();
+        let _ = self
+            .decoder
+            .decode_to_string(encoded, &mut self.read_back, false);
+        self.bytes.extend_from_slice(encoded);
+        self.read_back.chars().eq([ch])
+    }
+}
+
+/// The text of `bytes` with `changes`, whose positions are known to be good.
+fn changed(bytes: &[u8], encoding: &'static Encoding, changes: &[Change]) -> String {
+    let old: Vec<u16> = decode(bytes, Some(encoding.name()))
+        .text
+        .encode_utf16()
+        .collect();
+    let mut new = Vec::with_capacity(old.len());
+    let mut kept_from = 0;
+    for change in changes {
+        new.extend_from_slice(&old[kept_from..change.from]);
+        new.extend(one_line_end(&change.insert).encode_utf16());
+        kept_from = change.to;
+    }
+    new.extend_from_slice(&old[kept_from..]);
+    String::from_utf16_lossy(&new)
+}
+
+fn reads_as(bytes: &[u8], encoding: &'static Encoding, text: &str) -> Result<(), ApplyError> {
+    let read = decode(bytes, Some(encoding.name())).text;
+    let mut read = read.chars();
+    let mut at = 0;
+    for ch in text.chars() {
+        if read.next() != Some(ch) {
+            return Err(ApplyError::Unencodable { ch, at });
+        }
+        at += ch.len_utf16();
+    }
+    match read.next() {
+        Some(ch) => Err(ApplyError::Unencodable { ch, at }),
+        None => Ok(()),
     }
 }
