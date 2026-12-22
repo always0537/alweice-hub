@@ -90,6 +90,10 @@ function exclusive<T>(e: Entry, task: () => Promise<T>): Promise<T> {
   return e.running.then(() => result)
 }
 
+// What the user chose waits for what is running, and a lot may happen until then. It is about what
+// they saw when they chose: `rev` is another once the text shown was replaced (their words
+// discarded, others' loaded), `baseHash` once something of theirs was saved.
+
 /** The disk may not have `base`, and the watch, having said so once, does not say it again. */
 const mayDiffer = (e: Entry) => e.theirs !== null || e.unread !== null
 
@@ -334,8 +338,10 @@ export async function keepMine(
   convert = false,
 ): Promise<'saved' | 'stale' | 'failed'> {
   if (unsaved(e) && !canWrite(e)) return 'failed'
+  const { rev } = e.doc
   while (e.running) await e.running
   if (!isKept(e)) return 'failed'
+  if (e.doc.rev !== rev) return 'stale'
   if (!unsaved(e)) return 'saved'
   if (!canWrite(e)) return 'failed'
   return exclusive(e, () => writeOver(e, seen, convert))
@@ -348,6 +354,7 @@ async function writeOver(
 ): Promise<'saved' | 'stale' | 'failed'> {
   // Settled by itself meanwhile.
   if (e.theirs === null && !e.gone) return (await save(e, false, convert)) ? 'saved' : 'failed'
+  const { rev } = e.doc
   e.attempt = null
   refresh(e)
   let r: EditText
@@ -361,12 +368,13 @@ async function writeOver(
   if (!isKept(e)) return 'failed'
   // The rest of what was typed, when the disk has something of the user's own by now.
   const goOn = async () => {
+    if (e.doc.rev !== rev) return 'stale'
     if (!unsaved(e)) return 'saved'
     if (!canSave(e)) return 'stale'
     return (await save(e, false, convert)) ? 'saved' : 'failed'
   }
-  if (!unsaved(e)) {
-    // Discarded meanwhile: there is no mine to write any more.
+  if (!unsaved(e) || e.doc.rev !== rev) {
+    // Discarded meanwhile: there is no mine to write any more, whatever was typed since.
     applied(e, r)
     return 'stale'
   }
@@ -395,12 +403,18 @@ async function writeOver(
 
 export async function useTheirs(e: Entry): Promise<void> {
   if (!canWrite(e) || e.theirs === null) return
+  const { doc } = e.doc.state!
   while (e.running) await e.running
   if (!isKept(e) || !canWrite(e) || e.theirs === null) return
   await exclusive(e, async () => {
     try {
       const r = await readWhole(e)
       if (!isKept(e)) return
+      if (e.doc.state!.doc !== doc) {
+        // Typed since: those words were not among the ones given up.
+        applied(e, r)
+        return
+      }
       stopTimer(e)
       e.size = r.size
       e.known = statKey(r)
@@ -418,7 +432,11 @@ const toldGone = (e: Entry) => e.gone && unsaved(e) && canWrite(e)
 export async function saveAgain(e: Entry, convert = false): Promise<void> {
   // Only a file the user was told is gone, which may come about while this waits.
   if (!toldGone(e)) return
+  const { baseHash } = e
+  const { rev } = e.doc
   while (e.running) await e.running
+  // Discarded meanwhile, or made again already: a file deleted after that is another matter.
+  if (e.doc.rev !== rev || e.baseHash !== baseHash) return
   if (!isKept(e) || !unsaved(e) || !e.gone || !canWrite(e)) return
   await exclusive(e, async () => {
     e.attempt = null
@@ -433,10 +451,12 @@ export async function convertToUtf8(e: Entry): Promise<void> {
   if (!canWrite(e)) return
   const gone = toldGone(e)
   const seen = e.doc.theirsHash
+  const { baseHash } = e
+  const { rev } = e.doc
   while (e.running) await e.running
-  if (!isKept(e) || !canWrite(e)) return
+  if (!isKept(e) || !canWrite(e) || e.doc.rev !== rev) return
   // Found out while this waited: the user has not seen it, so has not decided about it.
-  if ((e.gone && !gone) || (e.theirs !== null && e.theirs !== seen)) return
+  if ((e.gone && !(gone && e.baseHash === baseHash)) || (e.theirs !== null && e.theirs !== seen)) return
   if (unsaved(e) && e.gone) return saveAgain(e, true)
   if (unsaved(e) && e.theirs !== null) {
     await keepMine(e, e.theirs, true)

@@ -224,6 +224,69 @@ describe('a choice made before the page knew better', () => {
     return release
   }
 
+  it('keepMine is not about what is typed after discarding mine', async () => {
+    await conflict('theirs')
+    const release = file.holdReads()
+    const kept = doc.keepMine(doc.theirsHash!)
+    await arrive()
+    doc.discard()
+    typeAtEnd(doc, 'new')
+    release()
+    expect(await kept).toBe('stale')
+    await pause()
+    expect(file.text).toBe('theirs')
+    expect(doc.text()).toContain('new')
+    expect(doc).toMatchObject({ ...stuckOn({ kind: 'changed' }), theirsHash: file.hash })
+  })
+
+  it('nor is converting, while it waits for a save', async () => {
+    const release = await saving()
+    const done = doc.convertToUtf8()
+    doc.discard()
+    typeAtEnd(doc, 'new')
+    release()
+    await done
+    await pause()
+    expect(file).toMatchObject({ text: 'abnew', encoding: 'big5' })
+    expect(doc).toMatchObject(SAVED)
+  })
+
+  it('useTheirs does not drop what is typed after it', async () => {
+    await conflict('theirs')
+    const release = file.holdReads()
+    const done = doc.useTheirs()
+    await arrive()
+    typeAtEnd(doc, '!')
+    release()
+    await done
+    expect(doc.text()).toBe('one\ntwo\nthree\nmine!')
+    expect(doc).toMatchObject({ ...stuckOn({ kind: 'changed' }), theirsHash: file.hash })
+    await doc.useTheirs()
+    expect(doc.text()).toBe('theirs')
+  })
+
+  it('saveAgain twice makes the file once', async () => {
+    await opened('base')
+    typeAtEnd(doc, ' mine')
+    file.remove()
+    await heard()
+    const release = file.holdSaves()
+    const both = [doc.saveAgain(), doc.saveAgain()]
+    typeAtEnd(doc, '!')
+    // There and deleted once more, before the first of the two is written.
+    file.set('other')
+    await heard()
+    file.remove()
+    await heard()
+    release()
+    await Promise.all(both)
+    await pause()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(file.saves.filter((s) => (s as SaveBody).base === null)).toHaveLength(1)
+    expect(file.text).toBe('base mine!')
+    expect(doc).toMatchObject(SAVED)
+  })
+
   it('saveAgain with nothing unsaved is not about what is typed after it', async () => {
     await opened('ab')
     file.remove()
