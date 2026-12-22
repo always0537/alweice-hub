@@ -9,7 +9,7 @@ import { focusEditorKey } from '../../files/edit/editor'
 import type { EditDoc, Notice } from '../../files/edit/edits'
 import { errorReason } from '../../files/notice'
 import { encodingLabel } from '../../files/textDoc'
-import { machineOf } from '../../machines'
+import { nameOf } from '../../files/transfers'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 
@@ -32,9 +32,6 @@ interface Row {
 const focusEditor = inject(focusEditorKey, () => {})
 const barEl = useTemplateRef<HTMLElement>('bar')
 
-const machineName = () =>
-  props.machine === 'local' ? texts.localMachine : (machineOf(props.machine)?.name ?? props.machine)
-
 function textOf(notice: Notice): string {
   const { detail = '' } = notice
   switch (notice.kind) {
@@ -43,7 +40,7 @@ function textOf(notice: Notice): string {
     case 'no-hub':
       return texts.editNoHub
     case 'offline':
-      return texts.editOffline(machineName())
+      return texts.editOffline(nameOf(props.machine))
     case 'incompatible':
       return texts.editIncompatible
     case 'deleted':
