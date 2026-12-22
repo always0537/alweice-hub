@@ -40,7 +40,7 @@ function disabled(a: TopAction): boolean {
   if (r === null) return true
   if (!a.mutates) return false
   if (manage.value !== 'ok' || !rootRead.value) return true
-  return !contextOf(machine, 'menu').canPutInto({ path: r, root: true })
+  return !contextOf(machine, 'menu', pane.id).canPutInto({ path: r, root: true })
 }
 
 // `icon` is a name from icons.ts; a part naming one that is not there gets none drawn.
@@ -54,7 +54,7 @@ function run(a: TopAction) {
   // What it does shows in the tree (a name field, the root changed), which the transfers list
   // would keep hidden.
   closeTransfers()
-  a.run({ machine, root: r })
+  a.run({ machine, root: r, pane: pane.id })
 }
 
 const iconBtn =

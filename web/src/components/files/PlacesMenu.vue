@@ -80,7 +80,7 @@ function toggle() {
 
 function pick(path: string) {
   hide(true)
-  closeTrash()
+  closeTrash(pane.id)
   closeTransfers()
   setRoot(pane, path, false)
 }
@@ -101,7 +101,7 @@ function pickTrash() {
   hide(true)
   // Here rather than in `openTrash`: trashView.ts and transfersView.ts would import each other.
   closeTransfers()
-  openTrash()
+  openTrash(pane.id)
 }
 
 const item =

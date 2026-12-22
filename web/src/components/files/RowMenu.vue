@@ -7,6 +7,7 @@ import { computed, nextTick, shallowRef, useId, useTemplateRef } from 'vue'
 import type { MachineId } from '../../api'
 import { clipboard } from '../../files/clipboard'
 import { filesManage } from '../../files/manage'
+import { usePane } from '../../files/panes'
 import { filesTransfer } from '../../files/transfers'
 import {
   contextOf,
@@ -20,6 +21,7 @@ import { texts } from '../../texts'
 import { useAnchoredPopover } from '../ui/anchoredPopover'
 
 const { machine } = defineProps<{ machine: MachineId }>()
+const pane = usePane()
 const emit = defineEmits<{
   /** The menu closed; `refocus`: give the focus back to its row. */
   closed: [refocus: boolean]
@@ -62,7 +64,7 @@ const { open, place, show, hide, onFocusOut } = useAnchoredPopover(
   firstItem,
 )
 
-const ctx = computed(() => contextOf(machine, 'menu'))
+const ctx = computed(() => contextOf(machine, 'menu', pane.id))
 const items = computed(() => (target.value ? menuActionsFor(target.value.rows, ctx.value) : []))
 
 /** Why changing items are missing: the item's protection, then the machine's Hub. */

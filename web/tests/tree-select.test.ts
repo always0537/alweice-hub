@@ -57,7 +57,7 @@ const chosen = () =>
   wrapper
     .findAll('[data-test=tree-row][data-selected]')
     .map((r) => r.attributes('data-path'))
-const picked = () => selection('local').value
+const picked = () => selection('local', 'main').value
 const bar = () => byTest('selection-bar')
 const barButtons = () =>
   bar()
@@ -209,7 +209,7 @@ describe('downloading the selection (V7)', () => {
         inside: undefined,
       }),
     )
-    setSelection('local', many)
+    setSelection('local', many, 'main')
     await settle()
     await bar().get('[data-action=download]').trigger('click')
     await settle()
@@ -251,7 +251,7 @@ describe('downloading several from an older remote Hub (V4, V7)', () => {
         inside: undefined,
       }),
     )
-    setSelection('local', many)
+    setSelection('local', many, 'main')
     await settle()
     await openMenu('/w/p/a')
     await pick('Download')

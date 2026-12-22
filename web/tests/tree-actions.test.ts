@@ -91,7 +91,7 @@ describe('registering actions (V1)', () => {
   it('offers an action only where `when` says, and a changing one only where it may change', () => {
     add(fake('fake-dirs', 25, { when: (r) => r.dir }))
     add(fake('fake-change', 26, { mutates: true }))
-    const ctx = contextOf('local', 'menu')
+    const ctx = contextOf('local', 'menu', 'main')
     const ids = (r: EntryRow) =>
       menuActionsFor([r], ctx)
         .map((a) => a.id)
@@ -105,7 +105,7 @@ describe('registering actions (V1)', () => {
     add(fake('fake-bar', 25, { bar: true }))
     add(fake('fake-menu', 26))
     add(fake('fake-files', 27, { bar: true, when: (r) => !r.dir }))
-    const ctx = contextOf('local', 'bar')
+    const ctx = contextOf('local', 'bar', 'main')
     const ids = (rs: EntryRow[]) =>
       menuActionsFor(rs, ctx)
         .map((a) => a.id)
@@ -115,7 +115,7 @@ describe('registering actions (V1)', () => {
   })
 
   it('a folder takes items as its entry says; the root as its page says', () => {
-    const ctx = contextOf('local', 'menu')
+    const ctx = contextOf('local', 'menu', 'main')
     expect(ctx.canPutInto(row('/d', { dir: true, inside: false, lock: 'hub' }))).toBe(true)
     expect(ctx.canPutInto(row('/d', { dir: true, inside: true, lock: 'hub' }))).toBe(false)
     // An older remote Hub does not say.
@@ -187,7 +187,7 @@ describe('dragging and dropping (V1)', () => {
     drag(rowOf('/w/p/a.txt').element, 'dragstart')
     expect(seen.mock.calls[0]![0].map((r: EntryRow) => r.path)).toEqual(['/w/p/a.txt'])
 
-    setSelection('local', [row('/w/p/a.txt'), row('/w/p/b.txt')])
+    setSelection('local', [row('/w/p/a.txt'), row('/w/p/b.txt')], 'main')
     drag(rowOf('/w/p/b.txt').element, 'dragstart')
     expect(seen.mock.calls[1]![0].map((r: EntryRow) => r.path)).toEqual([
       '/w/p/a.txt',
@@ -218,6 +218,7 @@ describe('where actions show (V1)', () => {
     expect(rows.map((r: EntryRow) => r.path)).toEqual(['/w/p/a.txt', '/w/p/b.txt'])
     expect(ctx.machine).toBe('local')
     expect(ctx.where).toBe('bar')
+    expect(ctx.pane).toBe('main')
 
     // From the menu of a row selected: all of them; of one not selected: that one.
     await openMenu('/w/p/b.txt')
@@ -247,7 +248,7 @@ describe('the menu and the top of the panel (V1)', () => {
     await pick('Fake')
     const [rows, ctx] = run.mock.calls[0]!
     expect(rows.map((r: EntryRow) => r.path)).toEqual(['/w/p/a.txt'])
-    expect(ctx).toMatchObject({ machine: 'local', where: 'menu' })
+    expect(ctx).toMatchObject({ machine: 'local', pane: 'main', where: 'menu' })
     await openMenu('/w/p/d')
     expect(items()).not.toContain('Fake')
   })
@@ -287,7 +288,7 @@ describe('the menu and the top of the panel (V1)', () => {
     const top = wrapper.get('[data-test=panel-action][data-action=fake-top]')
     expect(top.attributes('data-tip')).toBe('Fake top')
     await top.trigger('click')
-    expect(run).toHaveBeenCalledWith({ machine: 'local', root: '/w/p' })
+    expect(run).toHaveBeenCalledWith({ machine: 'local', root: '/w/p', pane: 'main' })
 
     const arrows = wrapper.findAll('[data-test=panel-action-more]')
     expect(arrows.map((a) => a.attributes('data-action'))).toEqual(['upload-more', 'fake-top-more'])
@@ -298,6 +299,6 @@ describe('the menu and the top of the panel (V1)', () => {
     const listed = wrapper.findAll('[data-test=panel-action-menu]')[1]!.findAll('[role=menuitem]')
     expect(listed.map((i) => i.text())).toEqual(['One', 'Two'])
     await listed[1]!.trigger('click')
-    expect(second).toHaveBeenCalledWith({ machine: 'local', root: '/w/p' })
+    expect(second).toHaveBeenCalledWith({ machine: 'local', root: '/w/p', pane: 'main' })
   })
 })

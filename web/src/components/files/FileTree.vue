@@ -16,7 +16,7 @@ import { MAIN, panelState, toggleExpanded, usePane } from '../../files/panes'
 import { parentOf, pathKey } from '../../files/path'
 import { folderOf, loadFolder, loadMore, type TreeRow } from '../../files/tree'
 import {
-  clearSelection,
+  clearSelectionIn,
   contextOf,
   dropHandlerFor,
   rowsDraggable,
@@ -56,7 +56,7 @@ const isEntry = (r: Row | undefined): r is EntryRow => r?.kind === 'entry'
  */
 const rows = computed<Row[]>(() => {
   const e = treeEdit.edit
-  if (e?.kind !== 'new' || e.machine !== machine) return given
+  if (e?.kind !== 'new' || e.pane !== pane.id || e.machine !== machine) return given
   const key = pathKey(machine, e.folder)
   if (folderOf(machine, e.folder)?.status !== 'ready') return given
   let at = 0
@@ -154,7 +154,7 @@ function onFocusOut(e: FocusEvent) {
 /** The focus is in the tree but on nothing (its row taken away): onto the row with the focus. */
 function refocus() {
   if (!focused.value || treeEl.value?.contains(document.activeElement)) return
-  if (menu.value?.openKey || treeEdit.focus) return
+  if (menu.value?.openKey || treeEdit.focus?.pane === pane.id) return
   const c = current.value
   if (c >= 0) moveTo(c)
 }
@@ -230,7 +230,7 @@ const drawn = computed(() => {
 /** The row a name is typed in: a new folder's, or the one renamed; -1 for none. */
 const editAt = computed(() => {
   const e = treeEdit.edit
-  if (!e || e.machine !== machine) return -1
+  if (!e || e.pane !== pane.id || e.machine !== machine) return -1
   if (e.kind === 'new') return rows.value.findIndex((r) => r.kind === 'input')
   const key = pathKey(machine, e.path)
   return rows.value.findIndex((r) => r.key === key)
@@ -251,7 +251,7 @@ function activate(row: EntryRow) {
   else openFile(machine, row.path)
 }
 
-const selectedKeys = computed(() => new Set(selectedRows(machine).map((r) => r.key)))
+const selectedKeys = computed(() => new Set(selectedRows(machine, pane.id).map((r) => r.key)))
 
 /**
  * A row pressed: with Ctrl (Meta on a Mac) or Shift, or in touch's selection mode, it changes
@@ -260,14 +260,14 @@ const selectedKeys = computed(() => new Set(selectedRows(machine).map((r) => r.k
 function press(row: EntryRow, e: MouseEvent | KeyboardEvent) {
   if (stale) return
   const from = focusKey.value
-  if (e.shiftKey && !selectMode()) {
+  if (e.shiftKey && !selectMode(pane.id)) {
     menu.value?.close(false)
-    selectRange(machine, row, rows.value, from)
-  } else if (e.ctrlKey || e.metaKey || selectMode()) {
+    selectRange(machine, row, rows.value, from, pane.id)
+  } else if (e.ctrlKey || e.metaKey || selectMode(pane.id)) {
     menu.value?.close(false)
-    toggleSelected(machine, row)
+    toggleSelected(machine, row, pane.id)
   } else {
-    clearSelection()
+    clearSelectionIn(pane.id)
     activate(row)
     return
   }
@@ -452,7 +452,7 @@ const draggable = computed(() => canChange.value && rowsDraggable())
 
 /** The rows an action on `row` is for: every one selected when it is, else itself. */
 function targetRows(row: EntryRow): EntryRow[] {
-  const chosen = selectedRows(machine)
+  const chosen = selectedRows(machine, pane.id)
   return chosen.some((r) => r.key === row.key) ? chosen : [row]
 }
 
@@ -487,7 +487,7 @@ function dropAt(e: DragEvent) {
   const target = dropFolderOf(e)
   const handler = dropHandlerFor(e)
   if (!target || !handler) return null
-  const ctx = contextOf(machine, 'menu')
+  const ctx = contextOf(machine, 'menu', pane.id)
   const can = target.row ? ctx.canPutInto(target.row) : ctx.canPutInto({ path: target.path, root: true })
   return can ? { target, handler } : null
 }
@@ -529,7 +529,7 @@ watch(
   () => [treeEdit.focus, rows.value] as const,
   () => {
     const f = treeEdit.focus
-    if (!f || f.machine !== machine) return
+    if (!f || f.pane !== pane.id || f.machine !== machine) return
     const at =
       f.path === null ? current.value : rows.value.findIndex((r) => r.key === pathKey(machine, f.path!))
     if (at < 0) return
@@ -659,7 +659,7 @@ const rootDrop = computed(() => {
             @click="press(row, $event)"
           >
             <span
-              v-if="selectMode()"
+              v-if="selectMode(pane.id)"
               class="grid size-3 shrink-0 place-items-center rounded-[3px] border"
               :class="
                 selectedKeys.has(row.key)

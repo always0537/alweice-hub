@@ -7,7 +7,7 @@ import type { TrashItem } from '../src/files/manage'
 import { hideNotice } from '../src/files/notice'
 import { panes, setMachine, setRoot, toggleExpanded } from '../src/files/panes'
 import { resetTree } from '../src/files/tree'
-import { trashView } from '../src/files/trashView'
+import { trashOpen } from '../src/files/trashView'
 import { texts } from '../src/texts'
 import { closeRightPanel, openRightPanel, resetRightPanel } from '../src/workspace/layout'
 import {
@@ -204,7 +204,7 @@ describe('the way in and out (V1)', () => {
     await openPanel('/m/m1/sessions/S9')
     await hello()
     await openTrash()
-    expect(trashView.open).toBe(true)
+    expect(trashOpen('main')).toBe(true)
     setRoot(panes.main, '/w')
     await settle()
     expect(byTest('trash').exists()).toBe(false)

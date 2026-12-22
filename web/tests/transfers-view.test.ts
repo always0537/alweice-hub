@@ -10,7 +10,7 @@ import { resetTree } from '../src/files/tree'
 import { hideNotice } from '../src/files/notice'
 import { transferPlanning, type Transfer, transfers } from '../src/files/transfers'
 import { transfersView } from '../src/files/transfersView'
-import { trashView } from '../src/files/trashView'
+import { trashOpen } from '../src/files/trashView'
 import { ui } from '../src/ui'
 import {
   closeRightPanel,
@@ -196,13 +196,13 @@ describe('opening the list and going back (V2)', () => {
     await settle()
     await wrapper.get('[data-test=place-trash]').trigger('click')
     await settle()
-    expect(trashView.open).toBe(true)
+    expect(trashOpen('main')).toBe(true)
     expect(transfersView.open).toBe(false)
     expect(byTest('transfers').exists()).toBe(false)
     expect(byTest('trash').exists()).toBe(true)
 
     await openList()
-    expect(trashView.open).toBe(false)
+    expect(trashOpen('main')).toBe(false)
     expect(byTest('trash').exists()).toBe(false)
     expect(byTest('transfers').exists()).toBe(true)
   })

@@ -5,8 +5,7 @@
 import { computed, reactive, ref, shallowReactive, watch, type Ref } from 'vue'
 import { ApiError, type MachineId, Unreachable } from '../api'
 import { filesManage } from './manage'
-import { panelReady } from './panel'
-import { panes } from './panes'
+import { onPaneLeft, type PaneId } from './panes'
 import { baseName, movedPath, pathKey } from './path'
 import { folderOf, type TreeRow } from './tree'
 
@@ -14,6 +13,8 @@ export type EntryRow = TreeRow & { kind: 'entry' }
 
 export interface RowContext {
   machine: MachineId
+  /** The list the rows are in. */
+  pane: PaneId
   where: 'menu' | 'bar'
   /** Whether items can be put in this folder (upload, new, paste): those items show only then. */
   canPutInto(folder: EntryRow | { path: string; root: true }): boolean
@@ -68,8 +69,8 @@ function canPutInto(m: MachineId, folder: EntryRow | { path: string; root: true 
   return folder.inside !== true
 }
 
-export function contextOf(m: MachineId, where: 'menu' | 'bar'): RowContext {
-  return { machine: m, where, canPutInto: (folder) => canPutInto(m, folder) }
+export function contextOf(m: MachineId, where: 'menu' | 'bar', pane: PaneId): RowContext {
+  return { machine: m, pane, where, canPutInto: (folder) => canPutInto(m, folder) }
 }
 
 export function offered(action: RowAction, row: EntryRow, ctx: RowContext): boolean {
@@ -89,11 +90,17 @@ export function menuActionsFor(rows: EntryRow[], ctx: RowContext): RowAction[] {
   return barActionsFor(rows, ctx)
 }
 
+/** What a top button is for: the list it is above, and that list's root. */
+export interface TopContext {
+  machine: MachineId
+  root: string
+  pane: PaneId
+}
 
 export interface TopActionItem {
   id: string
   label: () => string
-  run(ctx: { machine: MachineId; root: string }): void
+  run(ctx: TopContext): void
 }
 
 export interface TopAction {
@@ -102,7 +109,7 @@ export interface TopAction {
   icon: string
   order: number
   mutates: boolean
-  run(ctx: { machine: MachineId; root: string }): void
+  run(ctx: TopContext): void
   /** The items of a small arrow beside the button; none, or an empty list, for no arrow. */
   more?: () => TopActionItem[]
 }
@@ -125,52 +132,63 @@ export function registeredTopActions(): readonly TopAction[] {
   return topActions
 }
 
-// The items selected, all of one machine, in the order they were selected. `anchor`: the row a
+// The items selected, all of one list, in the order they were selected: selecting in another list
+// replaces them (PRD-43 decision 35). `anchor`: the row a
 // Shift+click selects from. `mode`: touch's selection mode, where a tap ticks a row.
 const selected = reactive({
+  pane: null as PaneId | null,
   machine: null as MachineId | null,
   rows: [] as EntryRow[],
   anchor: null as string | null,
   mode: false,
 })
 
-/** The paths selected on machine `m`, in the order they were selected. */
-export function selection(m: MachineId): Ref<string[]> {
-  return computed(() => (selected.machine === m ? selected.rows.map((r) => r.path) : []))
+/** The paths selected in list `pane` on machine `m`, in the order they were selected. */
+export function selection(m: MachineId, pane: PaneId): Ref<string[]> {
+  return computed(() => selectedRows(m, pane).map((r) => r.path))
 }
 
-export function selectedRows(m: MachineId): EntryRow[] {
-  return selected.machine === m ? selected.rows : []
+export function selectedRows(m: MachineId, pane: PaneId): EntryRow[] {
+  return selected.pane === pane && selected.machine === m ? selected.rows : []
 }
 
-export function selectMode(): boolean {
-  return selected.mode
+export function selectMode(pane: PaneId): boolean {
+  return selected.pane === pane && selected.mode
 }
 
+/** Clears the selection, whichever list it is in. */
 export function clearSelection(): void {
+  selected.pane = null
   selected.machine = null
   selected.rows = []
   selected.anchor = null
   selected.mode = false
 }
 
-export function setSelection(m: MachineId, rows: EntryRow[]): void {
+/** Clears the selection when it is in list `pane`. */
+export function clearSelectionIn(pane: PaneId): void {
+  if (selected.pane === pane) clearSelection()
+}
+
+export function setSelection(m: MachineId, rows: EntryRow[], pane: PaneId): void {
   if (rows.length === 0) {
-    clearSelection()
+    clearSelectionIn(pane)
     return
   }
+  if (selected.pane !== pane) clearSelection()
+  selected.pane = pane
   selected.machine = m
   selected.rows = rows
 }
 
 /** Adds `row` of machine `m` to the selection, or takes it out; it is the anchor then. */
-export function toggleSelected(m: MachineId, row: EntryRow): void {
-  const now = selectedRows(m)
+export function toggleSelected(m: MachineId, row: EntryRow, pane: PaneId): void {
+  const now = selectedRows(m, pane)
   const next = now.some((r) => r.key === row.key)
     ? now.filter((r) => r.key !== row.key)
     : [...now, row]
-  const mode = selected.mode
-  setSelection(m, next)
+  const mode = selectMode(pane)
+  setSelection(m, next, pane)
   // Ticking off the last one ends the selection mode too.
   selected.mode = mode && next.length > 0
   selected.anchor = next.length > 0 ? row.key : null
@@ -185,25 +203,26 @@ export function selectRange(
   row: EntryRow,
   rows: readonly { kind: string; key: string }[],
   from: string | null,
+  pane: PaneId,
 ): void {
-  const anchor = selected.machine === m ? selected.anchor : null
+  const anchor = selected.pane === pane && selected.machine === m ? selected.anchor : null
   const keyAt = (key: string | null) => (key === null ? -1 : rows.findIndex((r) => r.key === key))
   let start = keyAt(anchor)
   if (start < 0) start = keyAt(from)
   const end = rows.findIndex((r) => r.key === row.key)
   if (start < 0 || end < 0) {
-    toggleSelected(m, row)
+    toggleSelected(m, row, pane)
     return
   }
   const [lo, hi] = start <= end ? [start, end] : [end, start]
   const range = rows.slice(lo, hi + 1).filter((r): r is EntryRow => r.kind === 'entry')
   const keep = rows[start]!.key
-  setSelection(m, range)
+  setSelection(m, range, pane)
   selected.anchor = keep
 }
 
-export function startSelectMode(m: MachineId, rows: EntryRow[]): void {
-  setSelection(m, rows)
+export function startSelectMode(m: MachineId, rows: EntryRow[], pane: PaneId): void {
+  setSelection(m, rows, pane)
   selected.anchor = rows.at(-1)?.key ?? null
   selected.mode = true
 }
@@ -246,19 +265,9 @@ export async function runAction(action: RowAction, rows: EntryRow[], ctx: RowCon
   }
 }
 
-// The selection is of one machine, one root and one sign-in: another machine, another root,
+// The selection is of one list, one machine, one root and one sign-in: its list moving or going,
 // signing out or locking ends it.
-watch(
-  () => {
-    const loc = panes.main.location
-    return [loc?.machine ?? null, loc ? pathKey(loc.machine, loc.root) : null, panelReady()] as const
-  },
-  ([m, root, ready], [, rootBefore]) => {
-    if (selected.machine !== null && (m !== selected.machine || !ready || root !== rootBefore)) {
-      clearSelection()
-    }
-  },
-)
+onPaneLeft(clearSelectionIn)
 
 export interface DropTarget {
   machine: MachineId

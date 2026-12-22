@@ -371,7 +371,7 @@ describe('renaming what is selected', () => {
     answer(LIST('/w/p'), page('/w/p', [dir('papers'), file('a.md')], { parent: '/w' }))
     answer(LIST('/w/p/papers'), page('/w/p/papers', [file('x.md')], { parent: '/w/p' }))
     await type('papers')
-    expect(selection('local').value).toEqual(['/w/p/papers/x.md', '/w/p/a.md'])
+    expect(selection('local', 'main').value).toEqual(['/w/p/papers/x.md', '/w/p/a.md'])
     expect(
       wrapper.findAll('[data-test=tree-row][data-selected]').map((r) => r.attributes('data-path')),
     ).toEqual(['/w/p/papers/x.md', '/w/p/a.md'])

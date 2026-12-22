@@ -2,9 +2,16 @@
 // the root folder at its top and the folders open below it. The main list follows the
 // conversations (panel.ts keeps its place for each); any other stays where the user put it. What
 // is not of one list, the conversation followed and the file marked, is in `panelState`.
-import { inject, type InjectionKey, provide, reactive } from 'vue'
+import { inject, type InjectionKey, provide, reactive, watch } from 'vue'
 import type { MachineId } from '../api'
-import { changeMain, isUnder, keepMain, type PanelLocation, retargetRecords } from './panel'
+import {
+  changeMain,
+  isUnder,
+  keepMain,
+  type PanelLocation,
+  panelReady,
+  retargetRecords,
+} from './panel'
 import { movedPath, pathKey } from './path'
 import { rekeyFolder, retargetFolders } from './tree'
 
@@ -64,6 +71,27 @@ export function usePane(): Pane {
   const pane = inject(paneKey, null)
   if (pane === null) throw new Error('usePane: not inside a file list')
   return pane
+}
+
+/**
+ * Calls `left` with each list that is not where it was any more: on another machine or root, taken
+ * away, or the workspace closed (signed out, locked).
+ */
+export function onPaneLeft(left: (id: PaneId) => void): void {
+  watch(
+    () => {
+      const ready = panelReady()
+      return new Map(
+        allPanes().map(({ id, location: loc }) => [
+          id,
+          loc && ready ? pathKey(loc.machine, loc.root) : null,
+        ]),
+      )
+    },
+    (now, before) => {
+      for (const [id, place] of before) if (now.get(id) !== place) left(id)
+    },
+  )
 }
 
 const copy = (loc: PanelLocation): PanelLocation => ({ ...loc, expanded: [...loc.expanded] })

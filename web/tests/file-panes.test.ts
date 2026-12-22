@@ -19,10 +19,18 @@ import {
   usePane,
 } from '../src/files/panes'
 import { folderOf, refreshFolder, resetTree } from '../src/files/tree'
-import { clearSelection } from '../src/files/treeActions'
+import { trashOpen } from '../src/files/trashView'
+import {
+  clearSelection,
+  selection,
+  selectMode,
+  setSelection,
+  startSelectMode,
+} from '../src/files/treeActions'
+import { clipboard, setClipboard } from '../src/files/clipboard'
 import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
-import { answer, later, router, settle, useFakeCore, wrapper } from './harness'
-import { dir, file, LIST, listed, openPanel, page, remote } from './tree-helpers'
+import { answer, later, router, setTouchPrimary, settle, useFakeCore, wrapper } from './harness'
+import { dir, file, LIST, listed, openPanel, page, remote, sent } from './tree-helpers'
 
 useFakeCore()
 enableAutoUnmount(afterEach)
@@ -62,6 +70,19 @@ async function draw(pane: Pane): Promise<VueWrapper> {
 
 const treeOf = (w: VueWrapper) => w.get('[data-test=tree]').element as HTMLElement
 const namesIn = (w: VueWrapper) => w.findAll('[data-test=tree-name]').map((n) => n.text())
+const rowIn = (w: VueWrapper, path: string) => w.get(`[data-test=tree-row][data-path="${path}"]`)
+const pressIn = async (w: VueWrapper, path: string, keys: { ctrlKey?: boolean } = {}) => {
+  await rowIn(w, path).get('[data-test=tree-item]').trigger('click', keys)
+  await settle()
+}
+const pickIn = async (w: VueWrapper, path: string, action: string) => {
+  await rowIn(w, path).get('[data-test=tree-menu]').trigger('click')
+  await settle()
+  await w.get(`[data-test=row-menu] [data-action=${action}]`).trigger('click')
+  await settle()
+}
+const selectedIn = (w: VueWrapper) =>
+  w.findAll('[data-test=tree-row][data-selected]').map((r) => r.attributes('data-path'))
 const markedIn = (w: VueWrapper) =>
   w.findAll('[data-test=tree-row][data-revealed]').map((r) => r.attributes('data-path'))
 
@@ -260,5 +281,178 @@ describe('a folder renamed (V9)', () => {
     expect(sessionStorage.getItem(PANEL_KEY)).toContain('/w/p/notes')
     expect(sessionStorage.getItem(PANEL_KEY)).not.toContain('/w/p/docs')
     expect(allPanes().map((p) => p.moves)).toEqual(moves)
+  })
+})
+
+describe('one selection for all lists (V10)', () => {
+  it('selecting in a list takes the selection from the other', async () => {
+    const { second } = await two()
+    await pressIn(wrapper, '/w/p/a.txt', { ctrlKey: true })
+    expect(wrapper.find('[data-test=selection-bar]').exists()).toBe(true)
+    expect(second.find('[data-test=selection-bar]').exists()).toBe(false)
+    await pressIn(second, '/w/p/docs', { ctrlKey: true })
+    expect([selectedIn(wrapper), selectedIn(second)]).toEqual([[], ['/w/p/docs']])
+    expect(wrapper.find('[data-test=selection-bar]').exists()).toBe(false)
+    expect(second.get('[data-test=selection-count]').text()).toBe('1 selected')
+  })
+
+  it("touch's selection mode is only where it was started, and ends with its selection", async () => {
+    setTouchPrimary(true)
+    const { second } = await two()
+    await pickIn(second, '/w/p/a.txt', 'select')
+    expect([selectMode('main'), selectMode('p1')]).toEqual([false, true])
+    expect(second.findAll('[data-test=tree-check]')).toHaveLength(2)
+    expect(wrapper.findAll('[data-test=tree-check]')).toHaveLength(0)
+    await pressIn(wrapper, '/w/p/a.txt', { ctrlKey: true })
+    expect([selectMode('main'), selectMode('p1')]).toEqual([false, false])
+  })
+
+  it('a plain click clears only the selection of its own list', async () => {
+    const { second } = await two()
+    answer(LIST('/w/p/docs'), page('/w/p/docs', [], { parent: '/w/p' }))
+    await pressIn(wrapper, '/w/p/a.txt', { ctrlKey: true })
+    await pressIn(second, '/w/p/docs')
+    expect(rowIn(second, '/w/p/docs').attributes('aria-expanded')).toBe('true')
+    expect(selectedIn(wrapper)).toEqual(['/w/p/a.txt'])
+    await pressIn(wrapper, '/w/p/docs')
+    expect(selectedIn(wrapper)).toEqual([])
+  })
+
+  it('goes with its own list: another root, another machine, or the list gone', async () => {
+    remote()
+    answer(LIST('/w/p'), P)
+    for (const p of ['/w', '/w/p/docs']) answer(LIST(p), page(p, []))
+    answer(LIST('~', 0, 'm1'), page('/home/r', []))
+    answer(LIST('~'), page('/home/u', []))
+    await openPanel()
+    const pane = addPane('p1', at('/w/p'))
+    await settle()
+    const clip = { machine: 'local', op: 'copy' as const, paths: ['/w/p/a.txt'] }
+    setClipboard(clip)
+    const row = {
+      kind: 'entry' as const,
+      key: 'local\u0000/w/p/a.txt',
+      path: '/w/p/a.txt',
+      name: 'a.txt',
+      dir: false,
+      hidden: false,
+      depth: 0,
+      expanded: false,
+      lock: null,
+      inside: undefined,
+    }
+    const select = async () => {
+      setSelection('local', [row], 'p1')
+      await settle()
+    }
+    const left = () => selection('local', 'p1').value.length
+
+    await select()
+    setRoot(panes.main, '/w')
+    await settle()
+    setMachine(panes.main, 'm1')
+    await settle()
+    toggleExpanded(pane, '/w/p/docs')
+    await settle()
+    expect(left()).toBe(1)
+
+    setRoot(pane, '/w/p/docs')
+    await settle()
+    expect(left()).toBe(0)
+
+    await select()
+    setMachine(pane, 'm1')
+    await settle()
+    expect(left()).toBe(0)
+
+    setMachine(pane, 'local')
+    await settle()
+    startSelectMode('local', [row], 'p1')
+    await settle()
+    expect(left()).toBe(1)
+    panes.extra = []
+    await settle()
+    expect(left()).toBe(0)
+    expect(selectMode('p1')).toBe(false)
+    expect(clipboard.value).toBe(clip)
+  })
+})
+
+describe('a name typed (V11)', () => {
+  const fieldIn = (w: VueWrapper) => w.find('[data-test=tree-name-field]')
+
+  it('renaming shows in the list it was asked in, which gets the focus back', async () => {
+    const { second } = await two()
+    await pickIn(second, '/w/p/a.txt', 'rename')
+    expect([fieldIn(wrapper).exists(), fieldIn(second).exists()]).toEqual([false, true])
+
+    answer('POST /api/files/rename', { status: 200, body: { path: '/w/p/b.txt' } })
+    answer(LIST('/w/p'), page('/w/p', [dir('docs'), file('b.txt')], { parent: '/w', mtime: 2 }))
+    await fieldIn(second).setValue('b.txt')
+    await fieldIn(second).trigger('keydown', { key: 'Enter' })
+    await settle()
+    expect(sent('POST /api/files/rename')).toHaveLength(1)
+    expect([namesIn(wrapper), namesIn(second)]).toEqual([
+      ['docs', 'b.txt'],
+      ['docs', 'b.txt'],
+    ])
+    expect(document.activeElement).toBe(
+      rowIn(second, '/w/p/b.txt').get('[data-test=tree-item]').element,
+    )
+  })
+
+  it('so does a new folder, which only that list moving closes', async () => {
+    const { pane, second } = await two()
+    answer(LIST('/w'), page('/w', [dir('p')]))
+    await second.get('[data-test=panel-action][data-action=new-folder]').trigger('click')
+    await settle()
+    expect([fieldIn(wrapper).exists(), fieldIn(second).exists()]).toEqual([false, true])
+    setRoot(panes.main, '/w')
+    await settle()
+    expect(fieldIn(second).exists()).toBe(true)
+
+    answer(LIST('/w/p/docs'), page('/w/p/docs', [], { parent: '/w/p' }))
+    await pickIn(second, '/w/p/docs', 'new-folder-here')
+    expect(pane.location?.expanded).toEqual(['/w/p/docs'])
+    expect(panes.main.location?.expanded).toEqual([])
+    expect(fieldIn(second).exists()).toBe(true)
+    setRoot(pane, '/w')
+    await settle()
+    expect(fieldIn(second).exists()).toBe(false)
+  })
+})
+
+describe('Recently deleted (V12)', () => {
+  it('opens in the list it was picked in, and closes as that list moves', async () => {
+    const { pane, second } = await two()
+    answer(LIST('/w'), page('/w', [dir('p')]))
+    answer('GET /api/files/trash', { status: 200, body: { items: [] } })
+    await second.get('[data-test=panel-places]').trigger('click')
+    await settle()
+    await second.get('[data-test=place-trash]').trigger('click')
+    await settle()
+    expect([trashOpen('main'), trashOpen('p1')]).toEqual([false, true])
+    expect(second.find('[data-test=trash]').exists()).toBe(true)
+    expect(wrapper.find('[data-test=trash]').exists()).toBe(false)
+    expect(treeOf(wrapper).style.display).toBe('')
+    expect(treeOf(second).style.display).toBe('none')
+
+    setRoot(panes.main, '/w')
+    await settle()
+    expect(trashOpen('p1')).toBe(true)
+    setRoot(pane, '/w')
+    await settle()
+    expect(trashOpen('p1')).toBe(false)
+    expect(treeOf(second).style.display).toBe('')
+  })
+})
+
+describe('actions know their list (V13)', () => {
+  it('Set as root in the second list leaves the main one', async () => {
+    const { pane, second } = await two()
+    answer(LIST('/w/p/docs'), page('/w/p/docs', [], { parent: '/w/p' }))
+    await pickIn(second, '/w/p/docs', 'set-root')
+    expect(pane.location).toEqual(at('/w/p/docs'))
+    expect(panes.main.location).toEqual(at('/w/p'))
   })
 })

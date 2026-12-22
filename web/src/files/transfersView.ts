@@ -11,6 +11,7 @@ import type { Router } from 'vue-router'
 import { lockState } from '../lock'
 import { session } from '../session'
 import { openRightPanel } from '../workspace/layout'
+import { MAIN } from './panes'
 import { closeTrash } from './trashView'
 
 export const transfersView = reactive({ open: false })
@@ -18,12 +19,15 @@ export const transfersView = reactive({ open: false })
 /** What had the focus when the list opened, to give it back on the way out. */
 let returnTo: HTMLElement | null = null
 
-/** Shows the list in place of the tree (and of Recently deleted); already shown, nothing moves. */
+/**
+ * Shows the list in place of the main list's tree (and of its Recently deleted); already shown,
+ * nothing moves.
+ */
 export function openTransfers(): void {
   if (transfersView.open) return
   const el = document.activeElement
   returnTo = el instanceof HTMLElement && el !== document.body ? el : null
-  closeTrash()
+  closeTrash(MAIN)
   transfersView.open = true
 }
 

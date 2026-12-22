@@ -19,9 +19,9 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { filesSupport, type StatItem } from '../../files/api'
 import { panelReady } from '../../files/panel'
-import { type Pane, providePane, toggleExpanded } from '../../files/panes'
+import { MAIN, type Pane, providePane, toggleExpanded } from '../../files/panes'
 import { transfersView } from '../../files/transfersView'
-import { trashView } from '../../files/trashView'
+import { trashOpen } from '../../files/trashView'
 import { joinPath, parentOf, pathKey } from '../../files/path'
 import { watchStat, type WatchChange } from '../../files/watch'
 import {
@@ -239,8 +239,10 @@ watch(
   },
 )
 
+/** The transfers are drawn once, in the main list. */
+const transfersShown = computed(() => pane.id === MAIN && transfersView.open)
 /** Recently deleted or the transfers in the tree's place. */
-const covered = computed(() => trashView.open || transfersView.open)
+const covered = computed(() => trashOpen(pane.id) || transfersShown.value)
 
 const notePlace = 'shrink-0 border-b border-line px-3 py-2 text-[12.5px]'
 const smallBtn =
@@ -316,7 +318,7 @@ const smallBtn =
       </button>
     </div>
     <p
-      v-if="loc === null && !transfersView.open"
+      v-if="loc === null && !transfersShown"
       class="p-3 text-[13px] text-muted"
       data-test="tree-loading"
     >
@@ -329,8 +331,8 @@ const smallBtn =
       :machine="machine"
       :stale="stale && hasTree"
     />
-    <TrashView v-if="trashView.open && loc !== null" :machine="machine" />
-    <TransfersView v-if="transfersView.open" />
+    <TrashView v-if="trashOpen(pane.id) && loc !== null" :machine="machine" />
+    <TransfersView v-if="transfersShown" />
     <PanelFooter />
     <JobQuestions />
     <ConflictDialog />
