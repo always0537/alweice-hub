@@ -21,6 +21,7 @@ import {
   tabs,
   type Tab,
 } from '../src/workspace/tabs'
+import { serveEdit } from './file-tab-helpers'
 import {
   answer,
   calls,
@@ -72,6 +73,7 @@ function servedFile(path: string, text = 'x') {
     status: 200,
     body: { items: [{ path, kind: 'file', size: raw.length, mtime: 1 }] },
   })
+  serveEdit(path, text)
 }
 
 const session = (id: string, machine = 'local'): Tab => ({ kind: 'session', machine, id })

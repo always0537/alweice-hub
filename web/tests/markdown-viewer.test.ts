@@ -10,7 +10,7 @@ import { transfersView } from '../src/files/transfersView'
 import { viewerFor } from '../src/files/viewers'
 import '../src/files/registerViewers'
 import { openFile } from '../src/workspace/tabs'
-import { contentCalls, contentKey, flush, offsetsAsked, piece, statOf } from './file-tab-helpers'
+import { contentCalls, contentKey, flush, offsetsAsked, piece, statOf, serveEdit } from './file-tab-helpers'
 import {
   answer,
   calls,
@@ -392,10 +392,12 @@ describe('registered (V17)', () => {
     answer('POST /api/files/watch', { status: 200, body: { lease: 'L1', watching: [PATH], fallback: [] } })
     answer('POST /api/files/stat', statOf(PATH, 5, 1))
     serveText('# Hi\n')
+    serveEdit(PATH, '# Hi\n')
     await open('/files/c1')
     await settle()
     expect(wrapper.find('[data-test=markdown-viewer]').exists()).toBe(true)
     expect(wrapper.find('[data-test=text-viewer]').exists()).toBe(false)
     expect(wrapper.get('[data-test=markdown-body] h1').text()).toBe('Hi')
+    expect(wrapper.find('[data-test=mode-view]').exists()).toBe(true)
   })
 })

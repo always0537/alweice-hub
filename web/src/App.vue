@@ -22,6 +22,7 @@ import { reloadForProxy } from './api'
 import { useCommands } from './commands'
 import { startConversationCache } from './conversations'
 import { eventsState } from './events'
+import { startEdits } from './files/edit/drafts'
 import { hasText, losesWords, mayClose, saysNoHub } from './files/edit/tabEdits'
 import { startFileTabs } from './files/fileTabs'
 import './files/registerViewers'
@@ -214,11 +215,13 @@ watchSignIn()
 // unlocking (PRD-14, PRD-27). The Hub's command list is read then too (only once signed in: a 401
 // would sign out), quietly: a read that failed is tried again when a command is typed (PRD-21).
 // And this browser's push subscription goes to the sign-in, when it turned notifications on
-// (PRD-25 decision 15).
+// (PRD-25 decision 15). What this window kept of files being edited is there again (PRD-40).
 watch(
   () => session.signedIn && session.phase === 'ready' && !lockState.locked,
   (ready) => {
     if (!ready) return
+    // First, and so before a file's tab is mounted: a file opened from now on waits for its draft.
+    void startEdits()
     void connectAgain()
     startConversationCache()
     useCommands()

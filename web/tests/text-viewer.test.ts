@@ -1,18 +1,16 @@
 // The text viewer (PRD-37 C6): line numbers and content as text, reading on piece by piece, only
 // the lines near the screen drawn, wrapping, encodings, going to a line, and a piece that fails.
-import { beforeEach, describe, expect, it, onTestFinished } from 'vitest'
-import TextViewer from '../src/components/files/TextViewer.vue'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { fileTabEntry, resetFileTabs } from '../src/files/fileTabs'
 import { lineAt } from '../src/files/textDoc'
 import { resetTextPrefs, TEXT_WRAP_KEY } from '../src/files/textPrefs'
-import { registerViewer, viewersSnapshotForTest } from '../src/files/viewers'
 import {
   bytesOf,
   contentCalls,
   contentKey,
   filesChanged,
   flush,
-  mountTab,
+  mountTextViewer,
   numbered,
   offsetsAsked,
   openEvents,
@@ -32,7 +30,7 @@ beforeEach(() => {
 })
 
 const MiB = 1048576
-type Tab = ReturnType<typeof mountTab>
+type Tab = ReturnType<typeof mountTextViewer>
 
 const scrollOf = (w: Tab) => w.get('[data-test=text-scroll]').element as HTMLElement
 async function scrollTo(w: Tab, y: number) {
@@ -54,7 +52,7 @@ const shortPiece = () => 'a\n'.repeat(10) + 'x'.repeat(MiB - 20)
 describe('the text viewer', () => {
   it('numbers each line and shows its text as it is (V14)', async () => {
     serve('/w/a.txt', 'one\n<b>two</b>\n')
-    const w = mountTab()
+    const w = mountTextViewer()
     await flush()
     const lines = w.findAll('[data-test=text-line]')
     expect(lines).toHaveLength(2)
@@ -64,14 +62,10 @@ describe('the text viewer', () => {
   })
 
   it('code is not highlighted: only its text (V17)', async () => {
-    // html files have a viewer of their own once registered: show this one as text again.
-    const restore = viewersSnapshotForTest()
-    onTestFinished(restore)
-    registerViewer('html', TextViewer)
     serve('/w/a.ts', 'const x = 1\n')
     serve('/w/b.html', '<b>x</b>')
-    const ts = mountTab('/w/a.ts')
-    const html = mountTab('/w/b.html')
+    const ts = mountTextViewer('/w/a.ts')
+    const html = mountTextViewer('/w/b.html')
     await flush()
     const code = codeOf(ts, 1)
     expect(code.text()).toBe('const x = 1')
@@ -90,7 +84,7 @@ describe('the text viewer', () => {
       status: 200,
       body: { items: [{ path: '/w/a.txt', kind: 'file', size: 3_000_000, mtime: 1 }] },
     })
-    const w = mountTab()
+    const w = mountTextViewer()
     await flush()
     expect(codeOf(w, 1).text()).toBe('a')
     expect(contentCalls('/w/a.txt', MiB)).toHaveLength(1)
@@ -114,7 +108,7 @@ describe('the text viewer', () => {
       status: 200,
       body: { items: [{ path: '/w/a.txt', kind: 'file', size: 3_000_000, mtime: 1 }] },
     })
-    const w = mountTab()
+    const w = mountTextViewer()
     await flush()
     expect(offsetsAsked('/w/a.txt')).toEqual([0])
     const bottom = lines * 20
@@ -129,7 +123,7 @@ describe('the text viewer', () => {
 
   it('draws only the lines near the screen (V16)', async () => {
     serve('/w/a.txt', numbered(10000))
-    const w = mountTab()
+    const w = mountTextViewer()
     await flush()
     expect(shownLines(w).length).toBeLessThan(300)
     expect(shownLines(w)).toContain(1)
@@ -144,7 +138,7 @@ describe('the text viewer', () => {
   it('wraps lines when asked, for every text tab, and remembers it (V18)', async () => {
     serve('/w/a.txt', 'one\n')
     serve('/w/b.txt', 'two\n')
-    const w = mountTab()
+    const w = mountTextViewer()
     await flush()
     const toggle = () => w.get('[data-test=wrap-lines]')
     expect(toggle().text()).toBe('Wrap lines')
@@ -155,14 +149,14 @@ describe('the text viewer', () => {
     expect(scrollOf(w).classList).toContain('whitespace-pre-wrap')
     expect(localStorage.getItem(TEXT_WRAP_KEY)).toBe('true')
 
-    const other = mountTab('/w/b.txt')
+    const other = mountTextViewer('/w/b.txt')
     await flush()
     expect(scrollOf(other).classList).toContain('whitespace-pre-wrap')
 
     // Read again from storage, as on loading the page again.
     resetTextPrefs()
     w.unmount()
-    const again = mountTab()
+    const again = mountTextViewer()
     await flush()
     expect(again.get('[data-test=wrap-lines]').attributes('aria-pressed')).toBe('true')
   })
@@ -178,7 +172,7 @@ describe('the text viewer', () => {
       status: 200,
       body: { items: [{ path: '/w/a.txt', kind: 'file', size: 5, mtime: 1 }] },
     })
-    const w = mountTab()
+    const w = mountTextViewer()
     await flush()
     expect(codeOf(w, 1).text()).toBe('中文')
     const button = w.get('[data-test=encoding]')
@@ -215,7 +209,7 @@ describe('the text viewer', () => {
 
   it("an encoding not on the list shows in capitals, first on it (V19)", async () => {
     serve('/w/a.txt', 'abc\n', { encoding: 'windows-1251' })
-    const w = mountTab()
+    const w = mountTextViewer()
     await flush()
     expect(w.get('[data-test=encoding]').text()).toBe('WINDOWS-1251')
     await w.get('[data-test=encoding]').trigger('click')
@@ -227,7 +221,7 @@ describe('the text viewer', () => {
 
   it('goes to the line asked for, marked (V20)', async () => {
     serve('/w/a.txt', numbered(300))
-    const w = mountTab('/w/a.txt', 'local', 120)
+    const w = mountTextViewer('/w/a.txt', 'local', 120)
     await flush()
     const marked = () => w.get('[data-test=line-target]').element.closest('[data-test=text-line]')
     expect(marked()?.getAttribute('data-line')).toBe('120')
@@ -253,7 +247,7 @@ describe('the text viewer', () => {
       status: 200,
       body: { items: [{ path: '/w/a.txt', kind: 'file', size, mtime: 1 }] },
     })
-    const w = mountTab('/w/a.txt', 'local', 150)
+    const w = mountTextViewer('/w/a.txt', 'local', 150)
     await flush()
     expect(offsetsAsked('/w/a.txt')).toEqual([0, first.length])
     expect(w.get('[data-test=line-target]').element.closest('[data-test=text-line]')?.getAttribute('data-line')).toBe(
@@ -283,7 +277,7 @@ describe('the text viewer', () => {
         status: 200,
         body: { items: [{ path, kind: 'file', size: 2 * MiB, mtime: 1 }] },
       })
-      const w = mountTab(path)
+      const w = mountTextViewer(path)
       await flush()
       const failed = w.get('[data-test=chunk-error]')
       expect(failed.text()).toContain('Cannot read this file.')
@@ -321,7 +315,7 @@ describe('the text viewer', () => {
       openEvents()
       const text = ('x'.repeat(99) + '\n').repeat(1024)
       serve('/w/a.txt', text)
-      const w = mountTab()
+      const w = mountTextViewer()
       await flush()
       await scrollTo(w, 1000)
       const tailStart = 1024 * 100 - 65536
@@ -339,7 +333,7 @@ describe('the text viewer', () => {
       const lines = numbered(300).split('\n').slice(0, 300)
       const textOf = (ls: string[]) => ls.map((l) => `${l}\n`).join('')
       serve('/w/a.txt', textOf(lines))
-      const w = mountTab()
+      const w = mountTextViewer()
       await flush()
       await scrollTo(w, 1980)
       expect(codeOf(w, 100).text()).toBe('line 100')
@@ -368,7 +362,7 @@ describe('the text viewer', () => {
       openEvents()
       const text = ('x'.repeat(99) + '\n').repeat(1024)
       serve('/w/a.txt', text)
-      const w = mountTab()
+      const w = mountTextViewer()
       await flush()
       const tailStart = 1024 * 100 - 65536
       const other = text.slice(0, -100) + 'y'.repeat(99) + '\n' + 'more\n'
@@ -384,14 +378,10 @@ describe('the text viewer', () => {
   })
 
   it('markdown shown as text is read in the encoding the core found', async () => {
-    // Markdown files have a viewer of their own once registered: show this one as text again.
-    const restore = viewersSnapshotForTest()
-    onTestFinished(restore)
-    registerViewer('markdown', TextViewer)
     serve('/w/a.md', [0xff, 0xfe, 0x23, 0x00, 0x20, 0x00, 0x2d, 0x4e, 0x0a, 0x00], {
       encoding: 'utf-16le',
     })
-    const w = mountTab('/w/a.md')
+    const w = mountTextViewer('/w/a.md')
     await flush()
     expect(w.get('[data-test=encoding]').text()).toBe('UTF-16 LE')
     expect(codeOf(w, 1).text()).toBe('# 中')

@@ -2,23 +2,28 @@
 // cannot be saved, the dots on the tabs, removing a machine, leaving the page, and going on while
 // the Hub cannot be reached.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { undoDepth } from '@codemirror/commands'
+import { undo, undoDepth } from '@codemirror/commands'
 import { watch } from 'vue'
 import type { MachineView } from '../src/api'
 import { resetKeepalive } from '../src/files/edit/api'
 import { setKept } from '../src/files/edit/draftHooks'
 import { resetDrafts, startEdits } from '../src/files/edit/drafts'
-import { type EditDoc, editOf, openEdit } from '../src/files/edit/edits'
+import { type EditDoc, editOf, openEdit, resetEdits } from '../src/files/edit/edits'
 import { resetFileTabs } from '../src/files/fileTabs'
 import { resetTextPrefs } from '../src/files/textPrefs'
-import { session } from '../src/session'
+import { lockNow, resetLock } from '../src/lock'
+import { resetSession, session } from '../src/session'
+import { resetSessions } from '../src/sessions'
+import { texts } from '../src/texts'
 import { closeTab, openFile, tabKey, tabs, type Tab } from '../src/workspace/tabs'
 import { type FakeFile, fakeFile, typeAtEnd } from './edit-helpers'
+import { button, contentOf, inEditor, rowsOf, viewOf } from './edit-view-helpers'
 import { arrive, fakeBrowser, kept, wait } from './edit-windows-helpers'
 import { box, serve } from './file-tab-helpers'
 import {
   answer,
   lastSocket,
+  later as replyLater,
   open as openApp,
   router,
   sessionOf,
@@ -47,12 +52,19 @@ afterEach(() => {
 })
 
 let codes = 0
+let seq = 0
 const has = (name: string) => wrapper.find(`[data-test=${name}]`).exists()
 const el = (name: string) => wrapper.get<HTMLElement>(`[data-test=${name}]`)
 async function press(name: string) {
   await el(name).trigger('click')
   await arrive()
 }
+/** The user types at the end of the editor shown. */
+function typeIn(insert: string) {
+  const view = viewOf(wrapper)
+  view.dispatch({ changes: { from: view.state.doc.length, insert }, userEvent: 'input.type' })
+}
+const textIn = () => viewOf(wrapper).state.doc.toString()
 const fileTab = (path: string, machine = 'local'): Tab => ({ kind: 'file', machine, path })
 const paths = () => tabs.value.flatMap((t) => (t.kind === 'file' ? [t.path] : []))
 /** What holds the tab of `path` in the bar: its name and its ×. */
@@ -88,28 +100,33 @@ async function start(...machines: MachineView[]) {
   machinesAnswer(...machines)
   await openApp('/sessions/S1')
   await arrive()
+  connected(...machines.map(({ id }) => id))
+  await arrive()
+}
+
+/** The events come. */
+function connected(...ids: string[]) {
   seq = 0
+  const others = ids.filter((id) => id !== 'local').map((id) => [id, `R${id}`])
   lastSocket().serverOpen()
   lastSocket().serverSend({
     machine: 'local',
     seq: 0,
     type: 'hello',
     session: null,
-    data: { run: 'R', machines: Object.fromEntries(machines.map(({ id }) => [id, `R${id}`])) },
+    data: { run: 'R', machines: Object.fromEntries(others) },
   })
-  await arrive()
 }
 
-let seq = 0
 /** An event of the Hub. */
 async function say(type: string, data: unknown) {
   lastSocket().serverSend({ machine: 'local', seq: ++seq, type, session: null, data })
   await arrive()
 }
 
-/** Unlocks the page; file `path` of this machine is the tab it was on. */
-async function unlock(path = A) {
-  answer('POST /api/files/link/resolve', { status: 200, body: { machine: 'local', path } })
+/** Unlocks the page; file `path` of machine `m` is the tab it was on. */
+async function unlock(path = A, m = 'local') {
+  answer('POST /api/files/link/resolve', { status: 200, body: { machine: m, path } })
   answer('GET /api/auth/state', state(true, true))
   answer('POST /api/unlock', { status: 204 })
   await el('lock-password').setValue('pw')
@@ -125,6 +142,24 @@ async function openTab(path: string, m = 'local'): Promise<EditDoc> {
   const doc = openEdit(m, path)
   await arrive()
   return doc
+}
+
+/** Loads the page again on the tab of `path`, in the same window. */
+async function reload(path = A, m = 'local') {
+  const at = router.currentRoute.value.fullPath
+  wrapper.unmount()
+  resetDrafts()
+  resetEdits()
+  resetFileTabs()
+  resetSession()
+  resetSessions()
+  resetLock()
+  answer('POST /api/files/link/resolve', { status: 200, body: { machine: m, path } })
+  await openApp(at)
+  // The other windows have a while to say that they are there.
+  await wait(1000)
+  connected(m)
+  await arrive()
 }
 
 describe('closing a tab', () => {
@@ -405,6 +440,10 @@ describe('the Hub cannot be reached', () => {
     await start()
     const doc = await openTab(A)
     const tab = el('file-tab').element
+    const content = contentOf(wrapper)
+    const view = viewOf(wrapper)
+    view.focus()
+    view.dispatch({ selection: { anchor: 1 } })
     const phases: string[] = []
     const stop = watch(
       () => session.phase,
@@ -419,11 +458,14 @@ describe('the Hub cannot be reached', () => {
     expect(doc.notice).toEqual({ kind: 'no-hub' })
     expect(has('unreachable')).toBe(false)
     expect(has('reconnecting')).toBe(false)
-    typeAtEnd(doc, 'c')
+    expect(rowsOf(wrapper)).toEqual([[texts.editNoHub]])
+    typeIn('c')
     await wait(1000)
     expect(doc.status).toBe('not-saved')
+    expect(el('edit-status').text()).toBe('Not saved')
     await wait(5000)
     expect(el('file-tab').element).toBe(tab)
+    expect(contentOf(wrapper)).toBe(content)
 
     await hubBack(state(true, true), file)
     stop()
@@ -432,6 +474,10 @@ describe('the Hub cannot be reached', () => {
     expect(doc).toMatchObject({ status: 'saved', notice: null, stuck: false })
     expect(undoDepth(doc.state!)).toBe(1)
     expect(el('file-tab').element).toBe(tab)
+    expect(contentOf(wrapper)).toBe(content)
+    expect(viewOf(wrapper).state.selection.main.head).toBe(1)
+    expect(inEditor(wrapper)).toBe(true)
+    expect(has('edit-bar')).toBe(false)
   })
 
   it('the line above the tabs is back on a file that says nothing itself (V10)', async () => {
@@ -496,5 +542,264 @@ describe('the Hub cannot be reached', () => {
     expect(has('file-tab')).toBe(true)
     expect(doc.text()).toBe('abc')
     expect(file.text).toBe('abc')
+  })
+})
+
+/** The watch says that file `path` of this machine changed. */
+const heard = (path = A) => say('files.changed', { paths: [path] })
+
+describe('a file in its tab', () => {
+  it('Markdown is laid out first, an empty one in the editor; both show the state (V14)', async () => {
+    const MD = '/w/a.md'
+    const file = fakeFile(MD, '# Hi')
+    fakeFile('/w/empty.md', '')
+    await start()
+    await openTab(MD)
+    expect(el('markdown-body').get('h1').text()).toBe('Hi')
+    await press('mode-edit')
+    expect(has('markdown-body')).toBe(false)
+    typeIn('!')
+    file.failSaves('DISK_FULL')
+    await wait(1000)
+    for (const mode of ['mode-view', 'mode-edit', 'mode-view']) {
+      await press(mode)
+      expect(has('markdown-body')).toBe(mode === 'mode-view')
+      expect(has('text-editor')).toBe(mode === 'mode-edit')
+      expect(el('edit-status').text()).toBe('Not saved')
+      expect(el('edit-bar').attributes('data-kind')).toBe('failed')
+    }
+    expect(el('markdown-body').get('h1').text()).toBe('Hi!')
+
+    await openTab('/w/empty.md')
+    expect(has('text-editor')).toBe(true)
+    typeIn('x')
+    await arrive()
+    expect(has('text-editor')).toBe(true)
+  })
+
+  it('an html file viewed is what the editor has, back and forth (V14)', async () => {
+    const HTML = '/w/a.html'
+    fakeFile(HTML, '<p>')
+    const url = `/files-view/${'a'.repeat(32)}/w/a.html`
+    answer('POST /api/files/view-token', {
+      status: 200,
+      body: { token: 'a'.repeat(32), url, expiresIn: 120 },
+    })
+    answer(`PUT /api/files/view-text?token=${'a'.repeat(32)}`, { status: 204 })
+    await start()
+    await openTab(HTML)
+    expect(el('html-frame').attributes('src')).toBe(url)
+    await press('mode-edit')
+    expect(textIn()).toBe('<p>')
+    await press('mode-view')
+    expect(has('html-frame')).toBe(true)
+  })
+
+  it('Compare takes the middle until it is settled or left, then the mode is back (V18)', async () => {
+    const MD = '/w/a.md'
+    const file = fakeFile(MD, 'mine')
+    await start()
+    const doc = await openTab(MD)
+    await press('mode-edit')
+    typeIn('!')
+    file.set('theirs')
+    await heard(MD)
+    await press('edit-compare')
+    expect(has('compare-view')).toBe(true)
+    expect(has('text-editor')).toBe(false)
+    await press('edit-back')
+    expect(has('compare-view')).toBe(false)
+    expect(textIn()).toBe('mine!')
+    await press('mode-view')
+    await press('edit-compare')
+    expect(has('markdown-body')).toBe(false)
+    await press('edit-use-theirs')
+    expect(has('compare-view')).toBe(false)
+    expect(el('markdown-body').text()).toBe('theirs')
+    expect(doc.stuck).toBe(false)
+  })
+
+  const later = {
+    'as it was opened': async () => {},
+    'after unlocking': async () => {
+      lockNow()
+      await arrive()
+      await unlock(A, 'm1')
+    },
+    'back from its draft': () => reload(A, 'm1'),
+  }
+  describe.each(Object.entries(later))('one notice, %s (V19)', (_, goOn) => {
+    /** Another machine's file with words that cannot be saved, or with none. */
+    async function shown(words: boolean) {
+      const file = fakeFile(A, 'ab', {}, 'm1')
+      await start(m1())
+      await openTab(A, 'm1')
+      typeIn('c')
+      file.failSaves('DISK_FULL')
+      await wait(1000)
+      await goOn()
+      if (!words) {
+        file.failSaves(null)
+        await editOf('m1', A)!.retry()
+        await arrive()
+      }
+      expect(textIn()).toBe('abc')
+      return file
+    }
+    const notices = () => ['edit-bar', 'file-offline', 'file-gone'].filter(has)
+    const dim = () => wrapper.find('[data-test=file-tab] .opacity-60').exists()
+    const offline = async () => {
+      await say('machine.state', m1({ state: 'offline' }))
+    }
+    const gone = async (file: FakeFile) => {
+      file.remove()
+      // Every path is looked at that often.
+      await wait(30_000)
+    }
+
+    it('unsaved words, offline and deleted: the bar alone, not dimmed', async () => {
+      const file = await shown(true)
+      await gone(file)
+      expect(notices()).toEqual(['edit-bar'])
+      expect(el('edit-bar').attributes('data-kind')).toBe('deleted')
+      expect(dim()).toBe(false)
+      await offline()
+      expect(notices()).toEqual(['edit-bar'])
+      expect(el('edit-bar').attributes('data-kind')).toBe('offline')
+      expect(dim()).toBe(false)
+      expect(textIn()).toBe('abc')
+    })
+
+    it('nothing unsaved, offline: the line there was, dimmed', async () => {
+      await shown(false)
+      expect(notices()).toEqual([])
+      await offline()
+      expect(notices()).toEqual(['file-offline'])
+      expect(el('file-offline').text()).toBe('box is offline. This may be out of date.')
+      expect(dim()).toBe(true)
+      expect(textIn()).toBe('abc')
+      await say('machine.state', m1())
+      expect(notices()).toEqual([])
+      expect(dim()).toBe(false)
+    })
+
+    it('nothing unsaved, deleted: the line there was, dimmed, with no buttons', async () => {
+      const file = await shown(false)
+      await gone(file)
+      expect(notices()).toEqual(['file-gone'])
+      expect(el('file-gone').find('button').exists()).toBe(false)
+      expect(dim()).toBe(true)
+    })
+
+    it('Discard on a file deleted: the tab stays, and shows what comes there (V20)', async () => {
+      const file = await shown(true)
+      await gone(file)
+      await press('edit-discard')
+      expect(paths()).toEqual([A])
+      expect(notices()).toEqual(['file-gone'])
+      expect(el('file-gone').text()).toBe('This file is no longer here.')
+      file.set('new')
+      await wait(30_000)
+      expect(notices()).toEqual([])
+      expect(textIn()).toBe('new')
+    })
+  })
+
+  it('after unlocking nothing says the machine is offline before that is known', async () => {
+    fakeFile(A, 'ab', {}, 'm1')
+    await start(m1())
+    await openTab(A, 'm1')
+    lockNow()
+    await arrive()
+    const list = replyLater()
+    answer('GET /api/machines', list.reply)
+    await unlock(A, 'm1')
+    expect(textIn()).toBe('ab')
+    expect(has('file-offline')).toBe(false)
+    list.give({ status: 200, body: { machines: [m1({ state: 'offline' })], configHosts: [] } })
+    await arrive()
+    expect(has('file-offline')).toBe(true)
+  })
+
+  it('loaded again with its machine offline: the words are there, not saved (V21)', async () => {
+    fakeFile(A, 'ab', {}, 'm1')
+    await start(m1())
+    await openTab(A, 'm1')
+    await say('machine.state', m1({ state: 'offline' }))
+    typeIn('c')
+    await wait(1000)
+    machinesAnswer(m1({ state: 'offline' }))
+    await reload(A, 'm1')
+    expect(has('edit-frame')).toBe(true)
+    expect(textIn()).toBe('abc')
+    expect(el('edit-status').text()).toBe('Not saved')
+    expect(el('edit-bar').attributes('data-kind')).toBe('offline')
+  })
+
+  it('loaded again: what the disk has is never shown before the words (V21)', async () => {
+    const file = fakeFile(A, 'ab')
+    file.failSaves('DISK_FULL')
+    await start()
+    await openTab(A)
+    typeIn('c')
+    await wait(1000)
+    const seen: string[] = []
+    const watching = setInterval(() => {
+      if (has('text-editor')) seen.push(textIn())
+    }, 1)
+    await reload()
+    clearInterval(watching)
+    expect(new Set(seen)).toEqual(new Set(['abc']))
+  })
+
+  it('locked it is not on the page; unlocked, what was typed can be undone (V22)', async () => {
+    fakeFile(A, 'ab')
+    await start()
+    const doc = await openTab(A)
+    typeIn('secret')
+    lockNow()
+    await arrive()
+    expect(has('lock-screen')).toBe(true)
+    expect(has('file-tab')).toBe(false)
+    expect(has('text-editor')).toBe(false)
+    await unlock()
+    expect(textIn()).toBe('absecret')
+    expect(undo(viewOf(wrapper))).toBe(true)
+    expect(doc.text()).toBe('ab')
+  })
+
+  it('compared while locked: read again once its machine is known (V27)', async () => {
+    const file = fakeFile(A, 'ab', {}, 'm1')
+    await start(m1())
+    await openTab(A, 'm1')
+    typeIn('c')
+    file.set('theirs')
+    await wait(30_000)
+    await press('edit-compare')
+    expect(has('compare-sides')).toBe(true)
+    lockNow()
+    await arrive()
+    const list = replyLater()
+    answer('GET /api/machines', list.reply)
+    await unlock(A, 'm1')
+    expect(has('compare-view')).toBe(true)
+    expect(has('compare-sides')).toBe(false)
+    expect(has('compare-error')).toBe(false)
+    list.give({ status: 200, body: { machines: [m1()], configHosts: [] } })
+    await arrive()
+    expect(has('compare-sides')).toBe(true)
+    expect(has('compare-error')).toBe(false)
+
+    // Really not readable: told, and not tried again and again.
+    file.failReads('PERMISSION_DENIED', 403)
+    lockNow()
+    await arrive()
+    machinesAnswer(m1())
+    await unlock(A, 'm1')
+    expect(el('compare-error').text()).toBe('Cannot read this file.')
+    expect(button(wrapper, 'compare-retry').textContent).toContain('Retry')
+    const reads = file.reads.length
+    await wait(5000)
+    expect(file.reads.length).toBe(reads)
   })
 })

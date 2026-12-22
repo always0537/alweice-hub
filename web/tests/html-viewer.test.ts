@@ -11,7 +11,7 @@ import { viewerFor } from '../src/files/viewers'
 import '../src/files/registerViewers'
 import { machinesState } from '../src/machines'
 import { session } from '../src/session'
-import { box, serve } from './file-tab-helpers'
+import { box, serve, serveEdit } from './file-tab-helpers'
 import { answer, calls, error, later, open, sessionOf, settle, state, useFakeCore, wrapper } from './harness'
 
 useFakeCore()
@@ -352,6 +352,8 @@ describe('registered for html files (V10)', () => {
     answer('POST /api/files/link/resolve', { status: 200, body: { machine: 'local', path } })
     answer('POST /api/files/link', { status: 200, body: { code: 'c1' } })
     serve(path, '<!doctype html><p>hi</p>')
+    serveEdit(path, '<!doctype html><p>hi</p>')
+    answer(`PUT /api/files/view-text?token=${T1}`, { status: 204 })
     answer('POST /api/files/view-token', issued(T1, U1))
     answer('POST /api/files/view-token/renew', RENEWED)
     await open('/files/c1')

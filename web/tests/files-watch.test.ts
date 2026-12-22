@@ -1,6 +1,7 @@
 // Watching paths' stats (PRD-37 I16, C11): one lease per machine, renewed; a stat after an event,
 // every 30 seconds and every 2 seconds for what the core could not watch; offline and back.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { effectScope } from 'vue'
 import type { MachineView } from '../src/api'
 import { eventsState, startEvents, stopEvents } from '../src/events'
 import type { StatItem } from '../src/files/api'
@@ -219,6 +220,25 @@ describe('watchStat', () => {
       { type: 'online' },
       { type: 'changed', item: file('/a', 2) },
     ])
+  })
+
+  it('goes on for the others once the view that watched first is gone', async () => {
+    machinesState.list = [machine()]
+    answer(REMOTE_WATCH, watching('L1'))
+    answer(REMOTE_STAT, items(file('/a')))
+    const view = effectScope()
+    const stopFirst = view.run(() => watchStat('m1', ['/a'], () => {}))!
+    const { seen, onChange } = heard()
+    watchStat('m1', ['/a'], onChange)
+    await flush()
+    stopFirst()
+    view.stop()
+    machinesState.list = [machine({ state: 'offline' })]
+    await flush()
+    expect(seen.at(-1)).toEqual({ type: 'offline' })
+    machinesState.list = [machine()]
+    await flush()
+    expect(seen).toContainEqual({ type: 'online' })
   })
 
   it('watches again when the event socket is back (V24)', async () => {

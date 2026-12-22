@@ -16,6 +16,7 @@ import { session as appSession } from '../src/session'
 import { closeRightPanel, openRightPanel, resetRightPanel } from '../src/workspace/layout'
 import { activeTab, openFile, setFileMode, tabs, TABS_KEY } from '../src/workspace/tabs'
 import { fakeFile, typeAtEnd } from './edit-helpers'
+import { editable } from './file-tab-helpers'
 import {
   answer,
   calls,
@@ -61,6 +62,8 @@ function anyPath(path: string, init: RequestInit = {}): Promise<Response> {
       }),
     )
   }
+  const edited = /^\/api\/files\/edit\?path=([^&]*)/.exec(path)
+  if (edited && init.method === 'GET') return json(editable(decodeURIComponent(edited[1]!), 'x').body)
   if (/\/api\/files\/watch$/.test(path)) return json({ lease: 'L1', watching: [], fallback: [] })
   if (/\/api\/files\/stat$/.test(path)) {
     const { paths } = JSON.parse(String(init.body)) as { paths: string[] }
@@ -118,12 +121,11 @@ describe('file tabs', () => {
   it('move to the new path with the same content, once both new codes are had', async () => {
     await twoFiles()
     const entry = fileTabEntry('local', '/w/a/x.txt')
-    const text = entry.text
-    expect(text).not.toBeNull()
-    const scroller = () => wrapper.get('[data-test=text-scroll]').element as HTMLElement
-    const before = scroller()
-    before.scrollTop = 0
-    const remembered = entry.scroll
+    const doc = editOf('local', '/w/a/x.txt')!
+    expect(doc.text()).toBe('x')
+    const { rev } = doc
+    const editor = () => wrapper.get('[data-test=text-editor]').element
+    const before = editor()
     const reads = contentReads().length
     const linksBefore = links().length
     const first = later()
@@ -162,10 +164,13 @@ describe('file tabs', () => {
     const moved = fileTabEntry('local', '/w/c/x.txt')
     expect(moved).toBe(entry)
     expect(moved.path).toBe('/w/c/x.txt')
-    expect(moved.scroll).toEqual(remembered ?? { line: 0, offset: 0 })
-    // The view was made anew for the new path, from what the tab knew.
-    expect(scroller()).not.toBe(before)
-    expect(moved.text).toBe(text)
+    expect(moved.scroll).toEqual({ line: 0, offset: 0 })
+    // The view was made anew for the new path, from what was being edited.
+    expect(editor()).not.toBe(before)
+    expect(editOf('local', '/w/c/x.txt')).toBe(doc)
+    expect(editOf('local', '/w/a/x.txt')).toBeNull()
+    expect(doc).toMatchObject({ rev, phase: 'ready' })
+    expect(doc.text()).toBe('x')
     expect(contentReads()).toHaveLength(reads)
     // What this window keeps for a page loaded again holds the new paths.
     expect(sessionStorage.getItem(TABS_KEY)).toContain('/w/c/x.txt')
@@ -200,9 +205,9 @@ describe('file tabs', () => {
 })
 
 describe('files being edited', () => {
-  afterEach(() => setDraftHooks(null))
-
   it('go on under the new path, with what is unsaved', async () => {
+    const file = fakeFile('/w/a/x.txt', 'ab')
+    await twoFiles()
     const moved: string[] = []
     setDraftHooks({
       find: async () => null,
@@ -210,8 +215,6 @@ describe('files being edited', () => {
       cleared: () => {},
       moved: (m, from, to) => moved.push(`${m} ${from} ${to}`),
     })
-    await twoFiles()
-    const file = fakeFile('/w/a/x.txt', 'ab')
     const doc = openEdit('local', '/w/a/x.txt')
     await settle()
     typeAtEnd(doc, 'c')
@@ -222,7 +225,6 @@ describe('files being edited', () => {
     await settle()
     expect(editOf('local', '/w/a/x.txt')).toBeNull()
     expect(editOf('local', '/w/c/x.txt')).toBe(doc)
-    // The one not opened yet too: there may be a draft of it.
     expect(moved.sort()).toEqual([
       'local /w/a/b/y.txt /w/c/b/y.txt',
       'local /w/a/x.txt /w/c/x.txt',
@@ -235,8 +237,8 @@ describe('files being edited', () => {
   })
 
   it('a save on its way to the old path goes to the new one', async () => {
-    await twoFiles()
     const file = fakeFile('/w/a/x.txt', 'ab')
+    await twoFiles()
     const doc = openEdit('local', '/w/a/x.txt')
     await settle()
     typeAtEnd(doc, 'c')
@@ -264,8 +266,8 @@ describe('files being edited', () => {
   })
 
   it('a read on its way to the old path is made again to the new one', async () => {
-    await twoFiles()
     const file = fakeFile('/w/a/x.txt', 'ab')
+    await twoFiles()
     const doc = openEdit('local', '/w/a/x.txt')
     await settle()
     file.failReads('FILE_NOT_FOUND', 404)
@@ -284,10 +286,12 @@ describe('files being edited', () => {
   })
 
   it('seen to leave the old path first, it is not taken for deleted', async () => {
-    await twoFiles()
     const file = fakeFile('/w/a/x.txt', 'ab')
+    await twoFiles()
     const doc = openEdit('local', '/w/a/x.txt')
     await settle()
+    // Without a database here, that would be told first.
+    setDraftHooks(null)
     typeAtEnd(doc, 'c')
     file.remove()
     expect(await doc.flush()).toBe(false)

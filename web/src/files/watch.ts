@@ -13,7 +13,7 @@
 // again, the watchers hear `online` and then a stat of every path. This machine's core is not
 // reported offline (the app shows "Reconnecting…" itself): the event socket coming back asks
 // for the lease and stats every path again.
-import { watch } from 'vue'
+import { effectScope, watch } from 'vue'
 import { ApiError, type MachineId, request } from '../api'
 import { eventsState, onFilesChanged } from '../events'
 import { filesSupport, statPaths, type StatItem, timeoutOf } from './api'
@@ -165,20 +165,21 @@ function start(m: MachineId): MachineWatch {
     stopFollowing: () => {},
   }
   if (!mw.up && m !== 'local') mw.toldOffline = true
-  const stopUp = watch(
-    () => isUp(m),
-    (up) => (up ? goUp(mw) : goDown(mw)),
-  )
-  // Synchronous: an event that comes right after the OS is known must find the new keys.
-  const stopOs = watch(
-    () => osOf(m),
-    () => rekey(mw),
-    { flush: 'sync' },
-  )
-  mw.stopFollowing = () => {
-    stopUp()
-    stopOs()
-  }
+  // Not in the scope of the view that watched first: others go on when that one is gone.
+  const scope = effectScope(true)
+  scope.run(() => {
+    watch(
+      () => isUp(m),
+      (up) => (up ? goUp(mw) : goDown(mw)),
+    )
+    // Synchronous: an event that comes right after the OS is known must find the new keys.
+    watch(
+      () => osOf(m),
+      () => rekey(mw),
+      { flush: 'sync' },
+    )
+  })
+  mw.stopFollowing = () => scope.stop()
   machines.set(m, mw)
   stopEvents ??= onFilesChanged((e) => {
     const target = machines.get(e.machine)

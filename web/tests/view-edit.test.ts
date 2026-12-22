@@ -565,7 +565,7 @@ describe('an html file viewed', () => {
   })
 
   it('one on an older Hub: the viewer loads it from the disk (V18)', async () => {
-    machinesState.list = [box()]
+    machinesState.list = [box({ features: ['files'] })]
     machinesState.order = ['local', 'm1']
     machinesState.loaded = true
     fakeFile(HTML, 'one', {}, 'm1')
