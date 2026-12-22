@@ -50,7 +50,6 @@ export const panelState = reactive({
   revealed: null as { machine: MachineId; path: string; scrollIn?: PaneId } | null,
 })
 
-/** The lists as they show: the main one, then the others in their order. */
 export function allPanes(): Pane[] {
   return [panes.main, ...panes.extra]
 }
@@ -66,7 +65,6 @@ export function providePane(pane: Pane): void {
   provide(paneKey, pane)
 }
 
-/** The list a component is in. */
 export function usePane(): Pane {
   const pane = inject(paneKey, null)
   if (pane === null) throw new Error('usePane: not inside a file list')

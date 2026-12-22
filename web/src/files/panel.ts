@@ -120,7 +120,6 @@ function record(owner: string, loc: PanelLocation): void {
 const machineGone = (m: MachineId) =>
   m !== 'local' && machinesState.loaded && !machinesState.order.includes(m)
 
-/** Keeps where the main list is for its owner, when there is one. */
 export function keepMain(): void {
   const loc = panes.main.location
   if (loc && panelState.owner !== null) record(panelState.owner, loc)
@@ -138,7 +137,6 @@ export function changeMain(loc: PanelLocation): void {
   place(loc)
 }
 
-/** Replaces the place kept for each conversation with what `retarget` makes of it. */
 export function retargetRecords(retarget: (loc: PanelLocation) => PanelLocation): void {
   let changed = false
   for (const [owner, saved] of Object.entries(records)) {

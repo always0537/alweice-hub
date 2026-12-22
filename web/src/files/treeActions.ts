@@ -13,7 +13,6 @@ export type EntryRow = TreeRow & { kind: 'entry' }
 
 export interface RowContext {
   machine: MachineId
-  /** The list the rows are in. */
   pane: PaneId
   where: 'menu' | 'bar'
   /** Whether items can be put in this folder (upload, new, paste): those items show only then. */
@@ -158,7 +157,6 @@ export function selectMode(pane: PaneId): boolean {
   return selected.pane === pane && selected.mode
 }
 
-/** Clears the selection, whichever list it is in. */
 export function clearSelection(): void {
   selected.pane = null
   selected.machine = null
@@ -167,7 +165,6 @@ export function clearSelection(): void {
   selected.mode = false
 }
 
-/** Clears the selection when it is in list `pane`. */
 export function clearSelectionIn(pane: PaneId): void {
   if (selected.pane === pane) clearSelection()
 }

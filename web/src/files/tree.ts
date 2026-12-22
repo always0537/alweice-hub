@@ -56,7 +56,6 @@ export const treeState = reactive({
   folders: new Map<string, FolderState>(),
 })
 
-/** Folder `path` of machine `m` as read; `undefined` when it is not. */
 export function folderOf(m: MachineId, path: string): FolderState | undefined {
   return treeState.folders.get(pathKey(m, path))
 }
