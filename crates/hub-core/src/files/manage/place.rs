@@ -64,7 +64,6 @@ impl PartFile {
 
     /// As [`PartFile::beside`], for the new content of a file being edited
     /// (`.<name>.alweice-edit-<random>`).
-    #[allow(dead_code)] // Saving, later in PRD40-S2a, uses it.
     pub(crate) fn beside_edited(dest: &Path) -> Option<PartFile> {
         PartFile::named(dest, "edit")
     }

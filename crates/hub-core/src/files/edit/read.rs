@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::text::decode;
-use super::{MAX_EDITED, MAX_OPEN, check_encoding, eol_name, hash, read_at_most, too_big};
+use super::{MAX_EDITED, MAX_OPEN, check_encoding, hash, read_at_most, too_big};
 use crate::auth::Auth;
 use crate::error::ApiError;
 use crate::files::content::{ENCODING_SAMPLE, Kind, sniff};
@@ -135,7 +135,7 @@ fn answer(
         "mtime": mtime,
         "encoding": decoded.encoding,
         "bom": decoded.bom,
-        "eol": eol_name(decoded.eol),
+        "eol": decoded.eol,
         "readable": decoded.readable,
         "writable": writable,
         "lock": lock,

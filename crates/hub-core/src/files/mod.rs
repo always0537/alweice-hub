@@ -53,6 +53,8 @@ pub(crate) struct Files {
     pub(crate) jobs: Arc<jobs::Jobs>,
     /// The parts of files coming from another machine, one writer each (PRD-39).
     pub(crate) transfer_parts: Arc<transfer::target::Parts>,
+    /// The files being saved from the editor (PRD-40).
+    edits: Arc<edit::save::Turns>,
 }
 
 /// What the trash and the jobs need to be made.
@@ -107,6 +109,7 @@ impl Files {
             ),
             trash,
             transfer_parts: Arc::default(),
+            edits: Arc::default(),
         }
     }
 }
@@ -121,7 +124,10 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(stat::STAT_PATH, axum::routing::post(stat::stat))
         .route(content::CONTENT_PATH, axum::routing::get(content::content))
         .route(content::RAW_PATH, axum::routing::get(content::raw))
-        .route(edit::EDIT_PATH, axum::routing::get(edit::read::read))
+        .route(
+            edit::EDIT_PATH,
+            axum::routing::get(edit::read::read).put(edit::save::save),
+        )
         .route(
             download::DOWNLOAD_PATH,
             axum::routing::get(download::download),

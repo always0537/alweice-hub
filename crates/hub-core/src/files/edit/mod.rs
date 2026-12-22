@@ -1,9 +1,12 @@
 //! Changing a text file from the web app (PRD-40): `GET /api/files/edit` reads one as text to
-//! edit ([`read`]).
+//! edit ([`read`]), `PUT /api/files/edit` saves the edits ([`save`]).
 
 pub(crate) mod read;
-#[allow(dead_code)] // Saving, later in PRD40-S2a, uses the rest.
+pub(crate) mod save;
 pub(crate) mod text;
+
+#[cfg(test)]
+mod tests;
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -13,7 +16,6 @@ use encoding_rs::Encoding;
 use sha2::{Digest, Sha256};
 
 use crate::error::ApiError;
-use text::Eol;
 
 pub(crate) const EDIT_PATH: &str = "/api/files/edit";
 
@@ -52,11 +54,4 @@ fn hash(bytes: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-fn eol_name(eol: Eol) -> &'static str {
-    match eol {
-        Eol::Lf => "lf",
-        Eol::Crlf => "crlf",
-    }
 }
