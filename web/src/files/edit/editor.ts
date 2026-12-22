@@ -50,6 +50,21 @@ export const focusEditorKey: InjectionKey<() => void> = Symbol('focusEditor')
 export const onBarsShiftKey: InjectionKey<(fn: (delta: number) => void) => () => void> =
   Symbol('onBarsShift')
 
+/**
+ * Scrolls `el` by `delta`, for `onBarsShift`, and returns where it is then. `knownTop`: its
+ * `scrollTop` as the last scroll event, or a shift, left it.
+ */
+export function shiftScroll(el: HTMLElement, delta: number, knownTop: number): number {
+  let from = el.scrollTop
+  // With more room at the end of the text the browser has scrolled back by itself already, by up
+  // to all of it, and its event for that is still to come.
+  if (delta < 0 && from >= el.scrollHeight - el.clientHeight - 1) {
+    from = Math.min(Math.max(from, knownTop), from - delta)
+  }
+  el.scrollTop = Math.max(0, from + delta)
+  return el.scrollTop
+}
+
 export interface BaseOptions {
   dark: boolean
   wrap: boolean

@@ -2,13 +2,18 @@
 // raw files and downloads, and the links of file tabs. Errors come as `request` throws them; an
 // older remote Hub without these routes answers `NOT_FOUND`, which the caller reads.
 import {
+  ApiError,
   type MachineId,
   machinePath,
+  NoAnswer,
+  putByXhr,
   request,
   SLOW_TIMEOUT_MS,
   TIMEOUT_MS,
+  Unreachable,
 } from '../api'
 import { machineOf } from '../machines'
+import { texts } from '../texts'
 
 /**
  * Why the Hub will not change an item (PRD-38): its own data folder, its trash, or a root. An
@@ -171,18 +176,60 @@ export function downloadUrl(m: MachineId, path: string): string {
   return machinePath(m, `/api/files/download?path=${encodeURIComponent(path)}`)
 }
 
+/** The largest text sent with `fetch`, and the most bytes that may be on the way with
+ *  `keepalive`: browsers refuse more than 64 KiB of them together. */
+export const FETCH_BYTES = 60 * 1024
+/** How long a larger one may go without progress or an answer. */
+export const IDLE_MS = 60_000
+
+/** What failing to get an answer from machine `m` is, as `request` throws it. */
+export const noAnswer = (m: MachineId) =>
+  m === 'local'
+    ? new Unreachable()
+    : new ApiError(0, 'MACHINE_UNREACHABLE', texts.machineUnreachable)
+
+/** PUTs `text`, too large for `fetch`, to `path` of machine `m`; fails as a quiet `request`. */
+export async function putLarge(m: MachineId, path: string, text: string): Promise<unknown> {
+  try {
+    return await putByXhr(m, path, text, { idleMs: IDLE_MS, proxied: true }).done
+  } catch (e) {
+    if (e instanceof NoAnswer) throw noAnswer(m)
+    // An answer without the core's words: cut on its way, or not the core's.
+    if (e instanceof ApiError && e.code === '' && (e.status < 300 || e.status >= 500)) {
+      throw noAnswer(m)
+    }
+    throw e
+  }
+}
+
 /** A token to preview the html file `path` on machine `m`, from this machine's Hub. */
 export async function viewToken(
   m: MachineId,
   path: string,
+  quiet = false,
 ): Promise<{ token: string; url: string; expiresIn: number }> {
-  const res = await request('POST', '/api/files/view-token', { machine: m, path })
+  const body = { machine: m, path }
+  const res = await request('POST', '/api/files/view-token', body, TIMEOUT_MS, { quiet })
   return (await res.json()) as { token: string; url: string; expiresIn: number }
 }
 
 /** Keeps a preview token alive; `VIEW_TOKEN_GONE` once it is not. */
-export async function renewViewToken(token: string): Promise<void> {
-  await request('POST', '/api/files/view-token/renew', { token })
+export async function renewViewToken(token: string, quiet = false): Promise<void> {
+  await request('POST', '/api/files/view-token/renew', { token }, TIMEOUT_MS, { quiet })
+}
+
+/**
+ * Makes `text` what a preview token shows for its html file, in place of what is on the disk;
+ * `VIEW_TOKEN_GONE` once there is no such token. Quiet. Whatever the file's machine, the token,
+ * and so this, is this machine's Hub's.
+ */
+export async function putViewText(token: string, text: string): Promise<void> {
+  const path = `/api/files/view-text?token=${encodeURIComponent(token)}`
+  if (text.length > FETCH_BYTES || bytesOf(text) > FETCH_BYTES) {
+    await putLarge('local', path, text)
+    return
+  }
+  await request('PUT', path, text, TIMEOUT_MS, { quiet: true, apiErrors: true, raw: true })
 }
 
 /** The code a file tab's address holds for `path` on machine `m`. */

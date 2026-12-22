@@ -2,10 +2,9 @@
 import { Text } from '@codemirror/state'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, SLOW_TIMEOUT_MS, TIMEOUT_MS, Unreachable } from '../src/api'
+import { FETCH_BYTES, IDLE_MS } from '../src/files/api'
 import {
   editSupport,
-  FETCH_BYTES,
-  IDLE_MS,
   readEdit,
   resetKeepalive,
   type SaveBody,

@@ -41,7 +41,10 @@ import { focusContent } from './layout'
 
 export type Tab =
   | { kind: 'session'; machine: MachineId; id: string }
-  | { kind: 'file'; machine: MachineId; path: string; line?: number }
+  /** `mode` only for a Markdown or html file being edited; without it the file is viewed. */
+  | { kind: 'file'; machine: MachineId; path: string; line?: number; mode?: 'edit' }
+
+export type FileMode = 'view' | 'edit'
 
 /** This window's tabs and current tab (sessionStorage). */
 export const TABS_KEY = 'alweice-hub-tabs'
@@ -144,6 +147,20 @@ function fileTabOf(m: MachineId, path: string): (Tab & { kind: 'file' }) | null 
   const key = pathKey(m, path)
   const found = list.value.find((t) => t.kind === 'file' && pathKey(t.machine, t.path) === key)
   return (found as (Tab & { kind: 'file' }) | undefined) ?? null
+}
+
+/** Whether the tab of a Markdown or html file shows it laid out or in the editor. */
+export function fileModeOf(m: MachineId, path: string): FileMode {
+  return fileTabOf(m, path)?.mode ?? 'view'
+}
+
+/** Switches the file's tab, which remembers it; does nothing when no tab shows the file. */
+export function setFileMode(m: MachineId, path: string, mode: FileMode): void {
+  const tab = fileTabOf(m, path)
+  if (tab === null || (tab.mode ?? 'view') === mode) return
+  const { mode: _, ...rest } = tab
+  const next: Tab = mode === 'edit' ? { ...rest, mode } : rest
+  list.value = list.value.map((t) => (t === tab ? next : t))
 }
 
 /** Takes the tab out; where it was, `-1` when it was not open. */
@@ -284,9 +301,11 @@ function asTab(x: unknown): Tab | null {
   if (!isText(t.machine)) return null
   if (t.kind === 'session' && isText(t.id)) return sessionTab(t.machine, t.id)
   if (t.kind !== 'file' || !isText(t.path)) return null
-  if (t.line === undefined) return { kind: 'file', machine: t.machine, path: t.path }
+  const tab: Tab = { kind: 'file', machine: t.machine, path: t.path }
+  if (t.mode === 'edit') tab.mode = 'edit'
+  if (t.line === undefined) return tab
   if (!Number.isInteger(t.line) || (t.line as number) < 1) return null
-  return { kind: 'file', machine: t.machine, path: t.path, line: t.line as number }
+  return { ...tab, line: t.line as number }
 }
 
 /** What `storage` keeps under `key`; `null` when nothing, or nothing that can be read. */
