@@ -19,6 +19,7 @@ use super::place::{PlaceError, place_no_replace};
 use super::protect::{Protected, path_locked, protected};
 use crate::auth::Auth;
 use crate::error::ApiError;
+use crate::files::roots;
 use crate::server::AppState;
 
 pub(crate) const RENAME_PATH: &str = "/api/files/rename";
@@ -55,9 +56,25 @@ async fn run(
     let os = hub_platform::host_os();
     names::check(os, &name).map_err(|e| e.into_api(&name))?;
     let protected = protected(state).await?;
-    tokio::task::spawn_blocking(move || rename_item(&protected, os, &path, &name))
-        .await
-        .map_err(|e| state.internal("rename an item", e))?
+    let deps = roots::Deps {
+        db: state.db.clone(),
+        home: Some(home),
+        log: state.log.clone(),
+    };
+    // A task of its own: when the browser goes away this handler is dropped, while the rename
+    // goes on, and the list of roots must still follow it.
+    tokio::spawn(async move {
+        let from = path.clone();
+        let renamed =
+            tokio::task::spawn_blocking(move || rename_item(&protected, os, &path, &name)).await?;
+        if let Ok(to) = &renamed {
+            roots::moved(&deps, vec![(from, to.clone())]).await;
+        }
+        Ok::<_, tokio::task::JoinError>(renamed)
+    })
+    .await
+    .and_then(|r| r)
+    .map_err(|e| state.internal("rename an item", e))?
 }
 
 fn rename_item(

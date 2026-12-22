@@ -246,3 +246,89 @@ fn the_list_survives_a_restart() {
     fs::remove_dir(&b).unwrap();
     assert_eq!(roots(&c, &cookie), expected);
 }
+
+fn rename(c: &TestCore, cookie: &str, path: &Path, name: &str) {
+    let body = json!({ "path": path.to_string_lossy(), "name": name }).to_string();
+    let r = post(c, cookie, "/api/files/rename", &body);
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
+/// The folders of `rels` in the home folder, as the core spells them.
+fn texts(c: &TestCore, rels: &[&str]) -> Vec<String> {
+    rels.iter()
+        .map(|rel| {
+            let path = rel.split('/').fold(c.home(), |p, part| p.join(part));
+            text(c, &path)
+        })
+        .collect()
+}
+
+/// Makes the folders `rels` and puts them in the list, the first one the most recent.
+fn listed(c: &TestCore, cookie: &str, rels: &[&str]) {
+    for rel in rels.iter().rev() {
+        add(c, cookie, &folder(c, rel));
+    }
+    assert_eq!(roots(c, cookie), texts(c, rels));
+}
+
+#[test]
+fn a_rename_moves_the_list_along() {
+    let (c, cookie) = core();
+    listed(&c, &cookie, &["x/p/sub", "y", "x/pp", "x/p"]);
+    rename(&c, &cookie, &c.home().join("x").join("p"), "q");
+    assert_eq!(
+        roots(&c, &cookie),
+        texts(&c, &["x/q/sub", "y", "x/pp", "x/q"])
+    );
+}
+
+#[test]
+fn two_that_become_one_folder() {
+    for order in [["x/new", "y", "x/old"], ["x/old", "y", "x/new"]] {
+        let (c, cookie) = core();
+        listed(&c, &cookie, &order);
+        let x = c.home().join("x");
+        fs::remove_dir(x.join("new")).unwrap();
+        rename(&c, &cookie, &x.join("old"), "new");
+        assert_eq!(roots(&c, &cookie), texts(&c, &["x/new", "y"]));
+    }
+}
+
+#[test]
+fn a_change_of_case_only() {
+    let (c, cookie) = core();
+    listed(&c, &cookie, &["x/Docs/sub", "y", "x/Docs"]);
+    rename(&c, &cookie, &c.home().join("x").join("Docs"), "docs");
+    assert_eq!(
+        roots(&c, &cookie),
+        texts(&c, &["x/docs/sub", "y", "x/docs"])
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_of_case_leaves_the_other_folder() {
+    let (c, cookie) = core();
+    listed(&c, &cookie, &["x/DOCS", "x/Docs"]);
+    rename(&c, &cookie, &c.home().join("x").join("Docs"), "docs");
+    assert_eq!(roots(&c, &cookie), texts(&c, &["x/DOCS", "x/docs"]));
+}
+
+#[test]
+fn a_rename_succeeds_without_the_list() {
+    let (c, cookie) = core();
+    let old = folder(&c, "old");
+    let log = c.data_dir().join("logs").join("core.log");
+    let errors = || {
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains(" ERROR "))
+            .count()
+    };
+    c.db().execute("DROP TABLE file_roots", []).unwrap();
+    let before = errors();
+    rename(&c, &cookie, &old, "new");
+    assert!(!old.exists() && c.home().join("new").is_dir());
+    assert_eq!(errors(), before + 1);
+}
