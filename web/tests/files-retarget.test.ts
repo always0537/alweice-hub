@@ -210,7 +210,11 @@ describe('files being edited', () => {
     await settle()
     expect(editOf('local', '/w/a/x.txt')).toBeNull()
     expect(editOf('local', '/w/c/x.txt')).toBe(doc)
-    expect(moved).toEqual(['local /w/a/x.txt /w/c/x.txt'])
+    // The one not opened yet too: there may be a draft of it.
+    expect(moved.sort()).toEqual([
+      'local /w/a/b/y.txt /w/c/b/y.txt',
+      'local /w/a/x.txt /w/c/x.txt',
+    ])
     expect(doc.rev).toBe(rev)
     expect(undoDepth(doc.state!)).toBe(1)
     expect(await doc.flush()).toBe(true)

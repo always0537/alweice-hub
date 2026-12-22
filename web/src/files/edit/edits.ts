@@ -231,6 +231,12 @@ export function retargetEdits(m: MachineId, from: string, to: string): void {
     const path = e.machine === m ? movedPath(m, e.path, from, to) : null
     return path === null ? [] : [{ key, e, path }]
   })
+  // Not opened yet, there may still be a draft of them.
+  for (const t of tabs.value) {
+    if (t.kind !== 'file' || t.machine !== m || findEntry(m, t.path)) continue
+    const path = movedPath(m, t.path, from, to)
+    if (path !== null) draftHooks()?.moved(m, t.path, path)
+  }
   for (const { key } of moving) entries.delete(key)
   for (const { e, path } of moving) {
     const replaced = findEntry(m, path)

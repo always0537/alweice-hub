@@ -204,7 +204,9 @@ describe('a file another window has unsaved words of', () => {
     typeAtEnd(doc, 'd')
     await wait(1000)
     expect(file.text).toBe('abcd')
-    expect(await keys()).toEqual([recordOf(idOf(one))])
+    expect((await kept()).get(recordOf(idOf(one)))).toBeDefined()
+    // Nothing of the words is in this window's any more.
+    expect((await kept()).get(recordOf(idOf(two)))).toMatchObject({ base: null, changes: [] })
     await wait(200)
     expect(await keys()).toEqual([])
   })
@@ -219,6 +221,85 @@ describe('a file another window has unsaved words of', () => {
       two.close()
     }
   })
+
+  for (const how of ['discarded', 'saved'] as const) {
+    for (const next of ['loaded again', 'another window'] as const) {
+      it(`${how} and the page gone at once, then ${next}: they do not come back`, async () => {
+        const { two, doc } = await takenOver()
+        file.failSaves(null)
+        if (how === 'discarded') {
+          doc.discard()
+        } else {
+          typeAtEnd(doc, 'd')
+          await doc.flush()
+        }
+        const text = how === 'discarded' ? 'ab' : 'abcd'
+        await wait(100)
+        two.close()
+        const three = next === 'loaded again' ? await two.duplicate(PATH) : await openWindow(PATH)
+        await three.start()
+        const again = await three.opened()
+        await wait(2000)
+        expect(again).toMatchObject({ phase: 'ready', notice: null, status: null })
+        expect(again.text()).toBe(text)
+        expect(file.text).toBe(text)
+        expect(await keys()).toEqual([])
+      })
+    }
+  }
+
+  it('settled in a page gone at once, only words there were then go', async () => {
+    const { one, two, doc } = await takenOver()
+    doc.discard()
+    await wait(100)
+    two.close()
+    const back = await one.duplicate(PATH)
+    await back.start()
+    typeAtEnd(back.editOf('local', PATH)!, 'new')
+    await wait(300)
+    back.close()
+    const three = await openWindow(PATH)
+    await three.start()
+    const again = await three.opened()
+    await wait(200)
+    expect(again.text()).toBe('abcnew')
+  })
+
+  it('typed in again right after it was settled: those words stay', async () => {
+    const { two, doc } = await takenOver()
+    doc.discard()
+    typeAtEnd(doc, 'z')
+    await wait(500)
+    expect(await keys()).toEqual([recordOf(idOf(two))])
+    doc.discard()
+    await wait(200)
+    expect(await keys()).toEqual([])
+  })
+
+  for (const during of [false, true]) {
+    it(`renamed ${during ? 'while it is asked for' : 'before it is opened'}: taken over`, async () => {
+      const one = await openWindow(PATH)
+      await one.start()
+      await stuck(one, 'c')
+      one.close()
+      const two = await openWindow(PATH)
+      await two.start()
+      if (during) {
+        await two.opened()
+        await wait(100)
+      }
+      file.move('/w/b.txt')
+      two.retargetEdits('local', PATH, '/w/b.txt')
+      two.setTabs(['/w/b.txt'])
+      const doc = await two.opened('/w/b.txt')
+      // It may be asked for twice, one after the other.
+      for (let i = 0; i < 3; i++) await wait(200)
+      expect(doc.text()).toBe('abc')
+      expect(await keys()).toEqual(
+        [one, two].map((w) => recordOf(idOf(w), '/w/b.txt')).sort(),
+      )
+    })
+  }
 
   it('back by then: its words stay', async () => {
     const { one, doc } = await takenOver()
