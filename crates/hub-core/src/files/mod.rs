@@ -76,6 +76,11 @@ impl Files {
             setup.publish.clone(),
             log.clone(),
         );
+        let roots = roots::Deps {
+            db: setup.db.clone(),
+            home: setup.home.clone(),
+            log: log.clone(),
+        };
         let protected: jobs::MakeProtected = {
             let (db, data_dir, home) = (setup.db, setup.data_dir, setup.home);
             Arc::new(move || {
@@ -97,6 +102,7 @@ impl Files {
                 trash.volumes().clone(),
                 setup.publish,
                 setup.clock,
+                roots,
             ),
             trash,
             transfer_parts: Arc::default(),

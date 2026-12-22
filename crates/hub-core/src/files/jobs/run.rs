@@ -24,6 +24,7 @@ use crate::files::manage::place::{
     EntryKind, OnExists, children, walk_no_follow, write_part_then_place,
 };
 use crate::files::manage::protect::Protected;
+use crate::files::roots;
 use crate::files::trash::Reason;
 use crate::files::trash::merge::{MergeStep, merge_move};
 
@@ -152,12 +153,16 @@ pub(super) async fn run(jobs: Arc<Jobs>, cell: Arc<Cell>, sources: Vec<PathBuf>,
         holders: checked.holders.clone(),
         answers,
         stopped: false,
+        renamed: Vec::new(),
     };
     for source in &checked.sources {
         if work.stop_here() {
             break;
         }
-        work.source(source).await;
+        let moves = work.source(source).await;
+        if op == Op::Move {
+            roots::moved(&jobs.roots, moves).await;
+        }
     }
     let stopped = work.stop_here();
     ticker.abort();
@@ -406,6 +411,9 @@ struct Work<'a> {
     holders: HashSet<String>,
     answers: HashMap<String, Answer>,
     stopped: bool,
+    /// Of the source being worked on: the folders (links to a folder included) not put at their
+    /// own name under the destination, each with where it went.
+    renamed: Vec<(PathBuf, PathBuf)>,
 }
 
 impl Work<'_> {
@@ -425,7 +433,19 @@ impl Work<'_> {
         self.cell.dirty.store(true, Ordering::SeqCst);
     }
 
-    async fn source(&mut self, source: &Source) {
+    /// Puts one source at the destination. Gives where its folders went: the source itself and
+    /// those under it that got a new name. One skipped or failed is given too, as if it went.
+    async fn source(&mut self, source: &Source) -> Vec<(PathBuf, PathBuf)> {
+        self.renamed.clear();
+        self.put(source).await;
+        let mut moves = std::mem::take(&mut self.renamed);
+        if !moves.iter().any(|(from, _)| *from == source.path) {
+            moves.push((source.path.clone(), self.dest.join(&source.name)));
+        }
+        moves
+    }
+
+    async fn put(&mut self, source: &Source) {
         if self.op == Op::Move && self.same_volume(&source.path).await {
             return self.merge(source).await;
         }
@@ -531,6 +551,10 @@ impl Work<'_> {
             &mut on_item,
         )
         .await;
+        self.renamed = summary.renamed;
+        if let Some(at) = summary.top_dest {
+            self.renamed.push((source.path.clone(), at));
+        }
         for (rel, e) in summary.errors {
             let rel = if rel.is_empty() {
                 n.to_string()
@@ -588,11 +612,17 @@ impl Work<'_> {
                             let is_dir = fs::symlink_metadata(&from).is_ok_and(|m| m.is_dir());
                             let dir = to.parent().unwrap_or(&to).to_path_buf();
                             let name = to.file_name().unwrap_or_default().to_string_lossy();
-                            keep_both_at(&dir, &name, is_dir)
+                            let is_folder = fs::metadata(&from).is_ok_and(|m| m.is_dir());
+                            (keep_both_at(&dir, &name, is_dir), is_folder)
                         })
                         .await;
                         match kept {
-                            Ok(kept) => t = kept,
+                            Ok((kept, is_folder)) => {
+                                t = kept;
+                                if is_folder {
+                                    self.renamed.push((s.clone(), t.clone()));
+                                }
+                            }
                             Err(e) => return self.fail(rel, ItemError::from_io(&e)),
                         }
                     }

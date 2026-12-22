@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 use super::manage::conflicts::{Answer, Conflict};
 use super::manage::errors::ItemError;
 use super::manage::protect::Protected;
+use super::roots;
 use super::trash::events::Publish;
 use super::trash::{Trash, Volumes};
 use crate::clock::Clock;
@@ -166,6 +167,8 @@ pub(crate) struct Jobs {
     volumes: Arc<dyn Volumes>,
     publish: Publish,
     clock: Arc<dyn Clock>,
+    /// For the list of folders made root, which follows a move.
+    roots: roots::Deps,
     opener: Arc<dyn Opener>,
     list: Mutex<Vec<Arc<Cell>>>,
     finished: AtomicU64,
@@ -184,6 +187,7 @@ impl Jobs {
         volumes: Arc<dyn Volumes>,
         publish: Publish,
         clock: Arc<dyn Clock>,
+        roots: roots::Deps,
     ) -> Arc<Jobs> {
         Arc::new(Jobs::build(
             trash,
@@ -191,6 +195,7 @@ impl Jobs {
             volumes,
             publish,
             clock,
+            roots,
             Arc::new(FileOpener),
         ))
     }
@@ -201,6 +206,7 @@ impl Jobs {
         volumes: Arc<dyn Volumes>,
         publish: Publish,
         clock: Arc<dyn Clock>,
+        roots: roots::Deps,
         opener: Arc<dyn Opener>,
     ) -> Jobs {
         Jobs {
@@ -209,6 +215,7 @@ impl Jobs {
             volumes,
             publish,
             clock,
+            roots,
             opener,
             list: Mutex::new(Vec::new()),
             finished: AtomicU64::new(0),
