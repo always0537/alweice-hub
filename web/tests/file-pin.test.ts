@@ -35,7 +35,7 @@ import {
   useFakeCore,
   wrapper,
 } from './harness'
-import { byTest, dir, file, hello, LIST, m1, names, page } from './tree-helpers'
+import { byTest, dir, file, hello, LIST, listed, m1, names, page } from './tree-helpers'
 
 useFakeCore()
 
@@ -694,5 +694,249 @@ describe("a file's path typed, the list pinned (V14)", () => {
       expect(tree().scrollTop).toBeGreaterThan(100 * 28)
       await scrollTree(0)
     }
+  })
+})
+
+const closeAndOpen = async () => {
+  closeRightPanel()
+  await settle()
+  expect(byTest('tree').exists()).toBe(false)
+  openRightPanel()
+  await settle()
+}
+const act = async (type: string, on: Element = tree()) => {
+  on.dispatchEvent(new Event(type, { bubbles: true }))
+  await settle()
+}
+
+describe('the panel closed and opened (V15)', () => {
+  it('pinned, scrolled as it was; not pinned, at the top; another root, at its top', async () => {
+    give(LIST('/w/p'), page('/w/p', MANY, { parent: '/w' }))
+    give(LIST('/w/x'), page('/w/x', MANY, { parent: '/w' }))
+    await start()
+    await scrollTree(840)
+    await closeAndOpen()
+    expect(tree().scrollTop).toBe(0)
+    expect(panes.main.scrollTop).toBe(0)
+
+    await scrollTree(840)
+    pinMain()
+    await closeAndOpen()
+    expect(tree().scrollTop).toBe(840)
+    expect(panes.main.scrollTop).toBe(840)
+
+    setRoot(panes.main, '/w/x')
+    await settle()
+    expect(tree().scrollTop).toBe(0)
+    await closeAndOpen()
+    expect(tree().scrollTop).toBe(0)
+
+    // Moved while closed.
+    await scrollTree(840)
+    closeRightPanel()
+    await settle()
+    setRoot(panes.main, '/w/p')
+    openRightPanel()
+    await settle()
+    expect(tree().scrollTop).toBe(0)
+  })
+
+  it("a file's path typed: gone back to where the user scrolled since, not to the file", async () => {
+    give(LIST('/w/p'), page('/w/p', MANY, { parent: '/w' }))
+    kinds['/w/p/f150'] = 'file'
+    await start()
+    pinMain()
+    await wrapper.get('[data-test=panel-path]').setValue('/w/p/f150')
+    await wrapper.get('[data-test=panel-path]').trigger('keydown', { key: 'Enter' })
+    await settle()
+    expect(tree().scrollTop).toBeGreaterThan(100 * 28)
+    await scrollTree(280)
+    await closeAndOpen()
+    expect(tree().scrollTop).toBe(280)
+  })
+
+  it('closed before its folder was read, it opens at the file typed', async () => {
+    const slow = later()
+    give(LIST('/w/x'), slow.reply)
+    kinds['/w/x/f150'] = 'file'
+    await start()
+    pinMain()
+    await wrapper.get('[data-test=panel-path]').setValue('/w/x/f150')
+    await wrapper.get('[data-test=panel-path]').trigger('keydown', { key: 'Enter' })
+    await settle()
+    closeRightPanel()
+    await settle()
+    slow.give(page('/w/x', MANY, { parent: '/w' }))
+    await settle()
+    openRightPanel()
+    await settle()
+    expect(tree().scrollTop).toBeGreaterThan(100 * 28)
+  })
+
+  it('behind the transfers list, nothing is scrolled or noted; back, it is where it was', async () => {
+    give(LIST('/w/p'), page('/w/p', [dir('a'), ...MANY], { parent: '/w' }))
+    give(LIST('/w/p/a'), page('/w/p/a', [file('x'), file('y')], { parent: '/w/p' }))
+    await start()
+    pinMain()
+    await scrollTree(840)
+    await wrapper.get('[data-test=transfers-button]').trigger('click')
+    await settle()
+    // As a browser has it without a layout.
+    tree().scrollTop = 0
+    await act('scroll')
+    toggleExpanded(panes.main, '/w/p/a')
+    await settle()
+    expect(panes.main.scrollTop).toBe(840)
+    await wrapper.get('[data-test=transfers-back]').trigger('click')
+    await settle()
+    expect(tree().scrollTop).toBe(840)
+  })
+})
+
+describe('locked and unlocked (V16, V16a)', () => {
+  const BIG = '/w/p/big'
+  const PAGE = 2000
+  const bigPage = (offset: number, total = 5000) => {
+    const names = Array.from({ length: Math.min(PAGE, total - offset) }, (_, i) =>
+      file(`b${String(offset + i).padStart(4, '0')}`),
+    )
+    const p = page(BIG, names, { parent: '/w/p' })
+    return { ...p, body: { ...p.body, total, offset } }
+  }
+  const asked = (offset: number) => listed(LIST(BIG, offset))
+  /** The row at the top once scrolled there: `f50`, below the 4000 items of `big` read. */
+  const TOP = (1 + 4000 + 1 + 50) * 28
+
+  /** `big` open with 4000 of its 5000 items read, scrolled below it; pinned or not. */
+  async function scrolled(pin = true) {
+    give(LIST('/w/p'), page('/w/p', [dir('big'), ...MANY], { parent: '/w' }))
+    give(LIST(BIG), bigPage(0))
+    give(LIST(BIG, PAGE), bigPage(PAGE))
+    give(LIST(BIG, 2 * PAGE), bigPage(2 * PAGE))
+    await start()
+    if (pin) pinMain()
+    toggleExpanded(panes.main, BIG)
+    await settle()
+    await scrollTree((1 + PAGE) * 28 - 700)
+    expect(folderOf('local', BIG)).toMatchObject({ status: 'ready', total: 5000 })
+    await scrollTree(TOP)
+    calls.length = 0
+  }
+  async function lockAndUnlock() {
+    lockNow()
+    await settle()
+    expect(folderOf('local', BIG)).toBe(undefined)
+    await unlock()
+  }
+
+  it('reads as many items as before, and only then is back', async () => {
+    await scrolled()
+    const second = later()
+    give(LIST(BIG, PAGE), second.reply)
+    await lockAndUnlock()
+    expect([asked(0), asked(PAGE)]).toEqual([1, 1])
+    // On the way: where the browser stops for now is not its place.
+    tree().scrollTop = 5000
+    await act('scroll')
+    expect(panes.main.scrollTop).toBe(TOP)
+    second.give(bigPage(PAGE))
+    await settle()
+    expect(tree().scrollTop).toBe(TOP)
+    expect(wrapper.find(`[data-index="${TOP / 28}"]`).attributes('data-path')).toBe('/w/p/f50')
+    expect([asked(0), asked(PAGE), asked(2 * PAGE)]).toEqual([1, 1, 0])
+    // Back: what the user scrolls to counts again.
+    await scrollTree(560)
+    expect(panes.main.scrollTop).toBe(560)
+  })
+
+  it('locked again on the way, it still reads as many as at first', async () => {
+    await scrolled()
+    give(LIST(BIG, PAGE), 'pending')
+    await lockAndUnlock()
+    give(LIST(BIG, PAGE), bigPage(PAGE))
+    await lockAndUnlock()
+    expect(folderOf('local', BIG)).toMatchObject({ entries: { length: 4000 } })
+    expect(tree().scrollTop).toBe(TOP)
+  })
+
+  it('changed between two pages, it is read again to as many', async () => {
+    await scrolled()
+    const changed = (p: ReturnType<typeof bigPage>) => ({ ...p, body: { ...p.body, mtime: 2 } })
+    give(LIST(BIG), bigPage(0), changed(bigPage(0)))
+    give(LIST(BIG, PAGE), changed(bigPage(PAGE)))
+    await lockAndUnlock()
+    expect(folderOf('local', BIG)).toMatchObject({ mtime: 2, entries: { length: 4000 } })
+    expect(tree().scrollTop).toBe(TOP)
+  })
+
+  it('shorter by now, all of it is enough', async () => {
+    await scrolled()
+    give(LIST(BIG), bigPage(0, 1000))
+    await lockAndUnlock()
+    expect(asked(PAGE)).toBe(0)
+    await scrollTree(280)
+    expect(panes.main.scrollTop).toBe(280)
+  })
+
+  it('a page that cannot be read says so with Retry, and ends it', async () => {
+    await scrolled()
+    give(LIST(BIG, PAGE), error(400, 'DIR_UNREADABLE', 'Cannot open that folder.'))
+    await lockAndUnlock()
+    expect(asked(PAGE)).toBe(1)
+    await scrollTree((1 + PAGE) * 28 - 280)
+    expect(byTest('tree-error').text()).toContain('Cannot open that folder.')
+    expect(byTest('tree-retry').exists()).toBe(true)
+    expect(panes.main.scrollTop).toBe((1 + PAGE) * 28 - 280)
+  })
+
+  it.each(['wheel', 'touchmove', 'keydown', 'pointerdown'])(
+    'the user scrolling (%s) ends it: nothing more is read, nothing moves',
+    async (type) => {
+      await scrolled()
+      const first = later()
+      give(LIST(BIG), first.reply)
+      await lockAndUnlock()
+      tree().scrollTop = 0
+      await act(type)
+      await act('scroll')
+      expect(panes.main.scrollTop).toBe(0)
+      first.give(bigPage(0))
+      await settle()
+      expect(tree().scrollTop).toBe(0)
+      expect(asked(PAGE)).toBe(0)
+    },
+  )
+
+  it('a press on a row, or the tree scrolling by itself, does not', async () => {
+    await scrolled()
+    const first = later()
+    give(LIST(BIG), first.reply)
+    await lockAndUnlock()
+    tree().scrollTop = 0
+    await act('scroll')
+    await act('pointerdown', wrapper.get('[data-test=tree-row]').element)
+    first.give(bigPage(0))
+    await settle()
+    expect(tree().scrollTop).toBe(TOP)
+    expect(asked(PAGE)).toBe(1)
+  })
+
+  it('a folder closed on the way is not read on', async () => {
+    await scrolled()
+    const first = later()
+    give(LIST(BIG), first.reply)
+    await lockAndUnlock()
+    toggleExpanded(panes.main, BIG)
+    toggleExpanded(panes.main, BIG)
+    first.give(bigPage(0))
+    await settle()
+    expect(asked(PAGE)).toBe(0)
+  })
+
+  it('not pinned, only the first page is read, from the top', async () => {
+    await scrolled(false)
+    await lockAndUnlock()
+    expect([asked(0), asked(PAGE)]).toEqual([1, 0])
+    expect(tree().scrollTop).toBe(0)
   })
 })

@@ -6,16 +6,22 @@
 //
 // When the rows change, the first row fully in view stays where it is on screen, wherever rows
 // were added or taken above it; a new root starts at the top.
+//
+// A list that keeps its scroll (keptScroll.ts) goes back to it when the tree is drawn anew, and any
+// list when the tree shows again. Its folders may have to be read again first, so going back can
+// take a while (`restoring`): until then `pane.scrollTop` stays what is to be reached, and the
+// user scrolling ends it.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { filesSupport } from '../../files/api'
 import { isCut } from '../../files/clipboard'
+import { forgetLoaded, keepsScroll, loadedBefore } from '../../files/keptScroll'
 import { filesManage } from '../../files/manage'
 import { panelReady } from '../../files/panel'
 import { MAIN, panelState, toggleExpanded, usePane } from '../../files/panes'
 import { parentOf, pathKey } from '../../files/path'
 import { pinned } from '../../files/pin'
-import { folderOf, loadFolder, loadMore, type TreeRow } from '../../files/tree'
+import { folderOf, loadFolder, loadMore, type FolderState, type TreeRow } from '../../files/tree'
 import {
   clearSelectionIn,
   contextOf,
@@ -36,11 +42,13 @@ import Icon from '../ui/Icon.vue'
 import RowMenu from './RowMenu.vue'
 import TreeNameField from './TreeNameField.vue'
 
-const { rows: given, machine, stale } = defineProps<{
+const { rows: given, machine, stale, shown } = defineProps<{
   rows: TreeRow[]
   machine: MachineId
   /** The machine is offline or does not match: what was read stays, greyed, nothing to press. */
   stale: boolean
+  /** Whether the tree shows; the panel hides it (`v-show`) behind another view. */
+  shown: boolean
 }>()
 
 const pane = usePane()
@@ -104,20 +112,29 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', measure)
 })
 
+// Whether the tree has a layout: hidden, its `scrollTop` cannot be set and reads 0. Behind `shown`
+// by one update, as the panel shows the element only after this component has its new props.
+let visible = false
+/** Going back to `pane.scrollTop`: not there yet. */
+let restoring = keepsScroll(pane)
+
 function scrollTo(top: number) {
   const el = treeEl.value
-  if (!el) return
+  if (!el || !visible) return
   el.scrollTop = Math.max(0, top)
-  scrollTop.value = el.scrollTop
+  readScroll()
 }
 
-function onScroll() {
+function readScroll() {
+  if (!visible) return
   scrollTop.value = treeEl.value?.scrollTop ?? 0
-  pane.scrollTop = scrollTop.value
+  if (!restoring) pane.scrollTop = scrollTop.value
 }
 
 /** Scrolls just enough for row `i` to be in view. */
 function bringIntoView(i: number) {
+  if (!visible) return
+  endRestore()
   const top = i * ROW_HEIGHT
   if (top < scrollTop.value) scrollTo(top)
   else if (top + ROW_HEIGHT > scrollTop.value + viewport()) scrollTo(top + ROW_HEIGHT - viewport())
@@ -300,6 +317,7 @@ function nextEntry(from: number, step: 1 | -1): number {
 }
 
 function onKey(e: KeyboardEvent) {
+  endRestore()
   const target = e.target as HTMLElement | null
   if (target?.dataset.test !== 'tree-item') return
   const i = current.value
@@ -382,28 +400,105 @@ watch(
 // The next page of a big folder once its end is in view; once per state of the folder, so a
 // page that fails is not asked for again until the folder is read anew.
 const askedMore = new WeakSet<object>()
+
+/** Asks for the next page of `folder`; whether it is on its way or still to be asked for. */
+function askMore(folder: string, state: FolderState): boolean {
+  if (state.status === 'ready' && state.loadingMore) return true
+  if (askedMore.has(state)) return false
+  if (!canRead()) return true
+  askedMore.add(state)
+  void loadMore(machine, folder)
+  return true
+}
+
+/** Asks for the pages whose place is in view; whether any is still to come. */
+function loadInView(): boolean {
+  const { first, last } = range.value
+  let coming = false
+  for (let i = first; i < last; i++) {
+    const r = rows.value[i]
+    const state = r?.kind === 'more' ? folderOf(machine, r.folder) : undefined
+    if (r?.kind === 'more' && state && askMore(r.folder, state)) coming = true
+  }
+  return coming
+}
+
 watch(
   () => [rows.value, range.value] as const,
   () => {
-    if (!canRead()) return
-    const { first, last } = range.value
-    for (let i = first; i < last; i++) {
-      const r = rows.value[i]
-      if (r?.kind !== 'more') continue
-      const state = folderOf(machine, r.folder)
-      if (!state || askedMore.has(state)) continue
-      askedMore.add(state)
-      void loadMore(machine, r.folder)
-    }
+    // On the way back the view is not where it will be: the pages needed are asked for below.
+    if (!restoring) loadInView()
   },
   { immediate: true },
+)
+
+/**
+ * Asks for what is still missing of the folders as they were; whether all of it is there, or could
+ * not be read.
+ */
+function loadedBack(): boolean {
+  const loc = pane.location
+  if (!loc) return false
+  const root = folderOf(machine, loc.root)
+  let back = root !== undefined && !given.some((r) => r.kind === 'loading')
+  for (const path of [loc.root, ...loc.expanded]) {
+    const state = folderOf(machine, path)
+    if (state?.status !== 'ready') continue
+    const want = Math.min(loadedBefore(pane, pathKey(machine, path)), state.total)
+    if (state.entries.length < want && askMore(path, state)) back = false
+  }
+  return back
+}
+
+function continueRestore() {
+  if (!restoring || !visible) return
+  scrollTo(pane.scrollTop)
+  if (!loadedBack()) return
+  // Shorter than it was, with more to read at its end: that first.
+  if (Math.abs(scrollTop.value - pane.scrollTop) >= 1 && loadInView()) return
+  endRestore()
+}
+// Once drawn: the tree scrolls only as far as the rows there reach.
+watch(rows, continueRestore, { flush: 'post' })
+
+/** There, or the user scrolled: where the tree is now is its place. */
+function endRestore() {
+  if (!restoring) return
+  restoring = false
+  forgetLoaded(pane)
+  readScroll()
+  loadInView()
+}
+
+onMounted(() => {
+  visible = shown
+  continueRestore()
+})
+onBeforeUnmount(() => {
+  if (!keepsScroll(pane)) pane.scrollTop = 0
+})
+
+watch(
+  () => shown,
+  async (now) => {
+    visible = false
+    if (!now) return
+    await nextTick()
+    if (!shown || !treeEl.value) return
+    visible = true
+    restoring = true
+    continueRestore()
+    if (revealOwed) showRevealed()
+    if (editAt.value >= 0) bringIntoView(editAt.value)
+  },
+  { flush: 'sync' },
 )
 
 // The first row fully in view keeps its place on screen as the rows change.
 watch(
   () => rows.value,
   (now, before) => {
-    if (!before || before.length === 0) return
+    if (restoring || !before || before.length === 0) return
     const at = Math.ceil(scrollTop.value / ROW_HEIGHT)
     const anchor = before[at]
     if (!anchor) return
@@ -416,6 +511,9 @@ watch(
 watch(
   () => pane.location && `${pane.location.machine}\u0000${pane.location.root}`,
   () => {
+    endRestore()
+    pane.scrollTop = 0
+    scrollTop.value = 0
     scrollTo(0)
     focusKey.value = null
     focusAt = 0
@@ -427,15 +525,28 @@ watch(
 const toShow = computed(() => {
   const r = panelState.revealed
   if (r === null) return null
-  const mine = r.scrollIn ? r.scrollIn === pane.id : pane.id === MAIN && !pinned.value
+  const mine = r.scrollIn === undefined ? pane.id === MAIN && !pinned.value : r.scrollIn === pane.id
   return mine ? r : null
 })
 // It comes into view once its row is there; not again as rows come above it.
 const revealedAt = computed(() =>
   revealedKey.value === null ? -1 : rows.value.findIndex((r) => r.key === revealedKey.value),
 )
+/** Asked for while the tree was hidden: done once it shows. */
+let revealOwed = false
 function showRevealed() {
-  if (toShow.value !== null && revealedAt.value >= 0) bringIntoView(revealedAt.value)
+  revealOwed = false
+  const r = toShow.value
+  if (r === null || revealedAt.value < 0) return
+  if (!visible) {
+    revealOwed = true
+    return
+  }
+  bringIntoView(revealedAt.value)
+  // Done: drawn anew, a list that keeps its scroll goes back to it, not to the file once more.
+  if (r.scrollIn === undefined) return
+  if (pane.id === MAIN) r.scrollIn = undefined
+  else if (keepsScroll(pane)) r.scrollIn = null
 }
 // Once drawn: a real browser scrolls only as far as the rows there reach.
 watch([toShow, () => revealedAt.value >= 0], showRevealed, { flush: 'post' })
@@ -597,7 +708,10 @@ const rootDrop = computed(() => {
     :data-stale="stale || undefined"
     :data-drop="rootDrop || undefined"
     data-test="tree"
-    @scroll="onScroll"
+    @scroll="readScroll"
+    @wheel.passive="endRestore"
+    @touchmove.passive="endRestore"
+    @pointerdown.self="endRestore"
     @dragover="onDragOver"
     @dragleave="onDragLeave"
     @drop="onDrop"

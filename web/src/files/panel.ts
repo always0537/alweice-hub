@@ -18,6 +18,7 @@ import { sessionsOf } from '../sessions'
 import { openRightPanel, rightPanelShown } from '../workspace/layout'
 import { activeTab, tabs, type Tab } from '../workspace/tabs'
 import { filesSupport } from './api'
+import { noteLoaded } from './keptScroll'
 import {
   allPanes,
   moveTo,
@@ -414,7 +415,9 @@ export function startFilePanel(): void {
     watch(
       () => lockState.locked,
       (locked) => {
-        if (locked) resetTree()
+        if (!locked) return
+        noteLoaded()
+        resetTree()
       },
     )
     // Memory holds only the folders of where the lists are. While the main one's place is not

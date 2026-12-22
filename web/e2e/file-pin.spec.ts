@@ -1,13 +1,15 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
-import { coreUrl, expect, signIn, test, work } from './helpers'
+import { coreUrl, expect, password, sidebarOf, signIn, test, work } from './helpers'
 
 // The main file list's top and its pin (PRD-43) in a real browser: what only layout shows. Each
 // test has a folder of its own under `work`, taken away after.
 
 const ROW = 28
 const SMALL = 50
+/** More than the core gives at once (2000). */
+const BIG = 2100
 
 let folder = ''
 
@@ -98,4 +100,55 @@ test('the buttons at the top wrap where they do not fit, the tree staying where 
   // One line at 480px, more below: the tree gave the room.
   expect(heights[1]).toBeLessThan(heights[0]!)
   expect(heights[2]).toBeLessThan(heights[0]!)
+})
+
+/** The name of the row drawn at the top edge of the tree. */
+const firstRowOf = (page: Page) =>
+  treeOf(page).evaluate((el) => {
+    const box = el.getBoundingClientRect()
+    const at = document.elementFromPoint(box.left + 60, box.top + 2)
+    return at?.closest('[data-test=tree-row]')?.querySelector('[data-test=tree-name]')?.textContent
+  })
+
+test('a pinned list comes back scrolled as it was: unlocked, reopened, after the transfers (V17)', async ({
+  page,
+}) => {
+  mkdirSync(join(folder, 'big'))
+  for (let i = 0; i < BIG; i++) writeFileSync(join(folder, 'big', `b${String(i).padStart(4, '0')}`), '')
+  await openFolder(page)
+  const heightOf = () => treeOf(page).evaluate((el) => el.scrollHeight)
+  await treeOf(page).getByText('big', { exact: true }).click()
+  // `big`, its first 2000 files, "Loading…" and the files beside it; then all of them.
+  await expect.poll(heightOf).toBe((1 + 2000 + 1 + SMALL) * ROW)
+  await treeOf(page).evaluate((el, top) => (el.scrollTop = top), 2000 * ROW - 100)
+  await expect.poll(heightOf).toBe((1 + BIG + SMALL) * ROW)
+
+  await page.getByTestId('panel-pin').click()
+  // Into the files below `big`, a part of a row over the edge.
+  const top = (1 + BIG + 10) * ROW + 9
+  await treeOf(page).evaluate((el, to) => (el.scrollTop = to), top)
+  const there = async () => {
+    await expect
+      .poll(async () => Math.abs((await scrollTopOf(page)) - top), { timeout: 15_000 })
+      .toBeLessThanOrEqual(1)
+    await expect.poll(() => firstRowOf(page)).toBe('f10')
+  }
+  await there()
+
+  await sidebarOf(page).getByTestId('lock-now').click()
+  await expect(treeOf(page)).toHaveCount(0)
+  await page.getByTestId('lock-password').fill(password)
+  await page.getByTestId('lock-unlock').click()
+  await there()
+
+  await page.getByTestId('files-button').click()
+  await expect(treeOf(page)).toHaveCount(0)
+  await page.getByTestId('files-button').click()
+  await there()
+
+  await page.getByTestId('transfers-button').click()
+  await expect(treeOf(page)).toBeHidden()
+  await page.getByTestId('transfers-back').click()
+  await expect(treeOf(page)).toBeVisible()
+  await there()
 })

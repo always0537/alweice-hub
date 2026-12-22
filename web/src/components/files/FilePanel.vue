@@ -328,6 +328,7 @@ const smallBtn =
       :rows="rows"
       :machine="machine"
       :stale="stale && hasTree"
+      :shown="!covered"
     />
     <TrashView v-if="trashOpen(pane.id) && loc !== null" :machine="machine" />
     <TransfersView v-if="transfersShown" />
