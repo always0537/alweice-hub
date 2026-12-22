@@ -1,0 +1,239 @@
+// Editing while the file's machine or the Hub cannot be reached (PRD-40): typing goes on, what is
+// unsaved waits, and it is compared with the disk before it is saved.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { MachineView } from '../src/api'
+import { resetKeepalive } from '../src/files/edit/api'
+import { type EditDoc, openEdit } from '../src/files/edit/edits'
+import { machinesState } from '../src/machines'
+import { session } from '../src/session'
+import { arrive, type FakeFile, fakeFile, typeAtEnd } from './edit-helpers'
+import { box } from './file-tab-helpers'
+import { answer, calls, state, useFakeCore } from './harness'
+
+useFakeCore()
+
+const PATH = '/w/a.txt'
+const AUTH = 'GET /api/auth/state'
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  session.phase = 'ready'
+  session.signedIn = true
+  resetKeepalive()
+  answer(AUTH, state(true, true))
+})
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+function machine(over: Partial<MachineView> = {}) {
+  machinesState.list = [box({ features: ['files', 'files-edit'], ...over })]
+  machinesState.order = ['local', 'm1']
+  machinesState.loaded = true
+}
+async function opened(m: string, path = PATH): Promise<[FakeFile, EditDoc]> {
+  const file = fakeFile(path, 'ab', {}, m)
+  const doc = openEdit(m, path)
+  await arrive()
+  return [file, doc]
+}
+const wait = async (ms: number) => {
+  await vi.advanceTimersByTimeAsync(ms)
+  await arrive()
+}
+const polls = () => calls.filter((c) => `${c.method} ${c.path}` === AUTH).length
+/** The polls and everything asked of a file; the watch renews itself on its own time. */
+const asked = () => polls() + calls.filter((c) => c.path.includes('/files/edit')).length
+const SAVED = { status: 'saved', notice: null, stuck: false }
+const waiting = (kind: string) => ({ status: 'not-saved', stuck: true, notice: { kind } })
+
+describe('another machine that is offline', () => {
+  beforeEach(() => machine())
+
+  it('found out by the save: it is saved once the machine is back', async () => {
+    const [file, doc] = await opened('m1')
+    file.failSaves('MACHINE_OFFLINE', 503)
+    typeAtEnd(doc, 'c')
+    await wait(1000)
+    expect(doc).toMatchObject(waiting('offline'))
+    machine({ state: 'offline' })
+    await arrive()
+    file.failSaves(null)
+    typeAtEnd(doc, 'd')
+    await wait(60_000)
+    expect(await doc.flush()).toBe(false)
+    expect(file.saves).toHaveLength(1)
+    expect(polls()).toBe(0)
+    const reads = file.reads.length
+    machine()
+    await arrive()
+    expect(file.reads.length).toBeGreaterThan(reads)
+    expect(file.text).toBe('abcd')
+    expect(doc).toMatchObject(SAVED)
+  })
+
+  it('known from its state: said as soon as there is something unsaved', async () => {
+    const [one, doc] = await opened('m1')
+    const [two, other] = await opened('m1', '/w/b.txt')
+    typeAtEnd(doc, 'c')
+    machine({ state: 'connecting' })
+    await arrive()
+    expect(doc).toMatchObject(waiting('offline'))
+    expect(other).toMatchObject({ status: null, notice: null, stuck: false })
+    typeAtEnd(other, 'd')
+    expect(other).toMatchObject(waiting('offline'))
+    await wait(5000)
+    expect(one.saves).toHaveLength(0)
+    machine()
+    await arrive()
+    expect([one.text, two.text]).toEqual(['abc', 'abd'])
+  })
+
+  it('changed meanwhile, it is not written over', async () => {
+    const [file, doc] = await opened('m1')
+    machine({ state: 'offline' })
+    await arrive()
+    typeAtEnd(doc, 'c')
+    file.set('theirs')
+    machine()
+    await arrive()
+    expect(file.saves).toHaveLength(0)
+    expect(doc).toMatchObject({ ...waiting('changed'), theirsHash: file.hash })
+  })
+
+  it('no answer through a Hub that answers: tried again every 5 seconds', async () => {
+    const [file, doc] = await opened('m1')
+    file.loseSaves('unwritten')
+    file.loseReads(true)
+    typeAtEnd(doc, 'c')
+    await wait(1000)
+    expect(doc).toMatchObject(waiting('offline'))
+    const reads = file.reads.length
+    await wait(5000)
+    await wait(5000)
+    expect(file.reads).toHaveLength(reads + 2)
+    expect(doc).toMatchObject(waiting('offline'))
+    file.loseSaves(null)
+    file.loseReads(false)
+    await wait(5000)
+    expect(file.text).toBe('abc')
+    expect(doc).toMatchObject(SAVED)
+    const count = asked()
+    await wait(20_000)
+    expect(asked()).toBe(count)
+  })
+
+  it('no answer from either: it is the Hub', async () => {
+    const [file, doc] = await opened('m1')
+    file.loseSaves('unwritten')
+    answer(AUTH, 'network-error')
+    typeAtEnd(doc, 'c')
+    await wait(1000)
+    expect(doc).toMatchObject(waiting('no-hub'))
+    expect(session.phase).toBe('ready')
+  })
+
+  it('another version of the Hub there', async () => {
+    const [file, doc] = await opened('m1')
+    file.failSaves('MACHINE_INCOMPATIBLE', 409)
+    typeAtEnd(doc, 'c')
+    await wait(1000)
+    expect(doc).toMatchObject(waiting('incompatible'))
+    machine({ compatible: false })
+    await arrive()
+    expect(doc).toMatchObject(waiting('incompatible'))
+    file.failSaves(null)
+    machine()
+    await arrive()
+    expect(doc).toMatchObject(SAVED)
+  })
+})
+
+describe('keeping mine without an answer', () => {
+  it('written late, it is not taken for a change by others', async () => {
+    const [file, doc] = await opened('local')
+    typeAtEnd(doc, 'c')
+    file.set('theirs')
+    await wait(1000)
+    file.loseSaves('unwritten')
+    expect(await doc.keepMine(doc.theirsHash!)).toBe('failed')
+    expect(doc.notice?.kind).toBe('no-hub')
+    file.loseSaves(null)
+    await wait(5000)
+    expect(doc.notice).toEqual({ kind: 'changed' })
+    typeAtEnd(doc, 'd')
+    file.set('abc')
+    await wait(30_000)
+    expect(file.text).toBe('abcd')
+    expect(doc).toMatchObject(SAVED)
+  })
+})
+
+describe('the Hub that cannot be reached', () => {
+  it('found out by the save: asked every 5 seconds, once for all files', async () => {
+    const [one, doc] = await opened('local')
+    const [two, other] = await opened('local', '/w/b.txt')
+    for (const f of [one, two]) f.loseSaves('unwritten')
+    answer(AUTH, 'network-error')
+    typeAtEnd(doc, 'c')
+    typeAtEnd(other, 'c')
+    await wait(1000)
+    expect(doc).toMatchObject(waiting('no-hub'))
+    expect(other).toMatchObject(waiting('no-hub'))
+    expect(session.phase).toBe('ready')
+    expect(await doc.flush()).toBe(false)
+    await wait(4999)
+    expect(polls()).toBe(0)
+    await wait(1)
+    expect(polls()).toBe(1)
+    await wait(5000)
+    expect(polls()).toBe(2)
+    typeAtEnd(doc, 'd')
+    for (const f of [one, two]) f.loseSaves(null)
+    answer(AUTH, state(true, true))
+    await wait(5000)
+    expect([one.text, two.text]).toEqual(['abcd', 'abc'])
+    expect(doc).toMatchObject(SAVED)
+    const count = asked()
+    await wait(20_000)
+    expect(asked()).toBe(count)
+  })
+
+  it('locked there: nothing is sent until it is not', async () => {
+    const [file, doc] = await opened('local')
+    file.loseSaves('unwritten')
+    typeAtEnd(doc, 'c')
+    answer(AUTH, state(true, true, 1, { locked: true }))
+    await wait(1000)
+    file.loseSaves(null)
+    await wait(20_000)
+    expect(file.saves).toHaveLength(1)
+    answer(AUTH, state(true, true))
+    await wait(5000)
+    expect(file.text).toBe('abc')
+  })
+
+  it('found out by anything else: every open file says so', async () => {
+    const [, doc] = await opened('local')
+    const [file, typedIn] = await opened('local', '/w/b.txt')
+    typeAtEnd(typedIn, 'c')
+    answer(AUTH, 'network-error')
+    session.phase = 'unreachable'
+    await arrive()
+    expect(doc).toMatchObject({ status: null, notice: { kind: 'no-hub' }, stuck: false })
+    expect(typedIn).toMatchObject(waiting('no-hub'))
+    await wait(5000)
+    expect(polls()).toBe(1)
+    expect(file.saves).toHaveLength(0)
+    answer(AUTH, state(true, true))
+    await wait(5000)
+    expect(file.text).toBe('abc')
+    session.phase = 'ready'
+    await arrive()
+    expect(doc.notice).toBeNull()
+    expect(typedIn).toMatchObject(SAVED)
+    const count = polls()
+    await wait(20_000)
+    expect(polls()).toBe(count)
+  })
+})

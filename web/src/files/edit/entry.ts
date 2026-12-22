@@ -5,11 +5,14 @@ import { history } from '@codemirror/commands'
 import { ChangeSet, EditorState, Text } from '@codemirror/state'
 import { markRaw, shallowReactive, toRaw } from 'vue'
 import type { MachineId } from '../../api'
+import { session } from '../../session'
 import type { StatItem } from '../api'
 import { pathKey } from '../path'
 import type { Eol } from './api'
+import { spanOf } from './changes'
+import { type Draft, draftHooks } from './draftHooks'
 import { noticeOf, type Notice } from './notice'
-import type { Reach } from './reach'
+import { hub, type Reach } from './reach'
 
 export interface EditDoc {
   phase: 'loading' | 'ready' | 'too-big' | 'not-text' | 'failed'
@@ -57,6 +60,8 @@ export interface EditDoc {
 /** A text sent to be saved, until it is known whether it was. */
 export interface Sent {
   doc: Text
+  /** From the entry's `base` to `doc`. */
+  changes: ChangeSet
   /** From `doc` to the text shown. */
   rest: ChangeSet
 }
@@ -78,8 +83,8 @@ export interface Entry {
   timer: ReturnType<typeof setTimeout> | undefined
   /** Why the last save failed, until one works. */
   failure: Notice | null
-  /** `failure` came from reading: a read that works ends it. */
-  failedRead: boolean
+  /** Why the last read failed, until one works. */
+  unread: Notice | null
   /** Why the user's choice about a file deleted or changed could not be written. */
   attempt: Notice | null
   /** The hash of what others wrote, until the user chose what to do about it. */
@@ -100,6 +105,18 @@ export interface Entry {
   stat: StatItem | null
   /** The file is not there. */
   gone: boolean
+  /** Its machine did not answer the last request, or is not connected. */
+  away: 'offline' | 'incompatible' | null
+  /** The browser can keep its unsaved words. */
+  kept: boolean
+  /** Whether there is a draft is being asked: nothing is read before that is known. */
+  finding: boolean
+  /** A draft without its base, until the disk was read. */
+  draft: Draft | null
+  /** What the draft hooks were last told of; `null`: there is no draft. */
+  told: unknown[] | null
+  /** A tab showed it: it is forgotten once none does. */
+  inTab: boolean
   /** To be read as soon as that can be. */
   ask: boolean
   /** A read is on its way. */
@@ -110,8 +127,10 @@ export interface Entry {
   stopWatch: () => void
 }
 
-/** What the state is made with. An editor that replaces the configuration must keep it, or the
- *  undo history is gone. */
+/**
+ * What the state is made with. An editor that replaces the configuration must keep it, or the
+ * undo history is gone.
+ */
 export const editHistory = history()
 
 /** Every file open for editing, by `pathKey`. */
@@ -154,16 +173,82 @@ export function refresh(e: Entry): void {
   const waiting = unsaved(e)
   const notice = noticeOf({
     unsaved: waiting,
+    notKept: !e.kept,
+    // With nothing unsaved it only matters when the whole page cannot go on.
+    noHub: hub.down && (waiting || session.phase === 'unreachable'),
+    away: e.away,
     deleted: e.gone,
     changed: e.theirs !== null,
     attempt: e.attempt,
     failure: e.failure,
+    unread: e.unread,
   })
   // The same notice is not set again: the views would draw it again.
   if (JSON.stringify(notice) !== JSON.stringify(doc.notice)) doc.notice = notice
   doc.theirsHash = waiting ? e.theirs : null
   doc.stuck = waiting && notice !== null
   if (e.touched) doc.status = !waiting ? 'saved' : notice ? 'not-saved' : 'saving'
+  tellDraft(e, waiting)
+}
+
+/** Tells the draft hooks when the unsaved words, or what they are based on, changed. */
+function tellDraft(e: Entry, waiting: boolean): void {
+  if (!waiting) {
+    // One still waiting for the disk is not settled yet.
+    if (e.told === null || e.draft !== null) return
+    e.told = null
+    draftHooks()?.cleared(e.machine, e.path)
+    return
+  }
+  const now = [e.changes, e.sents.at(-1), e.base, e.baseHash, e.doc.encoding, e.picked]
+  if (e.told !== null && now.every((x, i) => x === e.told![i])) return
+  e.told = now
+  draftHooks()?.changed(e.machine, e.path, () => draftOf(e))
+}
+
+const draftOf = (e: Entry): Draft => ({
+  base: e.base.toString(),
+  baseHash: e.baseHash,
+  encoding: e.doc.encoding,
+  picked: e.picked !== null,
+  bom: e.bom,
+  eol: e.doc.eol,
+  changes: e.changes.toJSON(),
+  sent: e.sents.at(-1)?.changes.toJSON() ?? null,
+  at: Date.now(),
+})
+
+/**
+ * Shows the words of draft `d` on top of `base`, the content they were typed into. `false` when
+ * they do not fit it.
+ */
+export function showDraft(e: Entry, base: Text, d: Draft): boolean {
+  let changes: ChangeSet
+  let doc: Text
+  let sent: Sent | null = null
+  try {
+    changes = ChangeSet.fromJSON(d.changes)
+    doc = changes.apply(base)
+    if (d.sent !== null) {
+      const made = ChangeSet.fromJSON(d.sent)
+      const text = made.apply(base)
+      sent = { changes: made, doc: text, rest: spanOf(text, doc) }
+    }
+  } catch {
+    return false
+  }
+  e.epoch++
+  e.base = base
+  e.baseHash = d.baseHash
+  settled(e)
+  showText(e, doc)
+  e.changes = changes
+  e.sents = sent ? [sent] : []
+  e.bom = d.bom
+  e.doc.encoding = d.encoding
+  e.doc.eol = d.eol
+  e.doc.phase = 'ready'
+  return true
 }
 
 /** The user changed the text shown. */
@@ -183,8 +268,10 @@ function dropUndone(e: Entry): void {
   }
 }
 
-/** `text`, which the user's own changes led to, is on the disk with hash `hash`; `rest` leads from
- *  it to the text shown, which stays, with its undo history. */
+/**
+ * `text`, which the user's own changes led to, is on the disk with hash `hash`; `rest` leads from
+ * it to the text shown, which stays, with its undo history.
+ */
 export function rebase(e: Entry, text: Text, rest: ChangeSet, hash: string): void {
   e.epoch++
   e.base = text
@@ -198,7 +285,7 @@ export function rebase(e: Entry, text: Text, rest: ChangeSet, hash: string): voi
 function settled(e: Entry): void {
   e.sents = []
   e.failure = null
-  e.failedRead = false
+  e.unread = null
   e.attempt = null
   e.theirs = null
 }

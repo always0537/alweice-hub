@@ -11,7 +11,7 @@ import { lockNow, lockState, startLockWatch } from '../src/lock'
 import { session } from '../src/session'
 import { arrive, edit, type FakeFile, fakeFile, typeAtEnd } from './edit-helpers'
 import { filesChanged, openEvents } from './file-tab-helpers'
-import { calls, setTouchPrimary, useFakeCore } from './harness'
+import { answer, calls, setTouchPrimary, state, useFakeCore } from './harness'
 
 useFakeCore()
 
@@ -167,6 +167,7 @@ describe('flush', () => {
 
 describe('a save that is not simply answered', () => {
   it('lost but written: it counts, and the rest is saved', async () => {
+    answer('GET /api/auth/state', state(true, true))
     const file = fakeFile(PATH, 'ab')
     const doc = await opened()
     file.loseSaves('written')

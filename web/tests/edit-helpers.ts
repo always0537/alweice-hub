@@ -83,7 +83,9 @@ function route(method: string, url: string, body: string): Promise<Reply | Respo
     return Promise.resolve({ status: 200, body: { items } })
   }
   const path = method === 'PUT' ? (JSON.parse(body) as SaveBody).path : params.get('path')!
-  const file = files.get(keyOf(m, path)) as (FakeFile & { mtime: number; answer: Answerer }) | undefined
+  const file = files.get(keyOf(m, path)) as
+    | (FakeFile & { mtime: number; answer: Answerer })
+    | undefined
   if (!file) return null
   if (what === 'edit') return file.answer(method, params, body)
   if (!file.there) return Promise.resolve(failure(404, 'FILE_NOT_FOUND'))

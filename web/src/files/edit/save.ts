@@ -12,6 +12,7 @@ import {
   type Saved,
   saveEdit,
 } from './api'
+import { answered } from './away'
 import { spanOf, wireOf } from './changes'
 import { checkOfDoc } from './check'
 import {
@@ -19,6 +20,7 @@ import {
   ask,
   canAsk,
   failureOf,
+  isBlocked,
   isEditing,
   look,
   refused,
@@ -53,7 +55,8 @@ interface Plan {
 }
 
 /** What the user chose may be written. */
-const canWrite = (e: Entry) => e.doc.phase === 'ready' && e.doc.state !== null && canAsk(e)
+const canWrite = (e: Entry) =>
+  e.doc.phase === 'ready' && e.doc.state !== null && e.away === null && canAsk(e)
 /** What is typed may be saved without asking. */
 const canSave = (e: Entry) =>
   canWrite(e) && e.doc.readonly === null && !e.gone && e.theirs === null
@@ -112,7 +115,7 @@ function autosave(e: Entry): void {
 /** Saves what is left, unless the user is typing or the same content just failed. */
 export function resume(e: Entry): void {
   if (e.timer !== undefined) return
-  if (e.failure !== null && e.failedAt === e.doc.state?.doc) return
+  if ((e.failure ?? e.unread) !== null && e.failedAt === e.doc.state?.doc) return
   autosave(e)
 }
 
@@ -149,7 +152,7 @@ async function send(
 ): Promise<unknown> {
   stopTimer(e)
   const doc = e.doc.state!.doc
-  const sent: Sent = { doc, rest: ChangeSet.empty(doc.length) }
+  const sent: Sent = { doc, changes: e.changes, rest: ChangeSet.empty(doc.length) }
   e.sents = [...e.sents.filter((s) => !s.doc.eq(doc)), sent]
   refresh(e)
   const body: SaveBody = {
@@ -172,6 +175,11 @@ async function send(
       return null
     } catch (error) {
       if (!isKept(e)) return error
+      // Renamed in the Hub while the save was on its way.
+      if (codeOf(error) === 'ITEM_GONE' && body.path !== e.path) {
+        body.path = e.path
+        continue
+      }
       if (codeOf(error) !== 'CHECK_FAILED' || body.full || body.base === null) return error
       // The core and this page count positions differently: the whole text has none.
       body.full = true
@@ -184,6 +192,7 @@ function landed(e: Entry, sent: Sent, saved: Saved, plan: Plan, convert: boolean
   e.size = saved.size
   e.known = statKey(saved)
   e.gone = false
+  answered(e)
   e.doc.encoding = convert ? 'utf-8' : plan.encoding
   e.doc.eol = plan.eol
   e.bom = plan.bom && !convert
@@ -200,9 +209,13 @@ function landed(e: Entry, sent: Sent, saved: Saved, plan: Plan, convert: boolean
  */
 async function failed(e: Entry, error: unknown, chosen = false): Promise<boolean> {
   if (!isKept(e)) return false
+  // It may be on the disk all the same, so what was sent is kept: `recover` compares.
+  if (await isBlocked(e, error)) return false
+  if (!isKept(e)) return false
+  answered(e)
   const code = codeOf(error)
-  if (code === null || code === 'CHANGED' || code === 'MACHINE_UNREACHABLE') {
-    // It may be on the disk all the same: the core says what is.
+  if (code === 'CHANGED') {
+    // By this very save, when it arrived twice or its first answer was lost.
     const before = e.baseHash
     await ask(e)
     if (!isKept(e)) return false
@@ -212,10 +225,6 @@ async function failed(e: Entry, error: unknown, chosen = false): Promise<boolean
   }
   // Refused: it is not on the disk.
   e.sents = []
-  if (code === 'LOCKED') {
-    refresh(e)
-    return false
-  }
   if (code === 'ITEM_GONE') {
     wentAway(e)
     return false
@@ -226,7 +235,6 @@ async function failed(e: Entry, error: unknown, chosen = false): Promise<boolean
     e.attempt = notice
   } else {
     e.failure = notice
-    e.failedRead = false
     e.failedAt = e.doc.state!.doc
   }
   refresh(e)
@@ -282,13 +290,13 @@ async function idle(e: Entry): Promise<void> {
 /** Tries again what failed, also in a file that has become one that cannot be edited. */
 export async function retrySave(e: Entry): Promise<void> {
   await idle(e)
-  if (!isKept(e) || !unsaved(e) || e.failure === null) return
+  if (!isKept(e) || !unsaved(e) || (e.failure ?? e.unread) === null) return
   if (canWrite(e) && !e.gone && e.theirs === null) await exclusive(e, () => save(e))
 }
 
 export async function theirs(e: Entry): Promise<{ text: string; hash: string }> {
   const nothing = { text: '', hash: '' }
-  if (!isKept(e) || !canAsk(e)) return nothing
+  if (!isKept(e) || e.away !== null || !canAsk(e)) return nothing
   const { epoch } = e
   // Something newer is known of the file, or is about to be.
   const late = () => !isKept(e) || e.running !== null || e.epoch !== epoch
@@ -300,7 +308,7 @@ export async function theirs(e: Entry): Promise<{ text: string; hash: string }> 
     }
     return { text: r.text, hash: r.hash }
   } catch (error) {
-    if (!late()) refused(e, error, e.theirs !== null)
+    if (!(await isBlocked(e, error)) && !late()) refused(e, error, e.theirs !== null)
     return nothing
   }
 }
@@ -329,7 +337,7 @@ async function writeOver(
   try {
     r = await readWhole(e)
   } catch (error) {
-    if (!isKept(e)) return 'failed'
+    if ((await isBlocked(e, error)) || !isKept(e)) return 'failed'
     refused(e, error, true)
     return e.gone ? 'stale' : 'failed'
   }
@@ -367,7 +375,7 @@ export async function useTheirs(e: Entry): Promise<void> {
       take(e, r)
       refresh(e)
     } catch (error) {
-      if (isKept(e)) refused(e, error, true)
+      if (!(await isBlocked(e, error)) && isKept(e)) refused(e, error, true)
     }
   })
 }
@@ -412,8 +420,9 @@ export async function reopenWith(e: Entry, encoding: string): Promise<void> {
         take(e, r)
         refresh(e)
       } catch (error) {
-        // Only that it is gone matters: what is shown stays as it was read before.
-        if (isKept(e) && codeOf(error) === 'FILE_NOT_FOUND') wentAway(e)
+        // Otherwise what is shown stays, as it was read before.
+        const blocked = await isBlocked(e, error)
+        if (!blocked && isKept(e) && codeOf(error) === 'FILE_NOT_FOUND') wentAway(e)
       }
       return true
     })
@@ -430,6 +439,7 @@ export function discard(e: Entry): void {
   e.changes = ChangeSet.empty(e.base.length)
   showText(e, e.base)
   e.failure = null
+  e.unread = null
   e.attempt = null
   if (e.theirs !== null) e.ask = true
   e.theirs = null

@@ -3,7 +3,9 @@
 // something newer happened to the entry while it was on its way (`epoch`), its answer is dropped
 // and the file is read again if there is still a reason to.
 import { ChangeSet } from '@codemirror/state'
+import { ApiError } from '../../api'
 import { lockState } from '../../lock'
+import { answered, holdBack, wasLost } from './away'
 import { codeOf, type EditSame, type EditText, readEdit } from './api'
 import {
   clearContent,
@@ -12,23 +14,29 @@ import {
   rebase,
   refresh,
   setContent,
+  showDraft,
   statKey,
   textOf,
   unsaved,
 } from './entry'
 import type { Notice } from './notice'
-import { reachOf } from './reach'
+import { hub, reachOf } from './reach'
 import { resume } from './save'
 
 /** The largest file the core opens for editing; one being edited may have grown past it. */
 const OPEN_BYTES = 10 * 1024 * 1024
 
 /** Nothing is sent while locked, but what was typed is kept. */
-export const canAsk = (e: Entry) => !lockState.locked && reachOf(e.machine) === 'ok'
+export const canAsk = (e: Entry) =>
+  !lockState.locked && !hub.down && !hub.held && reachOf(e.machine) === 'ok'
 
-/** Reads the file if there is a reason to and nothing is in the way. */
-export function look(e: Entry): void {
-  if (!isKept(e) || e.asking || e.running || !canAsk(e)) return
+/**
+ * Reads the file if there is a reason to and nothing is in the way. `again`: also when its machine
+ * did not answer the last time.
+ */
+export function look(e: Entry, again = false): void {
+  if (!isKept(e) || e.finding || e.asking || e.running || !canAsk(e)) return
+  if (e.away !== null && !again) return
   const changed = e.stat !== null && statKey(e.stat) !== e.known
   if (!changed) e.stat = null
   if (!changed && !e.ask) return
@@ -49,11 +57,12 @@ export function wentAway(e: Entry): void {
 }
 
 /** Whether the file may be larger than one that is opened: its user made it so, or may have. */
-export const isEditing = (e: Entry) => unsaved(e) || e.size > OPEN_BYTES
+export const isEditing = (e: Entry) =>
+  unsaved(e) || e.draft !== null || e.size > OPEN_BYTES
 
 /** Asks what the disk has now and acts on it. */
 export async function ask(e: Entry): Promise<void> {
-  const { stat } = e
+  const { stat, path } = e
   e.stat = null
   e.ask = false
   e.asking = true
@@ -62,7 +71,7 @@ export async function ask(e: Entry): Promise<void> {
   let answer: EditText | EditSame | null = null
   let error: unknown = null
   try {
-    answer = await readEdit(e.machine, e.path, {
+    answer = await readEdit(e.machine, path, {
       encoding: e.picked ?? undefined,
       known: e.doc.state === null ? undefined : e.baseHash,
       editing,
@@ -70,10 +79,18 @@ export async function ask(e: Entry): Promise<void> {
   } catch (x) {
     error = x
   }
+  const lost = error !== null && (await isBlocked(e, error))
   e.asking = false
   if (!isKept(e)) return
+  if (lost) {
+    // Not at once again: what is in the way must go first.
+    e.ask = true
+    return
+  }
+  answered(e)
   if (e.epoch !== epoch) {
-    if (stat === null) e.ask = true
+    // What the watch said of an old path says nothing of the new one.
+    if (stat === null || e.path !== path) e.ask = true
     else e.stat ??= stat
   } else if (answer !== null) {
     applied(e, answer)
@@ -81,8 +98,6 @@ export async function ask(e: Entry): Promise<void> {
     // Typed in while it was read as a file nobody edits.
     if (!editing && isEditing(e) && codeOf(error) === 'TOO_BIG') return ask(e)
     refused(e, error)
-    // Not at once again: what is in the way must go first.
-    if (e.ask) return
     if (stat !== null) e.known = statKey(stat)
   }
   resume(e)
@@ -91,24 +106,27 @@ export async function ask(e: Entry): Promise<void> {
 
 /** What the core read is what the disk has now. */
 export function applied(e: Entry, r: EditText | EditSame): void {
+  const { draft } = e
+  e.draft = null
+  if (draft !== null && r.hash === draft.baseHash && !r.same) showDraft(e, textOf(r.text), draft)
   if (e.gone) e.attempt = null
   e.gone = false
-  if (e.failedRead) e.failure = null
-  e.failedRead = false
+  e.unread = null
   e.size = r.size
   e.known = statKey(r)
   if (r.same || (r.hash === e.baseHash && e.doc.state !== null)) {
     e.theirs = null
     e.attempt = null
-    // None of what was sent is there; only one that nothing was typed after can be forgotten, as
-    // the others may still be written.
+    // Nothing sent is there, but it may still be written: forgotten only when the disk has what
+    // is shown.
     if (e.changes.empty) e.sents = []
     if (!unsaved(e)) setAccess(e, r)
   } else if (!unsaved(e)) {
     take(e, r)
   } else if (!takeOwn(e, r)) {
-    // What was sent before can no longer arrive: it was made to other content.
-    e.sents = []
+    // What was sent can no longer be written once the disk has other content than it was made to.
+    // With the content the user decided about still there, `keepMine` may yet be.
+    if (r.hash !== e.theirs) e.sents = []
     e.theirs = r.hash
   }
   refresh(e)
@@ -150,24 +168,28 @@ function setAccess(e: Entry, r: EditText | EditSame): void {
   else e.doc.readonly = e.readable ? null : 'unreadable'
 }
 
-/** The request did not get to the file: nothing is known of it, and it is asked again later. */
-const NOT_ASKED = ['MACHINE_OFFLINE', 'MACHINE_UNREACHABLE', 'MACHINE_INCOMPATIBLE', 'LOCKED']
+/**
+ * Whether the request did not get to the file: nothing is known of it then, and it goes on once
+ * what is in the way is gone. Locked or signed out is not a failure to tell of.
+ */
+export async function isBlocked(e: Entry, error: unknown): Promise<boolean> {
+  if (error instanceof ApiError && (error.code === 'LOCKED' || error.status === 401)) {
+    holdBack()
+    return true
+  }
+  return wasLost(e, error)
+}
 
 /** What a read that failed says of the file; `chosen`: it was for something the user chose. */
 export function refused(e: Entry, error: unknown, chosen = false): void {
   const code = codeOf(error)
-  if (code === null || NOT_ASKED.includes(code)) {
-    e.ask = true
-    return
-  }
   if (code === 'FILE_NOT_FOUND' && e.doc.state !== null) return wentAway(e)
   if (unsaved(e)) {
     const notice = failureOf(error)
     if (chosen) {
       e.attempt = notice
     } else {
-      e.failure = notice
-      e.failedRead = true
+      e.unread = notice
       e.failedAt = e.doc.state!.doc
     }
     refresh(e)
@@ -189,12 +211,17 @@ export function failureOf(error: unknown): Notice {
 
 /** The machine can be asked (again): what waited for it goes on. */
 export function recover(e: Entry): void {
-  if (e.doc.phase === 'loading') e.ask = true
-  look(e)
+  // What is unsaved is compared with the disk first: anything may have happened meanwhile.
+  if (e.doc.phase === 'loading' || unsaved(e)) e.ask = true
+  else if (!e.ask) answered(e)
+  look(e, true)
 }
 
 /** Its Hub cannot edit files: the views show it as they did before there was editing. */
 export function cannotEdit(e: Entry): void {
+  // A draft stays where it is kept, for when the Hub is updated.
+  e.draft = null
+  e.told = null
   clearContent(e, 'ready')
   e.doc.readonly = 'outdated'
 }

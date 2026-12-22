@@ -9,6 +9,14 @@ import { editSupport } from './api'
  */
 export type Reach = 'ok' | 'offline' | 'incompatible' | 'outdated' | 'unknown'
 
+/** This page's own Hub, which every request goes through. */
+export const hub = {
+  /** It did not answer the last time. */
+  down: false,
+  /** It answers, but takes no requests: locked or signed out there, and not yet here. */
+  held: false,
+}
+
 export function reachOf(m: MachineId): Reach {
   if (m === 'local') return 'ok'
   const machine = machineOf(m)

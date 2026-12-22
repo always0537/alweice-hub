@@ -1,7 +1,11 @@
 // A path renamed or moved in the Hub (PRD-38 I17): the file tabs and the panel's places follow it
 // to the new path, in this window and in the other Hub windows of this browser.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { watch } from 'vue'
 import type { Session } from '../src/api'
+import { undoDepth } from '@codemirror/commands'
+import { setDraftHooks } from '../src/files/edit/draftHooks'
+import { editOf, openEdit } from '../src/files/edit/edits'
 import { fileTabEntry } from '../src/files/fileTabs'
 import { RETARGET_CHANNEL, retargetPath } from '../src/files/manage'
 import { PANEL_KEY, PANEL_LAST_KEY, type PanelLocation } from '../src/files/panel'
@@ -11,6 +15,7 @@ import { resetTree, treeState } from '../src/files/tree'
 import { session as appSession } from '../src/session'
 import { closeRightPanel, openRightPanel, resetRightPanel } from '../src/workspace/layout'
 import { activeTab, openFile, tabs, TABS_KEY } from '../src/workspace/tabs'
+import { fakeFile, typeAtEnd } from './edit-helpers'
 import {
   answer,
   calls,
@@ -179,6 +184,105 @@ describe('file tabs', () => {
     expect(router.currentRoute.value.fullPath).toBe('/files/cx')
     expect(fileTabEntry('local', '/w/a/x.txt').path).toBe('/w/a/x.txt')
     appSession.phase = 'ready'
+  })
+})
+
+describe('files being edited', () => {
+  afterEach(() => setDraftHooks(null))
+
+  it('go on under the new path, with what is unsaved', async () => {
+    const moved: string[] = []
+    setDraftHooks({
+      find: async () => null,
+      changed: () => {},
+      cleared: () => {},
+      moved: (m, from, to) => moved.push(`${m} ${from} ${to}`),
+    })
+    await twoFiles()
+    const file = fakeFile('/w/a/x.txt', 'ab')
+    const doc = openEdit('local', '/w/a/x.txt')
+    await settle()
+    typeAtEnd(doc, 'c')
+    const { rev } = doc
+    answer(LINK, code('ny'), code('nx'))
+    file.move('/w/c/x.txt')
+    await retargetPath('local', '/w/a', '/w/c')
+    await settle()
+    expect(editOf('local', '/w/a/x.txt')).toBeNull()
+    expect(editOf('local', '/w/c/x.txt')).toBe(doc)
+    expect(moved).toEqual(['local /w/a/x.txt /w/c/x.txt'])
+    expect(doc.rev).toBe(rev)
+    expect(undoDepth(doc.state!)).toBe(1)
+    expect(await doc.flush()).toBe(true)
+    expect(file.saves.at(-1)).toMatchObject({ path: '/w/c/x.txt' })
+    expect(file.text).toBe('abc')
+  })
+
+  it('a save on its way to the old path goes to the new one', async () => {
+    await twoFiles()
+    const file = fakeFile('/w/a/x.txt', 'ab')
+    const doc = openEdit('local', '/w/a/x.txt')
+    await settle()
+    typeAtEnd(doc, 'c')
+    file.failSaves('ITEM_GONE', 404)
+    const release = file.holdSaves()
+    const saved = doc.flush()
+    await settle()
+    answer(LINK, code('ny'), code('nx'))
+    file.move('/w/c/x.txt')
+    await retargetPath('local', '/w/a', '/w/c')
+    const kinds: unknown[] = []
+    const stop = watch(
+      () => doc.notice,
+      (n) => kinds.push(n),
+      { flush: 'sync' },
+    )
+    // Its answer was made before the file could be found at the new path.
+    release()
+    await Promise.resolve()
+    file.failSaves(null)
+    expect(await saved).toBe(true)
+    stop()
+    expect(file.text).toBe('abc')
+    expect(kinds).toEqual([])
+  })
+
+  it('a read on its way to the old path is made again to the new one', async () => {
+    await twoFiles()
+    const file = fakeFile('/w/a/x.txt', 'ab')
+    const doc = openEdit('local', '/w/a/x.txt')
+    await settle()
+    file.failReads('FILE_NOT_FOUND', 404)
+    const release = file.holdReads()
+    const reading = doc.theirs()
+    file.move('/w/c/x.txt')
+    answer(LINK, code('ny'), code('nx'))
+    await retargetPath('local', '/w/a', '/w/c')
+    typeAtEnd(doc, 'c')
+    release()
+    file.failReads(null)
+    expect(await reading).toEqual({ text: '', hash: '' })
+    expect(doc.notice).toBeNull()
+    expect(await doc.flush()).toBe(true)
+    expect(file.text).toBe('abc')
+  })
+
+  it('seen to leave the old path first, it is not taken for deleted', async () => {
+    await twoFiles()
+    const file = fakeFile('/w/a/x.txt', 'ab')
+    const doc = openEdit('local', '/w/a/x.txt')
+    await settle()
+    typeAtEnd(doc, 'c')
+    file.remove()
+    expect(await doc.flush()).toBe(false)
+    expect(doc.notice).toEqual({ kind: 'deleted' })
+    file.set('ab')
+    file.move('/w/c/x.txt')
+    answer(LINK, code('ny'), code('nx'))
+    await retargetPath('local', '/w/a', '/w/c')
+    await settle()
+    expect(file.text).toBe('abc')
+    expect(doc).toMatchObject({ status: 'saved', notice: null })
   })
 })
 
