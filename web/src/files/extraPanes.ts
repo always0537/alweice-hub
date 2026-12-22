@@ -1,9 +1,15 @@
 // The file lists added beside the main one (PRD-43 I7): each stays where the user puts it, and has
-// a width of its own, kept with its place for this window (savedPanes.ts). What is the same for
-// every list is in panes.ts.
+// a width of its own, kept with its place for this window (savedPanes.ts). A narrow screen shows
+// one list at a time (`activePane`). What is the same for every list is in panes.ts.
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import type { MachineId } from '../api'
-import { clampWidth, openRightPanel, RIGHT_PANEL_WIDTH, rightPanel } from '../workspace/layout'
+import {
+  clampWidth,
+  narrowScreen,
+  openRightPanel,
+  RIGHT_PANEL_WIDTH,
+  rightPanel,
+} from '../workspace/layout'
 import { forgetLoaded } from './keptScroll'
 import { machineGone } from './panel'
 import { allPanes, MAIN, type PaneId, panes } from './panes'
@@ -19,6 +25,23 @@ let lastId = 0
 
 export const severalPanes = computed(() => panes.extra.length > 0)
 
+/**
+ * The list a narrow screen shows, always one there is; a wide screen shows them all and leaves
+ * this alone. Not `MAIN`: this module can be run before panes.ts, which imports it in a circle.
+ */
+export const activePane = ref<PaneId>('main')
+
+export const paneShown = (id: PaneId): boolean => !narrowScreen.value || activePane.value === id
+
+/** The list that stands for all of them: the one shown on a narrow screen, else the main one. */
+export const frontPane = (): PaneId => (narrowScreen.value ? activePane.value : MAIN)
+
+/** The user picked list `id` on a narrow screen: it shows, also from behind the transfers. */
+export function showTab(id: PaneId): void {
+  closeTransfers()
+  activePane.value = id
+}
+
 export function paneWidth(id: PaneId): number {
   return id === MAIN ? rightPanel.width : (widths.get(id) ?? RIGHT_PANEL_WIDTH.initial)
 }
@@ -33,16 +56,29 @@ export const paneWidths = computed(() => allPanes().map((p) => paneWidth(p.id)))
 export const paneElement = (id: PaneId): HTMLElement | null =>
   document.querySelector(`[data-test=file-pane][data-pane="${id}"]`)
 
-/** Scrolls the lists sideways, just enough for the whole of list `id` to be in view. */
+/** Focuses what `find` gives once it is drawn; the lists are not scrolled sideways. */
+export async function focusDrawn(find: () => HTMLElement | null): Promise<void> {
+  await nextTick()
+  find()?.focus({ preventScroll: true })
+}
+
+/** Scrolls `strip` sideways, just enough for the whole of `item` in it to be in view. */
+export function scrollToShow(item: HTMLElement, strip: HTMLElement): void {
+  const at = item.getBoundingClientRect()
+  const view = strip.getBoundingClientRect()
+  if (at.left < view.left || at.width > view.width) strip.scrollLeft += at.left - view.left
+  else if (at.right > view.right) strip.scrollLeft += at.right - view.right
+}
+
+/** Brings list `id` in view: its tab on a narrow screen, else scrolled to sideways. */
 async function showPane(id: PaneId): Promise<void> {
+  if (narrowScreen.value) {
+    activePane.value = id
+    return
+  }
   await nextTick()
   const column = paneElement(id)
-  const columns = column?.parentElement
-  if (!column || !columns) return
-  const at = column.getBoundingClientRect()
-  const view = columns.getBoundingClientRect()
-  if (at.left < view.left || at.width > view.width) columns.scrollLeft += at.left - view.left
-  else if (at.right > view.right) columns.scrollLeft += at.right - view.right
+  if (column?.parentElement) scrollToShow(column, column.parentElement)
 }
 
 /**
@@ -78,9 +114,7 @@ function flash(id: PaneId): void {
 
 /**
  * Shows folder `path` of machine `m`, from a link, in a list of its own: the one added that has it
- * as its root, else a new one. The main list stays where it is, and so does the focus. A narrow
- * screen shows only the main list until it can go between lists (PRD43-S4b, released together with
- * this): there the list is added, and is not seen before that.
+ * as its root, else a new one. The main list stays where it is, and so does the focus.
  */
 export function openFolderLink(m: MachineId, path: string): void {
   const key = pathKey(m, path)
@@ -101,6 +135,7 @@ export function openFolderLink(m: MachineId, path: string): void {
 /** Puts back the lists kept, in place of any there. */
 export function restorePanes(saved: SavedPane[]): void {
   widths.clear()
+  activePane.value = MAIN
   panes.extra = saved.map(({ width, ...location }) => {
     const id = `p${++lastId}`
     widths.set(id, width)
@@ -121,9 +156,13 @@ export function closePanesGone(): void {
   )
 }
 
+/** Closes list `id`; the one right of it is current in its place, else the one left. */
 export function closePane(id: PaneId): void {
-  const pane = panes.extra.find((p) => p.id === id)
-  if (!pane) return
+  const list = allPanes()
+  const at = list.findIndex((p) => p.id === id)
+  const pane = list[at]
+  if (!pane || id === MAIN) return
+  if (activePane.value === id) activePane.value = (list[at + 1] ?? list[at - 1]!).id
   // An answer still on its way to it (a path typed) is out of date.
   pane.moves++
   forgetLoaded(pane)

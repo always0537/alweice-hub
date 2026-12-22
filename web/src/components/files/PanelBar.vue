@@ -1,14 +1,15 @@
 <script setup lang="ts">
 // The files panel's top (PRD-37 C5): which machine, Places, up one level, the root's path to
-// type over, and the drives of a machine with more than one; the main list's also has its pin, New
-// panel and the transfers between machines, one added its Close. A
-// typed path that is a file opens it and makes its folder the root (decision 33); one that cannot
-// be opened says why (`fail`) and leaves the panel where it was.
-import { computed, nextTick, ref, useId, watch } from 'vue'
+// type over, and the drives of a machine with more than one; the main list's also has its pin and,
+// on a wide screen, New panel and the transfers between machines (PaneTabs has those two on a
+// narrow one); one added has its Close. A typed path that is a file opens it and makes its folder
+// the root (decision 33); one that cannot be opened says why (`fail`) and leaves the panel where it
+// was.
+import { computed, ref, useId, watch } from 'vue'
 import { ApiError, Unreachable } from '../../api'
 import { listDir, statPaths } from '../../files/api'
-import { addPane, closePane, paneElement } from '../../files/extraPanes'
-import { goUp, MAIN, type PaneId, panes, reveal, setMachine, setRoot, usePane } from '../../files/panes'
+import { closePane, focusDrawn, paneElement } from '../../files/extraPanes'
+import { goUp, MAIN, panes, reveal, setMachine, setRoot, usePane } from '../../files/panes'
 import { parentOf } from '../../files/path'
 import { pinMain, pinned, unpinMain } from '../../files/pin'
 import { recordRoot } from '../../files/roots'
@@ -16,10 +17,12 @@ import { closeTransfers } from '../../files/transfersView'
 import { folderOf } from '../../files/tree'
 import { machinesState, machineOf } from '../../machines'
 import { texts } from '../../texts'
+import { narrowScreen } from '../../workspace/layout'
 import { openFile } from '../../workspace/tabs'
 import Btn from '../ui/Btn.vue'
 import Icon from '../ui/Icon.vue'
 import Select, { type SelectOption } from '../ui/Select.vue'
+import NewPanelButton from './NewPanelButton.vue'
 import PlacesMenu from './PlacesMenu.vue'
 import TopActions from './TopActions.vue'
 import TransfersButton from './TransfersButton.vue'
@@ -150,23 +153,16 @@ async function go() {
 
 const pinLabel = computed(() => (pinned.value ? texts.unpinPanel : texts.pinPanel))
 
-/** The focus goes on `selector` in list `id` once drawn; the lists are not scrolled sideways. */
-async function focusIn(id: PaneId, selector: string) {
-  await nextTick()
-  paneElement(id)?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true })
-}
-
-function addList() {
-  if (loc.value === null) return
-  void focusIn(addPane(), '[data-test=panel-machine] button')
-}
-
 /** Closes this list; the focus goes to the one right of it, else left, else New panel. */
 function closeList() {
   const at = panes.extra.findIndex((p) => p.id === pane.id)
   closePane(pane.id)
   const next = panes.extra[at] ?? panes.extra[at - 1]
-  void focusIn(next?.id ?? MAIN, next ? '[data-test=panel-close]' : '[data-test=panel-new]')
+  void focusDrawn(() =>
+    next
+      ? (paneElement(next.id)?.querySelector<HTMLElement>('[data-test=panel-close]') ?? null)
+      : document.querySelector<HTMLElement>('[data-test=panel-new]'),
+  )
 }
 
 const uid = useId()
@@ -192,7 +188,7 @@ const iconBtn =
       </div>
       <PlacesMenu :machine="machine" />
       <TopActions :machine="machine" />
-      <TransfersButton v-if="pane.id === MAIN" />
+      <TransfersButton v-if="pane.id === MAIN && !narrowScreen" />
       <!-- `aria-disabled`, not `disabled`: unpinned, the list may wait for its place, and a button
       disabled then would lose the focus. -->
       <button
@@ -213,20 +209,9 @@ const iconBtn =
       >
         <Icon name="pin" :size="14" />
       </button>
+      <NewPanelButton v-if="pane.id === MAIN && !narrowScreen" />
       <button
-        v-if="pane.id === MAIN"
-        type="button"
-        class="inline-grid size-8 shrink-0 place-items-center rounded-lg border border-line text-muted not-aria-disabled:hover:bg-sunken not-aria-disabled:hover:text-fg aria-disabled:opacity-40 max-md:hidden"
-        :aria-disabled="loc === null || undefined"
-        :aria-label="texts.newPanel"
-        :data-tip="texts.newPanel"
-        data-test="panel-new"
-        @click="addList"
-      >
-        <Icon name="sidebar" :size="14" />
-      </button>
-      <button
-        v-else
+        v-if="pane.id !== MAIN"
         type="button"
         :class="iconBtn"
         :aria-label="texts.closePanel"

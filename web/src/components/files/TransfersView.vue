@@ -26,8 +26,7 @@ import {
   transfers,
   transfersStatus,
 } from '../../files/transfers'
-import { paneElement } from '../../files/extraPanes'
-import { MAIN } from '../../files/panes'
+import { frontPane, paneElement } from '../../files/extraPanes'
 import { closeTransfers, focusBeforeTransfers, takesFocus } from '../../files/transfersView'
 import { trashOpen } from '../../files/trashView'
 import { texts } from '../../texts'
@@ -194,20 +193,23 @@ async function clear() {
 }
 
 /**
- * Back to the lists, the focus where it was before; else on the main one's own row, or on the
- * Transfers button when its tree has none to show. The lists stay scrolled as they were.
+ * Back to the lists, the focus where it was before; else on the main one's own row (the one
+ * shown's, on a narrow screen), or on the Transfers button when its tree has none to show. The
+ * lists stay scrolled as they were.
  */
 async function back() {
   closeTransfers()
   await nextTick()
-  const main = paneElement(MAIN)
-  const row = trashOpen(MAIN)
+  const front = frontPane()
+  const row = trashOpen(front)
     ? null
-    : main?.querySelector<HTMLElement>('[data-test=tree] [data-test=tree-item][tabindex="0"]')
+    : paneElement(front)?.querySelector<HTMLElement>(
+        '[data-test=tree] [data-test=tree-item][tabindex="0"]',
+      )
   const to =
     focusBeforeTransfers() ??
     row ??
-    main?.querySelector<HTMLElement>('[data-test=transfers-button]')
+    document.querySelector<HTMLElement>('[data-test=transfers-button]')
   to?.focus({ preventScroll: true })
 }
 
