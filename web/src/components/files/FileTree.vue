@@ -201,11 +201,9 @@ const range = computed(() => {
 const menu = useTemplateRef<InstanceType<typeof RowMenu>>('menu')
 const menuKey = computed(() => menu.value?.openKey ?? null)
 
-/** The rows drawn, with their index. */
+/** The rows drawn, with their index, in the order of the rows. */
 const drawn = computed(() => {
   const { first, last } = range.value
-  const out: { row: Row; i: number }[] = []
-  for (let i = first; i < last; i++) out.push({ row: rows.value[i]!, i })
   // The row with the focus, and the one whose menu is open, stay drawn: scrolled out and taken
   // away, the focus would be lost and the menu would have no row.
   const keep = new Set<number>()
@@ -214,7 +212,14 @@ const drawn = computed(() => {
   if (menuKey.value !== null) keep.add(rows.value.findIndex((r) => r.key === menuKey.value))
   // And the row a name is typed in: its field has the focus.
   keep.add(editAt.value)
-  for (const k of keep) if (k >= 0 && (k < first || k >= last)) out.push({ row: rows.value[k]!, i: k })
+  const before = [...keep].filter((k) => k >= 0 && k < first).sort((a, b) => a - b)
+  const after = [...keep].filter((k) => k >= last && k < rows.value.length).sort((a, b) => a - b)
+  // In order, a row kept is never moved among the others: Chrome takes the focus from an element
+  // moved in the page, and the tree would then scroll back to that row.
+  const out: { row: Row; i: number }[] = []
+  for (const i of [...before, ...Array.from({ length: last - first }, (_, n) => first + n), ...after]) {
+    out.push({ row: rows.value[i]!, i })
+  }
   return out
 })
 
@@ -274,8 +279,11 @@ function moveTo(i: number) {
     // A name field that took the focus meanwhile (a menu item gave its row the focus back, then
     // opened the field) keeps it.
     if (document.activeElement?.matches('[data-test=tree-name-field]')) return
+    // The rows changed meanwhile (Set as root from the row's menu): not another row at its place.
+    if (focusKey.value !== row.key) return
+    const at = rows.value.findIndex((r) => r.key === row.key)
     treeEl.value
-      ?.querySelector<HTMLElement>(`[data-index="${i}"] [data-test=tree-item]`)
+      ?.querySelector<HTMLElement>(`[data-index="${at}"] [data-test=tree-item]`)
       ?.focus()
   })
 }
@@ -410,14 +418,14 @@ watch(
   },
 )
 
-// A file marked comes into view once its row is there.
+// A file marked comes into view once its row is there; not again as rows come above it.
 const revealedAt = computed(() =>
   revealedKey.value === null ? -1 : rows.value.findIndex((r) => r.key === revealedKey.value),
 )
 watch(
-  () => [revealedKey.value, revealedAt.value >= 0] as const,
-  ([, there]) => {
-    if (there) bringIntoView(revealedAt.value)
+  () => `${revealedKey.value}\u0000${revealedAt.value >= 0}`,
+  () => {
+    if (revealedAt.value >= 0) bringIntoView(revealedAt.value)
   },
 )
 onMounted(() => {

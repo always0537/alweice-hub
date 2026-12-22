@@ -827,6 +827,70 @@ describe('a big folder (V19)', () => {
   })
 })
 
+describe('scrolling away from the row with the focus', () => {
+  const tree = () => wrapper.get('[data-test=tree]').element as HTMLElement
+  const scrollTo = async (top: number) => {
+    tree().scrollTop = top
+    tree().dispatchEvent(new Event('scroll'))
+    await settle()
+  }
+  const drawnOrder = () => rows().map((r) => Number(r.attributes('data-index')))
+
+  it('keeps that row drawn in its place among the others, and the scroll where it is', async () => {
+    signedInWith([S1])
+    answer(LIST('/w/p'), page('/w/p', [dir('a'), ...files(1, 500)], { parent: '/w' }))
+    answer(LIST('/w/p/a'), page('/w/p/a', [file('a1')], { parent: '/w/p' }))
+    await openPanel()
+    const item = rowOf('/w/p/a').get('[data-test=tree-item]')
+    ;(item.element as HTMLElement).focus()
+    await item.trigger('click')
+    await settle()
+    expect(rowOf('/w/p/a').attributes('aria-expanded')).toBe('true')
+
+    await scrollTo(200 * 28)
+    expect(drawnOrder()[0]).toBe(0)
+    expect(drawnOrder()).toEqual([...drawnOrder()].sort((a, b) => a - b))
+    expect(document.activeElement).toBe(rowOf('/w/p/a').get('[data-test=tree-item]').element)
+    expect(tree().scrollTop).toBe(200 * 28)
+  })
+
+  it('after Set as root, does not give the focus to the row now where the old one was', async () => {
+    signedInWith([S1])
+    answer(LIST('/w/p'), page('/w/p', [...files(0, 5), dir('sub')], { parent: '/w' }))
+    answer(LIST('/w/p/sub'), page('/w/p/sub', files(100, 400), { parent: '/w/p' }))
+    await openPanel()
+    const item = rowOf('/w/p/sub').get('[data-test=tree-item]')
+    ;(item.element as HTMLElement).focus()
+    await item.trigger('click')
+    await settle()
+
+    const setAsRoot = await menuItemOf('/w/p/sub', 'Set as root')
+    await setAsRoot.trigger('click')
+    await settle()
+    expect(where()?.root).toBe('/w/p/sub')
+    const active = (document.activeElement as HTMLElement).closest('[data-test=tree-row]')
+    expect(active?.getAttribute('data-path') ?? null).not.toBe('/w/p/sub/f105')
+
+    await scrollTo(150 * 28)
+    expect(tree().scrollTop).toBe(150 * 28)
+  })
+
+  it('a marked file comes into view once, not again as a folder above it opens', async () => {
+    signedInWith([S1])
+    answer(LIST('/w/p'), page('/w/p', [dir('a'), file('z.md')], { parent: '/w' }))
+    answer(LIST('/w/p/a'), page('/w/p/a', files(0, 300), { parent: '/w/p' }))
+    await openPanel()
+    reveal('local', '/w/p/z.md')
+    await settle()
+    expect(tree().scrollTop).toBe(0)
+
+    await rowOf('/w/p/a').get('[data-test=tree-item]').trigger('click')
+    await settle()
+    expect(rowOf('/w/p/a').attributes('aria-expanded')).toBe('true')
+    expect(tree().scrollTop).toBe(0)
+  })
+})
+
 describe('a next page that fails', () => {
   it('says why with Retry, and is not asked for over and over', async () => {
     signedInWith([S1])
