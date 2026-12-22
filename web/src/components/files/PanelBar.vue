@@ -158,9 +158,9 @@ const iconBtn =
 
 <template>
   <div class="flex shrink-0 flex-col gap-2 border-b border-line p-2">
-    <div class="flex min-w-0 items-center gap-1.5">
+    <div class="flex min-w-0 flex-wrap items-center gap-1.5">
       <span :id="`${machineId}-label`" class="sr-only">{{ texts.panelMachine }}</span>
-      <div class="min-w-0 flex-1" data-test="panel-machine">
+      <div class="min-w-24 flex-1" data-test="panel-machine">
         <Select
           :id="machineId"
           v-model="picked"
