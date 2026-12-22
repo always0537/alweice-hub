@@ -164,6 +164,9 @@ let beside: string | null = null
 const writing: { to: string }[] = []
 // Goes up when what the address is to be changes: one still waited for no longer counts.
 let turn = 0
+/** A text being edited that was left for files whose codes are still asked for, oldest first. */
+type Back = { before: Layout; text: Tab; picked: FileOf[] }
+let leaving: Back | undefined
 // Goes up when the user picks a tab: one picked before and still asked about is not opened.
 let pick = 0
 // The address's tab while another window is asked about it.
@@ -382,10 +385,10 @@ type How = 'push' | 'replace'
 /**
  * `how` the address follows, when it is not to be told from what changed. `picked`: a tab was
  * asked for by name, so the address is tried again also when that tab was the current one already.
- * `unreachable`: called when the core cannot be reached for the address.
+ * `back`: where to go back to when the core cannot be reached for the address.
  */
-type Showing = { how?: How; picked?: boolean; focus?: boolean; unreachable?: () => void }
-type Following = Pick<Showing, 'focus' | 'unreachable'> & { notice?: boolean }
+type Showing = { how?: How; picked?: boolean; focus?: boolean; back?: Back }
+type Following = Pick<Showing, 'focus' | 'back'> & { notice?: boolean }
 
 /** Whether `route` is `target`, whatever else its query holds. */
 const isAt = (route: RouteLocationNormalizedLoaded, target: { path: string; query: object }) =>
@@ -398,17 +401,20 @@ const isAt = (route: RouteLocationNormalizedLoaded, target: { path: string; quer
  */
 async function follow(
   how: How,
-  { notice = false, focus = false, unreachable }: Following = {},
+  { notice = false, focus = false, back }: Following = {},
 ): Promise<void> {
   const mine = ++turn
+  leaving = undefined
   const r = router
   if (r === null) return
   const tab = activeTab.value
   if (tab?.kind === 'file' && currentAddress() === null) {
+    leaving = back
     const answer = await learnCode(tab)
     if (mine !== turn) return
-    if (answer === 'unreachable' && unreachable) {
-      unreachable()
+    leaving = undefined
+    if (answer === 'unreachable' && back) {
+      goBack(back)
       return
     }
   }
@@ -447,7 +453,7 @@ function stopStepping(): void {
 }
 
 /** Shows what `next` has current, and the address follows. */
-function show(next: Layout, { how, picked = false, focus = false, unreachable }: Showing = {}): void {
+function show(next: Layout, { how, picked = false, focus = false, back }: Showing = {}): void {
   const before = state.value
   const was = activeTab.value
   const partWas = partOf(before, next.current)
@@ -458,7 +464,7 @@ function show(next: Layout, { how, picked = false, focus = false, unreachable }:
   const samePart =
     partWas !== undefined &&
     (before.current === next.current || partWas.active !== partOf(next, next.current)?.active)
-  void follow(how ?? (samePart ? 'push' : 'replace'), { focus, unreachable })
+  void follow(how ?? (samePart ? 'push' : 'replace'), { focus, back })
 }
 
 /** The user is using part `id`. */
@@ -489,20 +495,34 @@ function partFor(from: PartId | undefined): PartBox {
   return partOf(state.value, others.length > 0 ? latest(others) : state.value.current)!
 }
 
-/**
- * Goes back to `text`, the tab current in `before`, from `tab`, picked there: the core could not
- * be reached for its address. One opened only then (`opened`) goes again.
- */
-function goBack(before: Layout, text: Tab, tab: FileOf, opened: boolean): void {
-  const key = tabKey(tab)
-  const part = partWith(state.value.root, key)
-  const active = part && partOf(before, part.id)?.active
-  let next = changeParts(state.value, (p) =>
-    p === part && active && p.tabs.some((t) => tabKey(t) === active) ? { ...p, active } : p,
-  )
-  // Words typed into it meanwhile would go with it.
-  if (opened && !editOf(tab.machine, tab.path)?.status) next = withoutTab(next, key, latest)
-  put(withCurrent(next, tabKey(text)))
+/** What to go back to on picking `tab` now, should the core not be reached for its address. */
+function backFrom(tab: Tab): Back | undefined {
+  if (tab.kind !== 'file') return undefined
+  const text = activeTab.value
+  // The text left before, when nothing is known yet of the file picked since.
+  if (text === null || isSame(text, tab) || !hasText(text)) {
+    return leaving && { ...leaving, picked: [...leaving.picked, tab] }
+  }
+  return { before: state.value, text, picked: [tab] }
+}
+
+/** Goes back to the text left, unless it is gone; the tabs opened since then go again. */
+function goBack({ before, text, picked }: Back): void {
+  const back = openTabOf(text)
+  if (!back || !hasText(back)) return
+  const keys = picked.map(tabKey)
+  let next = changeParts(state.value, (p) => {
+    const active = partOf(before, p.id)?.active
+    const wasPicked = p.active !== null && keys.includes(p.active)
+    if (!wasPicked || !active || !p.tabs.some((t) => tabKey(t) === active)) return p
+    return active === p.active ? p : { ...p, active }
+  })
+  for (const t of picked) {
+    // Words typed into it meanwhile would go with it.
+    if (partWith(before.root, tabKey(t)) || editOf(t.machine, t.path)?.status) continue
+    next = withoutTab(next, tabKey(t), latest)
+  }
+  put(withCurrent(next, tabKey(back)))
   decided()
 }
 
@@ -510,22 +530,12 @@ function goBack(before: Layout, text: Tab, tab: FileOf, opened: boolean): void {
 function open(tab: Tab, from?: PartId): void {
   const mine = ++pick
   const goThere = () => {
-    const before = state.value
-    const was = activeTab.value
     const found = openTabOf(tab)
     const part = partFor(from)
     const next = found
-      ? withFound(before, found, tab)
-      : withTab(before, tab, part.id, besideCurrent(part))
-    const shown = found ?? tab
-    const unreachable =
-      was === null || shown.kind !== 'file' || isSame(was, shown) || !hasText(was)
-        ? undefined
-        : () => {
-            const text = openTabOf(was)
-            if (text && hasText(text)) goBack(before, text, shown, !found)
-          }
-    show(next, { picked: true, focus: true, unreachable })
+      ? withFound(state.value, found, tab)
+      : withTab(state.value, tab, part.id, besideCurrent(part))
+    show(next, { picked: true, focus: true, back: backFrom(found ?? tab) })
   }
   const openHere = () => {
     const shown = openTabOf(tab) ?? tab

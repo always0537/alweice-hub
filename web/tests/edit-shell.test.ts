@@ -682,6 +682,25 @@ describe('the Hub cannot be reached', () => {
     })
   })
 
+  it('picked twice, or another one after it, before that is found out: back on the text', async () => {
+    fakeFile(A, 'ab')
+    fakeFile(B, 'other')
+    // Never read: nothing is known of it but its name.
+    answer('GET /api/files/content?path=%2Fw%2Fc.bin&offset=0', 'pending')
+    await start()
+    await openTab(A)
+    for (const second of [B, '/w/c.bin']) {
+      session.phase = 'ready'
+      answer('POST /api/files/link', 'network-error')
+      openFile('local', B)
+      openFile('local', second)
+      await arrive()
+      expect(paths()).toEqual([A])
+      expect(textIn()).toBe('ab')
+      expect(has('unreachable')).toBe(false)
+    }
+  })
+
   it('back from another part, that part shows what it did', async () => {
     fakeFile(A, 'ab')
     fakeFile(B, 'other')
