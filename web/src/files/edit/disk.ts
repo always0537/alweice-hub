@@ -10,6 +10,7 @@ import { codeOf, type EditSame, type EditText, readEdit } from './api'
 import {
   clearContent,
   type Entry,
+  hasNoWords,
   isKept,
   rebase,
   refresh,
@@ -51,7 +52,11 @@ export function look(e: Entry, again = false): void {
 export function wentAway(e: Entry): void {
   // A read on its way may have found it still there.
   e.epoch++
-  forgetUndone(e)
+  // Whatever comes back at this path is news then.
+  if (unsaved(e) && hasNoWords(e)) {
+    const { doc } = e.doc.state!
+    rebase(e, doc, ChangeSet.empty(doc.length), '')
+  }
   if (!e.gone) e.attempt = null
   e.gone = true
   e.theirs = null
@@ -151,8 +156,8 @@ export function applied(e: Entry, r: EditText | EditSame): void {
     take(e, r)
   } else if (takeOwn(e, r)) {
     // Saved after all.
-  } else if (e.changes.empty) {
-    // Only something sent was in doubt, and it is not there: the user has nothing to decide.
+  } else if (hasNoWords(e)) {
+    // Only something sent before was in doubt, and it is not there: there is nothing to decide.
     take(e, r)
   } else {
     // What was sent can no longer be written once the disk has other content than it was made to.
@@ -172,7 +177,7 @@ export function takeOwn(e: Entry, r: EditText): boolean {
   return true
 }
 
-function takeFormat(e: Entry, r: EditText): void {
+export function takeFormat(e: Entry, r: EditText): void {
   e.bom = r.bom
   e.readable = r.readable
   e.doc.encoding = r.encoding

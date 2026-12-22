@@ -26,6 +26,7 @@ import {
   readNow,
   refused,
   take,
+  takeFormat,
   takeOwn,
   wentAway,
 } from './disk'
@@ -53,6 +54,8 @@ interface Plan {
   encoding: string
   eol: Eol
   bom: boolean
+  /** What others wrote, that the user chose to write over. */
+  over?: EditText
 }
 
 /** Not dropped, and still with a text: a Hub that cannot edit any more takes it away. */
@@ -170,7 +173,12 @@ async function send(
 ): Promise<unknown> {
   stopTimer(e)
   const doc = e.doc.state!.doc
-  const sent: Sent = { doc, changes: e.changes, rest: ChangeSet.empty(doc.length) }
+  const sent: Sent = {
+    doc,
+    changes: e.changes,
+    rest: ChangeSet.empty(doc.length),
+    over: plan.over ?? null,
+  }
   e.sents = [...e.sents.filter((s) => !s.doc.eq(doc)), sent]
   refresh(e)
   const body: SaveBody = {
@@ -395,7 +403,8 @@ async function writeOver(
   const changes = spanOf(from, doc)
   const { encoding, eol, bom } = r
   // `seen`, not what was just read again: between that read and the write it may change once more.
-  const error = await send(e, { base: seen, from, changes, encoding, eol, bom }, { convert })
+  const plan = { base: seen, from, changes, encoding, eol, bom, over: r }
+  const error = await send(e, plan, { convert })
   if (error === null || (await failed(e, error, doc, true))) return 'saved'
   if (!isKept(e)) return 'failed'
   const code = codeOf(error)
@@ -498,6 +507,39 @@ export async function reopenWith(e: Entry, encoding: string): Promise<void> {
 export function discard(e: Entry): void {
   if (!unsaved(e)) return
   stopTimer(e)
+  const last = e.sents.at(-1)
+  if (last?.over && !e.gone) goBackTo(e, last, last.over)
+  else goBackToBase(e)
+  e.discarded = e.doc.state!.doc
+  e.failure = null
+  e.unread = null
+  e.attempt = null
+  e.theirs = null
+  refresh(e)
+  look(e)
+}
+
+/**
+ * Shows what others wrote while `sent` is, or may be, written over it. Should it be, theirs is
+ * saved again after it; `base` is older than theirs, and nobody wants it back.
+ */
+function goBackTo(e: Entry, sent: Sent, theirs: EditText): void {
+  const text = textOf(theirs.text)
+  // A read on its way compares with the `base` there was.
+  e.epoch++
+  e.base = text
+  e.baseHash = theirs.hash
+  e.changes = ChangeSet.empty(text.length)
+  // Changed in place: the save on its way holds it.
+  sent.changes = spanOf(text, sent.doc)
+  sent.rest = spanOf(sent.doc, text)
+  e.sents = [sent]
+  takeFormat(e, theirs)
+  showText(e, text)
+  e.ask = true
+}
+
+function goBackToBase(e: Entry): void {
   // What was sent and not answered may be on the disk, or get there: then this is one more change,
   // saved after it. Not when the file is known to be gone or to have what others wrote.
   const back = e.changes.invert(e.base)
@@ -509,12 +551,6 @@ export function discard(e: Entry): void {
   }
   e.changes = ChangeSet.empty(e.base.length)
   showText(e, e.base)
-  e.failure = null
-  e.unread = null
-  e.attempt = null
   // Nor is anything left that would settle what was sent, but the disk.
   if (inDoubt || e.sents.length > 0) e.ask = true
-  e.theirs = null
-  refresh(e)
-  look(e)
 }

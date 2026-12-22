@@ -20,6 +20,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   session.phase = 'ready'
   resetKeepalive()
+  answer('GET /api/auth/state', state(true, true))
   openEvents()
 })
 afterEach(() => {
@@ -536,6 +537,129 @@ describe('deleted while something is unsaved', () => {
     expect(doc).toMatchObject(SAVED)
   })
 
+  for (const [name, change, expected] of [
+    ['write', () => file.set('theirs'), 'theirs'],
+    ['delete it', () => file.remove(), 'base'],
+  ] as const) {
+    it(`discarded words being taken out again when others ${name}: nothing to decide`, async () => {
+      await opened('base')
+      const release = file.holdSaves()
+      typeAtEnd(doc, ' mine')
+      await pause()
+      doc.discard()
+      release()
+      const hold = file.holdSaves()
+      await arrive()
+      expect(file.text).toBe('base mine')
+      expect(file.saves).toHaveLength(2)
+      change()
+      hold()
+      await arrive()
+      await heard()
+      expect(doc.text()).toBe(expected)
+      expect(doc).toMatchObject(SAVED)
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(file.saves).toHaveLength(2)
+      file.set('later')
+      await heard()
+      expect(doc.text()).toBe('later')
+    })
+  }
+
+  it('words typed after discarding are the user\'s own again', async () => {
+    await opened('base')
+    const release = file.holdSaves()
+    typeAtEnd(doc, ' mine')
+    await pause()
+    doc.discard()
+    typeAtEnd(doc, '!')
+    file.set('theirs')
+    release()
+    await pause()
+    expect(doc.text()).toBe('base!')
+    expect(doc).toMatchObject({ ...stuckOn({ kind: 'changed' }), theirsHash: file.hash })
+  })
+
+  describe('discard while keepMine writes: the file goes back to theirs', () => {
+    /** `keepMine` is on its way over `theirs`, and mine was discarded. */
+    async function discarded() {
+      await opened('base')
+      typeAtEnd(doc, ' mine')
+      file.eol = 'crlf'
+      file.set('theirs')
+      await heard()
+      const release = file.holdSaves()
+      const kept = doc.keepMine(doc.theirsHash!)
+      await arrive()
+      doc.discard()
+      expect(doc.text()).toBe('theirs')
+      return { release, kept }
+    }
+    async function ends(text: string) {
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(file).toMatchObject({ text, eol: 'crlf' })
+      expect(doc.text()).toBe(text)
+      expect(doc).toMatchObject(SAVED)
+    }
+
+    it('when it was written', async () => {
+      const { release, kept } = await discarded()
+      release()
+      await kept
+      await ends('theirs')
+    })
+
+    it('when it was written without an answer', async () => {
+      const { release, kept } = await discarded()
+      file.loseSaves('written')
+      release()
+      await kept
+      expect(file.text).toBe('base mine')
+      file.loseSaves(null)
+      await ends('theirs')
+    })
+
+    it('when it was refused', async () => {
+      const { release, kept } = await discarded()
+      file.failSaves('DISK_FULL', 507)
+      release()
+      await kept
+      file.failSaves(null)
+      await ends('theirs')
+    })
+
+    it('when others wrote once more', async () => {
+      const { release, kept } = await discarded()
+      file.set('newer')
+      release()
+      await kept
+      await ends('newer')
+    })
+
+    it('with what is typed after it', async () => {
+      const { release, kept } = await discarded()
+      typeAtEnd(doc, '!')
+      release()
+      await kept
+      await ends('theirs!')
+    })
+  })
+
+  it('discard after keepMine got no answer brings theirs back', async () => {
+    await opened('base')
+    typeAtEnd(doc, ' mine')
+    file.set('theirs')
+    await heard()
+    file.loseSaves('written')
+    expect(await doc.keepMine(doc.theirsHash!)).toBe('failed')
+    doc.discard()
+    file.loseSaves(null)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(file.text).toBe('theirs')
+    expect(doc.text()).toBe('theirs')
+    expect(doc).toMatchObject(SAVED)
+  })
+
   it('discard of a file others changed shows theirs', async () => {
     await conflict('theirs')
     doc.discard()
@@ -755,7 +879,6 @@ describe('a save refused as changed', () => {
 
 describe('another encoding', () => {
   it('converted without an answer, it is the same file', async () => {
-    answer('GET /api/auth/state', state(true, true))
     await opened('中', { encoding: 'big5' })
     await doc.reopenWith('big5')
     typeAtEnd(doc, '😀')

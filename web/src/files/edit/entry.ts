@@ -8,7 +8,7 @@ import type { MachineId } from '../../api'
 import { session } from '../../session'
 import type { StatItem } from '../api'
 import { pathKey } from '../path'
-import type { Eol } from './api'
+import type { EditText, Eol } from './api'
 import { spanOf } from './changes'
 import { type Draft, draftHooks } from './draftHooks'
 import { noticeOf, type Notice } from './notice'
@@ -64,6 +64,8 @@ export interface Sent {
   changes: ChangeSet
   /** From `doc` to the text shown. */
   rest: ChangeSet
+  /** What others wrote and this goes over, as the user chose; `null` when it goes over `base`. */
+  over: EditText | null
 }
 
 export interface Entry {
@@ -91,6 +93,11 @@ export interface Entry {
   attempt: Notice | null
   /** The hash of what others wrote, until the user chose what to do about it. */
   theirs: string | null
+  /**
+   * What discarding went back to, while something sent before may still be on the disk: as long as
+   * this is what shows, the user has no words of their own in it.
+   */
+  discarded: Text | null
   /** The text refused as changed although nobody had changed the file: tried again only once. */
   refusedAt: Text | null
   /** The text that failed: only another one is tried again by itself. */
@@ -171,6 +178,10 @@ export const statKey = (s: { kind?: string; size?: number; mtime?: number }) =>
 /** There are words that are not known to be on the disk. */
 export const unsaved = (e: Entry) => !e.changes.empty || e.sents.length > 0
 
+/** Nothing shown is the user's own: what is unsaved only takes discarded words out again. */
+export const hasNoWords = (e: Entry) =>
+  e.changes.empty || (e.discarded !== null && e.doc.state!.doc.eq(e.discarded))
+
 /** Works out what the views read of the entry's state. */
 export function refresh(e: Entry): void {
   const { doc } = e
@@ -179,6 +190,7 @@ export function refresh(e: Entry): void {
     // They were about words that are gone: the next ones were not tried yet.
     e.failure = null
     e.attempt = null
+    e.discarded = null
   }
   const notice = noticeOf({
     unsaved: waiting,
@@ -241,7 +253,7 @@ export function showDraft(e: Entry, base: Text, d: Draft): boolean {
     if (d.sent !== null) {
       const made = ChangeSet.fromJSON(d.sent)
       const text = made.apply(base)
-      sent = { changes: made, doc: text, rest: spanOf(text, doc) }
+      sent = { changes: made, doc: text, rest: spanOf(text, doc), over: null }
     }
   } catch {
     return false
