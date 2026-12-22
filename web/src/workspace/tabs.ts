@@ -22,7 +22,9 @@
 // `/m/<machine>/files/<code>`), never the path itself, so the history has no file names: the
 // path is asked for (`resolveFileLink`) when an address is opened, and a code is asked for
 // (`encodeFileLink`) when a tab is gone to. The tab does not wait for its code: while there is
-// none, or when it cannot be had, the address stays at the one before. The codes learnt are kept in
+// none, or when it cannot be had, the address stays at the one before. Only a text being edited is
+// gone back to when the Hub cannot be reached for the code: on any other tab the page would be
+// "Can't reach" and nothing else, with no way back to it. The codes learnt are kept in
 // memory until locking or signing out. A file's tab never closes because the file is gone; its tab
 // says so (FileTab).
 //
@@ -50,7 +52,9 @@ import { Unreachable, type MachineId } from '../api'
 import { setKeptConversations } from '../conversations'
 import { encodeFileLink, resolveFileLink } from '../files/api'
 import { retargetDrafts } from '../files/edit/drafts'
-import { retargetEdits, saveBeforeRetarget } from '../files/edit/edits'
+import { editOf, retargetEdits, saveBeforeRetarget } from '../files/edit/edits'
+import { hub } from '../files/edit/reach'
+import { hasText } from '../files/edit/tabEdits'
 import { retargetFileTabs } from '../files/fileTabs'
 import { baseName, movedPath, parentOf, pathKey } from '../files/path'
 import { showGoneAt } from '../gone'
@@ -190,7 +194,7 @@ export const fileLinkState = reactive({ state: 'none' as 'none' | 'resolving' | 
 const codeOfTab = new Map<string, string>()
 const fileOfCode = new Map<string, { machine: MachineId; path: string }>()
 // The codes being asked for, by the tab's key, and the code whose path is: each is asked once.
-const askedCodes = new Map<string, Promise<string | null>>()
+const askedCodes = new Map<string, Promise<CodeAnswer>>()
 let resolving: string | null = null
 
 function remember(code: string, tab: FileOf): void {
@@ -240,21 +244,22 @@ function gone(t: Tab): boolean {
   return listed !== null && !listed.some((s) => s.id === t.id)
 }
 
-/** The code of a file's tab: the one learnt, else the core's; `null` when it cannot be had. */
-function codeOf(t: FileOf): Promise<string | null> {
+/** Whether a file's code is known by now, and if not, whether the core said no or nothing. */
+type CodeAnswer = 'known' | 'refused' | 'unreachable'
+
+/** Learns the code of a file's tab from the core. */
+function learnCode(t: FileOf): Promise<CodeAnswer> {
   const key = tabKey(t)
-  const known = codeOfTab.get(key)
-  if (known !== undefined) return Promise.resolve(known)
   const before = askedCodes.get(key)
   if (before) return before
   const asked = encodeFileLink(t.machine, t.path)
     .then(
-      (code) => {
+      (code): CodeAnswer => {
         remember(code, t)
-        return code
+        return 'known'
       },
       // Can't reach the core: the app says so already. A refusal: the tab has no address.
-      () => null,
+      (e: unknown): CodeAnswer => (e instanceof Unreachable ? 'unreachable' : 'refused'),
     )
     .finally(() => askedCodes.delete(key))
   askedCodes.set(key, asked)
@@ -377,8 +382,10 @@ type How = 'push' | 'replace'
 /**
  * `how` the address follows, when it is not to be told from what changed. `picked`: a tab was
  * asked for by name, so the address is tried again also when that tab was the current one already.
+ * `unreachable`: called when the core cannot be reached for the address.
  */
-type Showing = { how?: How; picked?: boolean; focus?: boolean }
+type Showing = { how?: How; picked?: boolean; focus?: boolean; unreachable?: () => void }
+type Following = Pick<Showing, 'focus' | 'unreachable'> & { notice?: boolean }
 
 /** Whether `route` is `target`, whatever else its query holds. */
 const isAt = (route: RouteLocationNormalizedLoaded, target: { path: string; query: object }) =>
@@ -389,14 +396,21 @@ const isAt = (route: RouteLocationNormalizedLoaded, target: { path: string; quer
  * conversation is gone. A file's code may have to be asked for first; when it cannot be had the
  * address stays. Before that wait nothing is waited for.
  */
-async function follow(how: How, { notice = false, focus = false } = {}): Promise<void> {
+async function follow(
+  how: How,
+  { notice = false, focus = false, unreachable }: Following = {},
+): Promise<void> {
   const mine = ++turn
   const r = router
   if (r === null) return
   const tab = activeTab.value
   if (tab?.kind === 'file' && currentAddress() === null) {
-    await codeOf(tab)
+    const answer = await learnCode(tab)
     if (mine !== turn) return
+    if (answer === 'unreachable' && unreachable) {
+      unreachable()
+      return
+    }
   }
   const to = currentAddress()
   const target = to === null ? null : r.resolve(to)
@@ -433,7 +447,7 @@ function stopStepping(): void {
 }
 
 /** Shows what `next` has current, and the address follows. */
-function show(next: Layout, { how, picked = false, focus = false }: Showing = {}): void {
+function show(next: Layout, { how, picked = false, focus = false, unreachable }: Showing = {}): void {
   const before = state.value
   const was = activeTab.value
   const partWas = partOf(before, next.current)
@@ -444,7 +458,7 @@ function show(next: Layout, { how, picked = false, focus = false }: Showing = {}
   const samePart =
     partWas !== undefined &&
     (before.current === next.current || partWas.active !== partOf(next, next.current)?.active)
-  void follow(how ?? (samePart ? 'push' : 'replace'), { focus })
+  void follow(how ?? (samePart ? 'push' : 'replace'), { focus, unreachable })
 }
 
 /** The user is using part `id`. */
@@ -475,16 +489,63 @@ function partFor(from: PartId | undefined): PartBox {
   return partOf(state.value, others.length > 0 ? latest(others) : state.value.current)!
 }
 
+/**
+ * Goes back to `text`, the tab current in `before`, from `tab`, picked there: the core could not
+ * be reached for its address. One opened only then (`opened`) goes again.
+ */
+function goBack(before: Layout, text: Tab, tab: FileOf, opened: boolean): void {
+  const key = tabKey(tab)
+  const part = partWith(state.value.root, key)
+  const active = part && partOf(before, part.id)?.active
+  let next = changeParts(state.value, (p) =>
+    p === part && active && p.tabs.some((t) => tabKey(t) === active) ? { ...p, active } : p,
+  )
+  // Words typed into it meanwhile would go with it.
+  if (opened && !editOf(tab.machine, tab.path)?.status) next = withoutTab(next, key, latest)
+  put(withCurrent(next, tabKey(text)))
+  decided()
+}
+
 /** Goes to the tab of what `tab` shows, or opens it, unless another window sees to it. */
 function open(tab: Tab, from?: PartId): void {
   const mine = ++pick
-  const openHere = () => {
+  const goThere = () => {
+    const before = state.value
+    const was = activeTab.value
     const found = openTabOf(tab)
     const part = partFor(from)
     const next = found
-      ? withFound(state.value, found, tab)
-      : withTab(state.value, tab, part.id, besideCurrent(part))
-    show(next, { picked: true, focus: true })
+      ? withFound(before, found, tab)
+      : withTab(before, tab, part.id, besideCurrent(part))
+    const shown = found ?? tab
+    const unreachable =
+      was === null || shown.kind !== 'file' || isSame(was, shown) || !hasText(was)
+        ? undefined
+        : () => {
+            const text = openTabOf(was)
+            if (text && hasText(text)) goBack(before, text, shown, !found)
+          }
+    show(next, { picked: true, focus: true, unreachable })
+  }
+  const openHere = () => {
+    const shown = openTabOf(tab) ?? tab
+    const text = activeTab.value
+    const down = session.phase === 'unreachable' || hub.down
+    if (
+      !down ||
+      shown.kind !== 'file' ||
+      codeOfTab.has(tabKey(shown)) ||
+      !hasText(text) ||
+      isSame(text!, shown)
+    ) {
+      goThere()
+      return
+    }
+    // Known not to answer: the text stays on screen while that is found out again.
+    void learnCode(shown).then((answer) => {
+      if (mine !== pick || lockState.locked) return
+      if (answer !== 'unreachable' || !hasText(activeTab.value)) goThere()
+    })
   }
   if (elsewhere === null || openTabOf(tab)) {
     openHere()
