@@ -8,6 +8,7 @@ import { ApiError, Unreachable } from '../../api'
 import { listDir, statPaths } from '../../files/api'
 import { goUp, reveal, setMachine, setRoot, usePane } from '../../files/panes'
 import { parentOf } from '../../files/path'
+import { recordRoot } from '../../files/roots'
 import { closeTransfers } from '../../files/transfersView'
 import { folderOf } from '../../files/tree'
 import { machinesState, machineOf } from '../../machines'
@@ -116,12 +117,15 @@ async function go() {
       emit('fail', null)
       closeTransfers()
       setRoot(pane, item.path)
+      void recordRoot(m, item.path)
       return
     }
     if (item.kind === 'file') {
       emit('fail', null)
       closeTransfers()
-      setRoot(pane, parentOf(m, item.path) ?? item.path)
+      const folder = parentOf(m, item.path) ?? item.path
+      setRoot(pane, folder)
+      void recordRoot(m, folder)
       reveal(m, item.path, pane.id)
       openFile(m, item.path)
       return
@@ -132,6 +136,7 @@ async function go() {
     emit('fail', null)
     closeTransfers()
     setRoot(pane, page.path)
+    void recordRoot(m, page.path)
   } catch (e) {
     if (stale()) return
     // Can't reach the core: the app says so.

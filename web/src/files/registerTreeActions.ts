@@ -10,6 +10,7 @@ import { deleteItems } from './deleteItems'
 import { addPanelFooter } from './footer'
 import { downloadMany, filesManage } from './manage'
 import { type PaneId, paneOf, setRoot } from './panes'
+import { recordRoot } from './roots'
 import {
   registerRowAction,
   registerTopAction,
@@ -92,7 +93,9 @@ registerRowAction({
   when: (row) => row.dir,
   run: (rows, ctx) => {
     const pane = paneOf(ctx.pane)
-    if (pane) setRoot(pane, rows[0]!.path)
+    if (!pane) return
+    setRoot(pane, rows[0]!.path)
+    void recordRoot(ctx.machine, rows[0]!.path)
   },
 })
 

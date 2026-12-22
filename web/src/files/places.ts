@@ -2,7 +2,7 @@
 import type { MachineId, RecentFolder } from '../api'
 import { pathKey } from './path'
 
-/** The most recent folders Places lists, below Home. */
+/** The most agent folders Places lists. */
 export const PLACES_MAX = 10
 
 /**
