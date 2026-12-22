@@ -95,12 +95,19 @@ const scrollTop = ref(0)
 // rows coming into view as the window grows must be drawn. No layout (jsdom): the window's.
 const height = ref(window.innerHeight)
 const viewport = () => height.value
+/** Where the tree starts on screen. */
+let startsAt = 0
 
 function measure() {
   const before = height.value
+  const wasAt = startsAt
   height.value = treeEl.value?.clientHeight || window.innerHeight
+  startsAt = treeEl.value?.getBoundingClientRect().top ?? 0
   // Shorter (a bar or a notice came at the panel's bottom): the row with the focus stays in view.
-  if (height.value < before && focused.value && current.value >= 0) bringIntoView(current.value)
+  // Not for a line more at the panel's top (Paste), nor for a row that was out of view already.
+  if (height.value >= before || startsAt !== wasAt || !focused.value || current.value < 0) return
+  const top = current.value * ROW_HEIGHT
+  if (top >= scrollTop.value && top + ROW_HEIGHT <= scrollTop.value + before) bringIntoView(current.value)
 }
 const resizes = new ResizeObserver(measure)
 onMounted(() => {
@@ -721,8 +728,9 @@ const rootDrop = computed(() => {
   <div
     ref="tree"
     role="tree"
+    tabindex="-1"
     :aria-label="texts.files"
-    class="scroll-thin min-h-0 flex-1 overflow-y-auto"
+    class="scroll-thin min-h-0 flex-1 overflow-y-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
     :class="[stale ? 'opacity-60' : '', rootDrop ? 'bg-accent-tint' : '']"
     :data-stale="stale || undefined"
     :data-drop="rootDrop || undefined"

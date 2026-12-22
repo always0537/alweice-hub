@@ -5,7 +5,7 @@ import { ApiError, type MachineId, Unreachable } from '../api'
 import PasteProgress from '../components/files/PasteProgress.vue'
 import WorkFoldersAsk from '../components/files/WorkFoldersAsk.vue'
 import { texts } from '../texts'
-import { clipboard, setClipboard } from './clipboard'
+import { type Clip, clipboard, setClipboard } from './clipboard'
 import { addPanelFooter } from './footer'
 import { filesManage } from './manage'
 import { notify } from './notice'
@@ -19,6 +19,7 @@ import {
   onDropOnFolder,
   onRowDrag,
   registerRowAction,
+  registerTopAction,
   type EntryRow,
   type RowContext,
 } from './treeActions'
@@ -100,15 +101,23 @@ function canPasteOn(m: MachineId): boolean {
   return filesTransfer(clip.machine) === 'ok' && filesTransfer(m) === 'ok'
 }
 
+/** What was cut and is being pasted, which can take a while to start: not pasted twice meanwhile. */
+let moving: Clip | null = null
+
 async function paste(m: MachineId, dest: string) {
   const clip = clipboard.value
-  if (!clip) return
-  const started =
-    clip.machine === m
-      ? await sendItems(m, clip.op, clip.paths, dest)
-      : await sendAcross(clip.op, clip.machine, clip.paths, m, dest)
-  // What was cut is pasted once; what was copied can be pasted again.
-  if (started && clip.op === 'move' && clipboard.value === clip) setClipboard(null)
+  if (!clip || clip === moving) return
+  if (clip.op === 'move') moving = clip
+  try {
+    const started =
+      clip.machine === m
+        ? await sendItems(m, clip.op, clip.paths, dest)
+        : await sendAcross(clip.op, clip.machine, clip.paths, m, dest)
+    // What was cut is pasted once; what was copied can be pasted again.
+    if (started && clip.op === 'move' && clipboard.value === clip) setClipboard(null)
+  } finally {
+    if (moving === clip) moving = null
+  }
 }
 
 registerRowAction({
@@ -145,6 +154,17 @@ registerRowAction({
     canPasteOn(ctx.machine) &&
     ctx.canPutInto(row),
   run: (rows, ctx) => paste(ctx.machine, rows[0]!.path),
+})
+
+// Also when the machine it was cut or copied on cannot send it now: pressed, it says why.
+registerTopAction({
+  id: 'paste-root',
+  label: () => texts.paste,
+  icon: 'paste',
+  order: 30,
+  mutates: true,
+  when: () => clipboard.value !== null,
+  run: ({ machine, root }) => void paste(machine, root),
 })
 
 /**
