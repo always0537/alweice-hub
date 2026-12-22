@@ -108,7 +108,8 @@ function measure() {
   // Not for a line more at the panel's top (Paste), nor for a row that was out of view already.
   if (height.value >= before || startsAt !== wasAt || !focused.value || current.value < 0) return
   const top = current.value * ROW_HEIGHT
-  if (top >= scrollTop.value && top + ROW_HEIGHT <= scrollTop.value + before) bringIntoView(current.value)
+  const wasInView = top + ROW_HEIGHT > scrollTop.value && top < scrollTop.value + before
+  if (wasInView) bringIntoView(current.value)
 }
 const resizes = new ResizeObserver(measure)
 onMounted(() => {

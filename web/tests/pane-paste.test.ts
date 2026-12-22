@@ -339,6 +339,12 @@ describe('the focus once it is gone (V6)', () => {
     lay(80, 560)
     lay(80, 520)
     expect(tree.scrollTop).toBe(40)
+
+    // One in view only in part comes into view too.
+    await scrollTree(id, 0)
+    lay(80, 550)
+    lay(80, 520)
+    expect(tree.scrollTop).toBe(40)
   })
 })
 
