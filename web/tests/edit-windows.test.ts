@@ -373,13 +373,75 @@ describe('a file another window has unsaved words of', () => {
   }
 
   it('back by then: its words stay', async () => {
-    const { one, doc } = await takenOver()
+    const { one, two, doc } = await takenOver()
     const again = await one.duplicate(PATH)
     await again.start()
     expect(again.editOf('local', PATH)!.text()).toBe('abc')
     doc.discard()
     await wait(1000)
-    expect(await keys()).toEqual([recordOf(idOf(one))])
+    // What this window keeps says only that the copy is settled.
+    const all = await kept()
+    expect(all.get(recordOf(idOf(one)))!.changes).not.toEqual([])
+    expect(all.get(recordOf(idOf(two)))).toMatchObject({ base: null, changes: [] })
+  })
+
+  for (const next of ['loaded again', 'another window', 'typed in again'] as const) {
+    it(`given up while a third window has words, then ${next}: they do not come back`, async () => {
+      const { one, two, doc } = await takenOver()
+      // Opened while the second has the file, it starts from the disk.
+      const third = await openWindow(PATH)
+      await third.start()
+      const other = await third.opened()
+      await wait(200)
+      expect(other.text()).toBe('ab')
+      typeAtEnd(other, 'x')
+      await wait(300)
+      doc.discard()
+      await wait(500)
+      expect((await kept()).get(recordOf(idOf(one)))).toBeDefined()
+      other.discard()
+      await wait(500)
+
+      if (next === 'typed in again') {
+        typeAtEnd(doc, 'z')
+        await wait(300)
+        doc.discard()
+        await wait(500)
+        expect(await keys()).toEqual([])
+      }
+      two.close()
+      third.close()
+      const last = next === 'loaded again' ? await two.duplicate(PATH) : await openWindow(PATH)
+      await last.start()
+      const again = await last.opened()
+      await wait(1000)
+      expect(again).toMatchObject({ phase: 'ready', status: null })
+      expect(again.text()).toBe('ab')
+      expect(await keys()).toEqual([])
+    })
+  }
+
+  it('renamed while a third window has words: what the closed one left goes along', async () => {
+    const one = await openWindow(PATH)
+    await one.start()
+    await stuck(one, 'c')
+    const two = await openWindow(PATH)
+    await two.start()
+    await two.opened()
+    await wait(200)
+    await stuck(two, 'x')
+    one.close()
+    const three = await openWindow(PATH)
+    await three.start()
+    file.move('/w/b.txt')
+    three.retargetEdits('local', PATH, '/w/b.txt')
+    await arrive()
+    await wait(200)
+    // The one still open moves its own once it hears of it.
+    expect(await keys()).toEqual([recordOf(idOf(one), '/w/b.txt'), recordOf(idOf(two))].sort())
+    two.retargetEdits('local', PATH, '/w/b.txt')
+    await arrive()
+    expect(await keys()).toEqual([one, two].map((w) => recordOf(idOf(w), '/w/b.txt')).sort())
   })
 
   it('loaded again in between, both still go', async () => {

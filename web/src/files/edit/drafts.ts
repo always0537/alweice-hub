@@ -78,8 +78,8 @@ let me = ''
 
 /** `ask` is the number of the question, repeated in its answer. */
 type Message =
-  /** Who uses window id `id`? `at` and `nonce`: when the one asking was loaded. */
-  | { type: 'who-is'; ask: string; id: string; at: number; nonce: string }
+  /** Who uses window id `id`? `loaded`: the one asking would use it, and was loaded then. */
+  | { type: 'who-is'; ask: string; id: string; loaded?: Loaded }
   | { type: 'i-am'; ask: string }
   /** Who has unsaved words of this file? */
   | { type: 'who-has'; ask: string; machine: MachineId; path: string }
@@ -119,7 +119,7 @@ function heard({ data }: MessageEvent): void {
     asking.get(d.ask)?.(true)
   } else if (d?.type === 'who-is' && d.id === (me || claim?.id)) {
     // Both being loaded: the one loaded later gives the id up, and does not claim it here.
-    if (claim && isLater(claim, d)) claim.giveUp()
+    if (claim && d.loaded && isLater(claim, d.loaded)) claim.giveUp()
     else channel?.postMessage({ type: 'i-am', ask: d.ask } satisfies Message)
   } else if (d?.type === 'who-has') {
     const wanted = pathKey(d.machine, d.path)
@@ -129,6 +129,7 @@ function heard({ data }: MessageEvent): void {
   }
 }
 
+const isOpen = (id: string) => askOthers((ask) => ({ type: 'who-is', ask, id }))
 const othersHave = (machine: MachineId, path: string) =>
   askOthers((ask) => ({ type: 'who-has', ask, machine, path }))
 
@@ -170,8 +171,8 @@ function knowMe(): Promise<void> {
       let givenUp = false
       const mine = { id, at: Date.now(), nonce: randomId(), giveUp: () => (givenUp = true) }
       claim = mine
-      const { at, nonce } = mine
-      const used = await askOthers((ask) => ({ type: 'who-is', ask, id: mine.id, at, nonce }))
+      const loaded = { at: mine.at, nonce: mine.nonce }
+      const used = await askOthers((ask) => ({ type: 'who-is', ask, id: mine.id, loaded }))
       // Closed meanwhile (tests).
       if (claim !== mine) return
       claim = null
@@ -332,14 +333,18 @@ function recordOf(
   })
 }
 
-/** This window's record of a file, and whether other windows have any. */
+/** This window's record of a file, unless it is a settled one, and else whether others have any. */
 const readFile = (m: MachineId, path: string) =>
   query<{ own: Found | null; others: boolean }>('readonly', (store, found) => {
     keysOf(store, m, path, (keys) => {
       const key = keys.find((k) => k[0] === me)
       if (key === undefined) return found({ own: null, others: keys.length > 0 })
       const req = store.get(key)
-      req.onsuccess = () => found({ own: { key, draft: req.result as Stored }, others: false })
+      req.onsuccess = () => {
+        const draft = req.result as Stored
+        if (isSettled(draft)) found({ own: null, others: true })
+        else found({ own: { key, draft }, others: false })
+      }
     })
   }, { own: null, others: false })
 
@@ -351,13 +356,13 @@ const copyNewest = (x: Finding) =>
   query<Stored | null>('readwrite', (store, found) => {
     keysOf(store, x.machine, x.path, (keys) => {
       const left = new Map<string, Found>()
-      for (const key of keys) {
+      keys.forEach((key, i) => {
         const req = store.get(key)
         req.onsuccess = () => {
           left.set(key[0], { key, draft: req.result as Stored })
-          if (left.size === keys.length) choose()
+          if (i === keys.length - 1) choose()
         }
-      }
+      })
       const choose = () => {
         for (const { draft } of [...left.values()].filter((l) => isSettled(l.draft))) {
           let copy: Copied = draft
@@ -446,9 +451,9 @@ function writeWaiting(): void {
 }
 
 /**
- * Kept in place of words that were copied from another window and are saved or given up, until it
- * is known whether that window's record may go: the page may be gone before, and then that record
- * would be offered again. It has no words, only where they came from.
+ * Kept in place of words that were copied from another window and are saved or given up, until
+ * that window's record may go: the page may be gone before, or a third window have words of the
+ * file, and then that record would be offered again. It has no words, only where they came from.
  */
 const settledCopy = (copied: Copied): Stored => ({
   base: null,
@@ -466,12 +471,14 @@ const settledCopy = (copied: Copied): Stored => ({
 const isSettled = (d: Stored) =>
   d.sent === null && Array.isArray(d.changes) && d.changes.length === 0
 
-/** A copy that is settled, while the other windows are asked about its source. */
+/** A copy that is settled, as long as `settledCopy` is kept for it. */
 interface Leaving extends Copied {
   machine: MachineId
   path: string
 }
 const leaving = new Set<Leaving>()
+const leavingOf = (m: MachineId, path: string) =>
+  [...leaving].filter((l) => l.machine === m && l.path === path)
 
 /** Deletes a record of this window, and in time the one its words were copied from. */
 async function forgetRecord(key: Key, copied: Copied): Promise<void> {
@@ -487,10 +494,12 @@ async function forgetRecord(key: Key, copied: Copied): Promise<void> {
       if (!ok) remove()
     },
   )
+  for (const old of leavingOf(key[1], key[2])) leaving.delete(old)
   const l: Leaving = { machine: key[1], path: key[2], ...copiedOf(copied) }
   leaving.add(l)
-  // The window taken for closed may be back.
-  const back = await othersHave(l.machine, l.path)
+  // The window taken for closed may be back. Whoever it is, this is tried again when the file is
+  // opened, or this page loaded, the next time.
+  if (await othersHave(l.machine, l.path)) return
   leaving.delete(l)
   await query<null>('readwrite', (store) => {
     const removeSource = ({ from, fromAt }: Copied) => {
@@ -506,7 +515,7 @@ async function forgetRecord(key: Key, copied: Copied): Promise<void> {
       // Typed in again since, it is a record of its own.
       if (isSettled(own)) store.delete(k)
     })
-    if (!back) removeSource(copied)
+    removeSource(copied)
   }, null)
 }
 
@@ -541,14 +550,9 @@ const beingFound = (m: MachineId, path: string) =>
 async function find(x: Finding): Promise<Draft | null> {
   await reading
   await Promise.all(moving)
-  let { own, others } = await readFile(x.machine, x.path)
-  if (own !== null && isSettled(own.draft)) {
-    await forgetRecord(own.key, own.draft)
-    ;({ own, others } = await readFile(x.machine, x.path))
-  }
+  const { own, others } = await readFile(x.machine, x.path)
   if (own !== null && own.key[2] !== x.path) {
-    const spelled = own.key[2]
-    transact('readwrite', (store) => move(store, me, x.machine, spelled, x.path))
+    transact('readwrite', (store) => move(store, me, x.machine, own.key[2], x.path))
   }
   let draft = own?.draft ?? null
   if (others && !(await othersHave(x.machine, x.path))) {
@@ -579,7 +583,6 @@ const hooks: DraftHooks = {
     let f = files.get(fileKey(m, path))
     if (!f) {
       // Typed in right after a copy was settled: that is still to be ended with this one, too.
-      const settled = [...leaving].find((l) => l.machine === m && l.path === path) ?? {}
       f = {
         machine: m,
         path,
@@ -587,7 +590,7 @@ const hooks: DraftHooks = {
         baseHash: d.baseHash,
         sent: null,
         withBase: true,
-        ...copiedOf(settled),
+        ...copiedOf(leavingOf(m, path)[0] ?? {}),
       }
       files.set(fileKey(m, path), f)
       newBase(f, d)
@@ -611,7 +614,7 @@ const hooks: DraftHooks = {
   },
   moved(m, from, to) {
     for (const x of beingFound(m, from)) x.path = to
-    for (const l of leaving) if (l.machine === m && l.path === from) l.path = to
+    for (const l of leavingOf(m, from)) l.path = to
     const f = files.get(fileKey(m, from))
     if (f) {
       files.delete(fileKey(m, from))
@@ -629,11 +632,13 @@ const moving = new Set<Promise<void>>()
 
 /** Moves what closed windows left of a file; those still open move their own. */
 async function moveLeft(m: MachineId, from: string, to: string): Promise<void> {
-  if (!(await readFile(m, from)).others || (await othersHave(m, from))) return
+  const keys = await query<Key[]>('readonly', (store, found) => keysOf(store, m, from, found), [])
+  const others = keys.map(([id]) => id).filter((id) => id !== me)
+  const open = await Promise.all(others.map(isOpen))
+  const closed = others.filter((_, i) => !open[i])
+  if (closed.length === 0) return
   await query<null>('readwrite', (store) => {
-    keysOf(store, m, from, (keys) => {
-      for (const [id] of keys) if (id !== me) move(store, id, m, from, to)
-    })
+    for (const id of closed) move(store, id, m, from, to)
   }, null)
 }
 

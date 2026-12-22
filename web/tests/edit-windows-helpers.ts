@@ -7,7 +7,7 @@ import type { MachineView } from '../src/api'
 import type { Draft } from '../src/files/edit/draftHooks'
 import type { EditDoc } from '../src/files/edit/edits'
 import type { Tab } from '../src/workspace/tabs'
-import { FakeBroadcastChannel, lastSocket } from './harness'
+import { lastSocket } from './harness'
 
 export const PATH = '/w/a.txt'
 export type Row = Draft & { from?: string; fromAt?: number }
@@ -96,7 +96,6 @@ function windowOf(page: Page): Win {
 
 async function load(paths: string[]) {
   vi.resetModules()
-  const channels = new Set(FakeBroadcastChannel.open)
   const drafts = await import('../src/files/edit/drafts')
   const hooks = await import('../src/files/edit/draftHooks')
   const edits = await import('../src/files/edit/edits')
@@ -168,7 +167,6 @@ async function load(paths: string[]) {
       edits.resetEdits()
       resetWatches()
       events.stopEvents()
-      FakeBroadcastChannel.open = FakeBroadcastChannel.open.filter((c) => channels.has(c))
     },
   }
   open.add(w)
