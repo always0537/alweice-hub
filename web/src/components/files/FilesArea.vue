@@ -42,16 +42,19 @@ watch(
       :class="severalPanes ? 'scroll-thin overflow-x-auto overflow-y-hidden' : ''"
       data-test="files-columns"
     >
-      <!-- Not `relative` while the main list is alone: its edge is then the whole panel's. -->
+      <!-- Not `relative` while the main list is alone: its edge is then the whole panel's. The line
+      left of the main list is the panel's own, 1px of that list's width. -->
       <div
         v-for="pane in allPanes()"
         :key="pane.id"
         class="flex min-h-0 min-w-0 flex-col transition-colors duration-300 motion-reduce:transition-none"
         :class="[
-          severalPanes
-            ? 'relative w-full shrink-0 border-line md:w-(--pane-width) md:border-l'
-            : 'flex-1',
-          pane.id === MAIN ? '' : 'max-md:hidden',
+          severalPanes ? 'relative shrink-0' : 'flex-1',
+          pane.id !== MAIN
+            ? 'w-(--pane-width) border-l border-line max-md:hidden'
+            : severalPanes
+              ? 'w-full md:w-[calc(var(--pane-width)-1px)]'
+              : '',
           flashedPane === pane.id ? 'bg-accent-tint' : '',
         ]"
         :style="{ '--pane-width': `${paneWidth(pane.id)}px` }"

@@ -81,6 +81,7 @@ test('lists that do not fit scroll sideways, and the main area keeps its room (V
   await lastTree.evaluate((el) => (el.scrollTop = 283))
   await page.getByTestId('transfers-button').click()
   await expect(columns(page)).toBeHidden()
+  await expect(area).toHaveCSS('border-left-width', '1px')
   await page.getByTestId('transfers-back').click()
   await expect(columns(page)).toBeVisible()
   await expect(page.getByTestId('transfers-button')).toBeFocused()

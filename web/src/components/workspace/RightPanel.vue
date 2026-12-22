@@ -2,7 +2,6 @@
 // The files panel (PRD-37): the third column on a wide screen, as wide as its file lists
 // (FilesArea) where they fit, and a drawer over the whole screen on a narrow one, with Close at its
 // top. Not drawn at all while closed both ways.
-import { severalPanes } from '../../files/extraPanes'
 import { texts } from '../../texts'
 import { setRightDrawer, ui } from '../../ui'
 import { rightPanel } from '../../workspace/layout'
@@ -14,12 +13,10 @@ import Icon from '../ui/Icon.vue'
   <aside
     v-if="rightPanel.open || ui.rightDrawer"
     :aria-label="texts.files"
-    class="relative flex min-h-0 min-w-0 flex-col border-line bg-bg text-fg max-md:fixed max-md:inset-0 max-md:z-30 motion-safe:max-md:transition-[translate,visibility] motion-safe:max-md:duration-200"
+    class="relative flex min-h-0 min-w-0 flex-col border-l border-line bg-bg text-fg max-md:fixed max-md:inset-0 max-md:z-30 motion-safe:max-md:transition-[translate,visibility] motion-safe:max-md:duration-200"
     :class="[
       ui.rightDrawer ? '' : 'max-md:invisible max-md:translate-x-full',
       rightPanel.open ? '' : 'md:hidden',
-      // Each of several lists has its own line on the left.
-      severalPanes ? 'max-md:border-l' : 'border-l',
     ]"
     data-test="right-panel"
   >
