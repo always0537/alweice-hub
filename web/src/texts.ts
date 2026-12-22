@@ -418,6 +418,9 @@ export const texts = {
     `Some text can't be read as ${encoding}. Choose the right encoding to edit this file.`,
   editOutdated: (name: string, version: string) =>
     `${name} runs Hub ${version}. Update it in Machines to edit its files.`,
+  /** The two ways to show a Markdown or html file: laid out, or its text. */
+  modeView: 'View',
+  modeEdit: 'Edit',
   /** Why the encoding cannot be changed now. */
   editSettleFirst: 'Save or discard your changes first.',
   // The files panel (PRD-37).

@@ -14,7 +14,7 @@ import { pathKey } from '../src/files/path'
 import { resetTree, treeState } from '../src/files/tree'
 import { session as appSession } from '../src/session'
 import { closeRightPanel, openRightPanel, resetRightPanel } from '../src/workspace/layout'
-import { activeTab, openFile, tabs, TABS_KEY } from '../src/workspace/tabs'
+import { activeTab, openFile, setFileMode, tabs, TABS_KEY } from '../src/workspace/tabs'
 import { fakeFile, typeAtEnd } from './edit-helpers'
 import {
   answer,
@@ -170,6 +170,18 @@ describe('file tabs', () => {
     // What this window keeps for a page loaded again holds the new paths.
     expect(sessionStorage.getItem(TABS_KEY)).toContain('/w/c/x.txt')
     expect(sessionStorage.getItem(TABS_KEY)).not.toContain('/w/a/x.txt')
+  })
+
+  it('keep the mode they are in', async () => {
+    await twoFiles()
+    setFileMode('local', '/w/a/x.txt', 'edit')
+    answer(LINK, code('ny'), code('nx'))
+    await retargetPath('local', '/w/a', '/w/c')
+    await settle()
+    expect(tabs.value.filter((t) => t.kind === 'file')).toEqual([
+      file('/w/c/b/y.txt'),
+      { ...file('/w/c/x.txt'), mode: 'edit' },
+    ])
   })
 
   it('stay as they are when a new code cannot be had', async () => {

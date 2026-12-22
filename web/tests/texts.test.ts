@@ -51,6 +51,7 @@ describe('texts', () => {
     expect(texts.editSaved).toBe('Saved')
     expect(texts.editNotSaved).toBe('Not saved')
     expect(texts.undo).toBe('Undo')
+    expect([texts.modeView, texts.modeEdit]).toEqual(['View', 'Edit'])
     expect(texts.editTooBig).toBe('This file is too big to edit here.')
     expect(texts.editDenied).toBe(
       "You can't edit this file. The Hub has no permission to change it.",

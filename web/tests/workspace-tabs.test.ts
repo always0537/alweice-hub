@@ -10,8 +10,10 @@ import { lockNow, lockState } from '../src/lock'
 import {
   activeTab,
   closeTab,
+  fileModeOf,
   moveTab,
   openFile,
+  setFileMode,
   TABS_KEY,
   TABS_LAST_KEY,
   tabKey,
@@ -562,6 +564,37 @@ describe('kept in this browser', () => {
     expect(path()).toBe('/')
   })
 
+  it("keeps a file's mode, and takes one it does not know for none", async () => {
+    const at = (path: string, more = {}) => ({ kind: 'file', machine: 'local', path, ...more })
+    const reopen = async () => {
+      signedInWith([])
+      await open('/')
+    }
+    sessionStorage.setItem(
+      TABS_KEY,
+      JSON.stringify({ tabs: [at('/w/a.md', { line: 3 }), at('/w/b.md', { mode: 'both' })], active: null }),
+    )
+    await reopen()
+    expect(tabs.value).toEqual([at('/w/a.md', { line: 3 }), at('/w/b.md')])
+    expect(fileModeOf('local', '/w/a.md')).toBe('view')
+    expect(fileModeOf('local', '/w/none.md')).toBe('view')
+
+    setFileMode('local', '/w/a.md', 'edit')
+    setFileMode('local', '/w/none.md', 'edit')
+    await settle()
+    const edited = [at('/w/a.md', { line: 3, mode: 'edit' }), at('/w/b.md')]
+    expect(JSON.parse(own()!).tabs).toEqual(edited)
+    expect(JSON.parse(last()!).tabs).toEqual(edited)
+    reload()
+    await reopen()
+    expect(tabs.value).toEqual(edited)
+    expect(fileModeOf('local', '/w/a.md')).toBe('edit')
+
+    setFileMode('local', '/w/a.md', 'view')
+    await settle()
+    expect(JSON.parse(own()!).tabs).toEqual([at('/w/a.md', { line: 3 }), at('/w/b.md')])
+  })
+
   it('signing out forgets them', async () => {
     answer('POST /api/auth/logout', { status: 204 })
     await threeOpen()
@@ -669,6 +702,26 @@ describe('files', () => {
     expect(linkPosts()).toHaveLength(2)
     // Nothing of the path is in the address.
     expect(router.currentRoute.value.fullPath).not.toContain('a.md')
+  })
+
+  it('each has its own mode, whichever is gone to and at whichever line', async () => {
+    const code = (c: string) => ({ status: 200, body: { code: c } })
+    answer('POST /api/files/link', code('ca'), code('cb'))
+    signedInWith([])
+    await open('/')
+    for (const path of ['/w/a.md', '/w/b.md']) {
+      servedFile(path)
+      openFile('local', path)
+      await settle()
+    }
+    setFileMode('local', '/w/a.md', 'edit')
+    const modes = () => ['/w/a.md', '/w/b.md'].map((path) => fileModeOf('local', path))
+    for (const [path, line] of [['/w/a.md', 4], ['/w/b.md', 2], ['/w/a.md', 9]] as const) {
+      openFile('local', path, line)
+      await settle()
+      expect(activeTab.value).toMatchObject({ path, line })
+      expect(modes()).toEqual(['edit', 'view'])
+    }
   })
 
   it('an address opens its file once its code is read', async () => {
