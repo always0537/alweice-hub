@@ -25,6 +25,7 @@ import {
   type HostKeyProbe,
   type MachineView,
 } from '../../api'
+import { stuckOn } from '../../files/edit/edits'
 import { machineOf, machinesState } from '../../machines'
 import { session } from '../../session'
 import { texts } from '../../texts'
@@ -626,6 +627,9 @@ const input =
           >
             <p class="text-[13px]" data-test="machine-remove-text">
               {{ texts.removeMachineConfirm(m.name) }}
+            </p>
+            <p v-if="stuckOn(m.id) > 0" class="text-[13px]" data-test="machine-remove-unsaved">
+              {{ texts.removeMachineUnsaved(stuckOn(m.id)) }}
             </p>
             <div class="flex justify-end gap-2">
               <Btn size="sm" variant="quiet" data-test="machine-cancel-remove" @click="closePanel">

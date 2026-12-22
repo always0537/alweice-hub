@@ -22,7 +22,7 @@ import { reloadForProxy } from './api'
 import { useCommands } from './commands'
 import { startConversationCache } from './conversations'
 import { eventsState } from './events'
-import { mayClose } from './files/edit/tabEdits'
+import { losesWords, mayClose } from './files/edit/tabEdits'
 import { startFileTabs } from './files/fileTabs'
 import './files/registerViewers'
 import './files/registerTreeActions'
@@ -172,6 +172,12 @@ trackGone(router)
 startTabs(router)
 setCloseGuard(mayClose)
 onBeforeUnmount(() => setCloseGuard(null))
+// Only then: a browser told to ask does so every time the page is loaded again.
+const onLeave = (e: BeforeUnloadEvent) => {
+  if (losesWords()) e.preventDefault()
+}
+window.addEventListener('beforeunload', onLeave)
+onBeforeUnmount(() => window.removeEventListener('beforeunload', onLeave))
 startFileTabs()
 startFilePanel()
 // After the lists kept are back: the page loaded is fitted on mount.

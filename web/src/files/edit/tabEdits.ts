@@ -11,6 +11,10 @@ const docOf = (tab: Tab | null): EditDoc | null =>
 /** The tab's file has words that need the user: they are not going to be saved by themselves. */
 export const isStuck = (tab: Tab): boolean => docOf(tab)?.stuck ?? false
 
+/** Words of an open file would be gone with the page: the browser cannot keep them. */
+export const losesWords = (): boolean =>
+  tabs.value.some((tab) => docOf(tab)?.notice?.kind === 'cannot-keep')
+
 /** A file's tab about to be closed, whose words cannot be saved. */
 interface Question {
   key: string

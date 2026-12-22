@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MachineView } from '../src/api'
 import { resetKeepalive } from '../src/files/edit/api'
+import { setKept } from '../src/files/edit/draftHooks'
 import { resetDrafts, startEdits } from '../src/files/edit/drafts'
 import { type EditDoc, editOf, openEdit } from '../src/files/edit/edits'
 import { resetFileTabs } from '../src/files/fileTabs'
@@ -84,6 +85,7 @@ async function start(...machines: MachineView[]) {
   machinesAnswer(...machines)
   await openApp('/sessions/S1')
   await arrive()
+  seq = 0
   lastSocket().serverOpen()
   lastSocket().serverSend({
     machine: 'local',
@@ -92,6 +94,13 @@ async function start(...machines: MachineView[]) {
     session: null,
     data: { run: 'R', machines: Object.fromEntries(machines.map(({ id }) => [id, `R${id}`])) },
   })
+  await arrive()
+}
+
+let seq = 0
+/** An event of the Hub. */
+async function say(type: string, data: unknown) {
+  lastSocket().serverSend({ machine: 'local', seq: ++seq, type, session: null, data })
   await arrive()
 }
 
@@ -158,14 +167,7 @@ describe('closing a tab', () => {
 
     fakeFile(A, 'ab', {}, 'm1')
     const doc = await openTab(A, 'm1')
-    lastSocket().serverSend({
-      machine: 'local',
-      seq: 1,
-      type: 'machine.state',
-      session: null,
-      data: { ...m1(), state: 'offline' },
-    })
-    await arrive()
+    await say('machine.state', m1({ state: 'offline' }))
     typeAtEnd(doc, 'c')
     closer(A, 'm1').click()
     await arrive()
@@ -318,5 +320,54 @@ describe('the dots on the tabs', () => {
     expect(isOn(row(1))).toBe(true)
     expect(isOn(count.element)).toBe(true)
     expect(count.attributes('aria-label')).toBe('2 tabs · Not saved')
+  })
+})
+
+describe('unsaved words about to be lost', () => {
+  it('removing their machine deletes them, without asking again (V7)', async () => {
+    const file = fakeFile(A, 'ab', {}, 'm1')
+    file.failSaves('DISK_FULL')
+    await start(m1())
+    await startEdits()
+    const doc = await openTab(A, 'm1')
+    typeAtEnd(doc, 'c')
+    await wait(1000)
+    expect((await kept()).size).toBe(1)
+    await press('machines')
+    await press('machine-remove')
+    expect(el('machine-remove-unsaved').text()).toBe(
+      'Unsaved text in 1 file on this machine will be deleted.',
+    )
+    answer('DELETE /api/machines/m1', { status: 204 })
+    await press('machine-confirm-remove')
+    await say('machine.removed', { id: 'm1', name: 'box' })
+    expect(paths()).toEqual([])
+    expect(has('close-question')).toBe(false)
+    expect(editOf('m1', A)).toBeNull()
+    expect((await kept()).size).toBe(0)
+  })
+
+  it('leaving the page is asked about only when the browser cannot keep them (V8)', async () => {
+    const file = fakeFile(A, 'ab')
+    await start()
+    const leaves = () => {
+      const e = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(e)
+      return !e.defaultPrevented
+    }
+    expect(leaves()).toBe(true)
+    const doc = await openTab(A)
+    typeAtEnd(doc, 'c')
+    expect(leaves()).toBe(true)
+    file.failSaves('DISK_FULL')
+    await wait(1000)
+    expect(doc.notice?.kind).toBe('failed')
+    expect(leaves()).toBe(true)
+    setKept('local', A, false)
+    expect(doc.notice?.kind).toBe('cannot-keep')
+    expect(leaves()).toBe(false)
+    file.failSaves(null)
+    await doc.retry()
+    expect(leaves()).toBe(true)
   })
 })
