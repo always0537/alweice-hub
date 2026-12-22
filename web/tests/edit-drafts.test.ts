@@ -3,6 +3,7 @@
 import { ChangeSet, Text } from '@codemirror/state'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope } from 'vue'
+import type { MachineView } from '../src/api'
 import { resetKeepalive } from '../src/files/edit/api'
 import type { EditDoc } from '../src/files/edit/edits'
 import { edit, type FakeFile, fakeFile, typeAtEnd } from './edit-helpers'
@@ -11,6 +12,7 @@ import {
   closeWindows,
   databases,
   fakeBrowser,
+  keep,
   kept,
   openWindow,
   PATH,
@@ -18,7 +20,8 @@ import {
   wait,
   type Win,
 } from './edit-windows-helpers'
-import { answer, state, useFakeCore } from './harness'
+import { box } from './file-tab-helpers'
+import { answer, calls, state, useFakeCore } from './harness'
 
 useFakeCore()
 
@@ -341,4 +344,286 @@ describe('a browser that cannot keep them', () => {
       expect(wordsOf((await only())[1])).toBe('abcde')
     })
   }
+})
+
+describe('loaded again', () => {
+  const box1 = (over: Partial<MachineView> = {}) =>
+    box({ features: ['files', 'files-edit'], ...over })
+  const SAVED = { status: 'saved', notice: null, stuck: false }
+
+  /** `c` was typed into `ab` and could not be saved; then the page goes. */
+  async function left(over: Partial<FakeFile> = {}, m = 'local') {
+    file = fakeFile(PATH, 'ab', over, m)
+    win = await openWindow(`${m} ${PATH}`)
+    if (m !== 'local') win.machine([box1()])
+    await win.start()
+    doc = await win.opened(PATH, m)
+    file.failSaves('DISK_FULL', 507)
+    typeAtEnd(doc, 'c')
+    await wait(1000)
+    file.failSaves(null)
+    await only()
+  }
+
+  it('the words are there before the disk was read, then they are saved', async () => {
+    await left()
+    win = await win.reload(PATH)
+    const release = file.holdReads()
+    await win.start()
+    doc = win.editOf('local', PATH)!
+    expect(doc.text()).toBe('abc')
+    expect(doc.phase).toBe('ready')
+    expect(file.text).toBe('ab')
+    release()
+    await arrive()
+    await wait(1000)
+    expect(file.text).toBe('abc')
+    expect(doc).toMatchObject(SAVED)
+    await none()
+  })
+
+  it('changed by others, deleted: said so, and kept', async () => {
+    await left()
+    file.set('theirs')
+    win = await win.reload(PATH)
+    await win.start()
+    doc = win.editOf('local', PATH)!
+    expect(doc).toMatchObject({ notice: { kind: 'changed' }, status: 'not-saved' })
+    expect(doc.text()).toBe('abc')
+
+    file.remove()
+    win = await win.reload(PATH)
+    await win.start()
+    doc = win.editOf('local', PATH)!
+    expect(doc.notice).toEqual({ kind: 'deleted' })
+    expect(doc.text()).toBe('abc')
+    await wait(5000)
+    expect(wordsOf((await only())[1])).toBe('abc')
+  })
+
+  it('its machine offline: the words show', async () => {
+    await left({}, 'm1')
+    win = await win.reload(`m1 ${PATH}`)
+    win.machine([box1({ state: 'offline' })])
+    await win.start()
+    doc = win.editOf('m1', PATH)!
+    expect(doc.notice).toEqual({ kind: 'offline' })
+    expect(doc.text()).toBe('abc')
+  })
+
+  it('what was sent and got there after all counts as saved', async () => {
+    await opened()
+    file.loseSaves('written')
+    typeAtEnd(doc, 'c')
+    const release = file.holdSaves()
+    await wait(1000)
+    typeAtEnd(doc, 'd')
+    await wait(300)
+    win.close()
+    release()
+    await arrive()
+    expect(file.text).toBe('abc')
+    file.loseSaves(null)
+    win = await win.duplicate(PATH)
+    await win.start()
+    doc = win.editOf('local', PATH)!
+    expect(doc.notice).toBeNull()
+    await wait(1000)
+    expect(file.text).toBe('abcd')
+    expect(doc).toMatchObject(SAVED)
+    await none()
+  })
+
+  describe('a long file whose base was not kept', () => {
+    const LONG = 'x'.repeat(MIB + 1)
+    async function leftLong() {
+      await opened(LONG)
+      file.failSaves('DISK_FULL', 507)
+      typeAtEnd(doc, 'c')
+      await wait(300)
+      expect((await only())[1].base).toBeNull()
+      win = await win.reload(PATH)
+    }
+
+    it('the disk still having it, the words are there', async () => {
+      await leftLong()
+      await win.start()
+      doc = win.editOf('local', PATH)!
+      expect(doc.text() === `${LONG}c`).toBe(true)
+      // Still not saved: now the base is kept too.
+      await wait(3000)
+      expect((await only())[1].base).toHaveLength(MIB + 1)
+      win = await win.reload(PATH)
+      file.failSaves(null)
+      await win.start()
+      await wait(1000)
+      expect(file.text === `${LONG}c`).toBe(true)
+      await none()
+    })
+
+    it('the disk having other content, that shows', async () => {
+      await leftLong()
+      file.set('other')
+      await win.start()
+      doc = win.editOf('local', PATH)!
+      expect(doc.text()).toBe('other')
+      expect(doc).toMatchObject({ phase: 'ready', notice: null, stuck: false })
+      await none()
+    })
+  })
+
+  it('a base already kept stays kept while it is waited for', async () => {
+    const LONG = 'x'.repeat(MIB + 1)
+    await opened(LONG)
+    file.failSaves('DISK_FULL', 507)
+    typeAtEnd(doc, 'c')
+    await wait(3000)
+    win = await win.reload(PATH)
+    await win.start()
+    typeAtEnd(win.editOf('local', PATH)!, 'd')
+    await wait(300)
+    expect((await only())[1].base).toHaveLength(MIB + 1)
+  })
+
+  it('an encoding that was picked is used again; a guessed one is not asked for', async () => {
+    await opened('ab', { encoding: 'big5' })
+    await doc.reopenWith('gb18030')
+    file.failSaves('DISK_FULL', 507)
+    typeAtEnd(doc, 'c')
+    await wait(1000)
+    file.failSaves(null)
+    file.reads.length = 0
+    win = await win.reload(PATH)
+    await win.start()
+    await wait(1000)
+    expect(file.reads[0]).toMatchObject({ encoding: 'gb18030' })
+    expect(file.saves.at(-1)).toMatchObject({ encoding: 'gb18030' })
+    expect(file.text).toBe('abc')
+    win.close()
+
+    await left({ encoding: 'big5' })
+    file.reads.length = 0
+    win = await win.reload(PATH)
+    await win.start()
+    expect(file.reads[0]).not.toHaveProperty('encoding')
+    await wait(1000)
+    expect(file.saves.at(-1)).toMatchObject({ encoding: 'big5' })
+  })
+
+  it('a file without a tab: its words are deleted', async () => {
+    await left()
+    win = await win.reload()
+    await win.start()
+    expect(win.editOf('local', PATH)).toBeNull()
+    await none()
+  })
+
+  it('unlocked: what is open stays as it is', async () => {
+    await opened()
+    file.failSaves('DISK_FULL', 507)
+    typeAtEnd(doc, 'c')
+    await wait(1000)
+    typeAtEnd(doc, 'd')
+    const { state: before, rev } = doc
+    win.lockState.locked = true
+    await arrive()
+    win.lockState.locked = false
+    await win.start()
+    expect(win.editOf('local', PATH)).toBe(doc)
+    expect(doc.state).toBe(before)
+    expect(doc.rev).toBe(rev)
+    await wait(300)
+    expect(wordsOf((await only())[1])).toBe('abcd')
+  })
+
+  it('a file opened before the records were read waits for its own', async () => {
+    await left()
+    win = await win.reload(PATH)
+    const started = win.startEdits()
+    file.reads.length = 0
+    doc = win.openEdit('local', PATH)
+    expect(doc.phase).toBe('loading')
+    expect(file.reads).toHaveLength(0)
+    const release = file.holdReads()
+    await arrive()
+    await wait(1000)
+    await started
+    expect(doc).toMatchObject({ phase: 'ready', rev: 0 })
+    expect(doc.text()).toBe('abc')
+    release()
+    await arrive()
+    await wait(1000)
+    expect(file.text).toBe('abc')
+    await none()
+  })
+
+  it('closed while it waits for them, they are deleted', async () => {
+    await left()
+    win = await win.reload(PATH)
+    void win.startEdits()
+    win.openEdit('local', PATH)
+    await vi.advanceTimersByTimeAsync(0)
+    win.setTabs([])
+    await wait(1000)
+    expect(win.editOf('local', PATH)).toBeNull()
+    await none()
+  })
+
+  it('a Hub that cannot edit: they wait until it can', async () => {
+    await left({}, 'm1')
+    win = await win.reload(`m1 ${PATH}`)
+    win.machine([box1({ features: ['files'] })])
+    await win.start()
+    doc = win.editOf('m1', PATH)!
+    expect(doc).toMatchObject({ readonly: 'outdated', state: null })
+    await only()
+    win.machine([box1()])
+    await arrive()
+    await wait(1000)
+    expect(file.text).toBe('abc')
+    await none()
+  })
+
+  it('a browser that cannot read them: files open as they are', async () => {
+    await left()
+    win = await win.reload(PATH)
+    vi.stubGlobal('indexedDB', undefined)
+    await win.start()
+    doc = await win.opened()
+    expect(doc.text()).toBe('ab')
+  })
+})
+
+describe('a machine that was removed', () => {
+  const row = (): Row => ({
+    base: 'ab',
+    baseHash: 'h',
+    encoding: 'utf-8',
+    picked: false,
+    bom: false,
+    eol: 'lf',
+    changes: ChangeSet.of({ from: 2, insert: 'c' }, 2).toJSON(),
+    sent: null,
+    at: 1,
+  })
+  it('its words go, whichever window kept them, once the list was read', async () => {
+    await keep(['other', 'm1', PATH], row())
+    await keep(['other', 'm2', PATH], row())
+    await keep(['other', 'local', PATH], row())
+    win = await openWindow()
+    await win.start()
+    expect(await kept()).toHaveProperty('size', 3)
+    win.machine([box({ id: 'm1' }), box({ id: 'm2' })])
+    await arrive()
+    expect(await kept()).toHaveProperty('size', 3)
+    win.machine([box({ id: 'm2' })])
+    await arrive()
+    expect([...(await kept()).keys()]).toEqual([`other local ${PATH}`, `other m2 ${PATH}`])
+    // Locking empties the list.
+    win.machinesState.loaded = false
+    win.machinesState.order = ['local']
+    await arrive()
+    expect(await kept()).toHaveProperty('size', 2)
+    expect(calls.filter((c) => c.path.includes('/files/edit'))).toEqual([])
+  })
 })

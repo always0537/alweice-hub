@@ -5,9 +5,13 @@
 // Transactions on one store run in the order they were made, so a word written before the file
 // was saved cannot come back after its record was deleted. That holds as long as each is made at
 // once, not after waiting for something else, which would also end a transaction already made.
-import { effectScope, type EffectScope, onScopeDispose } from 'vue'
+import { effectScope, type EffectScope, onScopeDispose, watch } from 'vue'
 import type { MachineId } from '../../api'
-import { type Draft, type DraftHooks, setDraftHooks, setKept } from './draftHooks'
+import { machinesState } from '../../machines'
+import { tabs } from '../../workspace/tabs'
+import { pathKey } from '../path'
+import { type Draft, type DraftHooks, restoreEdit, setDraftHooks, setKept } from './draftHooks'
+import { editOf } from './edits'
 
 export const DB_NAME = 'alweice-edits'
 const STORE = 'drafts'
@@ -133,6 +137,46 @@ function transact(
 
 const keyOf = (f: Kept): Key => [me, f.machine, f.path]
 
+// Reading
+
+/** What `read` finds; `otherwise` when the database cannot be read. */
+function query<T>(
+  read: (store: IDBObjectStore, found: (value: T) => void) => void,
+  otherwise: T,
+): Promise<T> {
+  return new Promise((resolve) => {
+    let value = otherwise
+    transact(
+      'readonly',
+      (store) => read(store, (v) => (value = v)),
+      (ok) => resolve(ok ? value : otherwise),
+    )
+  })
+}
+
+/** Every record of this window. */
+const readOwn = () =>
+  query<{ key: Key; draft: Draft }[]>((store, found) => {
+    const mine = IDBKeyRange.bound([me], [me, []])
+    const keys = store.getAllKeys(mine)
+    const drafts = store.getAll(mine)
+    drafts.onsuccess = () =>
+      found(keys.result.map((key, i) => ({ key: key as Key, draft: drafts.result[i] as Draft })))
+  }, [])
+
+/** This window's record of a file, however its path is spelled there. */
+const readFile = (m: MachineId, path: string) =>
+  query<{ key: Key; draft: Draft } | null>((store, found) => {
+    const keys = store.getAllKeys(IDBKeyRange.bound([me, m], [me, m, []]))
+    keys.onsuccess = () => {
+      const wanted = pathKey(m, path)
+      const key = (keys.result as Key[]).find((k) => pathKey(m, k[2]) === wanted)
+      if (key === undefined) return
+      const req = store.get(key)
+      req.onsuccess = () => found({ key, draft: req.result as Draft })
+    }
+  }, null)
+
 // Writing
 
 function stopTimers(f: Kept): void {
@@ -176,7 +220,10 @@ function newBase(f: Kept, d: Draft): void {
   f.baseTimer = undefined
   f.baseHash = d.baseHash
   f.withBase = d.base === null || d.base.length <= BASE_LENGTH
-  if (f.withBase) return
+  if (!f.withBase) waitForBase(f)
+}
+
+function waitForBase(f: Kept): void {
   f.baseTimer = setTimeout(() => {
     f.baseTimer = undefined
     f.withBase = true
@@ -189,8 +236,58 @@ function writeWaiting(): void {
   for (const f of files.values()) if (f.timer !== undefined) write(f)
 }
 
+/** The file goes on from `draft`, a record of this window. */
+function goesOn(m: MachineId, path: string, draft: Draft): void {
+  const before = files.get(fileKey(m, path))
+  if (before) stopTimers(before)
+  const f: Kept = {
+    machine: m,
+    path,
+    now: () => draft,
+    baseHash: draft.baseHash,
+    sent: draft.sent,
+    // One already written must not be taken out again.
+    withBase: draft.base !== null,
+  }
+  files.set(fileKey(m, path), f)
+  if (!f.withBase) waitForBase(f)
+}
+
+/** A file being opened, until it is known whether there are words of it. */
+interface Finding {
+  machine: MachineId
+  path: string
+  closed: boolean
+}
+const finding = new Set<Finding>()
+const beingFound = (m: MachineId, path: string) =>
+  [...finding].filter((x) => x.machine === m && x.path === path)
+
+async function find(x: Finding): Promise<Draft | null> {
+  await reading
+  const found = await readFile(x.machine, x.path)
+  if (found === null || !on) return null
+  const { key, draft } = found
+  if (x.closed) {
+    transact('readwrite', (store) => store.delete(key))
+    return null
+  }
+  if (key[2] !== x.path) {
+    const to: Key = [me, x.machine, x.path]
+    transact('readwrite', (store) => move(store, key, to))
+  }
+  goesOn(x.machine, x.path, draft)
+  return draft
+}
+
 const hooks: DraftHooks = {
-  find: async () => null,
+  async find(m, path) {
+    const x = { machine: m, path, closed: false }
+    finding.add(x)
+    const draft = await find(x)
+    finding.delete(x)
+    return draft
+  },
   changed(m, path, now) {
     if (!on) return
     const d = now()
@@ -210,6 +307,7 @@ const hooks: DraftHooks = {
     else f.timer = setTimeout(() => write(f), PAUSE_MS)
   },
   cleared(m, path) {
+    for (const x of beingFound(m, path)) x.closed = true
     const f = files.get(fileKey(m, path))
     if (!f) return
     stopTimers(f)
@@ -217,11 +315,13 @@ const hooks: DraftHooks = {
     transact('readwrite', (store) => store.delete(keyOf(f)))
   },
   moved(m, from, to) {
+    for (const x of beingFound(m, from)) x.path = to
     const f = files.get(fileKey(m, from))
-    if (!f) return
-    files.delete(fileKey(m, from))
-    f.path = to
-    files.set(fileKey(m, to), f)
+    if (f) {
+      files.delete(fileKey(m, from))
+      f.path = to
+      files.set(fileKey(m, to), f)
+    }
     transact('readwrite', (store) => move(store, [me, m, from], [me, m, to]))
   },
 }
@@ -239,7 +339,46 @@ function move(store: IDBObjectStore, from: Key, to: Key): void {
 
 let scope: EffectScope | null = null
 
-/** Follows the page being left for as long as it lives. */
+/** Settles once this window's records were read and their files are there again. Never rejects. */
+let reading: Promise<void> = Promise.resolve()
+
+const isGone = (m: MachineId) =>
+  m !== 'local' && machinesState.loaded && !machinesState.order.includes(m)
+
+/** Deletes what any window kept of the machines that were removed. */
+function forgetMachines(): void {
+  // Locked or not read yet, the list is empty: that says nothing.
+  if (!on || !machinesState.loaded) return
+  const there = new Set(machinesState.order)
+  transact('readwrite', (store) => {
+    const keys = store.getAllKeys()
+    keys.onsuccess = () => {
+      for (const key of keys.result as Key[]) if (!there.has(key[1])) store.delete(key)
+    }
+  })
+}
+
+async function restore(): Promise<void> {
+  const own = await readOwn()
+  if (!on) return
+  const open = new Set(
+    tabs.value.flatMap((t) => (t.kind === 'file' ? [pathKey(t.machine, t.path)] : [])),
+  )
+  for (const { key, draft } of own) {
+    const [, m, path] = key
+    if (files.has(fileKey(m, path))) continue
+    if (!open.has(pathKey(m, path)) || isGone(m)) {
+      // A closed tab leaves nothing behind (decision 20): its record could not be deleted then.
+      transact('readwrite', (store) => store.delete(key))
+      continue
+    }
+    // One that is being opened asks for it itself (`find`).
+    if (editOf(m, path) === null) goesOn(m, path, draft)
+    restoreEdit(m, path, draft)
+  }
+}
+
+/** Follows the page being left and the machines, for as long as the page lives. */
 function follow(): void {
   if (scope) return
   scope = effectScope(true)
@@ -253,14 +392,23 @@ function follow(): void {
       window.removeEventListener('pagehide', writeWaiting)
       document.removeEventListener('visibilitychange', hidden)
     })
+    watch(() => [machinesState.loaded, ...machinesState.order].join('\u0000'), forgetMachines)
   })
 }
 
-/** Signed in and not locked: from now on what is unsaved is kept. Never rejects. */
-export async function startEdits(): Promise<void> {
+/**
+ * Signed in and not locked, the tabs there: from now on what is unsaved is kept, and what this
+ * window kept before is there again. Called on every unlock; a file already open stays as it is.
+ * Never rejects.
+ */
+export function startEdits(): Promise<void> {
   on = true
+  // Before anything is awaited: a file opened from now on waits for its record.
   setDraftHooks(hooks)
   follow()
+  forgetMachines()
+  reading = restore()
+  return reading
 }
 
 function forget(): void {
