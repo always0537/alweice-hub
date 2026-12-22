@@ -230,16 +230,21 @@ const range = computed(() => {
 
 const menu = useTemplateRef<InstanceType<typeof RowMenu>>('menu')
 const menuKey = computed(() => menu.value?.openKey ?? null)
+/** The row a drag started on, until it ends. */
+const dragKey = ref<string | null>(null)
 
 /** The rows drawn, with their index, in the order of the rows. */
 const drawn = computed(() => {
   const { first, last } = range.value
-  // The row with the focus, and the one whose menu is open, stay drawn: scrolled out and taken
-  // away, the focus would be lost and the menu would have no row.
+  // The row with the focus, the one whose menu is open and the one dragged stay drawn: scrolled out
+  // and taken away, the focus would be lost, the menu would have no row, and a browser would not
+  // say that the drag ended.
   const keep = new Set<number>()
   const c = current.value
   if (focused.value && c >= 0) keep.add(c)
-  if (menuKey.value !== null) keep.add(rows.value.findIndex((r) => r.key === menuKey.value))
+  for (const key of [menuKey.value, dragKey.value]) {
+    if (key !== null) keep.add(rows.value.findIndex((r) => r.key === key))
+  }
   // And the row a name is typed in: its field has the focus.
   keep.add(editAt.value)
   const before = [...keep].filter((k) => k >= 0 && k < first).sort((a, b) => a - b)
@@ -598,6 +603,7 @@ function targetRows(row: EntryRow): EntryRow[] {
 }
 
 function onDragStart(row: EntryRow, e: DragEvent) {
+  dragKey.value = row.key
   startRowDrag(targetRows(row), e, machine)
 }
 
@@ -770,6 +776,7 @@ const rootDrop = computed(() => {
           :data-drop="dropKey === row.key || undefined"
           :draggable="draggable ? 'true' : undefined"
           @dragstart="onDragStart(row, $event)"
+          @dragend="dragKey = null"
           @contextmenu="onContextMenu(row, $event)"
           :aria-level="row.depth + 1"
           :aria-expanded="row.dir ? row.expanded : undefined"

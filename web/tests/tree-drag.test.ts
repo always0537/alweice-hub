@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { setClipboard } from '../src/files/clipboard'
 import type { Job } from '../src/files/jobs'
-import { hideNotice } from '../src/files/notice'
+import { hideNotice, noticeState } from '../src/files/notice'
 import { resetPasteResults } from '../src/files/pasteResults'
 import { resetTree } from '../src/files/tree'
 import { clearSelection } from '../src/files/treeActions'
@@ -154,7 +154,7 @@ describe('dragging rows (V8)', () => {
     ])
   })
 
-  it("files from the computer, or rows of another machine, are not this drop's", async () => {
+  it("files from the computer are not this drop's; rows of a machine that cannot send, it says why", async () => {
     await local()
     // Files are the upload's (PRD38-S7), which takes them instead.
     const files = new Carried()
@@ -168,5 +168,6 @@ describe('dragging rows (V8)', () => {
     fire(rowOf('/w/p/docs').element, 'drop', other)
     await settle()
     expect(sent(JOBS)).toEqual([])
+    expect(noticeState.notice?.details).toEqual([{ name: 'a.txt', reason: 'm1 is offline.' }])
   })
 })

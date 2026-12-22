@@ -4,15 +4,17 @@
 import { ApiError, type MachineId, Unreachable } from '../api'
 import PasteProgress from '../components/files/PasteProgress.vue'
 import WorkFoldersAsk from '../components/files/WorkFoldersAsk.vue'
+import { machineOf } from '../machines'
 import { texts } from '../texts'
 import { type Clip, clipboard, setClipboard } from './clipboard'
+import { type Dragged, dragSource, endDragging, startDragging } from './dragging'
 import { addPanelFooter } from './footer'
 import { filesManage } from './manage'
 import { notify } from './notice'
 import { outermost } from './panel'
 import { startPaste } from './pasteResults'
 import { baseName } from './path'
-import { filesTransfer, planAndStart } from './transfers'
+import { filesTransfer, nameOf, planAndStart } from './transfers'
 import {
   clearSelection,
   confirmWorkFolders,
@@ -175,24 +177,59 @@ const DRAGGED = 'application/x-alweice-paths'
 
 onRowDrag((rows, e, machine) => {
   if (!e.dataTransfer || rows.length === 0) return
-  e.dataTransfer.setData(DRAGGED, JSON.stringify({ machine, paths: rows.map((r) => r.path) }))
+  const dragged = { machine, paths: rows.map((r) => r.path) }
+  e.dataTransfer.setData(DRAGGED, JSON.stringify(dragged))
   e.dataTransfer.effectAllowed = 'copyMove'
+  startDragging(dragged)
 })
 
+/** What was dragged, as dropped; `null` when it is not as this page writes it. */
+function draggedIn(e: DragEvent): Dragged | null {
+  let data: unknown
+  try {
+    data = JSON.parse(e.dataTransfer?.getData(DRAGGED) ?? '')
+  } catch {
+    return null
+  }
+  const { machine, paths } = (data ?? {}) as { machine?: unknown; paths?: unknown }
+  if (typeof machine !== 'string' || !Array.isArray(paths)) return null
+  return paths.every((p): p is string => typeof p === 'string') ? { machine, paths } : null
+}
+
+/** The one of `machines` that cannot be an end of a transfer now; `undefined` when all can. */
+const cannotTransfer = (...machines: MachineId[]) =>
+  machines.find((m) => filesTransfer(m) !== 'ok')
+
+/** Why machine `m` cannot be an end of a transfer now. */
+function transferError(m: MachineId): ApiError {
+  if (filesTransfer(m) === 'offline') {
+    return new ApiError(0, 'MACHINE_UNAVAILABLE', texts.filesOffline(nameOf(m)))
+  }
+  const version = machineOf(m)?.remoteVersion ?? texts.versionUnknown
+  return new ApiError(0, 'MACHINE_OUTDATED', texts.transferOutdated(nameOf(m), version))
+}
+
+// On its own machine moved, or copied with Ctrl (PRD-38 decision 9); to another machine always
+// copied (PRD-43 decision 33).
 onDropOnFolder({
-  // While dragging, the browser gives the types only; what was dragged is read on the drop.
   accepts: (e) => [...(e.dataTransfer?.types ?? [])].includes(DRAGGED),
-  drop: (target, e) => {
-    let dragged: { machine?: unknown; paths?: unknown }
-    try {
-      dragged = JSON.parse(e.dataTransfer?.getData(DRAGGED) ?? '') as typeof dragged
-    } catch {
+  effect: ({ machine }, e) => {
+    const from = dragSource()?.machine
+    // From another window, which machine's is not known before the drop: anything goes until then.
+    if (from === undefined || from === machine) return e.ctrlKey ? 'copy' : 'move'
+    return cannotTransfer(from, machine) === undefined ? 'copy' : null
+  },
+  drop: ({ machine: to, folder }, e) => {
+    endDragging()
+    const dragged = draggedIn(e)
+    if (dragged === null || dragged.paths.length === 0) return
+    const { machine: from, paths } = dragged
+    if (from === to) {
+      void sendItems(to, e.ctrlKey ? 'copy' : 'move', paths, folder)
       return
     }
-    const paths = dragged.paths
-    if (dragged.machine !== target.machine || !Array.isArray(paths)) return
-    if (!paths.every((p): p is string => typeof p === 'string')) return
-    // Moved by default, copied with Ctrl (PRD-38 decision 9).
-    void sendItems(target.machine, e.ctrlKey ? 'copy' : 'move', paths, target.folder)
+    const cannot = cannotTransfer(from, to)
+    if (cannot === undefined) void sendAcross('copy', from, paths, to, folder)
+    else notifyFailed(from, 'copy', paths, transferError(cannot))
   },
 })
