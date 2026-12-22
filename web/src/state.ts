@@ -1,4 +1,4 @@
-import { getAuthState, Unreachable } from './api'
+import { type AuthState, getAuthState, Unreachable } from './api'
 import { applyAuthState } from './lock'
 import { session } from './session'
 
@@ -19,4 +19,13 @@ export async function loadState(quiet = false): Promise<void> {
     // Unreachable has already set the phase; any other answer means this is not a core we know.
     if (!(e instanceof Unreachable)) session.phase = 'unreachable'
   }
+}
+
+/**
+ * The core answers again, with `state`: the app goes on from "Can't reach" to where it was. Not by
+ * way of "Loading…" as `loadState` does, which would mount an editor kept open meanwhile again.
+ */
+export function resumeState(state: AuthState): void {
+  if (session.phase !== 'unreachable') return
+  session.phase = applyAuthState(state) ? 'ready' : 'mismatch'
 }

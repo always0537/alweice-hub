@@ -11,6 +11,15 @@ const docOf = (tab: Tab | null): EditDoc | null =>
 /** The tab's file has words that need the user: they are not going to be saved by themselves. */
 export const isStuck = (tab: Tab): boolean => docOf(tab)?.stuck ?? false
 
+/** The tab shows a text that can go on being edited while nothing answers. */
+export const hasText = (tab: Tab | null): boolean => (docOf(tab)?.state ?? null) !== null
+
+/** The tab's file says itself that the Hub cannot be reached. */
+export function saysNoHub(tab: Tab | null): boolean {
+  const notice = docOf(tab)?.notice
+  return notice?.kind === 'no-hub' || notice?.next?.kind === 'no-hub'
+}
+
 /** Words of an open file would be gone with the page: the browser cannot keep them. */
 export const losesWords = (): boolean =>
   tabs.value.some((tab) => docOf(tab)?.notice?.kind === 'cannot-keep')

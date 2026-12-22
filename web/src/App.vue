@@ -22,7 +22,7 @@ import { reloadForProxy } from './api'
 import { useCommands } from './commands'
 import { startConversationCache } from './conversations'
 import { eventsState } from './events'
-import { losesWords, mayClose } from './files/edit/tabEdits'
+import { hasText, losesWords, mayClose, saysNoHub } from './files/edit/tabEdits'
 import { startFileTabs } from './files/fileTabs'
 import './files/registerViewers'
 import './files/registerTreeActions'
@@ -131,10 +131,17 @@ function placeByState() {
  */
 const locked = computed(() => session.phase === 'ready' && session.signedIn && lockState.locked)
 
-/** Signed in, not locked and the core answering: the sidebar and the conversation area. */
+/**
+ * Signed in, not locked and the core answering: the sidebar and the conversation area. They also
+ * stay while the core cannot be reached and the current tab is a file being edited, which says so
+ * itself and can be typed into (PRD-40 decision 19).
+ */
 const workspace = computed(
   () =>
-    session.phase === 'ready' && session.signedIn && !lockState.locked && route.path !== '/login',
+    (session.phase === 'ready' || (session.phase === 'unreachable' && hasText(activeTab.value))) &&
+    session.signedIn &&
+    !lockState.locked &&
+    route.path !== '/login',
 )
 
 const sessionId = computed(() => selectedSessionId(route))
@@ -261,7 +268,7 @@ onMounted(async () => {
 
     <main class="flex min-h-0 min-w-0 flex-col">
       <p
-        v-if="eventsState.reconnecting && !localUpdateState.waiting"
+        v-if="eventsState.reconnecting && !localUpdateState.waiting && !saysNoHub(activeTab)"
         role="status"
         class="shrink-0 border-b border-error-border bg-error-tint px-4 py-1.5 text-center text-[13px] text-error"
         data-test="reconnecting"
