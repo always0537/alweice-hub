@@ -2,7 +2,10 @@
 // and functions, no app mounted.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
+  fitLastList,
   fitLayout,
+  fitLists,
+  listsWidth,
   openRightPanel,
   resetRightPanel,
   rightPanel,
@@ -46,6 +49,54 @@ describe('fitLayout', () => {
     const right = open(280)
     fitLayout(1024, left, right, 'right')
     expect(left).toEqual(open(280))
+  })
+})
+
+describe('several file lists side by side (V1)', () => {
+  const left: Side = { open: true, width: 280 }
+  const gone: Side = { open: false, width: 280 }
+
+  it.each([
+    [1600, left, 560],
+    [1200, left, 440],
+    [1000, left, 240],
+    [1000, gone, 520],
+    [980, left, 220],
+  ])('%i wide, the sidebar %o: the panel is %i wide, and nothing closes', (w, side, width) => {
+    expect(listsWidth(w, side, [280, 280])).toBe(width)
+    for (const changed of ['left', 'right', null] as const) {
+      expect(fitLists(w, side, true, changed)).toEqual({ left: side, open: true })
+    }
+  })
+
+  it('closes a side once less than 220 is left', () => {
+    expect(fitLists(979, left, true, null)).toEqual({ left, open: false })
+    expect(fitLists(979, left, true, 'left')).toEqual({ left, open: false })
+    expect(fitLists(979, left, true, 'right')).toEqual({ left: gone, open: true })
+  })
+
+  it('leaves a narrow screen as it is', () => {
+    expect(listsWidth(767, left, [280, 280])).toBe(560)
+    expect(fitLists(767, left, true, null)).toEqual({ left, open: true })
+  })
+})
+
+describe('the last list beside the main one closed (V2)', () => {
+  const left: Side = { open: true, width: 280 }
+  const main = (width: number, open = true): Side => ({ open, width })
+
+  it('narrows the main one just enough, the sidebar left open', () => {
+    expect(fitLastList(1000, left, main(280))).toEqual({ left, right: main(240) })
+    expect(fitLastList(1600, left, main(280))).toEqual({ left, right: main(280) })
+  })
+
+  it('closes the panel when 220 does not fit either', () => {
+    expect(fitLastList(979, left, main(280)).left).toEqual(left)
+    expect(fitLastList(979, left, main(280)).right.open).toBe(false)
+  })
+
+  it('leaves the width of a panel that is closed', () => {
+    expect(fitLastList(1000, left, main(280, false))).toEqual({ left, right: main(280, false) })
   })
 })
 
