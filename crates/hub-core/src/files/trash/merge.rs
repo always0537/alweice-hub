@@ -31,6 +31,9 @@ pub(crate) struct MergeSummary {
     /// Where the top item went (a `Keep` gives it its new name); `None` when it was skipped or
     /// failed.
     pub top_dest: Option<PathBuf>,
+    /// The folders under `src` that a `Keep` gave a new name, links to a folder included: where
+    /// each was and where it went.
+    pub renamed: Vec<(PathBuf, PathBuf)>,
     /// What was not moved and why, by the path under `src` (`""` for `src` itself), a name
     /// taken after the work started included (`SKIPPED_NEW_CONFLICT`).
     pub errors: Vec<(String, ItemError)>,
@@ -112,13 +115,19 @@ impl Work<'_> {
             }
             let keep = answer == Some(Answer::Keep);
             let (from, to) = (s.clone(), t.clone());
-            let placed = blocking(move || place(&from, &to, keep))
-                .await
-                .unwrap_or_else(Placed::Failed);
+            let (placed, is_folder) = blocking(move || {
+                // Asked before the move: a relative link may lead nowhere after it.
+                let is_folder = keep && fs::metadata(&from).is_ok_and(|m| m.is_dir());
+                (place(&from, &to, keep), is_folder)
+            })
+            .await
+            .unwrap_or_else(|e| (Placed::Failed(e), false));
             match placed {
                 Placed::Moved { at, files, bytes } => {
                     if rel.is_empty() {
                         self.summary.top_dest = Some(at);
+                    } else if is_folder {
+                        self.summary.renamed.push((s, at));
                     }
                     let step = MergeStep { rel, files, bytes };
                     if (self.on_item)(&step).is_break() {

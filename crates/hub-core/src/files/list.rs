@@ -88,9 +88,8 @@ pub(crate) struct Listing {
     pub mtime: i64,
 }
 
-/// Lists the folder at `path`, already normalized. Nothing is left out or cut off: hiding and
-/// paging are the caller's.
-pub(crate) fn list_entries(path: &Path) -> Result<Listing, ListError> {
+/// Opens the folder at `path`, already normalized, without reading what is in it.
+pub(super) fn open_dir(path: &Path) -> Result<(fs::Metadata, fs::ReadDir), ListError> {
     let meta = fs::metadata(path).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => ListError::NotFound,
         _ => ListError::Unreadable,
@@ -99,6 +98,13 @@ pub(crate) fn list_entries(path: &Path) -> Result<Listing, ListError> {
         return Err(ListError::NotADir);
     }
     let read = fs::read_dir(path).map_err(|_| ListError::Unreadable)?;
+    Ok((meta, read))
+}
+
+/// Lists the folder at `path`, already normalized. Nothing is left out or cut off: hiding and
+/// paging are the caller's.
+pub(crate) fn list_entries(path: &Path) -> Result<Listing, ListError> {
+    let (meta, read) = open_dir(path)?;
     let mut entries: Vec<Entry> = read
         .filter_map(Result::ok)
         .map(|e| {

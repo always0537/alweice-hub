@@ -141,6 +141,8 @@ struct Setup {
     opener: Arc<TestOpener>,
     published: Published,
     jobs: Arc<Jobs>,
+    /// The folders made root, as they were when a job told that it ended.
+    roots_at_end: Arc<Mutex<Vec<String>>>,
 }
 
 fn setup() -> Setup {
@@ -160,15 +162,21 @@ fn setup_with(before: impl FnOnce(&mut Jobs)) -> Setup {
     });
     let published: Published = Arc::default();
     let seen = published.clone();
+    let roots_at_end: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (at_end, db_dir) = (roots_at_end.clone(), data.clone());
     let publish: Publish = Arc::new(move |kind: &str, data: Value| {
         if kind == JOB_EVENT {
+            if ["done", "cancelled"].contains(&data["job"]["state"].as_str().unwrap()) {
+                *at_end.lock().unwrap() = roots_in(&db_dir);
+            }
             seen.lock()
                 .unwrap()
                 .push((tokio::time::Instant::now(), data["job"].clone()));
         }
     });
+    let db = Db::new(store::open(&data).unwrap());
     let trash = Trash::new(
-        Db::new(store::open(&data).unwrap()),
+        db.clone(),
         clock.clone(),
         data.clone(),
         Some(home.clone()),
@@ -188,6 +196,11 @@ fn setup_with(before: impl FnOnce(&mut Jobs)) -> Setup {
         volumes.clone(),
         publish,
         clock,
+        roots::Deps {
+            db,
+            home: Some(home),
+            log: Log::new(&data),
+        },
         Arc::new(Opens(opener.clone())),
     );
     before(&mut jobs);
@@ -197,7 +210,20 @@ fn setup_with(before: impl FnOnce(&mut Jobs)) -> Setup {
         opener,
         published,
         jobs: Arc::new(jobs),
+        roots_at_end,
     }
+}
+
+/// The folders made root in the database of `data`, the most recent first.
+fn roots_in(data: &Path) -> Vec<String> {
+    let conn = store::open(data).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT path FROM file_roots ORDER BY used DESC")
+        .unwrap();
+    stmt.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
 }
 
 impl Setup {
@@ -793,4 +819,194 @@ async fn a_replace_never_trashes_the_folder_a_source_is_in() {
         assert_eq!(s.read("dest/b/b"), b"inner");
         assert_eq!(s.replaced_rows(), 0);
     }
+}
+
+impl Setup {
+    /// Puts `rels` in the list of folders made root, the first one the most recent.
+    fn list_roots(&self, rels: &[&str]) {
+        let conn = store::open(&self.data()).unwrap();
+        for (used, rel) in rels.iter().rev().enumerate() {
+            let path = self.path(rel);
+            conn.execute(
+                "INSERT INTO file_roots (folder_key, path, used) VALUES (?1, ?2, ?3)",
+                rusqlite::params![
+                    hub_platform::dir_key(&path),
+                    path.to_string_lossy(),
+                    used as i64 + 1
+                ],
+            )
+            .unwrap();
+        }
+    }
+
+    /// Runs a job to its end, answering `given` if it asks.
+    async fn run(&self, op: Op, sources: &[&str], dest: &str, given: &[(&str, Answer)]) -> Job {
+        let job = self.start(op, sources, dest);
+        if !given.is_empty() {
+            wait_for(self, &job.id, |state| state == JobState::Asking).await;
+            self.jobs.answer(&job.id, answers(given)).unwrap();
+        }
+        finished(self, &job.id).await
+    }
+
+    fn assert_roots(&self, rels: &[&str]) {
+        let expected: Vec<String> = rels
+            .iter()
+            .map(|r| self.path(r).to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(*self.roots_at_end.lock().unwrap(), expected);
+    }
+}
+
+/// A setup with an empty folder `d`, on a drive of its own or not.
+fn setup_drives(other_drive: bool) -> Setup {
+    let s = setup();
+    s.mkdir("d");
+    if other_drive {
+        s.volumes.other(&s.path("d"));
+    }
+    s
+}
+
+async fn move_with_roots(other_drive: bool) {
+    let s = setup_drives(other_drive);
+    s.write("x/p/sub/f", b"f");
+    s.mkdir("y");
+    s.list_roots(&["x/p/sub", "y", "x/p"]);
+    let job = s.run(Op::Move, &["x/p"], "d", &[]).await;
+    assert_eq!(job.state, JobState::Done);
+    assert_eq!(s.opener.opens(), usize::from(other_drive));
+    s.assert_roots(&["d/p/sub", "y", "d/p"]);
+}
+
+#[tokio::test]
+async fn a_move_takes_the_roots_along() {
+    move_with_roots(false).await;
+}
+
+#[tokio::test]
+async fn a_move_to_another_drive_takes_the_roots_along() {
+    move_with_roots(true).await;
+}
+
+#[tokio::test]
+async fn a_kept_both_name_is_the_real_one() {
+    for other_drive in [false, true] {
+        let s = setup_drives(other_drive);
+        s.write("x/p/sub/f", b"f");
+        s.write("d/p", b"a file");
+        s.list_roots(&["x/p", "x/p/sub"]);
+        s.run(Op::Move, &["x/p"], "d", &[("p", Answer::Keep)]).await;
+        s.assert_roots(&["d/p (1)", "d/p (1)/sub"]);
+    }
+}
+
+#[tokio::test]
+async fn each_root_is_told_by_what_moved() {
+    for other_drive in [false, true] {
+        let s = setup_drives(other_drive);
+        s.write("x/p/a/f", b"a");
+        s.write("x/p/b/f", b"mine");
+        s.write("d/p/b/f", b"theirs");
+        s.list_roots(&["x/p/a", "x/p/b", "x/p"]);
+        s.run(Op::Move, &["x/p"], "d", &[("p/b/f", Answer::Skip)])
+            .await;
+        s.assert_roots(&["d/p/a", "x/p/b", "x/p"]);
+
+        let s = setup_drives(other_drive);
+        s.write("x/p/a/f", b"a");
+        s.write("d/p", b"a file");
+        s.list_roots(&["x/p/a", "x/p"]);
+        s.run(Op::Move, &["x/p"], "d", &[("p", Answer::Skip)]).await;
+        s.assert_roots(&["x/p/a", "x/p"]);
+    }
+
+    let s = setup_drives(true);
+    s.write("x/p/a/f", b"a");
+    s.write("x/p/b/f", b"long enough");
+    s.list_roots(&["x/p/a", "x/p/b", "x/p"]);
+    s.opener.plan.lock().unwrap().insert(2, Opening::Stall);
+    let job = s.start(Op::Move, &["x/p"], "d");
+    for _ in 0..1000 {
+        if s.opener.stalled.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    s.jobs.cancel(&job.id).unwrap();
+    let job = finished(&s, &job.id).await;
+    assert_eq!(job.state, JobState::Cancelled);
+    s.assert_roots(&["d/p/a", "x/p/b", "x/p"]);
+}
+
+#[tokio::test]
+async fn a_folder_renamed_inside_a_merge() {
+    for other_drive in [false, true] {
+        for (taken, new) in [(false, "d/p/sub (1)"), (true, "d/p/sub (2)")] {
+            let s = setup_drives(other_drive);
+            s.write("x/p/sub/deep/f", b"f");
+            s.write("d/p/sub", b"a file");
+            if taken {
+                s.mkdir("d/p/sub (1)/deep");
+            }
+            s.list_roots(&["x/p/sub", "x/p/sub/deep"]);
+            s.run(Op::Move, &["x/p"], "d", &[("p/sub", Answer::Keep)])
+                .await;
+            s.assert_roots(&[new, &format!("{new}/deep")]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn not_the_folder_that_was_there() {
+    for other_drive in [false, true] {
+        let there = Arc::new(Mutex::new(PathBuf::new()));
+        let at = there.clone();
+        let s = setup_with(|jobs| {
+            *jobs.after_checking.lock().unwrap() = Some(Box::new(move || {
+                let at = at.lock().unwrap();
+                fs::remove_file(&*at).unwrap();
+                fs::create_dir_all(at.join("deep")).unwrap();
+            }));
+        });
+        *there.lock().unwrap() = s.path("d/p/sub");
+        s.write("x/p/sub/deep/f", b"f");
+        s.write("d/p/sub", b"a file");
+        if other_drive {
+            s.volumes.other(&s.path("d"));
+        }
+        s.list_roots(&["x/p/sub", "x/p/sub/deep"]);
+        s.run(Op::Move, &["x/p"], "d", &[("p/sub", Answer::Keep)])
+            .await;
+        assert!(s.exists("d/p/sub/deep"));
+        s.assert_roots(&["d/p/sub (1)", "d/p/sub (1)/deep"]);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_to_a_folder_renamed_inside_a_merge() {
+    for other_drive in [false, true] {
+        let s = setup_drives(other_drive);
+        s.mkdir("outside");
+        s.mkdir("x/p");
+        std::os::unix::fs::symlink(s.path("outside"), s.path("x/p/link")).unwrap();
+        s.mkdir("d/p/link");
+        s.list_roots(&["x/p/link"]);
+        s.run(Op::Move, &["x/p"], "d", &[("p/link", Answer::Keep)])
+            .await;
+        s.assert_roots(&["d/p/link (1)"]);
+    }
+}
+
+#[tokio::test]
+async fn a_copy_leaves_the_roots() {
+    let s = setup();
+    s.write("x/p/sub/f", b"f");
+    // Not on the disk any more, while the destination has one: a move would take it along.
+    s.mkdir("d/p/gone");
+    s.list_roots(&["x/p/gone", "x/p/sub", "x/p"]);
+    s.run(Op::Copy, &["x/p"], "d", &[]).await;
+    assert!(s.exists("d/p/sub/f"));
+    s.assert_roots(&["x/p/gone", "x/p/sub", "x/p"]);
 }

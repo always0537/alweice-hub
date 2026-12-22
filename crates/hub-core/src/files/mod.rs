@@ -13,6 +13,7 @@ pub(crate) mod jobs;
 mod link;
 pub(crate) mod list;
 pub(crate) mod manage;
+mod roots;
 mod stat;
 pub(crate) mod transfer;
 pub(crate) mod trash;
@@ -75,6 +76,11 @@ impl Files {
             setup.publish.clone(),
             log.clone(),
         );
+        let roots = roots::Deps {
+            db: setup.db.clone(),
+            home: setup.home.clone(),
+            log: log.clone(),
+        };
         let protected: jobs::MakeProtected = {
             let (db, data_dir, home) = (setup.db, setup.data_dir, setup.home);
             Arc::new(move || {
@@ -96,6 +102,7 @@ impl Files {
                 trash.volumes().clone(),
                 setup.publish,
                 setup.clock,
+                roots,
             ),
             trash,
             transfer_parts: Arc::default(),
@@ -106,6 +113,10 @@ impl Files {
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(list::LIST_PATH, axum::routing::get(list::list))
+        .route(
+            roots::ROOTS_PATH,
+            axum::routing::get(roots::list).post(roots::add),
+        )
         .route(stat::STAT_PATH, axum::routing::post(stat::stat))
         .route(content::CONTENT_PATH, axum::routing::get(content::content))
         .route(content::RAW_PATH, axum::routing::get(content::raw))
