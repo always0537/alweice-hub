@@ -94,12 +94,14 @@ function bigFolder(name: string): string {
   return dir
 }
 
-/** The files panel open at folder `dir`, its rows drawn. */
+/** The files panel open at folder `dir` of `bigFolder`, its rows drawn. */
 async function panelAt(page: Page, dir: string) {
   await page.getByTestId('files-button').click()
   await page.getByTestId('panel-path').fill(dir)
   await page.getByTestId('panel-path').press('Enter')
-  await expect(page.getByTestId('tree-row').first()).toBeVisible()
+  // By its own row: those of the folder shown before stay a moment, and the drives above the tree
+  // go until the new one is read.
+  await expect(page.getByTestId('tree-row').first()).toHaveAttribute('data-path', join(dir, 'sub'))
 }
 
 async function openList(page: Page) {
