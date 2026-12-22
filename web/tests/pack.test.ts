@@ -1,6 +1,6 @@
 // A tab taken out of the window as data and put in again (PRD-42), in the whole app: what it shows
 // is there again. The other window is this one, after the data went through JSON.
-import { undo } from '@codemirror/commands'
+import { undo, undoDepth } from '@codemirror/commands'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from '../src/api'
 import { peekConversation } from '../src/conversations'
@@ -414,5 +414,78 @@ describe('where it goes', () => {
     expect(shown()).toEqual([`[S1 ${TXT}*]`])
     expect(editOf('local', TXT)).toBe(doc)
     expect(doc!.text()).toBe('abhere')
+  })
+})
+
+describe('what cannot be read', () => {
+  /** What `TXT` with an unsaved `new ` in front was packed as, `change`d on its way. */
+  async function changed(change: (pack: any) => void): Promise<TabPack> {
+    fakeFile(TXT, 'ab').failSaves('DISK_FULL', 507)
+    await start(['S1', TXT])
+    viewOf(wrapper).dispatch({ changes: { from: 0, insert: 'new ' }, userEvent: 'input.type' })
+    const pack = await sent(TXT)
+    change(pack)
+    return pack
+  }
+
+  for (const [name, change] of [
+    ['another version', (p) => (p.v = 2)],
+    ['no tab', (p) => delete p.tab],
+    ['a tab of no kind', (p) => (p.tab.kind = 'other')],
+    ['a line that is none', (p) => (p.tab.line = 0)],
+  ] as [string, (pack: any) => void][]) {
+    it(`${name}: nothing happens`, async () => {
+      const pack = await changed(change)
+      const before = layout.value
+      unpackTab(pack, null)
+      expect(layout.value).toBe(before)
+      expect(editOf('local', TXT)).toBeNull()
+    })
+  }
+
+  it('nothing at all: nothing happens', async () => {
+    await start(['S1'])
+    const before = layout.value
+    for (const x of [null, undefined, 'x', []]) unpackTab(x as unknown as TabPack, null)
+    expect(layout.value).toBe(before)
+  })
+
+  for (const [name, change] of [
+    ['an undo history of another shape', (p) => (p.edit.history.history = { done: 'x' })],
+    ['a selection outside the text', (p) => (p.edit.history.selection.ranges[0].head = 99)],
+    ['no undo history', (p) => (p.edit.history = null)],
+  ] as [string, (pack: any) => void][]) {
+    it(`${name}: the words are there, and cannot be undone`, async () => {
+      unpackTab(await changed(change), null)
+      await arrive()
+      const { state } = viewOf(wrapper)
+      expect(state.doc.toString()).toBe('new ab')
+      expect(undoDepth(state)).toBe(0)
+    })
+  }
+
+  it('a save on its way that does not fit: the words are there', async () => {
+    unpackTab(await changed((p) => (p.edit.draft.sent = [99, [0, 'x']])), null)
+    await arrive()
+    expect(editOf('local', TXT)!.text()).toBe('new ab')
+  })
+
+  it('words that do not fit, and places that are none: the file opens as any other', async () => {
+    const pack = await changed((p) => {
+      p.edit.draft.changes = [99]
+      p.file = { scroll: { line: -1, offset: 0 }, rendered: 'x', lineShown: 'x', encoding: 1 }
+    })
+    unpackTab(pack, null)
+    expect(fileTabEntry('local', TXT)).toMatchObject({ scroll: null, lineShown: null, encoding: null })
+    await arrive()
+    expect(viewOf(wrapper).state.doc.toString()).toBe('ab')
+  })
+
+  it('how a conversation looked: it shows as any other', async () => {
+    await start(['S1'])
+    unpackTab({ v: 1, tab: session('S2'), conversation: { openGroups: 1 } as never }, null)
+    await arrive()
+    expect(nameOf(activeTab.value)).toBe('S2')
+    expect(byTest('items').exists()).toBe(true)
   })
 })

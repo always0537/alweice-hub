@@ -14,13 +14,14 @@ import {
   rememberUi,
 } from '../conversations'
 import { editOf } from '../files/edit/edits'
-import { holdEdit, type PackedEdit, restorePacked } from '../files/edit/handoff'
+import { holdEdit, type PackedEdit, readPackedEdit, restorePacked } from '../files/edit/handoff'
 import { type FileTabEntry, fileTabEntry, putBackEntry } from '../files/fileTabs'
 import { pathKey } from '../files/path'
 import { placeOf } from '../files/renderedPlaces'
 import { viewerKindOf } from '../files/viewers'
 import { lockState } from '../lock'
 import { session } from '../session'
+import { asTab } from './parts'
 import { insertTab, layout, restoreLayout, type Tab, tabKey, tabs, takeTab, type Target } from './tabs'
 
 export type FilePlace = { line: number; offset: number } | null
@@ -154,11 +155,66 @@ function fileParts(tab: FileOf): Parts {
   }
 }
 
+const fieldsOf = (x: unknown) =>
+  typeof x === 'object' && x !== null ? (x as Record<string, unknown>) : null
+const isNumbers = (x: unknown): x is number[] =>
+  Array.isArray(x) && x.every((n) => typeof n === 'number')
+
+/** `x` as a place whose lines count from `first`. */
+function asPlace(x: unknown, first: number): FilePlace {
+  const { line, offset } = fieldsOf(x) ?? {}
+  if (!Number.isInteger(line) || (line as number) < first || !Number.isFinite(offset)) return null
+  return { line: line as number, offset: offset as number }
+}
+
+function asFile(x: unknown): PackedFile | undefined {
+  const f = fieldsOf(x)
+  if (f === null) return undefined
+  return {
+    scroll: asPlace(f.scroll, 0),
+    rendered: asPlace(f.rendered, 1),
+    lineShown: Number.isInteger(f.lineShown) ? (f.lineShown as number) : null,
+    encoding: typeof f.encoding === 'string' ? f.encoding : null,
+  }
+}
+
+function asUi(x: unknown): ConversationUi | null {
+  const u = fieldsOf(x)
+  if (u === null || !isNumbers(u.openGroups) || !isNumbers(u.thinkingLater)) return null
+  const { block, offset } = fieldsOf(u.anchor) ?? {}
+  const ran = u.runningTurnAtLeave
+  return {
+    anchor: typeof block === 'string' && typeof offset === 'number' ? { block, offset } : null,
+    openGroups: u.openGroups,
+    thinkingLater: u.thinkingLater,
+    runningTurnAtLeave: typeof ran === 'number' ? ran : null,
+  }
+}
+
+/**
+ * What another window sent, which may be of another version: `null` when it says no tab that can be
+ * opened; of the rest, what cannot be read is left out.
+ */
+function readPack(x: unknown): TabPack | null {
+  const p = fieldsOf(x)
+  const tab = asTab(p?.tab)
+  if (p?.v !== 1 || tab === null) return null
+  return {
+    v: 1,
+    tab,
+    conversation: asUi(p.conversation),
+    file: asFile(p.file),
+    edit: readPackedEdit(p.edit),
+  }
+}
+
 /**
  * Opens a tab packed by another window at `to` (`null`: in the current part), as it was there. One
- * that is open here already is gone to, and stays as it is.
+ * that is open here already is gone to, and stays as it is. Does nothing with what is no packed tab.
  */
-export function unpackTab(pack: TabPack, to: Target | null): void {
+export function unpackTab(sent: TabPack, to: Target | null): void {
+  const pack = readPack(sent)
+  if (pack === null) return
   const { tab } = pack
   if (!tabs.value.some((t) => sameKey(t) === sameKey(tab))) {
     if (tab.kind === 'file') unpackFile(tab, pack)

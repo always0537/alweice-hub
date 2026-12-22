@@ -65,11 +65,47 @@ export function holdEdit(m: MachineId, path: string): HeldEdit {
   }
 }
 
-function hasWords(draft: Draft): boolean {
+const hasWords = (draft: Draft) =>
+  draft.sent !== null || !ChangeSet.fromJSON(draft.changes).empty
+
+/** Whether `changes` can be made to `base`. */
+function fits(changes: unknown, base: string): boolean {
   try {
-    return draft.sent !== null || !ChangeSet.fromJSON(draft.changes).empty
+    return ChangeSet.fromJSON(changes).length === base.length
   } catch {
     return false
+  }
+}
+
+/**
+ * `x`, sent by another window, as what `pack` gives; `null` when the words cannot be read from it.
+ * Whatever else is wrong with it goes, and the words stay.
+ */
+export function readPackedEdit(x: unknown): PackedEdit | null {
+  const { draft, history = null, touched } = (x ?? {}) as Record<string, unknown>
+  if (typeof draft !== 'object' || draft === null) return null
+  const d = draft as Record<string, unknown>
+  const { base, baseHash, encoding, picked, bom, eol, changes, sent, at } = d
+  if (typeof base !== 'string' || typeof baseHash !== 'string' || typeof encoding !== 'string') {
+    return null
+  }
+  if (typeof picked !== 'boolean' || typeof bom !== 'boolean') return null
+  if ((eol !== 'lf' && eol !== 'crlf') || !fits(changes, base)) return null
+  return {
+    draft: {
+      base,
+      baseHash,
+      encoding,
+      picked,
+      bom,
+      eol,
+      changes,
+      sent: fits(sent, base) ? sent : null,
+      at: typeof at === 'number' ? at : Date.now(),
+    },
+    history,
+    // Not known, it counts as typed in: then it is said whether it is saved.
+    touched: touched !== false,
   }
 }
 
@@ -100,5 +136,10 @@ export function restorePacked(m: MachineId, path: string, packed: PackedEdit): E
 
 function historyOf({ history }: PackedEdit): EditorState | null {
   if (history === null) return null
-  return EditorState.fromJSON(history, { extensions: [editHistory] }, FIELDS)
+  try {
+    return EditorState.fromJSON(history, { extensions: [editHistory] }, FIELDS)
+  } catch {
+    // The words are in the draft: they can only not be undone.
+    return null
+  }
 }
