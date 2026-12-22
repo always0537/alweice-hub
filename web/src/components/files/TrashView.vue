@@ -39,7 +39,11 @@ import Btn from '../ui/Btn.vue'
 import Icon from '../ui/Icon.vue'
 import Modal from '../ui/Modal.vue'
 
-const { machine } = defineProps<{ machine: MachineId }>()
+const { machine, shown } = defineProps<{
+  machine: MachineId
+  /** Whether the view shows; the panel hides its list (`v-show`) behind another one. */
+  shown: boolean
+}>()
 const pane = usePane()
 
 const ROW_HEIGHT = 52
@@ -88,15 +92,32 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', measure)
 })
 
+// Whether the list has a layout: hidden, its own `scrollTop` cannot be set and reads 0, so the one
+// kept here is where it is to be. Behind `shown` by one update, as the panel draws after it.
+let visible = shown
+
 function scrollTo(top: number) {
+  scrollTop.value = Math.max(0, top)
   const el = listEl.value
-  if (!el) return
-  el.scrollTop = Math.max(0, top)
+  if (!el || !visible) return
+  el.scrollTop = scrollTop.value
   scrollTop.value = el.scrollTop
 }
 function onScroll() {
-  scrollTop.value = listEl.value?.scrollTop ?? 0
+  if (visible) scrollTop.value = listEl.value?.scrollTop ?? 0
 }
+watch(
+  () => shown,
+  async (now) => {
+    visible = false
+    if (!now) return
+    await nextTick()
+    if (!shown) return
+    visible = true
+    scrollTo(scrollTop.value)
+  },
+  { flush: 'sync' },
+)
 
 const drawn = computed(() => {
   const first = Math.max(0, Math.floor(scrollTop.value / ROW_HEIGHT) - OVERSCAN)
@@ -111,7 +132,7 @@ const drawn = computed(() => {
 
 /** Takes `list` in place of the rows, the first row fully in view kept where it is on screen. */
 async function show(list: TrashItem[]) {
-  const top = listEl.value?.scrollTop ?? 0
+  const top = visible ? (listEl.value?.scrollTop ?? 0) : scrollTop.value
   const at = Math.ceil(top / ROW_HEIGHT)
   const anchor = status.value === 'ready' ? items.value[at] : undefined
   const offset = at * ROW_HEIGHT - top

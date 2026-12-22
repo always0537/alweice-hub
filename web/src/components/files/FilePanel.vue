@@ -332,7 +332,11 @@ const smallBtn =
       :stale="stale && hasTree"
       :shown="!covered && paneShown(pane.id)"
     />
-    <TrashView v-if="trashOpen(pane.id) && loc !== null" :machine="machine" />
+    <TrashView
+      v-if="trashOpen(pane.id) && loc !== null"
+      :machine="machine"
+      :shown="!transfersView.open && paneShown(pane.id)"
+    />
     <TransfersView v-if="transfersShown" />
     <PanelFooter scope="pane" />
     <UpdateConfirm v-if="asking" :plan="asking" @close="asking = null" />

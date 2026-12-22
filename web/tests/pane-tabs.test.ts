@@ -7,6 +7,7 @@ import { MAIN, panes, setRoot, toggleExpanded } from '../src/files/panes'
 import { PANES_KEY, PANES_LAST_KEY } from '../src/files/savedPanes'
 import { resetTree } from '../src/files/tree'
 import { openTransfers, transfersView } from '../src/files/transfersView'
+import { openTrash } from '../src/files/trashView'
 import { machinesState } from '../src/machines'
 import { resetSession } from '../src/session'
 import { resetSessions } from '../src/sessions'
@@ -191,6 +192,49 @@ describe('going between them (V3)', () => {
     await go(MAIN)
     expect(treeOf(MAIN).scrollTop).toBe(1400)
     expect(panes.main.location?.root).toBe('/w/p')
+  })
+
+  it('Recently deleted too, also with an item more in it meanwhile', async () => {
+    const items = (n: number) => ({
+      status: 200,
+      body: {
+        items: Array.from({ length: n }, (_, i) => ({
+          id: `T${n - i}`,
+          name: `T${n - i}`,
+          original: `/w/x/T${n - i}`,
+          kind: 'file',
+          size: 1,
+          at: 1,
+          reason: 'deleted',
+        })),
+      },
+    })
+    give('GET /api/files/trash', items(200))
+    await start()
+    const [p1] = (await add('/w/x')) as [string]
+    openTrash(p1)
+    await settle()
+    const list = byTest('trash-list').element as HTMLElement
+    list.scrollTop = 5200
+    list.dispatchEvent(new Event('scroll'))
+    await go(MAIN)
+    // As a browser has it without a layout.
+    list.scrollTop = 0
+    give('GET /api/files/trash', items(201))
+    lastSocket().serverSend({
+      machine: 'local',
+      seq: 1,
+      type: 'files.trash',
+      session: null,
+      data: {},
+    })
+    await settle()
+    list.scrollTop = 0
+    await go(p1)
+    expect(list.scrollTop).toBe(5252)
+    const names = wrapper.findAll('[data-test=trash-name]').map((n) => n.text())
+    // The row on top before, T100, is there again with those around it.
+    expect(names[10]).toBe('T100')
   })
 
   it('with the arrows, Home and End, the focus going along', async () => {
