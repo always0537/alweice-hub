@@ -10,6 +10,10 @@
 // windows of this address ask each other over a BroadcastChannel; who does not answer in time is
 // taken for closed, though it may only be frozen by the browser: the words it left are copied,
 // and its own record goes only once the copy was saved or given up.
+//
+// While a tab is being handed to another window (handoff.ts), the record of its file is kept under
+// an id nobody uses, as if a closed window had left it: whatever happens to this page meanwhile,
+// the words are found by the next window that opens the file.
 import { effectScope, type EffectScope, onScopeDispose, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { machinesState } from '../../machines'
@@ -71,6 +75,18 @@ const files = new Map<string, Kept>()
 const fileKey = (m: MachineId, path: string) => `${m}\u0000${path}`
 const isKept = (f: Kept) => files.get(fileKey(f.machine, f.path)) === f
 
+/** A file being handed to another window, and the id its record is kept under meanwhile. */
+interface Handed {
+  machine: MachineId
+  path: string
+  id: string
+}
+const handed = new Set<Handed>()
+function handedOf(m: MachineId, path: string): Handed | undefined {
+  const key = pathKey(m, path)
+  return [...handed].find((h) => pathKey(h.machine, h.path) === key)
+}
+
 /** Nothing is kept before `startEdits`, nor after signing out. */
 let on = false
 /** This window's id; settled (`knowMe`) before anything is read or written. */
@@ -125,7 +141,9 @@ function heard({ data }: MessageEvent): void {
     else channel?.postMessage({ type: 'i-am', ask: d.ask } satisfies Message)
   } else if (d?.type === 'who-has') {
     const wanted = pathKey(d.machine, d.path)
-    if ([...files.values()].some((f) => pathKey(f.machine, f.path) === wanted)) {
+    const mine = [...files.values()].some((f) => pathKey(f.machine, f.path) === wanted)
+    // One being handed over is there for whoever opens it.
+    if (mine && !handedOf(d.machine, d.path)) {
       channel?.postMessage({ type: 'i-have', ask: d.ask } satisfies Message)
     }
   }
@@ -426,9 +444,12 @@ function stopTimers(f: Kept): void {
   f.baseTimer = undefined
 }
 
-function write(f: Kept): void {
+/** `was`: gives the window id the record had until now, when that is another one. */
+function write(f: Kept, was?: () => string): void {
   clearTimeout(f.timer)
   f.timer = undefined
+  // Whose it is as of now: this may run only once the database is open.
+  const id = handedOf(f.machine, f.path)?.id
   const d = f.now()
   const record: Stored = {
     base: f.withBase ? d.base : null,
@@ -445,7 +466,8 @@ function write(f: Kept): void {
   transact(
     'readwrite',
     (store) => {
-      store.put(record, keyOf(f))
+      if (was) store.delete([was(), f.machine, f.path] satisfies Key)
+      store.put(record, [id ?? me, f.machine, f.path] satisfies Key)
       // A page going away may not live to see the answer that would end the transaction.
       store.transaction.commit()
     },
@@ -574,6 +596,8 @@ interface Finding {
   machine: MachineId
   path: string
   closed: boolean
+  /** Closed by handing it over: what is found is left under this id. */
+  left?: string
 }
 const finding = new Set<Finding>()
 const beingFound = (m: MachineId, path: string) =>
@@ -590,9 +614,12 @@ async function find(x: Finding): Promise<Draft | null> {
   if (others && !(await othersHave(x.machine, x.path))) {
     // Renamed while it was asked: found under the new path once that is done.
     await Promise.all(moving)
-    if (!x.closed) draft = await copyNewest(x)
+    if (!x.closed && x.left === undefined) draft = await copyNewest(x)
   }
   if (draft === null || !on) return null
+  const id = x.left ?? handedOf(x.machine, x.path)?.id
+  if (id !== undefined) giveTo(x.machine, x.path, () => me, () => id)
+  if (x.left !== undefined) return null
   if (x.closed) {
     void forgetRecord([me, x.machine, x.path], draft)
     return null
@@ -638,11 +665,19 @@ const hooks: DraftHooks = {
   },
   cleared(m, path) {
     for (const x of beingFound(m, path)) x.closed = true
+    const h = handedOf(m, path)
+    if (h) handed.delete(h)
     const f = files.get(fileKey(m, path))
-    if (!f) return
-    stopTimers(f)
-    files.delete(fileKey(m, path))
-    void forgetRecord(keyOf(f), f)
+    if (f) {
+      stopTimers(f)
+      files.delete(fileKey(m, path))
+      void forgetRecord(keyOf(f), f)
+    }
+    if (h) {
+      transact('readwrite', (store) => {
+        recordOf(store, h.id, m, path, (key) => store.delete(key))
+      })
+    }
   },
   moved(m, from, to) {
     for (const x of beingFound(m, from)) x.path = to
@@ -653,7 +688,9 @@ const hooks: DraftHooks = {
       f.path = to
       files.set(fileKey(m, to), f)
     }
-    transact('readwrite', (store) => move(store, me, m, from, to))
+    const h = handedOf(m, from)
+    if (h) h.path = to
+    transact('readwrite', (store) => move(store, h?.id ?? me, m, from, to))
     retargetDrafts(m, from, to)
   },
 }
@@ -687,6 +724,9 @@ async function moveLeft(m: MachineId, from: string, to: string): Promise<void> {
   const mine = new Set(ids.filter((_, i) => !open[i]))
   for (const l of leaving) {
     if (l.machine === m) l.path = movedPath(m, l.path, from, to) ?? l.path
+  }
+  for (const h of handed) {
+    if (h.machine === m) h.path = movedPath(m, h.path, from, to) ?? h.path
   }
   await query<null>('readwrite', (store) => {
     const req = store.getAllKeys()
@@ -736,6 +776,73 @@ function move(
   })
 }
 
+// Handing a file to another window
+
+/** The record window `from` has of a file is window `to`'s from now on. */
+function giveTo(m: MachineId, path: string, from: () => string, to: () => string): void {
+  transact('readwrite', (store) => {
+    recordOf(store, from(), m, path, (key, draft) => {
+      // What is settled has no words, and is this window's to end.
+      if (isSettled(draft)) return
+      store.delete(key)
+      store.put(draft, [to(), m, key[2]] satisfies Key)
+    })
+  })
+}
+
+/** Keeps the record of a file as one that a closed window left, until one of the next three. */
+export function handOver(m: MachineId, path: string): void {
+  const id = randomId()
+  handed.add({ machine: m, path, id })
+  const f = files.get(fileKey(m, path))
+  if (f) write(f, () => me)
+  // It may not be read yet.
+  else giveTo(m, path, () => me, () => id)
+}
+
+/** The file stays here: its record is this window's again. */
+export function takeBack(m: MachineId, path: string): void {
+  const h = handedOf(m, path)
+  if (!h) return
+  handed.delete(h)
+  const f = files.get(fileKey(m, path))
+  if (f) write(f, () => h.id)
+  else giveTo(m, path, () => h.id, () => me)
+}
+
+/** The file went without its words: they wait for the window that opens it. */
+export function leaveBehind(m: MachineId, path: string): void {
+  const h = handedOf(m, path)
+  if (!h) return
+  for (const x of beingFound(m, path)) x.left = h.id
+  const f = files.get(fileKey(m, path))
+  if (f) {
+    if (f.timer !== undefined) write(f)
+    stopTimers(f)
+    files.delete(fileKey(m, path))
+  }
+  handed.delete(h)
+}
+
+/**
+ * Writes what is unsaved of a file at once, with its base however long: the window it came from
+ * deletes its own record next.
+ */
+export function writeNow(m: MachineId, path: string): void {
+  const f = files.get(fileKey(m, path))
+  if (!f) return
+  stopTimers(f)
+  f.withBase = true
+  write(f)
+}
+
+/** Keeps `draft` of a file whose Hub cannot take it now, as `writeNow` does. */
+export function keepDraft(m: MachineId, path: string, draft: Draft): void {
+  if (!on) return
+  goesOn(m, path, draft)
+  writeNow(m, path)
+}
+
 // Starting and ending
 
 let scope: EffectScope | null = null
@@ -773,7 +880,7 @@ async function restore(): Promise<void> {
   )
   for (const { key, draft } of own) {
     const [, m, path] = key
-    if (files.has(fileKey(m, path))) continue
+    if (files.has(fileKey(m, path)) || handedOf(m, path)) continue
     if (isSettled(draft)) {
       void forgetRecord(key, draft)
       continue
@@ -833,6 +940,7 @@ function forget(): void {
   on = false
   for (const f of files.values()) stopTimers(f)
   files.clear()
+  handed.clear()
   const unopened = opening
   opening = null
   close()

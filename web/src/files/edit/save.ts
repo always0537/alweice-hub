@@ -59,11 +59,14 @@ interface Plan {
   over?: EditText
 }
 
-/** Not dropped, and still with a text: a Hub that cannot edit any more takes it away. */
-const hasText = (e: Entry) => isKept(e) && e.doc.state !== null
+/**
+ * Not dropped nor being handed over, and still with a text: a Hub that cannot edit any more takes
+ * it away.
+ */
+const hasText = (e: Entry) => isKept(e) && !e.held && e.doc.state !== null
 /** What the user chose may be written. */
 const canWrite = (e: Entry) =>
-  e.doc.phase === 'ready' && e.doc.state !== null && e.away === null && canAsk(e)
+  !e.held && e.doc.phase === 'ready' && e.doc.state !== null && e.away === null && canAsk(e)
 /** What is typed may be saved without asking. */
 const canSave = (e: Entry) =>
   canWrite(e) && e.doc.readonly === null && !e.gone && e.theirs === null
@@ -237,7 +240,7 @@ async function send(
       if (isKept(e)) landed(e, sent, saved, plan, convert)
       return null
     } catch (error) {
-      if (!isKept(e)) return error
+      if (!isKept(e) || e.held) return error
       // Renamed in the Hub while the save was on its way.
       if (path === undefined && codeOf(error) === 'ITEM_GONE' && body.path !== e.path) {
         body.path = e.path
@@ -282,7 +285,8 @@ async function failed(
   if (!isKept(e)) return false
   // It may be on the disk all the same, so what was sent is kept: `recover` compares.
   if (await isBlocked(e, error)) return false
-  if (!isKept(e)) return false
+  // Being handed over, nothing may follow from it now: `recover` compares when the tab is put back.
+  if (!isKept(e) || e.held) return false
   answered(e)
   const code = codeOf(error)
   if (code === 'CHANGED') {
