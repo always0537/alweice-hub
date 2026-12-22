@@ -4,14 +4,19 @@ import { clipboard, setClipboard } from '../src/files/clipboard'
 import { activePane, addPane, closePane, openFolderLink } from '../src/files/extraPanes'
 import { paneNames } from '../src/files/paneNames'
 import { MAIN, panes, toggleExpanded } from '../src/files/panes'
+import { PANES_KEY, PANES_LAST_KEY } from '../src/files/savedPanes'
 import { resetTree } from '../src/files/tree'
 import { openTransfers, transfersView } from '../src/files/transfersView'
 import { machinesState } from '../src/machines'
+import { resetSession } from '../src/session'
+import { resetSessions } from '../src/sessions'
 import { ui } from '../src/ui'
 import { closeRightPanel, openRightPanel, resetRightPanel } from '../src/workspace/layout'
+import { openFile } from '../src/workspace/tabs'
 import { give, useAnyCore } from './any-core'
 import {
   answer,
+  lastSocket,
   open,
   sessionOf,
   setScreenWidth,
@@ -351,5 +356,117 @@ describe('the transfers (V8)', () => {
     expect(listOf(MAIN).find('[data-test=panel-path]').exists()).toBe(true)
     await go(MAIN)
     expect(visible(treeOf(MAIN))).toBe(true)
+  })
+})
+
+const saved = (...extra: unknown[]) => (active: unknown) =>
+  JSON.stringify({ pinned: null, extra, active })
+const at = (root: string, machine = 'local') => ({ machine, root, expanded: [], width: 280 })
+
+/** The page loaded again: the storage stays, what the page knew goes. */
+async function reload() {
+  wrapper.unmount()
+  resetSession()
+  resetSessions()
+  await start()
+}
+
+describe('the list shown last (V9)', () => {
+  it('shows again after the drawer closed for a file, and after loading the page again', async () => {
+    await start()
+    const [p1] = (await add('/w/x', '/w/y')) as [string]
+    await go(p1)
+    openFile('local', '/w/x/f1')
+    await settle()
+    expect(ui.rightDrawer).toBe(false)
+    await click('[data-test=narrow-files]')
+    expect(shown()).toEqual([p1])
+
+    const kept = saved(at('/w/x'), at('/w/y'))(1)
+    expect(sessionStorage.getItem(PANES_KEY)).toBe(kept)
+    expect(localStorage.getItem(PANES_LAST_KEY)).toBe(kept)
+    await reload()
+    expect(shown()).toEqual([panes.extra[0]!.id])
+  })
+
+  it('kept as no list there is: Main', async () => {
+    for (const active of [3, -1, 1.5, '1', null, undefined]) {
+      sessionStorage.setItem(PANES_KEY, saved(at('/w/x'), at('/w/y'))(active))
+      await start()
+      expect(panes.extra).toHaveLength(2)
+      expect(shown(), String(active)).toEqual([MAIN])
+      wrapper.unmount()
+    }
+  })
+
+  it('is the same one where another kept cannot be read; Main when it is the one', async () => {
+    const lists = saved(null, at('/w/x'), at('/w/y'))
+    sessionStorage.setItem(PANES_KEY, lists(2))
+    await start()
+    expect(shown()).toEqual([panes.extra[0]!.id])
+    wrapper.unmount()
+    sessionStorage.setItem(PANES_KEY, lists(1))
+    await start()
+    expect(shown()).toEqual([MAIN])
+  })
+
+  it('signing out forgets it', async () => {
+    answer('POST /api/auth/logout', { status: 204 })
+    await start()
+    await add('/w/x')
+    await click('[data-test=sign-out]')
+    expect(activePane.value).toBe(MAIN)
+    expect(sessionStorage.getItem(PANES_KEY)).toBe(null)
+    expect(localStorage.getItem(PANES_LAST_KEY)).toBe(null)
+  })
+})
+
+describe('between wide and narrow (V10)', () => {
+  it('wide shows them all, without tabs; the one current closed there, narrow shows another', async () => {
+    await start()
+    const [p1, p2] = (await add('/w/x', '/w/y')) as [string, string]
+    await go(p1)
+    setWidth(1600)
+    openRightPanel()
+    await settle()
+    expect(byTest('pane-tabs').exists()).toBe(false)
+    expect(shown()).toEqual([MAIN, p1, p2])
+    for (const one of ['transfers-button', 'panel-new']) {
+      expect(wrapper.findAll(`[data-test=${one}]`)).toHaveLength(1)
+      expect(listOf(MAIN).find(`[data-test=${one}]`).exists()).toBe(true)
+    }
+    // Added there, it does not become the one a narrow screen shows.
+    const [p3] = (await add('/w/z')) as [string]
+    expect(activePane.value).toBe(p1)
+    await closeList(p1)
+    expect(shown()).toEqual([MAIN, p2, p3])
+
+    setWidth(375)
+    openRightPanel()
+    await settle()
+    expect(shown()).toEqual([p2])
+    expect(current()).toEqual([p2])
+  })
+})
+
+describe('its machine removed (V11)', () => {
+  it('the list shown closes as with Close panel; the focus stays', async () => {
+    await start()
+    const gone = addPane({ machine: 'm1', path: '/r' })
+    const [stays] = (await add('/w/x')) as [string]
+    await go(gone)
+    const focused = byTest('right-close').element as HTMLElement
+    focused.focus()
+    lastSocket().serverSend({
+      machine: 'local',
+      seq: 1,
+      type: 'machine.removed',
+      session: null,
+      data: { id: 'm1', name: 'B' },
+    })
+    await settle()
+    expect(panes.extra.map((p) => p.id)).toEqual([stays])
+    expect(shown()).toEqual([stays])
+    expect(document.activeElement).toBe(focused)
   })
 })

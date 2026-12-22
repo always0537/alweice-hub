@@ -132,16 +132,20 @@ export function openFolderLink(m: MachineId, path: string): void {
   flash(there.id)
 }
 
-/** Puts back the lists kept, in place of any there. */
-export function restorePanes(saved: SavedPane[]): void {
+/** Puts back the lists kept, in place of any there, the one at `active` current. */
+export function restorePanes(saved: SavedPane[], active = 0): void {
   widths.clear()
-  activePane.value = MAIN
   panes.extra = saved.map(({ width, ...location }) => {
     const id = `p${++lastId}`
     widths.set(id, width)
     return { id, location, scrollTop: 0, moves: 0 }
   })
+  activePane.value = allPanes()[active]?.id ?? MAIN
 }
+
+/** Where the current list is among them all, as it is kept. */
+export const activeToKeep = (): number =>
+  Math.max(0, allPanes().findIndex((p) => p.id === activePane.value))
 
 /** The lists added, as they are kept. */
 export const panesToKeep = (): SavedPane[] =>
