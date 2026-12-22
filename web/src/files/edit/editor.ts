@@ -11,8 +11,23 @@ import {
   syntaxHighlighting,
 } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
-import { Compartment, EditorState, type Extension, type StateEffect } from '@codemirror/state'
-import { EditorView, lineNumbers } from '@codemirror/view'
+import {
+  Compartment,
+  EditorSelection,
+  EditorState,
+  type Extension,
+  RangeSet,
+  StateEffect,
+  StateField,
+  type Text,
+} from '@codemirror/state'
+import {
+  Decoration,
+  EditorView,
+  gutterLineClass,
+  GutterMarker,
+  lineNumbers,
+} from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 
 /** The shadow root of `host`; a host can only ever have one, so the one there is used again. */
@@ -37,6 +52,7 @@ const look = {
   '.cm-line': { padding: '0' },
   '.cm-gutters': { backgroundColor: 'var(--bg)', color: 'var(--faint)', border: 'none' },
   '.cm-lineNumbers .cm-gutterElement': { padding: '0 16px 0 8px' },
+  '.cm-marked': { backgroundColor: 'var(--accent-tint)' },
   '.cm-content ::selection, .cm-content::selection': { backgroundColor: 'var(--accent-tint)' },
 }
 const darkTheme = EditorView.theme(look, { dark: true })
@@ -122,3 +138,68 @@ export async function languageOf(name: string): Promise<LanguageSupport | null> 
     return null
   }
 }
+
+/** A line (from 0) at the top of what is seen, and how far into it that is, in px. */
+export interface Place {
+  line: number
+  offset: number
+}
+
+/**
+ * Where to scroll once `after` is shown in place of what had `top` at its top (PRD-37 decision
+ * 45): the same line stays at the top, or the end shows when there is no such line any more. For
+ * a change below what is seen this is not moving at all, so where the texts differ need not be
+ * known.
+ */
+export function placeAfter(top: Place, after: Text): Place | 'end' {
+  return top.line < after.lines ? top : 'end'
+}
+
+/** `selection` of `before`, put at the same lines and columns of `after`, or as near as it has. */
+export function selectionAfter(
+  selection: EditorSelection,
+  before: Text,
+  after: Text,
+): EditorSelection {
+  const moved = (pos: number) => {
+    const from = before.lineAt(pos)
+    const to = after.line(Math.min(from.number, after.lines))
+    return Math.min(to.from + (pos - from.from), to.to)
+  }
+  const { anchor, head } = selection.main
+  return EditorSelection.single(moved(anchor), moved(head))
+}
+
+/** What one step of indentation is in `text`: as its first indented line has it. */
+export function indentOf(text: Text): string {
+  for (const line of text.iterLines()) {
+    const indent = /^(?:\t| +)(?=\s*\S)/.exec(line)
+    if (indent) return indent[0]
+  }
+  return '  '
+}
+
+/** Marks the line that starts at this position, and no other one; `null`: none. */
+export const setMark = StateEffect.define<number | null>()
+
+const markOnLine = Decoration.line({ class: 'cm-marked' })
+const markOnNumber = new (class extends GutterMarker {
+  override elementClass = 'cm-marked'
+})()
+
+/** Where the marked line starts. */
+export const markedLine = StateField.define<number | null>({
+  create: () => null,
+  update(at, tr) {
+    for (const e of tr.effects) if (e.is(setMark)) return e.value
+    return at === null || !tr.docChanged ? at : tr.newDoc.lineAt(tr.changes.mapPos(at)).from
+  },
+  provide: (field) => [
+    EditorView.decorations.from(field, (at) =>
+      at === null ? Decoration.none : Decoration.set(markOnLine.range(at)),
+    ),
+    gutterLineClass.from(field, (at) =>
+      at === null ? RangeSet.empty : RangeSet.of(markOnNumber.range(at)),
+    ),
+  ],
+})
