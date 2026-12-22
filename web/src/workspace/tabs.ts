@@ -523,6 +523,12 @@ function resolve(r: Router, at: string, code: string): void {
 }
 
 /**
+ * Goes up when a file moved onto the path of another one with a tab: that tab shows another file
+ * by now, though nothing else about it tells.
+ */
+export const replacedTabs = ref(0)
+
+/**
  * Moves the tabs of `from` and of everything in it on machine `m` to where they are once `from`
  * became `to` (renamed or moved in the Hub), keeping what they show and where they were. The new
  * codes are asked for first; until all of them are had nothing changes, and when one cannot be
@@ -557,13 +563,23 @@ export async function retargetFiles(m: MachineId, from: string, to: string): Pro
     if (old !== undefined) oldCodes.set(key, old)
     remember(codes[i]!, next)
   })
-  list.value = list.value.map((t) => moved.get(tabKey(t)) ?? t)
+  // A file moved onto one that has a tab (deleted before): one tab is left, of the file moved.
+  const taken = new Map([...moved.values()].map((t) => [pathKey(m, t.path), t]))
+  const replacing = (t: Tab) =>
+    t.kind === 'file' && t.machine === m && !moved.has(tabKey(t))
+      ? taken.get(pathKey(m, t.path))
+      : undefined
+  const activeTabWas = activeTab.value
+  const inPlace = activeTabWas === null ? undefined : replacing(activeTabWas)
+  const kept = list.value.filter((t) => !replacing(t))
+  if (kept.length < list.value.length) replacedTabs.value++
+  list.value = kept.map((t) => moved.get(tabKey(t)) ?? t)
   if (previousActive !== null) {
     const was = moved.get(previousActive)
     if (was) previousActive = tabKey(was)
   }
   const activeWas = activeKey.value
-  const current = activeWas === null ? undefined : moved.get(activeWas)
+  const current = inPlace ?? (activeWas === null ? undefined : moved.get(activeWas))
   // The address still holds the current tab's old code until it is replaced: that code says the
   // new path meanwhile, so the address keeps its tab.
   for (const [key, old] of oldCodes) {

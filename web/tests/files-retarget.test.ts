@@ -16,6 +16,7 @@ import { session as appSession } from '../src/session'
 import { closeRightPanel, openRightPanel, resetRightPanel } from '../src/workspace/layout'
 import { activeTab, openFile, setFileMode, tabs, TABS_KEY } from '../src/workspace/tabs'
 import { fakeFile, typeAtEnd } from './edit-helpers'
+import { viewOf } from './edit-view-helpers'
 import { editable } from './file-tab-helpers'
 import {
   answer,
@@ -234,6 +235,33 @@ describe('files being edited', () => {
     expect(await doc.flush()).toBe(true)
     expect(file.saves.at(-1)).toMatchObject({ path: '/w/c/x.txt' })
     expect(file.text).toBe('abc')
+  })
+
+  it.each([
+    ['the tab shown', '/w/a/b/y.txt', '/w/a/x.txt'],
+    ['another tab', '/w/a/x.txt', '/w/a/b/y.txt'],
+  ])('renamed to the path of a deleted one (%s): one tab, which edits it', async (_, from, to) => {
+    const moved = fakeFile(from, 'AAA')
+    const deleted = fakeFile(to, 'BBB')
+    await twoFiles()
+    deleted.remove()
+    const doc = editOf('local', to)!
+    const live = openEdit('local', from)
+    await settle()
+    moved.move(to)
+    answer(LINK, code('nn'))
+    await retargetPath('local', from, to)
+    await settle()
+    expect(tabs.value.filter((t) => t.kind === 'file')).toEqual([file(to)])
+    expect(activeTab.value).toEqual(file(to))
+    expect(router.currentRoute.value.fullPath).toBe('/files/nn')
+    expect(editOf('local', to)).toBe(live)
+    expect(editOf('local', to)).not.toBe(doc)
+    const view = viewOf(wrapper)
+    expect(view.state.doc.toString()).toBe('AAA')
+    view.dispatch({ changes: { from: 3, insert: '!' }, userEvent: 'input.type' })
+    expect(await live.flush()).toBe(true)
+    expect(moved.text).toBe('AAA!')
   })
 
   it('a save on its way to the old path goes to the new one', async () => {
