@@ -7,6 +7,7 @@ import { EditorSelection, EditorState, Text } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, onTestFinished, vi } from 'vitest'
+import { nextTick } from 'vue'
 import TextEditor from '../src/components/files/TextEditor.vue'
 import {
   type BaseOptions,
@@ -20,6 +21,7 @@ import {
   selectionAfter,
 } from '../src/files/edit/editor'
 import { openEdit } from '../src/files/edit/edits'
+import { findEntry, setContent, textOf } from '../src/files/edit/entry'
 import { fileTabEntry, resetFileTabs } from '../src/files/fileTabs'
 import { resetTextPrefs, setWrap } from '../src/files/textPrefs'
 import { session } from '../src/session'
@@ -300,6 +302,36 @@ describe('the editor', () => {
     type(view, 0, 'x')
     await pause()
     expect(file.text.startsWith('xnew\n')).toBe(true)
+  })
+
+  it('read again twice before anything is drawn, it stays at the same line (V8)', async () => {
+    fakeFile(PATH, numbered(300))
+    const { w } = await open()
+    const view = viewOf(w)
+    const { scrollDOM } = view
+    // CodeMirror scrolls nothing in an editor without a height, and measures the lines drawn.
+    vi.spyOn(scrollDOM, 'clientHeight', 'get').mockReturnValue(560)
+    const real = Element.prototype.getBoundingClientRect
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const line = this.classList.contains('cm-line')
+      return line ? new DOMRect(0, 0, 100, view.defaultLineHeight) : real.call(this)
+    })
+    scrollDOM.scrollTop = lineTop(view, 250) + 3
+    const scroll = vi.spyOn(EditorView, 'scrollIntoView')
+    const readAgain = async (text: string) => {
+      setContent(findEntry('local', PATH)!, textOf(text), text)
+      await nextTick()
+    }
+    // The clock stands still, and with it the frames, as on a hidden page.
+    await readAgain(`${numbered(300)}more`)
+    // The browser holds the place back while the lines are thought to be lower than they are.
+    scrollDOM.scrollTop = 100
+    await readAgain(`${numbered(300)}still more`)
+    expect(scroll).toHaveBeenCalledTimes(2)
+    expect(lastScroll(scroll)).toEqual([
+      view.state.doc.line(250).from,
+      expect.objectContaining({ y: 'start', yMargin: -3 }),
+    ])
   })
 
   it('a save changes nothing in the editor (V9)', async () => {
