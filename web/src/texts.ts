@@ -482,6 +482,8 @@ export const texts = {
   clearFinished: 'Clear finished',
   noTransfers: 'No transfers.',
   transfersUnreadable: "Can't load transfers.",
+  /** Why an item of a transfer failed, in its Details, beside PRD-38's reasons. */
+  reasonChanged: 'changed while copying',
   uploadStopped: 'The upload stopped.',
   // Uploading from this device (PRD-38 S7).
   upload: 'Upload',

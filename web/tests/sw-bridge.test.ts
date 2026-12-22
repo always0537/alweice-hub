@@ -7,11 +7,13 @@ import { effectScope, nextTick, type EffectScope } from 'vue'
 import { createMemoryHistory, type Router } from 'vue-router'
 import App from '../src/App.vue'
 import type { MachineView, Session } from '../src/api'
+import { transfersView } from '../src/files/transfersView'
 import { goneNoticeAt } from '../src/gone'
 import { lockNow, lockState } from '../src/lock'
 import { makeRouter } from '../src/router'
 import { startSeenReporter } from '../src/sessions'
 import { registerServiceWorker, registration, startSwBridge } from '../src/swBridge'
+import { closeRightPanel, rightPanelShown } from '../src/workspace/layout'
 import { activeTab, tabs } from '../src/workspace/tabs'
 import {
   answer,
@@ -684,5 +686,82 @@ describe("another machine's conversation (PRD-34)", () => {
     await vi.waitFor(() => expect(mine[0]!.close).toHaveBeenCalledOnce())
     expect(reg.getNotifications).toHaveBeenLastCalledWith({ tag: 'session-S1' })
     expect(theirs[0]!.close).toHaveBeenCalledOnce()
+  })
+})
+
+describe('the transfers list (PRD-39)', () => {
+  /** The bridge on a router of its own on `/`, nothing mounted. */
+  async function bridge() {
+    const sw = fakeContainer(async () => fakeRegistration())
+    install(sw)
+    registerServiceWorker()
+    const r = await routerOn('/')
+    scoped(() => startSwBridge(r))
+    return { sw, r }
+  }
+  const setVisibility = (value: DocumentVisibilityState) =>
+    Object.defineProperty(document, 'visibilityState', { value, configurable: true })
+
+  beforeEach(() => closeRightPanel())
+  afterEach(() => {
+    transfersView.open = false
+    closeRightPanel()
+    setVisibility('visible')
+  })
+
+  it('a clicked transfer notice opens the panel on the list', async () => {
+    const { sw } = await bridge()
+    expect(rightPanelShown.value).toBe(false)
+    sw.send({ type: 'alweice-open-transfers' })
+    expect(rightPanelShown.value).toBe(true)
+    expect(transfersView.open).toBe(true)
+  })
+
+  it('answers whether it shows the list', async () => {
+    const { sw } = await bridge()
+    const ask = () => sw.send({ type: 'alweice-viewing-transfers?' })
+    expect(ask()).toHaveBeenCalledExactlyOnceWith({ viewing: false })
+    sw.send({ type: 'alweice-open-transfers' })
+    expect(ask()).toHaveBeenCalledExactlyOnceWith({ viewing: true })
+
+    setVisibility('hidden')
+    expect(ask()).toHaveBeenCalledExactlyOnceWith({ viewing: false })
+    setVisibility('visible')
+
+    lockState.locked = true
+    expect(ask()).toHaveBeenCalledExactlyOnceWith({ viewing: false })
+    lockState.locked = false
+
+    closeRightPanel()
+    expect(ask()).toHaveBeenCalledExactlyOnceWith({ viewing: false })
+    sw.send({ type: 'alweice-open-transfers' })
+
+    transfersView.open = false
+    expect(ask()).toHaveBeenCalledExactlyOnceWith({ viewing: false })
+  })
+
+  it('ignores them from anyone else; the conversation messages work as before', async () => {
+    const sw = fakeContainer(async () => fakeRegistration())
+    install(sw)
+    registerServiceWorker()
+    const r = await routerOn('/sessions/S1')
+    scoped(() => {
+      startSeenReporter(r)
+      startSwBridge(r)
+    })
+    const stranger = { scriptURL: 'https://elsewhere.example/sw.js' }
+    sw.send({ type: 'alweice-open-transfers' }, stranger)
+    expect(transfersView.open).toBe(false)
+    expect(rightPanelShown.value).toBe(false)
+    // Open, so that a yes would be the answer.
+    sw.send({ type: 'alweice-open-transfers' })
+    expect(sw.send({ type: 'alweice-viewing-transfers?' }, stranger)).not.toHaveBeenCalled()
+
+    expect(sw.send({ type: 'alweice-viewing?', session: 'S1' })).toHaveBeenCalledExactlyOnceWith({
+      viewing: true,
+    })
+    const push = vi.spyOn(r, 'push')
+    sw.send({ type: 'alweice-open', session: 'S2' })
+    expect(push).toHaveBeenCalledExactlyOnceWith('/sessions/S2?from=notification')
   })
 })

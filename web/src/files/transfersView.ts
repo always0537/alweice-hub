@@ -3,9 +3,14 @@
 // and opened as it was. Unlike Recently deleted the list is about every machine: the panel moving
 // on its own (another conversation's tab) leaves it open; the user moving it (Places, the bar)
 // closes it from there, and signing out or locking closes it here.
+//
+// An address with `?transfers` (the service worker opens one for a clicked transfer notice, I15)
+// opens the panel on the list; the query then goes.
 import { effectScope, reactive, watch, type EffectScope } from 'vue'
+import type { Router } from 'vue-router'
 import { lockState } from '../lock'
 import { session } from '../session'
+import { openRightPanel } from '../workspace/layout'
 import { closeTrash } from './trashView'
 
 export const transfersView = reactive({ open: false })
@@ -36,7 +41,7 @@ export function focusBeforeTransfers(): HTMLElement | null {
 let scope: EffectScope | null = null
 
 /** App calls it in its setup, with `startTrashView`: every mounted App starts on the tree. */
-export function startTransfersView(): void {
+export function startTransfersView(router: Router): void {
   scope?.stop()
   transfersView.open = false
   returnTo = null
@@ -47,6 +52,22 @@ export function startTransfersView(): void {
       (away) => {
         if (away) closeTransfers()
       },
+    )
+    // `?transfers` has no value: vue-router reads it as `null`.
+    watch(
+      () => 'transfers' in router.currentRoute.value.query,
+      async (asked) => {
+        if (!asked) return
+        const route = router.currentRoute.value
+        const query = { ...route.query }
+        delete query.transfers
+        // The address first: App closes the drawer on a narrow screen whenever the address
+        // changes, so opening it before would be undone at once.
+        await router.replace({ path: route.path, query, hash: route.hash })
+        openRightPanel()
+        openTransfers()
+      },
+      { immediate: true },
     )
   })
 }

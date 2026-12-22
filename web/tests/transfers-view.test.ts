@@ -1,6 +1,7 @@
 // The transfers between machines in the files panel (PRD-39 S8): the Transfers button and its
 // count, opening the list in place of the tree and going back, what stays and what goes while it
-// is open; the list itself: its states, each row, cancelling and clearing, following the events.
+// is open; the list itself: its states, each row, cancelling and clearing, following the events;
+// a finished transfer's Details, and `?transfers` opening the list.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { lockState } from '../src/lock'
 import { session } from '../src/session'
@@ -10,7 +11,13 @@ import { hideNotice } from '../src/files/notice'
 import { transferPlanning, type Transfer, transfers } from '../src/files/transfers'
 import { transfersView } from '../src/files/transfersView'
 import { trashView } from '../src/files/trashView'
-import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
+import { ui } from '../src/ui'
+import {
+  closeRightPanel,
+  resetRightPanel,
+  rightPanel,
+  rightPanelShown,
+} from '../src/workspace/layout'
 import { texts } from '../src/texts'
 import {
   answer,
@@ -18,7 +25,9 @@ import {
   error,
   lastSocket,
   later,
+  open,
   router,
+  setScreenWidth,
   settle,
   useFakeCore,
   wrapper,
@@ -33,8 +42,14 @@ beforeEach(() => {
   hideNotice()
 })
 afterEach(() => {
+  setWidth(1024)
   closeRightPanel()
 })
+
+function setWidth(value: number) {
+  Object.defineProperty(window, 'innerWidth', { value, configurable: true })
+  window.dispatchEvent(new Event('resize'))
+}
 
 const FEATURES = ['files', 'files-manage', 'files-transfer']
 
@@ -553,5 +568,110 @@ describe('following the events (V6)', () => {
     // Another tab of this page asks for the list: the same one.
     expect(transfers()).toBe(transfers())
     expect(transfers().value.map((t) => t.id)).toEqual(ids())
+  })
+})
+
+describe('Details (V7)', () => {
+  const RESULTS = 'GET /api/transfers/T1/results'
+  const items = {
+    status: 200,
+    body: {
+      items: [
+        { rel: 'a/train.log', error: { code: 'CHANGED', message: 'changed while copying' } },
+        { rel: 'b/x', error: { code: 'IN_USE', message: 'The file is in use.' } },
+        {
+          rel: 'l',
+          error: { code: 'LINK_UNSUPPORTED', message: 'link not copied (points to /mnt/x)' },
+        },
+        { rel: 'data/a:b.png', savedAs: 'data/a_b.png' },
+      ],
+    },
+  }
+  const dialog = () => document.querySelector('dialog[open]')
+  const detailsOf = (id: string) => rowOf(id).get('[data-test=transfer-details]')
+
+  async function openDetails(id: string) {
+    ;(detailsOf(id).element as HTMLElement).focus()
+    await detailsOf(id).trigger('click')
+    await settle()
+  }
+
+  it('lists each item with why; closing gives the focus back to Details', async () => {
+    await panelWith(transfer('T1', { state: 'partial', failed: 3, count: 2 }))
+    answer(RESULTS, items)
+    await openList()
+    await openDetails('T1')
+    expect(calls.filter((c) => `${c.method} ${c.path}` === RESULTS)).toHaveLength(1)
+    expect(dialog()?.querySelector('h2')?.textContent?.trim()).toBe('data and 1 more')
+    const lines = [...dialog()!.querySelectorAll('[data-test=transfer-details-line]')].map((l) =>
+      l.textContent?.trim(),
+    )
+    expect(lines).toEqual([
+      'train.log — changed while copying',
+      'x — in use by another program',
+      'l — link not copied (points to /mnt/x)',
+      'a:b.png — saved as a_b.png',
+    ])
+
+    const close = dialog()!.querySelector<HTMLButtonElement>(`[aria-label="${texts.close}"]`)!
+    close.click()
+    await settle()
+    expect(dialog()).toBe(null)
+    expect(document.activeElement).toBe(detailsOf('T1').element)
+  })
+
+  it('unreadable: says so, and Retry reads again', async () => {
+    await panelWith(transfer('T1', { state: 'failed' }))
+    answer(RESULTS, error(500, 'INTERNAL', 'Broken.'), items)
+    await openList()
+    await openDetails('T1')
+    const box = () => dialog()!.querySelector('[data-test=transfer-details-error]')
+    expect(box()?.textContent).toContain("Can't load transfers.")
+    box()!.querySelector('button')!.click()
+    await settle()
+    expect(box()).toBe(null)
+    expect(dialog()!.querySelectorAll('[data-test=transfer-details-line]')).toHaveLength(4)
+  })
+})
+
+describe('`?transfers` (V8)', () => {
+  async function openAt(path: string) {
+    remote({ name: 'linux-41', features: FEATURES })
+    answer('GET /api/transfers', listed(transfer('T1')))
+    answer(LIST('/w/p'), page('/w/p', [dir('docs')], { parent: '/w' }))
+    expect(rightPanel.open).toBe(false)
+    await open(path)
+  }
+
+  it('opens the panel on the list, and the query goes', async () => {
+    await openAt('/sessions/S1?transfers&x=1#h')
+    expect(rightPanelShown.value).toBe(true)
+    expect(transfersView.open).toBe(true)
+    expect(byTest('transfers').exists()).toBe(true)
+    expect(router.currentRoute.value.query).toEqual({ x: '1' })
+    expect(router.currentRoute.value.path).toBe('/sessions/S1')
+    expect(router.currentRoute.value.hash).toBe('#h')
+  })
+
+  it('on a narrow screen too: the drawer opens', async () => {
+    setScreenWidth(375)
+    setWidth(375)
+    await openAt('/?transfers')
+    expect(ui.rightDrawer).toBe(true)
+    expect(transfersView.open).toBe(true)
+    expect('transfers' in router.currentRoute.value.query).toBe(false)
+  })
+
+  it('already open: nothing moves', async () => {
+    await openAt('/sessions/S1?transfers')
+    await hello()
+    const focused = rows()[0]!.element as HTMLElement
+    focused.focus()
+    await router.push('/sessions/S1?transfers')
+    await settle()
+    expect(transfersView.open).toBe(true)
+    expect(rightPanelShown.value).toBe(true)
+    expect(document.activeElement).toBe(focused)
+    expect('transfers' in router.currentRoute.value.query).toBe(false)
   })
 })

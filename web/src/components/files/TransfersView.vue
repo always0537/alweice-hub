@@ -29,6 +29,7 @@ import {
 import { closeTransfers, focusBeforeTransfers } from '../../files/transfersView'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
+import TransferDetails from './TransferDetails.vue'
 
 const ROW_HEIGHT = 84
 const OVERSCAN = 10
@@ -150,6 +151,8 @@ function stateOf(t: Transfer): string {
 }
 
 const hasDetails = (t: Transfer) => t.state === 'partial' || t.state === 'failed'
+/** The transfer whose Details are open. */
+const details = ref<Transfer | null>(null)
 
 /** The transfers being cancelled: their Cancel is off meanwhile. */
 const cancelling = reactive(new Set<string>())
@@ -323,11 +326,13 @@ const line = 'h-4 min-w-0 truncate text-xs leading-4 text-muted'
             type="button"
             :class="smallBtn"
             data-test="transfer-details"
+            @click="details = t"
           >
             {{ texts.details }}
           </button>
         </div>
       </div>
     </div>
+    <TransferDetails v-if="details" :transfer="details" @close="details = null" />
   </section>
 </template>

@@ -152,7 +152,7 @@ startTabs(router)
 startFileTabs()
 startFilePanel()
 startTrashView()
-startTransfersView()
+startTransfersView(router)
 startRetarget()
 startPathLinks()
 
