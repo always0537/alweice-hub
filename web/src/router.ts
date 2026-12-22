@@ -1,21 +1,11 @@
-import { defineComponent, h, onMounted } from 'vue'
-import {
-  createRouter,
-  createWebHistory,
-  useRoute,
-  useRouter,
-  type RouterHistory,
-} from 'vue-router'
-import { selectedMachine } from './selected'
+import { defineComponent, onMounted } from 'vue'
+import { createRouter, createWebHistory, useRouter, type RouterHistory } from 'vue-router'
 import { session } from './session'
 import { openAgentSettings } from './ui'
 import LoginView from './views/LoginView.vue'
-import ConversationView from './components/conversation/ConversationView.vue'
-import { currentPart } from './workspace/tabs'
 
-// `/` draws nothing itself: App.vue shows the empty state there (and for an address whose
-// conversation is not on the list). Nor does a file's address (PRD-37): a file's tab is drawn by
-// App.vue whatever the address is, as its code may still be asked for (`FileTabPage`).
+// Only who is asked for is read off these addresses (workspace/tabs.ts): what shows is drawn from
+// the tabs, whatever the address is by then (`PartContent`).
 const Nothing = { render: () => null }
 
 /**
@@ -35,19 +25,6 @@ const AgentsAddress = defineComponent({
   },
 })
 
-/** The conversation on the address. */
-const ConversationAddress = defineComponent({
-  setup() {
-    const route = useRoute()
-    return () =>
-      h(ConversationView, {
-        machine: selectedMachine(route),
-        id: String(route.params.id),
-        part: currentPart.value,
-      })
-  },
-})
-
 export function makeRouter(history: RouterHistory = createWebHistory()) {
   return createRouter({
     history,
@@ -55,9 +32,9 @@ export function makeRouter(history: RouterHistory = createWebHistory()) {
       { path: '/', component: Nothing },
       { path: '/login', component: LoginView },
       { path: '/agents', component: AgentsAddress },
-      { path: '/sessions/:id', component: ConversationAddress },
+      { path: '/sessions/:id', component: Nothing },
       // A conversation of another machine (PRD-33).
-      { path: '/m/:machine/sessions/:id', component: ConversationAddress },
+      { path: '/m/:machine/sessions/:id', component: Nothing },
       // A file of this machine or another (PRD-37): the code stands for its path.
       { path: '/files/:code', component: Nothing },
       { path: '/m/:machine/files/:code', component: Nothing },

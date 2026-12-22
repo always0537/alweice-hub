@@ -155,12 +155,12 @@ export function fitLastList(w: number, left: Side, main: Side): { left: Side; ri
 }
 
 /**
- * Moves the focus to the main area's content, once it is drawn. Already in there, it stays: a
+ * Moves the focus to the content of the current part, once it is drawn. Already in there, it stays: a
  * conversation with a draft takes it to its input.
  */
 export function focusContent(): void {
   void nextTick(() => {
-    const content = document.getElementById('workspace-content')
+    const content = document.querySelector<HTMLElement>('[data-current] [data-part-content]')
     if (!content?.contains(document.activeElement)) content?.focus()
   })
 }

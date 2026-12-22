@@ -410,10 +410,10 @@ describe('the sidebar and a new conversation (V25)', () => {
     await opened('S1')
     await card('S2').trigger('click')
     await settle()
-    expect(document.activeElement?.id).toBe('workspace-content')
+    expect(document.activeElement?.hasAttribute('data-part-content')).toBe(true)
     // As a view that takes the focus while it is drawn.
     const input = document.createElement('input')
-    document.getElementById('workspace-content')!.append(input)
+    document.activeElement!.append(input)
     openSession('local', 'S1')
     input.focus()
     await settle()
