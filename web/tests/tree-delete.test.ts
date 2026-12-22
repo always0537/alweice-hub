@@ -78,7 +78,7 @@ describe('deleting (V12)', () => {
     await settle()
     expect(sent(DELETE)).toEqual([{ paths: ['/w/p/a.txt', '/w/p/b.txt'], forever: false }])
     expect(noticeText()).toBe('Deleted 2 items.')
-    expect(selection('local').value).toEqual([])
+    expect(selection('local', 'main').value).toEqual([])
     expect(byTest('selection-bar').exists()).toBe(false)
 
     answer(RESTORE, {

@@ -3,7 +3,7 @@
 // (V2–V4, V18a).
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { downloadUrl } from '../src/files/api'
-import { panelState } from '../src/files/panel'
+import { panes } from '../src/files/panes'
 import { resetTree } from '../src/files/tree'
 import { clearSelection, registerRowAction, type RowAction } from '../src/files/treeActions'
 import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
@@ -264,6 +264,6 @@ describe('one button per row (V18a)', () => {
 
     answer(LIST('/w/p/docs'), page('/w/p/docs', [], { parent: '/w/p' }))
     await pick('Set as root')
-    expect(panelState.location?.root).toBe('/w/p/docs')
+    expect(panes.main.location?.root).toBe('/w/p/docs')
   })
 })

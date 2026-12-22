@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetConflicts } from '../src/files/conflicts'
 import type { Conflict, UploadPlan } from '../src/files/manage'
 import { hideNotice, noticeState } from '../src/files/notice'
-import { setMachine, toggleExpanded } from '../src/files/panel'
+import { panes, setMachine, toggleExpanded } from '../src/files/panes'
 import { resetTree } from '../src/files/tree'
 import { resetUploads, startUpload, type UploadEntry } from '../src/files/uploads'
 import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
@@ -302,7 +302,7 @@ describe('batches waiting, and the panel elsewhere (V8)', () => {
     await hello()
     startUpload('local', D, [entry('a.bin'), entry('b.bin')])
     await settle()
-    setMachine('m1')
+    setMachine(panes.main, 'm1')
     await settle()
     expect(progressText().text()).toMatch(/^Uploading 1 of 2 · a\.bin/)
     FakeXhr.last().respond(200, { path: '/w/p/a.bin' })
@@ -325,7 +325,7 @@ describe('reading the folder again (V10)', () => {
       },
     )
     await openPanel()
-    toggleExpanded('/w/p/docs')
+    toggleExpanded(panes.main, '/w/p/docs')
     await settle()
     const [root, docs] = [listed(LIST(D)), listed(LIST('/w/p/docs'))]
     startUpload('local', D, [entry('docs/shots/x.png')])

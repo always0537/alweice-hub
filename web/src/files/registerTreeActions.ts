@@ -9,7 +9,7 @@ import { downloadUrl } from './api'
 import { deleteItems } from './deleteItems'
 import { addPanelFooter } from './footer'
 import { downloadMany, filesManage } from './manage'
-import { setRoot } from './panel'
+import { type PaneId, paneOf, setRoot } from './panes'
 import {
   registerRowAction,
   registerTopAction,
@@ -19,14 +19,14 @@ import {
 } from './treeActions'
 import { startNewFolder, startRename } from './treeEdit'
 
-addPanelFooter('selection', 10, SelectionBar)
+addPanelFooter('selection', 10, SelectionBar, 'pane')
 // With the panel's bottom, which shows also while Recently deleted hides the tree: the selection
 // bar's Delete can ask it from there.
-addPanelFooter('forever-confirm', 90, ForeverConfirm)
+addPanelFooter('forever-confirm', 90, ForeverConfirm, 'area')
 
 /** Whether an action on `row` is for several items: it is one of a selection of more. */
-function partOfSeveral(m: MachineId, row: EntryRow): boolean {
-  const rows = selectedRows(m)
+function partOfSeveral(m: MachineId, row: EntryRow, pane: PaneId): boolean {
+  const rows = selectedRows(m, pane)
   return rows.length > 1 && rows.some((r) => r.key === row.key)
 }
 
@@ -36,7 +36,7 @@ registerRowAction({
   order: 10,
   mutates: true,
   when: () => true,
-  run: (rows, ctx) => startRename(ctx.machine, rows[0]!),
+  run: (rows, ctx) => startRename(ctx.machine, rows[0]!, ctx.pane),
 })
 
 registerRowAction({
@@ -47,7 +47,8 @@ registerRowAction({
   mutates: false,
   // Several items go by a code, which an older remote Hub (no `files-manage`) cannot give; one
   // item downloads from its own address, which any Hub with files has.
-  when: (row, ctx) => filesManage(ctx.machine) === 'ok' || !partOfSeveral(ctx.machine, row),
+  when: (row, ctx) =>
+    filesManage(ctx.machine) === 'ok' || !partOfSeveral(ctx.machine, row, ctx.pane),
   // One item downloads from its own address, a folder as a zip; several go in one zip by a code.
   href: (rows, ctx) => (rows.length === 1 ? downloadUrl(ctx.machine, rows[0]!.path) : undefined),
   run: (rows, ctx) =>
@@ -80,7 +81,7 @@ registerRowAction({
   order: 80,
   mutates: false,
   when: (row, ctx) => row.dir && filesManage(ctx.machine) === 'ok' && ctx.canPutInto(row),
-  run: (rows, ctx) => startNewFolder(ctx.machine, rows[0]!.path, false),
+  run: (rows, ctx) => startNewFolder(ctx.machine, rows[0]!.path, false, ctx.pane),
 })
 
 registerRowAction({
@@ -89,7 +90,10 @@ registerRowAction({
   order: 90,
   mutates: false,
   when: (row) => row.dir,
-  run: (rows) => setRoot(rows[0]!.path),
+  run: (rows, ctx) => {
+    const pane = paneOf(ctx.pane)
+    if (pane) setRoot(pane, rows[0]!.path)
+  },
 })
 
 // Touch has no Ctrl or Shift: selecting starts from a row's menu.
@@ -99,7 +103,7 @@ registerRowAction({
   order: 100,
   mutates: false,
   when: () => touchPrimary(),
-  run: (rows, ctx) => startSelectMode(ctx.machine, rows),
+  run: (rows, ctx) => startSelectMode(ctx.machine, rows, ctx.pane),
 })
 
 registerTopAction({
@@ -108,5 +112,5 @@ registerTopAction({
   icon: 'plus',
   order: 20,
   mutates: true,
-  run: ({ machine, root }) => startNewFolder(machine, root, true),
+  run: ({ machine, root, pane }) => startNewFolder(machine, root, true, pane),
 })

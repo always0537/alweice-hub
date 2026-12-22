@@ -2,52 +2,53 @@
 // it goes in, or an item renamed in its own row. The core judges the name; what it says is shown
 // beside the field, which stays open to try again. Where the focus goes after is said in `focus`,
 // which the tree takes once that row is there.
-import { reactive, watch } from 'vue'
+import { reactive } from 'vue'
 import { ApiError, type MachineId, Unreachable } from '../api'
 import { texts } from '../texts'
 import { mkdir, rename, retargetPath } from './manage'
-import { panelReady, panelState, toggleExpanded } from './panel'
+import { onPaneLeft, type PaneId, paneOf, toggleExpanded } from './panes'
 import { parentOf, pathKey } from './path'
 import { refreshFolder } from './tree'
 import { confirmWorkFolders, retargetSelection, type EntryRow } from './treeActions'
 
-export type TreeEdit =
-  | { kind: 'new'; machine: MachineId; folder: string; root: boolean; error: string | null }
-  | { kind: 'rename'; machine: MachineId; path: string; name: string; error: string | null }
+/** `pane`: the list it was opened in, the only one that shows the field. */
+export type TreeEdit = { pane: PaneId; machine: MachineId; error: string | null } & (
+  | { kind: 'new'; folder: string; root: boolean }
+  | { kind: 'rename'; path: string; name: string }
+)
 
 export const treeEdit = reactive({
   edit: null as TreeEdit | null,
   /** A request on its way: Enter does nothing more meanwhile. */
   busy: false,
   /** The row to give the focus to once it shows; `path` `null`: the row the tree had it on. */
-  focus: null as { machine: MachineId; path: string | null } | null,
+  focus: null as { pane: PaneId; machine: MachineId; path: string | null } | null,
 })
 
-// The panel moved to another machine or root, or the workspace closed: the field goes with
-// what it was opened in.
-watch(
-  () => {
-    const loc = panelState.location
-    return loc && panelReady() ? pathKey(loc.machine, loc.root) : null
-  },
-  () => {
+// The field goes with the place it was opened in.
+onPaneLeft((pane) => {
+  if (treeEdit.edit?.pane === pane) {
     treeEdit.edit = null
     treeEdit.busy = false
-    treeEdit.focus = null
-  },
-)
+  }
+  if (treeEdit.focus?.pane === pane) treeEdit.focus = null
+})
 
-/** Asks for the name of a new folder in `folder` of machine `m` (`root`: the panel's root). */
-export function startNewFolder(m: MachineId, folder: string, root: boolean): void {
-  treeEdit.edit = { kind: 'new', machine: m, folder, root, error: null }
+/**
+ * Asks in list `pane` for the name of a new folder in `folder` of machine `m` (`root`: that list's
+ * root).
+ */
+export function startNewFolder(m: MachineId, folder: string, root: boolean, pane: PaneId): void {
+  treeEdit.edit = { kind: 'new', pane, machine: m, folder, root, error: null }
   treeEdit.busy = false
-  const loc = panelState.location
-  if (root || !loc) return
-  if (!loc.expanded.some((e) => pathKey(m, e) === pathKey(m, folder))) toggleExpanded(folder)
+  const list = paneOf(pane)
+  if (root || !list?.location) return
+  const open = list.location.expanded.some((e) => pathKey(m, e) === pathKey(m, folder))
+  if (!open) toggleExpanded(list, folder)
 }
 
-export function startRename(m: MachineId, row: EntryRow): void {
-  treeEdit.edit = { kind: 'rename', machine: m, path: row.path, name: row.name, error: null }
+export function startRename(m: MachineId, row: EntryRow, pane: PaneId): void {
+  treeEdit.edit = { kind: 'rename', pane, machine: m, path: row.path, name: row.name, error: null }
   treeEdit.busy = false
 }
 
@@ -59,7 +60,7 @@ export function cancelEdit(): void {
   treeEdit.edit = null
   treeEdit.busy = false
   const path = e.kind === 'rename' ? e.path : e.root ? null : e.folder
-  treeEdit.focus = { machine: e.machine, path }
+  treeEdit.focus = { pane: e.pane, machine: e.machine, path }
 }
 
 function failed(e: unknown): void {
@@ -88,7 +89,7 @@ export async function submitEdit(name: string): Promise<void> {
       const path = await mkdir(m, edit.folder, name)
       if (treeEdit.edit === edit) {
         treeEdit.edit = null
-        treeEdit.focus = { machine: m, path }
+        treeEdit.focus = { pane: edit.pane, machine: m, path }
       }
       await refreshFolder(m, edit.folder)
       return
@@ -100,10 +101,10 @@ export async function submitEdit(name: string): Promise<void> {
     }
     if (treeEdit.edit !== edit) return
     const path = await rename(m, edit.path, name)
-    // The panel may have moved meanwhile; what was renamed is followed all the same.
+    // The list may have moved meanwhile; what was renamed is followed all the same.
     if (treeEdit.edit === edit) {
       treeEdit.edit = null
-      treeEdit.focus = { machine: m, path }
+      treeEdit.focus = { pane: edit.pane, machine: m, path }
     }
     retargetSelection(m, edit.path, path)
     await retargetPath(m, edit.path, path)

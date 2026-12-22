@@ -6,10 +6,9 @@
 import { computed } from 'vue'
 import type { MachineId } from '../../api'
 import { filesManage } from '../../files/manage'
-import { panelState } from '../../files/panel'
+import { usePane } from '../../files/panes'
 import { closeTransfers } from '../../files/transfersView'
-import { pathKey } from '../../files/path'
-import { treeState } from '../../files/tree'
+import { folderOf } from '../../files/tree'
 import { contextOf, registeredTopActions, type TopAction } from '../../files/treeActions'
 import { machineOf } from '../../machines'
 import { texts } from '../../texts'
@@ -19,8 +18,9 @@ import TopActionMore from './TopActionMore.vue'
 
 const { machine } = defineProps<{ machine: MachineId }>()
 
+const pane = usePane()
 const root = computed(() => {
-  const loc = panelState.location
+  const loc = pane.location
   return loc && loc.machine === machine ? loc.root : null
 })
 const manage = computed(() => filesManage(machine))
@@ -32,7 +32,15 @@ const outdated = computed(() => {
 /** Whether the root is read: what it takes is known, and its path is the one the machine uses. */
 const rootRead = computed(() => {
   const r = root.value
-  return r !== null && treeState.machine === machine && treeState.folders.get(pathKey(machine, r))?.status === 'ready'
+  return r !== null && folderOf(machine, r)?.status === 'ready'
+})
+
+/** The buttons to draw. One with a `when` waits for the root it is asked about. */
+const shown = computed(() => {
+  const r = root.value
+  return registeredTopActions().filter(
+    (a) => !a.when || (r !== null && a.when({ machine, root: r, pane: pane.id })),
+  )
 })
 
 function disabled(a: TopAction): boolean {
@@ -40,7 +48,7 @@ function disabled(a: TopAction): boolean {
   if (r === null) return true
   if (!a.mutates) return false
   if (manage.value !== 'ok' || !rootRead.value) return true
-  return !contextOf(machine, 'menu').canPutInto({ path: r, root: true })
+  return !contextOf(machine, 'menu', pane.id).canPutInto({ path: r, root: true })
 }
 
 // `icon` is a name from icons.ts; a part naming one that is not there gets none drawn.
@@ -54,7 +62,7 @@ function run(a: TopAction) {
   // What it does shows in the tree (a name field, the root changed), which the transfers list
   // would keep hidden.
   closeTransfers()
-  a.run({ machine, root: r })
+  a.run({ machine, root: r, pane: pane.id })
 }
 
 const iconBtn =
@@ -62,8 +70,8 @@ const iconBtn =
 </script>
 
 <template>
-  <div v-if="registeredTopActions().length > 0" class="flex shrink-0 items-center gap-1.5">
-    <div v-for="a in registeredTopActions()" :key="a.id" class="flex items-center">
+  <div v-if="shown.length > 0" class="flex shrink-0 items-center gap-1.5">
+    <div v-for="a in shown" :key="a.id" class="flex items-center">
       <button
         type="button"
         :class="iconBtn"

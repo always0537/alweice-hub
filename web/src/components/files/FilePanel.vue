@@ -1,9 +1,9 @@
 <script setup lang="ts">
-// What the files panel holds (PRD-37 C5): the bar at its top, a notice when the machine cannot
-// be read or the root cannot be opened, the tree, the one part that scrolls, and the bottom
-// (PRD-38: bars added by later parts, the result of a change). The notices sit outside the tree:
-// one coming or going changes the tree's height, never its scroll position. The questions about
-// name conflicts are asked from here too.
+// One file list of the files panel (PRD-37 C5, PRD-43): the bar at its top, a notice when the
+// machine cannot be read or the root cannot be opened, the tree, the one part that scrolls, and
+// the list's own bottom (PRD-38: the selection bar). The notices sit outside the tree: one coming
+// or going changes the tree's height, never its scroll position. What is not of one list is in
+// FilesArea.
 //
 // Another machine offline or with a Hub that does not match keeps the tree read before, greyed
 // (decision 34); one whose Hub has no file routes says to update it in Machines (decision 19).
@@ -18,17 +18,18 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { filesSupport, type StatItem } from '../../files/api'
-import { panelReady, panelState, toggleExpanded } from '../../files/panel'
+import { panelReady } from '../../files/panel'
+import { MAIN, type Pane, providePane, toggleExpanded } from '../../files/panes'
 import { transfersView } from '../../files/transfersView'
-import { trashView } from '../../files/trashView'
+import { trashOpen } from '../../files/trashView'
 import { joinPath, parentOf, pathKey } from '../../files/path'
 import { watchStat, type WatchChange } from '../../files/watch'
 import {
+  folderOf,
   loadFolder,
   MACHINE_CODES,
   refreshFolder,
   rowsOf,
-  treeState,
   type FolderState,
 } from '../../files/tree'
 import { machineOf, machinesState } from '../../machines'
@@ -42,23 +43,23 @@ import {
   type UpdatePlan,
 } from '../../update'
 import UpdateConfirm from '../dialogs/UpdateConfirm.vue'
-import ConflictDialog from './ConflictDialog.vue'
 import FileTree from './FileTree.vue'
-import JobQuestions from './JobQuestions.vue'
 import PanelBar from './PanelBar.vue'
 import PanelFooter from './PanelFooter.vue'
 import TransfersView from './TransfersView.vue'
 import TrashView from './TrashView.vue'
 
-const loc = computed(() => panelState.location)
+const { pane } = defineProps<{ pane: Pane }>()
+providePane(pane)
+
+const loc = computed(() => pane.location)
 const machine = computed(() => loc.value?.machine ?? 'local')
 const view = computed(() => (machine.value === 'local' ? null : machineOf(machine.value)))
 const name = computed(() => view.value?.name ?? machine.value)
 
 const root = computed(() => {
   const l = loc.value
-  if (!l || treeState.machine !== l.machine) return undefined
-  return treeState.folders.get(pathKey(l.machine, l.root))
+  return l ? folderOf(l.machine, l.root) : undefined
 })
 const rootCode = computed(() => (root.value?.status === 'error' ? root.value.code : null))
 const hasTree = computed(() => root.value?.status === 'ready')
@@ -129,9 +130,6 @@ function retry() {
   const l = loc.value
   if (l) void loadFolder(l.machine, l.root)
 }
-
-const folderOf = (m: MachineId, path: string): FolderState | undefined =>
-  treeState.machine === m ? treeState.folders.get(pathKey(m, path)) : undefined
 
 /** The root and every open folder read, each once: what is watched. */
 const watched = computed(() => {
@@ -226,7 +224,7 @@ function forgetGone(m: MachineId, path: string) {
   for (const e of l.expanded) {
     const parent = parentOf(m, e)
     if (parent === null || pathKey(m, parent) !== key || there.has(pathKey(m, e))) continue
-    if (panelState.location?.expanded.includes(e)) toggleExpanded(e)
+    if (pane.location?.expanded.includes(e)) toggleExpanded(pane, e)
   }
 }
 
@@ -239,8 +237,10 @@ watch(
   },
 )
 
+/** The transfers are drawn once, in the main list. */
+const transfersShown = computed(() => pane.id === MAIN && transfersView.open)
 /** Recently deleted or the transfers in the tree's place. */
-const covered = computed(() => trashView.open || transfersView.open)
+const covered = computed(() => trashOpen(pane.id) || transfersShown.value)
 
 const notePlace = 'shrink-0 border-b border-line px-3 py-2 text-[12.5px]'
 const smallBtn =
@@ -316,7 +316,7 @@ const smallBtn =
       </button>
     </div>
     <p
-      v-if="loc === null && !transfersView.open"
+      v-if="loc === null && !transfersShown"
       class="p-3 text-[13px] text-muted"
       data-test="tree-loading"
     >
@@ -329,11 +329,9 @@ const smallBtn =
       :machine="machine"
       :stale="stale && hasTree"
     />
-    <TrashView v-if="trashView.open && loc !== null" :machine="machine" />
-    <TransfersView v-if="transfersView.open" />
-    <PanelFooter />
-    <JobQuestions />
-    <ConflictDialog />
+    <TrashView v-if="trashOpen(pane.id) && loc !== null" :machine="machine" />
+    <TransfersView v-if="transfersShown" />
+    <PanelFooter scope="pane" />
     <UpdateConfirm v-if="asking" :plan="asking" @close="asking = null" />
   </div>
 </template>

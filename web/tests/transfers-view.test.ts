@@ -5,12 +5,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { lockState } from '../src/lock'
 import { session } from '../src/session'
-import { panelState } from '../src/files/panel'
+import { panes } from '../src/files/panes'
 import { resetTree } from '../src/files/tree'
 import { hideNotice } from '../src/files/notice'
 import { transferPlanning, type Transfer, transfers } from '../src/files/transfers'
 import { transfersView } from '../src/files/transfersView'
-import { trashView } from '../src/files/trashView'
+import { trashOpen } from '../src/files/trashView'
 import { ui } from '../src/ui'
 import {
   closeRightPanel,
@@ -143,7 +143,7 @@ describe('the Transfers button (V1)', () => {
     await panelWith()
     await router.push('/m/m1/sessions/S9')
     await settle()
-    expect(panelState.location?.machine).toBe('m1')
+    expect(panes.main.location?.machine).toBe('m1')
     expect(button().attributes()).not.toHaveProperty('disabled')
 
     await machineEvent('machine.state', { id: 'm1', state: 'offline' })
@@ -158,7 +158,7 @@ describe('the Transfers button (V1)', () => {
     signedIn()
     answer('GET /api/sessions', 'pending')
     await openPanel()
-    expect(panelState.location).toBe(null)
+    expect(panes.main.location).toBe(null)
     expect(button().text()).toBe('Transfers')
     await openList()
     expect(byTest('transfers').exists()).toBe(true)
@@ -196,13 +196,13 @@ describe('opening the list and going back (V2)', () => {
     await settle()
     await wrapper.get('[data-test=place-trash]').trigger('click')
     await settle()
-    expect(trashView.open).toBe(true)
+    expect(trashOpen('main')).toBe(true)
     expect(transfersView.open).toBe(false)
     expect(byTest('transfers').exists()).toBe(false)
     expect(byTest('trash').exists()).toBe(true)
 
     await openList()
-    expect(trashView.open).toBe(false)
+    expect(trashOpen('main')).toBe(false)
     expect(byTest('trash').exists()).toBe(false)
     expect(byTest('transfers').exists()).toBe(true)
   })
@@ -212,7 +212,7 @@ describe('opening the list and going back (V2)', () => {
     await openList()
     await router.push('/m/m1/sessions/S9')
     await settle()
-    expect(panelState.location?.machine).toBe('m1')
+    expect(panes.main.location?.machine).toBe('m1')
     expect(byTest('transfers').exists()).toBe(true)
   })
 
@@ -237,7 +237,7 @@ describe('opening the list and going back (V2)', () => {
     await openList()
     await wrapper.get('[data-test=panel-up]').trigger('click')
     await settle()
-    expect(panelState.location?.root).toBe('/w')
+    expect(panes.main.location?.root).toBe('/w')
     expect(transfersView.open).toBe(false)
 
     // Go, with a folder typed.
@@ -245,7 +245,7 @@ describe('opening the list and going back (V2)', () => {
     await wrapper.get('[data-test=panel-path]').setValue('/w/p')
     await wrapper.get('[data-test=panel-go]').trigger('click')
     await settle()
-    expect(panelState.location?.root).toBe('/w/p')
+    expect(panes.main.location?.root).toBe('/w/p')
     expect(transfersView.open).toBe(false)
 
     // A drive of a machine with more than one.
@@ -253,7 +253,7 @@ describe('opening the list and going back (V2)', () => {
     await settle()
     await wrapper.get('[data-test=panel-up]').trigger('click')
     await settle()
-    expect(panelState.location?.root).toBe('/')
+    expect(panes.main.location?.root).toBe('/')
     await openList()
     await wrapper.get('[data-test=panel-drive]').trigger('click')
     await settle()
@@ -269,13 +269,13 @@ describe('opening the list and going back (V2)', () => {
 
     // Another machine picked.
     await openList()
-    await wrapper.get('#panel-machine').trigger('click')
+    await wrapper.get('[data-test=panel-machine] button').trigger('click')
     const option = wrapper
-      .findAll('#panel-machine-list li[role=option]')
+      .findAll('[data-test=panel-machine] li[role=option]')
       .find((o) => o.text().includes('linux-41'))!
     await option.trigger('mousedown')
     await settle()
-    expect(panelState.location?.machine).toBe('m1')
+    expect(panes.main.location?.machine).toBe('m1')
     expect(transfersView.open).toBe(false)
   })
 

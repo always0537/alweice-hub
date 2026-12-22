@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import { iconPaths } from '../src/components/ui/icons'
 import { downloadUrl, type DirEntry } from '../src/files/api'
-import { panelState, reveal, setMachine, setRoot } from '../src/files/panel'
+import { panelState, panes, reveal, setMachine, setRoot } from '../src/files/panes'
 import { resetTree } from '../src/files/tree'
 import { texts } from '../src/texts'
 import { ui } from '../src/ui'
@@ -181,7 +181,7 @@ async function menuItemOf(path: string, label: string) {
   if (!item) throw new Error(`no menu item ${label}`)
   return item
 }
-const where = () => panelState.location
+const where = () => panes.main.location
 const listed = (key: string) => calls.filter((c) => `${c.method} ${c.path}` === key).length
 const pathField = () => wrapper.get('[data-test=panel-path]')
 
@@ -204,8 +204,8 @@ describe('the machine list (V11)', () => {
     answer(LIST('/w/p'), P)
     await openPanel()
     await hello()
-    const options = () => wrapper.findAll('#panel-machine-list li[role=option]')
-    await wrapper.get('#panel-machine').trigger('click')
+    const options = () => wrapper.findAll('[data-test=panel-machine] li[role=option]')
+    await wrapper.get('[data-test=panel-machine] button').trigger('click')
     expect(options().map((o) => o.findAll('span span').map((s) => s.text()))).toEqual([
       ['This computer'],
       ['box', 'Connected'],
@@ -222,7 +222,7 @@ describe('the machine list (V11)', () => {
     expect(where()?.machine).toBe('local')
 
     await machineEvent('machine.removed', { id: 'm3', name: 'three' })
-    await wrapper.get('#panel-machine').trigger('click')
+    await wrapper.get('[data-test=panel-machine] button').trigger('click')
     expect(options().map((o) => o.findAll('span span')[0]!.text())).toEqual([
       'This computer',
       'box',
@@ -235,7 +235,7 @@ describe('the machine list (V11)', () => {
     expect(where()).toEqual({ machine: 'm1', root: '~', expanded: [] })
     await settle()
     expect(listed(LIST('~', 0, 'm1'))).toBe(1)
-    expect(wrapper.get('#panel-machine').text()).toBe('box')
+    expect(wrapper.get('[data-test=panel-machine] button').text()).toBe('box')
   })
 })
 
@@ -292,7 +292,7 @@ describe('the tree (V12, V16, V18)', () => {
     await settle()
     expect(byTest('tree-empty').text()).toBe('This folder is empty.')
 
-    setRoot('/w/p/e')
+    setRoot(panes.main, '/w/p/e')
     await settle()
     expect(rows()).toHaveLength(0)
     expect(byTest('tree-empty').text()).toBe('This folder is empty.')
@@ -364,7 +364,7 @@ describe('late answers (V9)', () => {
     answer(LIST('/b'), page('/b', [file('b.txt')]))
     answer(STAT, start('/b'))
     await openPanel()
-    setRoot('/b')
+    setRoot(panes.main, '/b')
     await settle()
     slow.give(page('/a', [file('a.txt')]))
     await settle()
@@ -378,8 +378,8 @@ describe('late answers (V9)', () => {
     answer(LIST('~', 0, 'm1'), page('/home/r', [file('r.txt')], { parent: '/home' }))
     answer(REMOTE_STAT, start('/home/r'))
     await openPanel()
-    await wrapper.get('#panel-machine').trigger('click')
-    await wrapper.findAll('#panel-machine-list li[role=option]')[1]!.trigger('mousedown')
+    await wrapper.get('[data-test=panel-machine] button').trigger('click')
+    await wrapper.findAll('[data-test=panel-machine] li[role=option]')[1]!.trigger('mousedown')
     await settle()
     slow.give(P)
     await settle()
@@ -625,7 +625,7 @@ describe('a home folder read on Retry', () => {
     answer(LIST('/home', 0, 'm1'), page('/home', [dir('r')], { parent: '/' }))
     answer(REMOTE_STAT, start('/r/x'))
     await openPanel('/m/m1/sessions/S9')
-    setMachine('m1')
+    setMachine(panes.main, 'm1')
     await settle()
     await wrapper.get('[data-test=panel-retry]').trigger('click')
     await settle()
@@ -1010,8 +1010,8 @@ describe("what a machine's state shows (V24, V26)", () => {
     outside('panel-outdated')
     expect(byTest('panel-update').exists()).toBe(false)
     expect(calls.some((c) => c.path.includes('/files/list'))).toBe(false)
-    await wrapper.get('#panel-machine').trigger('click')
-    const box = wrapper.findAll('#panel-machine-list li[role=option]')[1]!
+    await wrapper.get('[data-test=panel-machine] button').trigger('click')
+    const box = wrapper.findAll('[data-test=panel-machine] li[role=option]')[1]!
     expect(box.attributes('aria-disabled')).toBe(undefined)
   })
 
@@ -1029,7 +1029,7 @@ describe("what a machine's state shows (V24, V26)", () => {
     expect(byTest('panel-offline').text()).toBe('box is offline.')
     outside('panel-offline')
     expect(calls.some((c) => c.path.includes('/files/list'))).toBe(false)
-    expect(wrapper.get('#panel-machine').text()).toBe('box')
+    expect(wrapper.get('[data-test=panel-machine] button').text()).toBe('box')
   })
 
   it('a root error sits outside the tree too', async () => {
@@ -1195,8 +1195,8 @@ describe('offline (V23, V26)', () => {
 
     // Another machine can be picked while one is offline.
     await machineState('offline')
-    await wrapper.get('#panel-machine').trigger('click')
-    await wrapper.findAll('#panel-machine-list li[role=option]')[0]!.trigger('mousedown')
+    await wrapper.get('[data-test=panel-machine] button').trigger('click')
+    await wrapper.findAll('[data-test=panel-machine] li[role=option]')[0]!.trigger('mousedown')
     await settle()
     expect(where()?.machine).toBe('local')
     expect(byTest('panel-offline').exists()).toBe(false)

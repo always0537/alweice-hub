@@ -19,7 +19,7 @@ import { texts } from '../texts'
 import { BATCH_BYTES, batchBy, bodyBytes, filesSupport, timeoutOf } from './api'
 import { askConflicts } from './conflicts'
 import { notify } from './notice'
-import { retargetRoots } from './panel'
+import { retargetRoots } from './panes'
 
 export type { Lock } from './api'
 

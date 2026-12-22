@@ -3,13 +3,13 @@
 // type over, and the drives of a machine with more than one. A typed path that is a file opens
 // it and makes its folder the root (decision 33); one that cannot be opened says why (`fail`)
 // and leaves the panel where it was.
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { ApiError, Unreachable } from '../../api'
 import { listDir, statPaths } from '../../files/api'
-import { goUp, moveCount, panelState, reveal, setMachine, setRoot } from '../../files/panel'
-import { parentOf, pathKey } from '../../files/path'
+import { goUp, reveal, setMachine, setRoot, usePane } from '../../files/panes'
+import { parentOf } from '../../files/path'
 import { closeTransfers } from '../../files/transfersView'
-import { treeState } from '../../files/tree'
+import { folderOf } from '../../files/tree'
 import { machinesState, machineOf } from '../../machines'
 import { texts } from '../../texts'
 import { openFile } from '../../workspace/tabs'
@@ -22,7 +22,8 @@ import TransfersButton from './TransfersButton.vue'
 
 const emit = defineEmits<{ fail: [message: string | null] }>()
 
-const loc = computed(() => panelState.location)
+const pane = usePane()
+const loc = computed(() => pane.location)
 const machine = computed(() => loc.value?.machine ?? 'local')
 
 const options = computed<SelectOption[]>(() =>
@@ -47,26 +48,25 @@ const picked = computed({
   set: (id: string) => {
     if (id !== machine.value || !loc.value) {
       closeTransfers()
-      setMachine(id)
+      setMachine(pane, id)
     }
   },
 })
 
 function goUpTo(parent: string) {
   closeTransfers()
-  goUp(parent)
+  goUp(pane, parent)
 }
 
 function pickDrive(r: string) {
   closeTransfers()
-  setRoot(r, false)
+  setRoot(pane, r, false)
 }
 
 /** The root as read: its folder, or an error reading it. */
 const root = computed(() => {
   const l = loc.value
-  if (!l || treeState.machine !== l.machine) return undefined
-  return treeState.folders.get(pathKey(l.machine, l.root))
+  return l ? folderOf(l.machine, l.root) : undefined
 })
 
 /** One level up from the root: as the machine says, or worked out when the root cannot be read. */
@@ -86,12 +86,12 @@ const drives = computed(() =>
 const typed = ref(loc.value?.root ?? '')
 // Moved, the field shows the new root. The root read as the machine spells it (`~` becoming the
 // home folder) is no move: it replaces only the root shown, not what is being typed.
-let shownAt = moveCount()
+let shownAt = pane.moves
 watch(
   () => loc.value && `${loc.value.machine}\u0000${loc.value.root}`,
   (_, before) => {
-    const moved = moveCount() !== shownAt
-    shownAt = moveCount()
+    const moved = pane.moves !== shownAt
+    shownAt = pane.moves
     const was = before?.split('\u0000')[1]
     if (moved || typed.value === was) typed.value = loc.value?.root ?? ''
   },
@@ -107,22 +107,22 @@ async function go() {
   if (!text || !l) return
   const m = l.machine
   const mine = ++generation
-  const moves = moveCount()
-  const stale = () => mine !== generation || moveCount() !== moves
+  const moves = pane.moves
+  const stale = () => mine !== generation || pane.moves !== moves
   try {
     const [item] = await statPaths(m, [text])
     if (stale() || !item) return
     if (item.kind === 'dir') {
       emit('fail', null)
       closeTransfers()
-      setRoot(item.path)
+      setRoot(pane, item.path)
       return
     }
     if (item.kind === 'file') {
       emit('fail', null)
       closeTransfers()
-      setRoot(parentOf(m, item.path) ?? item.path)
-      reveal(m, item.path)
+      setRoot(pane, parentOf(m, item.path) ?? item.path)
+      reveal(m, item.path, pane.id)
       openFile(m, item.path)
       return
     }
@@ -131,7 +131,7 @@ async function go() {
     if (stale()) return
     emit('fail', null)
     closeTransfers()
-    setRoot(page.path)
+    setRoot(pane, page.path)
   } catch (e) {
     if (stale()) return
     // Can't reach the core: the app says so.
@@ -140,6 +140,10 @@ async function go() {
   }
 }
 
+const uid = useId()
+const machineId = `panel-machine-${uid}`
+const pathId = `panel-path-${uid}`
+
 const iconBtn =
   'inline-grid size-8 shrink-0 place-items-center rounded-lg border border-line text-muted enabled:hover:bg-sunken enabled:hover:text-fg disabled:opacity-40'
 </script>
@@ -147,12 +151,12 @@ const iconBtn =
 <template>
   <div class="flex shrink-0 flex-col gap-2 border-b border-line p-2">
     <div class="flex min-w-0 items-center gap-1.5">
-      <span id="panel-machine-label" class="sr-only">{{ texts.panelMachine }}</span>
-      <div class="min-w-0 flex-1">
+      <span :id="`${machineId}-label`" class="sr-only">{{ texts.panelMachine }}</span>
+      <div class="min-w-0 flex-1" data-test="panel-machine">
         <Select
-          id="panel-machine"
+          :id="machineId"
           v-model="picked"
-          labelledby="panel-machine-label"
+          :labelledby="`${machineId}-label`"
           icon="server"
           :options="options"
         />
@@ -173,9 +177,9 @@ const iconBtn =
       >
         <Icon name="arrowUp" :size="14" />
       </button>
-      <label class="sr-only" for="panel-path">{{ texts.folderCurrent }}</label>
+      <label class="sr-only" :for="pathId">{{ texts.folderCurrent }}</label>
       <input
-        id="panel-path"
+        :id="pathId"
         v-model="typed"
         class="h-8 min-w-0 flex-1 rounded-lg border border-line bg-bg px-2.5 font-mono text-[12.5px] text-fg focus:border-accent focus:outline-none"
         spellcheck="false"

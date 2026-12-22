@@ -8,7 +8,7 @@ import { computed, ref, useId, useTemplateRef } from 'vue'
 import { listRecentFolders, type MachineId, type RecentFolder } from '../../api'
 import { statPaths } from '../../files/api'
 import { filesManage } from '../../files/manage'
-import { setRoot } from '../../files/panel'
+import { setRoot, usePane } from '../../files/panes'
 import { baseName, parentOf } from '../../files/path'
 import { mergePlaces } from '../../files/places'
 import { closeTransfers } from '../../files/transfersView'
@@ -20,6 +20,7 @@ import { useAnchoredPopover } from '../ui/anchoredPopover'
 import Icon from '../ui/Icon.vue'
 
 const { machine } = defineProps<{ machine: MachineId }>()
+const pane = usePane()
 
 const panelId = `places-${useId()}`
 const buttonEl = useTemplateRef<HTMLButtonElement>('button')
@@ -79,9 +80,9 @@ function toggle() {
 
 function pick(path: string) {
   hide(true)
-  closeTrash()
+  closeTrash(pane.id)
   closeTransfers()
-  setRoot(path, false)
+  setRoot(pane, path, false)
 }
 
 /** Why Recently deleted cannot open; `null` when it can. */
@@ -100,7 +101,7 @@ function pickTrash() {
   hide(true)
   // Here rather than in `openTrash`: trashView.ts and transfersView.ts would import each other.
   closeTransfers()
-  openTrash()
+  openTrash(pane.id)
 }
 
 const item =

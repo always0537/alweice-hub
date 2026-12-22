@@ -1,6 +1,10 @@
 // The tree's extension point (PRD-38 I19, V1): actions registered by order, where each is offered,
 // what `run` is given, and dragging rows and dropping on folders.
+import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ref } from 'vue'
+import FilePanel from '../src/components/files/FilePanel.vue'
+import { panes } from '../src/files/panes'
 import { resetTree } from '../src/files/tree'
 import {
   clearSelection,
@@ -16,7 +20,7 @@ import {
   type RowAction,
 } from '../src/files/treeActions'
 import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
-import { answer, settle, useFakeCore, wrapper } from './harness'
+import { answer, router, settle, useFakeCore, wrapper } from './harness'
 import {
   dir,
   file,
@@ -26,6 +30,7 @@ import {
   openPanel,
   page,
   pick,
+  remote,
   rowOf,
   signedIn,
 } from './tree-helpers'
@@ -91,7 +96,7 @@ describe('registering actions (V1)', () => {
   it('offers an action only where `when` says, and a changing one only where it may change', () => {
     add(fake('fake-dirs', 25, { when: (r) => r.dir }))
     add(fake('fake-change', 26, { mutates: true }))
-    const ctx = contextOf('local', 'menu')
+    const ctx = contextOf('local', 'menu', 'main')
     const ids = (r: EntryRow) =>
       menuActionsFor([r], ctx)
         .map((a) => a.id)
@@ -105,7 +110,7 @@ describe('registering actions (V1)', () => {
     add(fake('fake-bar', 25, { bar: true }))
     add(fake('fake-menu', 26))
     add(fake('fake-files', 27, { bar: true, when: (r) => !r.dir }))
-    const ctx = contextOf('local', 'bar')
+    const ctx = contextOf('local', 'bar', 'main')
     const ids = (rs: EntryRow[]) =>
       menuActionsFor(rs, ctx)
         .map((a) => a.id)
@@ -115,7 +120,7 @@ describe('registering actions (V1)', () => {
   })
 
   it('a folder takes items as its entry says; the root as its page says', () => {
-    const ctx = contextOf('local', 'menu')
+    const ctx = contextOf('local', 'menu', 'main')
     expect(ctx.canPutInto(row('/d', { dir: true, inside: false, lock: 'hub' }))).toBe(true)
     expect(ctx.canPutInto(row('/d', { dir: true, inside: true, lock: 'hub' }))).toBe(false)
     // An older remote Hub does not say.
@@ -187,12 +192,101 @@ describe('dragging and dropping (V1)', () => {
     drag(rowOf('/w/p/a.txt').element, 'dragstart')
     expect(seen.mock.calls[0]![0].map((r: EntryRow) => r.path)).toEqual(['/w/p/a.txt'])
 
-    setSelection('local', [row('/w/p/a.txt'), row('/w/p/b.txt')])
+    setSelection('local', [row('/w/p/a.txt'), row('/w/p/b.txt')], 'main')
     drag(rowOf('/w/p/b.txt').element, 'dragstart')
     expect(seen.mock.calls[1]![0].map((r: EntryRow) => r.path)).toEqual([
       '/w/p/a.txt',
       '/w/p/b.txt',
     ])
+  })
+})
+
+describe('what a drop would do (PRD-43 I4)', () => {
+  async function tree(lock: 'inside' | null = null) {
+    signedIn()
+    answer(
+      LIST('/w/p'),
+      page('/w/p', [dir('d'), dir('h', { inside: true }), file('a.txt')], { parent: '/w', lock }),
+    )
+    await openPanel()
+  }
+  /** A drag event as the browser gives it: `dropEffect` `none` until someone says. */
+  const drag = (path: string, type: string) => {
+    const e = new Event(type, { bubbles: true, cancelable: true })
+    const dataTransfer = { types: [], dropEffect: 'none' }
+    Object.assign(e, { dataTransfer })
+    rowOf(path).element.dispatchEvent(e)
+    return { prevented: e.defaultPrevented, dropEffect: dataTransfer.dropEffect }
+  }
+
+  it('is what the pointer says; `null` takes no drop', async () => {
+    await tree()
+    const drop = vi.fn()
+    const effect = vi.fn((target: { folder: string }) =>
+      target.folder === '/w/p/d' ? ('copy' as const) : null,
+    )
+    undo.push(onDropOnFolder({ accepts: () => true, effect, drop }))
+    expect(drag('/w/p/d', 'dragover')).toEqual({ prevented: true, dropEffect: 'copy' })
+    expect(effect).toHaveBeenLastCalledWith(
+      { machine: 'local', folder: '/w/p/d' },
+      expect.anything(),
+    )
+    expect(drag('/w/p/a.txt', 'dragover')).toEqual({ prevented: false, dropEffect: 'none' })
+    await settle()
+    expect(wrapper.get('[data-test=tree]').attributes('data-drop')).toBe(undefined)
+    expect(drag('/w/p/a.txt', 'drop').prevented).toBe(false)
+    expect(drop).not.toHaveBeenCalled()
+    drag('/w/p/d', 'drop')
+    expect(drop).toHaveBeenCalledTimes(1)
+  })
+
+  it('is left to the browser by a handler that does not say', async () => {
+    await tree()
+    undo.push(onDropOnFolder({ accepts: () => true, drop: vi.fn() }))
+    expect(drag('/w/p/d', 'dragover')).toEqual({ prevented: true, dropEffect: 'none' })
+  })
+
+  it('is not asked where nothing can be put', async () => {
+    await tree('inside')
+    const effect = vi.fn(() => 'move' as const)
+    undo.push(onDropOnFolder({ accepts: () => true, effect, drop: vi.fn() }))
+    expect(drag('/w/p/h', 'dragover').prevented).toBe(false)
+    expect(drag('/w/p/a.txt', 'dragover').prevented).toBe(false)
+    expect(effect).not.toHaveBeenCalled()
+  })
+})
+
+describe('rows dragged from another list (PRD-43 I4)', () => {
+  it("come with that list's machine, not the main one's", async () => {
+    remote()
+    answer(LIST('/w/p'), page('/w/p', [file('a.txt')], { parent: '/w' }))
+    answer(LIST('/r/x', 0, 'm1'), page('/r/x', [file('r.txt')], { parent: '/r' }))
+    await openPanel()
+    panes.extra.push({
+      id: 'p1',
+      location: { machine: 'm1', root: '/r/x', expanded: [] },
+      scrollTop: 0,
+      moves: 0,
+    })
+    const second = mount(FilePanel, {
+      props: { pane: panes.extra[0]! },
+      global: { plugins: [router] },
+      attachTo: document.body,
+    })
+    undo.push(() => {
+      second.unmount()
+      panes.extra = []
+    })
+    await settle()
+    const seen = vi.fn()
+    undo.push(onRowDrag(seen))
+    const setData = vi.fn()
+    const e = new Event('dragstart', { bubbles: true, cancelable: true })
+    Object.assign(e, { dataTransfer: { setData } })
+    second.get('[data-test=tree-row][data-path="/r/x/r.txt"]').element.dispatchEvent(e)
+    expect(seen).toHaveBeenCalledWith([expect.objectContaining({ path: '/r/x/r.txt' })], e, 'm1')
+    // Paste keeps it with the paths dragged.
+    expect(JSON.parse(setData.mock.calls[0]![1])).toEqual({ machine: 'm1', paths: ['/r/x/r.txt'] })
   })
 })
 
@@ -218,6 +312,7 @@ describe('where actions show (V1)', () => {
     expect(rows.map((r: EntryRow) => r.path)).toEqual(['/w/p/a.txt', '/w/p/b.txt'])
     expect(ctx.machine).toBe('local')
     expect(ctx.where).toBe('bar')
+    expect(ctx.pane).toBe('main')
 
     // From the menu of a row selected: all of them; of one not selected: that one.
     await openMenu('/w/p/b.txt')
@@ -247,9 +342,35 @@ describe('the menu and the top of the panel (V1)', () => {
     await pick('Fake')
     const [rows, ctx] = run.mock.calls[0]!
     expect(rows.map((r: EntryRow) => r.path)).toEqual(['/w/p/a.txt'])
-    expect(ctx).toMatchObject({ machine: 'local', where: 'menu' })
+    expect(ctx).toMatchObject({ machine: 'local', pane: 'main', where: 'menu' })
     await openMenu('/w/p/d')
     expect(items()).not.toContain('Fake')
+  })
+
+  it('a top button with `when` is there only while it says so', async () => {
+    const wanted = ref(false)
+    const when = vi.fn(() => wanted.value)
+    const top = { label: () => 'Top', icon: 'plus', order: 40, run: vi.fn() }
+    undo.push(registerTopAction({ ...top, id: 'fake-when', mutates: false, when }))
+    undo.push(registerTopAction({ ...top, id: 'fake-mutates', mutates: true, when: () => true }))
+    signedIn()
+    answer(LIST('/w/p'), page('/w/p', [], { parent: '/w', lock: 'inside' }))
+    await openPanel()
+    const ids = () =>
+      wrapper.findAll('[data-test=panel-action]').map((b) => b.attributes('data-action'))
+    expect(ids()).toEqual(['upload', 'new-folder', 'fake-mutates'])
+    expect(when).toHaveBeenLastCalledWith({ machine: 'local', root: '/w/p', pane: 'main' })
+    wanted.value = true
+    await settle()
+    expect(ids()).toContain('fake-when')
+    const button = (id: string) =>
+      wrapper.get(`[data-test=panel-action][data-action=${id}]`).attributes('disabled')
+    expect(button('fake-when')).toBe(undefined)
+    // The root takes nothing: one that changes files is there, and cannot be pressed.
+    expect(button('fake-mutates')).toBe('')
+    wanted.value = false
+    await settle()
+    expect(ids()).not.toContain('fake-when')
   })
 
   it('a top button; one with more has an arrow listing them, one with none has none', async () => {
@@ -287,7 +408,7 @@ describe('the menu and the top of the panel (V1)', () => {
     const top = wrapper.get('[data-test=panel-action][data-action=fake-top]')
     expect(top.attributes('data-tip')).toBe('Fake top')
     await top.trigger('click')
-    expect(run).toHaveBeenCalledWith({ machine: 'local', root: '/w/p' })
+    expect(run).toHaveBeenCalledWith({ machine: 'local', root: '/w/p', pane: 'main' })
 
     const arrows = wrapper.findAll('[data-test=panel-action-more]')
     expect(arrows.map((a) => a.attributes('data-action'))).toEqual(['upload-more', 'fake-top-more'])
@@ -298,6 +419,6 @@ describe('the menu and the top of the panel (V1)', () => {
     const listed = wrapper.findAll('[data-test=panel-action-menu]')[1]!.findAll('[role=menuitem]')
     expect(listed.map((i) => i.text())).toEqual(['One', 'Two'])
     await listed[1]!.trigger('click')
-    expect(second).toHaveBeenCalledWith({ machine: 'local', root: '/w/p' })
+    expect(second).toHaveBeenCalledWith({ machine: 'local', root: '/w/p', pane: 'main' })
   })
 })

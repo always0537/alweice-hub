@@ -3,17 +3,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import {
-  goUp,
   PANEL_KEY,
   PANEL_LAST_KEY,
   PANEL_MAX,
-  panelState,
-  reveal,
-  setRoot,
   showFolder,
-  toggleExpanded,
   type PanelLocation,
 } from '../src/files/panel'
+import { goUp, panelState, panes, reveal, setRoot, toggleExpanded } from '../src/files/panes'
 import { pathKey } from '../src/files/path'
 import { resetTree, treeState } from '../src/files/tree'
 import { lockNow, lockState } from '../src/lock'
@@ -143,7 +139,7 @@ const loc = (root: string, expanded: string[] = [], machine = 'local'): PanelLoc
   root,
   expanded,
 })
-const where = () => panelState.location
+const where = () => panes.main.location
 const saved = (storage: Storage, key: string) =>
   JSON.parse(storage.getItem(key) ?? 'null') as Record<string, PanelLocation> | null
 const keep = (storage: Storage, key: string, map: unknown) =>
@@ -208,8 +204,8 @@ describe('each conversation keeps its place (V2)', () => {
   it('moving between conversations, closing the panel and loading the page again', async () => {
     signedInWith([S1, S2])
     await open('/sessions/S1')
-    setRoot('/w/p/src')
-    toggleExpanded('/w/p/src/a')
+    setRoot(panes.main, '/w/p/src')
+    toggleExpanded(panes.main, '/w/p/src/a')
     await go('/sessions/S2')
     expect(panelState.owner).toBe('local/S2')
     expect(where()).toEqual(loc('/w/q'))
@@ -231,10 +227,10 @@ describe('each conversation keeps its place (V2)', () => {
   it('closing a folder closes every folder open inside it', async () => {
     signedInWith([S1])
     await open('/sessions/S1')
-    toggleExpanded('/w/p/a')
-    toggleExpanded('/w/p/a/b')
-    toggleExpanded('/w/p/c')
-    toggleExpanded('/w/p/a')
+    toggleExpanded(panes.main, '/w/p/a')
+    toggleExpanded(panes.main, '/w/p/a/b')
+    toggleExpanded(panes.main, '/w/p/c')
+    toggleExpanded(panes.main, '/w/p/a')
     expect(where()!.expanded).toEqual(['/w/p/c'])
   })
 })
@@ -244,7 +240,7 @@ describe('a file tab (V3, V7)', () => {
     answer('POST /api/files/link', { status: 200, body: { code: 'c1' } })
     signedInWith([S1])
     await open('/sessions/S1')
-    setRoot('/w/p/src')
+    setRoot(panes.main, '/w/p/src')
     openFile('local', '/w/p/a.md')
     await settle()
     expect(activeTab.value?.kind).toBe('file')
@@ -295,7 +291,7 @@ describe('a file tab (V3, V7)', () => {
     expect(activeTab.value?.kind).toBe('file')
     expect(panelState.owner).toBe(null)
     expect(where()).toEqual(loc('~'))
-    setRoot('/w')
+    setRoot(panes.main, '/w')
     expect(sessionStorage.getItem(PANEL_KEY)).toBe(null)
   })
 })
@@ -307,7 +303,7 @@ describe('what is kept (V4)', () => {
     const first = { 'local/S1': loc('/w/p') }
     expect(saved(sessionStorage, PANEL_KEY)).toEqual(first)
     expect(saved(localStorage, PANEL_LAST_KEY)).toEqual(first)
-    toggleExpanded('/w/p/a')
+    toggleExpanded(panes.main, '/w/p/a')
     const now = { 'local/S1': loc('/w/p', ['/w/p/a']) }
     expect(saved(sessionStorage, PANEL_KEY)).toEqual(now)
     expect(saved(localStorage, PANEL_LAST_KEY)).toEqual(now)
@@ -366,7 +362,7 @@ describe('signing out (V5)', () => {
     answer('POST /api/auth/logout', { status: 204 })
     signedInWith([S1])
     await open('/sessions/S1')
-    setRoot('/w/p/src')
+    setRoot(panes.main, '/w/p/src')
     await wrapper.get('[data-test=sign-out]').trigger('click')
     await settle()
     expect(sessionStorage.getItem(PANEL_KEY)).toBe(null)
@@ -393,7 +389,7 @@ describe('signing out (V5)', () => {
     })
     signedInWith([S1])
     await open('/sessions/S1')
-    setRoot('/w/p/src')
+    setRoot(panes.main, '/w/p/src')
     await wrapper.get('[data-test=sign-out]').trigger('click')
     await settle()
     expect(sessionStorage.getItem(PANEL_KEY)).toBe(null)
@@ -406,8 +402,8 @@ describe('showFolder (V6)', () => {
   it('opens the panel there and keeps it for the conversation', async () => {
     signedInWith([S1], [m1])
     await open('/sessions/S1')
-    toggleExpanded('/w/docs/a')
-    toggleExpanded('/w/p/b')
+    toggleExpanded(panes.main, '/w/docs/a')
+    toggleExpanded(panes.main, '/w/p/b')
     expect(rightPanel.open).toBe(false)
     showFolder('local', '/w/docs')
     expect(rightPanel.open).toBe(true)
@@ -433,8 +429,8 @@ describe('locking (V25)', () => {
     answer('POST /api/unlock', { status: 204 })
     signedInWith([S1])
     await open('/sessions/S1')
-    setRoot('/w/p/src')
-    toggleExpanded('/w/p/src/a')
+    setRoot(panes.main, '/w/p/src')
+    toggleExpanded(panes.main, '/w/p/src/a')
     openRightPanel()
     await settle()
     const root = pathKey('local', '/w/p/src')
@@ -458,11 +454,11 @@ describe('the root and the folders open (V30)', () => {
     keep(sessionStorage, PANEL_KEY, { 'local/S1': loc('/w/p', ['/a', '/a/b', '/w']) })
     signedInWith([S1])
     await open('/sessions/S1')
-    goUp('/')
+    goUp(panes.main, '/')
     expect(where()).toEqual(loc('/', ['/a', '/a/b', '/w', '/w/p']))
-    toggleExpanded('/wx')
-    toggleExpanded('/w/a')
-    setRoot('/w')
+    toggleExpanded(panes.main, '/wx')
+    toggleExpanded(panes.main, '/w/a')
+    setRoot(panes.main, '/w')
     expect(where()!.expanded).toEqual(['/w/p', '/w/a'])
   })
 
@@ -474,10 +470,10 @@ describe('the root and the folders open (V30)', () => {
     keep(sessionStorage, PANEL_KEY, { 'local/S1': loc('C:\\w', ['C:\\a', 'D:\\x']) })
     signedInWith([S1])
     await open('/sessions/S1')
-    goUp('C:\\')
+    goUp(panes.main, 'C:\\')
     expect(where()).toEqual(loc('C:\\', ['C:\\a', 'C:\\w']))
-    toggleExpanded('c:/A/b')
-    setRoot('C:\\a')
+    toggleExpanded(panes.main, 'c:/A/b')
+    setRoot(panes.main, 'C:\\a')
     expect(where()!.expanded).toEqual(['c:/A/b'])
   })
 
@@ -485,7 +481,7 @@ describe('the root and the folders open (V30)', () => {
     keep(sessionStorage, PANEL_KEY, { 'local/S1': loc('/', ['/w\\a', '/wx', '/w/b']) })
     signedInWith([S1])
     await open('/sessions/S1')
-    setRoot('/w')
+    setRoot(panes.main, '/w')
     expect(where()!.expanded).toEqual(['/w\\a', '/w/b'])
   })
 })

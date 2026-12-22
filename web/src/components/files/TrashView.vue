@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Recently deleted (PRD-38 C8): machine `machine`'s trash, in the files panel in place of the
+// Recently deleted (PRD-38 C8): machine `machine`'s trash, in a file list in place of its
 // tree, newest first as the core lists it. Rows of a fixed height, only those in view drawn, so a
 // trash of thousands scrolls as one of ten. Read again whenever the machine says its trash
 // changed (another window, another device); the first row fully in view then stays where it is on
@@ -30,6 +30,7 @@ import {
   restoreAsking,
   type TrashItem,
 } from '../../files/manage'
+import { usePane } from '../../files/panes'
 import { parentOf } from '../../files/path'
 import { closeTrash, focusBefore } from '../../files/trashView'
 import { machineOf } from '../../machines'
@@ -39,6 +40,7 @@ import Icon from '../ui/Icon.vue'
 import Modal from '../ui/Modal.vue'
 
 const { machine } = defineProps<{ machine: MachineId }>()
+const pane = usePane()
 
 const ROW_HEIGHT = 52
 const OVERSCAN = 10
@@ -231,10 +233,10 @@ const question = computed(() => {
 /** Back to the tree, the focus where it was before (or on the tree's own row). */
 async function back() {
   const panel = titleEl.value?.closest('[data-test=file-panel]')
-  closeTrash()
+  closeTrash(pane.id)
   await nextTick()
   const to =
-    focusBefore() ??
+    focusBefore(pane.id) ??
     panel?.querySelector<HTMLElement>('[data-test=tree] [data-test=tree-item][tabindex="0"]')
   to?.focus()
 }

@@ -1,9 +1,9 @@
 <script setup lang="ts">
-// The bar at the bottom of the files panel while items are selected (PRD-38 C6a): how many, the
+// The bar at the bottom of a file list while its items are selected (PRD-38 C6a): how many, the
 // actions on the bar that can be done on every one of them, and ✕ to clear the selection (and
 // leave touch's selection mode). An action that fails says why here until the next one.
 import { computed } from 'vue'
-import { panelState } from '../../files/panel'
+import { usePane } from '../../files/panes'
 import {
   actionError,
   barActionsFor,
@@ -17,10 +17,13 @@ import {
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
 
-const machine = computed(() => panelState.location?.machine ?? null)
-const rows = computed(() => (machine.value === null ? [] : selectedRows(machine.value)))
-const shown = computed(() => rows.value.length > 0 || selectMode())
-const ctx = computed(() => (machine.value === null ? null : contextOf(machine.value, 'bar')))
+const pane = usePane()
+const machine = computed(() => pane.location?.machine ?? null)
+const rows = computed(() => (machine.value === null ? [] : selectedRows(machine.value, pane.id)))
+const shown = computed(() => rows.value.length > 0 || selectMode(pane.id))
+const ctx = computed(() =>
+  machine.value === null ? null : contextOf(machine.value, 'bar', pane.id),
+)
 const actions = computed(() => (ctx.value ? barActionsFor(rows.value, ctx.value) : []))
 
 const hrefOf = (a: RowAction) => (ctx.value ? a.href?.(rows.value, ctx.value) : undefined)

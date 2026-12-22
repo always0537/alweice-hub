@@ -211,7 +211,7 @@ describe('the folder menu (V1)', () => {
       lock: null,
       inside: false,
     }
-    const ctx = contextOf('m1', 'menu')
+    const ctx = contextOf('m1', 'menu', 'main')
     const ids = menuActionsFor([d], ctx).map((a) => a.id)
     expect(ids).not.toContain('upload-here')
     expect(ids).not.toContain('upload-folder-here')

@@ -11,11 +11,12 @@ import type { MachineId } from '../../api'
 import { filesSupport } from '../../files/api'
 import { isCut } from '../../files/clipboard'
 import { filesManage } from '../../files/manage'
-import { panelReady, panelState, toggleExpanded } from '../../files/panel'
+import { panelReady } from '../../files/panel'
+import { MAIN, panelState, toggleExpanded, usePane } from '../../files/panes'
 import { parentOf, pathKey } from '../../files/path'
-import { loadFolder, loadMore, treeState, type TreeRow } from '../../files/tree'
+import { folderOf, loadFolder, loadMore, type TreeRow } from '../../files/tree'
 import {
-  clearSelection,
+  clearSelectionIn,
   contextOf,
   dropHandlerFor,
   rowsDraggable,
@@ -41,6 +42,8 @@ const { rows: given, machine, stale } = defineProps<{
   stale: boolean
 }>()
 
+const pane = usePane()
+
 /** Where a new folder's name is typed: the first row of the folder it goes in. */
 type InputRow = { kind: 'input'; key: string; folder: string; depth: number }
 type Row = TreeRow | InputRow
@@ -53,9 +56,9 @@ const isEntry = (r: Row | undefined): r is EntryRow => r?.kind === 'entry'
  */
 const rows = computed<Row[]>(() => {
   const e = treeEdit.edit
-  if (e?.kind !== 'new' || e.machine !== machine || treeState.machine !== machine) return given
+  if (e?.kind !== 'new' || e.pane !== pane.id || e.machine !== machine) return given
   const key = pathKey(machine, e.folder)
-  if (treeState.folders.get(key)?.status !== 'ready') return given
+  if (folderOf(machine, e.folder)?.status !== 'ready') return given
   let at = 0
   let depth = 0
   if (!e.root) {
@@ -109,6 +112,7 @@ function scrollTo(top: number) {
 
 function onScroll() {
   scrollTop.value = treeEl.value?.scrollTop ?? 0
+  pane.scrollTop = scrollTop.value
 }
 
 /** Scrolls just enough for row `i` to be in view. */
@@ -150,7 +154,7 @@ function onFocusOut(e: FocusEvent) {
 /** The focus is in the tree but on nothing (its row taken away): onto the row with the focus. */
 function refocus() {
   if (!focused.value || treeEl.value?.contains(document.activeElement)) return
-  if (menu.value?.openKey || treeEdit.focus) return
+  if (menu.value?.openKey || treeEdit.focus?.pane === pane.id) return
   const c = current.value
   if (c >= 0) moveTo(c)
 }
@@ -226,7 +230,7 @@ const drawn = computed(() => {
 /** The row a name is typed in: a new folder's, or the one renamed; -1 for none. */
 const editAt = computed(() => {
   const e = treeEdit.edit
-  if (!e || e.machine !== machine) return -1
+  if (!e || e.pane !== pane.id || e.machine !== machine) return -1
   if (e.kind === 'new') return rows.value.findIndex((r) => r.kind === 'input')
   const key = pathKey(machine, e.path)
   return rows.value.findIndex((r) => r.key === key)
@@ -243,11 +247,11 @@ function activate(row: EntryRow) {
   if (stale) return
   menu.value?.close(false)
   focusOn(row, rows.value.indexOf(row))
-  if (row.dir) toggleExpanded(row.path)
+  if (row.dir) toggleExpanded(pane, row.path)
   else openFile(machine, row.path)
 }
 
-const selectedKeys = computed(() => new Set(selectedRows(machine).map((r) => r.key)))
+const selectedKeys = computed(() => new Set(selectedRows(machine, pane.id).map((r) => r.key)))
 
 /**
  * A row pressed: with Ctrl (Meta on a Mac) or Shift, or in touch's selection mode, it changes
@@ -256,14 +260,14 @@ const selectedKeys = computed(() => new Set(selectedRows(machine).map((r) => r.k
 function press(row: EntryRow, e: MouseEvent | KeyboardEvent) {
   if (stale) return
   const from = focusKey.value
-  if (e.shiftKey && !selectMode()) {
+  if (e.shiftKey && !selectMode(pane.id)) {
     menu.value?.close(false)
-    selectRange(machine, row, rows.value, from)
-  } else if (e.ctrlKey || e.metaKey || selectMode()) {
+    selectRange(machine, row, rows.value, from, pane.id)
+  } else if (e.ctrlKey || e.metaKey || selectMode(pane.id)) {
     menu.value?.close(false)
-    toggleSelected(machine, row)
+    toggleSelected(machine, row, pane.id)
   } else {
-    clearSelection()
+    clearSelectionIn(pane.id)
     activate(row)
     return
   }
@@ -310,14 +314,14 @@ function onKey(e: KeyboardEvent) {
       break
     case 'ArrowRight':
       if (row.dir && !row.expanded) {
-        if (!stale) toggleExpanded(row.path)
+        if (!stale) toggleExpanded(pane, row.path)
       } else if (row.dir && rows.value[i + 1]?.depth === row.depth + 1) {
         to = nextEntry(i, 1)
       }
       break
     case 'ArrowLeft':
       if (row.dir && row.expanded) {
-        if (!stale) toggleExpanded(row.path)
+        if (!stale) toggleExpanded(pane, row.path)
       } else {
         for (let j = i - 1; j >= 0; j--) {
           const r = rows.value[j]
@@ -354,7 +358,7 @@ function onKey(e: KeyboardEvent) {
 
 /** Tries again what failed: the next page of a folder read, else the folder. */
 function retry(folder: string) {
-  const state = treeState.folders.get(pathKey(machine, folder))
+  const state = folderOf(machine, folder)
   if (state?.status === 'ready') void loadMore(machine, folder)
   else void loadFolder(machine, folder)
 }
@@ -365,10 +369,10 @@ const canRead = () => !stale && panelReady() && filesSupport(machine) === 'ok'
 watch(
   () => rows.value,
   () => {
-    if (!canRead() || treeState.machine !== machine) return
+    if (!canRead()) return
     for (const r of rows.value) {
       if (r.kind !== 'loading' || r.depth === 0) continue
-      if (!treeState.folders.has(pathKey(machine, r.folder))) void loadFolder(machine, r.folder)
+      if (folderOf(machine, r.folder) === undefined) void loadFolder(machine, r.folder)
     }
   },
   { immediate: true },
@@ -385,7 +389,7 @@ watch(
     for (let i = first; i < last; i++) {
       const r = rows.value[i]
       if (r?.kind !== 'more') continue
-      const state = treeState.folders.get(pathKey(machine, r.folder))
+      const state = folderOf(machine, r.folder)
       if (!state || askedMore.has(state)) continue
       askedMore.add(state)
       void loadMore(machine, r.folder)
@@ -409,7 +413,7 @@ watch(
 )
 
 watch(
-  () => panelState.location && `${panelState.location.machine}\u0000${panelState.location.root}`,
+  () => pane.location && `${pane.location.machine}\u0000${pane.location.root}`,
   () => {
     scrollTo(0)
     focusKey.value = null
@@ -418,19 +422,20 @@ watch(
   },
 )
 
-// A file marked comes into view once its row is there; not again as rows come above it.
+/** The file marked, when this list is the one that scrolls to it. */
+const toShow = computed(() => {
+  const r = panelState.revealed
+  return r !== null && (r.scrollIn ?? MAIN) === pane.id ? r : null
+})
+// It comes into view once its row is there; not again as rows come above it.
 const revealedAt = computed(() =>
   revealedKey.value === null ? -1 : rows.value.findIndex((r) => r.key === revealedKey.value),
 )
-watch(
-  () => `${revealedKey.value}\u0000${revealedAt.value >= 0}`,
-  () => {
-    if (revealedAt.value >= 0) bringIntoView(revealedAt.value)
-  },
-)
-onMounted(() => {
-  if (revealedAt.value >= 0) bringIntoView(revealedAt.value)
-})
+function showRevealed() {
+  if (toShow.value !== null && revealedAt.value >= 0) bringIntoView(revealedAt.value)
+}
+watch([toShow, () => revealedAt.value >= 0], showRevealed)
+onMounted(showRevealed)
 
 const actionShown = () =>
   touchPrimary()
@@ -447,12 +452,12 @@ const draggable = computed(() => canChange.value && rowsDraggable())
 
 /** The rows an action on `row` is for: every one selected when it is, else itself. */
 function targetRows(row: EntryRow): EntryRow[] {
-  const chosen = selectedRows(machine)
+  const chosen = selectedRows(machine, pane.id)
   return chosen.some((r) => r.key === row.key) ? chosen : [row]
 }
 
 function onDragStart(row: EntryRow, e: DragEvent) {
-  startRowDrag(targetRows(row), e)
+  startRowDrag(targetRows(row), e, machine)
 }
 
 /** The key of the folder a drop would go in, for its look; the root's key for the root. */
@@ -463,7 +468,7 @@ const dropKey = ref<string | null>(null)
  * folder a file row is in, the root anywhere else in the tree.
  */
 function dropFolderOf(e: DragEvent): { path: string; row: EntryRow | null } | null {
-  const loc = panelState.location
+  const loc = pane.location
   if (!loc || loc.machine !== machine) return null
   const el = e.target instanceof Element ? e.target.closest('[data-test=tree-row]') : null
   const row = el ? rows.value[Number((el as HTMLElement).dataset.index)] : undefined
@@ -482,9 +487,12 @@ function dropAt(e: DragEvent) {
   const target = dropFolderOf(e)
   const handler = dropHandlerFor(e)
   if (!target || !handler) return null
-  const ctx = contextOf(machine, 'menu')
+  const ctx = contextOf(machine, 'menu', pane.id)
   const can = target.row ? ctx.canPutInto(target.row) : ctx.canPutInto({ path: target.path, root: true })
-  return can ? { target, handler } : null
+  if (!can) return null
+  const into = { machine, folder: target.path }
+  const effect = handler.effect?.(into, e)
+  return effect === null ? null : { into, handler, effect }
 }
 
 function onDragOver(e: DragEvent) {
@@ -494,7 +502,8 @@ function onDragOver(e: DragEvent) {
     return
   }
   e.preventDefault()
-  dropKey.value = pathKey(machine, at.target.path)
+  if (at.effect && e.dataTransfer) e.dataTransfer.dropEffect = at.effect
+  dropKey.value = pathKey(machine, at.into.folder)
 }
 
 function onDragLeave(e: DragEvent) {
@@ -507,7 +516,7 @@ function onDrop(e: DragEvent) {
   dropKey.value = null
   if (!at) return
   e.preventDefault()
-  at.handler.drop({ machine, folder: at.target.path }, e)
+  at.handler.drop(at.into, e)
 }
 
 // The row with the focus taken away (deleted): the focus goes on the row now in its place.
@@ -524,7 +533,7 @@ watch(
   () => [treeEdit.focus, rows.value] as const,
   () => {
     const f = treeEdit.focus
-    if (!f || f.machine !== machine) return
+    if (!f || f.pane !== pane.id || f.machine !== machine) return
     const at =
       f.path === null ? current.value : rows.value.findIndex((r) => r.key === pathKey(machine, f.path!))
     if (at < 0) return
@@ -569,7 +578,7 @@ function onMenuClosed(refocus: boolean) {
 }
 
 const rootDrop = computed(() => {
-  const loc = panelState.location
+  const loc = pane.location
   return loc !== null && dropKey.value !== null && dropKey.value === pathKey(machine, loc.root)
 })
 </script>
@@ -654,7 +663,7 @@ const rootDrop = computed(() => {
             @click="press(row, $event)"
           >
             <span
-              v-if="selectMode()"
+              v-if="selectMode(pane.id)"
               class="grid size-3 shrink-0 place-items-center rounded-[3px] border"
               :class="
                 selectedKeys.has(row.key)

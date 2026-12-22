@@ -5,9 +5,9 @@ import type { MachineView, Session } from '../src/api'
 import type { DirEntry } from '../src/files/api'
 import type { TrashItem } from '../src/files/manage'
 import { hideNotice } from '../src/files/notice'
-import { panelState, setMachine, setRoot, toggleExpanded } from '../src/files/panel'
+import { panes, setMachine, setRoot, toggleExpanded } from '../src/files/panes'
 import { resetTree } from '../src/files/tree'
-import { trashView } from '../src/files/trashView'
+import { trashOpen } from '../src/files/trashView'
 import { texts } from '../src/texts'
 import { closeRightPanel, openRightPanel, resetRightPanel } from '../src/workspace/layout'
 import {
@@ -204,17 +204,17 @@ describe('the way in and out (V1)', () => {
     await openPanel('/m/m1/sessions/S9')
     await hello()
     await openTrash()
-    expect(trashView.open).toBe(true)
-    setRoot('/w')
+    expect(trashOpen('main')).toBe(true)
+    setRoot(panes.main, '/w')
     await settle()
     expect(byTest('trash').exists()).toBe(false)
     expect(shown(tree().element)).toBe(true)
 
     await openTrash()
     expect(byTest('trash').exists()).toBe(true)
-    setMachine('local')
+    setMachine(panes.main, 'local')
     await settle()
-    expect(panelState.location?.machine).toBe('local')
+    expect(panes.main.location?.machine).toBe('local')
     expect(byTest('trash').exists()).toBe(false)
   })
 })
@@ -538,7 +538,7 @@ describe('the way out, more', () => {
     await openPlaces()
     await wrapper.get('[data-test=place-home]').trigger('click')
     await settle()
-    expect(panelState.location?.root).toBe('/w/p')
+    expect(panes.main.location?.root).toBe('/w/p')
     expect(byTest('trash').exists()).toBe(false)
   })
 
@@ -547,12 +547,12 @@ describe('the way out, more', () => {
     answer(TRASH(), trash())
     answer(LIST('/w/p/d'), page('/w/p/d', []))
     await openPanel()
-    toggleExpanded('/w/p/d')
+    toggleExpanded(panes.main, '/w/p/d')
     await settle()
     await openTrash()
-    toggleExpanded('/w/p/d')
+    toggleExpanded(panes.main, '/w/p/d')
     await settle()
-    expect(panelState.location?.expanded).toEqual([])
+    expect(panes.main.location?.expanded).toEqual([])
     expect(byTest('trash').exists()).toBe(true)
   })
 

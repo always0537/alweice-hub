@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import type { DirEntry } from '../src/files/api'
 import {
+  dropFoldersOutside,
+  folderOf,
   loadFolder,
   loadMore,
   refreshFolder,
@@ -131,15 +133,15 @@ describe('late answers (V9)', () => {
     expect(names('/a')).toEqual(['new'])
   })
 
-  it("an answer for another machine's folder is dropped", async () => {
+  it('an answer for a folder forgotten meanwhile is dropped', async () => {
     const slow = later()
     answer(list('/a'), slow.reply)
     answer(list('/b', 0, 'm1'), page('/b', [{ name: 'b', kind: 'file', hidden: false }]))
     const first = loadFolder('local', '/a')
     await loadFolder('m1', '/b')
+    dropFoldersOutside([{ machine: 'm1', root: '/b', expanded: [] }])
     slow.give(page('/a', [{ name: 'a', kind: 'file', hidden: false }]))
     expect(await first).toBe(null)
-    expect(treeState.machine).toBe('m1')
     expect(stateOf('/a')).toBe(undefined)
     expect(stateOf('/b', 'm1')).toMatchObject({ status: 'ready' })
   })
@@ -152,6 +154,49 @@ describe('late answers (V9)', () => {
     slow.give(page('/a', []))
     expect(await first).toBe(null)
     expect(treeState.folders.size).toBe(0)
+  })
+})
+
+describe('several machines and lists (PRD-43)', () => {
+  const named = (name: string): DirEntry => ({ name, kind: 'file', hidden: false })
+  const namesOf = (m: string, path: string) => {
+    const s = folderOf(m, path)
+    return s?.status === 'ready' ? s.entries.map((e) => e.name) : null
+  }
+
+  it('keeps the same path of two machines apart, read again one at a time', async () => {
+    answer(list('/w'), page('/w', [named('here')]), page('/w', [named('here2')], { mtime: 2 }))
+    answer(list('/w', 0, 'm1'), page('/w', [named('there')]))
+    await loadFolder('local', '/w')
+    await loadFolder('m1', '/w')
+    expect(namesOf('local', '/w')).toEqual(['here'])
+    expect(namesOf('m1', '/w')).toEqual(['there'])
+    const there = folderOf('m1', '/w')
+    await refreshFolder('local', '/w')
+    expect(namesOf('local', '/w')).toEqual(['here2'])
+    expect(folderOf('m1', '/w')).toBe(there)
+    expect(calls.filter((c) => c.path.startsWith('/api/machines/m1/'))).toHaveLength(1)
+  })
+
+  it('forgets only what no list shows', async () => {
+    for (const p of ['/a', '/a/in', '/a/shut']) {
+      answer(list(p), page(p, []))
+      await loadFolder('local', p)
+    }
+    for (const p of ['/b', '/b/in', '/b/shut']) {
+      answer(list(p, 0, 'm1'), page(p, []))
+      await loadFolder('m1', p)
+    }
+    const a = { machine: 'local', root: '/a', expanded: ['/a/in'] }
+    const b = { machine: 'm1', root: '/b', expanded: ['/b/in'] }
+    const kept = () => [...treeState.folders.keys()].sort()
+    const keysOf = (m: string, ...paths: string[]) => paths.map((p) => pathKey(m, p))
+    dropFoldersOutside([a, b])
+    expect(kept()).toEqual([...keysOf('local', '/a', '/a/in'), ...keysOf('m1', '/b', '/b/in')])
+    const shown = folderOf('local', '/a')
+    dropFoldersOutside([a])
+    expect(kept()).toEqual(keysOf('local', '/a', '/a/in'))
+    expect(folderOf('local', '/a')).toBe(shown)
   })
 })
 
@@ -178,7 +223,7 @@ describe('errors', () => {
     answer(list('~'), page('/home/u', []))
     const read = await loadFolder('local', '~')
     expect(read?.path).toBe('/home/u')
-    rekeyFolder('~', '/home/u')
+    rekeyFolder('local', '~', '/home/u')
     expect(stateOf('~')).toBe(undefined)
     expect(stateOf('/home/u')).toMatchObject({ status: 'ready', path: '/home/u' })
     expect(listed('~')).toHaveLength(1)

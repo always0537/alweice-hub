@@ -9,7 +9,7 @@ import { clipboard, setClipboard } from './clipboard'
 import { addPanelFooter } from './footer'
 import { filesManage } from './manage'
 import { notify } from './notice'
-import { outermost, panelState } from './panel'
+import { outermost } from './panel'
 import { startPaste } from './pasteResults'
 import { baseName } from './path'
 import { filesTransfer, planAndStart } from './transfers'
@@ -26,9 +26,9 @@ import {
 // imported here so it is provided before any of them runs.
 import './workFolders'
 
-addPanelFooter('paste', 20, PasteProgress)
+addPanelFooter('paste', 20, PasteProgress, 'area')
 // With the panel's bottom, which shows also while Recently deleted hides the tree.
-addPanelFooter('work-folders-ask', 95, WorkFoldersAsk)
+addPanelFooter('work-folders-ask', 95, WorkFoldersAsk, 'area')
 
 function keep(op: 'copy' | 'move', rows: EntryRow[], ctx: RowContext) {
   setClipboard({ machine: ctx.machine, op, paths: rows.map((r) => r.path) })
@@ -153,10 +153,8 @@ registerRowAction({
  */
 const DRAGGED = 'application/x-alweice-paths'
 
-// The tree drags rows of the panel's machine.
-onRowDrag((rows, e) => {
-  const machine = panelState.location?.machine
-  if (!e.dataTransfer || rows.length === 0 || !machine) return
+onRowDrag((rows, e, machine) => {
+  if (!e.dataTransfer || rows.length === 0) return
   e.dataTransfer.setData(DRAGGED, JSON.stringify({ machine, paths: rows.map((r) => r.path) }))
   e.dataTransfer.effectAllowed = 'copyMove'
 })

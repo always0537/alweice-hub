@@ -17,7 +17,7 @@ import {
 } from './manage'
 import { notify, type NoticeItem } from './notice'
 import { baseName, joinPath, movedPath, parentOf, pathKey } from './path'
-import { refreshFolder, treeState } from './tree'
+import { folderOf, refreshFolder } from './tree'
 
 /** One item to upload, by its path under the folder it goes in (`/` between names). */
 export interface UploadEntry {
@@ -164,14 +164,14 @@ async function send(m: MachineId, s: Send, run: Running, onProgress: (loaded: nu
   }
 }
 
-/** Reads again the folders of machine `m` the upload put items in, as far as the tree shows them. */
+/** Reads again the folders of machine `m` the upload put items in, as far as a tree shows them. */
 function readAgain(m: MachineId, folders: string[]) {
   const seen = new Set<string>()
   for (const folder of folders) {
     const key = pathKey(m, folder)
     if (seen.has(key)) continue
     seen.add(key)
-    if (treeState.machine === m && treeState.folders.has(key)) void refreshFolder(m, folder)
+    if (folderOf(m, folder) !== undefined) void refreshFolder(m, folder)
   }
 }
 

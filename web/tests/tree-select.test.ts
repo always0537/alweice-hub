@@ -2,7 +2,7 @@
 // selection mode, the bar at the panel's bottom, and downloading the selection (V5–V7).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { downloadUrl } from '../src/files/api'
-import { setMachine } from '../src/files/panel'
+import { panes, setMachine } from '../src/files/panes'
 import { resetTree } from '../src/files/tree'
 import { clearSelection, selection, setSelection, type EntryRow } from '../src/files/treeActions'
 import { activeTab } from '../src/workspace/tabs'
@@ -57,7 +57,7 @@ const chosen = () =>
   wrapper
     .findAll('[data-test=tree-row][data-selected]')
     .map((r) => r.attributes('data-path'))
-const picked = () => selection('local').value
+const picked = () => selection('local', 'main').value
 const bar = () => byTest('selection-bar')
 const barButtons = () =>
   bar()
@@ -121,7 +121,7 @@ describe('with a mouse (V5)', () => {
     await click('/w/p/a', { ctrlKey: true })
     expect(picked()).toEqual(['/w/p/docs/x', '/w/p/a'])
     answer(LIST('~', 0, 'm1'), 'pending')
-    setMachine('m1')
+    setMachine(panes.main, 'm1')
     await settle()
     expect(picked()).toEqual([])
     expect(bar().exists()).toBe(false)
@@ -209,7 +209,7 @@ describe('downloading the selection (V7)', () => {
         inside: undefined,
       }),
     )
-    setSelection('local', many)
+    setSelection('local', many, 'main')
     await settle()
     await bar().get('[data-action=download]').trigger('click')
     await settle()
@@ -251,7 +251,7 @@ describe('downloading several from an older remote Hub (V4, V7)', () => {
         inside: undefined,
       }),
     )
-    setSelection('local', many)
+    setSelection('local', many, 'main')
     await settle()
     await openMenu('/w/p/a')
     await pick('Download')

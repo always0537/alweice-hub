@@ -4,14 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from '../src/api'
 import { fileTabEntry } from '../src/files/fileTabs'
 import { RETARGET_CHANNEL, retargetPath } from '../src/files/manage'
-import {
-  PANEL_KEY,
-  PANEL_LAST_KEY,
-  panelState,
-  setRoot,
-  toggleExpanded,
-  type PanelLocation,
-} from '../src/files/panel'
+import { PANEL_KEY, PANEL_LAST_KEY, type PanelLocation } from '../src/files/panel'
+import { panes, setRoot, toggleExpanded } from '../src/files/panes'
 import { pathKey } from '../src/files/path'
 import { resetTree, treeState } from '../src/files/tree'
 import { session as appSession } from '../src/session'
@@ -210,15 +204,15 @@ describe('panel places', () => {
     await router.push('/sessions/S1')
     await settle()
     openRightPanel()
-    setRoot('/w/a/sub')
-    toggleExpanded('/w/a/sub/k')
+    setRoot(panes.main, '/w/a/sub')
+    toggleExpanded(panes.main, '/w/a/sub/k')
     await settle()
-    expect(panelState.location).toEqual(loc('/w/a/sub', ['/w/a/sub/k']))
+    expect(panes.main.location).toEqual(loc('/w/a/sub', ['/w/a/sub/k']))
     expect(treeState.folders.get(pathKey('local', '/w/a/sub'))?.status).toBe('ready')
 
     await retargetPath('local', '/w/a', '/w/c')
     await settle()
-    expect(panelState.location).toEqual(loc('/w/c/sub', ['/w/c/sub/k']))
+    expect(panes.main.location).toEqual(loc('/w/c/sub', ['/w/c/sub/k']))
     expect(treeState.folders.has(pathKey('local', '/w/a/sub'))).toBe(false)
     const read = treeState.folders.get(pathKey('local', '/w/c/sub'))
     expect(read?.status === 'ready' && read.path).toBe('/w/c/sub')

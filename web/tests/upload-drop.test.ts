@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetConflicts } from '../src/files/conflicts'
 import { hideNotice } from '../src/files/notice'
-import { toggleExpanded } from '../src/files/panel'
+import { panes, toggleExpanded } from '../src/files/panes'
 import { resetTree } from '../src/files/tree'
 import { clearSelection } from '../src/files/treeActions'
 import { resetUploads } from '../src/files/uploads'
@@ -146,7 +146,7 @@ describe('dropped from the desktop (V9)', () => {
 
   it('on a file: the folder it is in; on empty space: the root', async () => {
     await tree()
-    toggleExpanded('/w/p/docs')
+    toggleExpanded(panes.main, '/w/p/docs')
     await settle()
     for (const el of [
       rowOf('/w/p/top.txt').element,
