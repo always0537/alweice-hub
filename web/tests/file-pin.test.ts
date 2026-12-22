@@ -13,8 +13,11 @@ import {
   toggleExpanded,
 } from '../src/files/panes'
 import { pinMain, pinned, unpinMain } from '../src/files/pin'
+import { PANES_KEY, PANES_LAST_KEY } from '../src/files/savedPanes'
 import { folderOf, resetTree } from '../src/files/tree'
-import { sessionsOf } from '../src/sessions'
+import { lockNow, lockState } from '../src/lock'
+import { resetSession } from '../src/session'
+import { resetSessions, sessionsOf } from '../src/sessions'
 import { closeRightPanel, openRightPanel, resetRightPanel } from '../src/workspace/layout'
 import { activeTab, closeTab, moveTab, openFile, tabKey, tabs, type Tab } from '../src/workspace/tabs'
 import {
@@ -480,5 +483,141 @@ describe('the button (V9)', () => {
     await settle()
     expect(where()).toEqual(loc('/w/p'))
     expect(pin().attributes()).not.toHaveProperty('aria-disabled')
+  })
+})
+
+/** The page loaded again: the storage stays, what the page knew goes. */
+async function reload(path: string) {
+  wrapper.unmount()
+  resetSession()
+  resetSessions()
+  signedInWith()
+  await open(path)
+}
+
+async function unlock() {
+  answer('POST /api/unlock', { status: 204 })
+  await wrapper.get('[data-test=lock-password]').setValue('pw')
+  await wrapper.get('[data-test=lock-screen] form').trigger('submit')
+  await settle()
+  expect(lockState.locked).toBe(false)
+}
+
+const saved = (location: PanelLocation | null) =>
+  JSON.stringify({ pinned: location, extra: [], active: 0 })
+
+describe('loaded again (V10)', () => {
+  it('pinned where it was, from the top; unpinned, where the conversation has it', async () => {
+    give(LIST('/w/x'), page('/w/x', [dir('a'), ...Array.from({ length: 200 }, (_, i) => file(`f${i}`))]))
+    await start()
+    setRoot(panes.main, '/w/p/src')
+    pinMain()
+    setRoot(panes.main, '/w/x')
+    toggleExpanded(panes.main, '/w/x/a')
+    await settle()
+    await scrollTree(840)
+    expect(panes.main.scrollTop).toBe(840)
+
+    await reload('/sessions/S1')
+    expect(pinned.value).toBe(true)
+    expect(where()).toEqual(loc('/w/x', ['/w/x/a']))
+    expect(panes.main.scrollTop).toBe(0)
+    expect(tree().scrollTop).toBe(0)
+    unpinMain()
+    expect(where()).toEqual(loc('/w/p/src'))
+    await reload('/sessions/S1')
+    expect(pinned.value).toBe(false)
+  })
+
+  it("on a file's tab, the current conversation is the nearest one's", async () => {
+    await start()
+    await openTab('/w/a.md')
+    await go('/sessions/S2')
+    pinMain()
+    setRoot(panes.main, '/w/x')
+    // S1, the file, S2: as near, the left one.
+    expect(tabs.value.map((t) => t.kind)).toEqual(['session', 'file', 'session'])
+    await openTab('/w/a.md')
+    await reload(router.currentRoute.value.fullPath)
+    expect(activeTab.value?.kind).toBe('file')
+    expect(where()).toEqual(loc('/w/x'))
+    expect(panelState.owner).toBe('local/S1')
+    unpinMain()
+    expect(where()).toEqual(loc('/w/p'))
+  })
+
+  it('pinned on a machine removed meanwhile: unpinned, where the conversation has it', async () => {
+    sessionStorage.setItem(PANES_KEY, saved(loc('/r/x', [], 'm1')))
+    signedInWith(LOCAL, [])
+    await open('/sessions/S1')
+    expect(pinned.value).toBe(false)
+    expect(where()).toEqual(loc('/w/p'))
+  })
+})
+
+describe('what is kept of it (V11, V12)', () => {
+  const both = () => [sessionStorage.getItem(PANES_KEY), localStorage.getItem(PANES_LAST_KEY)]
+
+  it('every change, in both storages', async () => {
+    await start()
+    expect(both()).toEqual([saved(null), null])
+    pinMain()
+    expect(both()).toEqual([saved(loc('/w/p')), saved(loc('/w/p'))])
+    toggleExpanded(panes.main, '/w/p/a')
+    expect(both()[1]).toBe(saved(loc('/w/p', ['/w/p/a'])))
+    retargetRoots('local', '/w/p', '/w/n')
+    expect(both()[0]).toBe(saved(loc('/w/n', ['/w/n/a'])))
+    setRoot(panes.main, '~')
+    await settle()
+    expect(both()[0]).toBe(saved(loc('/home/u')))
+    unpinMain()
+    expect(both()).toEqual([saved(null), saved(null)])
+  })
+
+  it('a new window starts from the last one; one with its own keeps its own', async () => {
+    localStorage.setItem(PANES_LAST_KEY, saved(loc('/w/last')))
+    await start()
+    expect(pinned.value).toBe(true)
+    expect(where()).toEqual(loc('/w/last'))
+
+    // Another window pinned elsewhere, then unpinned.
+    localStorage.setItem(PANES_LAST_KEY, saved(null))
+    await reload('/sessions/S1')
+    expect(where()).toEqual(loc('/w/last'))
+    unpinMain()
+    localStorage.setItem(PANES_LAST_KEY, saved(loc('/w/other')))
+    await reload('/sessions/S1')
+    expect(pinned.value).toBe(false)
+  })
+
+  it('signing out forgets it; locking does not', async () => {
+    answer('POST /api/auth/logout', { status: 204 })
+    await start()
+    pinMain()
+    setRoot(panes.main, '/w/x')
+    lockNow()
+    await settle()
+    await unlock()
+    expect(pinned.value).toBe(true)
+    expect(where()).toEqual(loc('/w/x'))
+
+    await wrapper.get('[data-test=sign-out]').trigger('click')
+    await settle()
+    expect(pinned.value).toBe(false)
+    expect(both()).toEqual([null, null])
+  })
+
+  it.each([
+    ['not JSON', 'not json'],
+    ['not an object', '5'],
+    ['nothing pinned', '{}'],
+    ['no folders open', JSON.stringify({ pinned: { machine: 'local', root: '/w/x' } })],
+    ['a root not text', JSON.stringify({ pinned: { machine: 'local', root: 5, expanded: [] } })],
+    ['a folder not text', JSON.stringify({ pinned: { machine: 'local', root: '/w', expanded: [1] } })],
+  ])('what cannot be read is not pinned: %s', async (_, text) => {
+    sessionStorage.setItem(PANES_KEY, text)
+    await start()
+    expect(pinned.value).toBe(false)
+    expect(where()).toEqual(loc('/w/p'))
   })
 })

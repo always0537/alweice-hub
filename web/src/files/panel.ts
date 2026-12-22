@@ -30,6 +30,7 @@ import {
 } from './panes'
 import { osOf, pathKey } from './path'
 import { pinned, setPinned } from './pin'
+import { asLocation, forgetPanes, readPanes, writePanes } from './savedPanes'
 import { dropFoldersOutside, folderOf, loadFolder, resetTree } from './tree'
 
 export type PanelLocation = { machine: MachineId; root: string; expanded: string[] }
@@ -56,16 +57,6 @@ let lastTab: Tab | null = null
 const ownerOf = (m: MachineId, id: string) => `${m}/${id}`
 const home = (m: MachineId = 'local'): PanelLocation => ({ machine: m, root: '~', expanded: [] })
 export const copyLocation = (loc: PanelLocation): PanelLocation => ({ ...loc, expanded: [...loc.expanded] })
-
-const isText = (x: unknown): x is string => typeof x === 'string'
-
-function asLocation(x: unknown): PanelLocation | null {
-  if (typeof x !== 'object' || x === null) return null
-  const l = x as Record<string, unknown>
-  if (!isText(l.machine) || !isText(l.root)) return null
-  if (!Array.isArray(l.expanded) || !l.expanded.every(isText)) return null
-  return { machine: l.machine, root: l.root, expanded: [...(l.expanded as string[])] }
-}
 
 function readRecords(): Record<string, PanelLocation> {
   let raw: string | null = null
@@ -312,6 +303,8 @@ const signedOut = () => session.phase === 'ready' && !session.signedIn
 function signOut(): void {
   forgetRecords()
   setPinned(false)
+  // After: unpinning is written as it happens.
+  forgetPanes()
   panelState.owner = null
   moveTo(panes.main, null)
   panes.extra = []
@@ -353,9 +346,12 @@ function rootsToSettle(): { pane: Pane; path: string }[] {
  */
 export function startFilePanel(): void {
   scope?.stop()
-  setPinned(false)
+  // Before the tab is followed, which would move a list not pinned.
+  const saved = readPanes()
+  setPinned(saved.pinned !== null)
+  panes.main.location = saved.pinned
+  panes.main.scrollTop = 0
   panelState.owner = null
-  panes.main.location = null
   panes.extra = []
   panelState.revealed = null
   pending = null
@@ -365,6 +361,11 @@ export function startFilePanel(): void {
   records = readRecords()
   scope = effectScope()
   scope.run(() => {
+    watch(
+      () => (pinned.value ? JSON.stringify(panes.main.location) : null),
+      () => writePanes({ pinned: pinned.value ? panes.main.location : null }),
+      { flush: 'sync' },
+    )
     watch(
       signedOut,
       (out) => {
@@ -407,6 +408,7 @@ export function startFilePanel(): void {
         if (pinned.value) leaveGoneMachine()
         else changeMain(home())
       },
+      { immediate: true },
     )
     // Locking forgets the folders read; unlocking reads them again where the panel was.
     watch(
