@@ -365,7 +365,7 @@ pub(crate) mod check {
     /// its own handle to it and keep it until it replaced itself with the program it runs, and
     /// running the script in that moment would fail, however it was written and closed. Written
     /// by a separate process, which starts nothing else, the file is never open in this one.
-    fn write_script(path: &Path, text: &str) -> io::Result<()> {
+    pub(super) fn write_script(path: &Path, text: &str) -> io::Result<()> {
         use std::io::Write;
         use std::process::Stdio;
         let mut child = Command::new("/bin/sh")
@@ -627,8 +627,7 @@ mod tests {
 
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         let p = dir.join(name);
-        fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&p, Permissions::from_mode(0o755)).unwrap();
+        check::write_script(&p, &format!("#!/bin/sh\n{body}\n")).unwrap();
         p
     }
 
