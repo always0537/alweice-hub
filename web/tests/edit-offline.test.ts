@@ -167,6 +167,27 @@ describe('the Hub back while a machine is still away', () => {
   })
 })
 
+describe('a choice made while the Hub cannot be reached', () => {
+  it('is not carried out later: what it was about did not show', async () => {
+    const [file, doc] = await opened('local')
+    const release = file.holdSaves()
+    typeAtEnd(doc, 'c')
+    file.remove()
+    await wait(1000)
+    file.failSaves('ITEM_GONE', 404)
+    session.phase = 'unreachable'
+    await arrive()
+    const chosen = [doc.saveAgain(), doc.convertToUtf8()]
+    session.phase = 'ready'
+    release()
+    await Promise.all(chosen)
+    await wait(1000)
+    expect(file.there).toBe(false)
+    expect(file.saves).toHaveLength(1)
+    expect(doc.notice).toEqual({ kind: 'deleted' })
+  })
+})
+
 describe('keeping mine without an answer', () => {
   it('written late, it is not taken for a change by others', async () => {
     const [file, doc] = await opened('local')

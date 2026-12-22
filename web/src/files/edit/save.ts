@@ -333,6 +333,7 @@ export async function keepMine(
   seen: string,
   convert = false,
 ): Promise<'saved' | 'stale' | 'failed'> {
+  if (unsaved(e) && !canWrite(e)) return 'failed'
   while (e.running) await e.running
   if (!isKept(e)) return 'failed'
   if (!unsaved(e)) return 'saved'
@@ -393,6 +394,7 @@ async function writeOver(
 }
 
 export async function useTheirs(e: Entry): Promise<void> {
+  if (!canWrite(e) || e.theirs === null) return
   while (e.running) await e.running
   if (!isKept(e) || !canWrite(e) || e.theirs === null) return
   await exclusive(e, async () => {
@@ -410,7 +412,12 @@ export async function useTheirs(e: Entry): Promise<void> {
   })
 }
 
+/** Whether the notice says so: not with nothing unsaved, nor while nothing can be reached. */
+const toldGone = (e: Entry) => e.gone && unsaved(e) && canWrite(e)
+
 export async function saveAgain(e: Entry, convert = false): Promise<void> {
+  // Only a file the user was told is gone, which may come about while this waits.
+  if (!toldGone(e)) return
   while (e.running) await e.running
   if (!isKept(e) || !unsaved(e) || !e.gone || !canWrite(e)) return
   await exclusive(e, async () => {
@@ -423,8 +430,13 @@ export async function saveAgain(e: Entry, convert = false): Promise<void> {
 }
 
 export async function convertToUtf8(e: Entry): Promise<void> {
+  if (!canWrite(e)) return
+  const gone = toldGone(e)
+  const seen = e.doc.theirsHash
   while (e.running) await e.running
   if (!isKept(e) || !canWrite(e)) return
+  // Found out while this waited: the user has not seen it, so has not decided about it.
+  if ((e.gone && !gone) || (e.theirs !== null && e.theirs !== seen)) return
   if (unsaved(e) && e.gone) return saveAgain(e, true)
   if (unsaved(e) && e.theirs !== null) {
     await keepMine(e, e.theirs, true)

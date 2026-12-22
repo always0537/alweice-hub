@@ -211,6 +211,67 @@ describe('choosing more than once', () => {
   })
 })
 
+describe('a choice made before the page knew better', () => {
+  /** 😀 cannot be saved, and what was typed after it is on its way. */
+  async function saving() {
+    await opened('ab', { encoding: 'big5' })
+    typeAtEnd(doc, '😀')
+    await pause()
+    expect(doc.notice?.kind).toBe('unencodable')
+    typeAtEnd(doc, 'c')
+    const release = file.holdSaves()
+    await pause()
+    return release
+  }
+
+  it('saveAgain with nothing unsaved is not about what is typed after it', async () => {
+    await opened('ab')
+    file.remove()
+    await heard()
+    const release = file.holdReads()
+    const reading = doc.reopenWith('big5')
+    await arrive()
+    const done = doc.saveAgain()
+    typeAtEnd(doc, 'c')
+    release()
+    await Promise.all([reading, done])
+    await pause()
+    expect(file.there).toBe(false)
+    expect(doc.notice).toEqual({ kind: 'deleted' })
+  })
+
+  it('converting does not write over what others wrote meanwhile', async () => {
+    const release = await saving()
+    const done = doc.convertToUtf8()
+    file.set('theirs')
+    release()
+    await done
+    await pause()
+    expect(file).toMatchObject({ text: 'theirs', encoding: 'big5' })
+    expect(doc).toMatchObject({ ...stuckOn({ kind: 'changed' }), theirsHash: file.hash })
+    // Now that it is seen, it is for the user to say.
+    await doc.convertToUtf8()
+    expect(file).toMatchObject({ text: 'ab😀c', encoding: 'utf-8' })
+  })
+
+  for (const [name, choose] of [
+    ['converting', () => doc.convertToUtf8()],
+    ['saveAgain', () => doc.saveAgain()],
+  ] as const) {
+    it(`${name} does not make a file again that was deleted meanwhile`, async () => {
+      const release = await saving()
+      const done = choose()
+      file.remove()
+      release()
+      await done
+      await pause()
+      expect(file.there).toBe(false)
+      expect(file.saves).toHaveLength(2)
+      expect(doc.notice).toEqual({ kind: 'deleted' })
+    })
+  }
+})
+
 describe('using theirs', () => {
   it('theirs is what the disk has', async () => {
     await conflict('theirs')
