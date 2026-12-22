@@ -3,7 +3,7 @@
 // sideways, Transfers and New panel stay beside them. There with the main list alone too, as those
 // two have no other place there. Closing a list is on its own top, not here, where it would be
 // pressed by mistake.
-import { computed, onMounted, useTemplateRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
 import { activePane, scrollToShow, showTab } from '../../files/extraPanes'
 import { paneNames } from '../../files/paneNames'
 import { allPanes, type PaneId } from '../../files/panes'
@@ -26,7 +26,13 @@ function keepInView() {
   const tab = tabOf(activePane.value)
   if (tab && stripEl.value) scrollToShow(tab, stripEl.value)
 }
-onMounted(keepInView)
+// Its width too: Transfers beside it grows and shrinks with its count.
+const resizes = new ResizeObserver(keepInView)
+onMounted(() => {
+  keepInView()
+  if (stripEl.value) resizes.observe(stripEl.value)
+})
+onBeforeUnmount(() => resizes.disconnect())
 // The names too: a list moved to another folder has a wider or narrower tab.
 watch(() => [activePane.value, ...tabs.value.map((t) => t.name)].join('\u0000'), keepInView, {
   flush: 'post',
