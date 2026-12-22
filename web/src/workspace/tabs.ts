@@ -24,6 +24,7 @@ import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
 import { Unreachable, type MachineId } from '../api'
 import { setKeptConversations } from '../conversations'
 import { encodeFileLink, resolveFileLink } from '../files/api'
+import { retargetEdits } from '../files/edit/edits'
 import { retargetFileTabs } from '../files/fileTabs'
 import { baseName, movedPath, parentOf, pathKey } from '../files/path'
 import { showGoneAt } from '../gone'
@@ -489,6 +490,7 @@ export async function retargetFiles(m: MachineId, from: string, to: string): Pro
     return
   }
   retargetFileTabs(m, from, to)
+  retargetEdits(m, from, to)
   const moved = new Map<string, Tab & { kind: 'file' }>()
   const oldCodes = new Map<string, string>()
   moving.forEach(({ tab, path }, i) => {

@@ -15,6 +15,7 @@ import { stopWaiting } from '../src/localUpdate'
 import { resetLock } from '../src/lock'
 import { resetNotifications } from '../src/notifications'
 import { resetSessions } from '../src/sessions'
+import { resetEdits } from '../src/files/edit/edits'
 import { resetTransfers } from '../src/files/transfers'
 import { hideToast } from '../src/toast'
 import { closeDialog, setDrawer, setRightDrawer } from '../src/ui'
@@ -645,6 +646,7 @@ export function useFakeCore() {
     resetSessions()
     // One list for the page: a test that read it must not hand it to the next.
     resetTransfers()
+    resetEdits()
     vi.unstubAllGlobals()
   })
 }

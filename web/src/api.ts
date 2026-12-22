@@ -44,6 +44,8 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** What the error is about, when the core names it: for `UNENCODABLE`, the character. */
+    readonly detail?: string,
   ) {
     super(message)
   }
@@ -86,13 +88,16 @@ export function onLocked(handler: () => void): void {
   lockedHandler = handler
 }
 
-/** The core's error body `{"error":{"code","message"}}`, or `null` when there is none. */
+/** The core's error in `body`, `{"error":{"code","message"}}`, or `null` when it is none. */
+function apiErrorIn(status: number, body: any): ApiError | null {
+  const { code, message, detail } = body?.error ?? {}
+  if (typeof code !== 'string' || typeof message !== 'string') return null
+  return new ApiError(status, code, message, typeof detail === 'string' ? detail : undefined)
+}
+
 async function errorBody(res: Response): Promise<ApiError | null> {
   try {
-    const body = await res.json()
-    const { code, message } = body.error
-    if (typeof code !== 'string' || typeof message !== 'string') return null
-    return new ApiError(res.status, code, message)
+    return apiErrorIn(res.status, await res.json())
   } catch {
     return null
   }
@@ -164,6 +169,11 @@ export function reloadForProxy(): void {
   page.reload()
 }
 
+const UPLOAD_HEADERS = {
+  'Content-Type': 'application/octet-stream',
+  'X-Alweice-Upload': '1',
+}
+
 /**
  * One API call. Non-GET requests always carry `Content-Type: application/json`, also without a
  * body: the core refuses anything else. No answer within `timeoutMs` counts as unreachable.
@@ -174,7 +184,8 @@ export function reloadForProxy(): void {
  * this machine (a rename that failed, a full disk: the reason is shown, not "Can't reach").
  * `noTimeout`: `timeoutMs` is not used and the call waits as long as the core takes (planning a
  * transfer walks every file). A huge `timeoutMs` would not do: browsers fire a timer longer than
- * 2³¹−1 ms at once.
+ * 2³¹−1 ms at once. `raw`: `body` is a string and goes as it is, as an upload does: the core
+ * takes a body that is not `application/json` only with `X-Alweice-Upload` (its CSRF check).
  */
 export async function request(
   method: string,
@@ -187,12 +198,14 @@ export async function request(
     machine = 'local',
     apiErrors = false,
     noTimeout = false,
+    raw = false,
   }: {
     keepalive?: boolean
     quiet?: boolean
     machine?: MachineId
     apiErrors?: boolean
     noTimeout?: boolean
+    raw?: boolean
   } = {},
 ): Promise<Response> {
   const controller = new AbortController()
@@ -207,7 +220,10 @@ export async function request(
     signal: controller.signal,
   }
   if (keepalive) init.keepalive = true
-  if (method !== 'GET') {
+  if (raw) {
+    Object.assign(headers, UPLOAD_HEADERS)
+    init.body = body as string
+  } else if (method !== 'GET') {
     headers['Content-Type'] = 'application/json'
     if (body !== undefined) init.body = JSON.stringify(body)
   }
@@ -264,6 +280,86 @@ export function reactToApiError(err: ApiError): void {
     session.passwordSet = false
     session.signedIn = false
   }
+}
+
+/** An XMLHttpRequest that ended without an answer: the connection failed, or it took too long. */
+export class NoAnswer extends Error {}
+/** An XMLHttpRequest stopped by its `abort`. */
+export class Aborted extends Error {}
+
+/**
+ * PUTs `body` to `path` of machine `m` as an upload; `done` gives the answer's JSON. For what
+ * `request` cannot do: say how much was sent (`onProgress`), and wait for as long as something
+ * goes on. `idleMs`: that long without upload progress, or without an answer once all is sent,
+ * is `NoAnswer`; without it nothing limits the time. An error answer is an ApiError, after
+ * `reactToApiError`. `proxied`: an answer of a sign-in proxy is dealt with as `request` does.
+ */
+export function putByXhr(
+  m: MachineId,
+  path: string,
+  body: File | string | null,
+  {
+    onProgress,
+    idleMs,
+    proxied = false,
+  }: { onProgress?: (loaded: number) => void; idleMs?: number; proxied?: boolean } = {},
+): { done: Promise<unknown>; abort(): void } {
+  const xhr = new XMLHttpRequest()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const done = new Promise<unknown>((resolve, reject) => {
+    const stopped = () => {
+      clearTimeout(timer)
+      reject(new NoAnswer())
+    }
+    const wait = () => {
+      if (idleMs === undefined) return
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        // First: `abort` below would count as the caller's.
+        stopped()
+        xhr.abort()
+      }, idleMs)
+    }
+    xhr.onload = () => {
+      clearTimeout(timer)
+      let err: ApiError | null = null
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText))
+        } catch {
+          reject(new ApiError(xhr.status, '', xhr.statusText))
+        }
+        return
+      }
+      try {
+        err = apiErrorIn(xhr.status, JSON.parse(xhr.responseText))
+      } catch {
+        // No error body: the status says what is known.
+      }
+      if (proxied && !err && (xhr.status === 401 || xhr.status === 403)) {
+        return reject(proxySignIn())
+      }
+      err ??= new ApiError(xhr.status, '', xhr.statusText)
+      reactToApiError(err)
+      reject(err)
+    }
+    xhr.onerror = stopped
+    xhr.ontimeout = stopped
+    xhr.onabort = () => {
+      clearTimeout(timer)
+      reject(new Aborted())
+    }
+    xhr.upload.onprogress = (e) => {
+      wait()
+      onProgress?.(e.loaded)
+    }
+    wait()
+  })
+  xhr.open('PUT', machinePath(m, path))
+  for (const [name, value] of Object.entries(UPLOAD_HEADERS)) xhr.setRequestHeader(name, value)
+  xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest')
+  xhr.send(body)
+  return { done, abort: () => xhr.abort() }
 }
 
 /** `quiet`: failing to reach the core only throws `Unreachable` (for the lock screen's reads). */
