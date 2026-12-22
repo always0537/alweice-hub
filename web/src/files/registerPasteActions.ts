@@ -4,7 +4,6 @@
 import { ApiError, type MachineId, Unreachable } from '../api'
 import PasteProgress from '../components/files/PasteProgress.vue'
 import WorkFoldersAsk from '../components/files/WorkFoldersAsk.vue'
-import { machineOf } from '../machines'
 import { texts } from '../texts'
 import { type Clip, clipboard, setClipboard } from './clipboard'
 import { type Dragged, dragSource, endDragging, startDragging } from './dragging'
@@ -14,7 +13,7 @@ import { notify } from './notice'
 import { outermost } from './panel'
 import { startPaste } from './pasteResults'
 import { baseName } from './path'
-import { filesTransfer, nameOf, planAndStart } from './transfers'
+import { filesTransfer, noTransferText, planAndStart } from './transfers'
 import {
   clearSelection,
   confirmWorkFolders,
@@ -196,17 +195,15 @@ function draggedIn(e: DragEvent): Dragged | null {
   return paths.every((p): p is string => typeof p === 'string') ? { machine, paths } : null
 }
 
-/** The one of `machines` that cannot be an end of a transfer now; `undefined` when all can. */
-const cannotTransfer = (...machines: MachineId[]) =>
-  machines.find((m) => filesTransfer(m) !== 'ok')
-
-/** Why machine `m` cannot be an end of a transfer now. */
-function transferError(m: MachineId): ApiError {
-  if (filesTransfer(m) === 'offline') {
-    return new ApiError(0, 'MACHINE_UNAVAILABLE', texts.filesOffline(nameOf(m)))
+/** Why one of `machines` cannot be an end of a transfer now; `null` when all can. */
+function transferError(...machines: MachineId[]): ApiError | null {
+  for (const m of machines) {
+    const why = filesTransfer(m)
+    if (why === 'ok') continue
+    const code = why === 'offline' ? 'MACHINE_UNAVAILABLE' : 'MACHINE_OUTDATED'
+    return new ApiError(0, code, noTransferText(m, why))
   }
-  const version = machineOf(m)?.remoteVersion ?? texts.versionUnknown
-  return new ApiError(0, 'MACHINE_OUTDATED', texts.transferOutdated(nameOf(m), version))
+  return null
 }
 
 // On its own machine moved, or copied with Ctrl (PRD-38 decision 9); to another machine always
@@ -217,7 +214,7 @@ onDropOnFolder({
     const from = dragSource()?.machine
     // From another window, which machine's is not known before the drop: anything goes until then.
     if (from === undefined || from === machine) return e.ctrlKey ? 'copy' : 'move'
-    return cannotTransfer(from, machine) === undefined ? 'copy' : null
+    return transferError(from, machine) === null ? 'copy' : null
   },
   drop: ({ machine: to, folder }, e) => {
     endDragging()
@@ -228,8 +225,8 @@ onDropOnFolder({
       void sendItems(to, e.ctrlKey ? 'copy' : 'move', paths, folder)
       return
     }
-    const cannot = cannotTransfer(from, to)
-    if (cannot === undefined) void sendAcross('copy', from, paths, to, folder)
-    else notifyFailed(from, 'copy', paths, transferError(cannot))
+    const error = transferError(from, to)
+    if (error === null) void sendAcross('copy', from, paths, to, folder)
+    else notifyFailed(from, 'copy', paths, error)
   },
 })

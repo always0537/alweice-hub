@@ -253,6 +253,12 @@ interface Plan {
 export const nameOf = (m: MachineId) =>
   m === 'local' ? texts.localMachine : (machineOf(m)?.name ?? m)
 
+/** Why machine `m` cannot be one end of a transfer now. */
+export const noTransferText = (m: MachineId, why: 'offline' | 'outdated') =>
+  why === 'offline'
+    ? texts.filesOffline(nameOf(m))
+    : texts.transferOutdated(nameOf(m), machineOf(m)?.remoteVersion ?? texts.versionUnknown)
+
 /**
  * Says which machine stopped a transfer the core refused with one of `REFUSED`: the core names
  * it in the message. Whether it is offline or runs an older Hub, as the page would have said.
@@ -260,12 +266,7 @@ export const nameOf = (m: MachineId) =>
 function sayRefused(e: ApiError, from: MachineId, to: MachineId) {
   const words = e.message.split(/\s+/)
   const m = words.includes(to) ? to : words.includes(from) ? from : to
-  if (e.code === 'MACHINE_OUTDATED') {
-    const version = machineOf(m)?.remoteVersion ?? texts.versionUnknown
-    showToast(texts.transferOutdated(nameOf(m), version))
-  } else {
-    showToast(texts.filesOffline(nameOf(m)))
-  }
+  showToast(noTransferText(m, e.code === 'MACHINE_OUTDATED' ? 'outdated' : 'offline'))
 }
 
 const refused = (e: unknown): e is ApiError =>

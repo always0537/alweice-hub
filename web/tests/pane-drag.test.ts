@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MachineView } from '../src/api'
 import { endDragging } from '../src/files/dragging'
 import { addPane } from '../src/files/extraPanes'
-import type { Job } from '../src/files/jobs'
 import { hideNotice, noticeState } from '../src/files/notice'
 import { MAIN, panes } from '../src/files/panes'
 import { resetPasteResults } from '../src/files/pasteResults'
@@ -15,9 +14,13 @@ import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
 import { give, useAnyCore } from './any-core'
 import { answer, settle, useFakeCore, wrapper } from './harness'
 import {
+  Carried,
   dir,
+  DRAGGED,
   file,
+  fire,
   hello,
+  job,
   LIST,
   listOf,
   m1,
@@ -44,51 +47,8 @@ afterEach(() => {
   hideNotice()
 })
 
-const TYPE = 'application/x-alweice-paths'
 const JOBS = 'POST /api/files/jobs'
 const PLAN = 'POST /api/transfers/plan'
-const job: Job = {
-  id: 'J1',
-  op: 'move',
-  dest: '/w/q',
-  state: 'checking',
-  conflicts: [],
-  done: 0,
-  ok: 0,
-  total: 0,
-  bytes: 0,
-  totalBytes: 0,
-  current: null,
-  results: [],
-  at: 1,
-}
-
-/** A browser's DataTransfer: what it carries can be read only as it is dropped. */
-class Carried {
-  data = new Map<string, string>()
-  readable = false
-  effectAllowed = 'uninitialized'
-  dropEffect = 'none'
-  items = []
-  files = []
-  get types() {
-    return [...this.data.keys()]
-  }
-  setData(type: string, value: string) {
-    this.data.set(type, value)
-  }
-  getData(type: string) {
-    return this.readable ? (this.data.get(type) ?? '') : ''
-  }
-}
-
-function fire(el: Element, type: string, carried: Carried, over: MouseEventInit = {}) {
-  const e = new MouseEvent(type, { bubbles: true, cancelable: true, ...over })
-  carried.readable = type === 'drop'
-  Object.defineProperty(e, 'dataTransfer', { value: carried })
-  el.dispatchEvent(e)
-  return e
-}
 
 /** The main list at `/w/p` here, and one added at `path` of machine `m`; the added one's id. */
 async function two(path = '/w/q', m = 'local', over: Partial<MachineView> = {}) {
@@ -98,7 +58,7 @@ async function two(path = '/w/q', m = 'local', over: Partial<MachineView> = {}) 
     body: { sessions: [], seq: 0, run: 'Ra' },
   })
   answer('GET /api/machines/m1/api/agents', { status: 200, body: { agents: [] } })
-  answer(JOBS, { status: 200, body: { job } })
+  answer(JOBS, { status: 200, body: { job: job() } })
   answer(PLAN, 'pending')
   give(LIST('/w/p'), page('/w/p', [dir('docs'), file('a.txt')], { parent: '/w' }))
   give(LIST('/w/q'), page('/w/q', [dir('sub'), file('q.txt')], { parent: '/w' }))
@@ -123,7 +83,7 @@ function drag(id: string, path: string) {
 /** Rows as another window's list carries them, or `raw` as it is. */
 function fromElsewhere(what: unknown, raw = false) {
   const carried = new Carried()
-  carried.setData(TYPE, raw ? String(what) : JSON.stringify(what))
+  carried.setData(DRAGGED, raw ? String(what) : JSON.stringify(what))
   return carried
 }
 

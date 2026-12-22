@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import { clipboard, setClipboard } from '../src/files/clipboard'
 import { addPane } from '../src/files/extraPanes'
-import type { Job } from '../src/files/jobs'
 import { hideNotice } from '../src/files/notice'
 import { MAIN, panes } from '../src/files/panes'
 import { resetPasteResults } from '../src/files/pasteResults'
@@ -28,6 +27,7 @@ import {
   dir,
   file,
   hello,
+  job,
   LIST,
   listOf,
   m1,
@@ -64,22 +64,7 @@ afterEach(() => {
 
 const JOBS = 'POST /api/files/jobs'
 const PLAN = 'POST /api/transfers/plan'
-const job: Job = {
-  id: 'J1',
-  op: 'move',
-  dest: '/w/q',
-  state: 'checking',
-  conflicts: [],
-  done: 0,
-  ok: 0,
-  total: 0,
-  bytes: 0,
-  totalBytes: 0,
-  current: null,
-  results: [],
-  at: 1,
-}
-const started = { status: 200, body: { job } }
+const started = { status: 200, body: { job: job() } }
 
 const box: MachineView = { ...m1, features: ['files', 'files-manage', 'files-transfer'] }
 
