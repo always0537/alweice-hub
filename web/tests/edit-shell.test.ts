@@ -701,6 +701,27 @@ describe('the Hub cannot be reached', () => {
     }
   })
 
+  it('a text left for good before is not gone back to', async () => {
+    fakeFile(A, 'ab')
+    fakeFile(B, 'other')
+    fakeFile('/w/c.txt', 'third')
+    await start()
+    await openTab(A)
+    answer('POST /api/files/link', 'pending')
+    openFile('local', B)
+    await arrive()
+    router.back()
+    await arrive()
+    expect(has('conversation')).toBe(true)
+    answer('POST /api/files/link', 'network-error')
+    openFile('local', '/w/c.txt')
+    await arrive()
+    expect(paths()).toEqual(['/w/c.txt', A, B])
+    session.phase = 'ready'
+    await arrive()
+    expect(textIn()).toBe('third')
+  })
+
   it('back from another part, that part shows what it did', async () => {
     fakeFile(A, 'ab')
     fakeFile(B, 'other')

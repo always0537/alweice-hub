@@ -28,6 +28,7 @@ import {
   setElsewhere,
   setSkipInHistory,
   type Side,
+  shownSession,
   showTab,
   TABS_KEY,
   TABS_LAST_KEY,
@@ -854,11 +855,13 @@ describe('an address whose tab another window may have (V31)', () => {
     expect(asked).toEqual([])
     expect(active()).toBe('S1')
     await go('/sessions/S4')
+    expect(shownSession(router.currentRoute.value)).toBeNull()
     await say(true)
     expect(activeTab.value).toBeNull()
     expect(shown()).toEqual(['[S1* S2]', 'S3*'])
     expect(has('empty')).toBe(true)
     expect(address()).toBe('/sessions/S4')
+    expect(shownSession(router.currentRoute.value)).toBeNull()
   })
 })
 

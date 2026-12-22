@@ -187,6 +187,8 @@ let uses = 0
 const waiting = ref(false)
 /** Another window is asked about the address's tab, which opens here only once it answered. */
 export const waitingElsewhere: Readonly<Ref<boolean>> = waiting
+/** Another window kept the address's tab. */
+const taken = ref(false)
 const stepping = ref(false)
 /** The address is one being stepped over: it is not to be shown. */
 export const steppingOver: Readonly<Ref<boolean>> = stepping
@@ -219,8 +221,9 @@ function onSession(route: RouteLocationNormalizedLoaded, m: MachineId, id: strin
 }
 
 /**
- * The conversation the main area shows: the address's, unless another tab is the current one. The
- * address may be behind, and stays so when the code of the file shown cannot be had.
+ * The conversation the main area shows: the address's, unless another tab is the current one (the
+ * address may be behind, and stays so when the code of the file shown cannot be had) or another
+ * window has it, or may have.
  */
 export function shownSession(
   route: Pick<RouteLocationNormalizedLoaded, 'path' | 'params'>,
@@ -229,9 +232,10 @@ export function shownSession(
   if (id === null) return null
   const machine = selectedMachine(route)
   const tab = activeTab.value
-  // Without App nobody keeps the current tab in step with the address.
   const other = tab !== null && tabKey(tab) !== tabKey(sessionTab(machine, id))
-  return other && router !== null ? null : { machine, id }
+  const notHere = other || waiting.value || taken.value || stepping.value
+  // Without App nobody keeps the current tab in step with the address.
+  return notHere && router !== null ? null : { machine, id }
 }
 
 /** Another machine that is known not to be there any more. */
@@ -255,7 +259,7 @@ function learnCode(t: FileOf): Promise<CodeAnswer> {
   const key = tabKey(t)
   const before = askedCodes.get(key)
   if (before) return before
-  const asked = encodeFileLink(t.machine, t.path)
+  const asked: Promise<CodeAnswer> = encodeFileLink(t.machine, t.path)
     .then(
       (code): CodeAnswer => {
         remember(code, t)
@@ -264,7 +268,9 @@ function learnCode(t: FileOf): Promise<CodeAnswer> {
       // Can't reach the core: the app says so already. A refusal: the tab has no address.
       (e: unknown): CodeAnswer => (e instanceof Unreachable ? 'unreachable' : 'refused'),
     )
-    .finally(() => askedCodes.delete(key))
+    .finally(() => {
+      if (askedCodes.get(key) === asked) askedCodes.delete(key)
+    })
   askedCodes.set(key, asked)
   return asked
 }
@@ -444,6 +450,8 @@ function decided(): void {
   fileLinkState.state = 'none'
   question = null
   waiting.value = false
+  taken.value = false
+  leaving = undefined
   stopStepping()
 }
 
@@ -561,8 +569,8 @@ function open(tab: Tab, from?: PartId): void {
     openHere()
     return
   }
-  void isElsewhere(elsewhere, tab, 'click').then((taken) => {
-    if (mine === pick && !taken && !lockState.locked) openHere()
+  void isElsewhere(elsewhere, tab, 'click').then((isTaken) => {
+    if (mine === pick && !isTaken && !lockState.locked) openHere()
   })
 }
 
@@ -932,13 +940,17 @@ function reach(r: Router, tab: Tab): void {
   const mine = { tab }
   question = mine
   waiting.value = true
-  void isElsewhere(elsewhere, tab, 'address').then((taken) => {
+  void isElsewhere(elsewhere, tab, 'address').then((isTaken) => {
     if (question !== mine) return
     question = null
     waiting.value = false
-    if (taken) undecided = false
-    // Locked meanwhile, it is asked again on unlocking.
-    else if (!lockState.locked) arriveAt(tab)
+    if (isTaken) {
+      undecided = false
+      taken.value = true
+    } else if (!lockState.locked) {
+      // Locked meanwhile, it is asked again on unlocking.
+      arriveAt(tab)
+    }
   })
 }
 
@@ -1110,6 +1122,7 @@ export function startTabs(r: Router): void {
   popped = null
   writing.length = 0
   used.clear()
+  askedCodes.clear()
   forgetCodes()
   watch(
     () => lockState.locked || !session.signedIn,
