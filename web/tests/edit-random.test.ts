@@ -18,7 +18,10 @@ useFakeCore()
 
 const STEPS = 24
 const FAILED_ONCE = [15, 7070, 7524, 10339]
-const SEEDS = [...FAILED_ONCE, ...Array.from({ length: 200 }, (_, i) => 20_000 + i)]
+/** Failed with all the steps there are now. */
+const FAILED_SINCE = [55545]
+const MORE = Array.from({ length: 200 }, (_, i) => 20_000 + i)
+const SEEDS = [...FAILED_ONCE, ...FAILED_SINCE, ...MORE]
 /** More requests than any sequence needs: something asks over and over. */
 const TOO_MANY = 1000
 /** How many of the steps `FAILED_ONCE` was found with. */

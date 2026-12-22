@@ -490,7 +490,8 @@ export function discard(e: Entry): void {
   e.failure = null
   e.unread = null
   e.attempt = null
-  if (inDoubt) e.ask = true
+  // Nor is anything left that would settle what was sent, but the disk.
+  if (inDoubt || e.sents.length > 0) e.ask = true
   e.theirs = null
   refresh(e)
   look(e)

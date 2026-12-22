@@ -292,6 +292,19 @@ describe('using theirs', () => {
     expect(doc.notice).toEqual({ kind: 'deleted' })
   })
 
+  it('deleted while it is read for comparing, it is deleted', async () => {
+    await conflict('theirs')
+    const release = file.holdReads()
+    const reading = doc.theirs()
+    file.remove()
+    await heard()
+    expect(doc.notice).toEqual({ kind: 'deleted' })
+    release()
+    await reading
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(doc.notice).toEqual({ kind: 'deleted' })
+  })
+
   it('shows it, forgets mine, and saving goes on', async () => {
     await conflict('theirs')
     const { rev } = doc

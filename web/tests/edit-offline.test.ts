@@ -263,6 +263,22 @@ describe('a save without an answer, undone meanwhile', () => {
     expect(doc).toMatchObject(SAVED)
   })
 
+  it('discarded after the disk was found without it: that is the end of it', async () => {
+    const [file, doc] = await opened('local')
+    file.loseSaves('unwritten')
+    typeAtEnd(doc, 'c')
+    await wait(1000)
+    file.loseSaves(null)
+    await wait(4600)
+    typeAtEnd(doc, 'd')
+    await wait(500)
+    doc.discard()
+    await wait(10_000)
+    expect(file.text).toBe('ab')
+    expect(doc.text()).toBe('ab')
+    expect(doc).toMatchObject(SAVED)
+  })
+
   it('typed over and put back, there is nothing to decide either', async () => {
     const [file, doc] = await opened('local')
     file.loseSaves('unwritten')

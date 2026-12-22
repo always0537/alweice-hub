@@ -49,6 +49,8 @@ export function look(e: Entry, again = false): void {
 }
 
 export function wentAway(e: Entry): void {
+  // A read on its way may have found it still there.
+  e.epoch++
   forgetUndone(e)
   if (!e.gone) e.attempt = null
   e.gone = true
