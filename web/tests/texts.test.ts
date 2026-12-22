@@ -46,6 +46,27 @@ describe('texts', () => {
     expect(texts.notificationsStopped).toBe('Notifications stopped on this device.')
   })
 
+  it('editing texts say what PRD-40 says', () => {
+    expect(texts.editSaving).toBe('Saving…')
+    expect(texts.editSaved).toBe('Saved')
+    expect(texts.editNotSaved).toBe('Not saved')
+    expect(texts.undo).toBe('Undo')
+    expect(texts.editTooBig).toBe('This file is too big to edit here.')
+    expect(texts.editDenied).toBe(
+      "You can't edit this file. The Hub has no permission to change it.",
+    )
+    expect(texts.lockHub).toBe('Hub needs this folder.')
+    expect(texts.lockTrash).toBe('Use Recently deleted to manage the trash.')
+    expect(texts.editUnreadable('UTF-8')).toBe(
+      "Some text can't be read as UTF-8. Choose the right encoding to edit this file.",
+    )
+    expect(texts.reopenWithEncoding).toBe('Reopen with encoding')
+    expect(texts.editSettleFirst).toBe('Save or discard your changes first.')
+    expect(texts.editOutdated('box', '0.8.0')).toBe(
+      'box runs Hub 0.8.0. Update it in Machines to edit its files.',
+    )
+  })
+
   it('new texts say what PRD-07 says', () => {
     const plain = {
       untitledConversation: 'New conversation',

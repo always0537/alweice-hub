@@ -65,6 +65,13 @@ if (typeof Element.prototype.scrollIntoView !== 'function') {
 if (typeof Element.prototype.scrollTo !== 'function') {
   Element.prototype.scrollTo = function () {} as typeof Element.prototype.scrollTo
 }
+// Nor do parts of a text have a place, which CodeMirror asks for.
+if (typeof Range.prototype.getClientRects !== 'function') {
+  Range.prototype.getClientRects = () => [] as unknown as DOMRectList
+  Range.prototype.getBoundingClientRect = () => new DOMRect()
+}
+// CodeMirror takes jsdom for Safari, where it finds the selection in a shadow root with this.
+if (typeof document.execCommand !== 'function') document.execCommand = () => false
 // Nor ResizeObserver: one that never reports (heights are e2e's).
 if (typeof window.ResizeObserver !== 'function') {
   window.ResizeObserver = class {

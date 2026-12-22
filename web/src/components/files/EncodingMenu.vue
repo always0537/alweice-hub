@@ -1,12 +1,16 @@
 <script setup lang="ts">
 // The encoding a text file is shown in, and the list to read it again in another one
 // (PRD-37 decision 32). An encoding the core found that is not on the list comes first on it.
-import { computed, useId, useTemplateRef } from 'vue'
+import { computed, useId, useTemplateRef, watch } from 'vue'
 import { ENCODINGS, encodingLabel } from '../../files/textDoc'
 import { texts } from '../../texts'
 import { useAnchoredPopover } from '../ui/anchoredPopover'
 
-const { encoding } = defineProps<{ encoding: string }>()
+const { encoding, blocked } = defineProps<{
+  encoding: string
+  /** Why another one cannot be picked now. */
+  blocked?: string
+}>()
 const emit = defineEmits<{ pick: [name: string] }>()
 
 const panelId = `encoding-menu-${useId()}`
@@ -30,6 +34,16 @@ const { open, place, show, hide, onEscape, onFocusOut } = useAnchoredPopover(
   panelEl,
   placeFor,
 )
+function openMenu() {
+  if (!blocked) void show()
+}
+defineExpose({ show: openMenu })
+watch(
+  () => blocked,
+  (why) => {
+    if (why) hide(false)
+  },
+)
 const onKey = (e: KeyboardEvent) => void onEscape(e)
 
 const options = computed(() =>
@@ -43,18 +57,21 @@ function pick(name: string) {
 </script>
 
 <template>
+  <!-- `aria-disabled`, not `disabled`: a disabled button gets no pointer or focus to show why. -->
   <button
     ref="button"
     type="button"
-    class="inline-flex h-6 shrink-0 items-center rounded-md px-1.5 text-[12px] text-muted transition-colors duration-100 hover:bg-sunken hover:text-fg"
+    class="inline-flex h-6 shrink-0 items-center rounded-md px-1.5 text-[12px] text-muted transition-colors duration-100 not-aria-disabled:hover:bg-sunken not-aria-disabled:hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-45"
     :class="open ? 'bg-sunken text-fg' : ''"
     :aria-label="texts.reopenWithEncoding"
-    :data-tip="texts.reopenWithEncoding"
+    :data-tip="blocked ?? texts.reopenWithEncoding"
+    :aria-disabled="blocked ? true : undefined"
+    :aria-description="blocked"
     aria-haspopup="menu"
     :aria-expanded="open"
     :aria-controls="panelId"
     data-test="encoding"
-    @click="open ? hide(true) : show()"
+    @click="open ? hide(true) : openMenu()"
     @keydown="onKey"
   >
     {{ encodingLabel(encoding) }}

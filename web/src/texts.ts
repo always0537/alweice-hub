@@ -408,6 +408,18 @@ export const texts = {
   reopenWithEncoding: 'Reopen with encoding',
   wrapLines: 'Wrap lines',
   download: 'Download',
+  // Editing a file in its tab (PRD-40): whether it is saved, and why it cannot be edited.
+  editSaving: 'Saving…',
+  editSaved: 'Saved',
+  editNotSaved: 'Not saved',
+  editTooBig: 'This file is too big to edit here.',
+  editDenied: "You can't edit this file. The Hub has no permission to change it.",
+  editUnreadable: (encoding: string) =>
+    `Some text can't be read as ${encoding}. Choose the right encoding to edit this file.`,
+  editOutdated: (name: string, version: string) =>
+    `${name} runs Hub ${version}. Update it in Machines to edit its files.`,
+  /** Why the encoding cannot be changed now. */
+  editSettleFirst: 'Save or discard your changes first.',
   // The files panel (PRD-37).
   places: 'Places',
   yourFolders: 'Your folders',
