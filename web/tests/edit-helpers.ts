@@ -4,6 +4,7 @@
 import { vi } from 'vitest'
 import { checkOf } from '../src/files/edit/check'
 import type { SaveBody } from '../src/files/edit/api'
+import type { EditDoc } from '../src/files/edit/edits'
 import { calls } from './harness'
 
 export interface FakeFile {
@@ -30,6 +31,8 @@ export interface FakeFile {
   failReads(code: string | null, status?: number): void
   /** No answer comes to a save: the file is not written, or it is. */
   loseSaves(how: 'unwritten' | 'written' | null): void
+  /** No answer comes to a read. */
+  loseReads(on: boolean): void
   /** Saves wait, unwritten, until the function returned is called. */
   holdSaves(): () => void
   holdReads(): () => void
@@ -232,6 +235,9 @@ export function fakeFile(
     loseSaves(how: 'unwritten' | 'written' | null) {
       lose = how
     },
+    loseReads(on: boolean) {
+      failRead = on ? 'network-error' : null
+    },
     holdSaves() {
       let open!: () => void
       saveGate = new Promise((resolve) => (open = resolve))
@@ -312,4 +318,21 @@ export function fakeFile(
   }
   files.set(keyOf(m, path), file)
   return file
+}
+
+/** The user types: `insert` in place of `from`..`to` of what the editor shows. */
+export function edit(doc: EditDoc, from: number, to: number, insert: string): void {
+  const tr = doc.state!.update({ changes: { from, to, insert }, userEvent: 'input.type' })
+  doc.update(tr.state, tr.changes)
+}
+
+/** The user types `text` at the end. */
+export function typeAtEnd(doc: EditDoc, text: string): void {
+  const { length } = doc.state!.doc
+  edit(doc, length, length, text)
+}
+
+/** Lets every answer on its way arrive, on a fake clock without moving it. */
+export async function arrive(): Promise<void> {
+  for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0)
 }
