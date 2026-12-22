@@ -621,3 +621,78 @@ describe('what is kept of it (V11, V12)', () => {
     expect(where()).toEqual(loc('/w/p'))
   })
 })
+
+const MANY = Array.from({ length: 200 }, (_, i) => file(`f${i}`))
+const marked = () => wrapper.findAll('[data-test=tree-row][data-revealed]').map((r) => r.attributes('data-path'))
+
+describe("a file's tab, the list pinned (V13)", () => {
+  it('marks the file, and scrolls only when not pinned', async () => {
+    give(LIST('/w/p'), page('/w/p', MANY, { parent: '/w' }))
+    await start()
+    pinMain()
+    await openTab('/w/p/f5')
+    expect(marked()).toEqual(['/w/p/f5'])
+    await openTab('/w/p/f150')
+    expect(tree().scrollTop).toBe(0)
+    await scrollTree(140 * 28)
+    expect(marked()).toEqual(['/w/p/f150'])
+
+    await scrollTree(0)
+    await go('/sessions/S1')
+    unpinMain()
+    await openTab('/w/p/f150')
+    expect(tree().scrollTop).toBeGreaterThan(100 * 28)
+  })
+
+  it('in a folder closed, changes nothing; marked once it is open', async () => {
+    give(LIST('/w/p'), page('/w/p', [dir('a'), file('b')], { parent: '/w' }))
+    give(LIST('/w/p/a'), page('/w/p/a', MANY, { parent: '/w/p' }))
+    await start()
+    pinMain()
+    await openTab('/w/p/a/f3')
+    expect(where()).toEqual(loc('/w/p'))
+    expect(marked()).toEqual([])
+    toggleExpanded(panes.main, '/w/p/a')
+    await settle()
+    expect(marked()).toEqual(['/w/p/a/f3'])
+    expect(tree().scrollTop).toBe(0)
+  })
+})
+
+describe("a file's path typed, the list pinned (V14)", () => {
+  async function type(path: string) {
+    await wrapper.get('[data-test=panel-path]').setValue(path)
+    await wrapper.get('[data-test=panel-path]').trigger('keydown', { key: 'Enter' })
+    await settle()
+  }
+
+  it('scrolls to it, however late its folder comes', async () => {
+    const slow = later()
+    give(LIST('/w/x'), slow.reply)
+    kinds['/w/x/f150'] = 'file'
+    await start()
+    pinMain()
+    await type('/w/x/f150')
+    expect(activeTab.value).toMatchObject({ kind: 'file', path: '/w/x/f150' })
+    expect(where()).toEqual(loc('/w/x'))
+    slow.give(page('/w/x', MANY, { parent: '/w' }))
+    await settle()
+    expect(tree().scrollTop).toBeGreaterThan(100 * 28)
+    expect(marked()).toEqual(['/w/x/f150'])
+    expect(pinned.value).toBe(true)
+  })
+
+  it('and again when it is marked already but not in view', async () => {
+    give(LIST('/w/p'), page('/w/p', MANY, { parent: '/w' }))
+    kinds['/w/p/f150'] = 'file'
+    await start()
+    pinMain()
+    await openTab('/w/p/f150')
+    expect(tree().scrollTop).toBe(0)
+    for (let i = 0; i < 2; i++) {
+      await type('/w/p/f150')
+      expect(tree().scrollTop).toBeGreaterThan(100 * 28)
+      await scrollTree(0)
+    }
+  })
+})

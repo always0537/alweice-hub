@@ -45,8 +45,8 @@ export const panelState = reactive({
   /** The conversation the main list follows (`machine/id`); `null` for none. */
   owner: null as string | null,
   /**
-   * The file to mark in every tree that shows it. `scrollIn`: the list that scrolls to it; the
-   * main one when not given.
+   * The file to mark in every tree that shows it. `scrollIn`: the list that scrolls to it; when
+   * not given the main one, unless pinned.
    */
   revealed: null as { machine: MachineId; path: string; scrollIn?: PaneId } | null,
 })

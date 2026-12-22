@@ -14,6 +14,7 @@ import { filesManage } from '../../files/manage'
 import { panelReady } from '../../files/panel'
 import { MAIN, panelState, toggleExpanded, usePane } from '../../files/panes'
 import { parentOf, pathKey } from '../../files/path'
+import { pinned } from '../../files/pin'
 import { folderOf, loadFolder, loadMore, type TreeRow } from '../../files/tree'
 import {
   clearSelectionIn,
@@ -425,7 +426,9 @@ watch(
 /** The file marked, when this list is the one that scrolls to it. */
 const toShow = computed(() => {
   const r = panelState.revealed
-  return r !== null && (r.scrollIn ?? MAIN) === pane.id ? r : null
+  if (r === null) return null
+  const mine = r.scrollIn ? r.scrollIn === pane.id : pane.id === MAIN && !pinned.value
+  return mine ? r : null
 })
 // It comes into view once its row is there; not again as rows come above it.
 const revealedAt = computed(() =>
@@ -434,7 +437,8 @@ const revealedAt = computed(() =>
 function showRevealed() {
   if (toShow.value !== null && revealedAt.value >= 0) bringIntoView(revealedAt.value)
 }
-watch([toShow, () => revealedAt.value >= 0], showRevealed)
+// Once drawn: a real browser scrolls only as far as the rows there reach.
+watch([toShow, () => revealedAt.value >= 0], showRevealed, { flush: 'post' })
 onMounted(showRevealed)
 
 const actionShown = () =>
