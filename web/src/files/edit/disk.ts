@@ -244,7 +244,8 @@ export function failureOf(error: unknown): Notice {
 export function recover(e: Entry): void {
   // What is unsaved is compared with the disk first: anything may have happened meanwhile.
   if (e.doc.phase === 'loading' || unsaved(e)) e.ask = true
-  else if (!e.ask) answered(e)
+  // Not when only the Hub came back, with the machine still away.
+  else if (!e.ask && reachOf(e.machine) === 'ok') answered(e)
   look(e, true)
 }
 

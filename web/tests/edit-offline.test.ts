@@ -149,6 +149,24 @@ describe('another machine that is offline', () => {
   })
 })
 
+describe('the Hub back while a machine is still away', () => {
+  it('a file there with nothing unsaved is still known to be offline', async () => {
+    machine({ state: 'offline' })
+    fakeFile(PATH, 'ab', {}, 'm1')
+    machine()
+    const doc = openEdit('m1', PATH)
+    await arrive()
+    machine({ state: 'offline' })
+    await arrive()
+    session.phase = 'unreachable'
+    await arrive()
+    session.phase = 'ready'
+    await arrive()
+    typeAtEnd(doc, 'c')
+    expect(doc).toMatchObject(waiting('offline'))
+  })
+})
+
 describe('keeping mine without an answer', () => {
   it('written late, it is not taken for a change by others', async () => {
     const [file, doc] = await opened('local')
@@ -209,6 +227,34 @@ describe('an earlier save written late', () => {
 })
 
 describe('a save without an answer, undone meanwhile', () => {
+  it('discarded, but written: the file goes back to what it was', async () => {
+    const [file, doc] = await opened('local')
+    file.loseSaves('written')
+    typeAtEnd(doc, 'c')
+    await wait(1000)
+    expect(file.text).toBe('abc')
+    file.loseSaves(null)
+    doc.discard()
+    expect(doc.text()).toBe('ab')
+    await wait(10_000)
+    expect(doc.text()).toBe('ab')
+    expect(file.text).toBe('ab')
+    expect(doc).toMatchObject(SAVED)
+  })
+
+  it('typed over and put back, there is nothing to decide either', async () => {
+    const [file, doc] = await opened('local')
+    file.loseSaves('unwritten')
+    edit(doc, 0, 1, 'X')
+    await wait(1000)
+    edit(doc, 0, 1, 'a')
+    file.loseSaves(null)
+    file.set('theirs')
+    await wait(10_000)
+    expect(doc.text()).toBe('theirs')
+    expect(doc).toMatchObject(SAVED)
+  })
+
   for (const [name, change, expected] of [
     ['changed by others', (f: FakeFile) => f.set('theirs'), { phase: 'ready', text: 'theirs' }],
     ['deleted', (f: FakeFile) => f.remove(), { phase: 'ready', text: 'ab' }],

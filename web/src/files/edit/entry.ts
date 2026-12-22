@@ -253,6 +253,7 @@ export function showDraft(e: Entry, base: Text, d: Draft): boolean {
   showText(e, doc)
   e.changes = changes
   e.sents = sent ? [sent] : []
+  dropUndone(e)
   e.bom = d.bom
   e.doc.encoding = d.encoding
   e.doc.eol = d.eol
@@ -269,12 +270,10 @@ export function addChanges(e: Entry, state: EditorState, changes: ChangeSet): vo
   dropUndone(e)
 }
 
-/** Typed and taken back: there is nothing to save. */
+/** Typed and taken back: nothing of it is left, though the changes may say so (`a` for `a`). */
 function dropUndone(e: Entry): void {
   const { doc } = e.doc.state!
-  if (e.sents.length === 0 && !e.changes.empty && doc.eq(e.base)) {
-    e.changes = ChangeSet.empty(doc.length)
-  }
+  if (!e.changes.empty && doc.eq(e.base)) e.changes = ChangeSet.empty(doc.length)
 }
 
 /**

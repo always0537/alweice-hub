@@ -464,11 +464,15 @@ export async function reopenWith(e: Entry, encoding: string): Promise<void> {
 export function discard(e: Entry): void {
   if (!unsaved(e)) return
   stopTimer(e)
-  // One on its way may still be written: then this is one more change, saved after it.
+  // What was sent and not answered may be on the disk, or get there: then this is one more change,
+  // saved after it. Not when the file is known to be gone or to have what others wrote.
   const back = e.changes.invert(e.base)
   const inDoubt = mayDiffer(e)
-  if (e.running) for (const s of e.sents) s.rest = s.rest.compose(back)
-  else e.sents = []
+  if (e.running || (!e.gone && e.theirs === null)) {
+    for (const s of e.sents) s.rest = s.rest.compose(back)
+  } else {
+    e.sents = []
+  }
   e.changes = ChangeSet.empty(e.base.length)
   showText(e, e.base)
   e.failure = null
