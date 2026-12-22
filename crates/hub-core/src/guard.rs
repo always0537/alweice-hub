@@ -21,6 +21,7 @@ use crate::config::ProxyOrigin;
 use crate::error::ApiError;
 use crate::files::transfer::{FILE_PATH as TRANSFER_FILE_PATH, PART_PATH as TRANSFER_PART_PATH};
 use crate::files::upload::UPLOAD_PATH;
+use crate::files::view::TEXT_PATH as VIEW_TEXT_PATH;
 use crate::server::AppState;
 
 /// The header a streamed upload carries instead of a JSON `Content-Type`.
@@ -73,8 +74,10 @@ pub fn is_json_content_type(value: Option<&str>) -> bool {
 /// A streamed upload (ADR-38-3): a `PUT` to `/api/files/upload`, or to it on another machine
 /// (`/api/machines/<id>/api/files/upload`), or a transfer's `PUT` of file data
 /// (`/api/files/transfer/part`, `/api/files/transfer/file`; PRD-39 sends those straight to the
-/// machine over its data link, never forwarded), with exactly one `X-Alweice-Upload: 1`. It
-/// needs no JSON `Content-Type` and has no body limit.
+/// machine over its data link, never forwarded), or the text of an html preview
+/// (`/api/files/view-text`, this core's only: so is the token it is for), with exactly one
+/// `X-Alweice-Upload: 1`. It needs no JSON `Content-Type` and is not held to the body limit; a
+/// route that needs one limits what it reads itself.
 pub fn is_upload_request(method: &Method, path: &str, headers: &HeaderMap) -> bool {
     let mut marks = headers.get_all(UPLOAD_HEADER).iter();
     let marked = matches!((marks.next(), marks.next()), (Some(v), None) if v.as_bytes() == b"1");
@@ -84,7 +87,8 @@ pub fn is_upload_request(method: &Method, path: &str, headers: &HeaderMap) -> bo
             .is_some_and(|(id, rest)| !id.is_empty() && UPLOAD_PATH.strip_prefix('/') == Some(rest))
     };
     let transfer = path == TRANSFER_PART_PATH || path == TRANSFER_FILE_PATH;
-    method == Method::PUT && marked && (path == UPLOAD_PATH || transfer || forwarded())
+    let own = path == UPLOAD_PATH || path == VIEW_TEXT_PATH || transfer;
+    method == Method::PUT && marked && (own || forwarded())
 }
 
 fn header_str(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
@@ -370,6 +374,31 @@ mod tests {
                 "/api/machines/m1/api/files/upload",
                 Some("1"),
                 None,
+            ),
+            (Method::PUT, "/api/files/view-text", Some("1"), None),
+            (
+                Method::PUT,
+                "/api/files/view-text",
+                None,
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+            (
+                Method::PUT,
+                "/api/files/view-text",
+                Some("0"),
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+            (
+                Method::POST,
+                "/api/files/view-text",
+                Some("1"),
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+            (
+                Method::PUT,
+                "/api/machines/m1/api/files/view-text",
+                Some("1"),
+                Some("UNSUPPORTED_MEDIA_TYPE"),
             ),
             (
                 Method::PUT,

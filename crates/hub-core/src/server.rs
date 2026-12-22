@@ -534,7 +534,8 @@ async fn method_not_allowed() -> ApiError {
     ApiError::method_not_allowed()
 }
 
-/// Every request's body but a streamed upload's (which has no limit, decision 10) is at most
+/// Every request's body but a streamed upload's (whose route sets a limit if it needs one;
+/// a file's has none, decision 10) is at most
 /// [`BODY_LIMIT`] bytes: a longer `Content-Length` is turned away here, and a body that turns
 /// out longer fails whoever reads it, which answers 413.
 async fn body_limit(req: Request, next: Next) -> Response {

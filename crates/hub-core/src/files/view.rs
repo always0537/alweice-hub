@@ -3,22 +3,30 @@
 //! same machine as they would opened straight from its disk. A sandboxed frame has an opaque
 //! origin and sends no cookie, so the token stands in for the sign-in: it is short-lived, tied
 //! to the device that asked for it, and only this core issues and checks it.
+//!
+//! The page itself can be shown as it is being edited (PRD-40 I3): the browser hands its text in
+//! with `PUT /api/files/view-text`, and the token then reads that instead of the file. The text
+//! lives with the token, in memory only; every other file is still read from the disk.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, Bytes};
-use axum::extract::rejection::BytesRejection;
-use axum::extract::{Request, State};
+use axum::extract::rejection::{BytesRejection, QueryRejection};
+use axum::extract::{Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
+use futures_util::{Stream, StreamExt};
+use serde::Deserialize;
 use serde_json::json;
 use tokio_util::io::ReaderStream;
 
 use crate::auth::Auth;
 use crate::body::{object, string_field};
 use crate::error::ApiError;
+use crate::files::manage::errors::{ItemCode, ItemError};
+use crate::files::upload::{STOPPED, check_upload_headers, idle_limited};
 use crate::lock::browser_sign_in;
 use crate::machines::Route;
 use crate::machines::forward::forward_get;
@@ -26,6 +34,7 @@ use crate::server::AppState;
 
 pub(crate) const TOKEN_PATH: &str = "/api/files/view-token";
 pub(crate) const RENEW_PATH: &str = "/api/files/view-token/renew";
+pub(crate) const TEXT_PATH: &str = "/api/files/view-text";
 /// `/files-view/{token}/{*path}`, matched by hand; with the two that the catch-all misses, every
 /// address under `/files-view` lands here rather than on the web app's own page.
 pub(crate) const VIEW_ROOT: &str = "/files-view";
@@ -39,6 +48,8 @@ pub(crate) const TOKEN_LIFE_SECS: i64 = 120;
 /// The most tokens alive at once, every device's together.
 pub(crate) const MAX_TOKENS: usize = 50;
 const TOKEN_LEN: usize = 32;
+/// The most bytes one page's text may have.
+const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
 /// The most bytes of text kept for previews, every token's together.
 pub(crate) const MAX_TEXTS_BYTES: usize = 128 * 1024 * 1024;
 
@@ -392,6 +403,90 @@ pub(crate) async fn renew(
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct TextQuery {
+    token: String,
+}
+
+/// `PUT /api/files/view-text?token=…` with the headers of an upload and UTF-8 text as the body:
+/// 204, and the token's page reads as that text from then on (an empty one too). Whatever is
+/// refused leaves the text the page had.
+pub(crate) async fn put_text(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    query: Result<Query<TextQuery>, QueryRejection>,
+    body: Body,
+) -> Response {
+    let id_hash = match browser_sign_in(auth) {
+        Ok(id_hash) => id_hash,
+        Err(refused) => return refused,
+    };
+    match take_text(&state, &id_hash, &headers, query, body).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn take_text(
+    state: &AppState,
+    id_hash: &str,
+    headers: &HeaderMap,
+    query: Result<Query<TextQuery>, QueryRejection>,
+    body: Body,
+) -> Result<(), ApiError> {
+    check_upload_headers(headers)?;
+    let Ok(Query(TextQuery { token })) = query else {
+        return Err(ApiError::bad_request("One \"token\" is needed."));
+    };
+    let tokens = &state.files.view_tokens;
+    let clock = &state.config.clock;
+    // Before the body, so that nothing is read for a token that cannot take it; `keep_text`
+    // checks again, since the token can go while the body comes in.
+    if tokens
+        .get(&token, clock.now())
+        .is_none_or(|grant| grant.id_hash != id_hash)
+    {
+        return Err(view_token_gone());
+    }
+    let data = idle_limited(
+        body.into_data_stream(),
+        state.config.hooks.upload_idle(),
+        None,
+    );
+    let text = read_text(Box::pin(data), MAX_TEXT_BYTES).await?;
+    tokens
+        .keep_text(&token, id_hash, text, MAX_TEXTS_BYTES, clock.now())
+        .map_err(|e| match e {
+            NotKept::Gone => view_token_gone(),
+            NotKept::Full => ItemError::new(
+                ItemCode::DiskFull,
+                "The previews open hold too much text already.",
+            )
+            .into_api(),
+        })
+}
+
+/// All of `data`, when it is UTF-8 and at most `max` bytes.
+pub(crate) async fn read_text(
+    mut data: impl Stream<Item = std::io::Result<Bytes>> + Unpin,
+    max: usize,
+) -> Result<Bytes, ApiError> {
+    let mut text = Vec::new();
+    while let Some(chunk) = data.next().await {
+        let chunk = chunk.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "FAILED", STOPPED))?;
+        if text.len() + chunk.len() > max {
+            return Err(ApiError::payload_too_large());
+        }
+        text.extend_from_slice(&chunk);
+    }
+    if std::str::from_utf8(&text).is_err() {
+        return Err(ApiError::bad_request("The text is not UTF-8."));
+    }
+    // Boxed, so that no spare capacity, which the limits do not count, is kept with it.
+    Ok(Bytes::from(text.into_boxed_slice()))
+}
+
 /// The policy of every `/files-view` answer, for a page framed by the web app at `host` (the
 /// request's `Host`, which the guard has checked). The sandbox gives the page an origin of its
 /// own, so its scripts cannot reach the hub; the schemes are named since `'self'` would mean
@@ -479,11 +574,23 @@ async fn read(state: &AppState, address: &str) -> Response {
     let Some(path) = path_of(rest, grant.style) else {
         return plain(StatusCode::NOT_FOUND, NOT_FOUND);
     };
+    if let Some(text) = state.files.view_tokens.text(token, &path, now) {
+        return page_of(text);
+    }
     if grant.machine == LOCAL {
         read_here(state, &path).await
     } else {
         read_remote(state, &grant.machine, &path).await
     }
+}
+
+/// The page as the text handed in for it.
+fn page_of(text: Bytes) -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ];
+    (headers, text).into_response()
 }
 
 /// Every byte but letters and digits percent-encoded, for a query value.

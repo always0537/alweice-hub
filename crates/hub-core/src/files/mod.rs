@@ -18,7 +18,7 @@ mod stat;
 pub(crate) mod transfer;
 pub(crate) mod trash;
 pub(crate) mod upload;
-mod view;
+pub(crate) mod view;
 pub(crate) mod watch;
 
 use std::path::{Path, PathBuf};
@@ -132,6 +132,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(link::RESOLVE_PATH, axum::routing::post(link::resolve))
         .route(view::TOKEN_PATH, axum::routing::post(view::issue))
         .route(view::RENEW_PATH, axum::routing::post(view::renew))
+        .route(view::TEXT_PATH, axum::routing::put(view::put_text))
         .route(view::VIEW_ROOT, axum::routing::get(view::nothing))
         .route(view::VIEW_PREFIX, axum::routing::get(view::nothing))
         .route(view::VIEW_ANY, axum::routing::get(view::view))

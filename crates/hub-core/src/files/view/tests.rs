@@ -1,8 +1,11 @@
+use std::io;
+
 use axum::body::Bytes;
+use futures_util::stream;
 
 use super::{
     Grant, MAX_TOKENS, NotKept, PathStyle, TOKEN_LIFE_SECS, ViewTokens, page_path, path_of,
-    view_url,
+    read_text, view_url,
 };
 
 const NOW: i64 = 1_800_000_000;
@@ -282,4 +285,23 @@ fn the_page_itself_and_nothing_else() {
         assert_eq!(read(page).as_deref(), Some(&b"new"[..]), "{path}");
         assert_eq!(read(other), None, "{path}");
     }
+}
+
+#[tokio::test]
+async fn a_text_is_read_up_to_its_limit() {
+    let read = |chunks: Vec<io::Result<&'static str>>| async {
+        let data = chunks.into_iter().map(|c| c.map(Bytes::from));
+        read_text(stream::iter(data), 6).await.map_err(|e| e.code)
+    };
+    assert_eq!(read(vec![]).await.as_deref(), Ok(&b""[..]));
+    assert_eq!(
+        read(vec![Ok("abc"), Ok("def")]).await.as_deref(),
+        Ok(&b"abcdef"[..])
+    );
+    assert_eq!(
+        read(vec![Ok("abc"), Ok("defg")]).await,
+        Err("PAYLOAD_TOO_LARGE")
+    );
+    let stopped = Err(io::ErrorKind::TimedOut.into());
+    assert_eq!(read(vec![Ok("abc"), stopped]).await, Err("FAILED"));
 }

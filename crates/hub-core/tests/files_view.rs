@@ -7,8 +7,11 @@
 mod common;
 
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::machines::{connect_route, route_to, test_row};
 use common::remote::{Answer, fake_remote, ok_remote};
@@ -278,15 +281,24 @@ fn the_token_routes_are_never_forwarded() {
     let (a, cookie) = core();
     let remote = ok_remote(&a);
     connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    for (rest, body) in [
-        ("files/view-token", r#"{"machine":"local","path":"/x"}"#),
-        ("files/view-token/renew", r#"{"token":"x"}"#),
+    for (method, rest, body) in [
+        (
+            "POST",
+            "files/view-token",
+            r#"{"machine":"local","path":"/x"}"#,
+        ),
+        ("POST", "files/view-token/renew", r#"{"token":"x"}"#),
+        ("PUT", "files/view-text?token=x", "{}"),
     ] {
         let path = format!("/api/machines/m1/api/{rest}");
-        let r = post(&a, &[("Cookie", &cookie)], &path, body);
+        let r = a.req(method, &path, &[("Cookie", &cookie), JSON], Some(body));
         assert_eq!(r.status, 404, "{rest}: {}", r.body);
         assert_eq!(r.code(), "NOT_FORWARDED", "{rest}");
     }
+    // As the web app sends a text: not an upload on another machine's address.
+    let path = "/api/machines/m1/api/files/view-text?token=x";
+    let r = put_text_to(&a, path, &[("Cookie", &cookie), MARK, OCTETS], b"x");
+    assert_eq!(r.status, 415, "{}", r.body);
     assert!(
         remote
             .seen()
@@ -617,4 +629,272 @@ fn a_machine_gone_offline_after_the_token_says_so() {
     assert_eq!(r.status, 503, "{}", r.body);
     assert_eq!(r.code(), "MACHINE_OFFLINE");
     assert_view_headers(&a, &r, "offline");
+}
+
+const MARK: (&str, &str) = ("X-Alweice-Upload", "1");
+const OCTETS: (&str, &str) = ("Content-Type", "application/octet-stream");
+
+/// The start of a `PUT` whose body has `len` bytes.
+fn put_head(c: &TestCore, path: &str, headers: &[(&str, &str)], len: usize) -> Vec<u8> {
+    let mut head = format!(
+        "PUT {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Length: {len}\r\n",
+        c.port
+    );
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    head.into_bytes()
+}
+
+fn put_text_to(c: &TestCore, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Resp {
+    let mut request = put_head(c, path, headers, body.len());
+    request.extend_from_slice(body);
+    common::raw(c.port, &request)
+}
+
+fn text_path(token: &str) -> String {
+    format!("/api/files/view-text?token={token}")
+}
+
+/// Hands in `text` for the page of `token` as the web app does.
+fn hand_in(c: &TestCore, cookie: &str, token: &str, text: &[u8]) -> Resp {
+    let headers = [("Cookie", cookie), MARK, OCTETS];
+    put_text_to(c, &text_path(token), &headers, text)
+}
+
+fn assert_handed_in(c: &TestCore, cookie: &str, token: &str, text: &[u8]) {
+    let r = hand_in(c, cookie, token, text);
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+}
+
+fn assert_refused(r: &Resp, status: u16, code: &str, what: &str) {
+    assert_eq!(r.status, status, "{what}: {}", r.body);
+    assert_eq!(r.code(), code, "{what}");
+}
+
+/// `url` reads as `text`.
+fn assert_shows(c: &TestCore, url: &str, text: &str, what: &str) {
+    let r = view(c, url);
+    assert_eq!(r.status, 200, "{what}: {}", r.body);
+    assert_eq!(r.body, text, "{what}");
+}
+
+#[test]
+fn a_preview_shows_the_text_handed_in() {
+    let (c, cookie) = core();
+    let dir = c.home().join("a b");
+    let file = dir.join("報告.html");
+    write(&file, b"<p>old</p>");
+    write(&dir.join("style.css"), b"p{}");
+    write(&dir.join("other.html"), b"<p>other</p>");
+    let (token, url) = preview(&c, &cookie, &file);
+    let before = view(&c, &url);
+    assert_eq!(before.body, "<p>old</p>");
+
+    let text = "<p>新的</p>";
+    assert_handed_in(&c, &cookie, &token, text.as_bytes());
+    let r = view(&c, &url);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.body, text);
+    assert_eq!(r.header("content-type"), Some("text/html; charset=utf-8"));
+    assert_view_headers(&c, &r, "the text");
+    // Every header but those of the content itself is the one the file has.
+    let common = |r: &Resp| {
+        let mut headers: Vec<(String, String)> = r
+            .headers
+            .iter()
+            .map(|(name, value)| (name.to_ascii_lowercase(), value.clone()))
+            .filter(|(name, _)| !["content-type", "content-length", "date"].contains(&&**name))
+            .collect();
+        headers.sort();
+        headers
+    };
+    assert_eq!(common(&r), common(&before));
+    assert_eq!(r.header("x-content-type-options"), Some("nosniff"));
+    let cors = |(name, _): &(String, String)| name.starts_with("access-control-");
+    assert!(!common(&r).iter().any(cors), "{:?}", r.headers);
+    assert_eq!(fs::read(&file).unwrap(), b"<p>old</p>");
+
+    let folder = url.rsplit_once('/').unwrap().0;
+    assert_shows(&c, &format!("{folder}/style.css"), "p{}", "style.css");
+    let other = format!("{folder}/other.html");
+    assert_shows(&c, &other, "<p>other</p>", "other.html");
+}
+
+#[test]
+fn the_last_text_counts() {
+    let (c, cookie) = core();
+    let file = c.home().join("a.html");
+    write(&file, b"disk");
+    let (token, url) = preview(&c, &cookie, &file);
+    for text in ["one", "two", ""] {
+        assert_handed_in(&c, &cookie, &token, text.as_bytes());
+        assert_shows(&c, &url, text, text);
+    }
+    let (_, again) = preview(&c, &cookie, &file);
+    assert_shows(&c, &again, "disk", "a new token");
+}
+
+#[test]
+fn only_the_device_that_asked_may_hand_in() {
+    let (c, cookie) = core();
+    let file = c.home().join("a.html");
+    write(&file, b"disk");
+    let (token, url) = preview(&c, &cookie, &file);
+    let other = sign_in(&c);
+    let r = hand_in(&c, &other, &token, b"new");
+    assert_refused(&r, 404, "VIEW_TOKEN_GONE", "another device");
+    let r = hand_in(&c, &cookie, &"0".repeat(32), b"new");
+    assert_refused(&r, 404, "VIEW_TOKEN_GONE", "unknown");
+    assert_shows(&c, &url, "disk", "after the refusals");
+
+    c.clock.advance(121);
+    let r = hand_in(&c, &cookie, &token, b"new");
+    assert_refused(&r, 404, "VIEW_TOKEN_GONE", "expired");
+}
+
+#[test]
+fn text_is_taken_from_a_browser_only() {
+    let (c, cookie) = core();
+    let file = c.home().join("a.html");
+    write(&file, b"disk");
+    let (token, url) = preview(&c, &cookie, &file);
+    let path = text_path(&token);
+    let bearer = c.bearer();
+    let auth = ("Authorization", bearer.as_str());
+    let r = put_text_to(&c, &path, &[auth, MARK, OCTETS], b"new");
+    assert_refused(&r, 403, "BROWSER_ONLY", "the CLI token");
+    let via = ("X-Alweice-Via", "browser");
+    let r = put_text_to(&c, &path, &[auth, via, MARK, OCTETS], b"new");
+    assert_refused(&r, 403, "BROWSER_ONLY", "the CLI token of another hub");
+    let r = put_text_to(&c, &path, &[MARK, OCTETS], b"new");
+    assert_eq!(r.status, 401, "{}", r.body);
+    assert_shows(&c, &url, "disk", "after the refusals");
+
+    let r = post(&c, &[("Cookie", &cookie)], "/api/lock", "{}");
+    assert_eq!(r.status, 204, "{}", r.body);
+    let r = hand_in(&c, &cookie, &token, b"new");
+    assert_refused(&r, 423, "LOCKED", "locked");
+}
+
+#[test]
+fn text_needs_its_headers() {
+    let (c, cookie) = core();
+    let file = c.home().join("a.html");
+    write(&file, b"disk");
+    let (token, url) = preview(&c, &cookie, &file);
+    let path = text_path(&token);
+    let signed_in = ("Cookie", cookie.as_str());
+    let plain = ("Content-Type", "text/plain");
+    let evil = ("Origin", "http://evil.example");
+    let zero = ("X-Alweice-Upload", "0");
+    for (headers, status, code, what) in [
+        (vec![OCTETS], 415, "UNSUPPORTED_MEDIA_TYPE", "no mark"),
+        (vec![zero, OCTETS], 415, "UNSUPPORTED_MEDIA_TYPE", "mark 0"),
+        (
+            vec![MARK, MARK, OCTETS],
+            415,
+            "UNSUPPORTED_MEDIA_TYPE",
+            "two marks",
+        ),
+        (vec![MARK], 400, "BAD_REQUEST", "no type"),
+        (vec![MARK, plain], 400, "BAD_REQUEST", "text/plain"),
+        (vec![JSON], 400, "BAD_REQUEST", "JSON without the mark"),
+        (vec![MARK, OCTETS, evil], 403, "CROSS_SITE", "another site"),
+    ] {
+        let mut headers = headers;
+        headers.push(signed_in);
+        let r = put_text_to(&c, &path, &headers, b"new");
+        assert_refused(&r, status, code, what);
+    }
+    let bare = "/api/files/view-text";
+    let r = put_text_to(&c, bare, &[signed_in, MARK, OCTETS], b"new");
+    assert_refused(&r, 400, "BAD_REQUEST", "no token");
+    assert_shows(&c, &url, "disk", "after the refusals");
+}
+
+#[test]
+fn text_is_not_held_to_the_body_limit() {
+    let (c, cookie) = core();
+    let (token, url) = preview(&c, &cookie, &c.home().join("a.html"));
+    let text = "x".repeat(200 * 1024);
+    assert_handed_in(&c, &cookie, &token, text.as_bytes());
+    let r = hand_in(&c, &cookie, &token, &vec![b'y'; 64 * 1024 * 1024 + 1]);
+    assert_refused(&r, 413, "PAYLOAD_TOO_LARGE", "over 64 MiB");
+    // Not `assert_shows`: a failure would print both texts.
+    assert!(view(&c, &url).body == text);
+}
+
+#[test]
+fn text_must_be_utf8() {
+    let (c, cookie) = core();
+    let (token, url) = preview(&c, &cookie, &c.home().join("a.html"));
+    assert_handed_in(&c, &cookie, &token, b"kept");
+    let r = hand_in(&c, &cookie, &token, b"\xb3\xf8");
+    assert_refused(&r, 400, "BAD_REQUEST", "Big5");
+    assert_shows(&c, &url, "kept", "after the refusal");
+}
+
+#[test]
+fn text_that_stops_coming_is_refused() {
+    let (mut c, _) = core();
+    c.upload_idle = Some(Duration::from_secs(1));
+    c.restart();
+    let cookie = sign_in(&c);
+    let (token, url) = preview(&c, &cookie, &c.home().join("a.html"));
+    assert_handed_in(&c, &cookie, &token, b"kept");
+    let headers = [("Cookie", cookie.as_str()), MARK, OCTETS];
+    let mut request = put_head(&c, &text_path(&token), &headers, 1000);
+    request.extend_from_slice(b"only this");
+    let mut s = TcpStream::connect(("127.0.0.1", c.port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    s.write_all(&request).unwrap();
+    let mut answer = Vec::new();
+    let _ = s.read_to_end(&mut answer);
+    let answer = String::from_utf8_lossy(&answer);
+    assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+    assert!(answer.contains("\"FAILED\""), "{answer}");
+    assert_shows(&c, &url, "kept", "after the refusal");
+}
+
+#[test]
+fn a_renewed_token_keeps_its_text() {
+    for (route, what) in [("/api/lock", "locked"), ("/api/auth/logout", "signed out")] {
+        let (c, cookie) = core();
+        let (token, url) = preview(&c, &cookie, &c.home().join("a.html"));
+        assert_handed_in(&c, &cookie, &token, b"new");
+        c.clock.advance(100);
+        assert_eq!(renew(&c, &cookie, &token).status, 204);
+        c.clock.advance(100);
+        assert_shows(&c, &url, "new", "renewed");
+        let r = post(&c, &[("Cookie", &cookie)], route, "{}");
+        assert_eq!(r.status, 204, "{route}: {}", r.body);
+        assert_plain(&c, &view(&c, &url), 403, EXPIRED, what);
+    }
+}
+
+#[test]
+fn a_remote_page_is_replaced_here() {
+    let (a, cookie) = core();
+    let remote = ok_remote(&a);
+    connect_route(&a, "m1", route_to(remote.port, &remote.token));
+    let r = issue(&a, &cookie, "m1", "/home/wc/a b/報告.html");
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v = r.json();
+    let (token, url) = (v["token"].as_str().unwrap(), v["url"].as_str().unwrap());
+    assert_handed_in(&a, &cookie, token, b"<p>new");
+    let r = view(&a, url);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.body, "<p>new");
+    assert_view_headers(&a, &r, "the text of a remote page");
+    assert!(remote.seen_at("/api/files/raw").is_empty());
+
+    let css = format!("{}/style.css", url.rsplit_once('/').unwrap().0);
+    assert_eq!(view(&a, &css).status, 200);
+    let seen = remote.seen_at("/api/files/raw");
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let query = seen[0].query.as_deref().unwrap();
+    assert_eq!(percent_decode(query), "path=/home/wc/a b/style.css");
 }
