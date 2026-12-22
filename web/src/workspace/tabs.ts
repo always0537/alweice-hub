@@ -66,7 +66,7 @@ import { session } from '../session'
 import { sessionsOf, titleOf } from '../sessions'
 import { texts } from '../texts'
 import { setRightDrawer, ui } from '../ui'
-import { focusContent } from './layout'
+import { focusContent, narrowScreen } from './layout'
 import {
   asTab,
   changeParts,
@@ -236,6 +236,22 @@ export function shownSession(
   const notHere = other || waiting.value || taken.value || stepping.value
   // Without App nobody keeps the current tab in step with the address.
   return notHere && router !== null ? null : { machine, id }
+}
+
+/**
+ * The conversations the parts show: each part's current tab, but the current part none while the
+ * address has no tab, or may be another window's. On a narrow screen only the current part is there.
+ */
+export function shownInParts(): (Tab & { kind: 'session' })[] {
+  const inView = parts.value.filter((p) => p.id === currentPart.value || !narrowScreen.value)
+  // Without App nobody keeps the current tab in step with the address.
+  if (router === null) return []
+  return inView.flatMap((p) => {
+    const isCurrent = p.id === currentPart.value
+    if (isCurrent && (waiting.value || stepping.value)) return []
+    const tab = isCurrent ? activeTab.value : p.active
+    return tab?.kind === 'session' ? [tab] : []
+  })
 }
 
 /** Another machine that is known not to be there any more. */

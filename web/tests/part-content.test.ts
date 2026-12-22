@@ -3,12 +3,14 @@
 // a component of this file draws them all.
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { EditorView } from '@codemirror/view'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, nextTick, onMounted, reactive, watch, type VNodeChild } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { type EffectScope, defineComponent, effectScope, h, nextTick, onMounted, reactive, watch, type VNodeChild } from 'vue'
 import { createMemoryHistory } from 'vue-router'
 import type { Item, Session } from '../src/api'
 import { useCommands } from '../src/commands'
 import ConversationView from '../src/components/conversation/ConversationView.vue'
+import Sidebar from '../src/components/sidebar/Sidebar.vue'
+import NarrowBar from '../src/components/workspace/NarrowBar.vue'
 import PartContent from '../src/components/workspace/PartContent.vue'
 import {
   peekConversation,
@@ -22,7 +24,13 @@ import { showGoneAt, trackGone } from '../src/gone'
 import { lockState } from '../src/lock'
 import { makeRouter } from '../src/router'
 import { session } from '../src/session'
-import { resetSessions, watchSignIn } from '../src/sessions'
+import {
+  isShown,
+  resetSessions,
+  shownSessions,
+  startSeenReporter,
+  watchSignIn,
+} from '../src/sessions'
 import { loadState } from '../src/state'
 import { focusContent } from '../src/workspace/layout'
 import {
@@ -827,5 +835,130 @@ describe('a tab moved to another part (V15)', () => {
     expect(parts.value).toHaveLength(1)
     expect(inputOf('S2').value).toBe('just typed')
     expect(reads('S2')).toBe(1)
+  })
+})
+
+describe('what is seen, with several parts', () => {
+  let scope: EffectScope | null = null
+  const startReporter = () => {
+    scope = effectScope()
+    scope.run(() => startSeenReporter())
+  }
+  const setVisibility = (value: 'visible' | 'hidden') => {
+    Object.defineProperty(document, 'visibilityState', { value, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  const setWidth = (value: number) => {
+    Object.defineProperty(window, 'innerWidth', { value, configurable: true })
+    window.dispatchEvent(new Event('resize'))
+  }
+  afterEach(() => {
+    scope?.stop()
+    setVisibility('visible')
+    setWidth(1024)
+  })
+
+  const seen = () =>
+    calls.filter((c) => c.method === 'POST' && c.path.endsWith('/seen')).map((c) => c.path)
+  const shownIds = () => shownSessions.value.map((s) => s.id).sort()
+  let seq = 10
+  function finished(id: string, attention: 'done' | 'failed') {
+    lastSocket().serverSend({
+      machine: 'local',
+      seq: ++seq,
+      type: 'session.patch',
+      session: id,
+      data: { attention },
+    })
+  }
+
+  beforeEach(() => {
+    for (const id of ['S1', 'S2']) answer(`POST /api/sessions/${id}/seen`, { status: 204 })
+  })
+
+  it('is every conversation shown, told once each (V16)', async () => {
+    await twoConversations({ S1: { attention: 'done' }, S2: { attention: 'failed' } })
+    startReporter()
+    await settle()
+    expect(shownIds()).toEqual(['S1', 'S2'])
+    expect([isShown('local', 'S1'), isShown('local', 'S3'), isShown('a', 'S1')]).toEqual([
+      true,
+      false,
+      false,
+    ])
+    expect(seen().sort()).toEqual(['/api/sessions/S1/seen', '/api/sessions/S2/seen'])
+  })
+
+  it('is told once each when both results come in one update (V16)', async () => {
+    await twoConversations()
+    startReporter()
+    await settle()
+    expect(seen()).toEqual([])
+    finished('S1', 'done')
+    finished('S2', 'done')
+    await settle()
+    expect(seen().sort()).toEqual(['/api/sessions/S1/seen', '/api/sessions/S2/seen'])
+    // Only the one that changed.
+    finished('S1', 'failed')
+    await settle()
+    expect(seen()).toHaveLength(3)
+    expect(seen()[2]).toBe('/api/sessions/S1/seen')
+  })
+
+  it('is nothing in the background or locked, and what shows on a narrow screen or on / (V17)', async () => {
+    await twoConversations({ S1: { attention: 'done' } })
+    setVisibility('hidden')
+    startReporter()
+    expect(shownIds()).toEqual([])
+    setWidth(767)
+    setVisibility('visible')
+    await settle()
+    expect(shownIds()).toEqual(['S2'])
+    expect(seen()).toEqual([])
+    lockState.locked = true
+    expect(shownIds()).toEqual([])
+    lockState.locked = false
+    await settle()
+    expect(shownIds()).toEqual(['S2'])
+
+    await router.push('/')
+    await settle()
+    expect(shownIds()).toEqual([])
+    expect(seen()).toEqual([])
+    setWidth(768)
+    expect(shownIds()).toEqual(['S1'])
+  })
+
+  it('is not what another window is asked about, though its part had a tab (V17)', async () => {
+    await twoConversations()
+    startReporter()
+    setElsewhere(() => new Promise(() => {}))
+    try {
+      await router.push('/sessions/S3')
+      await settle()
+      expect(shownIds()).toEqual(['S1'])
+    } finally {
+      setElsewhere(null)
+    }
+  })
+
+  it('shows no result in the sidebar or the narrow bar; one card is the current one (V19)', async () => {
+    serveSessions(['S1', 'S2', 'S3'], {
+      S1: { attention: 'done' },
+      S2: { attention: 'failed' },
+      S3: { attention: 'done' },
+    })
+    startReporter()
+    await openPage('/sessions/S1', () => [h(Sidebar, { width: 280 }), h(NarrowBar), ...allParts()])
+    openSession('local', 'S2')
+    moveTab(sessionKey('S2'), { part: currentPart.value, side: 'right' })
+    await settle()
+    const cards = all('session')
+    const status = (id: string) =>
+      cards.find((c) => c.getAttribute('href') === `/sessions/${id}`)!.dataset.status
+    expect(['S1', 'S2', 'S3'].map(status)).toEqual(['idle', 'idle', 'done'])
+    expect(all('narrow-bar')[0]!.querySelector('[role=img]')!.getAttribute('aria-label')).toBe('Idle')
+    const current = cards.filter((c) => c.getAttribute('aria-current') === 'page')
+    expect(current.map((c) => c.getAttribute('href'))).toEqual(['/sessions/S2'])
   })
 })

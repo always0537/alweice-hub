@@ -14,7 +14,7 @@ import { makeRouter } from '../src/router'
 import { startSeenReporter } from '../src/sessions'
 import { registerServiceWorker, registration, startSwBridge } from '../src/swBridge'
 import { closeRightPanel, rightPanelShown } from '../src/workspace/layout'
-import { activeTab, tabs } from '../src/workspace/tabs'
+import { activeTab, moveTab, parts, startTabs, tabKey, tabs } from '../src/workspace/tabs'
 import {
   answer,
   calls,
@@ -152,14 +152,15 @@ describe('registering', () => {
 })
 
 describe('whether this tab views a conversation', () => {
-  /** On `path`, in front, with the reporter that keeps `openId`. */
+  /** On `path`, in front, with the tabs and the reporter of what is shown. */
   async function bridgeOn(path: string) {
     const sw = fakeContainer(async () => fakeRegistration())
     install(sw)
     registerServiceWorker()
     const r = await routerOn(path)
     scoped(() => {
-      startSeenReporter(r)
+      startTabs(r)
+      startSeenReporter()
       startSwBridge(r)
     })
     return { sw, r }
@@ -179,6 +180,20 @@ describe('whether this tab views a conversation', () => {
     expect(sw.send({ type: 'alweice-viewing?', session: 'S1' })).toHaveBeenCalledExactlyOnceWith({
       viewing: false,
     })
+  })
+
+  it('views the conversation of every part (PRD-42)', async () => {
+    const { sw, r } = await bridgeOn('/sessions/S1')
+    await r.push('/sessions/S2')
+    await nextTick()
+    const viewing = (session: string) =>
+      sw.send({ type: 'alweice-viewing?', session }).mock.calls[0]![0].viewing as boolean
+    expect(['S1', 'S2'].map(viewing)).toEqual([false, true])
+    const s2 = tabs.value.find((t) => t.kind === 'session' && t.id === 'S2')!
+    moveTab(tabKey(s2), { part: parts.value[0]!.id, side: 'right' })
+    expect(['S1', 'S2', 'S3'].map(viewing)).toEqual([true, true, false])
+    lockState.locked = true
+    expect(['S1', 'S2'].map(viewing)).toEqual([false, false])
   })
 
   it('a locked tab is not viewing', async () => {
@@ -353,6 +368,25 @@ describe('opening from a notice', () => {
 })
 
 describe('closing notices', () => {
+  it('closes those of each conversation once it is shown, in any part (PRD-42)', async () => {
+    const reg = fakeRegistration()
+    install(fakeContainer(async () => reg))
+    registerServiceWorker()
+    const r = await routerOn('/sessions/S1')
+    scoped(() => {
+      startTabs(r)
+      startSeenReporter()
+      startSwBridge(r)
+    })
+    await r.push('/sessions/S2')
+    await flushPromises()
+    reg.getNotifications.mockClear()
+    // S1 shows again, beside S2.
+    moveTab(tabKey(tabs.value[1]!), { part: parts.value[0]!.id, side: 'right' })
+    await flushPromises()
+    expect(reg.getNotifications.mock.calls).toEqual([[{ tag: 'session-S1' }]])
+  })
+
   it('closes its notices when the conversation opens', async () => {
     const mine = [{ close: vi.fn() }, { close: vi.fn() }]
     const reg = fakeRegistration({ 'session-S1': mine })
@@ -360,11 +394,12 @@ describe('closing notices', () => {
     registerServiceWorker()
     const r = await routerOn('/')
     scoped(() => {
-      startSeenReporter(r)
+      startTabs(r)
+      startSeenReporter()
       startSwBridge(r)
     })
     await flushPromises()
-    // openId is null on /.
+    // Nothing is shown on /.
     expect(reg.getNotifications).not.toHaveBeenCalled()
 
     await r.push('/sessions/S1')
@@ -432,7 +467,8 @@ describe("another machine's conversation (PRD-34)", () => {
       registerServiceWorker()
       const r = await routerOn(path)
       scoped(() => {
-        startSeenReporter(r)
+        startTabs(r)
+        startSeenReporter()
         startSwBridge(r)
       })
       return { sw, r }
@@ -674,7 +710,8 @@ describe("another machine's conversation (PRD-34)", () => {
     registerServiceWorker()
     const r = await routerOn('/')
     scoped(() => {
-      startSeenReporter(r)
+      startTabs(r)
+      startSeenReporter()
       startSwBridge(r)
     })
     await r.push('/m/a/sessions/S1')
@@ -746,7 +783,8 @@ describe('the transfers list (PRD-39)', () => {
     registerServiceWorker()
     const r = await routerOn('/sessions/S1')
     scoped(() => {
-      startSeenReporter(r)
+      startTabs(r)
+      startSeenReporter()
       startSwBridge(r)
     })
     const stranger = { scriptURL: 'https://elsewhere.example/sw.js' }

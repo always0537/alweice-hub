@@ -71,9 +71,9 @@ const S: Prefs = { groupBy: 'status', sortBy: 'added', collapsed: [] }
 const ALL: Filter = { query: '' }
 
 const projects = (sessions: Session[], prefs = P, filter = ALL, open: string | null = null) =>
-  buildTree(sessions, open, prefs, filter).groups as Project[]
+  buildTree(sessions, open === null ? null : new Set([open]), prefs, filter).groups as Project[]
 const statusGroups = (sessions: Session[], prefs = S, filter = ALL, open: string | null = null) =>
-  buildTree(sessions, open, prefs, filter).groups as StatusGroup[]
+  buildTree(sessions, open === null ? null : new Set([open]), prefs, filter).groups as StatusGroup[]
 const ids = (cards: { session: Session }[]) => cards.map((c) => c.session.id)
 
 const MAIN = repoFolder('/r/app', 'R1', 'app', 'main', 'main')
@@ -525,7 +525,7 @@ describe('machines (PRD-33)', () => {
       a: [s(1, MAIN, done)],
     }
     const statusIn = (open: { machine: string; id: string } | null) =>
-      buildMachines(['local', 'a'], (m) => lists[m]!, open, P, ALL, []).map((x) => x.worst)
+      buildMachines(['local', 'a'], (m) => lists[m]!, open && [open], P, ALL, []).map((x) => x.worst)
     expect(statusIn(null)).toEqual(['done', 'done'])
     expect(statusIn({ machine: 'a', id: ulid(1) })).toEqual(['done', 'idle'])
     expect(statusIn({ machine: 'local', id: ulid(1) })).toEqual(['idle', 'done'])

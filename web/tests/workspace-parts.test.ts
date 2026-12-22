@@ -6,9 +6,9 @@ import type { MachineView, Session } from '../src/api'
 import FileTab from '../src/components/files/FileTab.vue'
 import { lockNow } from '../src/lock'
 import {
-  openSession as openConversation,
   removeSessions,
   resetSessions,
+  shownSessions,
   startSeenReporter,
 } from '../src/sessions'
 import { resetSession, session as appSession } from '../src/session'
@@ -519,21 +519,21 @@ describe('the address', () => {
     serveEdit('/w/a.md', 'hello')
     await opened('S1')
     const scope = effectScope()
-    scope.run(() => startSeenReporter(router))
+    scope.run(() => startSeenReporter())
     try {
       const highlighted = () => wrapper.find('[data-test=session][aria-current=page]').exists()
-      expect(openConversation.value).toEqual({ machine: 'local', id: 'S1' })
+      expect(shownSessions.value).toEqual([{ machine: 'local', id: 'S1' }])
       expect(highlighted()).toBe(true)
       openFile('local', '/w/a.md')
       await settle()
       appSession.phase = 'ready'
       await settle()
       expect(address()).toBe('/sessions/S1')
-      expect(openConversation.value).toBeNull()
+      expect(shownSessions.value).toEqual([])
       expect(highlighted()).toBe(false)
       openSession('local', 'S1')
       await settle()
-      expect(openConversation.value).toEqual({ machine: 'local', id: 'S1' })
+      expect(shownSessions.value).toEqual([{ machine: 'local', id: 'S1' }])
       expect(highlighted()).toBe(true)
     } finally {
       scope.stop()

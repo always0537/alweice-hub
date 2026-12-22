@@ -5,7 +5,7 @@ import { resetSession, session } from '../src/session'
 import {
   addSession,
   kindOf,
-  openId,
+  isShown,
   reloadSessions,
   removeSessions,
   replaceSession,
@@ -13,7 +13,7 @@ import {
   resetSessions,
   sessionsState,
   startSeenReporter,
-  openSession,
+  shownSessions,
   STATUS_ORDER,
   statusOf,
   titleOf,
@@ -778,7 +778,7 @@ describe('live list', () => {
     }
     const startReporter = () => {
       scope = effectScope()
-      scope.run(() => startSeenReporter(router))
+      scope.run(() => startSeenReporter())
     }
     const seens = () => calls.filter((c) => c.method === 'POST' && c.path.endsWith('/seen'))
 
@@ -798,22 +798,22 @@ describe('live list', () => {
         'idle',
         'ended',
       ])
-      const status = (over: Partial<Session>, open: string | null = null) =>
-        statusOf(sessionOf('S1', over), open)
+      const status = (over: Partial<Session>, shown = false) =>
+        statusOf(sessionOf('S1', over), shown)
 
-      // Waiting comes first, whatever the attention and whichever is open.
+      // Waiting comes first, whatever the attention and whether it is shown.
       expect(status({ state: 'waiting', attention: 'failed' })).toBe('waiting')
-      expect(status({ state: 'waiting', attention: 'done' }, 'S1')).toBe('waiting')
-      // A result not seen yet, on a conversation not open.
+      expect(status({ state: 'waiting', attention: 'done' }, true)).toBe('waiting')
+      // A result not seen yet, on a conversation not shown.
       expect(status({ state: 'ended', attention: 'failed' })).toBe('failed')
-      expect(status({ state: 'running', turnRunning: true, attention: 'done' }, 'S2')).toBe('done')
+      expect(status({ state: 'running', turnRunning: true, attention: 'done' }, false)).toBe('done')
       expect(status({ state: 'running', attention: 'done' })).toBe('done')
-      // Open: seen, so it reads as its state.
-      expect(status({ state: 'ended', attention: 'failed' }, 'S1')).toBe('ended')
-      expect(status({ state: 'running', turnRunning: true, attention: 'done' }, 'S1')).toBe(
+      // Shown: seen, so it reads as its state.
+      expect(status({ state: 'ended', attention: 'failed' }, true)).toBe('ended')
+      expect(status({ state: 'running', turnRunning: true, attention: 'done' }, true)).toBe(
         'working',
       )
-      expect(status({ state: 'running', attention: 'done' }, 'S1')).toBe('idle')
+      expect(status({ state: 'running', attention: 'done' }, true)).toBe('idle')
       // No attention: the four as before.
       expect(status({ state: 'ended' })).toBe('ended')
       expect(status({ state: 'waiting' })).toBe('waiting')
@@ -831,49 +831,49 @@ describe('live list', () => {
       // Waiting, a result not seen yet and ended come before it.
       expect(status({ state: 'waiting', background: work })).toBe('waiting')
       expect(status({ state: 'running', attention: 'done', background: work })).toBe('done')
-      expect(status({ state: 'running', attention: 'done', background: work }, 'S1')).toBe(
+      expect(status({ state: 'running', attention: 'done', background: work }, true)).toBe(
         'background',
       )
       expect(status({ state: 'ended', background: work })).toBe('ended')
 
-      // Left out, `open` is the open conversation now: none until the reporter starts.
+      // Left out, it is whether it is shown now: none is until the reporter starts.
       const s1 = sessionOf('S1', { state: 'running', attention: 'done' })
-      expect(openId.value).toBe(null)
+      expect(shownSessions.value).toEqual([])
       expect(statusOf(s1)).toBe('done')
       answer('POST /api/sessions/S1/seen', { status: 204 })
       await connected(s1)
       await router.push('/sessions/S1')
       startReporter()
-      expect(openId.value).toBe('S1')
+      expect(isShown('local', 'S1')).toBe(true)
       expect(statusOf(s1)).toBe('idle')
       expect(statusOf(sessionOf('S2', { attention: 'done' }))).toBe('done')
     })
 
-    it('openId follows the route and the tab', async () => {
+    it('what is shown follows the route and the tab', async () => {
       await connected(sessionOf('S1'), sessionOf('S2'))
       await router.push('/sessions/S1')
       await settle()
       // Not started: nothing is open.
-      expect(openId.value).toBe(null)
+      expect(shownSessions.value).toEqual([])
 
       startReporter()
-      expect(openId.value).toBe('S1')
+      expect(isShown('local', 'S1')).toBe(true)
       setVisibility('hidden')
-      expect(openId.value).toBe(null)
+      expect(shownSessions.value).toEqual([])
       setVisibility('visible')
-      expect(openId.value).toBe('S1')
+      expect(isShown('local', 'S1')).toBe(true)
       await router.push('/')
-      expect(openId.value).toBe(null)
+      expect(shownSessions.value).toEqual([])
       await router.push('/sessions/S2')
-      expect(openId.value).toBe('S2')
+      expect(isShown('local', 'S2')).toBe(true)
 
-      // Stopped: back to null, and the tab no longer moves it.
+      // Stopped: back to none, and the tab no longer moves it.
       scope!.stop()
-      expect(openId.value).toBe(null)
+      expect(shownSessions.value).toEqual([])
       setVisibility('hidden')
       setVisibility('visible')
       await router.push('/sessions/S1')
-      expect(openId.value).toBe(null)
+      expect(shownSessions.value).toEqual([])
     })
 
     it('seen is reported for the open conversation', async () => {
@@ -915,7 +915,8 @@ describe('live list', () => {
       expect(seens()[2]).toMatchObject({ path: '/api/sessions/S2/seen' })
     })
 
-    it("another machine's conversation is seen on that machine (PRD-33)", async () => {
+    /** Another machine `a` with these sessions on its list. */
+    function answerBox(...sessions: Session[]) {
       const box = {
         id: 'a',
         name: 'box',
@@ -932,10 +933,14 @@ describe('live list', () => {
       answer('GET /api/machines', { status: 200, body: { machines: [box], configHosts: [] } })
       answer('GET /api/machines/a/api/sessions', {
         status: 200,
-        body: { sessions: [sessionOf('S1', { attention: 'done' })], seq: 3, run: 'Ra' },
+        body: { sessions, seq: 3, run: 'Ra' },
       })
       answer('GET /api/machines/a/api/agents', { status: 200, body: { agents: [] } })
       answer('GET /api/machines/a/api/sessions/S1/items', 'pending')
+    }
+
+    it("another machine's conversation is seen on that machine (PRD-33)", async () => {
+      answerBox(sessionOf('S1', { attention: 'done' }))
       answer('POST /api/machines/a/api/sessions/S1/seen', { status: 204 })
       await connected(sessionOf('S1'))
       startReporter()
@@ -943,28 +948,28 @@ describe('live list', () => {
       await settle()
       expect(seens().map((c) => c.path)).toEqual(['/api/machines/a/api/sessions/S1/seen'])
       // Not this machine's S1.
-      expect(openId.value).toBeNull()
-      expect(openSession.value).toEqual({ machine: 'a', id: 'S1' })
+      expect(isShown('local', 'S1')).toBe(false)
+      expect(shownSessions.value).toEqual([{ machine: 'a', id: 'S1' }])
     })
 
-    it('the open conversation carries its machine, and goes with openId (PRD-34)', async () => {
+    it('the conversation shown carries its machine (PRD-34)', async () => {
       answer('GET /api/sessions/S1/items', 'pending')
-      answer('GET /api/machines/a/api/sessions/S1/items', 'pending')
+      answerBox(sessionOf('S1'))
       await connected(sessionOf('S1'))
       startReporter()
-      const machine = () => openSession.value?.machine ?? null
+      const machine = () => shownSessions.value[0]?.machine ?? null
       await router.push('/m/a/sessions/S1')
       await settle()
       expect(machine()).toBe('a')
-      expect(openSession.value).toEqual({ machine: 'a', id: 'S1' })
+      expect(shownSessions.value).toEqual([{ machine: 'a', id: 'S1' }])
       await router.push('/sessions/S1')
       await settle()
       expect(machine()).toBe('local')
-      expect(openId.value).toBe('S1')
+      expect(isShown('local', 'S1')).toBe(true)
       await router.push('/')
       await settle()
       expect(machine()).toBeNull()
-      expect(openId.value).toBeNull()
+      expect(shownSessions.value).toEqual([])
 
       await router.push('/m/a/sessions/S1')
       await settle()
@@ -986,7 +991,7 @@ describe('live list', () => {
       // In front, the address on a result not seen yet, but locked: nothing is seen.
       await router.push('/sessions/S1')
       await settle()
-      expect(openId.value).toBe(null)
+      expect(shownSessions.value).toEqual([])
       expect(seens()).toHaveLength(0)
 
       // Unlocked in the background: still not seen.
