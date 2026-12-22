@@ -2,8 +2,8 @@
 // registers /sw.js and answers the worker over the page's `navigator.serviceWorker`:
 //
 // - `{ type: 'alweice-viewing?', session, machine }`, with a port: whether this tab is looking at
-//   that conversation of that machine right now (`openSession`: in front, not locked, on its
-//   address), so the worker does not show a notice for it (ADR-25-3). The answer goes back on the
+//   that conversation of that machine right now (`openSession`: in front, not locked, the one
+//   shown), so the worker does not show a notice for it (ADR-25-3). The answer goes back on the
 //   port.
 // - `{ type: 'alweice-open', session, machine }`: a notice for that conversation was clicked; the
 //   tab goes to it, `?from=notification` added (DESIGN-25 I8).

@@ -3,7 +3,7 @@
 import { undoDepth } from '@codemirror/commands'
 import { ChangeSet } from '@codemirror/state'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { computed, effectScope, type Ref } from 'vue'
+import { computed, effectScope } from 'vue'
 import type { MachineView } from '../src/api'
 import { resetKeepalive, type SaveBody } from '../src/files/edit/api'
 import { type Draft, restoreEdit, setDraftHooks, setKept } from '../src/files/edit/draftHooks'
@@ -13,7 +13,7 @@ import { lockState } from '../src/lock'
 import { machinesState } from '../src/machines'
 import { session } from '../src/session'
 import { resetSessions } from '../src/sessions'
-import { type Tab, tabs } from '../src/workspace/tabs'
+import { insertTab, tabKey, takeTab, type Tab } from '../src/workspace/tabs'
 import { arrive, edit, type FakeFile, fakeFile, typeAtEnd } from './edit-helpers'
 import { box, filesChanged, openEvents } from './file-tab-helpers'
 import { answer, calls, lastSocket, state, useFakeCore } from './harness'
@@ -498,9 +498,9 @@ describe('forgetting', () => {
       moved: () => {},
     })
     machine()
-    const list = tabs as Ref<Tab[]>
     const tab = (m: string, path: string): Tab => ({ kind: 'file', machine: m, path })
-    list.value = [tab('local', '/w/1'), tab('local', '/w/2'), tab('m1', '/w/3')]
+    const all = [tab('local', '/w/1'), tab('local', '/w/2'), tab('m1', '/w/3')]
+    for (const t of all) insertTab(t, null)
     session.signedIn = true
     const one = fakeFile('/w/1', 'x')
     fakeFile('/w/2', 'x')
@@ -510,7 +510,7 @@ describe('forgetting', () => {
     await opened('/w/3', 'm1')
 
     typeAtEnd(first, 'y')
-    list.value = list.value.slice(1)
+    takeTab(tabKey(all[0]!))
     await arrive()
     expect(editOf('local', '/w/1')).toBeNull()
     expect(cleared).toEqual(['local /w/1'])
@@ -535,7 +535,7 @@ describe('forgetting', () => {
     await arrive()
     expect(editOf('local', '/w/2')).toBeNull()
     expect(cleared).toHaveLength(3)
-    list.value = []
+    for (const t of all) takeTab(tabKey(t))
   })
 })
 

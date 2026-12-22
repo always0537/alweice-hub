@@ -476,7 +476,7 @@ describe('a file tab among the tabs', () => {
 
   it('locking shows nothing of it; unlocked, a text goes on, anything else is read again (V11)', async () => {
     fakeFile('/w/a.txt', 'hello')
-    serve('/w/a.bin', [0, 1], { kind: 'binary' })
+    fakeFile('/w/a.bin', '\0\x01')
     await signedInOnFile()
     expect(textIn(wrapper)).toBe('hello')
     const unlock = async () => {

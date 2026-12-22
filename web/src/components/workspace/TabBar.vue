@@ -1,9 +1,9 @@
 <script setup lang="ts">
 // The tab bar above the main area on a wide screen (PRD-37): Show sidebar while the sidebar is
 // collapsed, the tabs (scrolled sideways when they do not fit; the current one is kept in view),
-// All tabs and Files. A tab goes to its own address; its × or a middle click closes it, and a tab
-// dragged onto another takes that one's place. The focus on a closed tab goes to the tab current
-// after it.
+// All tabs and Files. A tab clicked is the current one; its × or a middle click closes it, and a
+// tab dragged onto another takes that one's place. The focus on a closed tab goes to the tab
+// current after it.
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { isStuck } from '../../files/edit/tabEdits'
 import { kindOf, sessionsOf } from '../../sessions'
@@ -12,6 +12,7 @@ import { focusContent, rightPanel, toggleRightPanel } from '../../workspace/layo
 import {
   activeTab,
   closeTab,
+  currentPart,
   moveTab,
   openFile,
   openSession,
@@ -51,7 +52,7 @@ function go(t: Tab) {
   else openFile(t.machine, t.path)
 }
 
-// Closing the current tab moves the address first; the focus waits on the strip until it has.
+// Where the focus waits on the strip for a tab to be the current one.
 watch(currentKey, () => {
   if (document.activeElement !== strip.value) return
   void nextTick(() => currentButton()?.focus())
@@ -78,7 +79,7 @@ function onDragStart(t: Tab, e: DragEvent) {
 }
 
 function onDrop(at: number) {
-  if (dragging.value !== null) moveTab(dragging.value, at)
+  if (dragging.value !== null) moveTab(dragging.value, { part: currentPart.value, index: at })
   dragging.value = null
 }
 </script>

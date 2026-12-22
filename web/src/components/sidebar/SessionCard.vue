@@ -9,7 +9,8 @@
 // Rename puts a field over the title row, also out of the link; the field stays until the list
 // has the new name, and a refusal shows in the card until the next rename. A card of a machine
 // offline, or whose Hub's version does not match (PRD-33), is greyed: it still opens, and the
-// conversation says why nothing can be sent.
+// conversation says why nothing can be sent. The card stays a link, for a new browser tab or window
+// of its own; a plain click opens the conversation as a tab here instead of following it.
 import { computed, ref, useTemplateRef } from 'vue'
 import { ApiError, setPinned, Unreachable, type MachineId, type Session } from '../../api'
 import { kindOf, sessionRoute, titleOf, type SessionStatus } from '../../sessions'
@@ -21,6 +22,7 @@ import Icon from '../ui/Icon.vue'
 import RenameField from '../ui/RenameField.vue'
 import StatusMark from '../ui/StatusMark.vue'
 import { useRename } from '../../useRename'
+import { openSession } from '../../workspace/tabs'
 
 const {
   session,
@@ -49,6 +51,13 @@ const {
   dimmed?: boolean
 }>()
 const emit = defineEmits<{ delete: [] }>()
+
+/** Heard before the link's own click, which leaves alone one already taken care of. */
+function open(e: MouseEvent) {
+  if (e.button !== 0 || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return
+  e.preventDefault()
+  openSession(machine, session.id)
+}
 
 const title = computed(() => titleOf(session))
 const pinned = computed(() => session.pinnedAt !== null)
@@ -112,6 +121,7 @@ const onHover =
       :data-state="session.state"
       :data-status="status"
       data-test="session"
+      @click.capture="open"
     >
       <span class="flex w-full items-center gap-2">
         <StatusMark :status="status" />

@@ -15,13 +15,24 @@ import { lockNow, resetLock } from '../src/lock'
 import { resetSession, session } from '../src/session'
 import { resetSessions } from '../src/sessions'
 import { texts } from '../src/texts'
-import { closeTab, openFile, tabKey, tabs, type Tab } from '../src/workspace/tabs'
+import {
+  closeTab,
+  currentPart,
+  moveTab,
+  openFile,
+  parts,
+  showTab,
+  tabKey,
+  tabs,
+  type Tab,
+} from '../src/workspace/tabs'
 import { type FakeFile, fakeFile, typeAtEnd } from './edit-helpers'
 import { button, contentOf, inEditor, rowsOf, viewOf } from './edit-view-helpers'
 import { arrive, fakeBrowser, kept, wait } from './edit-windows-helpers'
 import { box, serve } from './file-tab-helpers'
 import {
   answer,
+  error,
   lastSocket,
   later as replyLater,
   open as openApp,
@@ -616,6 +627,163 @@ describe('the Hub cannot be reached', () => {
       expect(file.text).toBe('abc')
       await hubGone(file)
     }
+  })
+
+  describe.each([
+    ['not open before', false],
+    ['open already', true],
+  ])('a file %s picked, and the Hub does not answer for its address', (_, wasOpen) => {
+    /** On `A` with `ab`, `B` in a tab whose code is forgotten when it was open. */
+    async function onText() {
+      const file = fakeFile(A, 'ab')
+      fakeFile(B, 'other')
+      await start()
+      if (wasOpen) {
+        answer('POST /api/files/link', error(403, 'NO', 'no'))
+        openFile('local', B)
+        await arrive()
+      }
+      const doc = await openTab(A)
+      answer('POST /api/files/link', 'network-error')
+      return { file, doc }
+    }
+    const expectText = (doc: EditDoc, text: string) => {
+      expect(paths()).toEqual(wasOpen ? [B, A] : [A])
+      expect(has('unreachable')).toBe(false)
+      expect(textIn()).toBe(text)
+      typeIn('d')
+      expect(doc.text()).toContain('d')
+    }
+
+    it('known before: the text never leaves the screen (PRD42-S1 V33)', async () => {
+      const { file, doc } = await onText()
+      await hubGone(file)
+      typeIn('c')
+      const typed = doc.text()
+      expect(typed).toHaveLength(3)
+      const content = contentOf(wrapper)
+      openFile('local', B)
+      expect(paths()).toEqual(wasOpen ? [B, A] : [A])
+      await arrive()
+      expect(contentOf(wrapper)).toBe(content)
+      expectText(doc, typed)
+    })
+
+    it('found out by that: back on the text (PRD42-S1 V33)', async () => {
+      const { file, doc } = await onText()
+      typeAtEnd(doc, 'c')
+      file.loseSaves('unwritten')
+      answer('GET /api/auth/state', 'network-error')
+      openFile('local', B)
+      expect(paths()).toHaveLength(2)
+      await arrive()
+      expect(session.phase).toBe('unreachable')
+      expectText(doc, 'abc')
+    })
+  })
+
+  it('picked twice, or another one after it, before that is found out: back on the text', async () => {
+    fakeFile(A, 'ab')
+    fakeFile(B, 'other')
+    // Never read: nothing is known of it but its name.
+    answer('GET /api/files/content?path=%2Fw%2Fc.bin&offset=0', 'pending')
+    await start()
+    await openTab(A)
+    for (const second of [B, '/w/c.bin']) {
+      session.phase = 'ready'
+      answer('POST /api/files/link', 'network-error')
+      openFile('local', B)
+      openFile('local', second)
+      await arrive()
+      expect(paths()).toEqual([A])
+      expect(textIn()).toBe('ab')
+      expect(has('unreachable')).toBe(false)
+    }
+  })
+
+  it('a text left for good before is not gone back to', async () => {
+    fakeFile(A, 'ab')
+    fakeFile(B, 'other')
+    fakeFile('/w/c.txt', 'third')
+    await start()
+    await openTab(A)
+    answer('POST /api/files/link', 'pending')
+    openFile('local', B)
+    await arrive()
+    router.back()
+    await arrive()
+    expect(has('conversation')).toBe(true)
+    answer('POST /api/files/link', 'network-error')
+    openFile('local', '/w/c.txt')
+    await arrive()
+    expect(paths()).toEqual(['/w/c.txt', A, B])
+    session.phase = 'ready'
+    await arrive()
+    expect(textIn()).toBe('third')
+  })
+
+  it('back from another part, that part shows what it did', async () => {
+    fakeFile(A, 'ab')
+    fakeFile(B, 'other')
+    await start()
+    answer('POST /api/files/link', error(403, 'NO', 'no'))
+    openFile('local', B)
+    await arrive()
+    await openTab(A)
+    const key = tabKey({ kind: 'file', machine: 'local', path: A })
+    moveTab(key, { part: currentPart.value, side: 'right' })
+    showTab(tabKey({ kind: 'session', machine: 'local', id: 'S1' }))
+    showTab(key)
+    await arrive()
+    const before = parts.value
+    expect(before.map((p) => p.active?.kind)).toEqual(['session', 'file'])
+    answer('POST /api/files/link', 'network-error')
+    openFile('local', B)
+    await arrive()
+    expect(parts.value).toEqual(before)
+    expect(currentPart.value).toBe(before[1]!.id)
+  })
+
+  it('words typed into the file picked before it is found out are not lost', async () => {
+    fakeFile(A, 'ab')
+    fakeFile(B, 'other')
+    await start()
+    await openTab(A)
+    const code = replyLater()
+    answer('POST /api/files/link', code.reply)
+    openFile('local', B)
+    await arrive()
+    typeIn('x')
+    code.give({ status: 500 })
+    await arrive()
+    expect(textIn()).toBe('ab')
+    expect(paths()).toEqual([A, B])
+    expect(editOf('local', B)!.text()).toContain('x')
+  })
+
+  it('answering again by then, the file picked opens', async () => {
+    const file = fakeFile(A, 'ab')
+    fakeFile(B, 'other')
+    await start()
+    await openTab(A)
+    await hubGone(file)
+    answer('POST /api/files/link', { status: 200, body: { code: 'cb' } })
+    openFile('local', B)
+    await arrive()
+    expect(paths()).toEqual([A, B])
+    expect(router.currentRoute.value.fullPath).toBe('/files/cb')
+  })
+
+  it('refused, not unreachable: the file picked shows all the same', async () => {
+    fakeFile(A, 'ab')
+    fakeFile(B, 'other')
+    await start()
+    await openTab(A)
+    answer('POST /api/files/link', error(403, 'NO', 'no'))
+    openFile('local', B)
+    await arrive()
+    expect(paths()).toEqual([A, B])
+    expect(textIn()).toBe('other')
   })
 
   it('it was started again and wants the password: locked, and saved after that (V12)', async () => {

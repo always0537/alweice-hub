@@ -19,7 +19,6 @@ import { lockNow } from '../../lock'
 import { useNow } from '../../now'
 import { machineOf, machinesState } from '../../machines'
 import { openSession, sessionsOf, sessionsState } from '../../sessions'
-import { selectedMachine, selectedSessionId } from '../../selected'
 import { signOut } from '../../signOut'
 import { texts } from '../../texts'
 import { useTheme } from '../../theme'
@@ -36,6 +35,7 @@ import { usePrefs } from './prefs'
 import TreeGroups from './TreeGroups.vue'
 import UsagePanel from './UsagePanel.vue'
 import ViewOptions from './ViewOptions.vue'
+import { shownSession } from '../../workspace/tabs'
 
 const width = defineModel<number>('width', { required: true })
 const emit = defineEmits<{ collapse: [] }>()
@@ -44,8 +44,9 @@ const route = useRoute()
 const router = useRouter()
 const theme = useTheme()
 
-const selectedId = computed(() => selectedSessionId(route) ?? '')
-const selectedOn = computed(() => selectedMachine(route))
+const selected = computed(() => shownSession(route))
+const selectedId = computed(() => selected.value?.id ?? '')
+const selectedOn = computed(() => selected.value?.machine ?? 'local')
 
 // The cards' relative times count from this, moved on every 30 seconds.
 const now = useNow(30_000)
