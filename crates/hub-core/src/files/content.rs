@@ -28,7 +28,7 @@ const MAX_LENGTH: u64 = 1024 * 1024;
 /// How much of the start is looked at for a NUL byte, which makes the file binary.
 const BINARY_SAMPLE: usize = 8 * 1024;
 /// How much of the start the encoding is guessed from.
-const ENCODING_SAMPLE: usize = 64 * 1024;
+pub(crate) const ENCODING_SAMPLE: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
