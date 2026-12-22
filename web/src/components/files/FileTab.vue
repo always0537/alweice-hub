@@ -104,10 +104,13 @@ async function readFirst() {
     if (entry.status === 'ready' && entry.kind === kind) {
       entry.version++
     } else {
+      // Read for the first time, a place there already came with the tab from another window.
+      if (entry.kind !== null) {
+        entry.scroll = null
+        entry.rendered = null
+      }
       entry.kind = kind
       entry.text = null
-      entry.scroll = null
-      entry.rendered = null
       // Only the text viewer starts from this piece; the others read the file themselves.
       keepFirst(entry, kind === 'text' ? chunk : null)
     }

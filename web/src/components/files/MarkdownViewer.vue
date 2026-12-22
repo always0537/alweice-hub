@@ -1,17 +1,3 @@
-<script lang="ts">
-import type { EditDoc } from '../../files/edit/edits'
-import type { RenderedPlace } from '../../files/fileTabs'
-
-/** Where the view of each file being edited was; the editor keeps its own place. */
-const places = new WeakMap<EditDoc, RenderedPlace>()
-
-function placeOf(doc: EditDoc): RenderedPlace {
-  let place = places.get(doc)
-  if (!place) places.set(doc, (place = { scroll: null, lineShown: null }))
-  return place
-}
-</script>
-
 <script setup lang="ts">
 // A Markdown file laid out the way GitHub shows it (PRD-37 C9), rendered and sanitized by
 // files/markdownFile.ts. Its text comes from one of two places, the same one for as long as this
@@ -43,7 +29,13 @@ import {
 import { ApiError } from '../../api'
 import { readChunk, statPaths } from '../../files/api'
 import { onBarsShiftKey, shiftScroll } from '../../files/edit/editor'
-import { fileTabEntry, isKept, type RenderedFile } from '../../files/fileTabs'
+import type { EditDoc } from '../../files/edit/edits'
+import {
+  fileTabEntry,
+  isKept,
+  type RenderedFile,
+  type RenderedPlace,
+} from '../../files/fileTabs'
 import {
   classifyLink,
   renderMarkdownFile,
@@ -56,6 +48,7 @@ import {
 import { openFolderLink } from '../../files/extraPanes'
 import { closeTransfers } from '../../files/transfersView'
 import { parentOf } from '../../files/path'
+import { placeOf } from '../../files/renderedPlaces'
 import {
   appendBytes,
   createDoc,
