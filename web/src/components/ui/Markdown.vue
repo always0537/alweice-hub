@@ -2,7 +2,7 @@
 // Markdown from an agent. Only this component, MarkdownViewer (sanitized with DOMPurify) and Icon may use v-html.
 // Inline code that names an existing file or folder only gets link attributes and a class; its text is never changed.
 // Code blocks and code inside links are not checked: a block is a whole program, a link already goes somewhere.
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { StatItem } from '../../files/api'
 import { openFolderLink } from '../../files/extraPanes'
 import { closeTransfers } from '../../files/transfersView'
@@ -19,6 +19,7 @@ import {
 import { md } from '../../markdown'
 import { texts } from '../../texts'
 import { COPY_RESET_MS, copyText } from '../../useCopy'
+import { partKey } from '../../workspace/partContext'
 import { openFile } from '../../workspace/tabs'
 
 const props = defineProps<{ text: string; streaming?: boolean }>()
@@ -34,6 +35,7 @@ onBeforeUnmount(() => {
 
 const root = ref<HTMLElement | null>(null)
 const ctx = useConversationPaths()
+const part = inject(partKey, null)
 const on = computed(() => ctx !== null && linksOn(ctx.value.machine))
 const watcher = ctx ? visibilityWatcher() : null
 /** What each path was found to be while this answer is shown, missing ones too: the HTML is
@@ -133,7 +135,7 @@ function follow(el: Element): boolean {
     // The folder is shown in a file list, which the transfers list would keep hidden.
     closeTransfers()
     openFolderLink(m, item.path)
-  } else if (item?.kind === 'file') openFile(m, item.path, named.line)
+  } else if (item?.kind === 'file') openFile(m, item.path, named.line, part?.value)
   else return false
   return true
 }

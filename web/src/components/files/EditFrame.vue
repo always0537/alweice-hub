@@ -24,6 +24,7 @@ import { setWrap, useWrap } from '../../files/textPrefs'
 import { machineOf } from '../../machines'
 import { texts } from '../../texts'
 import { touchPrimary } from '../../touch'
+import { useInCurrentPart } from '../../workspace/partContext'
 import Btn from '../ui/Btn.vue'
 import EncodingMenu from './EncodingMenu.vue'
 import TextEditor from './TextEditor.vue'
@@ -117,8 +118,11 @@ function startMiddle() {
 }
 onUpdated(startMiddle)
 
+const inCurrentPart = useInCurrentPart()
+
 // On the window: a file just opened leaves the focus outside the editor.
 function onKeydown(e: KeyboardEvent) {
+  if (!inCurrentPart.value) return
   if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 's') return
   e.preventDefault()
   void doc.flush()

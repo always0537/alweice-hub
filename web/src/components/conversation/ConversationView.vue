@@ -77,7 +77,7 @@ import { isRunning } from '../../update'
 import { session } from '../../session'
 import { removeSessions, replaceSession, sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
-import { partKey } from '../../workspace/partContext'
+import { partKey, useInCurrentPart } from '../../workspace/partContext'
 import type { PartId } from '../../workspace/tabs'
 import Icon from '../ui/Icon.vue'
 import BackgroundDock from './BackgroundDock.vue'
@@ -107,6 +107,7 @@ provide(
   partKey,
   computed(() => props.part),
 )
+const inCurrentPart = useInCurrentPart()
 // Which conversation is shown: an id alone could be another machine's too.
 const shownKey = computed(() => `${machine.value}/${id.value}`)
 const current = computed(
@@ -249,7 +250,8 @@ provide(foldControlKey, foldControl)
 const composer = useTemplateRef('composer')
 const text = ref('')
 // A draft was put back on a wide screen: the field to write in takes the focus once it is there.
-// On a narrow one it does not, so the keyboard does not come up by itself.
+// On a narrow one it does not, so the keyboard does not come up by itself. Nor does it in a part
+// that is not the current one, which has the focus.
 let focusDraft = false
 // Which conversation the text in the field belongs to. The props may already name another one
 // when a save comes due, and while the list is emptied (locking) none is shown.
@@ -325,7 +327,17 @@ function specOf(q: QueuedPrompt): CommandSpec | null {
 function cancel(q: QueuedPrompt) {
   cancelQueued(id.value, q.queueId, machine.value).catch(() => {})
   // The row and its button go: the field to write in takes the focus.
-  composer.value?.focus()
+  focusAfterWait()
+}
+
+/**
+ * The field to write in takes the focus once an answer came, unless the user went somewhere else
+ * on the page meanwhile.
+ */
+function focusAfterWait() {
+  const at = document.activeElement
+  const content = root.value?.closest('[data-part-content]') ?? root.value
+  if (at === null || at === document.body || content?.contains(at)) composer.value?.focus()
 }
 
 /**
@@ -347,7 +359,7 @@ async function compact() {
   }
   // The button cannot be pressed now: the focus goes back to the field to write in.
   await nextTick()
-  if (at === shownKey.value) composer.value?.focus()
+  if (at === shownKey.value) focusAfterWait()
 }
 
 // Stopping: "Stopping…" until the turn ends, or for 10 seconds; then Stop can be pressed again.
@@ -471,7 +483,7 @@ async function resume() {
     // cover the conversation).
     await nextTick()
     if (at === shownKey.value && window.matchMedia('(min-width: 761px)').matches) {
-      composer.value?.focus()
+      focusAfterWait()
     }
   } catch (e) {
     if (!(e instanceof ApiError) || at !== shownKey.value) return
@@ -765,7 +777,8 @@ watch(
     keptText = draft ?? ''
     if (draft !== null) text.value = draft
     // Set either way: a focus the conversation before never took is not this one's.
-    focusDraft = draft !== null && window.matchMedia('(min-width: 768px)').matches
+    focusDraft =
+      draft !== null && inCurrentPart.value && window.matchMedia('(min-width: 768px)').matches
     if (focusDraft) void nextTick(focusDraftWhenShown)
     openGroups.clear()
     thinkingLater.clear()
@@ -805,7 +818,7 @@ function focusDraftWhenShown() {
   if (!focusDraft || view.value === null || !live.value) return
   if (!composer.value) return
   focusDraft = false
-  composer.value.focus()
+  if (inCurrentPart.value) composer.value.focus()
 }
 watch(() => view.value !== null && live.value, focusDraftWhenShown, {
   immediate: true,

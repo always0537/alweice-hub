@@ -1,3 +1,14 @@
+<script lang="ts">
+import { shallowReactive } from 'vue'
+
+/**
+ * Which part draws each tab. A tab that moves to another part is drawn there only once its view in
+ * the part it left is gone: a view keeps where it was, and what was typed, as it goes, and the next
+ * one starts from that. All in one update, so the page never shows the part empty.
+ */
+const drawnBy = shallowReactive(new Map<string, symbol>())
+</script>
+
 <script setup lang="ts">
 // What one part of the main area shows (PRD-42): its current tab, a conversation or a file.
 //
@@ -14,13 +25,14 @@
 //
 // A conversation that goes closes its tab (workspace/tabs.ts); one from a notification keeps it
 // while the list is read again, with the empty state meanwhile.
-import { computed } from 'vue'
+import { computed, onUnmounted, provide, watchEffect, watchPostEffect } from 'vue'
 import { useRoute } from 'vue-router'
 import { conversationGone } from '../../gone'
 import { machinesState } from '../../machines'
 import { selectedMachine, selectedSessionId } from '../../selected'
 import { sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
+import { inCurrentPartKey } from '../../workspace/partContext'
 import {
   activeTab,
   fileLinkState,
@@ -37,9 +49,28 @@ import FileTab from '../files/FileTab.vue'
 
 const props = defineProps<{ part: PartView; current: boolean }>()
 const route = useRoute()
+provide(
+  inCurrentPartKey,
+  computed(() => props.current),
+)
 
 // The current part keeps its `active` while the address has no tab: then it is not to be shown.
 const tab = computed(() => (props.current ? activeTab.value : props.part.active))
+
+const me = Symbol()
+const key = computed(() => (tab.value === null ? null : tabKey(tab.value)))
+/** Another part still draws the tab. */
+const waits = computed(() => key.value !== null && drawnBy.get(key.value) !== me)
+watchEffect(() => {
+  if (key.value !== null && !drawnBy.has(key.value)) drawnBy.set(key.value, me)
+})
+function release(kept: string | null) {
+  for (const [k, by] of [...drawnBy]) if (by === me && k !== kept) drawnBy.delete(k)
+}
+// After the update: the view of the tab left is gone by then.
+watchPostEffect(() => release(key.value))
+onUnmounted(() => release(null))
+
 const file = computed(() => (tab.value?.kind === 'file' ? tab.value : null))
 const conversation = computed(() => (tab.value?.kind === 'session' ? tab.value : null))
 
@@ -67,6 +98,7 @@ function addressState(): 'loading' | 'empty' | 'link-gone' | 'address' {
 }
 
 const content = computed(() => {
+  if (waits.value) return 'waits'
   if (file.value) return 'file'
   if (props.current && (waitingElsewhere.value || steppingOver.value)) return 'loading'
   if (conversation.value) return conversationState(conversation.value.machine, conversation.value.id)
@@ -106,7 +138,7 @@ const saysGone = computed(() => props.current && conversationGone.value)
       <!-- A new view for each file, so nothing of one shows in another, also when a file was
            renamed to the path of the one shown. -->
       <FileTab
-        v-else-if="file"
+        v-else-if="file && content === 'file'"
         :key="`${replacedTabs} ${tabKey(file)}`"
         :machine="file.machine"
         :path="file.path"

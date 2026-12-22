@@ -8,7 +8,7 @@ import { joinPath } from '../src/files/path'
 import { resetPathLinks } from '../src/files/pathLinks'
 import { machinesState } from '../src/machines'
 import { sessionsState } from '../src/sessions'
-import { openFile } from '../src/workspace/tabs'
+import { currentPart, openFile } from '../src/workspace/tabs'
 import {
   answer,
   calls,
@@ -192,7 +192,7 @@ describe('paths in an answer (V6, V7)', () => {
     expect(statPaths(0)).toHaveLength(3)
 
     await codeOf('src/a.ts:42').trigger('click')
-    expect(openFile).toHaveBeenCalledWith('local', '/w/src/a.ts', 42)
+    expect(openFile).toHaveBeenCalledWith('local', '/w/src/a.ts', 42, currentPart.value)
     // The transfers list open over the tree closes: the folder shows.
     transfersView.open = true
     await codeOf('docs/').trigger('click')
@@ -350,7 +350,7 @@ describe('another machine (V10)', () => {
     expect(links()).toHaveLength(1)
     expect(stats()).toHaveLength(1)
     await codeOf('src/a.ts').trigger('click')
-    expect(openFile).toHaveBeenCalledWith('m1', '/r/src/a.ts', undefined)
+    expect(openFile).toHaveBeenCalledWith('m1', '/r/src/a.ts', undefined, currentPart.value)
   })
 
   it('has no links on a Hub without file routes', async () => {
@@ -385,6 +385,6 @@ describe('a plan waiting for approval (V11)', () => {
     await settle()
     expect(statPaths(0)).toEqual(['/w/src/a.ts'])
     await wrapper.get('[data-test=request] [data-test=path-link]').trigger('click')
-    expect(openFile).toHaveBeenCalledWith('local', '/w/src/a.ts', undefined)
+    expect(openFile).toHaveBeenCalledWith('local', '/w/src/a.ts', undefined, currentPart.value)
   })
 })

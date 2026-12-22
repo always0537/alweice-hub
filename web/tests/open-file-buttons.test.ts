@@ -8,7 +8,7 @@ import ToolCard from '../src/components/conversation/ToolCard.vue'
 import { resetPathLinks } from '../src/files/pathLinks'
 import { machinesState } from '../src/machines'
 import { sessionsState } from '../src/sessions'
-import { openFile } from '../src/workspace/tabs'
+import { currentPart, openFile } from '../src/workspace/tabs'
 import {
   answer,
   calls,
@@ -201,7 +201,7 @@ describe('changed files (V12)', () => {
 
     const toggle = rowOf('src/a.ts').get('[data-test=changed-file-toggle]')
     await rowOf('src/a.ts').get('[data-test=changed-file-open]').trigger('click')
-    expect(openFile).toHaveBeenCalledWith('local', '/w/src/a.ts')
+    expect(openFile).toHaveBeenCalledWith('local', '/w/src/a.ts', undefined, currentPart.value)
     expect(toggle.attributes('aria-expanded')).toBe('false')
     expect(rowOf('src/a.ts').find('[data-test=changed-file-body]').exists()).toBe(false)
 
@@ -288,7 +288,7 @@ describe('tool cards (V13)', () => {
 
     const head = () => cardOf('src/r.ts').get('button')
     await btn().trigger('click')
-    expect(openFile).toHaveBeenCalledWith('local', '/w/src/r.ts')
+    expect(openFile).toHaveBeenCalledWith('local', '/w/src/r.ts', undefined, currentPart.value)
     expect(head().attributes('aria-expanded')).toBe('false')
     expect(btn().element.closest('button[aria-expanded]')).toBeNull()
     await head().trigger('click')

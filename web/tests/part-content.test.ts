@@ -2,16 +2,22 @@
 // on the page together without getting in each other's way. The app draws only the current one, so
 // a component of this file draws them all.
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { afterEach, describe, expect, it } from 'vitest'
-import { defineComponent, h, onMounted, reactive, watch, type VNodeChild } from 'vue'
+import { EditorView } from '@codemirror/view'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h, nextTick, onMounted, reactive, watch, type VNodeChild } from 'vue'
 import { createMemoryHistory } from 'vue-router'
 import type { Item, Session } from '../src/api'
+import { useCommands } from '../src/commands'
 import ConversationView from '../src/components/conversation/ConversationView.vue'
 import PartContent from '../src/components/workspace/PartContent.vue'
-import { resetConversationCache, startConversationCache } from '../src/conversations'
-import { loadDraft } from '../src/draft'
+import {
+  peekConversation,
+  resetConversationCache,
+  startConversationCache,
+} from '../src/conversations'
+import { loadDraft, saveDraft } from '../src/draft'
 import { startEdits } from '../src/files/edit/drafts'
-import { startFileTabs } from '../src/files/fileTabs'
+import { fileTabEntry, startFileTabs } from '../src/files/fileTabs'
 import { showGoneAt, trackGone } from '../src/gone'
 import { lockState } from '../src/lock'
 import { makeRouter } from '../src/router'
@@ -20,6 +26,7 @@ import { resetSessions, watchSignIn } from '../src/sessions'
 import { loadState } from '../src/state'
 import { focusContent } from '../src/workspace/layout'
 import {
+  closeTab,
   currentPart,
   moveTab,
   openFile,
@@ -34,11 +41,13 @@ import {
   usePart,
 } from '../src/workspace/tabs'
 import { fakeFile } from './edit-helpers'
+import { numbered } from './file-tab-helpers'
 import {
   answer,
   calls,
   COMPACT,
   error,
+  intersectAll,
   lastSocket,
   later,
   sessionOf,
@@ -88,6 +97,7 @@ async function openPage(path: string, draw: () => VNodeChild = allParts, connect
         if (!now) return
         void startEdits()
         startConversationCache()
+        void useCommands().load()
       })
       onMounted(() => void loadState())
       return () => (ready() ? draw() : null)
@@ -105,8 +115,8 @@ async function openPage(path: string, draw: () => VNodeChild = allParts, connect
 const u = (text: string): Item => ({ type: 'user', text })
 
 /** Answers the list with these conversations, each running and saying its own name. */
-function serveSessions(ids: string[], over: Partial<Session> = {}) {
-  const list = ids.map((id) => sessionOf(id, { state: 'running', ...over }))
+function serveSessions(ids: string[], over: Record<string, Partial<Session>> = {}) {
+  const list = ids.map((id) => sessionOf(id, { state: 'running', ...over[id] }))
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/agents', { status: 200, body: { agents: [agent] } })
   answer('GET /api/sessions', { status: 200, body: { sessions: list, seq: 0, run: 'R' } })
@@ -164,12 +174,101 @@ const partEl = (id: string) => document.querySelector<HTMLElement>(`[data-part="
 const contentOf = (part: Element) => part.querySelector<HTMLElement>('[data-part-content]')!
 
 /** S1 and S2 side by side, S2's part the current one. */
-async function twoConversations() {
-  serveSessions(['S1', 'S2', 'S3'])
+async function twoConversations(over: Record<string, Partial<Session>> = {}) {
+  serveSessions(['S1', 'S2', 'S3'], over)
   await openPage('/sessions/S1')
   openSession('local', 'S2')
   moveTab(sessionKey('S2'), { part: currentPart.value, side: 'right' })
   await settle()
+}
+
+/** The editor of the file on the page. */
+const editorOf = (path: string) =>
+  EditorView.findFromDOM(
+    all('text-editor', partShowing(fileKey(path)))[0]!.shadowRoot!.querySelector<HTMLElement>(
+      '.cm-content',
+    )!,
+  )!
+const edit = (path: string, insert: string) =>
+  editorOf(path).dispatch({ changes: { from: 0, insert }, userEvent: 'input.type' })
+
+function fakeHighlights() {
+  const highlights = new Map<string, { ranges: Range[]; priority: number }>()
+  class FakeHighlight {
+    ranges: Range[]
+    priority = 0
+    constructor(...ranges: Range[]) {
+      this.ranges = ranges
+    }
+  }
+  vi.stubGlobal('Highlight', FakeHighlight)
+  vi.stubGlobal('CSS', { highlights })
+  return highlights
+}
+
+const undo: (() => void)[] = []
+afterEach(() => {
+  for (const back of undo.splice(0).reverse()) back()
+  vi.restoreAllMocks()
+})
+
+/**
+ * Lays conversations out as a browser would: the scrolled area is 200 px high, and each turn 100
+ * px at 800 px wide, higher as it gets narrower.
+ */
+function layConversationsOut() {
+  const size = { width: 800, height: 200 }
+  const tops = new WeakMap<Element, number>()
+  const isScroller = (el: Element) => (el as HTMLElement).dataset.test === 'scroller'
+  const turnsOf = (el: Element) => [...el.querySelectorAll('[data-turn-key]')]
+  const turnHeight = () => (100 * 800) / size.width
+  const heightOf = (el: Element) => turnsOf(el).length * turnHeight()
+  const proto = HTMLElement.prototype
+  const define = (name: string, own: PropertyDescriptor) => {
+    const before = Object.getOwnPropertyDescriptor(proto, name)
+    Object.defineProperty(proto, name, { configurable: true, ...own })
+    undo.push(() => {
+      if (before) Object.defineProperty(proto, name, before)
+      else delete (proto as unknown as Record<string, unknown>)[name]
+    })
+  }
+  const topOf = (el: Element) =>
+    Math.max(0, Math.min(tops.get(el) ?? 0, heightOf(el) - size.height))
+  define('clientWidth', { get: () => size.width })
+  define('clientHeight', { get: () => size.height })
+  define('scrollHeight', {
+    get(this: HTMLElement) {
+      return isScroller(this) ? Math.max(heightOf(this), size.height) : 0
+    },
+  })
+  define('scrollTop', {
+    get(this: HTMLElement) {
+      return isScroller(this) ? topOf(this) : (tops.get(this) ?? 0)
+    },
+    set(this: HTMLElement, y: number) {
+      tops.set(this, y)
+    },
+  })
+  define('scrollTo', {
+    value(this: HTMLElement, to: ScrollToOptions) {
+      this.scrollTop = to.top ?? 0
+    },
+  })
+  define('getBoundingClientRect', {
+    value(this: HTMLElement) {
+      const scroller = this.closest('[data-test=scroller]')
+      const at = scroller ? turnsOf(scroller).indexOf(this) : -1
+      return at < 0
+        ? new DOMRect(0, 0, size.width, size.height)
+        : new DOMRect(0, at * turnHeight() - topOf(scroller!), size.width, turnHeight())
+    },
+  })
+  return size
+}
+
+function scrollTo(el: HTMLElement, y: number) {
+  el.scrollTop = y
+  el.dispatchEvent(new Event('scroll'))
 }
 
 describe('a conversation given to the view', () => {
@@ -360,5 +459,373 @@ describe('what a part shows', () => {
     focusContent()
     await settle()
     expect(document.activeElement).toBe(contentOf(other))
+  })
+})
+
+/** Press a key as the page gets it; whether the page took it from the browser. */
+function press(key: string, on: Element = document.body) {
+  const e = new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true })
+  on.dispatchEvent(e)
+  return e.defaultPrevented
+}
+
+function type(input: HTMLElement, text: string) {
+  ;(input as HTMLInputElement).value = text
+  input.dispatchEvent(new Event('input'))
+}
+
+const inputOf = (id: string) =>
+  all('chat-input', partShowing(sessionKey(id)))[0] as HTMLTextAreaElement
+const makeCurrent = (key: string) => usePart(partShowing(key).dataset.part as PartId)
+
+describe('the focus, with several parts', () => {
+  it('goes to the draft of the current part only (V9)', async () => {
+    await twoConversations()
+    const kept = sessionStorage.getItem(TABS_KEY)!
+    page.unmount()
+    sessionStorage.setItem(TABS_KEY, kept)
+    saveDraft('local/S1', 'one')
+    saveDraft('local/S2', 'two')
+    await openPage('/sessions/S1')
+    expect(inputOf('S1').value).toBe('one')
+    expect(inputOf('S2').value).toBe('two')
+    expect(document.activeElement).toBe(inputOf('S1'))
+    page.unmount()
+
+    await openPage('/sessions/S2')
+    expect(document.activeElement).toBe(inputOf('S2'))
+  })
+
+  it('is not taken by a draft that shows in another part (V9)', async () => {
+    await twoConversations()
+    saveDraft('local/S1', 'one')
+    const list = document.body.appendChild(document.createElement('button'))
+    list.focus()
+    // S1's part gets a new view for it, the current part staying S2's.
+    const target = partShowing(sessionKey('S1')).dataset.part as PartId
+    openSession('local', 'S3')
+    moveTab(sessionKey('S3'), { part: target })
+    makeCurrent(sessionKey('S2'))
+    await settle()
+    closeTab(sessionKey('S3'))
+    await settle()
+    expect(inputOf('S1').value).toBe('one')
+    expect(document.activeElement).toBe(list)
+    list.remove()
+  })
+
+  /** What is waited for in S1's part, begun with a press there and answered later. */
+  const waits = {
+    async compact() {
+      const sent = later()
+      answer('POST /api/sessions/S1/commands', sent.reply)
+      all('compact', partShowing(sessionKey('S1')))[0]!.click()
+      await settle()
+      return () => sent.give({ status: 202, body: { queueId: 'q1' } })
+    },
+    async resume() {
+      const resumed = later()
+      answer('POST /api/sessions/S1/resume', resumed.reply)
+      all('resume', partShowing(sessionKey('S1')))[0]!.click()
+      await settle()
+      return () => {
+        serveItems('S1', [u('says S1')])
+        resumed.give({ status: 200, body: { session: sessionOf('S1', { state: 'running' }) } })
+      }
+    },
+  }
+
+  describe.each(['compact', 'resume'] as const)('after waiting for %s (V10)', (what) => {
+    async function begin() {
+      if (what === 'compact') await twoConversations()
+      else await twoConversations({ S1: { state: 'ended' } })
+      return waits[what]()
+    }
+
+    it('goes to the input with nothing focused', async () => {
+      const done = await begin()
+      ;(document.activeElement as HTMLElement).blur()
+      expect(document.activeElement).toBe(document.body)
+      done()
+      await settle()
+      expect(document.activeElement).toBe(inputOf('S1'))
+    })
+
+    it('goes to the input from elsewhere in the part', async () => {
+      const done = await begin()
+      contentOf(partShowing(sessionKey('S1'))).focus()
+      done()
+      await settle()
+      expect(document.activeElement).toBe(inputOf('S1'))
+    })
+
+    it('stays in another part', async () => {
+      const done = await begin()
+      inputOf('S2').focus()
+      done()
+      await settle()
+      expect(document.activeElement).toBe(inputOf('S2'))
+    })
+  })
+
+  it('goes to the input on cancelling what is queued, unless it is in another part (V10)', async () => {
+    serveSessions(['S1', 'S2'])
+    serveItems('S1', [u('says S1')], {
+      turnRunning: true,
+      queued: [{ queueId: 'q1', text: '/compact', command: { name: 'compact' } }],
+    })
+    answer('DELETE /api/sessions/S1/queue/q1', { status: 204 })
+    await openPage('/sessions/S1')
+    openSession('local', 'S2')
+    moveTab(sessionKey('S2'), { part: currentPart.value, side: 'right' })
+    await settle()
+    const cancel = all('cancel-queued', partShowing(sessionKey('S1')))[0]!
+    inputOf('S2').focus()
+    cancel.click()
+    expect(document.activeElement).toBe(inputOf('S2'))
+    cancel.focus()
+    cancel.click()
+    expect(document.activeElement).toBe(inputOf('S1'))
+  })
+})
+
+describe('the keys of the page, with several parts', () => {
+  const bars = () =>
+    parts.value.map((p) => (p.active?.kind === 'session' ? all('find-bar', partEl(p.id)).length : null))
+
+  it('Ctrl+F opens the bar of the current part, wherever the focus is (V11)', async () => {
+    await twoConversations()
+    inputOf('S1').focus()
+    expect(press('f', inputOf('S1'))).toBe(true)
+    await settle()
+    expect(bars()).toEqual([0, 1])
+
+    makeCurrent(sessionKey('S1'))
+    await settle()
+    expect(press('f')).toBe(true)
+    await settle()
+    expect(bars()).toEqual([1, 0])
+
+    // A field outside every part: the browser's.
+    const outside = document.body.appendChild(document.createElement('input'))
+    expect(press('f', outside)).toBe(false)
+    outside.remove()
+  })
+
+  it('Ctrl+F is the browser\'s with a file in the current part (V11)', async () => {
+    fakeFile('/w/a.txt', 'one')
+    await twoConversations()
+    openFile('local', '/w/a.txt')
+    await settle()
+    expect(partShowing(fileKey('/w/a.txt')).dataset.part).toBe(currentPart.value)
+    expect(press('f')).toBe(false)
+    expect(press('f', inputOf('S1'))).toBe(false)
+    await settle()
+    expect(all('find-bar')).toHaveLength(0)
+  })
+
+  it('the highlights are of the bar opened last (V12)', async () => {
+    const highlights = fakeHighlights()
+    const found = () => highlights.get('find-all')?.ranges.map((r) => r.startContainer.textContent)
+    await twoConversations()
+    press('f')
+    await settle()
+    type(all('find-input')[0]!, 'says')
+    await settle()
+    expect(found()).toEqual(['says S2'])
+
+    makeCurrent(sessionKey('S1'))
+    await settle()
+    press('f')
+    await settle()
+    expect(bars()).toEqual([1, 0])
+    expect(found()).toEqual([])
+    type(all('find-input')[0]!, 'says')
+    await settle()
+    expect(found()).toEqual(['says S1'])
+
+    // The one closed before goes: another conversation takes its place, then its part goes.
+    openSession('local', 'S3')
+    moveTab(sessionKey('S3'), { part: partShowing(sessionKey('S2')).dataset.part as PartId })
+    await settle()
+    expect(found()).toEqual(['says S1'])
+    await closeTab(sessionKey('S2'))
+    await closeTab(sessionKey('S3'))
+    await settle()
+    expect(parts.value).toHaveLength(1)
+    expect(found()).toEqual(['says S1'])
+  })
+
+  it('Ctrl+S saves the file of the current part only (V13)', async () => {
+    const a = fakeFile('/w/a.txt', 'one')
+    const b = fakeFile('/w/b.txt', 'two')
+    serveSessions(['S1'])
+    await openPage('/')
+    openFile('local', '/w/a.txt')
+    openFile('local', '/w/b.txt')
+    moveTab(fileKey('/w/b.txt'), { part: currentPart.value, side: 'right' })
+    await settle()
+    for (const path of ['/w/a.txt', '/w/b.txt']) edit(path, '!')
+    expect(press('s')).toBe(true)
+    await settle()
+    expect([a.text, b.text]).toEqual(['one', '!two'])
+
+    openSession('local', 'S1')
+    await settle()
+    // The view of b.txt saved as it went; a.txt is not to be saved from a conversation.
+    expect(press('s')).toBe(false)
+    await settle()
+    expect(a.text).toBe('one')
+    makeCurrent(fileKey('/w/a.txt'))
+    await settle()
+    expect(press('s')).toBe(true)
+    await settle()
+    expect(a.text).toBe('!one')
+  })
+})
+
+describe('a file picked in a part (V14)', () => {
+  it.each([
+    ['an answer', 'path-link', { type: 'assistant', text: 'See `src/a.ts`.' } as Item],
+    [
+      'a changed file',
+      'changed-file-open',
+      {
+        type: 'tool',
+        title: 'Edit src/a.ts',
+        ok: true,
+        kind: 'edit',
+        target: 'src/a.ts',
+        input: null,
+        output: '',
+        diff: null,
+        truncated: false,
+      } as Item,
+    ],
+  ])('from %s opens in the other part, the conversation staying', async (_, button, item) => {
+    fakeFile('/w/src/a.ts', 'one')
+    serveSessions(['S1', 'S2'])
+    serveItems('S1', [u('do it'), item, { type: 'assistant', text: 'ok' }])
+    await openPage('/sessions/S1')
+    openSession('local', 'S2')
+    moveTab(sessionKey('S2'), { part: currentPart.value, side: 'right' })
+    makeCurrent(sessionKey('S1'))
+    await settle()
+    intersectAll()
+    await settle()
+    const conversation = partShowing(sessionKey('S1'))
+    all(button, conversation)[0]!.click()
+    await settle()
+    expect(partShowing(sessionKey('S1'))).toBe(conversation)
+    expect(partShowing(fileKey('/w/src/a.ts'))).not.toBe(conversation)
+    expect(parts.value).toHaveLength(2)
+  })
+
+  it('from a Markdown file opens in the same part', async () => {
+    fakeFile('/w/a.md', '[b](b.txt)')
+    fakeFile('/w/b.txt', 'two')
+    serveSessions(['S1'])
+    await openPage('/sessions/S1')
+    openFile('local', '/w/a.md')
+    moveTab(fileKey('/w/a.md'), { part: currentPart.value, side: 'right' })
+    await settle()
+    const file = partShowing(fileKey('/w/a.md'))
+    file.querySelector<HTMLElement>('[data-test=markdown-body] a')!.click()
+    await settle()
+    expect(partShowing(fileKey('/w/b.txt'))).toBe(file)
+  })
+})
+
+describe('a tab moved to another part (V15)', () => {
+  // The parts are drawn in the order they were made, so one way the part it goes to is first.
+  it.each([
+    ['made later', 0, 1],
+    ['made earlier', 1, 0],
+  ])('goes on as it was left, in a part %s', async (_, from, to) => {
+    layConversationsOut()
+    serveSessions(['S1', 'S2', 'S3'])
+    serveItems('S1', [
+      ...Array.from({ length: 6 }, (_, i) => u(`turn ${i}`)),
+      ...[1, 2].map(
+        (n) =>
+          ({
+            type: 'tool',
+            title: `Run ${n}`,
+            ok: true,
+            kind: 'execute',
+            target: `run ${n}`,
+            input: null,
+            output: 'fine',
+            diff: null,
+            truncated: false,
+          }) as Item,
+      ),
+      ...Array.from({ length: 6 }, (_, i) => u(`later ${i}`)),
+    ])
+    await openPage('/sessions/S2')
+    openSession('local', 'S3')
+    moveTab(sessionKey('S3'), { part: currentPart.value, side: 'right' })
+    const ids = parts.value.map((p) => p.id)
+    openSession('local', 'S1')
+    moveTab(sessionKey('S1'), { part: ids[from]! })
+    await settle()
+    const view = () => partShowing(sessionKey('S1'))
+    const scroller = () => all('scroller', view())[0]!
+    all('group-summary', view())[0]!.click()
+    scrollTo(scroller(), 250)
+    await settle()
+    type(inputOf('S1'), 'just typed')
+
+    moveTab(sessionKey('S1'), { part: ids[to]! })
+    // One update: nothing is left for a frame to show in between.
+    await nextTick()
+    expect(view().dataset.part).toBe(ids[to])
+    expect(all('conversation', view())).toHaveLength(1)
+    await settle()
+    expect(inputOf('S1').value).toBe('just typed')
+    expect(all('group-summary', view())[0]!.getAttribute('aria-expanded')).toBe('true')
+    expect(peekConversation('S1')!.ui!.anchor).toEqual({ block: '2', offset: -50 })
+    expect(scroller().scrollTop).toBe(250)
+    expect(reads('S1')).toBe(1)
+    expect(all('conversation')).toHaveLength(2)
+  })
+
+  it.each([
+    ['made later', 0, 1],
+    ['made earlier', 1, 0],
+  ])('a file shows from where it was, in a part %s', async (_, from, to) => {
+    fakeFile('/w/a.txt', numbered(300))
+    serveSessions(['S2', 'S3'])
+    await openPage('/sessions/S2')
+    openSession('local', 'S3')
+    moveTab(sessionKey('S3'), { part: currentPart.value, side: 'right' })
+    const ids = parts.value.map((p) => p.id)
+    openFile('local', '/w/a.txt')
+    moveTab(fileKey('/w/a.txt'), { part: ids[from]! })
+    await settle()
+    const editor = editorOf('/w/a.txt')
+    // Measures the lines, which the place is worked out from.
+    editor.lineBlockAtHeight(0)
+    editor.scrollDOM.scrollTop = editor.lineBlockAt(editor.state.doc.line(101).from).top + 5
+    const scrolls = vi.spyOn(EditorView, 'scrollIntoView')
+
+    moveTab(fileKey('/w/a.txt'), { part: ids[to]! })
+    await settle()
+    expect(partShowing(fileKey('/w/a.txt')).dataset.part).toBe(ids[to])
+    expect(fileTabEntry('local', '/w/a.txt').scroll).toEqual({ line: 100, offset: 5 })
+    expect(scrolls.mock.calls.at(-1)).toEqual([
+      editor.state.doc.line(101).from,
+      expect.objectContaining({ y: 'start', yMargin: -5 }),
+    ])
+  })
+
+  it('goes on as it was left when its part goes with it', async () => {
+    await twoConversations()
+    type(inputOf('S2'), 'just typed')
+    moveTab(sessionKey('S2'), { part: partShowing(sessionKey('S1')).dataset.part as PartId })
+    await settle()
+    expect(parts.value).toHaveLength(1)
+    expect(inputOf('S2').value).toBe('just typed')
+    expect(reads('S2')).toBe(1)
   })
 })
