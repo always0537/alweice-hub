@@ -53,7 +53,15 @@ import {
   type Side,
   windowWidth,
 } from './workspace/layout'
-import { activeTab, fileLinkState, setCloseGuard, startTabs, tabKey } from './workspace/tabs'
+import {
+  activeTab,
+  fileLinkState,
+  setCloseGuard,
+  startTabs,
+  steppingOver,
+  tabKey,
+  waitingElsewhere,
+} from './workspace/tabs'
 import { paneWidths, severalPanes } from './files/extraPanes'
 import { startRetarget } from './files/manage'
 import { startFilePanel } from './files/panel'
@@ -156,23 +164,27 @@ const machine = computed(() => selectedMachine(route))
  * the list once the list is there shows the empty state and stays as it is; a conversation open as
  * a tab that goes meanwhile closes its tab, and the address moves to the tab next to it or to /
  * (workspace/tabs.ts). A file's address shows Loading… while its code is read, "This link no longer works." when the
- * code does not work (or is another machine's), the empty state once its machine is removed.
+ * code does not work (or is another machine's), the empty state once its machine is removed. Of a
+ * tab another window may have, Loading… shows until it is known, and the empty state when it does.
  * /agents draws nothing: it opens Agent settings and goes to /.
  */
 const content = computed(() => {
   if (activeTab.value?.kind === 'file') return 'file'
+  if (waitingElsewhere.value || steppingOver.value) return 'loading'
   if (route.path === '/') return 'empty'
   if (typeof route.params.code === 'string') {
     const m = typeof route.params.machine === 'string' ? route.params.machine : 'local'
     if (machinesState.loaded && !machinesState.order.includes(m)) return 'empty'
-    return fileLinkState.state === 'gone' ? 'link-gone' : 'loading'
+    if (fileLinkState.state === 'gone') return 'link-gone'
+    return fileLinkState.state === 'none' && activeTab.value === null ? 'empty' : 'loading'
   }
   if (sessionId.value === null) return 'address'
   // Another machine not (or no longer) on the list: its conversation is gone too.
   if (machinesState.loaded && !machinesState.order.includes(machine.value)) return 'empty'
   const list = sessionsOf(machine.value).sessions
   if (list === null) return 'loading'
-  return list.some((s) => s.id === sessionId.value) ? 'page' : 'empty'
+  const listed = list.some((s) => s.id === sessionId.value)
+  return listed && activeTab.value !== null ? 'page' : 'empty'
 })
 
 // "That conversation no longer exists." (gone.ts) until the address moves on; the tabs and the

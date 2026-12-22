@@ -26,6 +26,10 @@
 // memory until locking or signing out. A file's tab never closes because the file is gone; its tab
 // says so (FileTab).
 //
+// Another window may have a tab that is asked for here: before one opens, `setElsewhere`'s answer is
+// waited for, and going back and forward steps over the addresses `setSkipInHistory` names. This
+// file knows nothing of other windows, and without the two nothing is waited for.
+//
 // Each browser window keeps its own parts (sessionStorage, so loading the page again restores
 // them); its tabs are also written to localStorage on every change, where a new window starts
 // from, all in one part, going to the tab that was current there. Signing out forgets both.
@@ -156,10 +160,29 @@ let beside: string | null = null
 const writing: { to: string }[] = []
 // Goes up when what the address is to be changes: one still waited for no longer counts.
 let turn = 0
+// Goes up when the user picks a tab: one picked before and still asked about is not opened.
+let pick = 0
+// The address's tab while another window is asked about it.
+let question: { tab: Tab } | null = null
+// The last back or forward, until its address is seen; and which way led to the address (0: neither).
+let popped: { to: string; step: -1 | 1 } | null = null
+let cameBy: -1 | 0 | 1 = 0
+// Whether the address before had no tab either, to go on from when this one is stepped over.
+let wasAway = false
+let stepTimer: ReturnType<typeof setTimeout> | undefined
+/** How long the next address may take to come after a step before there is taken to be none. */
+const STEP_MS = 300
 // The number of the part made last, and when each was used last.
 let lastId = 1
 const used = new Map<PartId, number>()
 let uses = 0
+
+const waiting = ref(false)
+/** Another window is asked about the address's tab, which opens here only once it answered. */
+export const waitingElsewhere: Readonly<Ref<boolean>> = waiting
+const stepping = ref(false)
+/** The address is one being stepped over: it is not to be shown. */
+export const steppingOver: Readonly<Ref<boolean>> = stepping
 
 /** A file address being opened: its code being read, or a code that no longer works. */
 export const fileLinkState = reactive({ state: 'none' as 'none' | 'resolving' | 'gone' })
@@ -241,10 +264,44 @@ function fileTabOf(m: MachineId, path: string): FileOf | null {
   return (found as FileOf | undefined) ?? null
 }
 
+/** Whether both are of the same conversation or file, however its path is spelled. */
+function isSame(a: Tab, b: Tab): boolean {
+  if (a.kind === 'file' && b.kind === 'file') {
+    return pathKey(a.machine, a.path) === pathKey(b.machine, b.path)
+  }
+  return tabKey(a) === tabKey(b)
+}
+
 /** The open tab of what `tab` shows. */
-function openTabOf(tab: Tab): Tab | null {
-  if (tab.kind === 'file') return fileTabOf(tab.machine, tab.path)
-  return tabs.value.find((t) => tabKey(t) === tabKey(tab)) ?? null
+const openTabOf = (tab: Tab): Tab | null => tabs.value.find((t) => isSame(t, tab)) ?? null
+
+type Elsewhere = (tab: Tab, line: number | undefined, how: 'click' | 'address') => Promise<boolean>
+let elsewhere: Elsewhere | null = null
+let skipInHistory: ((tab: Tab) => boolean) | null = null
+
+/**
+ * `fn` is asked before a tab this window does not have opens, and the tab waits for the answer.
+ * `click`: by `openSession` or `openFile`; `address`: by an address (the page loaded, one typed, a
+ * notification), but not by going back or forward. `true`: it was seen to (another window has it, or
+ * it was put in here meanwhile), and nothing opens. The address of the page loaded is asked about
+ * only when this is called before `startTabs`.
+ */
+export function setElsewhere(fn: Elsewhere | null): void {
+  elsewhere = fn
+}
+
+/** `fn` says whether going back or forward steps over the address of a tab not open here. */
+export function setSkipInHistory(fn: ((tab: Tab) => boolean) | null): void {
+  skipInHistory = fn
+}
+
+async function isElsewhere(ask: Elsewhere, tab: Tab, how: 'click' | 'address'): Promise<boolean> {
+  try {
+    return await ask(tab, tab.kind === 'file' ? tab.line : undefined, how)
+  } catch {
+    // Nobody could be asked: it opens here.
+    return false
+  }
 }
 
 /** Puts `next` in place; its current part is the one used last. */
@@ -278,6 +335,12 @@ function withTabChanged(l: Layout, key: string, next: Tab): Layout {
 function besideCurrent(part: PartBox): number {
   if (away.value && part.id === state.value.current) return part.tabs.length
   const at = part.tabs.findIndex((t) => tabKey(t) === part.active)
+  return at < 0 ? part.tabs.length : at + 1
+}
+
+/** The same for the address's tab: beside the one that was current before the address changed. */
+function besideBefore(part: PartBox): number {
+  const at = part.tabs.findIndex((t) => tabKey(t) === beside)
   return at < 0 ? part.tabs.length : at + 1
 }
 
@@ -343,6 +406,14 @@ function decided(): void {
   undecided = false
   resolving = null
   fileLinkState.state = 'none'
+  question = null
+  waiting.value = false
+  stopStepping()
+}
+
+function stopStepping(): void {
+  clearTimeout(stepTimer)
+  stepping.value = false
 }
 
 /** Shows what `next` has current, and the address follows. */
@@ -368,17 +439,44 @@ export function usePart(id: PartId): void {
 
 /** Makes the tab the current one of its part, and that part the current one. */
 export function showTab(key: string): void {
-  if (partWith(state.value.root, key)) show(withCurrent(state.value, key), { picked: true })
+  if (!partWith(state.value.root, key)) return
+  pick++
+  show(withCurrent(state.value, key), { picked: true })
 }
 
-/** Opens `tab` in `part`, or goes to its tab. */
-function open(tab: Tab, part: PartId): void {
-  const found = openTabOf(tab)
-  const box = partOf(state.value, part)!
-  const next = found
-    ? withCurrent(state.value, tabKey(found))
-    : withTab(state.value, tab, part, besideCurrent(box))
-  show(next, { picked: true, focus: true })
+/** `l` with the tab found open for `tab` current, at the line `tab` asks for when it does. */
+function withFound(l: Layout, found: Tab, tab: Tab): Layout {
+  const line = tab.kind === 'file' ? tab.line : undefined
+  const key = tabKey(found)
+  if (found.kind !== 'file' || line === undefined || found.line === line) return withCurrent(l, key)
+  return withCurrent(withTabChanged(l, key, { ...found, line }), key)
+}
+
+/** The part a tab picked in part `from` opens in: another one when there is, else the current. */
+function partFor(from: PartId | undefined): PartBox {
+  const ids = partsIn(state.value.root).map((p) => p.id)
+  const others = from !== undefined && ids.includes(from) ? ids.filter((id) => id !== from) : []
+  return partOf(state.value, others.length > 0 ? latest(others) : state.value.current)!
+}
+
+/** Goes to the tab of what `tab` shows, or opens it, unless another window sees to it. */
+function open(tab: Tab, from?: PartId): void {
+  const mine = ++pick
+  const openHere = () => {
+    const found = openTabOf(tab)
+    const part = partFor(from)
+    const next = found
+      ? withFound(state.value, found, tab)
+      : withTab(state.value, tab, part.id, besideCurrent(part))
+    show(next, { picked: true, focus: true })
+  }
+  if (elsewhere === null || openTabOf(tab)) {
+    openHere()
+    return
+  }
+  void isElsewhere(elsewhere, tab, 'click').then((taken) => {
+    if (mine === pick && !taken && !lockState.locked) openHere()
+  })
 }
 
 /**
@@ -388,7 +486,7 @@ function open(tab: Tab, part: PartId): void {
 export function openSession(m: MachineId, id: string): void {
   if (!router) return
   if (ui.rightDrawer) setRightDrawer(false)
-  open(sessionTab(m, id), state.value.current)
+  open(sessionTab(m, id))
 }
 
 /**
@@ -399,15 +497,8 @@ export function openSession(m: MachineId, id: string): void {
 export function openFile(m: MachineId, path: string, line?: number, from?: PartId): void {
   if (!router) return
   if (ui.rightDrawer) setRightDrawer(false)
-  const found = fileTabOf(m, path)
-  if (found && line !== undefined && found.line !== line) {
-    put(withTabChanged(state.value, tabKey(found), { ...found, line }))
-  }
-  const ids = partsIn(state.value.root).map((p) => p.id)
-  const others = from !== undefined && ids.includes(from) ? ids.filter((id) => id !== from) : []
-  const file: Tab = { kind: 'file', machine: m, path }
-  const tab = line === undefined ? file : { ...file, line }
-  open(tab, others.length > 0 ? latest(others) : state.value.current)
+  const tab: Tab = { kind: 'file', machine: m, path }
+  open(line === undefined ? tab : { ...tab, line }, from)
 }
 
 let closeGuard: ((tab: Tab) => Promise<boolean>) | null = null
@@ -468,7 +559,10 @@ export function takeTab(key: string): Tab | null {
   return tab
 }
 
-/** Opens `tab` at `to` (`null`, or a part that is gone: in the current part), or goes to its tab. */
+/**
+ * Opens `tab` at `to` (`null`, or a part that is gone: in the current part), or goes to its tab.
+ * The tab the address is waiting for is there with that: the address stays as it is.
+ */
 export function insertTab(tab: Tab, to: Target | null): void {
   const found = openTabOf(tab)
   if (found) {
@@ -477,13 +571,24 @@ export function insertTab(tab: Tab, to: Target | null): void {
   }
   const l = state.value
   const target = to === null ? undefined : partOf(l, to.part)
+  const arrived = question !== null && isSame(question.tab, tab)
+  let next: Layout
   if (to && target && 'side' in to) {
-    show(withPart(l, tab, target.id, to.side, newId()), { how: 'push' })
+    next = withPart(l, tab, target.id, to.side, newId())
+  } else {
+    const part = target ?? partOf(l, l.current)!
+    const index = target && to && 'index' in to ? to.index : undefined
+    next = withTab(l, tab, part.id, index ?? (arrived ? besideBefore(part) : besideCurrent(part)))
+  }
+  if (!arrived) {
+    show(next, { how: 'push' })
     return
   }
-  const part = target ?? partOf(l, l.current)!
-  const index = target && to && 'index' in to ? to.index : undefined
-  show(withTab(l, tab, part.id, index ?? besideCurrent(part)))
+  // The code learnt from the address, under the path as this tab spells it.
+  const code = codeOfTab.get(tabKey(question!.tab))
+  if (code !== undefined) codeOfTab.set(tabKey(tab), code)
+  put(next)
+  decided()
 }
 
 /**
@@ -656,9 +761,14 @@ function look(route: RouteLocationNormalizedLoaded): void {
   const from = lastRoute
   if (route.fullPath === from?.fullPath) return
   lastRoute = route
+  const pop = popped
+  popped = null
   if (writing.some((w) => w.to === route.fullPath)) return
   if (from !== null && isStripped(from, route)) return
+  cameBy = pop?.to === route.fullPath ? pop.step : 0
   turn++
+  pick++
+  wasAway = away.value
   beside = activeTab.value && tabKey(activeTab.value)
   decided()
   away.value = true
@@ -695,7 +805,7 @@ function sync(r: Router): void {
 function settle(r: Router, route: RouteLocationNormalizedLoaded): void {
   if (typeof route.params.code === 'string') {
     const file = fileAt(r, route, route.params.code)
-    if (file) arriveAt(file)
+    if (file) reach(r, file)
     return
   }
   const id = selectedSessionId(route)
@@ -704,26 +814,65 @@ function settle(r: Router, route: RouteLocationNormalizedLoaded): void {
     return
   }
   const tab = sessionTab(selectedMachine(route), id)
-  if (!gone(tab)) arriveAt(tab)
+  if (!gone(tab)) {
+    reach(r, tab)
+    return
+  }
+  question = null
+  waiting.value = false
+}
+
+/** The address is `tab`'s: goes to its tab, once it may open here when it is not open. */
+function reach(r: Router, tab: Tab): void {
+  if (openTabOf(tab)) {
+    arriveAt(tab)
+    return
+  }
+  if (cameBy !== 0 && skipInHistory?.(tab)) {
+    stepOver(r, cameBy)
+    return
+  }
+  if (elsewhere === null || cameBy !== 0) {
+    arriveAt(tab)
+    return
+  }
+  // Locked, the window that has it is locked as well and would not give it away.
+  if (question !== null || !ready()) return
+  const mine = { tab }
+  question = mine
+  waiting.value = true
+  void isElsewhere(elsewhere, tab, 'address').then((taken) => {
+    if (question !== mine) return
+    question = null
+    waiting.value = false
+    if (taken) undecided = false
+    // Locked meanwhile, it is asked again on unlocking.
+    else if (!lockState.locked) arriveAt(tab)
+  })
 }
 
 /** The address is `tab`'s: its tab is the current one from now on. */
 function arriveAt(tab: Tab): void {
-  let l = state.value
+  const l = state.value
   const found = openTabOf(tab)
-  if (found) {
-    const line = tab.kind === 'file' ? tab.line : undefined
-    if (found.kind === 'file' && line !== undefined && found.line !== line) {
-      l = withTabChanged(l, tabKey(found), { ...found, line })
-    }
-    l = withCurrent(l, tabKey(found))
-  } else {
-    const part = partOf(l, l.current)!
-    const at = part.tabs.findIndex((t) => tabKey(t) === beside)
-    l = withTab(l, tab, part.id, at < 0 ? part.tabs.length : at + 1)
-  }
-  put(l)
+  const part = partOf(l, l.current)!
+  put(found ? withFound(l, found, tab) : withTab(l, tab, part.id, besideBefore(part)))
   decided()
+}
+
+/**
+ * Goes one further the same way, everything staying as it was before this address. With nothing
+ * further that way, the address goes back to the current tab's.
+ */
+function stepOver(r: Router, step: -1 | 1): void {
+  decided()
+  away.value = wasAway
+  stepping.value = true
+  stepTimer = setTimeout(() => {
+    stopStepping()
+    void follow('replace')
+  }, STEP_MS)
+  r.go(step)
 }
 
 /** The line a file's address asks for: a whole number from 1; `undefined` otherwise. */
@@ -867,6 +1016,7 @@ export async function retargetFiles(m: MachineId, from: string, to: string): Pro
 export function startTabs(r: Router): void {
   router = r
   lastRoute = null
+  popped = null
   writing.length = 0
   used.clear()
   forgetCodes()
@@ -887,7 +1037,9 @@ export function startTabs(r: Router): void {
     (out) => {
       if (!out) return
       turn++
+      pick++
       put(oneEmptyPart(newId()))
+      decided()
       away.value = true
       forget()
     },
@@ -926,10 +1078,16 @@ export function startTabs(r: Router): void {
     },
   )
   if (own === null && saved !== null && r.currentRoute.value.path === '/') goToSaved(r)
+  const stopListening = r.options.history.listen((to, _from, { direction }) => {
+    const step = direction === 'back' ? -1 : direction === 'forward' ? 1 : 0
+    popped = step === 0 ? null : { to: r.resolve(to).fullPath, step }
+  })
   onScopeDispose(() => {
+    stopListening()
     if (router !== r) return
     router = null
-    resolving = null
     turn++
+    pick++
+    decided()
   })
 }

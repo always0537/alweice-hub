@@ -1,8 +1,9 @@
 // The parts of the main area (PRD-42): tabs opened, moved and closed in several of them, and the
 // address that follows the current tab of the current part.
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import FileTab from '../src/components/files/FileTab.vue'
+import { lockNow } from '../src/lock'
 import { removeSessions, resetSessions } from '../src/sessions'
 import { resetSession, session as appSession } from '../src/session'
 import {
@@ -18,6 +19,8 @@ import {
   resizeSplit,
   restoreLayout,
   setCloseGuard,
+  setElsewhere,
+  setSkipInHistory,
   type Side,
   showTab,
   TABS_KEY,
@@ -44,6 +47,12 @@ import {
 } from './harness'
 
 useFakeCore()
+
+afterEach(() => {
+  setElsewhere(null)
+  setSkipInHistory(null)
+  vi.useRealTimers()
+})
 
 const box: MachineView = {
   id: 'a',
@@ -656,5 +665,359 @@ describe('kept in this browser (V24)', () => {
     expect(shown()).toEqual(['[]'])
     expect(sessionStorage.getItem(TABS_KEY)).toBeNull()
     expect(localStorage.getItem(TABS_LAST_KEY)).toBeNull()
+  })
+})
+
+/** Another window, asked about tabs; the test answers, the oldest question first. */
+function otherWindow() {
+  const asked: [string | null, number | undefined, string][] = []
+  const answers: ((taken: boolean) => void)[] = []
+  setElsewhere((tab, line, how) => {
+    asked.push([nameOf(tab), line, how])
+    return new Promise((resolve) => answers.push(resolve))
+  })
+  const say = async (taken: boolean) => {
+    answers.shift()!(taken)
+    await settle()
+  }
+  return { asked, say }
+}
+
+const waits = () => has('content-loading') && activeTab.value === null
+
+async function unlock() {
+  answer('POST /api/unlock', { status: 204 })
+  await wrapper.get('[data-test=lock-password]').setValue('pw')
+  await wrapper.get('[data-test=lock-screen] form').trigger('submit')
+  await settle()
+}
+
+describe('a tab picked that another window may have (V26)', () => {
+  it('waits for the answer, only when it is not open here', async () => {
+    await two()
+    const { asked, say } = otherWindow()
+    const before = layout.value
+    openSession('local', 'S4')
+    await settle()
+    expect(asked).toEqual([['S4', undefined, 'click']])
+    // What is shown stays meanwhile, and all along when the other window has it.
+    expect(has('conversation')).toBe(true)
+    await say(true)
+    expect(layout.value).toBe(before)
+    expect(address()).toBe('/sessions/S3')
+
+    answer(LINK, code('c1'))
+    openFile('local', '/w/a.md', 3)
+    await say(false)
+    expect(asked[1]).toEqual(['/w/a.md', 3, 'click'])
+    expect(shown()).toEqual(['S1 S2*', '[S3 /w/a.md*]'])
+    expect(address()).toBe('/files/c1?line=3')
+
+    openSession('local', 'S1')
+    expect(active()).toBe('S1')
+    expect(asked).toHaveLength(2)
+  })
+
+  it('the one picked later counts, asked about or not', async () => {
+    await two()
+    const { say } = otherWindow()
+    openSession('local', 'S4')
+    openSession('local', 'S5')
+    await say(false)
+    expect(shown()).toEqual(['S1 S2*', '[S3*]'])
+    await say(false)
+    expect(shown()).toEqual(['S1 S2*', '[S3 S5*]'])
+
+    openSession('local', 'S4')
+    showTab(key('S1'))
+    await say(false)
+    expect(shown()).toEqual(['[S1* S2]', 'S3 S5*'])
+  })
+
+  it('opens when nobody could be asked; with nobody to ask, before openSession returns', async () => {
+    await two()
+    setElsewhere(async () => {
+      throw new Error('closed')
+    })
+    openSession('local', 'S4')
+    await settle()
+    expect(active()).toBe('S4')
+    setElsewhere(null)
+    openSession('local', 'S5')
+    expect(active()).toBe('S5')
+  })
+})
+
+describe('an address whose tab another window may have (V31)', () => {
+  it.each([
+    ['the page loaded', '/sessions/S4', async () => {}],
+    ['one gone to', '/', () => go('/sessions/S4')],
+    ['a notification', '/', () => go('/sessions/S4?from=notification')],
+  ])('%s: asked once, nothing open until the answer', async (_, at, then) => {
+    signedInWith(ALL.map((id) => sessionOf(id)))
+    const { asked, say } = otherWindow()
+    await open(at)
+    await then()
+    expect(asked).toEqual([['S4', undefined, 'address']])
+    expect(tabs.value).toEqual([])
+    expect(waits()).toBe(true)
+    // As swBridge does once the conversation is on the list.
+    await router.replace('/sessions/S4')
+    await settle()
+    expect(waits()).toBe(true)
+    expect(asked).toHaveLength(1)
+    await say(false)
+    expect(shown()).toEqual(['[S4*]'])
+    expect(has('conversation')).toBe(true)
+  })
+
+  it('taken: put in here before the answer, it is the current tab and the history as it was', async () => {
+    await two()
+    const { say } = otherWindow()
+    showTab(key('S1'))
+    await settle()
+    await go('/sessions/S4?from=notification')
+    const { push, replace } = spies()
+    insertTab(session('S4'), null)
+    expect(shown()).toEqual(['[S1 S4* S2]', 'S3*'])
+    await settle()
+    expect(has('conversation')).toBe(true)
+    await say(true)
+    expect(shown()).toEqual(['[S1 S4* S2]', 'S3*'])
+
+    // A file the other window spells another way, at a line of its own.
+    answer('POST /api/files/link/resolve', { status: 200, body: { machine: 'a', path: 'C:\\W\\a.md' } })
+    await go('/m/a/files/zz')
+    push.mockClear()
+    insertTab(file('c:\\w\\A.md', 'a', 9), null)
+    await say(true)
+    expect(activeTab.value).toEqual(file('c:\\w\\A.md', 'a', 9))
+    expect(address()).toBe('/m/a/files/zz')
+    expect(push).not.toHaveBeenCalled()
+    expect(replace).not.toHaveBeenCalled()
+  })
+
+  it('taken elsewhere: no tab here; one open here is not asked about', async () => {
+    await two()
+    const { asked, say } = otherWindow()
+    await go('/sessions/S1')
+    expect(asked).toEqual([])
+    expect(active()).toBe('S1')
+    await go('/sessions/S4')
+    await say(true)
+    expect(activeTab.value).toBeNull()
+    expect(shown()).toEqual(['[S1* S2]', 'S3*'])
+    expect(has('empty')).toBe(true)
+    expect(address()).toBe('/sessions/S4')
+  })
+})
+
+describe('asking about an address (V32)', () => {
+  it('not when going back or forward', async () => {
+    await opened('S1', 'S2')
+    await closeTab(key('S1'))
+    const { asked } = otherWindow()
+    router.back()
+    await settle()
+    expect(asked).toEqual([])
+    expect(active()).toBe('S1')
+  })
+
+  it('an answer for an address left meanwhile does not count', async () => {
+    await two()
+    const { asked, say } = otherWindow()
+    await go('/sessions/S4')
+    await go('/sessions/S5')
+    expect(asked).toHaveLength(2)
+    await say(false)
+    expect(tabs.value).toHaveLength(3)
+    expect(waits()).toBe(true)
+    await say(false)
+    expect(shown()).toEqual(['S1 S2*', '[S3 S5*]'])
+    await go('/sessions/S4')
+    showTab(key('S1'))
+    await settle()
+    expect(has('content-loading')).toBe(false)
+    await say(false)
+    expect(active()).toBe('S1')
+    expect(tabs.value).toHaveLength(4)
+  })
+
+  it('lists read again meanwhile neither ask again nor open it', async () => {
+    await two()
+    lastSocket().serverOpen()
+    lastSocket().serverSend({ machine: 'local', seq: 0, type: 'hello', session: null, data: { run: 'R' } })
+    const { asked, say } = otherWindow()
+    await go('/sessions/S4')
+    removeSessions(['S5'])
+    await settle()
+    lastSocket().serverSend({
+      machine: 'local',
+      seq: 1,
+      type: 'machine.removed',
+      session: null,
+      data: { id: 'a' },
+    })
+    await settle()
+    expect(asked).toHaveLength(1)
+    expect(waits()).toBe(true)
+    // Gone while it was asked about: there is nothing to open.
+    removeSessions(['S4'])
+    await settle()
+    expect(has('empty')).toBe(true)
+    await say(false)
+    expect(tabs.value).toHaveLength(3)
+  })
+
+  it("a file's, once its code is known", async () => {
+    await two()
+    const reply = later()
+    answer('POST /api/files/link/resolve', reply.reply)
+    const { asked, say } = otherWindow()
+    await go('/files/zz?line=4')
+    expect(asked).toEqual([])
+    reply.give({ status: 200, body: { machine: 'local', path: '/w/a.md' } })
+    await settle()
+    expect(asked).toEqual([['/w/a.md', 4, 'address']])
+    expect(waits()).toBe(true)
+    await say(false)
+    expect(shown()).toEqual(['S1 S2*', '[S3 /w/a.md*]'])
+  })
+
+  it('not while locked: once unlocked, also when it was locked meanwhile', async () => {
+    await two()
+    const { asked, say } = otherWindow()
+    lockNow()
+    await settle()
+    await go('/sessions/S4')
+    expect(asked).toEqual([])
+    await unlock()
+    expect(asked).toHaveLength(1)
+    lockNow()
+    await settle()
+    await say(false)
+    expect(tabs.value).toHaveLength(3)
+    await unlock()
+    expect(asked).toHaveLength(2)
+    await say(false)
+    expect(active()).toBe('S4')
+  })
+
+  it('not signed in: not at all', async () => {
+    answer('GET /api/auth/state', state(true, false))
+    const { asked } = otherWindow()
+    await open('/sessions/S4')
+    expect(address()).toBe('/login')
+    expect(asked).toEqual([])
+  })
+})
+
+describe('stepping over addresses (V27)', () => {
+  /** S1 to S4 visited in that order and the ones in `skipped` in another window since. */
+  async function visited(...skipped: string[]) {
+    await opened('S1', 'S2', 'S3', 'S4')
+    for (const id of skipped) takeTab(key(id))
+    await settle()
+    setSkipInHistory((t) => skipped.includes(nameOf(t)!))
+  }
+
+  it('goes on the same way to the next one that is not', async () => {
+    await visited('S2', 'S3')
+    router.back()
+    await settle()
+    expect(address()).toBe('/sessions/S1')
+    expect(shown()).toEqual(['[S1* S4]'])
+    router.forward()
+    await settle()
+    expect(address()).toBe('/sessions/S4')
+    expect(shown()).toEqual(['[S1 S4*]'])
+    // Not asked about one open here.
+    insertTab(session('S3'), null)
+    await settle()
+    await go('/sessions/S1')
+    router.back()
+    await settle()
+    expect(active()).toBe('S3')
+  })
+
+  it('with nothing further that way, goes back to the current tab after 300 ms', async () => {
+    signedInWith(ALL.map((id) => sessionOf(id)))
+    await open('/sessions/S1')
+    for (const id of ['S2', 'S3']) await go(`/sessions/${id}`)
+    for (const id of ['S1', 'S2']) takeTab(key(id))
+    setSkipInHistory((t) => nameOf(t) !== 'S3')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { replace } = spies()
+    router.back()
+    await settle()
+    expect(address()).toBe('/sessions/S1')
+    expect(shown()).toEqual(['[S3*]'])
+    expect(has('conversation')).toBe(false)
+    await vi.advanceTimersByTimeAsync(299)
+    expect(replace).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    await settle()
+    expect(address()).toBe('/sessions/S3')
+    expect(replace).toHaveBeenCalledOnce()
+    expect(has('conversation')).toBe(true)
+
+    // Picked meanwhile: that one stays.
+    await go('/sessions/S5')
+    router.back()
+    router.back()
+    await settle()
+    openSession('local', 'S5')
+    await vi.advanceTimersByTimeAsync(400)
+    await settle()
+    expect(address()).toBe('/sessions/S5')
+    // Gone from the page before the time is up: nothing is changed any more.
+    router.back()
+    await settle()
+    router.back()
+    await settle()
+    wrapper.unmount()
+    replace.mockClear()
+    await vi.advanceTimersByTimeAsync(400)
+    expect(replace).not.toHaveBeenCalled()
+  })
+
+  it("a file's, once its code is known", async () => {
+    answer(LINK, code('c1'))
+    serve('/w/a.md', 'hello')
+    serveEdit('/w/a.md', 'hello')
+    await opened('S1')
+    openFile('local', '/w/a.md')
+    await settle()
+    openSession('local', 'S2')
+    await settle()
+    takeTab(tabKey(file('/w/a.md')))
+    lockNow()
+    await settle()
+    await unlock()
+    setSkipInHistory((t) => t.kind === 'file')
+    const reply = later()
+    answer('POST /api/files/link/resolve', reply.reply)
+    router.back()
+    await settle()
+    expect(address()).toBe('/files/c1')
+    expect(waits()).toBe(true)
+    reply.give({ status: 200, body: { machine: 'local', path: '/w/a.md' } })
+    await settle()
+    expect(address()).toBe('/sessions/S1')
+    expect(shown()).toEqual(['[S1* S2]'])
+  })
+
+  it('only when going back or forward: one gone to, or loaded, opens', async () => {
+    await visited('S2')
+    await go('/sessions/S2')
+    expect(active()).toBe('S2')
+    wrapper.unmount()
+    sessionStorage.clear()
+    localStorage.clear()
+    const asked = vi.fn(() => true)
+    setSkipInHistory(asked)
+    await open('/sessions/S2')
+    expect(shown()).toEqual(['[S2*]'])
+    expect(asked).not.toHaveBeenCalled()
   })
 })
