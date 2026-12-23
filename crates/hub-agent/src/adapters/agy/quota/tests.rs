@@ -428,11 +428,28 @@ async fn usage_timeout_kills_the_group() {
         grandchild: true,
         ..CliScript::default()
     });
-    // Long enough for the fake to start its grandchild before the group is killed: on a busy
-    // Windows machine the grandchild took 1.3 to 5 s to appear (its PowerShell starts slowly).
     let timeout = Duration::from_secs(10);
-    let started = Instant::now();
-    let result = run_probe(&fake.env(), &fake.probe, timeout).await;
+    // The clock `run_probe`'s limit runs on stands still until the fake has started its
+    // grandchild (once 13 s on a CI machine, usually under 1 s); from then on the whole limit
+    // passes in real time.
+    tokio::time::pause();
+    // A blocking task: while one runs, tokio does not move a paused clock on its own.
+    let waiting = tokio::task::spawn_blocking({
+        let cli = cli.clone();
+        move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap()
+                .block_on(recording_with_grandchild(&cli))
+        }
+    });
+    let env = fake.env();
+    let started = tokio::time::Instant::now();
+    let (result, ()) = tokio::join!(run_probe(&env, &fake.probe, timeout), async {
+        waiting.await.unwrap();
+        tokio::time::resume();
+    });
     let took = started.elapsed();
     assert_eq!(result, Err(unavailable("agy /usage timed out")));
     assert!(
