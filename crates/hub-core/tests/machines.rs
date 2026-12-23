@@ -254,6 +254,9 @@ fn refresh_token_reads_the_restarted_remote_cores_token() {
     let Route::Up { token: before, .. } = r.route("m") else {
         panic!("not up");
     };
+    let run = || r.c.relay().runs().get("m").cloned();
+    eventually(CONNECT_WITHIN, "m relayed", || run().is_some());
+    let old_run = run();
     r.sh("~/.alweice-hub/bin/alweice-hub restart");
     let file = r.sh("cat ~/.alweice-hub/token").trim().to_string();
     assert_ne!(file, before);
@@ -264,9 +267,14 @@ fn refresh_token_reads_the_restarted_remote_cores_token() {
     };
     assert_eq!(token, file);
 
+    // A relay still turned away with the old token reads the file too, and takes the machine
+    // offline when it is gone.
+    eventually(CONNECT_WITHIN, "m relayed again", || {
+        run().is_some_and(|now| Some(now) != old_run)
+    });
     r.sh("rm ~/.alweice-hub/token");
     assert!(!r.c.rt.block_on(machines.refresh_token(&"m".to_string())));
-    assert_eq!(r.view("m").state, MachineState::Connected);
+    assert_eq!(r.view("m").state, MachineState::Connected, "{}", r.log());
 }
 
 #[test]
