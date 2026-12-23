@@ -1,6 +1,6 @@
 // The content of the parts of the main area (PRD-42): each drawn from its tab, and several of them
-// on the page together without getting in each other's way. The app draws only the current one, so
-// a component of this file draws them all.
+// on the page together without getting in each other's way. A component of this file draws them all,
+// without the rest of the app (split-view.test.ts has that).
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { EditorView } from '@codemirror/view'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -763,6 +763,8 @@ describe('a tab moved to another part (V15)', () => {
     ['made earlier', 1, 0],
   ])('goes on as it was left, in a part %s', async (_, from, to) => {
     layConversationsOut()
+    // What is above is drawn a few ms at a time: a slow machine would not be done with it here.
+    vi.spyOn(performance, 'now').mockReturnValue(0)
     serveSessions(['S1', 'S2', 'S3'])
     serveItems('S1', [
       ...Array.from({ length: 6 }, (_, i) => u(`turn ${i}`)),

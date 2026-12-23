@@ -1,14 +1,15 @@
 <script setup lang="ts">
 // The bar above the main area on a narrow screen (PRD-37), in place of the tab bar: the button
 // that opens the conversation list, then what the current tab is (a conversation's status mark
-// and title, which renames it when pressed; a file's name), the number of tabs, which lists them,
-// and Files. A rename's error shows under the bar.
+// and title, which renames it when pressed; a file's name), the number of tabs in all parts, which
+// lists them, and Files. A rename's error shows under the bar.
 import { computed, useTemplateRef, watch } from 'vue'
 import { baseName } from '../../files/path'
 import { isShown, sessionsOf, statusOf, titleOf } from '../../sessions'
 import { texts } from '../../texts'
 import { setDrawer, setRightDrawer } from '../../ui'
 import { useRename } from '../../useRename'
+import { narrowScreen } from '../../workspace/layout'
 import { activeTab, tabKey, tabs } from '../../workspace/tabs'
 import Icon from '../ui/Icon.vue'
 import RenameField from '../ui/RenameField.vue'
@@ -47,7 +48,8 @@ const btn =
 
 <template>
   <header
-    class="flex h-11 shrink-0 items-center gap-1.5 border-b border-line px-1.5 md:hidden"
+    v-show="narrowScreen"
+    class="flex h-11 shrink-0 items-center gap-1.5 border-b border-line px-1.5"
     data-test="narrow-bar"
   >
     <button
@@ -93,7 +95,7 @@ const btn =
       {{ baseName(fileTab.machine, fileTab.path) }}
     </h1>
     <span v-else class="flex-1" />
-    <TabList v-if="tabs.length > 0" variant="count" />
+    <TabList v-if="tabs.length > 0" variant="count" :tabs="tabs" :active="activeTab" />
     <button
       type="button"
       :class="btn"
@@ -107,7 +109,8 @@ const btn =
   </header>
   <p
     v-if="renameError"
-    class="shrink-0 border-b border-line px-3 py-1.5 text-[12px] text-error md:hidden"
+    v-show="narrowScreen"
+    class="shrink-0 border-b border-line px-3 py-1.5 text-[12px] text-error"
     role="alert"
     data-test="narrow-rename-error"
   >

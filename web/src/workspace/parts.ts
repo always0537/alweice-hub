@@ -131,6 +131,25 @@ export function canSplit(rect: Rect, side: Side): boolean {
     : rect.height >= 2 * PART_MIN.height
 }
 
+/** How near an edge is, as a share of the width or height, to mean that side and not the middle. */
+const EDGE = 0.25
+
+/** The side of `rect` the point is at, in a corner the nearer one; `null` in the middle. */
+export function sideAt(rect: Rect, x: number, y: number): Side | null {
+  const { width, height } = rect
+  const left = x - rect.x
+  const top = y - rect.y
+  const near = (
+    [
+      ['left', left, width],
+      ['right', width - left, width],
+      ['top', top, height],
+      ['bottom', height - top, height],
+    ] as const
+  ).filter(([, away, length]) => away < length * EDGE)
+  return near.length === 0 ? null : near.reduce((a, b) => (b[1] < a[1] ? b : a))[0]
+}
+
 /** The split of these items: one item is itself, and a split of the same direction is merged. */
 function joined(dir: SplitBox['dir'], items: Box[], sizes: number[]): Box {
   if (items.length === 1) return items[0]!
@@ -272,6 +291,33 @@ export function withDividerMoved(
   }
   const root = moved(layout.root, { x: 0, y: 0, ...size }, path)
   return root === layout.root ? layout : { ...layout, root }
+}
+
+/**
+ * How long, in px, the item before a divider is, and how short and long dragging the divider can
+ * make it; all the same when there is no room for either to give way.
+ */
+export function dividerRange(
+  box: Box,
+  size: Size,
+  { path, index }: Pick<Divider, 'path' | 'index'>,
+): { now: number; min: number; max: number } | null {
+  let at = box
+  let rect: Rect = { x: 0, y: 0, ...size }
+  for (const step of path) {
+    if (at.kind === 'part' || !at.items[step]) return null
+    rect = itemRects(at, rect)[step]!
+    at = at.items[step]
+  }
+  if (at.kind === 'part') return null
+  const before = at.items[index]
+  const after = at.items[index + 1]
+  if (!before || !after) return null
+  const all = lengths(at, along(at.dir, rect))
+  const now = all[index]!
+  const min = along(at.dir, minSize(before))
+  const max = now + all[index + 1]! - along(at.dir, minSize(after))
+  return max < min ? { now, min: now, max: now } : { now, min, max }
 }
 
 const isText = (x: unknown): x is string => typeof x === 'string'

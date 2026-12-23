@@ -395,6 +395,8 @@ export const texts = {
   hideSidebar: 'Hide sidebar',
   showSidebar: 'Show sidebar',
   resizeSidebar: 'Drag to resize, double-click to reset',
+  /** The line between two parts of the main area (PRD-42). */
+  resizeParts: 'Drag to resize',
   /** The button that opens the files panel, and the panel's name (PRD-37). */
   files: 'Files',
   /** The tab bar's list of every tab (PRD-37). */

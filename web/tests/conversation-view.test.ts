@@ -1,6 +1,7 @@
 // The conversation area as in V1 (PRD-07): no header, the composer with one Send or Stop button,
 // the chips, and what shows while the conversation is read, empty or answered.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 import { DRAFT_SAVE_MS, DRAFT_STORAGE_KEY } from '../src/draft'
 import { RECONNECT_MS } from '../src/events'
 import type { Session } from '../src/api'
@@ -96,13 +97,24 @@ async function send(...events: unknown[]) {
 
 const byTest = (name: string) => wrapper.find(`[data-test=${name}]`)
 
+async function resizeTo(px: number) {
+  Object.defineProperty(window, 'innerWidth', { value: px, configurable: true })
+  window.dispatchEvent(new Event('resize'))
+  await nextTick()
+}
+afterEach(() => resizeTo(1024))
+
 describe('the conversation area', () => {
   it('no header, only a narrow bar', async () => {
     await openS1()
     // The app's own list button is not there too: the bar has it.
     expect(wrapper.findAll('[data-test=open-list]')).toHaveLength(1)
     const bar = byTest('narrow-bar')
-    expect(bar.classes()).toContain('md:hidden')
+    expect(bar.isVisible()).toBe(false)
+    expect(byTest('tab-bar').isVisible()).toBe(true)
+    await resizeTo(375)
+    expect(bar.isVisible()).toBe(true)
+    expect(byTest('tab-bar').exists()).toBe(false)
     expect(bar.find('[data-test=narrow-title]').text()).toBe('Title S1')
     const openList = bar.find('[data-test=open-list]')
     expect(openList.attributes('aria-label')).toBe('Open conversation list')
@@ -708,6 +720,8 @@ describe('the reader’s place', () => {
 })
 
 describe('renaming from the narrow bar', () => {
+  // Nothing in the bar can be focused while it is hidden.
+  beforeEach(() => resizeTo(375))
   const bar = () => byTest('narrow-bar')
   const nameBtn = () => bar().find('[data-test=narrow-rename]')
   const field = () => bar().find('[data-test=rename-input]')
@@ -778,7 +792,10 @@ describe('renaming from the narrow bar', () => {
     const shown = shownError()
     expect(shown.attributes('role')).toBe('alert')
     expect(shown.text()).toBe("The name can't be empty.")
-    expect(shown.classes()).toContain('md:hidden')
+    expect(shown.isVisible()).toBe(true)
+    await resizeTo(1024)
+    expect(shown.isVisible()).toBe(false)
+    await resizeTo(375)
     // Under the bar, above the scrolled area.
     expect(bar().element.nextElementSibling).toBe(shown.element)
     expect(shown.element.nextElementSibling!.contains(byTest('scroller').element)).toBe(true)

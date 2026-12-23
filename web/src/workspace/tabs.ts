@@ -77,6 +77,8 @@ import {
   partsIn,
   partWith,
   readLayout,
+  type Rect,
+  rectsOf,
   type Side,
   type Size,
   tabKey,
@@ -238,20 +240,27 @@ export function shownSession(
   return notHere && router !== null ? null : { machine, id }
 }
 
-/**
- * The conversations the parts show: each part's current tab, but the current part none while the
- * address has no tab, or may be another window's. On a narrow screen only the current part is there.
- */
+/** The parts on the page: on a narrow screen only the current one. */
+export const partsInView: ComputedRef<PartView[]> = computed(() =>
+  narrowScreen.value ? parts.value.filter((p) => p.id === currentPart.value) : parts.value,
+)
+
+/** The current tab of each part on the page; the current part has none while the address has none. */
+export function tabsInView(): Tab[] {
+  return partsInView.value.flatMap((p) => {
+    const tab = p.id === currentPart.value ? activeTab.value : p.active
+    return tab ? [tab] : []
+  })
+}
+
+/** The conversations the parts show: none in the current part while its tab may be another window's. */
 export function shownInParts(): (Tab & { kind: 'session' })[] {
-  const inView = parts.value.filter((p) => p.id === currentPart.value || !narrowScreen.value)
   // Without App nobody keeps the current tab in step with the address.
   if (router === null) return []
-  return inView.flatMap((p) => {
-    const isCurrent = p.id === currentPart.value
-    if (isCurrent && (waiting.value || stepping.value)) return []
-    const tab = isCurrent ? activeTab.value : p.active
-    return tab?.kind === 'session' ? [tab] : []
-  })
+  const unsettled = waiting.value || stepping.value ? activeTab.value : null
+  return tabsInView().filter((t) => t.kind === 'session' && t !== unsettled) as (Tab & {
+    kind: 'session'
+  })[]
 }
 
 /** Another machine that is known not to be there any more. */
@@ -357,6 +366,7 @@ function put(next: Layout): void {
   state.value = next
 }
 
+const nextId = (): PartId => `a${lastId + 1}`
 const newId = (): PartId => `a${++lastId}`
 
 /** The part used last of `ids`. */
@@ -407,10 +417,17 @@ type How = 'push' | 'replace'
 /**
  * `how` the address follows, when it is not to be told from what changed. `picked`: a tab was
  * asked for by name, so the address is tried again also when that tab was the current one already.
- * `back`: where to go back to when the core cannot be reached for the address.
+ * `back`: where to go back to when the core cannot be reached for the address. `after`: what the
+ * address waits for.
  */
-type Showing = { how?: How; picked?: boolean; focus?: boolean; back?: Back }
-type Following = Pick<Showing, 'focus' | 'back'> & { notice?: boolean }
+type Showing = {
+  how?: How
+  picked?: boolean
+  focus?: boolean
+  back?: Back
+  after?: Promise<void>
+}
+type Following = Pick<Showing, 'focus' | 'back' | 'after'> & { notice?: boolean }
 
 /** Whether `route` is `target`, whatever else its query holds. */
 const isAt = (route: RouteLocationNormalizedLoaded, target: { path: string; query: object }) =>
@@ -423,10 +440,14 @@ const isAt = (route: RouteLocationNormalizedLoaded, target: { path: string; quer
  */
 async function follow(
   how: How,
-  { notice = false, focus = false, back }: Following = {},
+  { notice = false, focus = false, back, after }: Following = {},
 ): Promise<void> {
   const mine = ++turn
   leaving = undefined
+  if (after) {
+    await after
+    if (mine !== turn) return
+  }
   const r = router
   if (r === null) return
   const tab = activeTab.value
@@ -477,7 +498,7 @@ function stopStepping(): void {
 }
 
 /** Shows what `next` has current, and the address follows. */
-function show(next: Layout, { how, picked = false, focus = false, back }: Showing = {}): void {
+function show(next: Layout, { how, picked = false, focus = false, back, after }: Showing = {}): void {
   const before = state.value
   const was = activeTab.value
   const partWas = partOf(before, next.current)
@@ -488,13 +509,16 @@ function show(next: Layout, { how, picked = false, focus = false, back }: Showin
   const samePart =
     partWas !== undefined &&
     (before.current === next.current || partWas.active !== partOf(next, next.current)?.active)
-  void follow(how ?? (samePart ? 'push' : 'replace'), { focus, back })
+  void follow(how ?? (samePart ? 'push' : 'replace'), { focus, back, after })
 }
 
-/** The user is using part `id`. */
-export function usePart(id: PartId): void {
+/**
+ * The user is using part `id`. The address waits for `after`, and for nothing once another tab is
+ * gone to meanwhile: then it never was the one of this part's current tab.
+ */
+export function usePart(id: PartId, after?: Promise<void>): void {
   if (id === state.value.current || !partOf(state.value, id)) return
-  show({ ...state.value, current: id })
+  show({ ...state.value, current: id }, { after })
 }
 
 /** Makes the tab the current one of its part, and that part the current one. */
@@ -702,32 +726,52 @@ export function insertTab(tab: Tab, to: Target | null): void {
   decided()
 }
 
+/** `l` with the tab moved, in a part `made` when a new one is made; `l` when nothing changes. */
+function withTabMoved(l: Layout, key: string, to: Target, made: PartId): Layout {
+  const from = partWith(l.root, key)
+  const target = partOf(l, to.part)
+  if (!from || !target) return l
+  const tab = from.tabs.find((t) => tabKey(t) === key)!
+  if ('side' in to) {
+    if (from === target && from.tabs.length === 1) return l
+    return withPart(withoutTab(l, key, latest), tab, target.id, to.side, made)
+  }
+  if (from !== target) {
+    const index = to.index ?? besideCurrent(target)
+    return withTab(withoutTab(l, key, latest), tab, target.id, index)
+  }
+  if (to.index === undefined && from.active === key) return l
+  const rest = from.tabs.filter((t) => t !== tab)
+  const at = to.index ?? rest.findIndex((t) => tabKey(t) === from.active) + 1
+  const index = Math.max(0, Math.min(at, rest.length))
+  const moved = [...rest.slice(0, index), tab, ...rest.slice(index)]
+  return changeParts(l, (p) => (p === from ? { ...p, tabs: moved } : p))
+}
+
 /**
  * Moves the tab. Within its part the current tab stays; elsewhere it is the current one of the
  * part it goes to, and that part the current one.
  */
 export function moveTab(key: string, to: Target): void {
   const l = state.value
-  const from = partWith(l.root, key)
-  const target = partOf(l, to.part)
-  if (!from || !target) return
-  const tab = from.tabs.find((t) => tabKey(t) === key)!
-  if ('side' in to) {
-    if (from === target && from.tabs.length === 1) return
-    show(withPart(withoutTab(l, key, latest), tab, target.id, to.side, newId()))
-    return
-  }
-  if (from !== target) {
-    const index = to.index ?? besideCurrent(target)
-    show(withTab(withoutTab(l, key, latest), tab, target.id, index))
-    return
-  }
-  if (to.index === undefined && from.active === key) return
-  const rest = from.tabs.filter((t) => t !== tab)
-  const at = to.index ?? rest.findIndex((t) => tabKey(t) === from.active) + 1
-  const index = Math.max(0, Math.min(at, rest.length))
-  const moved = [...rest.slice(0, index), tab, ...rest.slice(index)]
-  put(changeParts(l, (p) => (p === from ? { ...p, tabs: moved } : p)))
+  const next = withTabMoved(l, key, to, nextId())
+  if (next === l) return
+  if ('side' in to || partWith(l.root, key)!.id !== to.part) show(next)
+  else put(next)
+}
+
+/**
+ * Where the part a tab goes to is once it was moved there, in a main area of `size`; `null`: a tab
+ * this window does not have.
+ */
+export function rectAfterMove(key: string | null, to: Target, size: Size): Rect | null {
+  const l = state.value
+  const made = nextId()
+  let next = l
+  if (key !== null) next = withTabMoved(l, key, to, made)
+  else if ('side' in to) next = withPart(l, sessionTab('local', ''), to.part, to.side, made)
+  const { parts: rects } = rectsOf(next.root, size)
+  return rects.get(made) ?? rects.get(to.part) ?? null
 }
 
 /** Puts `next` in place of everything, as a `layout` kept from before. */

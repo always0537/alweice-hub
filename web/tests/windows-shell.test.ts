@@ -20,7 +20,6 @@ useFakeCore()
 
 const has = (name: string) => wrapper.find(`[data-test=${name}]`).exists()
 const lists = () => calls.filter((c) => c.path.includes('/files/list'))
-const classesOf = (name: string) => wrapper.get(`[data-test=${name}]`).classes()
 async function resize(px: number) {
   Object.defineProperty(window, 'innerWidth', { value: px, configurable: true })
   window.dispatchEvent(new Event('resize'))
@@ -73,7 +72,7 @@ describe('a detached window', () => {
     await open('/sessions/S1')
     expect(wrapper.findAll('[data-test=tab]')).toHaveLength(1)
     expect(has('content')).toBe(true)
-    expect(classesOf('tab-bar')).not.toContain('max-md:hidden')
+    expect(wrapper.get('[data-test=tab-bar]').isVisible()).toBe(true)
     for (const name of ['sidebar', 'right-panel', 'show-sidebar', 'files-button', 'narrow-bar']) {
       expect(has(name), name).toBe(false)
     }
@@ -115,13 +114,13 @@ describe('a detached window', () => {
     expect(has('right-panel')).toBe(true)
     expect(has('files-button')).toBe(true)
     expect(has('narrow-bar')).toBe(true)
-    expect(classesOf('tab-bar')).toContain('max-md:hidden')
     expect(lists()).toHaveLength(1)
     expect(tabs.value).toBe(before)
     await wrapper.get('[data-test=hide-sidebar]').trigger('click')
     expect(has('show-sidebar')).toBe(true)
     await resize(375)
     expect(narrowScreen.value).toBe(true)
+    expect(has('tab-bar')).toBe(false)
   })
 
   it('fits them to its width when it gets them', async () => {

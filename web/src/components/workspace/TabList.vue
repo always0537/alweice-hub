@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// Every tab in a list that drops down from a button (a disclosure, not a dialog): "⋯" (All tabs) at the end of the tab bar,
-// and the button with the number of tabs on the narrow-screen bar. A row goes to its tab and
+// Tabs in a list that drops down from a button (a disclosure, not a dialog): "⋯" (All tabs) at the
+// end of a part's tab bar, with the tabs of that part, and the button with the number of tabs on the
+// narrow-screen bar, with those of every part. A row goes to its tab and
 // closes the list; its × or a middle click closes the tab and leaves the list open. Rows cannot be
 // dragged: the order is changed on the tab bar.
 import { computed, useId, useTemplateRef } from 'vue'
@@ -8,13 +9,11 @@ import { closeQuestion, isStuck } from '../../files/edit/tabEdits'
 import { sessionsOf, kindOf } from '../../sessions'
 import { texts } from '../../texts'
 import {
-  activeTab,
   closeTab,
   openFile,
   openSession,
   tabKey,
   tabLabel,
-  tabs,
   type Tab,
 } from '../../workspace/tabs'
 import { useAnchoredPopover } from '../ui/anchoredPopover'
@@ -22,7 +21,12 @@ import AgentLogo from '../ui/AgentLogo.vue'
 import Icon from '../ui/Icon.vue'
 import StuckDot from './StuckDot.vue'
 
-const { variant } = defineProps<{ variant: 'more' | 'count' }>()
+const { variant, tabs, active } = defineProps<{
+  variant: 'more' | 'count'
+  tabs: readonly Tab[]
+  /** The current one of them. */
+  active: Tab | null
+}>()
 
 const panelId = `tab-list-${useId()}`
 const buttonEl = useTemplateRef<HTMLButtonElement>('button')
@@ -51,10 +55,10 @@ const { open, place, show, hide, onEscape, onFocusOut } = useAnchoredPopover(
 const onKey = (e: KeyboardEvent) => void onEscape(e)
 
 const label = computed(() =>
-  variant === 'more' ? texts.allTabs : texts.tabCount(tabs.value.length),
+  variant === 'more' ? texts.allTabs : texts.tabCount(tabs.length),
 )
-const anyStuck = computed(() => tabs.value.some(isStuck))
-const currentKey = computed(() => (activeTab.value ? tabKey(activeTab.value) : null))
+const anyStuck = computed(() => tabs.some(isStuck))
+const currentKey = computed(() => (active ? tabKey(active) : null))
 
 function kindOfTab(t: Tab & { kind: 'session' }): string {
   const s = sessionsOf(t.machine).sessions?.find((x) => x.id === t.id)
