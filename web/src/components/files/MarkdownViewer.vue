@@ -188,14 +188,20 @@ function markLine(go: boolean) {
   if (n === undefined || !lines.value) return
   if (go) place.lineShown = n
   if (n > lines.value.length) {
-    if (go) toEnd()
+    if (go) {
+      toEnd()
+      saveScroll()
+    }
     return
   }
   const at = elementAt(n)
   if (!at) return
   at.el.setAttribute('data-line-target', '')
   at.el.classList.add(MARK)
-  if (go) setScroll(at.top - ABOVE_LINE)
+  if (!go) return
+  setScroll(at.top - ABOVE_LINE)
+  // Already there, no scroll event comes, and the place would still be the one before.
+  saveScroll()
 }
 
 /** Where this was left, unless there is a line to go to that it did not go to yet. */

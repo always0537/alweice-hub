@@ -438,4 +438,23 @@ describe('its width changing (PRD-42 V21)', () => {
       scrollTo(scroller.scrollTop)
     }
   })
+
+  it('keeps the line gone to, not where it was before', async () => {
+    const { resized } = fakeResizes()
+    let width = 800
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => width)
+    layout()
+    serveText(Array.from({ length: 40 }, (_, i) => `para ${i}`).join('\n\n'))
+    const first = mountViewer()
+    await flush()
+    scrollerOf(first).scrollTop = 1610
+    first.unmount()
+    // No scroll event comes: a new one is at the top already.
+    const w = mountViewer({ line: 1 })
+    await flush()
+    expect(scrollerOf(w).scrollTop).toBe(0)
+    width = 600
+    resized()
+    expect(scrollerOf(w).scrollTop).toBe(0)
+  })
 })

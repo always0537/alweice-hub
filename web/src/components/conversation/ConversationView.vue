@@ -520,7 +520,7 @@ watch(
 )
 const showResumed = computed(() => live.value && resumedNotice.value?.id === shownKey.value)
 
-// The conversation's own element: Ctrl+F in a field outside it stays the browser's.
+// The conversation's own element: Ctrl+F in a field outside it and the parts stays the browser's.
 const root = useTemplateRef<HTMLElement>('root')
 
 // Where the reader is. Content that arrives scrolls along only for a reader at the bottom.
