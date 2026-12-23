@@ -25,6 +25,7 @@ mod requests;
 mod rollout;
 mod server;
 mod sessions;
+mod sign_in;
 
 #[cfg(test)]
 mod tests;
@@ -125,9 +126,9 @@ impl AgentKind for Codex {
 
     fn sign_in<'a>(
         &'a self,
-        _ctx: AgentCtx<'a>,
-        _io: SignInIo,
+        ctx: AgentCtx<'a>,
+        io: SignInIo,
     ) -> BoxFuture<'a, Result<(), SignInError>> {
-        Box::pin(async { Err(SignInError::Start) })
+        Box::pin(sign_in::sign_in(ctx, io))
     }
 }

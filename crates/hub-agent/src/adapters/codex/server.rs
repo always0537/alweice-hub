@@ -16,7 +16,7 @@ pub(super) const CLIENT_NAME: &str = "alweice-hub";
 
 /// How long a short-lived process may take to end once its stdin is closed before it is
 /// killed.
-const END_WAIT: Duration = Duration::from_secs(3);
+pub(super) const END_WAIT: Duration = Duration::from_secs(3);
 
 /// `codex app-server` in `cwd`: no shell, the one fixed argument. The account's folder goes
 /// in `CODEX_HOME`; for the default folder it is removed, so a value in the environment Hub
