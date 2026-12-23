@@ -438,7 +438,7 @@ describe('a live session', () => {
 
     // Switched in another window.
     await send(ev(6, 'model_changed', { model: 'm1' }))
-    expect(wrapper.find('#session-model').text()).toContain('Small')
+    expect(wrapper.find('[id$=session-model]').text()).toContain('Small')
 
     // The lists may come later (the agent got ready).
     await send(
@@ -454,10 +454,10 @@ describe('a live session', () => {
       }),
     )
     expect(wrapper.find('[data-test=mode-menu]').exists()).toBe(true)
-    expect(wrapper.find('#session-mode-label').text()).toBe('Permission mode')
-    expect(wrapper.find('#session-mode').text()).toContain('Ask')
+    expect(wrapper.find('[id$=session-mode-label]').text()).toBe('Permission mode')
+    expect(wrapper.find('[id$=session-mode]').text()).toContain('Ask')
     await send(ev(8, 'mode_changed', { mode: 'plan' }))
-    expect(wrapper.find('#session-mode').text()).toContain('Plan')
+    expect(wrapper.find('[id$=session-mode]').text()).toContain('Plan')
   })
 })
 
@@ -670,7 +670,7 @@ describe('Hub commands', () => {
     expect(posts('prompts')).toHaveLength(0)
     // What was typed is left alone; the field to write in has the focus.
     expect(typed()).toBe('a draft')
-    expect(document.activeElement?.id).toBe('chat-input')
+    expect((document.activeElement as HTMLElement).dataset.test).toBe('chat-input')
     expect(compactButton().attributes('disabled')).toBeUndefined()
 
     // Refused: the core's reason.
@@ -681,7 +681,7 @@ describe('Hub commands', () => {
     expect(wrapper.find('[data-test=send-error]').text()).toBe(
       'A compaction is already queued or running',
     )
-    expect(document.activeElement?.id).toBe('chat-input')
+    expect((document.activeElement as HTMLElement).dataset.test).toBe('chat-input')
   })
 
   it('the compact button sends a compaction: not while one is queued or running', async () => {
@@ -757,7 +757,7 @@ describe('Hub commands', () => {
     expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual([
       '/api/sessions/S1/queue/p3',
     ])
-    expect(document.activeElement?.id).toBe('chat-input')
+    expect((document.activeElement as HTMLElement).dataset.test).toBe('chat-input')
     expect(shown()).toHaveLength(5)
     await send(ev(7, 'prompt_dropped', { queueId: 'p3' }))
     expect(shown()).toEqual([
@@ -775,7 +775,7 @@ describe('Hub commands', () => {
       '/api/sessions/S1/queue/p6',
     )
     expect(wrapper.find('[role=alert]').exists()).toBe(false)
-    expect(document.activeElement?.id).toBe('chat-input')
+    expect((document.activeElement as HTMLElement).dataset.test).toBe('chat-input')
   })
 
   it('a queued compaction shows as Compact with a cancel button: as typed without the list', async () => {

@@ -18,16 +18,16 @@
 // from when it last could (`offline`, `incompatible`); its `machine.resync` reads it again.
 
 import {
-  computed,
   getCurrentScope,
   onScopeDispose,
   reactive,
   readonly,
   ref,
+  shallowRef,
   watch,
   type Ref,
 } from 'vue'
-import type { RouteLocationRaw, Router } from 'vue-router'
+import type { RouteLocationRaw } from 'vue-router'
 import {
   getHubInfo,
   listAgents,
@@ -66,7 +66,7 @@ import { session } from './session'
 import { showToast } from './toast'
 import { texts } from './texts'
 import { loadQuotas, noteMachineStates, resetUsage } from './usage'
-import { shownSession } from './workspace/tabs'
+import { shownInParts } from './workspace/tabs'
 
 /** One machine's list and agents. */
 export interface SessionsState {
@@ -729,28 +729,28 @@ export function sessionRoute(m: MachineId, id: string): RouteLocationRaw {
   return sessionPath(m, id)
 }
 
-const openConversationRef = ref<{ machine: MachineId; id: string } | null>(null)
+type Shown = { machine: MachineId; id: string }
+
+const shownRef = shallowRef<readonly Shown[]>([])
 /**
- * The conversation open while the tab is in front, of whichever machine; `null` when there is
- * none, and until `startSeenReporter` runs.
+ * The conversations shown while the page is in front and not locked, one of each part at most
+ * (`shownInParts`), of whichever machine; none until `startSeenReporter` runs.
  */
-export const openSession: Readonly<Ref<{ machine: MachineId; id: string } | null>> =
-  readonly(openConversationRef)
-const open = computed(() =>
-  openConversationRef.value?.machine === 'local' ? openConversationRef.value.id : null,
-)
-/** The session of this machine whose conversation is open while the tab is in front (`openSession`). */
-export const openId: Readonly<Ref<string | null>> = open
+export const shownSessions: Readonly<Ref<readonly Shown[]>> = shownRef
+
+export function isShown(m: MachineId, id: string): boolean {
+  return shownRef.value.some((s) => s.machine === m && s.id === id)
+}
 
 /**
  * A session's status: waiting for an answer; a result not seen yet (failed or done), unless its
- * conversation is the one `open`, where it is seen right away; else ended, or working on a turn,
- * background work running between turns, idle. `open` is the open conversation now unless
- * given.
+ * conversation is `shown`, where it is seen right away; else ended, or working on a turn,
+ * background work running between turns, idle. Without `shown`, `s` is one of this machine's and
+ * whether it is shown now counts.
  */
-export function statusOf(s: Session, open: string | null = openId.value): SessionStatus {
+export function statusOf(s: Session, shown: boolean = isShown('local', s.id)): SessionStatus {
   if (s.state === 'waiting') return 'waiting'
-  if (s.id !== open) {
+  if (!shown) {
     if (s.attention === 'failed') return 'failed'
     if (s.attention === 'done') return 'done'
   }
@@ -760,49 +760,51 @@ export function statusOf(s: Session, open: string | null = openId.value): Sessio
 }
 
 /**
- * Keeps `openId` to the conversation shown (`shownSession`) while the tab is in front and not locked,
- * and tells the core when that conversation has a result not seen yet: once it opens, or once the
- * result arrives while it is open. Stops, and `openId` goes back to `null`, when the effect scope it was
- * started in ends; main.ts starts it once, after making the router.
+ * Keeps `shownSessions` to what the parts show while the page is in front, signed in and not
+ * locked, and tells the core of each when it has a result not seen yet: once it is shown, or once
+ * the result arrives meanwhile. Stops, and `shownSessions` goes back to none, when the effect scope
+ * it was started in ends; main.ts starts it once.
  */
-export function startSeenReporter(router: Router): void {
-  const shown = ref(document.visibilityState === 'visible')
+export function startSeenReporter(): void {
+  const visible = ref(document.visibilityState === 'visible')
   const onVisibility = () => {
-    shown.value = document.visibilityState === 'visible'
+    visible.value = document.visibilityState === 'visible'
   }
   document.addEventListener('visibilitychange', onVisibility)
+  const keyOf = (s: Shown) => `${s.machine}/${s.id}`
+  const signedOut = () => session.phase === 'ready' && !session.signedIn
   // A locked page shows nothing, so nothing is seen.
   const inFront = () =>
-    shown.value && !lockState.locked ? shownSession(router.currentRoute.value) : null
+    visible.value && !signedOut() && !lockState.locked ? shownInParts() : []
   watch(
+    () => inFront().map(keyOf).join('\n'),
     () => {
-      const at = inFront()
-      return at && `${at.machine}/${at.id}`
-    },
-    () => {
-      openConversationRef.value = inFront()
+      shownRef.value = inFront().map(({ machine, id }) => ({ machine, id }))
     },
     { immediate: true, flush: 'sync' },
   )
-  // Each part is compared on its own, so the same conversation and attention never send twice.
+  // Each conversation is compared on its own, so the same one and attention never send twice.
+  let before = new Map<string, Session['attention']>()
   watch(
-    [
-      () => openConversationRef.value,
-      () => {
-        const at = openConversationRef.value
-        if (at === null) return null
-        return sessionsOf(at.machine).sessions?.find((s) => s.id === at.id)?.attention ?? null
-      },
-    ],
-    ([at, attention]) => {
-      if (at !== null && attention !== null) void markSeen(at.id, at.machine)
+    () =>
+      shownRef.value.map((at) => {
+        const listed = sessionsOf(at.machine).sessions?.find((s) => s.id === at.id)
+        return { at, attention: listed?.attention ?? null }
+      }),
+    (now) => {
+      for (const { at, attention } of now) {
+        if (attention !== null && before.get(keyOf(at)) !== attention) {
+          void markSeen(at.id, at.machine)
+        }
+      }
+      before = new Map(now.map(({ at, attention }) => [keyOf(at), attention]))
     },
     { immediate: true },
   )
   if (getCurrentScope()) {
     onScopeDispose(() => {
       document.removeEventListener('visibilitychange', onVisibility)
-      openConversationRef.value = null
+      shownRef.value = []
     })
   }
 }

@@ -6,14 +6,13 @@ import Devices from './components/dialogs/Devices.vue'
 import Machines from './components/dialogs/Machines.vue'
 import NewConversation from './components/dialogs/NewConversation.vue'
 import PasskeyPrompt from './components/dialogs/PasskeyPrompt.vue'
-import EmptyState from './components/EmptyState.vue'
 import CloseQuestion from './components/files/CloseQuestion.vue'
 import LocalUpdating from './components/LocalUpdating.vue'
 import LockScreen from './components/LockScreen.vue'
 import PasskeyUnlock from './components/PasskeyUnlock.vue'
 import Sidebar from './components/sidebar/Sidebar.vue'
-import FileTabPage from './components/workspace/FileTabPage.vue'
 import NarrowBar from './components/workspace/NarrowBar.vue'
+import PartContent from './components/workspace/PartContent.vue'
 import RightPanel from './components/workspace/RightPanel.vue'
 import TabBar from './components/workspace/TabBar.vue'
 import Btn from './components/ui/Btn.vue'
@@ -31,14 +30,12 @@ import './files/registerTreeActions'
 import './files/registerUploadActions'
 import './files/registerPasteActions'
 import './files/registerTransferActions'
-import { conversationGone, trackGone } from './gone'
+import { trackGone } from './gone'
 import { localUpdateState } from './localUpdate'
 import { lockState } from './lock'
 import { connectAgain, resetNotifications } from './notifications'
 import { session } from './session'
-import { sessionsOf, watchSignIn } from './sessions'
-import { machinesState } from './machines'
-import { selectedMachine, selectedSessionId } from './selected'
+import { watchSignIn } from './sessions'
 import { loadState } from './state'
 import { texts } from './texts'
 import { closeDialog, setDrawer, setRightDrawer, ui } from './ui'
@@ -55,12 +52,11 @@ import {
 } from './workspace/layout'
 import {
   activeTab,
-  fileLinkState,
+  currentPart,
+  parts,
   setCloseGuard,
   startTabs,
-  steppingOver,
   tabKey,
-  waitingElsewhere,
 } from './workspace/tabs'
 import { paneWidths, severalPanes } from './files/extraPanes'
 import { startRetarget } from './files/manage'
@@ -154,38 +150,7 @@ const workspace = computed(
     route.path !== '/login',
 )
 
-const sessionId = computed(() => selectedSessionId(route))
-const machine = computed(() => selectedMachine(route))
-
-/**
- * What the main area shows. The current tab when it is a file: its address may come later, or not
- * at all while the core cannot be reached. Otherwise what the address says: the empty state on /,
- * Loading… until the list is there, then the conversation. An address whose conversation is not on
- * the list once the list is there shows the empty state and stays as it is; a conversation open as
- * a tab that goes meanwhile closes its tab, and the address moves to the tab next to it or to /
- * (workspace/tabs.ts). A file's address shows Loading… while its code is read, "This link no longer works." when the
- * code does not work (or is another machine's), the empty state once its machine is removed. Of a
- * tab another window may have, Loading… shows until it is known, and the empty state when it does.
- * /agents draws nothing: it opens Agent settings and goes to /.
- */
-const content = computed(() => {
-  if (activeTab.value?.kind === 'file') return 'file'
-  if (waitingElsewhere.value || steppingOver.value) return 'loading'
-  if (route.path === '/') return 'empty'
-  if (typeof route.params.code === 'string') {
-    const m = typeof route.params.machine === 'string' ? route.params.machine : 'local'
-    if (machinesState.loaded && !machinesState.order.includes(m)) return 'empty'
-    if (fileLinkState.state === 'gone') return 'link-gone'
-    return fileLinkState.state === 'none' && activeTab.value === null ? 'empty' : 'loading'
-  }
-  if (sessionId.value === null) return 'address'
-  // Another machine not (or no longer) on the list: its conversation is gone too.
-  if (machinesState.loaded && !machinesState.order.includes(machine.value)) return 'empty'
-  const list = sessionsOf(machine.value).sessions
-  if (list === null) return 'loading'
-  const listed = list.some((s) => s.id === sessionId.value)
-  return listed && activeTab.value !== null ? 'page' : 'empty'
-})
+const part = computed(() => parts.value.find((p) => p.id === currentPart.value)!)
 
 // "That conversation no longer exists." (gone.ts) until the address moves on; the tabs and the
 // address follow each other, and a conversation gone closes, also while locked
@@ -298,42 +263,7 @@ onMounted(async () => {
            narrow bar comes last, right above the content: its rename error sits between. -->
       <TabBar :collapsed="collapsed" @show-sidebar="collapsed = false" />
       <NarrowBar />
-      <div
-        id="workspace-content"
-        tabindex="-1"
-        class="flex min-h-0 min-w-0 flex-1 flex-col focus:outline-none"
-        data-test="content"
-      >
-        <p
-          v-if="conversationGone && (content === 'page' || content === 'file')"
-          role="status"
-          class="shrink-0 px-6 pt-6 text-center text-[13.5px] text-muted"
-          data-test="conversation-gone"
-        >
-          {{ texts.conversationGone }}
-        </p>
-        <!-- A conversation and a file scroll themselves. -->
-        <RouterView v-if="content === 'page'" />
-        <FileTabPage v-else-if="content === 'file'" />
-        <div v-else class="min-h-0 flex-1 overflow-y-auto">
-          <p
-            v-if="conversationGone && content === 'empty'"
-            role="status"
-            class="px-6 pt-6 text-center text-[13.5px] text-muted"
-            data-test="conversation-gone"
-          >
-            {{ texts.conversationGone }}
-          </p>
-          <EmptyState v-if="content === 'empty'" />
-          <p v-else-if="content === 'loading'" class="p-6 text-[13.5px] text-muted" data-test="content-loading">
-            {{ texts.loading }}
-          </p>
-          <p v-else-if="content === 'link-gone'" class="p-6 text-[13.5px] text-muted" data-test="link-gone">
-            {{ texts.linkGone }}
-          </p>
-          <RouterView v-else />
-        </div>
-      </div>
+      <PartContent :part="part" current />
     </main>
     <RightPanel />
 

@@ -43,7 +43,6 @@ import {
   useTemplateRef,
   watch,
 } from 'vue'
-import { useRoute } from 'vue-router'
 import {
   ApiError,
   cancelQueued,
@@ -75,10 +74,11 @@ import { eventsState, onMachineResync, onResync, onSessionEvent } from '../../ev
 import { conversationPathsKey } from '../../files/pathLinks'
 import { machineOf, machinesState } from '../../machines'
 import { isRunning } from '../../update'
-import { selectedMachine } from '../../selected'
 import { session } from '../../session'
 import { removeSessions, replaceSession, sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
+import { partKey, useInCurrentPart } from '../../workspace/partContext'
+import type { PartId } from '../../workspace/tabs'
 import Icon from '../ui/Icon.vue'
 import BackgroundDock from './BackgroundDock.vue'
 import ChangedFiles from './ChangedFiles.vue'
@@ -89,6 +89,7 @@ import { foldControlKey, type FoldControl } from './fold'
 import MoreMenu from './MoreMenu.vue'
 import QueuedItem from './QueuedItem.vue'
 import RequestCard from './RequestCard.vue'
+import { backToBlock, topBlock, type TopBlock } from './place'
 import { isScrolledUp, pictureScrollKey } from './scroll'
 import { STOP_WAIT_MS } from './stop'
 import TaskDock from './TaskDock.vue'
@@ -98,11 +99,16 @@ import { machineKey } from './machine'
 import { layoutTurns } from './turns'
 import { useProgressiveBlocks } from './useProgressiveBlocks'
 
-const route = useRoute()
-const id = computed(() => String(route.params.id))
+const props = defineProps<{ machine: MachineId; id: string; part: PartId }>()
+const id = computed(() => props.id)
 // The machine the conversation is on (PRD-33): every call about it goes there.
-const machine = computed<MachineId>(() => selectedMachine(route))
+const machine = computed(() => props.machine)
 provide(machineKey, machine)
+provide(
+  partKey,
+  computed(() => props.part),
+)
+const inCurrentPart = useInCurrentPart()
 // Which conversation is shown: an id alone could be another machine's too.
 const shownKey = computed(() => `${machine.value}/${id.value}`)
 const current = computed(
@@ -242,11 +248,13 @@ const foldControl: FoldControl = {
 provide(foldControlKey, foldControl)
 
 // Writing.
+const composer = useTemplateRef('composer')
 const text = ref('')
 // A draft was put back on a wide screen: the field to write in takes the focus once it is there.
-// On a narrow one it does not, so the keyboard does not come up by itself.
+// On a narrow one it does not, so the keyboard does not come up by itself. Nor does it in a part
+// that is not the current one, which has the focus.
 let focusDraft = false
-// Which conversation the text in the field belongs to. The address may already show another one
+// Which conversation the text in the field belongs to. The props may already name another one
 // when a save comes due, and while the list is emptied (locking) none is shown.
 let typedFor: string | null = null
 // What that conversation's draft was when last read or kept here. Only a field changed since is
@@ -320,7 +328,17 @@ function specOf(q: QueuedPrompt): CommandSpec | null {
 function cancel(q: QueuedPrompt) {
   cancelQueued(id.value, q.queueId, machine.value).catch(() => {})
   // The row and its button go: the field to write in takes the focus.
-  document.getElementById('chat-input')?.focus()
+  focusAfterWait()
+}
+
+/**
+ * The field to write in takes the focus once an answer came, unless the user went somewhere else
+ * on the page meanwhile.
+ */
+function focusAfterWait() {
+  const at = document.activeElement
+  const content = root.value?.closest('[data-part-content]') ?? root.value
+  if (at === null || at === document.body || content?.contains(at)) composer.value?.focus()
 }
 
 /**
@@ -342,7 +360,7 @@ async function compact() {
   }
   // The button cannot be pressed now: the focus goes back to the field to write in.
   await nextTick()
-  if (at === shownKey.value) document.getElementById('chat-input')?.focus()
+  if (at === shownKey.value) focusAfterWait()
 }
 
 // Stopping: "Stopping…" until the turn ends, or for 10 seconds; then Stop can be pressed again.
@@ -466,7 +484,7 @@ async function resume() {
     // cover the conversation).
     await nextTick()
     if (at === shownKey.value && window.matchMedia('(min-width: 761px)').matches) {
-      document.getElementById('chat-input')?.focus()
+      focusAfterWait()
     }
   } catch (e) {
     if (!(e instanceof ApiError) || at !== shownKey.value) return
@@ -503,7 +521,7 @@ watch(
 )
 const showResumed = computed(() => live.value && resumedNotice.value?.id === shownKey.value)
 
-// The conversation's own element: Ctrl+F in a field outside it stays the browser's.
+// The conversation's own element: Ctrl+F in a field outside it and the parts stays the browser's.
 const root = useTemplateRef<HTMLElement>('root')
 
 // Where the reader is. Content that arrives scrolls along only for a reader at the bottom.
@@ -520,10 +538,53 @@ const visible = progressive.visible
 // The scroll position `scrolledUp` was last worked out at.
 let placeTop = 0
 
-function onScroll() {
+// The size of the scrolled area as last heard of; `null` before the first time. The width is with
+// the scrollbar, here and below: one that comes as a group is opened is no other width.
+let observed: { width: number; height: number } | null = null
+// What is at the top as the last scroll left it, for when the width changes: every line is then
+// drawn anew, and by the time that is heard of it may be somewhere else. The turn is for when the
+// block in it is gone (its group folded, its answer drawn again).
+let place: { turn: NonNullable<ConversationUi['anchor']>; block: TopBlock | null } | null = null
+let placeFrame: number | null = null
+// Where a change of width scrolled to: its scroll event is not the reader's, and noting the place
+// again each time would let it drift.
+let keptTop: number | null = null
+
+/**
+ * The browser may scroll by itself as the width changes, before `onResize` hears of that: where it
+ * ends up then is not where the reader was.
+ */
+const widthChanged = (el: HTMLElement) => observed !== null && el.offsetWidth !== observed.width
+
+function readPlace() {
   if (!scroller.value) return
   scrolledUp.value = isScrolledUp(scroller.value)
   placeTop = scroller.value.scrollTop
+}
+
+function onScroll() {
+  if (!scroller.value || widthChanged(scroller.value)) return
+  readPlace()
+  if (placeTop !== keptTop) notePlace()
+}
+
+function placeNow(): typeof place {
+  const turn = anchorNow()
+  const el = turn && turnOf(turn.block)
+  return turn && { turn, block: el ? topBlock(scroller.value!, el) : null }
+}
+
+const turnOf = (key: string) =>
+  scroller.value?.querySelector(`[data-turn-key="${key}"]`) ?? null
+
+function notePlace() {
+  // Many blocks are measured: once a frame is enough.
+  placeFrame ??= requestAnimationFrame(() => {
+    placeFrame = null
+    if (!scroller.value || !placedDone || widthChanged(scroller.value)) return
+    keptTop = null
+    place = placeNow()
+  })
 }
 
 function toBottom(smooth = false) {
@@ -566,6 +627,8 @@ watch(
   (now, before) => {
     if (!changedInPlace(now, before)) return
     if (!scrolledUp.value) toBottom()
+    // The answer at the top may just have been drawn again, as other elements.
+    else notePlace()
   },
   { deep: true, flush: 'post' },
 )
@@ -611,26 +674,43 @@ watch(scrolledUp, (up) => {
 
 // The scrolled area changing height (the cards above the composer coming, going, opening or
 // changing rows, the window resized): a reader at the bottom stays there, one scrolled up stays
-// where they are (DESIGN-20 D7). Whether they were at the bottom is `scrolledUp` as the last
-// scroll left it: worked out again here, an area 148px shorter would count a reader at the bottom
-// as scrolled up. The first report after observing only notes the height, and so does any while
+// where they are (DESIGN-20 D7). Changing width (PRD-42), it draws every line anew: one scrolled
+// up keeps what is at the top there. Whether they were at the bottom is `scrolledUp` as
+// the last scroll left it: worked out again here, an area 148px shorter would count a reader at
+// the bottom as scrolled up. The first report after observing only notes the size, and so does any while
 // `show` puts the conversation in place (it puts the reader at their anchor itself).
-let observedHeight: number | null = null
 let resizer: ResizeObserver | undefined
 
 function onResize(el: HTMLElement) {
-  const h = el.clientHeight
-  const before = observedHeight
-  observedHeight = h
-  if (before === null || h === before || !placedDone || scrolledUp.value) return
-  toBottom()
+  const now = { width: el.offsetWidth, height: el.clientHeight }
+  const before = observed
+  observed = now
+  if (before === null || !placedDone) return
+  if (now.width === before.width && now.height === before.height) return
+  if (!scrolledUp.value) toBottom()
+  else if (now.width !== before.width) toPlace(el)
+}
+
+/** Puts what was at the top back where the last scroll left it. */
+function toPlace(el: HTMLElement) {
+  if (!place) return
+  const { turn, block } = place
+  let by = block && backToBlock(el, block)
+  if (by === null) {
+    const whole = turnOf(turn.block)
+    if (!whole) return
+    by = whole.getBoundingClientRect().top - el.getBoundingClientRect().top - turn.offset
+  }
+  el.scrollTop += by
+  readPlace()
+  keptTop = placeTop
 }
 
 watch(
   scroller,
   (el) => {
     resizer?.disconnect()
-    observedHeight = null
+    observed = null
     if (!el) return
     resizer = new ResizeObserver(() => onResize(el))
     resizer.observe(el)
@@ -642,6 +722,7 @@ onBeforeUnmount(() => {
   flushDraft()
   window.removeEventListener('pagehide', flushDraft)
   resizer?.disconnect()
+  if (placeFrame !== null) cancelAnimationFrame(placeFrame)
   clearTimeout(stopTimer)
   stopEvents()
   stopResync()
@@ -675,7 +756,7 @@ function anchorNow(): ConversationUi['anchor'] {
 /**
  * Stores how the conversation shown looks in its cache entry, before another is shown or the
  * window goes: where the reader is, what is open, and the turn running. Called while the page
- * still shows it; the address (and so `live`) may already be the next one's, so whether a turn
+ * still shows it; the props (and so `live`) may already be the next one's, so whether a turn
  * runs is read from the entry's own content.
  */
 function keepUi() {
@@ -730,14 +811,16 @@ async function show(target: CachedConversation) {
     toBottom()
   } else {
     // Where the reader is now, not where they were in the conversation shown before.
-    onScroll()
+    readPlace()
   }
+  place = placeNow()
+  keptTop = null
   markShown(target.id, target.machine)
   placedDone = true
 }
 
 // Shown once the session is known to be on the list (after a reload the list may still be on
-// its way), and again whenever the address moves to another session.
+// its way), and again whenever the props name another session.
 watch(
   () => (current.value ? shownKey.value : null),
   (key, old) => {
@@ -760,7 +843,8 @@ watch(
     keptText = draft ?? ''
     if (draft !== null) text.value = draft
     // Set either way: a focus the conversation before never took is not this one's.
-    focusDraft = draft !== null && window.matchMedia('(min-width: 768px)').matches
+    focusDraft =
+      draft !== null && inCurrentPart.value && window.matchMedia('(min-width: 768px)').matches
     if (focusDraft) void nextTick(focusDraftWhenShown)
     openGroups.clear()
     thinkingLater.clear()
@@ -790,8 +874,7 @@ function openEntry(sessionId: string, m: MachineId) {
 // that waited for its machine is read now.
 watch(readOnly, (now) => {
   if (now) {
-    const input = document.getElementById('chat-input')
-    if (input !== null && input === document.activeElement) input.blur()
+    composer.value?.blur()
   } else if (entry.value === null && current.value) {
     openEntry(id.value, machine.value)
   }
@@ -799,10 +882,9 @@ watch(readOnly, (now) => {
 // A draft put back takes the focus once the field to write in is there.
 function focusDraftWhenShown() {
   if (!focusDraft || view.value === null || !live.value) return
-  const input = document.getElementById('chat-input')
-  if (!input) return
+  if (!composer.value) return
   focusDraft = false
-  input.focus()
+  if (inCurrentPart.value) composer.value.focus()
 }
 watch(() => view.value !== null && live.value, focusDraftWhenShown, {
   immediate: true,
@@ -834,7 +916,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
         @scroll="onScroll"
       >
         <div
-          class="mx-auto flex max-w-[780px] flex-col gap-3 px-6 pt-6 pb-4 transition-opacity duration-200 max-md:px-3.5 max-md:pt-4 motion-reduce:transition-none"
+          class="mx-auto flex max-w-[780px] flex-col gap-3 px-6 pt-6 pb-4 transition-opacity duration-200 part-narrow:px-3.5 part-narrow:pt-4 motion-reduce:transition-none"
           :class="resuming ? 'opacity-50' : ''"
           :aria-busy="resuming"
           :data-resuming="resuming"
@@ -927,7 +1009,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
 
     <div
       v-if="view !== null || readOnly"
-      class="shrink-0 px-6 pt-1 pb-4 max-md:px-3 max-md:pb-3 [&>*]:mx-auto [&>*]:max-w-[780px]"
+      class="shrink-0 px-6 pt-1 pb-4 part-narrow:px-3 part-narrow:pb-3 [&>*]:mx-auto [&>*]:max-w-[780px]"
     >
       <!-- In the composer's place, as the ended bar is. -->
       <p
@@ -949,6 +1031,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
         <TaskDock v-if="live" :key="shownKey" />
         <Composer
           v-if="live"
+          ref="composer"
           v-model="text"
           :turn-running="turnRunning"
           :can-send="canSend"

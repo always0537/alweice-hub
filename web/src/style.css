@@ -1,5 +1,19 @@
 @import 'tailwindcss';
 
+/* A part of the main area narrower or wider than this lays itself out by its own width, whatever the
+   window's (PRD-42; PartContent.vue is the container). The same width as PART_WIDE_MIN in
+   src/workspace/layout.ts: change both. */
+@custom-variant part-narrow {
+  @container part (width < 761px) {
+    @slot;
+  }
+}
+@custom-variant part-wide {
+  @container part (width >= 761px) {
+    @slot;
+  }
+}
+
 /* The V1 themes. New components use only the semantic colors below; waiting (amber) is
    reserved for "needs you"; caution (the same amber) warns that the context usage nears its
    limit. Themes only swap the raw variables. Tailwind's built-in palette

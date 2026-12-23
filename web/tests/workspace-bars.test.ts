@@ -244,7 +244,7 @@ describe('the tab bar', () => {
     signedInWith([sessionOf('S1')])
     await open('/sessions/S1')
     expect(wrapper.get('[data-test=content]').find('[data-test=tab-bar]').exists()).toBe(false)
-    expect(wrapper.get('[data-test=content]').attributes('id')).toBe('workspace-content')
+    expect(wrapper.get('[data-test=content]').attributes()).toHaveProperty('data-part-content')
   })
 })
 
@@ -457,7 +457,7 @@ describe('the files panel on a narrow screen', () => {
     await settle()
     expect(ui.rightDrawer).toBe(false)
     expect(path()).toBe('/files/c1')
-    expect(document.activeElement?.id).toBe('workspace-content')
+    expect(document.activeElement?.hasAttribute('data-part-content')).toBe(true)
 
     // The file already shown.
     ;(document.activeElement as HTMLElement).blur()
@@ -465,7 +465,7 @@ describe('the files panel on a narrow screen', () => {
     openFile('local', '/w/a.md')
     await settle()
     expect(ui.rightDrawer).toBe(false)
-    expect(document.activeElement?.id).toBe('workspace-content')
+    expect(document.activeElement?.hasAttribute('data-part-content')).toBe(true)
   })
 
   it('the address changing closes it', async () => {

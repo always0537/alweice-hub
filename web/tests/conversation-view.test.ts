@@ -181,27 +181,29 @@ describe('the conversation area', () => {
       }),
     )
     // Chips, named by hidden labels.
-    const model = () => wrapper.find('#session-model')
-    const mode = () => wrapper.find('#session-mode')
-    expect(byTest('model-menu').find('#session-model').exists()).toBe(true)
-    expect(byTest('mode-menu').find('#session-mode').exists()).toBe(true)
-    expect(model().attributes('aria-labelledby')).toBe('session-model-label session-model')
-    expect(wrapper.find('#session-model-label').text()).toBe('Model')
-    expect(wrapper.find('#session-model-label').classes()).toContain('sr-only')
-    expect(wrapper.find('#session-mode-label').text()).toBe('Permission mode')
+    const model = () => wrapper.find('[id$=session-model]')
+    const mode = () => wrapper.find('[id$=session-mode]')
+    expect(byTest('model-menu').find('[id$=session-model]').exists()).toBe(true)
+    expect(byTest('mode-menu').find('[id$=session-mode]').exists()).toBe(true)
+    expect(model().attributes('aria-labelledby')).toBe(
+      `${wrapper.find('[id$=session-model-label]').attributes('id')} ${model().attributes('id')}`,
+    )
+    expect(wrapper.find('[id$=session-model-label]').text()).toBe('Model')
+    expect(wrapper.find('[id$=session-model-label]').classes()).toContain('sr-only')
+    expect(wrapper.find('[id$=session-mode-label]').text()).toBe('Permission mode')
     expect(model().text()).toBe('Small')
     expect(mode().text()).toBe('Ask')
 
     async function pick(menu: string, label: string) {
-      await wrapper.find(menu).trigger('keydown', { key: 'ArrowDown' })
+      await wrapper.find(`[id$=${menu}]`).trigger('keydown', { key: 'ArrowDown' })
       await settle()
-      const option = wrapper.findAll(`${menu}-list [role=option]`).find((o) => o.text() === label)!
+      const option = wrapper.findAll(`[id$=${menu}-list] [role=option]`).find((o) => o.text() === label)!
       await option.trigger('mousedown')
       await settle()
     }
 
     // The new value once the agent switched.
-    await pick('#session-model', 'Big')
+    await pick('session-model', 'Big')
     const puts = () => calls.filter((c) => c.path === '/api/sessions/S1/model')
     expect(puts()[0]!.method).toBe('PUT')
     expect(JSON.parse(puts()[0]!.body!)).toEqual({ model: 'm2' })
@@ -211,11 +213,11 @@ describe('the conversation area', () => {
     expect(model().text()).toBe('Big')
 
     // Refused: the old value, and why.
-    await pick('#session-model', 'Small')
+    await pick('session-model', 'Small')
     expect(model().text()).toBe('Big')
     expect(byTest('switch-error').text()).toBe("The agent didn't accept this setting: no")
 
-    await pick('#session-mode', 'Plan')
+    await pick('session-mode', 'Plan')
     expect(mode().text()).toBe('Plan')
 
     // Empty or null lists: no chip.
@@ -1196,7 +1198,7 @@ describe('drafts (PRD-37)', () => {
     localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ 'local/S1': 'later' }))
     await openS1()
     expect(input().value).toBe('later')
-    expect(document.activeElement).toBe(document.getElementById('chat-input'))
+    expect(document.activeElement).toBe(input())
   })
 
   it('a focus a conversation never took does not go to the next one', async () => {
@@ -1206,14 +1208,15 @@ describe('drafts (PRD-37)', () => {
     expect(byTest('chat-input').exists()).toBe(false)
     await showS2()
     expect(byTest('chat-input').exists()).toBe(true)
-    expect(document.activeElement).not.toBe(document.getElementById('chat-input'))
+    expect(document.activeElement).not.toBe(input())
   })
 
   it('a draft brought back does not take the focus on a narrow screen', async () => {
     setScreenWidth(375)
     localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ 'local/S1': 'later' }))
     await openS1()
+    expect(byTest('chat-input').exists()).toBe(true)
     expect(input().value).toBe('later')
-    expect(document.activeElement).not.toBe(document.getElementById('chat-input'))
+    expect(document.activeElement).not.toBe(input())
   })
 })

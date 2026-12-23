@@ -14,7 +14,7 @@
 // puts `/<name> ` in the field, Escape closes the list until the text changes. Nothing is selected
 // when it opens, so Enter does what it does without the list (sends, or a new line on a phone)
 // unless one was selected.
-import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, ref, useId, useTemplateRef, watch } from 'vue'
 import type { Choice, CommandSpec, ContextUsage } from '../../api'
 import { texts } from '../../texts'
 import { touchPrimary } from '../../touch'
@@ -67,8 +67,18 @@ const modeOptions = computed(() => asOptions(props.modes, props.mode))
 
 // The command list under `/`.
 const field = useTemplateRef<HTMLTextAreaElement>('field')
-const LIST_ID = 'slash-menu'
-const optionId = (spec: CommandSpec) => `slash-option-${spec.name}`
+// Several composers can be on the page: an id is only this one's with what `useId` gives.
+const uid = useId()
+const modelId = `${uid}-session-model`
+const modeId = `${uid}-session-mode`
+const listId = `${uid}-slash-menu`
+const optionId = (spec: CommandSpec) => `${uid}-slash-option-${spec.name}`
+
+defineExpose({
+  focus: () => field.value?.focus(),
+  blur: () => field.value?.blur(),
+})
+
 // Where the caret is, read again as the field is typed in, clicked or selected in.
 const caret = ref(0)
 // The text the list was closed on with Escape: it stays closed until the text changes.
@@ -181,18 +191,17 @@ const plain =
         v-if="menuOpen"
         :commands="matches"
         :active="active"
-        :list-id="LIST_ID"
+        :list-id="listId"
         :option-id="optionId"
         @pick="pick"
       />
       <textarea
-        id="chat-input"
         ref="field"
         v-model="text"
         role="combobox"
         aria-autocomplete="list"
         :aria-expanded="menuOpen"
-        :aria-controls="LIST_ID"
+        :aria-controls="listId"
         :aria-activedescendant="activeId"
         rows="2"
         :aria-label="turnRunning ? texts.messagePlaceholderBusy : texts.messagePlaceholder"
@@ -206,26 +215,26 @@ const plain =
         @select="readCaret"
       />
       <div class="flex min-w-0 items-center gap-1 px-2 pt-1 pb-2">
-        <span id="session-model-label" class="sr-only">{{ texts.modelLabel }}</span>
-        <span id="session-mode-label" class="sr-only">{{ texts.permissionMode }}</span>
+        <span :id="`${modelId}-label`" class="sr-only">{{ texts.modelLabel }}</span>
+        <span :id="`${modeId}-label`" class="sr-only">{{ texts.permissionMode }}</span>
         <span v-if="modelOptions.length > 0" class="min-w-0" data-test="model-menu">
           <Select
-            id="session-model"
+            :id="modelId"
             variant="chip"
             :model-value="model ?? ''"
             :options="modelOptions"
-            labelledby="session-model-label"
+            :labelledby="`${modelId}-label`"
             @update:model-value="emit('pickModel', $event)"
           />
         </span>
         <span v-if="modeOptions.length > 0" class="min-w-0" data-test="mode-menu">
           <Select
-            id="session-mode"
+            :id="modeId"
             variant="chip"
             icon="shield"
             :model-value="mode ?? ''"
             :options="modeOptions"
-            labelledby="session-mode-label"
+            :labelledby="`${modeId}-label`"
             @update:model-value="emit('pickMode', $event)"
           />
         </span>

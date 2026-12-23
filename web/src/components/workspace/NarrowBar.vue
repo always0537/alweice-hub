@@ -5,7 +5,7 @@
 // and Files. A rename's error shows under the bar.
 import { computed, useTemplateRef, watch } from 'vue'
 import { baseName } from '../../files/path'
-import { openSession as openConversation, sessionsOf, statusOf, titleOf } from '../../sessions'
+import { isShown, sessionsOf, statusOf, titleOf } from '../../sessions'
 import { texts } from '../../texts'
 import { setDrawer, setRightDrawer } from '../../ui'
 import { useRename } from '../../useRename'
@@ -22,13 +22,11 @@ const current = computed(() => {
   const t = sessionTab.value
   return t === null ? null : (sessionsOf(t.machine).sessions?.find((s) => s.id === t.id) ?? null)
 })
-// Its status mark: a result counts as seen while it is the conversation open.
+// Its status mark: a result counts as seen while the conversation is shown.
 const status = computed(() => {
   const t = sessionTab.value
   if (t === null || current.value === null) return null
-  const open = openConversation.value
-  const isOpen = open !== null && open.machine === t.machine && open.id === t.id
-  return statusOf(current.value, isOpen ? t.id : null)
+  return statusOf(current.value, isShown(t.machine, t.id))
 })
 
 const renameButton = useTemplateRef<HTMLButtonElement>('renameButton')

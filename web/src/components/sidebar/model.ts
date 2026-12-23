@@ -2,9 +2,9 @@
 // sidebar shows in an order, grouping, count or status light comes from `buildTree`, and the
 // sidebar does not sort or group anything itself.
 //
-// Input: the sessions, the open conversation (`openId`, so a result shown there is not counted as
-// one to look at), the view preferences and the search above the list. Each session's status is
-// worked out once, with `statusOf(s, openId)`; grouping and the lights use only that.
+// Input: the sessions, the conversations shown (`shown`, so a result there is not counted as one to
+// look at), the view preferences and the search above the list. Each session's status is worked out
+// once, with `statusOf`; grouping and the lights use only that.
 //
 // Two ways to group:
 // - by project: a project is a git repo (its main checkout and its worktrees together), or a
@@ -329,17 +329,22 @@ export function keyPrefix(m: MachineId): string {
   return m === 'local' ? '' : `m:${m}:`
 }
 
-/** `openId` is the open conversation of the machine `sessions` are of; `prefix` its `keyPrefix`. */
+/** `shown`: the ids of the conversations shown, of the machine `sessions` are of; `prefix` its `keyPrefix`. */
 export function buildTree(
   sessions: Session[],
-  openId: string | null,
+  shown: ReadonlySet<string> | null,
   prefs: Prefs,
   filter: Filter,
   prefix = '',
 ): Tree {
   const compare = comparer(prefs.sortBy)
   const cards = sessions
-    .map((s) => ({ session: s, status: statusOf(s, openId), showWhere: false, where: whereOf(s) }))
+    .map((s) => ({
+      session: s,
+      status: statusOf(s, shown?.has(s.id) ?? false),
+      showWhere: false,
+      where: whereOf(s),
+    }))
     .sort((a, b) => compare(a.session, b.session))
   const ctx: Context = {
     cards,
@@ -373,22 +378,22 @@ export interface MachineTree {
 
 /**
  * Every machine's tree, in `order`, each built on its own with the same view preferences: its
- * own pinned section, groups and collapse keys (`keyPrefix`). `open` is the open conversation,
- * of whichever machine; only that machine's tree counts it as open. A machine whose list is not
+ * own pinned section, groups and collapse keys (`keyPrefix`). `shown` are the conversations
+ * shown, of whichever machine; each counts as shown only in its own machine's tree. A machine whose list is not
  * known yet (`listOf` gives `null`) has an empty tree. `collapsedMachines` are the machines
  * collapsed.
  */
 export function buildMachines(
   order: readonly MachineId[],
   listOf: (m: MachineId) => Session[] | null,
-  open: { machine: MachineId; id: string } | null,
+  shown: readonly { machine: MachineId; id: string }[] | null,
   prefs: Prefs,
   filter: Filter,
   collapsedMachines: readonly MachineId[],
 ): MachineTree[] {
   return order.map((machine) => {
-    const openId = open !== null && open.machine === machine ? open.id : null
-    const tree = buildTree(listOf(machine) ?? [], openId, prefs, filter, keyPrefix(machine))
+    const here = new Set(shown?.filter((s) => s.machine === machine).map((s) => s.id))
+    const tree = buildTree(listOf(machine) ?? [], here, prefs, filter, keyPrefix(machine))
     const cards = walk(tree).map(([c]) => c)
     return {
       machine,

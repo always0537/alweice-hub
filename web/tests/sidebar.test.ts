@@ -461,7 +461,7 @@ describe('sidebar', () => {
     answer('POST /api/sessions/S2/seen', { status: 204 })
     const scope = effectScope()
     try {
-      scope.run(() => startSeenReporter(router))
+      scope.run(() => startSeenReporter())
       expect(cards().map((c) => c.attributes('data-status'))).toEqual([
         'idle',
         'working',

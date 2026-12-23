@@ -18,7 +18,7 @@ document.title = texts.appName
 initTheme()
 registerServiceWorker()
 const router = makeRouter()
-startSeenReporter(router)
+startSeenReporter()
 startSwBridge(router)
 startLockWatch()
 createApp(App).use(router).mount('#app')

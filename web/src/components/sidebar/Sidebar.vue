@@ -18,7 +18,7 @@ import type { MachineId, Session } from '../../api'
 import { lockNow } from '../../lock'
 import { useNow } from '../../now'
 import { machineOf, machinesState } from '../../machines'
-import { openSession, sessionsOf, sessionsState } from '../../sessions'
+import { sessionsOf, sessionsState, shownSessions } from '../../sessions'
 import { signOut } from '../../signOut'
 import { texts } from '../../texts'
 import { useTheme } from '../../theme'
@@ -65,7 +65,7 @@ const machines = computed(() =>
   buildMachines(
     layered.value ? machinesState.order : ['local'],
     (m) => sessionsOf(m).sessions,
-    openSession.value,
+    shownSessions.value,
     prefs.value,
     { query: query.value },
     machinePrefs.collapsed.value,

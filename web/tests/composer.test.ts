@@ -50,10 +50,10 @@ const shows = (menu: 'model-menu' | 'mode-menu') =>
 
 /** The option texts of a menu, opened with the keyboard and closed again. */
 async function optionsOf(id: string) {
-  await composer!.find(`#${id}`).trigger('keydown', { key: 'ArrowDown' })
+  await composer!.find(`[id$=${id}]`).trigger('keydown', { key: 'ArrowDown' })
   await flushPromises()
-  const options = composer!.findAll(`#${id}-list [role=option]`).map((o) => o.text())
-  await composer!.find(`#${id}-list`).trigger('keydown', { key: 'Escape' })
+  const options = composer!.findAll(`[id$=${id}-list] [role=option]`).map((o) => o.text())
+  await composer!.find(`[id$=${id}-list]`).trigger('keydown', { key: 'Escape' })
   await flushPromises()
   return options
 }
@@ -63,8 +63,8 @@ describe('composer menus', () => {
     mountComposer()
     expect(shows('model-menu')).toBe(true)
     expect(shows('mode-menu')).toBe(true)
-    expect(composer!.find('#session-model').text()).toContain('Small')
-    expect(composer!.find('#session-mode').text()).toContain('Ask')
+    expect(composer!.find('[id$=session-model]').text()).toContain('Small')
+    expect(composer!.find('[id$=session-mode]').text()).toContain('Ask')
     expect(await optionsOf('session-model')).toEqual(['Small', 'Big'])
     expect(await optionsOf('session-mode')).toEqual(['Ask', 'Plan'])
   })
@@ -83,7 +83,7 @@ describe('composer menus', () => {
     await composer!.setProps({ model: 'm2' })
     expect(shows('model-menu')).toBe(true)
     expect(shows('mode-menu')).toBe(false)
-    expect(composer!.find('#session-model').text()).toContain('Big')
+    expect(composer!.find('[id$=session-model]').text()).toContain('Big')
     await composer!.setProps({ mode: 'plan' })
     expect(shows('mode-menu')).toBe(true)
   })
@@ -101,15 +101,15 @@ describe('composer menus', () => {
 
   it('composer adds a current value the list lacks, by its id', async () => {
     mountComposer({ model: 'claude-x-1', mode: 'bypass' })
-    expect(composer!.find('#session-model').text()).toContain('claude-x-1')
+    expect(composer!.find('[id$=session-model]').text()).toContain('claude-x-1')
     expect(await optionsOf('session-model')).toEqual(['claude-x-1', 'Small', 'Big'])
-    expect(composer!.find('#session-mode').text()).toContain('bypass')
+    expect(composer!.find('[id$=session-mode]').text()).toContain('bypass')
     expect(await optionsOf('session-mode')).toEqual(['bypass', 'Ask', 'Plan'])
 
     // Picking a listed one is passed on.
-    await composer!.find('#session-model').trigger('keydown', { key: 'ArrowDown' })
+    await composer!.find('[id$=session-model]').trigger('keydown', { key: 'ArrowDown' })
     await flushPromises()
-    await composer!.findAll('#session-model-list [role=option]')[2]!.trigger('mousedown')
+    await composer!.findAll('[id$=session-model-list] [role=option]')[2]!.trigger('mousedown')
     await flushPromises()
     expect(composer!.emitted('pickModel')).toEqual([['m2']])
   })
@@ -226,13 +226,12 @@ describe('composer command list', () => {
   it('slash shows the command list', async () => {
     mountTyping()
     expect(field().attributes('role')).toBe('combobox')
-    expect(field().attributes('aria-controls')).toBe('slash-menu')
     expect(field().attributes('aria-expanded')).toBe('false')
 
     await type('/')
     expect(menu().exists()).toBe(true)
     expect(menu().attributes('role')).toBe('listbox')
-    expect(menu().attributes('id')).toBe('slash-menu')
+    expect(field().attributes('aria-controls')).toBe(menu().attributes('id'))
     expect(field().attributes('aria-expanded')).toBe('true')
     expect(options()).toHaveLength(1)
     expect(options()[0]!.attributes('role')).toBe('option')

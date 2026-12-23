@@ -1,3 +1,8 @@
+<script lang="ts">
+/** The bar the page's highlights are of, which there is one set of: closed by the next to open. */
+let highlighting: { close: () => void } | null = null
+</script>
+
 <script setup lang="ts">
 // Find in the conversation (PRD-11): Ctrl+F (Cmd+F on a Mac) opens this bar at the top of the
 // conversation instead of the browser's own search, which cannot see folded groups. The query is
@@ -7,11 +12,14 @@
 // only the jump and the scroll.
 //
 // The bar is mounted with the conversation and listens for Ctrl+F on the window while mounted, so
-// without an open conversation the browser keeps the key. It stays open, with its query, when
-// the conversation is read again; another session closes it and clears the query.
+// without an open conversation the browser keeps the key. With several parts (PRD-42) the bar of
+// the current one takes it, wherever in them the focus is, and only one bar is open at a time. It
+// stays open, with its query, when the conversation is read again; another session closes it and
+// clears the query.
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import type { Item } from '../../api'
 import { texts } from '../../texts'
+import { useInCurrentPart } from '../../workspace/partContext'
 import Icon from '../ui/Icon.vue'
 import { findMatches, keepCurrent, rangeOf, type Match, type MatchKey } from './find'
 import { foldControlKey } from './fold'
@@ -24,7 +32,7 @@ const props = defineProps<{
   items: Item[] | null
   /** Whether its history cannot be read. */
   unavailable: boolean
-  /** The conversation's own element: Ctrl+F in a field outside it is left to the browser. */
+  /** The conversation's own element: Ctrl+F in a field outside it and the parts is the browser's. */
   root: HTMLElement | null
 }>()
 
@@ -88,14 +96,9 @@ watch(
 const canHighlight = () =>
   typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight !== 'undefined'
 
-/** Highlights the matches the page shows, and the current one; nothing when the bar is closed. */
+/** Highlights the matches the page shows, and the current one. */
 function paint() {
-  if (!canHighlight()) return
-  if (!shown.value || !fold) {
-    CSS.highlights.delete('find-all')
-    CSS.highlights.delete('find-current')
-    return
-  }
+  if (!canHighlight() || highlighting !== me || !fold) return
   const all: Range[] = []
   let now: Range | null = null
   const elements = new Map<number, HTMLElement | null>()
@@ -167,6 +170,8 @@ function unwatchPage() {
 }
 
 async function openBar() {
+  if (highlighting !== me) highlighting?.close()
+  highlighting = me
   if (!shown.value) {
     shown.value = true
     watchPage()
@@ -181,8 +186,13 @@ function close() {
   shown.value = false
   jumping++
   unwatchPage()
-  paint()
+  if (highlighting !== me) return
+  highlighting = null
+  if (!canHighlight()) return
+  CSS.highlights.delete('find-all')
+  CSS.highlights.delete('find-current')
 }
+const me = { close }
 
 function onInputKey(e: KeyboardEvent) {
   if (e.isComposing) return
@@ -196,7 +206,7 @@ function onInputKey(e: KeyboardEvent) {
 }
 
 // Ctrl+F (Cmd+F on a Mac), taken from the browser unless the focus is in a field outside the
-// conversation or a dialog is open.
+// parts or a dialog is open.
 function isMac(): boolean {
   const nav = navigator as Navigator & { userAgentData?: { platform?: string } }
   return /mac|iphone|ipad/i.test(nav.userAgentData?.platform ?? navigator.platform)
@@ -213,7 +223,10 @@ function dialogShown(): boolean {
   }
 }
 
+const inCurrentPart = useInCurrentPart()
+
 function onKey(e: KeyboardEvent) {
+  if (!inCurrentPart.value) return
   if (typeof e.key !== 'string' || e.key.toLowerCase() !== 'f') return
   const mac = isMac()
   if (mac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) return
@@ -222,7 +235,8 @@ function onKey(e: KeyboardEvent) {
   if (
     target instanceof Element &&
     target.matches('input, textarea, [contenteditable]') &&
-    !props.root?.contains(target)
+    !props.root?.contains(target) &&
+    !target.closest('[data-part-content]')
   ) {
     return
   }
@@ -234,12 +248,7 @@ function onKey(e: KeyboardEvent) {
 onMounted(() => window.addEventListener('keydown', onKey))
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
-  jumping++
-  unwatchPage()
-  if (canHighlight()) {
-    CSS.highlights.delete('find-all')
-    CSS.highlights.delete('find-current')
-  }
+  close()
 })
 
 // Another session: closed, and the query is gone.
@@ -260,14 +269,14 @@ const iconBtn =
   <div
     v-if="shown"
     ref="bar"
-    class="absolute top-2 right-4 z-[6] flex max-w-[calc(100%-2rem)] items-center gap-1 rounded-lg border border-line-strong bg-surface py-1 pr-1 pl-2.5 shadow-md max-md:right-2"
+    class="absolute top-2 right-4 z-[6] flex max-w-[calc(100%-2rem)] items-center gap-1 rounded-lg border border-line-strong bg-surface py-1 pr-1 pl-2.5 shadow-md part-narrow:right-2"
     data-test="find-bar"
   >
     <input
       ref="input"
       v-model="query"
       type="text"
-      class="h-7 w-48 min-w-0 bg-transparent text-[13px] text-fg outline-none placeholder:text-faint max-md:w-36"
+      class="h-7 w-48 min-w-0 bg-transparent text-[13px] text-fg outline-none placeholder:text-faint part-narrow:w-36"
       :placeholder="texts.find"
       :aria-label="texts.find"
       spellcheck="false"

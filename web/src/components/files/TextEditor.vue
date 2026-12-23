@@ -130,6 +130,29 @@ function goToLine(v: EditorView, n: number) {
   })
 }
 
+// Lines that wrap are drawn anew when the width changes: the top one then stays where the last
+// scroll left it. Not read as that is heard of: the browser may have scrolled by itself by then.
+// The width is with the scrollbar: one that comes with what is pasted must not take the view back.
+let width = 0
+let place: Place | null = null
+let placeFrame: number | null = null
+
+function notePlace() {
+  // Finding the top line may measure every line drawn: once a frame is enough.
+  placeFrame ??= requestAnimationFrame(() => {
+    placeFrame = null
+    if (view && prefs.wrap && view.scrollDOM.offsetWidth === width) place = topOf(view)
+  })
+}
+
+const resizer = new ResizeObserver(() => {
+  if (!view) return
+  const before = width
+  width = view.scrollDOM.offsetWidth
+  if (before === 0 || width === before || !prefs.wrap || !place) return
+  view.dispatch({ effects: toPlace(view, placeAfter(place, view.state.doc)) })
+})
+
 /** `scrollTop` as the last scroll event, or a shift, left it. */
 let knownTop = 0
 const stopBarsShift = inject(onBarsShiftKey, null)?.((delta) => {
@@ -167,10 +190,20 @@ onMounted(() => {
     dispatchTransactions(trs, v) {
       for (const tr of trs) doc.update(tr.state, tr.changes)
       v.update(trs)
+      if (trs.some((tr) => tr.docChanged)) notePlace()
     },
   })
   const { scrollDOM } = view
-  scrollDOM.addEventListener('scroll', () => (knownTop = scrollDOM.scrollTop), { passive: true })
+  width = scrollDOM.offsetWidth
+  resizer.observe(scrollDOM)
+  scrollDOM.addEventListener(
+    'scroll',
+    () => {
+      knownTop = scrollDOM.scrollTop
+      notePlace()
+    },
+    { passive: true },
+  )
   const { line } = props
   const { scroll } = entry
   if (line !== undefined && (entry.lineShown !== line || scroll === null)) goToLine(view, line)
@@ -179,6 +212,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopBarsShift?.()
+  resizer.disconnect()
+  if (placeFrame !== null) cancelAnimationFrame(placeFrame)
   viewport?.removeEventListener('resize', followKeyboard)
   viewport?.removeEventListener('scroll', followKeyboard)
   if (!view) return
@@ -221,7 +256,10 @@ watch(dark, (on) => view?.dispatch({ effects: changeBase('dark', on) }))
 watch(readOnly, (on) => view?.dispatch({ effects: changeBase('readOnly', on) }))
 watch(
   () => prefs.wrap,
-  (on) => view?.dispatch({ effects: changeBase('wrap', on) }),
+  (on) => {
+    view?.dispatch({ effects: changeBase('wrap', on) })
+    notePlace()
+  },
 )
 watch(
   () => props.path,

@@ -29,6 +29,7 @@ import { useTheme } from '../src/theme'
 import { arrive, fakeFile } from './edit-helpers'
 import { filesChanged, numbered, openEvents } from './file-tab-helpers'
 import { useFakeCore } from './harness'
+import { fakeResizes } from './resize-helpers'
 
 useFakeCore()
 
@@ -274,6 +275,48 @@ describe('the editor', () => {
     const { w: again } = await open(PATH, 7)
     expect(lastScroll(scroll)).toEqual([viewOf(again).state.doc.line(50).from, expect.objectContaining({ yMargin: -0 })])
     expect(inside(again, '.cm-marked')).toBeNull()
+  })
+
+  it('keeps the line at the top where it was as its width changes, once lines wrap (PRD-42 V21)', async () => {
+    const { resized, frame } = fakeResizes()
+    let width = 800
+    let scrollbar = 0
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => width)
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => width - scrollbar)
+    fakeFile(PATH, numbered(300))
+    const { w } = await open()
+    const view = viewOf(w)
+    const { scrollDOM } = view
+    const scrollTo = (y: number) => {
+      scrollDOM.scrollTop = y
+      scrollDOM.dispatchEvent(new Event('scroll'))
+      frame()
+    }
+    resized()
+    const scroll = vi.spyOn(EditorView, 'scrollIntoView')
+    scrollTo(lineTop(view, 101) + 5)
+    width = 400
+    resized()
+    expect(scroll).not.toHaveBeenCalled()
+
+    setWrap(true)
+    await nextTick()
+    frame()
+    scrollTo(lineTop(view, 101) + 5)
+    for (width of [300, 200]) {
+      // As the browser may, before the change of width is told.
+      scrollTo(lineTop(view, 150))
+      resized()
+      expect(lastScroll(scroll)).toEqual([
+        view.state.doc.line(101).from,
+        expect.objectContaining({ y: 'start', yMargin: -5 }),
+      ])
+    }
+    expect(scroll).toHaveBeenCalledTimes(2)
+    // Only a scrollbar came, with what was pasted.
+    scrollbar = 7
+    resized()
+    expect(scroll).toHaveBeenCalledTimes(2)
   })
 
   it('shows what others wrote, the same line at the top and the cursor inside it (V8)', async () => {

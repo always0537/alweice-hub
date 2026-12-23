@@ -1,9 +1,9 @@
 // The text viewer (PRD-37 C6): line numbers and content as text, reading on piece by piece, only
 // the lines near the screen drawn, wrapping, encodings, going to a line, and a piece that fails.
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fileTabEntry, resetFileTabs } from '../src/files/fileTabs'
 import { lineAt } from '../src/files/textDoc'
-import { resetTextPrefs, TEXT_WRAP_KEY } from '../src/files/textPrefs'
+import { resetTextPrefs, setWrap, TEXT_WRAP_KEY, useWrap } from '../src/files/textPrefs'
 import {
   bytesOf,
   contentCalls,
@@ -20,6 +20,7 @@ import {
   unmountTabsAfterEach,
 } from './file-tab-helpers'
 import { answer, error, later, useFakeCore } from './harness'
+import { fakeResizes } from './resize-helpers'
 
 useFakeCore()
 unmountTabsAfterEach()
@@ -28,6 +29,8 @@ beforeEach(() => {
   resetFileTabs()
   resetTextPrefs()
 })
+
+afterEach(() => vi.restoreAllMocks())
 
 const MiB = 1048576
 type Tab = ReturnType<typeof mountTextViewer>
@@ -385,5 +388,84 @@ describe('the text viewer', () => {
     await flush()
     expect(w.get('[data-test=encoding]').text()).toBe('UTF-16 LE')
     expect(codeOf(w, 1).text()).toBe('# 中')
+  })
+})
+
+describe('its width changing (PRD-42 V21)', () => {
+  /** 300 lines, each as many rows as `rows` says once they wrap. */
+  async function shown() {
+    const { resized, frame } = fakeResizes()
+    const size = { width: 800, rows: 1, scrollbar: 0 }
+    const prefs = useWrap()
+    const lineHeight = () => (prefs.wrap ? size.rows * 20 : 20)
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(
+      () => size.width - size.scrollbar,
+    )
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => size.width)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.dataset.block === undefined ? 0 : this.children.length * lineHeight()
+    })
+    vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.dataset.line === undefined ? 0 : ((Number(this.dataset.line) - 1) % 50) * lineHeight()
+    })
+    serve('/w/a.txt', numbered(300))
+    const w = mountTextViewer()
+    await flush()
+    /** Until every block drawn has told its height. */
+    const settle = async () => {
+      for (let i = 0; i < 5; i++) {
+        resized()
+        await flush()
+      }
+    }
+    await settle()
+    const scroll = async (y: number) => {
+      await scrollTo(w, y)
+      frame()
+    }
+    /** Where line `n` starts, from the top of what shows. */
+    const topOf = (n: number) => {
+      const line = w.get<HTMLElement>(`[data-test=text-line][data-line="${n}"]`).element
+      const block = line.closest<HTMLElement>('[data-block]')!
+      return parseFloat(block.style.top) + line.offsetTop - scrollOf(w).scrollTop
+    }
+    return { w, size, settle, scroll, topOf, top: () => scrollOf(w).scrollTop }
+  }
+
+  it('keeps the line at the top where it was, once lines wrap', async () => {
+    setWrap(true)
+    const { w, size, settle, scroll, topOf, top } = await shown()
+    await scroll(119 * 20 + 5)
+    expect(topOf(120)).toBe(-5)
+    for (const [width, rows] of [[400, 2], [200, 4], [800, 1]] as const) {
+      Object.assign(size, { width, rows })
+      // As the browser may, before the change of width is told.
+      await scroll(top() + 60)
+      await settle()
+      expect(topOf(120)).toBe(-5)
+      await scroll(top())
+    }
+    // Only a scrollbar came: where it is scrolled to by then stays.
+    size.scrollbar = 7
+    const y = top() + 60
+    await scrollTo(w, y)
+    await settle()
+    expect(top()).toBe(y)
+    // The reader goes on from there.
+    await scroll(1000)
+    await settle()
+    expect(top()).toBe(1000)
+  })
+
+  it('scrolls nothing where they do not', async () => {
+    const { size, settle, scroll, top } = await shown()
+    await scroll(1003)
+    Object.assign(size, { width: 400, rows: 2 })
+    await settle()
+    expect(top()).toBe(1003)
   })
 })

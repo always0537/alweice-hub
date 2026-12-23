@@ -1,5 +1,5 @@
-// The machine of the conversation shown (PRD-33): ConversationView provides it, from the address,
-// and every part of the conversation that calls the API asks that machine.
+// The machine of the conversation shown (PRD-33): ConversationView provides it, and
+// every part of the conversation that calls the API asks that machine.
 import { computed, inject, type ComputedRef, type InjectionKey } from 'vue'
 import type { MachineId } from '../../api'
 

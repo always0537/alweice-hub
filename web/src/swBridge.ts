@@ -2,8 +2,8 @@
 // registers /sw.js and answers the worker over the page's `navigator.serviceWorker`:
 //
 // - `{ type: 'alweice-viewing?', session, machine }`, with a port: whether this tab is looking at
-//   that conversation of that machine right now (`openSession`: in front, not locked, the one
-//   shown), so the worker does not show a notice for it (ADR-25-3). The answer goes back on the
+//   that conversation of that machine right now (`shownSessions`: in front, not locked,
+//   shown in any part), so the worker does not show a notice for it (ADR-25-3). The answer goes back on the
 //   port.
 // - `{ type: 'alweice-open', session, machine }`: a notice for that conversation was clicked; the
 //   tab goes to it, `?from=notification` added (DESIGN-25 I8).
@@ -35,7 +35,7 @@ import { lockState } from './lock'
 import { machinesState } from './machines'
 import { noticeTag, sessionPath } from './paths'
 import { selectedMachine, selectedSessionId } from './selected'
-import { openSession, reloadSessions, sessionsOf } from './sessions'
+import { isShown, reloadSessions, sessionsOf, shownSessions } from './sessions'
 import { openRightPanel, rightPanelShown } from './workspace/layout'
 import { closeGoneSession } from './workspace/tabs'
 
@@ -98,10 +98,7 @@ function listen(router: Router, sw: ServiceWorkerContainer): void {
     if (typeof data.session !== 'string') return
     const machine: MachineId = typeof data.machine === 'string' ? data.machine : 'local'
     if (data.type === 'alweice-viewing?') {
-      const open = openSession.value
-      e.ports[0]?.postMessage({
-        viewing: open !== null && open.machine === machine && open.id === data.session,
-      })
+      e.ports[0]?.postMessage({ viewing: isShown(machine, data.session) })
     } else if (data.type === 'alweice-open') {
       void router.push(`${sessionPath(machine, data.session)}?from=notification`)
     }
@@ -181,22 +178,22 @@ function settleFromNotification(router: Router): void {
   )
 }
 
-/** Takes away this device's notices of a conversation once it opens. */
+async function closeNotices(tag: string): Promise<void> {
+  try {
+    const reg = await registration()
+    if (reg === null) return
+    for (const notice of await reg.getNotifications({ tag })) notice.close()
+  } catch {
+    // Notifications are a nicety; the page goes on without them.
+  }
+}
+
+/** Takes away this device's notices of each conversation once it is shown. */
 function closeNoticesOnOpen(): void {
   watch(
-    () => {
-      const open = openSession.value
-      return open === null ? null : noticeTag(open.machine, open.id)
-    },
-    async (tag) => {
-      if (tag === null) return
-      try {
-        const reg = await registration()
-        if (reg === null) return
-        for (const notice of await reg.getNotifications({ tag })) notice.close()
-      } catch {
-        // Notifications are a nicety; the page goes on without them.
-      }
+    () => shownSessions.value.map((s) => noticeTag(s.machine, s.id)),
+    (tags, before = []) => {
+      for (const tag of tags) if (!before.includes(tag)) void closeNotices(tag)
     },
     { immediate: true },
   )

@@ -140,13 +140,51 @@ function measure() {
 function setScroll(y: number) {
   const el = scrollEl.value
   if (!el) return
+  kept = null
   el.scrollTop = y
   scrollTop.value = el.scrollTop
+}
+
+type Place = { line: number; offset: number }
+/**
+ * The top line as the last scroll left it, for when the width changes with lines that wrap. Not
+ * read as that is heard of: the browser may have scrolled by itself by then.
+ */
+let place: Place | null = null
+let placeFrame: number | null = null
+let lastWidth = -1
+/** With the scrollbar: one that comes with the content wraps the lines anew, but keeps no place. */
+let outerWidth = -1
+/**
+ * The place kept to since the width changed, until the reader scrolls: the blocks above it are
+ * only as high as they are guessed to be until each is drawn. `top`: where it was last scrolled to.
+ */
+let kept: { place: Place; top: number } | null = null
+
+function keepPlace() {
+  void nextTick(() => {
+    if (!alive || !kept) return
+    const { place } = kept
+    setScroll(lineTop(place.line) + place.offset)
+    kept = { place, top: scrollTop.value }
+  })
+}
+
+function notePlace() {
+  placeFrame ??= requestAnimationFrame(() => {
+    placeFrame = null
+    const el = scrollEl.value
+    if (alive && el && !kept && el.offsetWidth === outerWidth) place = lineAtHeight(el.scrollTop)
+  })
 }
 
 function onScroll() {
   scrollTop.value = scrollEl.value?.scrollTop ?? 0
   void loadMore()
+  if (!prefs.wrap || scrollEl.value?.offsetWidth !== outerWidth) return
+  if (kept?.top === scrollTop.value) return
+  kept = null
+  notePlace()
 }
 
 // --- Reading ---
@@ -397,6 +435,7 @@ watch(
   () => {
     measured.clear()
     layoutRev.value++
+    place = kept = null
   },
 )
 watch(
@@ -408,26 +447,40 @@ watch(
 
 // Lines that wrap: each block drawn is measured, and measured again when the width changes.
 const blockObserver = new ResizeObserver((records) => {
-  let changed = false
-  for (const r of records) {
-    const b = Number((r.target as HTMLElement).dataset.block)
-    const h = (r.target as HTMLElement).offsetHeight
-    if (prefs.wrap && measured.get(b) !== h) {
-      measured.set(b, h)
-      changed = true
-    }
-  }
-  if (changed) layoutRev.value++
+  if (!prefs.wrap || !measureBlocks(records.map((r) => r.target))) return
+  layoutRev.value++
+  // Other lines are at the top now, without a scroll event, unless they are kept there.
+  if (kept) keepPlace()
+  else notePlace()
 })
-let lastWidth = -1
+/** Whether any of the blocks is not as high as it was known to be. */
+function measureBlocks(blocks: Iterable<Element>): boolean {
+  let changed = false
+  for (const el of blocks) {
+    const b = Number((el as HTMLElement).dataset.block)
+    const h = (el as HTMLElement).offsetHeight
+    if (measured.get(b) === h) continue
+    measured.set(b, h)
+    changed = true
+  }
+  return changed
+}
 const viewObserver = new ResizeObserver(() => {
   measure()
   const width = scrollEl.value?.clientWidth ?? 0
+  const outer = scrollEl.value?.offsetWidth ?? 0
+  const resized = outer !== outerWidth
+  outerWidth = outer
   if (width !== lastWidth) {
     lastWidth = width
     if (prefs.wrap && measured.size > 0) {
       measured.clear()
+      // Those drawn may have told their new height already, before this was heard of.
+      measureBlocks(observed)
       layoutRev.value++
+      if (resized && kept === null && place) kept = { place, top: -1 }
+      if (kept) keepPlace()
+      else notePlace()
     }
   }
   void loadMore()
@@ -474,6 +527,7 @@ onUpdated(observeBlocks)
 onBeforeUnmount(() => {
   if (entry.text) entry.scroll = lineAtHeight(scrollEl.value?.scrollTop ?? scrollTop.value)
   alive = false
+  if (placeFrame !== null) cancelAnimationFrame(placeFrame)
   window.removeEventListener('resize', measure)
   blockObserver.disconnect()
   viewObserver.disconnect()

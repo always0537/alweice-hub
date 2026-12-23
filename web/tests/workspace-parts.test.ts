@@ -6,9 +6,9 @@ import type { MachineView, Session } from '../src/api'
 import FileTab from '../src/components/files/FileTab.vue'
 import { lockNow } from '../src/lock'
 import {
-  openSession as openConversation,
   removeSessions,
   resetSessions,
+  shownSessions,
   startSeenReporter,
 } from '../src/sessions'
 import { resetSession, session as appSession } from '../src/session'
@@ -410,10 +410,10 @@ describe('the sidebar and a new conversation (V25)', () => {
     await opened('S1')
     await card('S2').trigger('click')
     await settle()
-    expect(document.activeElement?.id).toBe('workspace-content')
+    expect(document.activeElement?.hasAttribute('data-part-content')).toBe(true)
     // As a view that takes the focus while it is drawn.
     const input = document.createElement('input')
-    document.getElementById('workspace-content')!.append(input)
+    document.activeElement!.append(input)
     openSession('local', 'S1')
     input.focus()
     await settle()
@@ -519,21 +519,21 @@ describe('the address', () => {
     serveEdit('/w/a.md', 'hello')
     await opened('S1')
     const scope = effectScope()
-    scope.run(() => startSeenReporter(router))
+    scope.run(() => startSeenReporter())
     try {
       const highlighted = () => wrapper.find('[data-test=session][aria-current=page]').exists()
-      expect(openConversation.value).toEqual({ machine: 'local', id: 'S1' })
+      expect(shownSessions.value).toEqual([{ machine: 'local', id: 'S1' }])
       expect(highlighted()).toBe(true)
       openFile('local', '/w/a.md')
       await settle()
       appSession.phase = 'ready'
       await settle()
       expect(address()).toBe('/sessions/S1')
-      expect(openConversation.value).toBeNull()
+      expect(shownSessions.value).toEqual([])
       expect(highlighted()).toBe(false)
       openSession('local', 'S1')
       await settle()
-      expect(openConversation.value).toEqual({ machine: 'local', id: 'S1' })
+      expect(shownSessions.value).toEqual([{ machine: 'local', id: 'S1' }])
       expect(highlighted()).toBe(true)
     } finally {
       scope.stop()

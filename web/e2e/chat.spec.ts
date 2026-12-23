@@ -364,8 +364,8 @@ test('model and mode menus', async ({ page }) => {
   await newSession(page, 'Hi')
 
   // 6. The script's lists; switching shows the new value.
-  const model = page.locator('#session-model')
-  const mode = page.locator('#session-mode')
+  const model = page.locator('[id$=session-model]')
+  const mode = page.locator('[id$=session-mode]')
   // PRD-07: chips on the composer's toolbar, named Model and Permission mode.
   await expect(model).toHaveAccessibleName(/^Model/)
   await expect(mode).toHaveAccessibleName(/^Permission mode/)

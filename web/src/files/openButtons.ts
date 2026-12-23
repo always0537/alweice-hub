@@ -2,8 +2,9 @@
 // takes its place as soon as its path could be a file on the conversation's machine, and shows
 // once that file is found to exist, so nothing moves when it does. Its element is checked when it
 // comes on screen; what it was found to be is kept while the component is shown.
-import { computed, onBeforeUnmount, onMounted, reactive, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, reactive, watch } from 'vue'
 import type { MachineId } from '../api'
+import { partKey } from '../workspace/partContext'
 import { openFile } from '../workspace/tabs'
 import type { StatItem } from './api'
 import { pathKey } from './path'
@@ -29,6 +30,7 @@ export function useOpenButtons(
   changed?: () => unknown,
 ) {
   const ctx = useConversationPaths()
+  const part = inject(partKey, null)
   const on = computed(() => ctx !== null && linksOn(ctx.value.machine))
   const watcher = ctx ? visibilityWatcher() : null
   const memo = reactive(new Map<string, StatItem>())
@@ -123,7 +125,7 @@ export function useOpenButtons(
     open(path: string | null) {
       const t = targetOf(path)
       const item = t && memo.get(t.key)
-      if (t && item?.kind === 'file') openFile(t.m, item.path)
+      if (t && item?.kind === 'file') openFile(t.m, item.path, undefined, part?.value)
     },
   }
 }
