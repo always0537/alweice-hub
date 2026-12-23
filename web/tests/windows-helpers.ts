@@ -265,14 +265,18 @@ async function load(c: Ctx, { path = '/', signedIn = true, setup }: Opening) {
     const router = makeRouter(createMemoryHistory())
     await router.push(path)
 
+    let stopped = false
     // As main.ts does.
-    identity.decideMe()
-    scope.run(() => tabs.startTabs(router))
-    setup?.(tabs)
-    void records.startRecords()
+    void identity.decideMe().then(() => {
+      if (stopped) return
+      scope.run(() => tabs.startTabs(router))
+      setup?.(tabs)
+      void records.startRecords()
+    })
     await arrive()
 
     const stop = () => {
+      stopped = true
       pages.splice(pages.indexOf(page), 1)
       c.events = new EventTarget()
       scope.stop()

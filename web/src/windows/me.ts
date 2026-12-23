@@ -13,7 +13,7 @@ import { readonly, shallowRef, type Ref } from 'vue'
 import { touchPrimary } from '../touch'
 import { renameWindow, setTabsStart, TABS_KEY } from '../workspace/tabs'
 import { randomId } from './ask'
-import { isTaken, loadedNow, startMessages } from './messages'
+import { isTaken, loadedNow, otherMains, startMessages } from './messages'
 import { dropRecord, readRecord } from './records'
 
 /** The id of a main window is `main`. */
@@ -65,8 +65,13 @@ let left: number | null = null
 /** When this window's page was left the last time, as its record said when this one was loaded. */
 export const leftBefore = (): number | null => left
 
-/** Before the router is made, and only once: which window this is, and where its tabs start. */
-export function decideMe(): void {
+/**
+ * Before the router is made, and only once: which window this is, and where its tabs start. The
+ * identity is there when this returns; App is to be mounted once the promise settles, which waits
+ * only for a new main window: it starts without tabs while there is another main window. Never
+ * rejects.
+ */
+export async function decideMe(): Promise<void> {
   if (touchPrimary()) {
     settle()
     return
@@ -78,7 +83,9 @@ export function decideMe(): void {
   const self = asText(me.value!)
   startMessages()
   if (found === null) {
-    setTabsStart({ window: self })
+    // Tabs an older Hub kept are this window's own: it is no new one.
+    const empty = keeper !== 'old' && (await otherMains(loadedNow()))
+    setTabsStart(empty ? { window: self, layout: null } : { window: self })
     settle()
     return
   }

@@ -325,6 +325,81 @@ describe('the record of a window', () => {
   })
 })
 
+describe('a new main window', () => {
+  const asked = () => {
+    const post = vi.spyOn(FakeBroadcastChannel.prototype, 'postMessage')
+    return () => post.mock.calls.some(([m]) => (m as { type?: string }).type === 'mains')
+  }
+
+  it('has no tabs while there is another main window, of whatever group', async () => {
+    const one = await openWindow()
+    await opened(one, 'S1', 'S2')
+    const two = await openWindow()
+    expect(two.shown).toEqual([])
+    expect(two.router.currentRoute.value.path).toBe('/')
+    const three = await openWindow({ path: '/sessions/S3' })
+    expect(three.shown).toEqual(['S3'])
+    expect(one.shown).toEqual(['S1', 'S2'])
+    // Nothing opened in them yet: a new one starts from the tabs of the first all the same.
+    expect(last().tabs).toEqual([conversation('S1'), conversation('S2')])
+
+    expect((await two.reload()).shown).toEqual([])
+  })
+
+  it('starts from the tabs changed last once there is none, detached ones aside', async () => {
+    const one = await openWindow()
+    await opened(one, 'S1', 'S2')
+    await openWindow({ name: `alweice.${G}.${ID}`, path: '/sessions/S1' })
+    await one.close()
+    const two = await openWindow({}, false)
+    expect(two.shown).toEqual([])
+    await wait(199)
+    expect(two.shown).toEqual([])
+    await wait(1)
+    expect(two.shown).toEqual(['S1', 'S2'])
+    expect(two.router.currentRoute.value.path).toBe('/sessions/S2')
+  })
+
+  it('loaded again asks nobody and waits for nobody', async () => {
+    const one = await openWindow()
+    await openWindow()
+    await opened(one, 'S1')
+    const mains = asked()
+    const again = await one.reload({}, false)
+    expect(again.shown).toEqual(['S1'])
+    await wait(200)
+    expect(again.shown).toEqual(['S1'])
+    expect(mains()).toBe(false)
+  })
+
+  it('and another loaded meanwhile: the later one has no tabs', async () => {
+    const before = await openWindow()
+    await opened(before, 'S1')
+    await before.close()
+    const one = await openWindow({}, false)
+    await wait(50)
+    const two = await openWindow({}, false)
+    await wait(200)
+    expect(one.shown).toEqual(['S1'])
+    expect(two.shown).toEqual([])
+  })
+
+  it('asked by one that loads at the same time answers only when it was first', async () => {
+    const from = new FakeBroadcastChannel('alweice-windows')
+    const answers = vi.fn()
+    from.onmessage = ({ data }) => data.type === 'i-am' && answers()
+    await openWindow({}, false)
+    const mains = { v: 1, type: 'mains', group: G, ask: 'q' }
+    from.postMessage({ ...mains, loaded: { at: Date.now() - 1, nonce: 'a' } })
+    from.postMessage({ ...mains, loaded: { at: Date.now(), nonce: '' } })
+    from.postMessage({ ...mains, loaded: 'now' })
+    expect(answers).not.toHaveBeenCalled()
+    from.postMessage({ ...mains, loaded: { at: Date.now(), nonce: 'z' } })
+    from.postMessage({ ...mains, loaded: { at: Date.now() + 1, nonce: '' } })
+    expect(answers).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('messages', () => {
   it('ignores what is of another version, group or window, or has another shape', async () => {
     const one = await openWindow({ name: `alweice.${G}.main` })

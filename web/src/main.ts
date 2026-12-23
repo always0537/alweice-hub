@@ -19,10 +19,12 @@ document.title = texts.appName
 // Before mounting, so the first paint already has the theme's colors.
 initTheme()
 registerServiceWorker()
-decideMe()
+const mayMount = decideMe()
 const router = makeRouter()
 startSeenReporter()
 startSwBridge(router)
 startLockWatch()
-createApp(App).use(router).mount('#app')
-void startRecords()
+void mayMount.then(() => {
+  createApp(App).use(router).mount('#app')
+  void startRecords()
+})

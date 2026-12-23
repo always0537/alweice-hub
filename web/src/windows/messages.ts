@@ -15,6 +15,9 @@ const listeners = new Map<string, Set<(m: Message) => void>>()
 /** When this page was loaded, while it is asked whether an identity found is its own. */
 let claim: (Loaded & { giveUp: () => void }) | null = null
 
+/** When this page was loaded, while it is a new main window that asks for others. */
+let arriving: Loaded | null = null
+
 export const loadedNow = (): Loaded => ({ at: Date.now(), nonce: randomId() })
 
 function asLoaded(x: unknown): Loaded | null {
@@ -31,6 +34,13 @@ function heard(data: unknown): void {
   if (m.type === 'i-am') {
     // Whatever its group: the main window of another one answers too.
     if (typeof m.ask === 'string') talk?.answered(m.ask)
+    return
+  }
+  if (m.type === 'mains') {
+    const other = asLoaded(m.loaded)
+    if (!mine.main || typeof m.ask !== 'string' || other === null) return
+    // Of two that ask, the one loaded earlier is there for the other.
+    if (arriving === null || isLater(other, arriving)) post('i-am', { ask: m.ask })
     return
   }
   if (m.group !== mine.group) return
@@ -82,6 +92,16 @@ export async function isTaken(loaded: Loaded): Promise<boolean> {
   const used = await talk.askOthers((ask) => ({ v: 1, type: 'who-is', ask, group, id, loaded }))
   claim = null
   return used || givenUp
+}
+
+/** Whether there is a main window, of any group, loaded earlier than this new one. */
+export async function otherMains(loaded: Loaded): Promise<boolean> {
+  if (me.value === null || talk === null) return false
+  const { group } = me.value
+  arriving = loaded
+  const answered = await talk.askOthers((ask) => ({ v: 1, type: 'mains', ask, group, loaded }))
+  arriving = null
+  return answered
 }
 
 /** As a page that is closed (tests). */
