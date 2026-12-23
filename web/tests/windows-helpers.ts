@@ -293,7 +293,7 @@ async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves
 
     let stopped = false
     // As main.ts does.
-    void identity.decideMe().then(() => {
+    void identity.decideMe(router.currentRoute.value.path).then(() => {
       if (stopped) return
       scope.run(() => tabs.startTabs(router))
       setup?.(tabs)

@@ -8,7 +8,7 @@
 import { effectScope, type EffectScope, onScopeDispose, ref, watch } from 'vue'
 import { pathKey } from '../files/path'
 import { session } from '../session'
-import { asTab, fieldsOf, partsIn, readLayout } from '../workspace/parts'
+import { asTab, fieldsOf, partsIn, readLayout, withoutTab } from '../workspace/parts'
 import { layout, type Layout, type Tab, tabKey } from '../workspace/tabs'
 import { me, settled } from './me'
 
@@ -96,8 +96,18 @@ export function groupRecords(group = me.value?.group): Map<string, WindowRecord>
   return found
 }
 
+/** The ids of the windows with a record, by group; also of records that cannot be read. */
+export function recordsKept(): Map<string, string[]> {
+  const found = new Map<string, string[]>()
+  for (const key of keysKept()) {
+    const [group = '', id = ''] = key.slice(PREFIX.length).split('.')
+    found.set(group, [...(found.get(group) ?? []), id])
+  }
+  return found
+}
+
 /** What every way to write `key` (a `tabKey`) has in common: a file's path may be spelled anyhow. */
-function sameKey(key: string): string {
+export function sameKey(key: string): string {
   const [kind, machine, ...rest] = key.split('\u0000')
   return kind === 'file' ? `file\u0000${pathKey(machine!, rest.join('\u0000'))}` : key
 }
@@ -111,6 +121,26 @@ export function whereIs(key: string): string | null {
     if (tabs.some((t) => sameKey(tabKey(t)) === wanted)) return id
   }
   return null
+}
+
+/**
+ * `record` without the tabs `keys` (by `sameKey`), neither there nor still to be asked for; the same
+ * one when it has none of them, `null` when nothing is left.
+ */
+export function withoutTabs(record: WindowRecord, keys: ReadonlySet<string>): WindowRecord | null {
+  const has = (tab: Tab) => keys.has(sameKey(tabKey(tab)))
+  const { want, ...rest } = record
+  const inParts = partsIn(record.layout.root).flatMap((p) => p.tabs)
+  const going = inParts.filter(has)
+  const asksFor = want && !has(want.tab) ? want : undefined
+  if (going.length === inParts.length && !asksFor) return null
+  if (going.length === 0 && asksFor === want) return record
+  // Which part was used last there is not kept: the first one is the current one then.
+  const layout = going.reduce(
+    (l, t) => withoutTab(l, tabKey(t), (ids) => ids[0]!),
+    record.layout,
+  )
+  return asksFor ? { ...rest, layout, want: asksFor } : { ...rest, layout }
 }
 
 /** `fn` hears that another window changed a record of this group. */
@@ -165,15 +195,28 @@ export function clearWant(): void {
 /** Nothing is written from then on, by a page being left either, until signed in again. */
 export const signedOut = (): boolean => session.phase === 'ready' && !session.signedIn
 
-/** The records of every group: each window does this as it learns that it is signed out. */
-function forgetAll(): void {
+function keysKept(): string[] {
   try {
     const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
-    for (const key of keys) if (key?.startsWith(PREFIX)) localStorage.removeItem(key)
+    return keys.flatMap((key) => (key?.startsWith(PREFIX) ? [key] : []))
+  } catch {
+    return []
+  }
+}
+
+function forget(prefix: string): void {
+  try {
+    for (const key of keysKept()) if (key.startsWith(prefix)) localStorage.removeItem(key)
   } catch {
     // Nothing kept that could be forgotten.
   }
 }
+
+/** Every record of a group nobody is there of. */
+export const dropGroup = (group: string): void => forget(recordKey(group, ''))
+
+/** The records of every group: each window does this as it learns that it is signed out. */
+const forgetAll = () => forget(PREFIX)
 
 function boundsNow(): WindowRecord['bounds'] {
   return {
