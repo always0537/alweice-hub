@@ -849,11 +849,31 @@ pub(crate) mod check {
         }
     }
 
+    /// The PowerShell lines that print `text` (an expression made from `line`) as a line to
+    /// `writer`, after the files the line waits for.
+    fn ps_print(
+        script: &crate::testing::CliScript,
+        line: &str,
+        text: &str,
+        writer: &str,
+    ) -> io::Result<String> {
+        let mut ps = String::new();
+        for file in script.waits_of(line) {
+            let file = file
+                .to_str()
+                .ok_or_else(|| io::Error::other("a file to wait for is not valid Unicode"))?;
+            ps.push_str(&format!("Wait-File {}\r\n", ps_quote(file)));
+        }
+        ps.push_str(&format!("{writer}.WriteLine({text})\r\n"));
+        Ok(ps)
+    }
+
     /// See `crate::testing::write_recording_cli`: `name.cmd` runs `name.ps1`.
     pub(crate) fn write_recording_cli(
         dir: &Path,
         name: &str,
         script: &crate::testing::CliScript,
+        wait_limit: std::time::Duration,
     ) -> io::Result<PathBuf> {
         let cli = dir.join(format!("{name}.cmd"));
         let rec = crate::testing::recording_path(&cli);
@@ -861,6 +881,14 @@ pub(crate) mod check {
             .to_str()
             .ok_or_else(|| io::Error::other("the folder is not valid Unicode"))?;
         let mut ps = String::from(PS_PRELUDE);
+        ps.push_str(&format!(
+            "function Wait-File([string]$path) {{\r\n  $tries = {}\r\n  \
+             while (-not (Test-Path -LiteralPath $path)) {{\r\n    \
+             if ($tries -le 0) {{ exit {} }}\r\n    $tries--\r\n    \
+             Start-Sleep -Milliseconds 100\r\n  }}\r\n}}\r\n",
+            wait_limit.as_millis() / 100,
+            crate::testing::WAIT_FAILED,
+        ));
         ps.push_str(&format!("$rec = {}\r\n", ps_quote(rec)));
         ps.push_str(PS_RECORD);
         if script.grandchild {
@@ -873,23 +901,34 @@ pub(crate) mod check {
             ps.push_str("[IO.File]::AppendAllText($rec, \"grandchild`0$($gc.Id)`0\", $utf8)\r\n");
         }
         for line in &script.stdout {
-            ps.push_str(&format!("$out.WriteLine({})\r\n", ps_quote(line)));
+            ps.push_str(&ps_print(script, line, &ps_quote(line), "$out")?);
+        }
+        if !script.prompt.is_empty() {
+            ps.push_str(&format!("$out.Write({})\r\n", ps_quote(&script.prompt)));
         }
         for line in &script.stderr {
-            ps.push_str(&format!("$err.WriteLine({})\r\n", ps_quote(line)));
+            ps.push_str(&ps_print(script, line, &ps_quote(line), "$err")?);
         }
         ps.push_str("while ($null -ne ($line = $in.ReadLine())) {\r\n");
         ps.push_str("  [IO.File]::AppendAllText($rec, \"stdin`0$line`0\", $utf8)\r\n");
-        for (i, (needle, lines)) in script.replies.iter().enumerate() {
-            let keyword = if i == 0 { "if" } else { "elseif" };
+        for (rules, writer) in [(&script.replies, "$out"), (&script.err_replies, "$err")] {
+            for (i, (needle, lines)) in rules.iter().enumerate() {
+                let keyword = if i == 0 { "if" } else { "elseif" };
+                ps.push_str(&format!(
+                    "  {keyword} ($line.Contains({})) {{\r\n",
+                    ps_quote(needle)
+                ));
+                for line in lines {
+                    ps.push_str(&ps_print(script, line, &ps_reply(line), writer)?);
+                }
+                ps.push_str("  }\r\n");
+            }
+        }
+        for (needle, code) in &script.exits {
             ps.push_str(&format!(
-                "  {keyword} ($line.Contains({})) {{\r\n",
+                "  if ($line.Contains({})) {{ exit {code} }}\r\n",
                 ps_quote(needle)
             ));
-            for line in lines {
-                ps.push_str(&format!("    $out.WriteLine({})\r\n", ps_reply(line)));
-            }
-            ps.push_str("  }\r\n");
         }
         ps.push_str("}\r\n");
         if script.stay_after_eof {
