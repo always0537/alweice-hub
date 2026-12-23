@@ -159,6 +159,7 @@ test('locked, only the main window is there until it is unlocked; signed out, no
   expect(await recordsIn(again)).toEqual([])
   await signIn(again)
   await expect(rowsOf(again).filter({ hasText: 'Alpha' })).toBeVisible()
+  // That nothing comes back shows only by waiting, again for longer than the windows are asked.
   await again.waitForTimeout(2000)
   await expect(tabsOf(again)).toHaveCount(0)
   expect(context.pages()).toHaveLength(1)
