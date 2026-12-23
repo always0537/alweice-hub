@@ -11,6 +11,7 @@ import {
   openFile,
   openSession,
   setElsewhere,
+  setSkipInHistory,
   type Tab,
   tabKey,
   tabs,
@@ -83,6 +84,8 @@ export async function startFind(): Promise<void> {
     const id = whereIs(tabKey(tab))
     return id === null ? Promise.resolve(false) : bringHere(id, tab, line)
   })
+  // Nobody can be asked meanwhile: a window that crashed is taken for one that is there.
+  setSkipInHistory((tab) => whereIs(tabKey(tab)) !== null)
   // Until then this may be a copy of the window a message is for.
   await settled
   scope?.run(() => {
@@ -96,4 +99,5 @@ export function stopFind(): void {
   scope?.stop()
   scope = null
   setElsewhere(null)
+  setSkipInHistory(null)
 }

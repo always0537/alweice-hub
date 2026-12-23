@@ -328,6 +328,43 @@ describe('between windows', () => {
     })
   })
 
+  describe('going back and forward', () => {
+    async function visited() {
+      const main = await openMain()
+      for (const n of [1, 2, 3]) await pick(main, S(n))
+      return main
+    }
+    async function go(w: Win, step: -1 | 1) {
+      await w.go(() => w.router.go(step))
+      await arrive()
+    }
+
+    it('steps over a tab moved to another window, which keeps it (V12)', async () => {
+      const main = await visited()
+      expect(main.run(() => main.moveToNewWindow(main.tabKey(S(2))))).toBe(true)
+      const one = await openWindow({
+        name: blanks[0]!.name,
+        opener: main.ref,
+        moves: true,
+        finds: true,
+      })
+      await arrive()
+      expect([main.shown, one.shown]).toEqual([['S1', 'S3'], ['S2']])
+      await go(main, -1)
+      expect([partsOf(main), addressOf(main)]).toEqual([['S1* S3'], '/sessions/S1'])
+      await go(main, 1)
+      expect([partsOf(main), addressOf(main)]).toEqual([['S1 S3*'], '/sessions/S3'])
+      expect(partsOf(one)).toEqual(['S2*'])
+    })
+
+    it('opens a closed tab again (V13)', async () => {
+      const main = await visited()
+      await main.go(() => void main.closeTab(main.tabKey(S(2))))
+      await go(main, -1)
+      expect([partsOf(main), addressOf(main)]).toEqual([['S1 S3 S2*'], '/sessions/S2'])
+    })
+  })
+
   it('a detached window whose last tab went closes', async () => {
     const main = await openMain()
     const one = await openDetached([S(2)], ID, { opener: main.ref })
