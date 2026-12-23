@@ -67,7 +67,8 @@ export function holdEdit(m: MachineId, path: string): HeldEdit {
   }
 }
 
-const hasWords = (draft: Draft) =>
+/** Whether what was packed has unsaved words. */
+export const hasWords = (draft: Draft): boolean =>
   draft.sent !== null || !ChangeSet.fromJSON(draft.changes).empty
 
 /** Whether `changes` can be made to `base`. */

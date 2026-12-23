@@ -452,6 +452,40 @@ describe('what comes twice, or late', () => {
   })
 })
 
+describe('a file that the other window has open, too', () => {
+  async function both(words: string) {
+    const f = fakeFile(PATH, 'ab')
+    f.failSaves('DISK_FULL', 507)
+    const main = await openMain()
+    await show(main, S(1), TXT)
+    main.run(() => main.openEdit('local', PATH))
+    const one = await openDetached({ path: '/sessions/S2', opener: main.ref })
+    await show(one, TXT)
+    const doc = one.run(() => one.openEdit('local', PATH))
+    await arrive()
+    await wait(300)
+    if (words) one.run(() => typeAtEnd(doc, words))
+    await wait(1000)
+    await ask(main, ID, TXT)
+    await wait(5000)
+    return { main, one }
+  }
+
+  it('unsaved words stay in the window that has them', async () => {
+    const { main, one } = await both('WORDS')
+    expect(one.shown).toEqual(['S2', PATH])
+    expect(one.editOf('local', PATH)!.text()).toBe('abWORDS')
+    expect(main.editOf('local', PATH)!.text()).toBe('ab')
+    expect([...(await kept()).keys()]).toEqual([`${one.storage['alweice-window']} local ${PATH}`])
+  })
+
+  it('with nothing unsaved, one of the two is left', async () => {
+    const { main, one } = await both('')
+    expect(one.shown).toEqual(['S2'])
+    expect(main.shown).toEqual(['S1', PATH])
+  })
+})
+
 describe('what is no message for this window (V13)', () => {
   it('nothing is given away', async () => {
     const main = await openMain()
@@ -487,6 +521,7 @@ describe('what is no message for this window (V13)', () => {
       { pack: undefined },
       { pack: { v: 2, tab: S(2) } },
       { pack: { v: 1, tab: { kind: 'other' } } },
+      { pack: { v: 1, tab: TXT, edit: { draft: 'x' } } },
     ]) {
       await from.say('pack', { ...good, ...more })
     }

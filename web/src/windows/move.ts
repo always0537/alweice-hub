@@ -9,6 +9,8 @@
 import { computed, effectScope, type EffectScope, nextTick, onScopeDispose, watch } from 'vue'
 import { draftsRead, draftsSettled } from '../files/edit/drafts'
 import { editOf } from '../files/edit/edits'
+import { hasWords, readPackedEdit } from '../files/edit/handoff'
+import { pathKey } from '../files/path'
 import { lockState } from '../lock'
 import { session } from '../session'
 import { texts } from '../texts'
@@ -63,7 +65,7 @@ function keep(nonce: string, { packed, free }: Giving & { packed: Packed }): voi
     key: tabKey(tab),
     hasNewWords() {
       const now = textNow()
-      if (tab.kind !== 'file' || before === null || now === null || now.eq(before)) return false
+      if (tab.kind !== 'file' || now === null || (before !== null && now.eq(before))) return false
       const { status } = editOf(tab.machine, tab.path)!
       return status === 'saving' || status === 'not-saved'
     },
@@ -164,6 +166,12 @@ async function missed(nonce: string): Promise<void> {
   a.free()
 }
 
+const isOpenHere = (tab: Tab): boolean =>
+  tab.kind === 'file' &&
+  tabs.value.some(
+    (t) => t.kind === 'file' && pathKey(t.machine, t.path) === pathKey(tab.machine, tab.path),
+  )
+
 async function onPack({ nonce, pack }: Message): Promise<void> {
   if (!isText(nonce)) return
   const sender = arrived.get(nonce)
@@ -174,7 +182,11 @@ async function onPack({ nonce, pack }: Message): Promise<void> {
   const a = asking.get(nonce)
   if (!a) return
   if (pack === null) return missed(nonce)
-  if (fieldsOf(pack)?.v !== 1 || asTab(fieldsOf(pack)?.tab) === null) return
+  const { v, tab: sentTab, edit = null } = fieldsOf(pack) ?? {}
+  const tab = asTab(sentTab)
+  const words = readPackedEdit(edit)
+  // Words that cannot be read here must not go there.
+  if (v !== 1 || tab === null || (edit !== null && words === null)) return
   clearTimeout(a.timer)
   // Its words are then on their way to this window's own record before the other one hears `got`.
   await draftsRead()
@@ -182,6 +194,13 @@ async function onPack({ nonce, pack }: Message): Promise<void> {
   if (!arrived.has(nonce)) {
     asking.delete(nonce)
     if (!session.signedIn) return a.free()
+    if (words !== null && hasWords(words.draft) && isOpenHere(tab)) {
+      // Both windows have the file, and this one keeps its own text. Without an answer the other
+      // one puts its tab back, and no words are lost.
+      if (a.tab) clearWant()
+      a.free()
+      return
+    }
     unpackTab(pack as TabPack, a.to)
     arrived.set(nonce, a.from)
     if (a.tab) clearWant()

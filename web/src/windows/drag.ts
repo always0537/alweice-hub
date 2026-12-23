@@ -1,5 +1,5 @@
 // Dragging a tab out of this window (PRD-42 decision 14): into another window of the group, which
-// then asks for it (move.ts), or to where no window is, which opens a new one there.
+// then asks for it (move.ts), or to where nobody takes it, which opens a new window there.
 //
 // While it goes, a browser tells the other windows only of what kind it is: so the kind has the group
 // in it, and a window takes nothing of another group.
@@ -47,7 +47,9 @@ function isOutside({ screenX: x, screenY: y }: DragEvent): boolean {
 
 /**
  * Also called after a drop in this window, and for a tab that went meanwhile: neither is a `dragend`
- * of the browser's. Esc is one that cannot be told from letting go.
+ * of the browser's. Esc is one that cannot be told from letting go. After a drag of more than about
+ * 5 seconds the browser no longer counts it as a click and blocks the window: the tab then stays, and
+ * the user is told. There is no other moment to open it in.
  */
 function end(e: DragEvent, key: string): void {
   const goesOn = dragged !== null
