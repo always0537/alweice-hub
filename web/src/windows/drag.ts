@@ -77,7 +77,7 @@ function drop(e: DragEvent, to: Target): void {
   const { from, key } = fieldsOf(sent) ?? {}
   if (typeof from !== 'string' || typeof key !== 'string') return
   if (from === mine.id || !groupRecords().has(from)) return
-  askFor({ from, key, to })
+  void askFor({ from, key, to })
 }
 
 let scope: EffectScope | null = null

@@ -188,6 +188,8 @@ export interface Opening {
   locked?: boolean
   /** Gives and takes tabs, with what is unsaved of files; `fakeBrowser()` is needed. */
   moves?: boolean
+  /** Goes to the window that has a tab asked for; `moves` is needed. */
+  finds?: boolean
   /** Called before anything the page asked is answered. */
   setup?: (tabs: typeof import('../src/workspace/tabs')) => void
 }
@@ -264,11 +266,12 @@ async function windowOf(c: Ctx, opening: Opening, settle: boolean): Promise<Win>
   })
 }
 
-async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves: moving = false, setup }: Opening) {
+async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves: moving = false, finds = false, setup }: Opening) {
   vi.resetModules()
   const run = <T>(fn: () => T): T => context.run(c, fn)
   return run(async () => {
     const identity = await import('../src/windows/me')
+    const finding = await import('../src/windows/find')
     const life = await import('../src/windows/life')
     const messages = await import('../src/windows/messages')
     const moves = await import('../src/windows/move')
@@ -297,6 +300,7 @@ async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves
     // As main.ts does.
     void identity.decideMe(router.currentRoute.value.path).then(() => {
       if (stopped) return
+      if (finds) void finding.startFind()
       scope.run(() => tabs.startTabs(router))
       setup?.(tabs)
       if (moving) void drafts.startEdits()
@@ -321,6 +325,7 @@ async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves
       moves.stopMoves()
       screens.stopScreens()
       restore.stopRestore()
+      finding.stopFind()
       edits.resetEdits()
       events.stopEvents()
       drafts.resetDrafts()
@@ -341,6 +346,7 @@ async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves
       ...life,
       ...opening,
       ...moves,
+      ...finding,
       ...edits,
       fileTabEntry: files.fileTabEntry,
       lockState,

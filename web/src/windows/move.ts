@@ -135,6 +135,8 @@ interface Asking {
   tab: Tab | null
   timer: ReturnType<typeof setTimeout>
   free(): void
+  /** Whether it was put in here. */
+  done(isHere: boolean): void
 }
 const asking = new Map<string, Asking>()
 /** Who sent what arrived here. */
@@ -142,12 +144,24 @@ const arrived = new Map<string, string>()
 
 type Asked = Pick<Asking, 'from' | 'key'> & Partial<Pick<Asking, 'to' | 'tab'>> & { nonce?: string }
 
-/** Asks window `from` for its tab `key`, which goes to `to` (`null`: in the current part). */
-export function askFor({ from, key, to = null, tab = null, nonce = randomId() }: Asked): void {
-  if (me.value === null || asking.has(nonce)) return
-  const timer = setTimeout(() => void missed(nonce), WAIT_MS)
-  asking.set(nonce, { from, key, to, tab, timer, free: holdClose() })
-  post('want', { to: from, from: me.value.id, key, nonce })
+/**
+ * Asks window `from` for its tab `key`, which goes to `to` (`null`: in the current part). Whether
+ * it came with all that is unsaved; `false` also when this was asked before and is not settled yet.
+ */
+export function askFor({
+  from,
+  key,
+  to = null,
+  tab = null,
+  nonce = randomId(),
+}: Asked): Promise<boolean> {
+  if (me.value === null || asking.has(nonce)) return Promise.resolve(false)
+  const { id } = me.value
+  return new Promise((done) => {
+    const timer = setTimeout(() => void missed(nonce), WAIT_MS)
+    asking.set(nonce, { from, key, to, tab, timer, free: holdClose(), done })
+    post('want', { to: from, from: id, key, nonce })
+  })
 }
 
 /** The tab does not come: the window asked has no such tab, or said nothing. */
@@ -164,6 +178,7 @@ async function missed(nonce: string): Promise<void> {
     clearWant()
   }
   a.free()
+  a.done(false)
 }
 
 const isOpenHere = (tab: Tab): boolean =>
@@ -193,18 +208,24 @@ async function onPack({ nonce, pack }: Message): Promise<void> {
   // The same one may have come twice meanwhile.
   if (!arrived.has(nonce)) {
     asking.delete(nonce)
-    if (!session.signedIn) return a.free()
+    if (!session.signedIn) {
+      a.free()
+      a.done(false)
+      return
+    }
     if (words !== null && hasWords(words.draft) && isOpenHere(tab)) {
       // Both windows have the file, and this one keeps its own text. Without an answer the other
       // one puts its tab back, and no words are lost.
       if (a.tab) clearWant()
       a.free()
+      a.done(false)
       return
     }
     unpackTab(pack as TabPack, a.to)
     arrived.set(nonce, a.from)
     if (a.tab) clearWant()
     a.free()
+    a.done(true)
     focusCurrentTab()
   }
   post('got', { to: a.from, nonce })
@@ -213,7 +234,7 @@ async function onPack({ nonce, pack }: Message): Promise<void> {
 /** The main window is to ask for a tab of a detached one: only the one that takes it can ask. */
 function onTake({ from, key }: Message): void {
   if (!isText(from) || !isText(key) || !session.signedIn || lockState.locked) return
-  askFor({ from, key })
+  void askFor({ from, key })
 }
 
 /** Moves the tab of this detached window to the main one. To be called in a click. */
@@ -245,6 +266,10 @@ export function moveToNewWindow(key: string, bounds: WindowRecord['bounds'] = nu
   return false
 }
 
+let hear!: () => void
+/** Settles once this window hears what the others send it: only then can it ask for a tab. */
+export const listening = new Promise<void>((resolve) => (hear = resolve))
+
 let scope: EffectScope | null = null
 
 /** Gives and takes tabs from now on; `startLife` was called before. */
@@ -259,6 +284,7 @@ export async function startMoves(): Promise<void> {
       onMessage('got', (m) => void onGot(m)),
       onMessage('take', onTake),
     ]
+    hear()
     onScopeDispose(() => {
       for (const stop of stops) stop()
     })
@@ -271,7 +297,7 @@ export async function startMoves(): Promise<void> {
         if (!is || !detached.value) return
         await draftsRead()
         const want = myWant()
-        if (want && ready.value) askFor(want)
+        if (want && ready.value) void askFor(want)
       },
       { immediate: true },
     )
