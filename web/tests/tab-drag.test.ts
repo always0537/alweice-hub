@@ -63,6 +63,7 @@ const S3 = conversation('S3')
 const S4 = conversation('S4')
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   // jsdom has none.
   vi.stubGlobal('DragEvent', class extends MouseEvent {})
 })
@@ -71,6 +72,7 @@ afterEach(() => {
   setTabDragHooks(null)
   coverParts(false)
   tabMenu.value = null
+  vi.useRealTimers()
 })
 
 const covers = () => all('part-cover')
@@ -81,7 +83,7 @@ const itemOf = (tab: Tab) => buttonOf(tab).parentElement!
 
 /** The cover comes a moment after the start. */
 const moment = async () => {
-  await new Promise((resolve) => setTimeout(resolve, 1))
+  await vi.advanceTimersByTimeAsync(0)
   await settle()
 }
 let carried = new Carried()
