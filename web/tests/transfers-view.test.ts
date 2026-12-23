@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { lockState } from '../src/lock'
 import { session } from '../src/session'
-import { addPane } from '../src/files/extraPanes'
+import { addPane, paneWidth, setPaneWidth } from '../src/files/extraPanes'
 import { panes } from '../src/files/panes'
 import { resetTree } from '../src/files/tree'
 import { hideNotice } from '../src/files/notice'
@@ -724,6 +724,42 @@ describe('with more file lists than the main one (PRD-43)', () => {
     expect(trashOpen('main')).toBe(true)
     expect(listOf('main').find('[data-test=trash]').exists()).toBe(true)
     expect(document.activeElement).toBe(button().element)
+  })
+
+  it('the panel’s left edge still sets the main list’s width; Back finds the others as wide as before', async () => {
+    setWidth(1600)
+    const { here, there } = await three()
+    setPaneWidth(here, 300)
+    await openList()
+    const edges = wrapper
+      .findAll('[data-test=right-resize]')
+      .filter((e) => !columns().contains(e.element))
+    expect(edges).toHaveLength(1)
+    const edge = edges[0]!
+    const widths = () => [rightPanel.width, paneWidth(here), paneWidth(there)]
+    const cols = () =>
+      (byTest('sidebar').element.parentElement as HTMLElement).style.getPropertyValue('--rail-cols')
+
+    const el = edge.element as HTMLElement
+    el.setPointerCapture = () => {}
+    const fire = (type: string, clientX: number) =>
+      el.dispatchEvent(new MouseEvent(type, { clientX, button: 0, bubbles: true }))
+    fire('pointerdown', 700)
+    fire('pointermove', 740)
+    fire('pointerup', 740)
+    await settle()
+    expect(widths()).toEqual([240, 300, 280])
+    expect(cols()).toBe('280px minmax(0,1fr) 820px')
+    await edge.trigger('keydown', { key: 'ArrowRight' })
+    expect(widths()).toEqual([224, 300, 280])
+    expect(edge.attributes('aria-valuenow')).toBe('224')
+    await edge.trigger('dblclick')
+    expect(widths()).toEqual([280, 300, 280])
+    await edge.trigger('keydown', { key: 'Home' })
+
+    await back()
+    expect(widths()).toEqual([220, 300, 280])
+    expect(wrapper.findAll('[data-test=right-resize]')).toHaveLength(1)
   })
 
   it('opened with the focus nowhere, Back gives it to the main tree', async () => {

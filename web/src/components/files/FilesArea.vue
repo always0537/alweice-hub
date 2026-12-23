@@ -72,7 +72,11 @@ watch(
         <PaneResize :pane="pane.id" />
       </div>
     </div>
-    <TransfersView v-if="covered" />
+    <!-- The main list's edge, hidden with the lists, is the whole panel's left one: here again. -->
+    <div v-if="covered" class="relative flex min-h-0 flex-1 flex-col">
+      <TransfersView />
+      <PaneResize :pane="MAIN" />
+    </div>
     <PanelFooter scope="area" />
     <JobQuestions />
     <ConflictDialog />
