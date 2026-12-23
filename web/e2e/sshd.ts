@@ -10,7 +10,7 @@
 // once: the local core starts it again over SSH when it connects, and an SSH session gets the
 // switches from `/etc/environment` (sshd's PAM reads it).
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -67,6 +67,54 @@ async function waitForBanner(port: number, withinMs: number) {
   }
 }
 
+/**
+ * What a file of `/sys` or `/proc` holds; `null` when it is not there. Another worker's container
+ * may go, and its interface with it, at any time.
+ */
+function kernelValue(path: string): string | null {
+  try {
+    return readFileSync(path, 'utf8').trim()
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Whether the interface `name` of this machine has announced its IPv6 link-local address. The
+ * kernel adds the address as tentative (flag 0x40) and announces it once it knows that no other
+ * machine has it. An interface without IPv6 announces nothing.
+ */
+function addressAnnounced(name: string): boolean {
+  if (kernelValue(`/proc/sys/net/ipv6/conf/${name}/disable_ipv6`) !== '0') return true
+  // Each line: address, interface index, prefix length, scope, flags (all hex), interface name.
+  const flags = (kernelValue('/proc/net/if_inet6') ?? '')
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/))
+    .filter((fields) => fields[5] === name)
+    .map((fields) => parseInt(fields[4], 16))
+  return flags.length > 0 && flags.every((f) => (f & 0x40) === 0)
+}
+
+/**
+ * Waits until the interface `docker run` made on this machine for container `id`, and the bridge
+ * it is on, have announced their addresses, a second or two after the container started. Chromium
+ * takes the announcement as a change of network and fails the connections it is making right then
+ * with ERR_NETWORK_CHANGED: a page loading at that moment does not open, or has no stylesheet.
+ */
+async function waitForNetwork(id: string, withinMs: number) {
+  const index = docker(['exec', id, 'cat', '/sys/class/net/eth0/iflink']).trim()
+  const net = '/sys/class/net'
+  const veth = readdirSync(net).find((name) => kernelValue(`${net}/${name}/ifindex`) === index)
+  if (veth === undefined) throw new Error(`no interface ${index} on this machine for container ${id}`)
+  const bridge = readdirSync(net).find((name) => existsSync(`${net}/${name}/brif/${veth}`))
+  const names = bridge === undefined ? [veth] : [veth, bridge]
+  const until = Date.now() + withinMs
+  while (!names.every(addressAnnounced)) {
+    if (Date.now() > until) throw new Error(`${names.join(', ')}: no IPv6 address announced`)
+    await new Promise((r) => setTimeout(r, 50))
+  }
+}
+
 export class Sshd {
   private constructor(
     readonly id: string,
@@ -81,7 +129,8 @@ export class Sshd {
 
   /**
    * Starts a container with the Hub installed for `keyuser` (stopped), and gives the local core
-   * whose data folder is `dataDir` the key `keyuser` accepts as its own.
+   * whose data folder is `dataDir` the key `keyuser` accepts as its own. The change the
+   * container makes to this machine's network is over when this returns, so pages can be loaded.
    */
   static async start(dataDir: string): Promise<Sshd> {
     const keyDir = mkdtempSync(join(tmpdir(), 'alweice-e2e-ssh-'))
@@ -99,6 +148,9 @@ export class Sshd {
     ]).trim()
     let sshd: Sshd | null = null
     try {
+      // Before the rest, which takes about a second: the browser, which hears of the change a moment
+      // after the kernel makes it, is then done with it before the caller loads a page.
+      await waitForNetwork(id, 30_000)
       const mapping = docker(['port', id, '22/tcp'])
       const port = mapping
         .split('\n')
