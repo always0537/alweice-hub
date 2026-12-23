@@ -531,6 +531,77 @@ export async function getAgentAccount(id: string, m: MachineId = 'local'): Promi
   return typeof email === 'string' ? email : null
 }
 
+/** Where a sign-in to an agent's account is (PRD-45). */
+export type SignInState =
+  | 'starting'
+  | 'paste_code'
+  | 'enter_code'
+  | 'checking'
+  | 'succeeded'
+  | 'cancelled'
+  | 'timed_out'
+  | 'failed'
+
+/** One sign-in to an agent's account; `attempt` tells it from the agent's other ones. */
+export interface AgentSignIn {
+  agentId: string
+  attempt: string
+  state: SignInState
+  /** The sign-in page, while the user has something to do there. */
+  url: string | null
+  /** What to enter on that page (`enter_code`). */
+  code: string | null
+  /** The code pasted last was not a whole one (`paste_code`). */
+  incomplete: boolean
+  /** Why it `failed`. */
+  reason: 'code_not_accepted' | 'no_link' | 'stopped' | null
+}
+
+/** The sign-ins a core still keeps; `run` is the core's run, as `hello` names it. */
+export interface AgentSignIns {
+  run: string
+  signIns: AgentSignIn[]
+}
+
+const signInPath = (id: string) => `/api/agents/${encodeURIComponent(id)}/sign-in`
+
+/** Quiet: asked every second, so one missed answer is no "Can't reach". */
+export async function listSignIns(m: MachineId = 'local'): Promise<AgentSignIns> {
+  const res = await request('GET', '/api/agents/sign-ins', undefined, TIMEOUT_MS, {
+    quiet: true,
+    machine: m,
+  })
+  return (await res.json()) as AgentSignIns
+}
+
+/** Starts a sign-in, or gives the agent's one that goes on. */
+export async function startAgentSignIn(id: string, m: MachineId = 'local'): Promise<AgentSignIn> {
+  const res = await request('POST', signInPath(id), {}, TIMEOUT_MS, { apiErrors: true, machine: m })
+  return (await res.json()) as AgentSignIn
+}
+
+/** Quiet, as is cancelling: the page keeps the step and what was typed, and asks on. */
+export async function sendSignInCode(
+  id: string,
+  attempt: string,
+  code: string,
+  m: MachineId = 'local',
+): Promise<void> {
+  await request('POST', `${signInPath(id)}/code`, { attempt, code }, TIMEOUT_MS, {
+    quiet: true,
+    machine: m,
+  })
+}
+
+export async function cancelAgentSignIn(
+  id: string,
+  attempt: string,
+  m: MachineId = 'local',
+): Promise<void> {
+  const path = `${signInPath(id)}?attempt=${encodeURIComponent(attempt)}`
+  await request('DELETE', path, undefined, TIMEOUT_MS, { quiet: true, machine: m })
+}
+
 /** What kind of background work an item is. */
 export type BackgroundKind = 'subagent' | 'shell' | 'monitor' | 'scheduled'
 

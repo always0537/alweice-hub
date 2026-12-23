@@ -272,6 +272,14 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   if (reply === undefined && method === 'GET' && path === '/api/transfers') {
     reply = { status: 200, body: { transfers: [] } }
   }
+  // Agent settings asks for the sign-ins of its machine (PRD-45): none, unless a test says.
+  if (
+    reply === undefined &&
+    method === 'GET' &&
+    /^(\/api\/machines\/[^/]+)?\/api\/agents\/sign-ins$/.test(path)
+  ) {
+    reply = { status: 200, body: { run: 'R', signIns: [] } }
+  }
   if (reply === undefined) throw new Error(`no answer for ${method} ${path}`)
   if (reply === 'network-error') return Promise.reject(new TypeError('Failed to fetch'))
   if (reply === 'redirect') {
