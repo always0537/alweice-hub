@@ -9,13 +9,13 @@ import { detached } from '../windows/me'
 export const RIGHT_PANEL_WIDTH = { min: 220, max: 480, initial: 280 }
 /** The least width of the main area while it is not split. */
 export const MAIN_MIN_WIDTH = 480
-/** Up to this width the screen is narrow (Tailwind's `md` starts at 768px). */
+/** Up to this width the screen is narrow; `--breakpoint-md` in src/style.css is one more. */
 export const NARROW_MAX = 767
 /**
  * From this width on a part of the main area is laid out as a wide one. The same width as in the
  * `part-narrow` and `part-wide` variants in src/style.css: change both.
  */
-export const PART_WIDE_MIN = 761
+export const PART_WIDE_MIN = NARROW_MAX + 1
 
 export type Side = { open: boolean; width: number }
 
@@ -183,5 +183,18 @@ export function focusContent(): void {
   void nextTick(() => {
     const content = document.querySelector<HTMLElement>('[data-current] [data-part-content]')
     if (!content?.contains(document.activeElement)) content?.focus()
+  })
+}
+
+/**
+ * Moves the focus to the button of the current tab of the current part, once it is drawn; to the
+ * content when there is none: no tab, or a narrow screen.
+ */
+export function focusCurrentTab(): void {
+  void nextTick(() => {
+    const box = document.querySelector('[data-current]')?.closest('[data-part-box]')
+    const button = box?.querySelector<HTMLElement>('[data-key][aria-current=page]')
+    if (button) button.focus()
+    else focusContent()
   })
 }

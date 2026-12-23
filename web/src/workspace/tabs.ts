@@ -238,20 +238,27 @@ export function shownSession(
   return notHere && router !== null ? null : { machine, id }
 }
 
-/**
- * The conversations the parts show: each part's current tab, but the current part none while the
- * address has no tab, or may be another window's. On a narrow screen only the current part is there.
- */
+/** The parts on the page: on a narrow screen only the current one. */
+export const partsInView: ComputedRef<PartView[]> = computed(() =>
+  narrowScreen.value ? parts.value.filter((p) => p.id === currentPart.value) : parts.value,
+)
+
+/** The current tab of each part on the page; the current part has none while the address has none. */
+export function tabsInView(): Tab[] {
+  return partsInView.value.flatMap((p) => {
+    const tab = p.id === currentPart.value ? activeTab.value : p.active
+    return tab ? [tab] : []
+  })
+}
+
+/** The conversations the parts show: none in the current part while its tab may be another window's. */
 export function shownInParts(): (Tab & { kind: 'session' })[] {
-  const inView = parts.value.filter((p) => p.id === currentPart.value || !narrowScreen.value)
   // Without App nobody keeps the current tab in step with the address.
   if (router === null) return []
-  return inView.flatMap((p) => {
-    const isCurrent = p.id === currentPart.value
-    if (isCurrent && (waiting.value || stepping.value)) return []
-    const tab = isCurrent ? activeTab.value : p.active
-    return tab?.kind === 'session' ? [tab] : []
-  })
+  const unsettled = waiting.value || stepping.value ? activeTab.value : null
+  return tabsInView().filter((t) => t.kind === 'session' && t !== unsettled) as (Tab & {
+    kind: 'session'
+  })[]
 }
 
 /** Another machine that is known not to be there any more. */

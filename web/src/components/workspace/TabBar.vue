@@ -1,21 +1,21 @@
 <script setup lang="ts">
-// The tab bar above the main area on a wide screen (PRD-37): Show sidebar while the sidebar is
-// collapsed, the tabs (scrolled sideways when they do not fit; the current one is kept in view),
-// All tabs and Files. A tab clicked is the current one; its × or a middle click closes it, and a
-// tab dragged onto another takes that one's place. The focus on a closed tab goes to the tab
-// current after it.
+// The tab bar of one part of the main area on a wide screen (PRD-37, PRD-42): the part's tabs
+// (scrolled sideways when they do not fit; the current one is kept in view) and All tabs. The part
+// in the top left corner also has Show sidebar while the sidebar is collapsed, the one in the top
+// right corner Files. A tab clicked is the current one; its × or a middle click closes it, and a tab
+// dragged onto another takes that one's place. The focus on a closed tab goes to the tab current
+// after it.
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { isStuck } from '../../files/edit/tabEdits'
 import { kindOf, sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
-import { focusContent, rightPanel, toggleRightPanel } from '../../workspace/layout'
+import { focusContent, focusCurrentTab, rightPanel, toggleRightPanel } from '../../workspace/layout'
 import {
-  activeTab,
   closeTab,
-  currentPart,
   moveTab,
   openFile,
   openSession,
+  type PartView,
   tabKey,
   tabLabel,
   tabs,
@@ -26,12 +26,19 @@ import Icon from '../ui/Icon.vue'
 import StuckDot from './StuckDot.vue'
 import TabList from './TabList.vue'
 
-/** `detached`: in a window with nothing beside its tabs, which has no other bar when narrow. */
-defineProps<{ collapsed: boolean; detached?: boolean }>()
+const { part, active } = defineProps<{
+  part: PartView
+  /** The tab the part shows. */
+  active: Tab | null
+  /** The current part, told from the others by its color; not when there are no others. */
+  marked: boolean
+  showSidebar: boolean
+  files: boolean
+}>()
 const emit = defineEmits<{ showSidebar: [] }>()
 
 const strip = useTemplateRef<HTMLElement>('strip')
-const currentKey = computed(() => (activeTab.value ? tabKey(activeTab.value) : null))
+const currentKey = computed(() => (active ? tabKey(active) : null))
 
 function currentButton(): HTMLElement | null {
   return strip.value?.querySelector<HTMLElement>('[data-test=tab][aria-current=page]') ?? null
@@ -67,7 +74,8 @@ async function close(t: Tab, e: Event) {
   // It went with the tab, unless the user put it elsewhere while the tab was being saved.
   if (document.activeElement !== document.body) return
   if (tabs.value.length === 0) focusContent()
-  else (currentButton() ?? strip.value)?.focus()
+  else if (strip.value === null) focusCurrentTab()
+  else (currentButton() ?? strip.value).focus()
 }
 
 // The tab being dragged; kept here, as `dataTransfer` is not there everywhere.
@@ -80,7 +88,7 @@ function onDragStart(t: Tab, e: DragEvent) {
 }
 
 function onDrop(at: number) {
-  if (dragging.value !== null) moveTab(dragging.value, { part: currentPart.value, index: at })
+  if (dragging.value !== null) moveTab(dragging.value, { part: part.id, index: at })
   dragging.value = null
 }
 </script>
@@ -88,11 +96,11 @@ function onDrop(at: number) {
 <template>
   <div
     class="flex h-9 shrink-0 items-center border-b border-line"
-    :class="detached ? '' : 'max-md:hidden'"
+    :data-current-part="marked || undefined"
     data-test="tab-bar"
   >
     <button
-      v-if="collapsed && !detached"
+      v-if="showSidebar"
       type="button"
       class="mx-1 inline-grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-sunken hover:text-fg"
       :aria-label="texts.showSidebar"
@@ -109,10 +117,13 @@ function onDrop(at: number) {
       data-test="tab-strip"
     >
       <div
-        v-for="(t, i) in tabs"
+        v-for="(t, i) in part.tabs"
         :key="tabKey(t)"
         class="group flex shrink-0 items-center border-r border-line"
-        :class="currentKey === tabKey(t) ? 'bg-bg text-fg' : 'bg-sunken text-muted'"
+        :class="[
+          currentKey === tabKey(t) ? 'bg-bg text-fg' : 'bg-sunken text-muted',
+          marked && currentKey === tabKey(t) ? 'shadow-[inset_0_2px_0_var(--accent)]' : '',
+        ]"
         @dragover.prevent
         @drop.prevent="onDrop(i)"
       >
@@ -151,9 +162,9 @@ function onDrop(at: number) {
       </div>
     </div>
     <div class="flex shrink-0 items-center gap-0.5 px-1">
-      <TabList v-if="tabs.length > 0" variant="more" />
+      <TabList v-if="part.tabs.length > 0" variant="more" :tabs="part.tabs" :active="active" />
       <button
-        v-if="!detached"
+        v-if="files"
         type="button"
         class="inline-grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-sunken hover:text-fg"
         :class="rightPanel.open ? 'bg-sunken text-fg' : ''"

@@ -483,7 +483,7 @@ async function resume() {
     // On a wide screen the field to write in takes the focus (on a phone the keyboard would
     // cover the conversation).
     await nextTick()
-    if (at === shownKey.value && window.matchMedia('(min-width: 761px)').matches) {
+    if (at === shownKey.value && window.matchMedia('(min-width: 768px)').matches) {
       focusAfterWait()
     }
   } catch (e) {

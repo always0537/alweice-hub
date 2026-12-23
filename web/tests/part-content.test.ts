@@ -1,6 +1,6 @@
 // The content of the parts of the main area (PRD-42): each drawn from its tab, and several of them
-// on the page together without getting in each other's way. The app draws only the current one, so
-// a component of this file draws them all.
+// on the page together without getting in each other's way. A component of this file draws them all,
+// without the rest of the app (split-view.test.ts has that).
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { EditorView } from '@codemirror/view'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'

@@ -20,9 +20,8 @@ import LockScreen from './components/LockScreen.vue'
 import PasskeyUnlock from './components/PasskeyUnlock.vue'
 import Sidebar from './components/sidebar/Sidebar.vue'
 import NarrowBar from './components/workspace/NarrowBar.vue'
-import PartContent from './components/workspace/PartContent.vue'
+import PartsView from './components/workspace/PartsView.vue'
 import RightPanel from './components/workspace/RightPanel.vue'
-import TabBar from './components/workspace/TabBar.vue'
 import Btn from './components/ui/Btn.vue'
 import Toast from './components/ui/Toast.vue'
 import Tooltip from './components/ui/Tooltip.vue'
@@ -52,11 +51,10 @@ import { focusContent } from './workspace/layout'
 import { startSides } from './workspace/sides'
 import {
   activeTab,
-  currentPart,
-  parts,
   setCloseGuard,
   startTabs,
   tabKey,
+  tabsInView,
 } from './workspace/tabs'
 import { startRetarget } from './files/manage'
 import { startPathLinks } from './files/pathLinks'
@@ -78,19 +76,17 @@ function placeByState() {
 const locked = computed(() => session.phase === 'ready' && session.signedIn && lockState.locked)
 
 /**
- * Signed in, not locked and the core answering: the sidebar and the conversation area. They also
- * stay while the core cannot be reached and the current tab is a file being edited, which says so
- * itself and can be typed into (PRD-40 decision 19).
+ * Signed in, not locked and the core answering: the sidebar and the main area. They also stay while
+ * the core cannot be reached and a part on the page shows a file being edited, which says so itself
+ * and can be typed into (PRD-40 decision 19).
  */
 const workspace = computed(
   () =>
-    (session.phase === 'ready' || (session.phase === 'unreachable' && hasText(activeTab.value))) &&
+    (session.phase === 'ready' || (session.phase === 'unreachable' && tabsInView().some(hasText))) &&
     session.signedIn &&
     !lockState.locked &&
     route.path !== '/login',
 )
-
-const part = computed(() => parts.value.find((p) => p.id === currentPart.value)!)
 
 // "That conversation no longer exists." (gone.ts) until the address moves on; the tabs and the
 // address follow each other, and a conversation gone closes, also while locked
@@ -198,23 +194,21 @@ onMounted(async () => {
 
     <main class="flex min-h-0 min-w-0 flex-col">
       <p
-        v-if="eventsState.reconnecting && !localUpdateState.waiting && !saysNoHub(activeTab)"
+        v-if="eventsState.reconnecting && !localUpdateState.waiting && !tabsInView().some(saysNoHub)"
         role="status"
         class="shrink-0 border-b border-error-border bg-error-tint px-4 py-1.5 text-center text-[13px] text-error"
         data-test="reconnecting"
       >
         {{ texts.connectionLost }}
       </p>
-      <!-- One of the two shows: the tab bar on a wide screen, the narrow bar otherwise. The
-           narrow bar comes last, right above the content: its rename error sits between. A
-           detached window has the tab bar, however narrow it is. -->
-      <TabBar
+      <!-- Only on a narrow screen, where the parts have no tab bars; a detached window has those,
+           however narrow it is. -->
+      <NarrowBar v-if="sides" />
+      <PartsView
         :collapsed="sides?.collapsed ?? false"
         :detached="!sides"
         @show-sidebar="sides && (sides.collapsed = false)"
       />
-      <NarrowBar v-if="sides" />
-      <PartContent :part="part" current />
     </main>
     <RightPanel v-if="sides" />
 

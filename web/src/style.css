@@ -4,12 +4,12 @@
    window's (PRD-42; PartContent.vue is the container). The same width as PART_WIDE_MIN in
    src/workspace/layout.ts: change both. */
 @custom-variant part-narrow {
-  @container part (width < 761px) {
+  @container part (width < 768px) {
     @slot;
   }
 }
 @custom-variant part-wide {
-  @container part (width >= 761px) {
+  @container part (width >= 768px) {
     @slot;
   }
 }
@@ -167,8 +167,9 @@
   --shadow-*: initial;
   --breakpoint-*: initial;
 
-  /* md: sidebar stays visible; lg: room for a right panel */
-  --breakpoint-md: 761px;
+  /* md: sidebar stays visible (one more than NARROW_MAX in src/workspace/layout.ts: change both);
+     lg: room for a right panel */
+  --breakpoint-md: 768px;
   --breakpoint-lg: 1101px;
 
   --font-sans: 'IBM Plex Sans', 'PingFang TC', 'Microsoft JhengHei', system-ui, sans-serif;
