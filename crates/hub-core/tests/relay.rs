@@ -104,6 +104,14 @@ enum End {
 /// how it ends.
 type Script = Arc<dyn Fn(usize) -> (Vec<Value>, End) + Send + Sync>;
 
+/// When a fake remote sends what comes after its first message (`hello`).
+#[derive(Clone, Copy, PartialEq)]
+enum Rest {
+    AtOnce,
+    /// Once `GET /api/sessions` was read.
+    AfterARead,
+}
+
 #[derive(Default)]
 struct Noted {
     /// The query of each event socket opened.
@@ -142,15 +150,20 @@ fn remote_event(seq: u64, kind: &str) -> Value {
 }
 
 fn fake_events(c: &TestCore, script: Script) -> FakeEvents {
+    fake_events_sending(c, script, Rest::AtOnce)
+}
+
+fn fake_events_sending(c: &TestCore, script: Script, rest: Rest) -> FakeEvents {
     let noted: Arc<Mutex<Noted>> = Arc::default();
+    let (list_read, mut was_read) = tokio::sync::watch::channel(false);
     let state = (noted.clone(), script);
     let app = axum::Router::new()
         .route(
             "/api/events",
             get(
-                |State((noted, script)): State<(Arc<Mutex<Noted>>, Script)>,
-                 RawQuery(query): RawQuery,
-                 upgrade: WebSocketUpgrade| async move {
+                move |State((noted, script)): State<(Arc<Mutex<Noted>>, Script)>,
+                      RawQuery(query): RawQuery,
+                      upgrade: WebSocketUpgrade| async move {
                     let n = {
                         let mut noted = noted.lock().unwrap();
                         noted.queries.push(query.unwrap_or_default());
@@ -158,7 +171,10 @@ fn fake_events(c: &TestCore, script: Script) -> FakeEvents {
                     };
                     let (messages, end) = script(n);
                     upgrade.on_upgrade(move |mut socket| async move {
-                        for m in messages {
+                        for (i, m) in messages.into_iter().enumerate() {
+                            if i == 1 && rest == Rest::AfterARead {
+                                let _ = was_read.wait_for(|read| *read).await;
+                            }
                             if socket
                                 .send(Message::Text(m.to_string().into()))
                                 .await
@@ -184,8 +200,9 @@ fn fake_events(c: &TestCore, script: Script) -> FakeEvents {
         .route(
             "/api/sessions",
             get(
-                |State((noted, _)): State<(Arc<Mutex<Noted>>, Script)>| async move {
+                move |State((noted, _)): State<(Arc<Mutex<Noted>>, Script)>| async move {
                     noted.lock().unwrap().lists += 1;
+                    list_read.send_replace(true);
                     axum::Json(json!({"sessions": [], "seq": 0, "run": "R"})).into_response()
                 },
             ),
@@ -205,7 +222,9 @@ fn fake_events(c: &TestCore, script: Script) -> FakeEvents {
 #[test]
 fn a_burst_of_list_changes_is_read_at_most_every_two_seconds() {
     let a = TestCore::start(&[]);
-    let fake = fake_events(
+    // The changes wait for the read on connecting to have begun: any that came before it would be
+    // in what it reads, and no second read would be due.
+    let fake = fake_events_sending(
         &a,
         Arc::new(|_| {
             let mut messages = vec![hello("R1")];
@@ -213,6 +232,7 @@ fn a_burst_of_list_changes_is_read_at_most_every_two_seconds() {
             messages.push(remote_event(11, "session.text"));
             (messages, End::Open)
         }),
+        Rest::AfterARead,
     );
     connect_route(&a, "m1", route_to(fake.port, "t"));
     eventually(Duration::from_secs(5), "the first read", || {
