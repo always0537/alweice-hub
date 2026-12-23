@@ -253,7 +253,9 @@ async function load(c: Ctx, { path = '/', signedIn = true, setup }: Opening) {
   return run(async () => {
     const identity = await import('../src/windows/me')
     const messages = await import('../src/windows/messages')
+    const records = await import('../src/windows/records')
     const tabs = await import('../src/workspace/tabs')
+    const machines = await import('../src/machines')
     const drafts = await import('../src/files/edit/drafts')
     const { session } = await import('../src/session')
     const { makeRouter } = await import('../src/router')
@@ -267,6 +269,7 @@ async function load(c: Ctx, { path = '/', signedIn = true, setup }: Opening) {
     identity.decideMe()
     scope.run(() => tabs.startTabs(router))
     setup?.(tabs)
+    void records.startRecords()
     await arrive()
 
     const stop = () => {
@@ -274,6 +277,7 @@ async function load(c: Ctx, { path = '/', signedIn = true, setup }: Opening) {
       c.events = new EventTarget()
       scope.stop()
       messages.stopMessages()
+      records.stopRecords()
       drafts.resetDrafts()
     }
     const page = { stop }
@@ -287,6 +291,8 @@ async function load(c: Ctx, { path = '/', signedIn = true, setup }: Opening) {
     return {
       ...identity,
       ...messages,
+      ...records,
+      machinesState: machines.machinesState,
       ...tabs,
       startEdits: drafts.startEdits,
       ctx: c,
@@ -303,6 +309,11 @@ async function load(c: Ctx, { path = '/', signedIn = true, setup }: Opening) {
       /** `<group>.<id>` */
       get self() {
         return `${identity.me.value!.group}.${identity.me.value!.id}`
+      },
+      /** Its record, as it is kept. */
+      get record() {
+        const { group, id } = identity.me.value!
+        return JSON.parse(shared.getItem(`alweice-hub-win.${group}.${id}`) ?? 'null')
       },
       /** The ids and paths of its tabs. */
       get shown() {

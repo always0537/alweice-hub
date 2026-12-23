@@ -12,6 +12,7 @@ import { registerServiceWorker, startSwBridge } from './swBridge'
 import { texts } from './texts'
 import { initTheme } from './theme'
 import { decideMe } from './windows/me'
+import { startRecords } from './windows/records'
 import './style.css'
 
 document.title = texts.appName
@@ -24,3 +25,4 @@ startSeenReporter()
 startSwBridge(router)
 startLockWatch()
 createApp(App).use(router).mount('#app')
+void startRecords()

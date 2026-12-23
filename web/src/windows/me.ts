@@ -14,6 +14,7 @@ import { touchPrimary } from '../touch'
 import { renameWindow, setTabsStart, TABS_KEY } from '../workspace/tabs'
 import { randomId } from './ask'
 import { isTaken, loadedNow, startMessages } from './messages'
+import { dropRecord, readRecord } from './records'
 
 /** The id of a main window is `main`. */
 export interface Me {
@@ -60,6 +61,10 @@ function be(next: Me): void {
 
 const newMain = (): Me => ({ group: randomId(), id: 'main', main: true })
 
+let left: number | null = null
+/** When this window's page was left the last time, as its record said when this one was loaded. */
+export const leftBefore = (): number | null => left
+
 /** Before the router is made, and only once: which window this is, and where its tabs start. */
 export function decideMe(): void {
   if (touchPrimary()) {
@@ -77,8 +82,12 @@ export function decideMe(): void {
     settle()
     return
   }
+  const record = readRecord(found.id)
+  left = record?.left ?? null
   // Tabs kept by another window came with the copy: not this one's.
-  setTabsStart(keeper === self ? { window: self } : { window: self, layout: null })
+  setTabsStart(
+    keeper === self ? { window: self } : { window: self, layout: record?.layout ?? null },
+  )
   void isTaken(loadedNow()).then((taken) => {
     if (taken) becomeMain(false)
     settle()
@@ -87,10 +96,12 @@ export function decideMe(): void {
 
 /**
  * This window is a new main window in a group of its own from now on, with its tabs or, without
- * `keepTabs`, only the one its address stands for.
+ * `keepTabs`, only the one its address stands for: the others are of the window this is a copy of,
+ * and so is the record.
  */
 export function becomeMain(keepTabs: boolean): void {
   if (me.value === null) return
+  if (keepTabs) dropRecord(me.value.id)
   be(newMain())
   renameWindow(asText(me.value), keepTabs)
 }

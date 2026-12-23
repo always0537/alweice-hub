@@ -1,6 +1,7 @@
 // What the Hub windows of one browser know of each other (PRD-42): which window each is, the
 // records of their tabs, where a new one starts, and signing out.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Layout, Tab } from '../src/workspace/tabs'
 import { arrive as arriveKept, fakeBrowser, keep, kept } from './edit-windows-helpers'
 import { FakeBroadcastChannel, setTouchPrimary, useFakeCore } from './harness'
 import {
@@ -173,6 +174,154 @@ describe('a window that was duplicated', () => {
     const again = await one.reload()
     expect(again.self).toBe(one.self)
     expect(again.shown).toEqual(['S1'])
+  })
+})
+
+describe('the record of a window', () => {
+  const key = (id: string, group = G) => `alweice-hub-win.${group}.${id}`
+  const layoutOf = (...tabs: Tab[]): Layout => ({
+    root: { kind: 'part', id: 'a1', tabs, active: null },
+    current: 'a1',
+  })
+  const record = (...tabs: Tab[]) => ({ v: 1 as const, layout: layoutOf(...tabs), bounds: null, at: 1 })
+  const put = (id: string, r: unknown, group = G) => shared.setItem(key(id, group), JSON.stringify(r))
+  const main = () => openWindow({ name: `alweice.${G}.main` })
+
+  it('follows its tabs, its place and its page', async () => {
+    const w = await main()
+    const at = Date.now()
+    expect(w.record).toEqual({
+      v: 1,
+      layout: w.layout.value,
+      bounds: { x: 10, y: 20, width: 1280, height: 720 },
+      at,
+    })
+    await wait(100)
+    await opened(w, 'S1')
+    expect(w.record).toMatchObject({ layout: w.layout.value, at: at + 100 })
+    expect(w.groupRecords().get('main')).toEqual(w.record)
+
+    for (const [event, screenX] of [['resize', 30], ['blur', 40]] as const) {
+      w.ctx.bounds.screenX = screenX
+      await w.fire(event)
+      expect(w.record.bounds.x).toBe(screenX)
+    }
+    w.ctx.bounds.screenX = 50
+    await wait(2000)
+    expect(w.record.bounds.x).toBe(50)
+    const { at: before } = w.record
+    await wait(4000)
+    expect(w.record.at).toBe(before)
+
+    w.ctx.bounds.screenX = 60
+    await w.fire('pagehide')
+    expect(w.record).toMatchObject({ left: Date.now(), bounds: { x: 60 } })
+    // Kept by the browser and shown again as it was.
+    await w.fire('pageshow', { persisted: true })
+    expect(w.record.left).toBeUndefined()
+    await wait(50)
+    const again = await w.reload()
+    expect(again.leftBefore()).toBe(Date.now() - 200)
+    expect(again.record.left).toBeUndefined()
+    expect(again.record.layout).toEqual(again.layout.value)
+  })
+
+  it('keeps what another window put there for it to ask for', async () => {
+    const want = { from: 'main', key: 'k', tab: conversation('S1'), nonce: 'n' }
+    put(ID, { ...record(), want, waiting: true })
+    const w = await openWindow({ name: `alweice.${G}.${ID}`, path: '/sessions/S2' })
+    expect(w.record).toMatchObject({ want, layout: w.layout.value })
+    expect(w.record.waiting).toBeUndefined()
+    expect(w.myWant()).toEqual(want)
+    await w.go(w.clearWant)
+    expect(w.myWant()).toBeNull()
+    expect(w.record.want).toBeUndefined()
+  })
+
+  it('is written again when another window took it away', async () => {
+    const w = await main()
+    shared.removeItem(key('main'))
+    await wait(2000)
+    expect(w.record).not.toBeNull()
+  })
+
+  it("is where a detached window starts from without tabs of its own", async () => {
+    put(ID, record(conversation('S1')))
+    const other = { 'alweice-hub-tabs': JSON.stringify({ v: 2, layout: layoutOf(), window: `${G}.main` }) }
+    const w = await openWindow({ name: `alweice.${G}.${ID}`, storage: other })
+    expect(w.shown).toEqual(['S1'])
+    put(ID, { ...record(conversation('S3')), v: 2 })
+    localStorage.setItem('alweice-hub-tabs-last', JSON.stringify({ tabs: [conversation('S9')] }))
+    const bare = await openWindow({ name: `alweice.${G}.${'d'.repeat(32)}`, path: '/sessions/S2' })
+    expect(bare.shown).toEqual(['S2'])
+  })
+
+  it("is not the duplicated window's to write", async () => {
+    const one = await main()
+    await opened(one, 'S1')
+    const before = one.record
+    const two = await openWindow({ storage: one.storage })
+    expect(one.record).toEqual(before)
+    expect(two.record.layout).toEqual(two.layout.value)
+  })
+
+  it('tells which other window has a tab', async () => {
+    const w = await main()
+    await opened(w, 'S1')
+    const of = (tab: Tab) => w.run(() => w.whereIs(w.tabKey(tab)))
+    put(ID, record(conversation('S2'), file('C:\\Work\\A.txt')))
+    put('c'.repeat(32), { ...record(conversation('S3')), waiting: true })
+    put(ID, record(conversation('S4')), 'e'.repeat(32))
+    expect(of(conversation('S2'))).toBe(ID)
+    for (const id of ['S1', 'S3', 'S4', 'S5']) expect(of(conversation(id))).toBeNull()
+    expect(of(file('C:\\Work\\A.txt'))).toBe(ID)
+    w.machinesState.localOs = 'windows'
+    expect(of(file('c:/work/a.TXT'))).toBe(ID)
+    w.machinesState.localOs = 'linux'
+    expect(of(file('c:/work/a.TXT'))).toBeNull()
+  })
+
+  it('that cannot be read is not there', async () => {
+    const w = await main()
+    const bad = [{ ...record(), v: 2 }, { ...record(), layout: { root: 1 } }, { ...record(), at: 'x' }]
+    bad.forEach((r, i) => put(String(i).repeat(32), r))
+    shared.setItem(key('9'.repeat(32)), '{not json')
+    put(ID, { ...record(), bounds: { x: 1 }, left: 'x', want: { from: 1 } })
+    const found = w.groupRecords()
+    expect([...found.keys()]).toEqual(['main', ID])
+    expect(found.get(ID)).toEqual(record())
+  })
+
+  it('that changes is heard of in its group only', async () => {
+    const w = await main()
+    const fn = vi.fn()
+    const stop = w.run(() => w.onRecords(fn))
+    put(ID, record(), 'e'.repeat(32))
+    shared.setItem('alweice-hub-sidebar', '{}')
+    expect(fn).not.toHaveBeenCalled()
+    put(ID, record())
+    shared.removeItem(key(ID))
+    expect(fn).toHaveBeenCalledTimes(2)
+    w.run(stop)
+    put(ID, record())
+    expect(fn).toHaveBeenCalledTimes(2)
+  })
+
+  it('that cannot be written leaves the window as it is', async () => {
+    shared.refuses = true
+    const w = await openWindow()
+    await opened(w, 'S1')
+    await w.fire('pagehide')
+    await w.fire('pageshow', { persisted: true })
+    await wait(3000)
+    w.run(() => {
+      w.dropRecord(ID)
+      w.putRecord(ID, record())
+      expect(w.whereIs(w.tabKey(conversation('S1')))).toBeNull()
+      expect(w.groupRecords().size).toBe(0)
+    })
+    expect(w.shown).toEqual(['S1'])
+    expect((await w.reload()).shown).toEqual(['S1'])
   })
 })
 
