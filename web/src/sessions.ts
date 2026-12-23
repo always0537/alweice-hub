@@ -738,7 +738,6 @@ const shownRef = shallowRef<readonly Shown[]>([])
  */
 export const shownSessions: Readonly<Ref<readonly Shown[]>> = shownRef
 
-/** Whether conversation `id` of machine `m` is among `shownSessions`. */
 export function isShown(m: MachineId, id: string): boolean {
   return shownRef.value.some((s) => s.machine === m && s.id === id)
 }

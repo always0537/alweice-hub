@@ -49,7 +49,10 @@ const atTop = (scroller: Locator, selector: string) =>
     return { text: shown.textContent!.trim().slice(0, 12), top: shown.getBoundingClientRect().top - top }
   }, selector)
 
-/** Until what follows from the last change is drawn. */
+/**
+ * Until what follows from the last change is drawn. Nothing on the page says so, and trying again
+ * until the place is right could pass before the new width is there.
+ */
 const settled = (page: Page) =>
   page.evaluate(
     () =>
