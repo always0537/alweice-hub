@@ -7,9 +7,28 @@
 // so loads no frame of theirs again.
 //
 // The part used last is the current one: pressed or focused anywhere in it.
+//
+// A tab dragged over the content of a part goes in a new part on the side it is near, or in this
+// part from the middle; where the tab will be is in color meanwhile.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { focusCurrentTab, narrowScreen } from '../../workspace/layout'
-import { type PartId, type Rect, rectsOf, type Size } from '../../workspace/parts'
+import { touchPrimary } from '../../touch'
+import {
+  canSplit,
+  type PartId,
+  type Rect,
+  rectsOf,
+  sideAt,
+  type Size,
+} from '../../workspace/parts'
+import {
+  draggedTab,
+  dragTabOut,
+  dragTabOver,
+  dropTab,
+  dropTarget,
+  partsCovered,
+} from '../../workspace/tabDrag'
 import {
   activeTab,
   currentPart,
@@ -17,6 +36,8 @@ import {
   parts,
   partsInView,
   type PartView,
+  rectAfterMove,
+  type Target,
   usePart,
 } from '../../workspace/tabs'
 import PartContent from './PartContent.vue'
@@ -97,6 +118,26 @@ onBeforeUnmount(() => {
   window.removeEventListener('focus', onWindowFocus)
 })
 
+/** Where a tab dropped on the content of part `id` goes. */
+function targetOf(e: DragEvent, id: PartId): Target {
+  const area = (e.currentTarget as HTMLElement).getBoundingClientRect()
+  const side = narrowScreen.value ? null : sideAt(area, e.clientX, e.clientY)
+  return side && canSplit(placed.value.parts.get(id)!, side) ? { part: id, side } : { part: id }
+}
+function onDragOver(e: DragEvent, id: PartId) {
+  if (!touchPrimary()) dragTabOver(e, targetOf(e, id))
+}
+function onDrop(e: DragEvent, id: PartId) {
+  if (!touchPrimary()) dropTab(e, targetOf(e, id))
+}
+/** Where the tab dragged would be; on a tab bar the bar tells. */
+const dropRect = computed(() => {
+  const to = dropTarget.value
+  if (to === null || size.value === null || ('index' in to && to.index !== undefined)) return null
+  if (narrowScreen.value) return { x: 0, y: 0, ...size.value }
+  return rectAfterMove(draggedTab.value, to, size.value)
+})
+
 // The focus in a part that goes, for whatever reason, does not go with it. Seen before the page is
 // updated: after it nothing tells where the focus was.
 watch(
@@ -132,7 +173,16 @@ watch(
         :files="!detached && p.id === corners.right"
         @show-sidebar="emit('showSidebar')"
       />
-      <PartContent :part="p" :current="isCurrent(p)" />
+      <div
+        class="relative flex min-h-0 min-w-0 flex-1 flex-col"
+        data-test="part-area"
+        @dragover="onDragOver($event, p.id)"
+        @dragleave="dragTabOut($event, p.id)"
+        @drop="onDrop($event, p.id)"
+      >
+        <PartContent :part="p" :current="isCurrent(p)" />
+        <div v-if="partsCovered" class="absolute inset-0 z-20" data-test="part-cover" />
+      </div>
     </div>
     <template v-if="several && size && !narrowScreen">
       <PartDivider
@@ -143,5 +193,11 @@ watch(
         :style="px(d.rect)"
       />
     </template>
+    <div
+      v-if="dropRect"
+      class="pointer-events-none absolute z-30 border-2 border-accent bg-accent-tint"
+      :style="px(dropRect)"
+      data-test="drop-mark"
+    />
   </div>
 </template>

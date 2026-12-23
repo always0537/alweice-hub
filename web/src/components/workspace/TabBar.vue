@@ -2,17 +2,26 @@
 // The tab bar of one part of the main area on a wide screen (PRD-37, PRD-42): the part's tabs
 // (scrolled sideways when they do not fit; the current one is kept in view) and All tabs. The part
 // in the top left corner also has Show sidebar while the sidebar is collapsed, the one in the top
-// right corner Files. A tab clicked is the current one; its × or a middle click closes it, and a tab
-// dragged onto another takes that one's place. The focus on a closed tab goes to the tab current
-// after it.
-import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
+// right corner Files. A tab clicked is the current one; its × or a middle click closes it. A tab
+// dragged onto another, of this part or another one, takes that one's place, and goes last anywhere
+// else on the bar (workspace/tabDrag.ts). The focus on a closed tab goes to the tab current after it.
+import { computed, nextTick, useTemplateRef, watch } from 'vue'
 import { isStuck } from '../../files/edit/tabEdits'
 import { kindOf, sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
+import { touchPrimary } from '../../touch'
 import { focusContent, focusCurrentTab, rightPanel, toggleRightPanel } from '../../workspace/layout'
 import {
+  dragTabOut,
+  dragTabOver,
+  dropTab,
+  dropTarget,
+  endTabDrag,
+  startTabDrag,
+  tabMenu,
+} from '../../workspace/tabDrag'
+import {
   closeTab,
-  moveTab,
   openFile,
   openSession,
   type PartView,
@@ -78,26 +87,36 @@ async function close(t: Tab, e: Event) {
   else (currentButton() ?? strip.value).focus()
 }
 
-// The tab being dragged; kept here, as `dataTransfer` is not there everywhere.
-const dragging = ref<string | null>(null)
+/** The place in the bar a tab dragged would take. */
+const dropAt = computed(() => {
+  const to = dropTarget.value
+  return to?.part === part.id && 'index' in to ? to.index : undefined
+})
+const at = (index: number) => ({ part: part.id, index })
 
-function onDragStart(t: Tab, e: DragEvent) {
-  dragging.value = tabKey(t)
-  // Firefox starts a drag only with some data set.
-  e.dataTransfer?.setData('text/plain', '')
+function openMenu(t: Tab, e: MouseEvent) {
+  if (touchPrimary()) return
+  e.preventDefault()
+  tabMenu.value = { key: tabKey(t), x: e.clientX, y: e.clientY }
 }
-
-function onDrop(at: number) {
-  if (dragging.value !== null) moveTab(dragging.value, { part: part.id, index: at })
-  dragging.value = null
+function onKey(t: Tab, e: KeyboardEvent) {
+  if (e.key !== 'ContextMenu' && !(e.key === 'F10' && e.shiftKey)) return
+  if (touchPrimary()) return
+  e.preventDefault()
+  const { left, bottom } = (e.currentTarget as HTMLElement).getBoundingClientRect()
+  tabMenu.value = { key: tabKey(t), x: left, y: bottom }
 }
 </script>
 
 <template>
   <div
     class="flex h-9 shrink-0 items-center border-b border-line"
+    :class="dropAt === part.tabs.length ? 'bg-accent-tint' : ''"
     :data-current-part="marked || undefined"
     data-test="tab-bar"
+    @dragover="dragTabOver($event, at(part.tabs.length))"
+    @dragleave="dragTabOut($event, part.id)"
+    @drop="dropTab($event, at(part.tabs.length))"
   >
     <button
       v-if="showSidebar"
@@ -121,11 +140,13 @@ function onDrop(at: number) {
         :key="tabKey(t)"
         class="group flex shrink-0 items-center border-r border-line"
         :class="[
-          currentKey === tabKey(t) ? 'bg-bg text-fg' : 'bg-sunken text-muted',
+          currentKey === tabKey(t) ? 'text-fg' : 'text-muted',
+          dropAt === i ? 'bg-accent-tint' : currentKey === tabKey(t) ? 'bg-bg' : 'bg-sunken',
           marked && currentKey === tabKey(t) ? 'shadow-[inset_0_2px_0_var(--accent)]' : '',
         ]"
-        @dragover.prevent
-        @drop.prevent="onDrop(i)"
+        @dragover.stop="dragTabOver($event, at(i))"
+        @drop.stop="dropTab($event, at(i))"
+        @contextmenu="openMenu(t, $event)"
       >
         <button
           type="button"
@@ -138,8 +159,9 @@ function onDrop(at: number) {
           @click="go(t)"
           @mousedown.middle.prevent
           @auxclick.middle.prevent="close(t, $event)"
-          @dragstart="onDragStart(t, $event)"
-          @dragend="dragging = null"
+          @keydown="onKey(t, $event)"
+          @dragstart="startTabDrag($event, tabKey(t))"
+          @dragend="endTabDrag"
         >
           <AgentLogo v-if="t.kind === 'session'" :kind="kindOfTab(t)" />
           <Icon v-else name="file" :size="14" />

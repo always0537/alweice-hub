@@ -77,6 +77,8 @@ import {
   partsIn,
   partWith,
   readLayout,
+  type Rect,
+  rectsOf,
   type Side,
   type Size,
   tabKey,
@@ -364,6 +366,7 @@ function put(next: Layout): void {
   state.value = next
 }
 
+const nextId = (): PartId => `a${lastId + 1}`
 const newId = (): PartId => `a${++lastId}`
 
 /** The part used last of `ids`. */
@@ -709,32 +712,52 @@ export function insertTab(tab: Tab, to: Target | null): void {
   decided()
 }
 
+/** `l` with the tab moved, in a part `made` when a new one is made; `l` when nothing changes. */
+function withTabMoved(l: Layout, key: string, to: Target, made: PartId): Layout {
+  const from = partWith(l.root, key)
+  const target = partOf(l, to.part)
+  if (!from || !target) return l
+  const tab = from.tabs.find((t) => tabKey(t) === key)!
+  if ('side' in to) {
+    if (from === target && from.tabs.length === 1) return l
+    return withPart(withoutTab(l, key, latest), tab, target.id, to.side, made)
+  }
+  if (from !== target) {
+    const index = to.index ?? besideCurrent(target)
+    return withTab(withoutTab(l, key, latest), tab, target.id, index)
+  }
+  if (to.index === undefined && from.active === key) return l
+  const rest = from.tabs.filter((t) => t !== tab)
+  const at = to.index ?? rest.findIndex((t) => tabKey(t) === from.active) + 1
+  const index = Math.max(0, Math.min(at, rest.length))
+  const moved = [...rest.slice(0, index), tab, ...rest.slice(index)]
+  return changeParts(l, (p) => (p === from ? { ...p, tabs: moved } : p))
+}
+
 /**
  * Moves the tab. Within its part the current tab stays; elsewhere it is the current one of the
  * part it goes to, and that part the current one.
  */
 export function moveTab(key: string, to: Target): void {
   const l = state.value
-  const from = partWith(l.root, key)
-  const target = partOf(l, to.part)
-  if (!from || !target) return
-  const tab = from.tabs.find((t) => tabKey(t) === key)!
-  if ('side' in to) {
-    if (from === target && from.tabs.length === 1) return
-    show(withPart(withoutTab(l, key, latest), tab, target.id, to.side, newId()))
-    return
-  }
-  if (from !== target) {
-    const index = to.index ?? besideCurrent(target)
-    show(withTab(withoutTab(l, key, latest), tab, target.id, index))
-    return
-  }
-  if (to.index === undefined && from.active === key) return
-  const rest = from.tabs.filter((t) => t !== tab)
-  const at = to.index ?? rest.findIndex((t) => tabKey(t) === from.active) + 1
-  const index = Math.max(0, Math.min(at, rest.length))
-  const moved = [...rest.slice(0, index), tab, ...rest.slice(index)]
-  put(changeParts(l, (p) => (p === from ? { ...p, tabs: moved } : p)))
+  const next = withTabMoved(l, key, to, nextId())
+  if (next === l) return
+  if ('side' in to || partWith(l.root, key)!.id !== to.part) show(next)
+  else put(next)
+}
+
+/**
+ * Where the part a tab goes to is once it was moved there, in a main area of `size`; `null`: a tab
+ * this window does not have.
+ */
+export function rectAfterMove(key: string | null, to: Target, size: Size): Rect | null {
+  const l = state.value
+  const made = nextId()
+  let next = l
+  if (key !== null) next = withTabMoved(l, key, to, made)
+  else if ('side' in to) next = withPart(l, sessionTab('local', ''), to.part, to.side, made)
+  const { parts: rects } = rectsOf(next.root, size)
+  return rects.get(made) ?? rects.get(to.part) ?? null
 }
 
 /** Puts `next` in place of everything, as a `layout` kept from before. */
