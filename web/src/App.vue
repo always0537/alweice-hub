@@ -45,6 +45,7 @@ import { lockState } from './lock'
 import { connectAgain, resetNotifications } from './notifications'
 import { session } from './session'
 import { watchSignIn } from './sessions'
+import { resetSignIns } from './signIns'
 import { loadState } from './state'
 import { texts } from './texts'
 import { closeDialog, setDrawer, setRightDrawer, ui } from './ui'
@@ -155,11 +156,14 @@ watch(
   },
   { immediate: true },
 )
-// Signing out (also from the lock screen) forgets what this page knew about notifications.
+// Signing out (also from the lock screen) forgets what this page knew about notifications, and the
+// sign-ins to the agents' accounts, which locking must keep.
 watch(
   () => session.signedIn,
   (signedIn) => {
-    if (!signedIn) resetNotifications()
+    if (signedIn) return
+    resetNotifications()
+    resetSignIns()
   },
 )
 onMounted(async () => {

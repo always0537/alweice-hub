@@ -15,6 +15,7 @@ import { stopWaiting } from '../src/localUpdate'
 import { resetLock } from '../src/lock'
 import { resetNotifications } from '../src/notifications'
 import { resetSessions } from '../src/sessions'
+import { resetSignIns } from '../src/signIns'
 import { resetDrafts } from '../src/files/edit/drafts'
 import { resetEdits } from '../src/files/edit/edits'
 import { resetTransfers } from '../src/files/transfers'
@@ -620,6 +621,7 @@ export function useFakeCore() {
     resetSessions()
     resetLock()
     resetNotifications()
+    resetSignIns()
     // The wait for this computer's Hub and the notice it leaves (PRD-35).
     stopWaiting()
     hideToast()
