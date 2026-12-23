@@ -21,6 +21,7 @@ pub mod quota;
 pub mod registry;
 mod scan;
 pub mod session;
+pub mod sign_in;
 
 pub use error::{AgentError, ErrorClass};
 pub use scan::{Candidate, FoundCli, ScanResult, candidates, scan, version_from_line};

@@ -129,7 +129,7 @@ const BEL: char = '\u{7}';
 
 /// Step 1 of [`mask`]: ANSI escape sequences (CSI, OSC, DCS/SOS/PM/APC, two-character ones,
 /// and an unfinished one at the end) and then control characters other than `\t`, `\n`, `\r`.
-fn strip_controls(text: &str) -> String {
+pub(crate) fn strip_controls(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
