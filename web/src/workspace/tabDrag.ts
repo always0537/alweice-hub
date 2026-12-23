@@ -22,7 +22,10 @@ export function setTabDragHooks(h: TabDragHooks | null): void {
   hooks = h
 }
 
-/** The tab whose menu was asked for, and where on the page. */
+/**
+ * The tab whose menu was asked for, and where on the page. The browser's own menu is kept away, as
+ * it would lie over this one; nothing draws this one yet (PRD42-S6a does).
+ */
 export const tabMenu: Ref<{ key: string; x: number; y: number } | null> = ref(null)
 
 const source = shallowRef<string | null>(null)

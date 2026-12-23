@@ -417,10 +417,17 @@ type How = 'push' | 'replace'
 /**
  * `how` the address follows, when it is not to be told from what changed. `picked`: a tab was
  * asked for by name, so the address is tried again also when that tab was the current one already.
- * `back`: where to go back to when the core cannot be reached for the address.
+ * `back`: where to go back to when the core cannot be reached for the address. `after`: what the
+ * address waits for.
  */
-type Showing = { how?: How; picked?: boolean; focus?: boolean; back?: Back }
-type Following = Pick<Showing, 'focus' | 'back'> & { notice?: boolean }
+type Showing = {
+  how?: How
+  picked?: boolean
+  focus?: boolean
+  back?: Back
+  after?: Promise<void>
+}
+type Following = Pick<Showing, 'focus' | 'back' | 'after'> & { notice?: boolean }
 
 /** Whether `route` is `target`, whatever else its query holds. */
 const isAt = (route: RouteLocationNormalizedLoaded, target: { path: string; query: object }) =>
@@ -433,10 +440,14 @@ const isAt = (route: RouteLocationNormalizedLoaded, target: { path: string; quer
  */
 async function follow(
   how: How,
-  { notice = false, focus = false, back }: Following = {},
+  { notice = false, focus = false, back, after }: Following = {},
 ): Promise<void> {
   const mine = ++turn
   leaving = undefined
+  if (after) {
+    await after
+    if (mine !== turn) return
+  }
   const r = router
   if (r === null) return
   const tab = activeTab.value
@@ -487,7 +498,7 @@ function stopStepping(): void {
 }
 
 /** Shows what `next` has current, and the address follows. */
-function show(next: Layout, { how, picked = false, focus = false, back }: Showing = {}): void {
+function show(next: Layout, { how, picked = false, focus = false, back, after }: Showing = {}): void {
   const before = state.value
   const was = activeTab.value
   const partWas = partOf(before, next.current)
@@ -498,13 +509,16 @@ function show(next: Layout, { how, picked = false, focus = false, back }: Showin
   const samePart =
     partWas !== undefined &&
     (before.current === next.current || partWas.active !== partOf(next, next.current)?.active)
-  void follow(how ?? (samePart ? 'push' : 'replace'), { focus, back })
+  void follow(how ?? (samePart ? 'push' : 'replace'), { focus, back, after })
 }
 
-/** The user is using part `id`. */
-export function usePart(id: PartId): void {
+/**
+ * The user is using part `id`. The address waits for `after`, and for nothing once another tab is
+ * gone to meanwhile: then it never was the one of this part's current tab.
+ */
+export function usePart(id: PartId, after?: Promise<void>): void {
   if (id === state.value.current || !partOf(state.value, id)) return
-  show({ ...state.value, current: id })
+  show({ ...state.value, current: id }, { after })
 }
 
 /** Makes the tab the current one of its part, and that part the current one. */

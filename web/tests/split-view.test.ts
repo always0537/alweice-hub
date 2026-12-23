@@ -214,6 +214,18 @@ describe('the tab bar of a part (V6)', () => {
   })
 })
 
+describe('a tab bar that gets narrower', () => {
+  it('keeps its current tab in view', async () => {
+    await start(row(part('a1', S1, S3), part('a2', S2)))
+    const shown: (string | undefined)[] = []
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+      shown.push((this as HTMLElement).dataset.key)
+    })
+    await resizeMain(700, 800)
+    expect(shown).toEqual([tabKey(S1), tabKey(S2)])
+  })
+})
+
 describe('the current part (V7, V8)', () => {
   const marks = () =>
     all('tab-bar').flatMap((bar) => {
@@ -244,6 +256,35 @@ describe('the current part (V7, V8)', () => {
     await settle()
     expect(currentPart.value).toBe('a1')
     expect(path()).toBe('/sessions/S1')
+  })
+
+  it('a tab clicked in another part: going back leads where the user was', async () => {
+    await start(row(part('a1', S1), part('a2', S2, S3)))
+    const press = (type: string) =>
+      buttonOf(S3).dispatchEvent(new MouseEvent(type, { bubbles: true }))
+    press('pointerdown')
+    await settle()
+    expect(currentPart.value).toBe('a2')
+    expect(path()).toBe('/sessions/S1')
+    press('pointerup')
+    press('click')
+    await new Promise((resolve) => setTimeout(resolve, 1))
+    await settle()
+    expect(path()).toBe('/sessions/S3')
+    router.back()
+    await settle()
+    expect(path()).toBe('/sessions/S1')
+    expect(currentPart.value).toBe('a1')
+  })
+
+  it.each(['pointerup', 'pointercancel'])('a tab pressed but not clicked (%s): the address follows its part', async (type) => {
+    await start(row(part('a1', S1), part('a2', S2, S3)))
+    buttonOf(S3).dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    buttonOf(S3).dispatchEvent(new MouseEvent(type, { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 1))
+    await settle()
+    expect(currentPart.value).toBe('a2')
+    expect(path()).toBe('/sessions/S2')
   })
 
   it('is the one whose frame was pressed, also from one frame to another', async () => {

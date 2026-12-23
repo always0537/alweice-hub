@@ -37,6 +37,7 @@ import {
   partsInView,
   type PartView,
   rectAfterMove,
+  tabKey,
   type Target,
   usePart,
 } from '../../workspace/tabs'
@@ -90,6 +91,29 @@ const corners = computed(() => {
 
 const isCurrent = (p: PartView) => p.id === currentPart.value
 const activeOf = (p: PartView) => (isCurrent(p) ? activeTab.value : p.active)
+
+/** Settles once the press going on is over, with its click. */
+function released(): Promise<void> {
+  return new Promise((resolve) => {
+    const end = () => {
+      window.removeEventListener('pointerup', end, true)
+      window.removeEventListener('pointercancel', end, true)
+      setTimeout(resolve)
+    }
+    window.addEventListener('pointerup', end, true)
+    window.addEventListener('pointercancel', end, true)
+  })
+}
+/**
+ * A press on a tab that is not the current one of its part is most likely a click that goes to it.
+ * The address then goes there at once: by way of the tab current there before, going back would lead
+ * to a tab the user never went to.
+ */
+function onPress(p: PartView, e: PointerEvent) {
+  const key = (e.target as Element).closest<HTMLElement>('[data-key]')?.dataset.key
+  const toOther = key !== undefined && (p.active === null || key !== tabKey(p.active))
+  usePart(p.id, toOther ? released() : undefined)
+}
 
 // A press in a frame (an html preview) is told to its own page only. Out here the window loses the
 // focus to it; from one frame to another it does not even that, so it is looked at from time to time.
@@ -161,7 +185,7 @@ watch(
       class="absolute flex flex-col"
       :style="styleOf(p.id)"
       :data-part-box="p.id"
-      @pointerdown="usePart(p.id)"
+      @pointerdown="onPress(p, $event)"
       @focusin="usePart(p.id)"
     >
       <TabBar

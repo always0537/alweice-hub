@@ -5,7 +5,7 @@
 // right corner Files. A tab clicked is the current one; its × or a middle click closes it. A tab
 // dragged onto another, of this part or another one, takes that one's place, and goes last anywhere
 // else on the bar (workspace/tabDrag.ts). The focus on a closed tab goes to the tab current after it.
-import { computed, nextTick, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
 import { isStuck } from '../../files/edit/tabEdits'
 import { kindOf, sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
@@ -53,11 +53,12 @@ function currentButton(): HTMLElement | null {
   return strip.value?.querySelector<HTMLElement>('[data-test=tab][aria-current=page]') ?? null
 }
 
-watch(
-  currentKey,
-  () => currentButton()?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
-  { flush: 'post' },
-)
+const showCurrent = () => currentButton()?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+watch(currentKey, showCurrent, { flush: 'post' })
+// The bar gets narrower as its part is split. Also told once as it starts.
+const resizer = new ResizeObserver(showCurrent)
+onMounted(() => resizer.observe(strip.value!))
+onBeforeUnmount(() => resizer.disconnect())
 
 function kindOfTab(t: Tab & { kind: 'session' }): string {
   const s = sessionsOf(t.machine).sessions?.find((x) => x.id === t.id)
