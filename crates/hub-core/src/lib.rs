@@ -30,6 +30,8 @@ pub mod self_update;
 pub mod server;
 pub mod sessions;
 pub mod sessions_api;
+#[allow(dead_code)] // Until its routes.
+mod sign_ins;
 pub mod startup;
 pub mod store;
 mod transfers;
