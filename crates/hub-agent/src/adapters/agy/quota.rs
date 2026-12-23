@@ -16,7 +16,7 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use super::{Agy, token_file};
+use super::{Agy, token_files};
 use crate::quota::{BoxFuture, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow, mask};
 use crate::{AgentEnv, AgentKind, cli_not_found_hint};
 
@@ -88,7 +88,14 @@ impl QuotaReader for AgyQuota {
     }
 
     fn sign_in_file(&self, home: &Path) -> Option<std::path::PathBuf> {
-        Some(token_file(home))
+        token_files(home)
+            .into_iter()
+            .filter_map(|file| {
+                let changed = std::fs::metadata(&file).and_then(|m| m.modified()).ok()?;
+                Some((changed, file))
+            })
+            .max_by_key(|(changed, _)| *changed)
+            .map(|(_, file)| file)
     }
 }
 

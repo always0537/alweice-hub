@@ -355,8 +355,10 @@ fn a_gone_agents_read_is_not_taken() {
 
 #[test]
 fn status_comes_first() {
-    let c = quota_core(|_| {});
-    let agent = add_agent(&c, None, "work");
+    // A folder of its own: the default one is not signed in, rather than missing, when gone.
+    let c = quota_core(|c| claude_folder(c, ".claude-two"));
+    let agent = add_agent(&c, Some("~/.claude-two"), "work");
+    let folder = c.home().join(".claude-two");
     write_quotas(&c, json!({ &agent: {"quota": quota(1500)} }));
     first_session(&c, &agent);
     let mut lines = 0;
@@ -369,19 +371,18 @@ fn status_comes_first() {
     };
 
     // Not signed in: the script is not used.
-    let credentials = c.home().join(".claude").join(".credentials.json");
+    let credentials = folder.join(".credentials.json");
     fs::remove_file(&credentials).unwrap();
     let (line, got) = connect();
     assert_eq!(line, format!("quota {agent} claude connect not_signed_in"));
     assert_eq!(
         got["error"],
-        json!({"kind": "not_signed_in", "hint": "Run claude in a terminal to sign in"})
+        json!({"kind": "not_signed_in", "hint": format!("Run claude with CLAUDE_CONFIG_DIR={} to sign in", folder.display())})
     );
     assert_eq!(got["quota"], Value::Null);
 
     // The folder is gone.
     fs::write(&credentials, "").unwrap();
-    let folder = c.home().join(".claude");
     let moved = c.home().join(".claude-moved");
     fs::rename(&folder, &moved).unwrap();
     let message = format!(

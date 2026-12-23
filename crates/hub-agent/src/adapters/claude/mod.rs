@@ -20,7 +20,7 @@ use serde::{Deserialize, Deserializer};
 use crate::account::clean_email;
 use crate::quota::BoxFuture;
 use crate::session::{AgentCtx, SessionDriver};
-use crate::{AgentKind, Status, cli_not_found_hint, dir_missing_hint};
+use crate::{AgentEnv, AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 
 mod live;
 mod paths;
@@ -136,7 +136,8 @@ impl AgentKind for Claude {
             .collect()
     }
 
-    fn signed_in(&self, home: &Path, dir: Option<&Path>) -> bool {
+    fn signed_in(&self, env: &AgentEnv, dir: Option<&Path>) -> bool {
+        let home = &env.home;
         let folder = dir.map_or_else(|| self.default_dir(home), Path::to_path_buf);
         if folder.join(CREDENTIALS_FILE).exists() {
             return true;

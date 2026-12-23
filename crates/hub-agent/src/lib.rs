@@ -43,9 +43,15 @@ pub trait AgentKind: Send + Sync {
     fn default_dir(&self, home: &Path) -> PathBuf;
     /// Folders that look like this kind's; only folders that exist.
     fn candidate_dirs(&self, home: &Path) -> Vec<PathBuf>;
-    /// Whether the account in `dir` (`None`: the default folder) is signed in. Only looks at
-    /// whether files or keys exist, never at credentials.
-    fn signed_in(&self, home: &Path, dir: Option<&Path>) -> bool;
+    /// Whether the account in `dir` (`None`: the default folder) is signed in: whether files or
+    /// keys exist, or what the kind's CLI says; never looks at credentials. May run the CLI and
+    /// block the thread for seconds: call it off the async threads.
+    fn signed_in(&self, env: &AgentEnv, dir: Option<&Path>) -> bool;
+    /// The account at `env` was just signed in or out: forget anything kept about it, so the
+    /// next [`AgentKind::signed_in`] looks again. Never blocks: async threads call it.
+    fn sign_in_changed(&self, env: &AgentEnv) {
+        let _ = env;
+    }
     /// How to fix `status`; `None` for [`Status::Ok`].
     fn hint(&self, status: Status, dir_path: &Path, is_default: bool) -> Option<String>;
     /// How this kind's sessions are read. An adapter that cannot read them yet returns
@@ -54,7 +60,7 @@ pub trait AgentKind: Send + Sync {
     /// How this kind's account quota is read; `None` for a kind that has none.
     fn quota(&self) -> Option<&dyn quota::QuotaReader>;
     /// The e-mail of the account signed in at `ctx`, for the usage panel; `None` when there is
-    /// none or it cannot be read. Never logs, never returns anything else from the files it reads.
+    /// none or it cannot be read. Never logs, never returns anything else from what it reads.
     fn account_email<'a>(&'a self, ctx: AgentCtx<'a>) -> BoxFuture<'a, Option<String>> {
         let _ = ctx;
         Box::pin(async { None })
@@ -67,8 +73,10 @@ pub trait AgentKind: Send + Sync {
 pub enum Status {
     /// The CLI is on PATH, the folder exists and the account is signed in.
     Ok,
+    /// Also when the default folder does not exist: the CLI makes it when it first runs.
     NotSignedIn,
     CliNotFound,
+    /// A folder other than the default does not exist.
     DirMissing,
 }
 
@@ -104,7 +112,7 @@ pub fn dir_path(kind: &dyn AgentKind, home: &Path, dir: Option<&Path>) -> PathBu
     dir.map_or_else(|| kind.default_dir(home), Path::to_path_buf)
 }
 
-/// Checks in order: CLI on PATH, folder exists, signed in.
+/// Checks in order: CLI on PATH, folder exists, signed in. Blocks like [`AgentKind::signed_in`].
 pub fn status(kind: &dyn AgentKind, env: &AgentEnv, dir: Option<&Path>) -> Status {
     status_with_cli(kind, env, dir, env.find_cli(kind).is_some())
 }
@@ -119,8 +127,12 @@ pub fn status_with_cli(
     if !cli_found {
         Status::CliNotFound
     } else if !dir_path(kind, &env.home, dir).is_dir() {
-        Status::DirMissing
-    } else if !kind.signed_in(&env.home, dir) {
+        if dir.is_some() {
+            Status::DirMissing
+        } else {
+            Status::NotSignedIn
+        }
+    } else if !kind.signed_in(env, dir) {
         Status::NotSignedIn
     } else {
         Status::Ok

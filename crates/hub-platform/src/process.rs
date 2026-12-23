@@ -1,4 +1,4 @@
-//! Running an agent CLI's `--version`: the parts every OS shares.
+//! Running a short command for the first line it prints: the parts every OS shares.
 
 use std::io::{self, BufRead, BufReader};
 use std::process::{Command, Stdio};
@@ -17,7 +17,10 @@ const POLL: Duration = Duration::from_millis(10);
 /// Stdout is read on another thread and the group is killed as soon as the process exits (before
 /// it is reaped, so its id cannot have been reused), so a grandchild that still holds the pipe
 /// (a `.cmd`'s children) cannot keep this waiting.
-pub(crate) fn first_line(mut cmd: Command, timeout: Duration) -> Option<String> {
+///
+/// Blocks the thread until then: call it off the async threads. A plain function without a fake,
+/// like [`crate::run_version`]: tests replace the program it runs.
+pub fn first_line(mut cmd: Command, timeout: Duration) -> Option<String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

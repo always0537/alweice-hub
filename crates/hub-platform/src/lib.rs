@@ -48,6 +48,7 @@ compile_error!("hub-platform supports Windows and Linux");
 #[cfg(any(test, feature = "fake"))]
 pub use fake::{FAKE_STARTED_AT, FakePlatform, FakeState, Spawned};
 pub use paths::NotAbsolute;
+pub use process::first_line;
 
 /// How long an agent CLI's `--version` may take.
 pub const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -849,7 +850,7 @@ pub mod testing {
 
     /// Puts into `dir` an executable called `name` (Windows: `name.cmd`; Linux: a shell script)
     /// whose first line of output is `output`. `output` must be plain text: letters, digits,
-    /// spaces, dots and parentheses.
+    /// spaces, dots, parentheses and `@`.
     pub fn write_fake_cli(dir: &Path, name: &str, output: &str) -> io::Result<std::path::PathBuf> {
         crate::os::check::write_fake_cli(dir, name, output)
     }

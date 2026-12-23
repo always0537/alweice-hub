@@ -31,7 +31,7 @@ impl AgentKind for Fake {
     fn candidate_dirs(&self, _home: &Path) -> Vec<PathBuf> {
         Vec::new()
     }
-    fn signed_in(&self, _home: &Path, _dir: Option<&Path>) -> bool {
+    fn signed_in(&self, _env: &AgentEnv, _dir: Option<&Path>) -> bool {
         true
     }
     fn hint(&self, _status: Status, _dir_path: &Path, _is_default: bool) -> Option<String> {

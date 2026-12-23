@@ -101,7 +101,7 @@ pub trait QuotaReader: Send + Sync {
     /// Whether a turn brings no quota of its own, so the quota is read after each turn.
     fn reads_after_turn(&self) -> bool;
     /// The file whose change means the account was signed in again; `None` when a
-    /// `NotSignedIn` does not stop the reading.
+    /// `NotSignedIn` does not stop the reading, also because there is no file to wait for now.
     fn sign_in_file(&self, home: &Path) -> Option<PathBuf>;
 }
 
