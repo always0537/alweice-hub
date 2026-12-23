@@ -63,7 +63,7 @@ export interface Packed {
 
 type FileOf = Tab & { kind: 'file' }
 
-/** How long the address may take to leave a conversation before it is packed as it looked last. */
+/** How long the page may take to leave a conversation before it is packed as it looked last. */
 const LEAVE_MS = 1000
 
 const plain = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T

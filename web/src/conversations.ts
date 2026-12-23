@@ -159,7 +159,7 @@ function left(key: Key): void {
 
 /**
  * Settles once the conversation window left this one and stored how it looked; at once when it is
- * not shown. Another conversation takes its place only when the address has changed.
+ * not shown.
  */
 export function conversationLeft(id: string, m: MachineId = 'local'): Promise<void> {
   const key = keyOf(m, id)
