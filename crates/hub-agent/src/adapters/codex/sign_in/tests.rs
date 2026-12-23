@@ -9,9 +9,8 @@ use serde_json::{Value, json};
 
 use super::sign_in_within;
 use crate::adapters::codex::Codex;
-use crate::adapters::sign_in::testing::{
-    Fake, Running, assert_gone, check_dropping, check_folders, is_alive,
-};
+use crate::adapters::sign_in::testing::{Fake, Running, check_dropping, check_folders, is_alive};
+use crate::adapters::testing::assert_gone;
 use crate::session::AgentCtx;
 use crate::sign_in::{SignInError, SignInStep};
 
@@ -114,7 +113,7 @@ async fn a_device_code_that_fails() {
     let mut running = fake.sign_in(&Codex, None);
     assert_eq!(running.step().await, enter_code());
     assert_eq!(running.end().await, (Err(SignInError::Refused), vec![]));
-    assert_gone(read_recording(&cli).unwrap().pid).await;
+    assert_gone(&[read_recording(&cli).unwrap().pid]).await;
 
     // It ends before it answers, and while the user is at the web page.
     let ended = Err(SignInError::Ended { code: Some(3) });
@@ -141,7 +140,7 @@ async fn a_device_code_that_fails() {
         sign_in_within(ctx, io, Duration::from_secs(10)).await
     });
     assert_eq!(running.end().await, (Err(SignInError::NoLink), vec![]));
-    assert_gone(read_recording(&cli).unwrap().pid).await;
+    assert_gone(&[read_recording(&cli).unwrap().pid]).await;
 }
 
 #[tokio::test]

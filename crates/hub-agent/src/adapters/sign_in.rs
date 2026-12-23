@@ -115,7 +115,6 @@ async fn write_some(stdin: &mut Option<ChildStdin>, bytes: &[u8]) -> Option<usiz
     (n > 0).then_some(n)
 }
 
-/// One of the CLI's outputs.
 struct Output<R> {
     /// `None` once it has ended.
     pipe: Option<R>,

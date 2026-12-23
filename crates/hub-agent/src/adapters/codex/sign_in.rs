@@ -22,7 +22,6 @@ mod tests;
 /// moment before it does.
 const EXIT_GRACE: Duration = Duration::from_millis(500);
 
-/// The answer to `account/login/start`.
 struct Login {
     id: String,
     url: String,

@@ -12,6 +12,8 @@ mod rfc3339;
 mod sign_in;
 
 #[cfg(test)]
+mod testing;
+#[cfg(test)]
 mod tests;
 
 /// Every kind, in the order they are offered. A new kind is one line here.

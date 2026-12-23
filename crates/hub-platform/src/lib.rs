@@ -250,7 +250,7 @@ pub fn spawn_grouped(
 /// [`spawn_grouped`], and the child also ends when this process does, however this process
 /// ends: on Windows that is the Job object already (its last handle closes); on Linux the child
 /// gets `SIGKILL` when its parent goes (`PR_SET_PDEATHSIG`), and is never started when the
-/// parent is already gone. For the ssh processes of the core, which must not outlive it.
+/// parent is already gone. For processes of the core that must not outlive it.
 ///
 /// Linux ties the child to the *thread* that starts it, not to the process: call this on a
 /// thread that lives as long as the child should (a Tokio worker), never inside
@@ -916,11 +916,9 @@ pub mod testing {
     /// no script uses for an outcome of its own, so a test sees which of the two happened.
     pub const WAIT_FAILED: i32 = 97;
 
-    /// How long a fake CLI waits for a file of [`CliScript::waits`].
     const WAIT_LIMIT: Duration = Duration::from_secs(30);
 
     impl CliScript {
-        /// The files `line` waits for.
         pub(crate) fn waits_of<'a>(&'a self, line: &'a str) -> impl Iterator<Item = &'a Path> {
             self.waits
                 .iter()

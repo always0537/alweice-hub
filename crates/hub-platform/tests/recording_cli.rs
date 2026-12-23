@@ -196,7 +196,6 @@ fn failing_cli_prints_its_line_and_exits() {
 /// How long a test waits for something a fake CLI does (PowerShell can take seconds to start).
 const WAIT: Duration = Duration::from_secs(30);
 
-/// A fake CLI that runs, with everything it has printed so far.
 struct Running {
     child: std::process::Child,
     stdin: Option<std::process::ChildStdin>,
@@ -249,7 +248,6 @@ impl Running {
         String::from_utf8(self.stderr.lock().unwrap().clone()).unwrap()
     }
 
-    /// The exit code; fails when it does not exit in time.
     fn exit_code(&mut self) -> Option<i32> {
         let started = Instant::now();
         loop {
@@ -262,7 +260,6 @@ impl Running {
     }
 }
 
-/// Waits until `now` gives `expected`.
 fn until(expected: &str, now: impl Fn() -> String) {
     let started = Instant::now();
     while now() != expected {

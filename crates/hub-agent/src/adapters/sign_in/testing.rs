@@ -2,13 +2,14 @@
 //! their own, and a sign-in that runs while the test looks on.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use hub_platform::testing::{CliScript, read_recording, write_failing_cli, write_recording_cli};
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::adapters::testing::assert_gone;
 use crate::session::AgentCtx;
 use crate::sign_in::{SignInError, SignInIo, SignInStep};
 use crate::{AgentEnv, AgentKind};
@@ -58,7 +59,6 @@ impl Fake {
     }
 }
 
-/// A sign-in in a task of its own.
 pub struct Running {
     pub steps: mpsc::UnboundedReceiver<SignInStep>,
     pub codes: mpsc::UnboundedSender<String>,
@@ -103,7 +103,6 @@ impl Running {
         (result, rest)
     }
 
-    /// Drops the sign-in's future where it is.
     pub async fn cancel(self) {
         self.task.abort();
         assert!(self.task.await.unwrap_err().is_cancelled());
@@ -112,16 +111,6 @@ impl Running {
 
 pub fn is_alive(pid: u32) -> bool {
     hub_platform::native().is_alive(pid)
-}
-
-/// Waits for `pid` to be gone. The fakes sleep for 60 seconds or wait for stdin, so one gone
-/// within 10 was ended.
-pub async fn assert_gone(pid: u32) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while is_alive(pid) {
-        assert!(Instant::now() < deadline, "{pid} still runs");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
 }
 
 /// Which account folder a sign-in of `kind` makes: the default one, and only when there is a
@@ -164,7 +153,5 @@ pub async fn check_dropping(kind: &'static dyn AgentKind, script: CliScript) {
     let pids = [recording.pid, recording.grandchild_pid.unwrap()];
     assert!(pids.into_iter().all(is_alive));
     running.cancel().await;
-    for pid in pids {
-        assert_gone(pid).await;
-    }
+    assert_gone(&pids).await;
 }

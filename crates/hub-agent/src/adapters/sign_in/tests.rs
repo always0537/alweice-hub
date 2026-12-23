@@ -6,8 +6,9 @@ use std::time::Duration;
 use hub_platform::testing::{CliScript, read_recording, write_failing_cli, write_recording_cli};
 use tokio::process::Command;
 
-use super::testing::{Running, WAIT, assert_gone};
+use super::testing::{Running, WAIT};
 use super::{KEEP_BYTES, Kept, LINK_LIMIT, find_link, run};
+use crate::adapters::testing::assert_gone;
 use crate::sign_in::{SignInError, SignInStep};
 
 const CLAUDE_URL: &str = "https://claude.ai/oauth/authorize?code=true&client_id=x&state=y";
@@ -123,7 +124,7 @@ async fn no_link_in_time() {
     let (result, steps) = start(&cli, Duration::from_secs(10)).end().await;
     assert_eq!(result, Err(SignInError::NoLink));
     assert_eq!(steps, []);
-    assert_gone(read_recording(&cli).unwrap().pid).await;
+    assert_gone(&[read_recording(&cli).unwrap().pid]).await;
 }
 
 #[tokio::test]
@@ -145,7 +146,7 @@ async fn a_link_on_stderr_and_nobody_sending_codes() {
     let pid = read_recording(&cli).unwrap().pid;
     assert!(super::testing::is_alive(pid));
     running.cancel().await;
-    assert_gone(pid).await;
+    assert_gone(&[pid]).await;
 }
 
 /// A process that starts a child sleeping 60 seconds on the same stdout, writes that child's
@@ -181,5 +182,5 @@ async fn a_child_left_behind_does_not_hold_the_result() {
         .await;
     assert_eq!(result, Ok(()));
     let pid = std::fs::read_to_string(&pid_file).unwrap();
-    assert_gone(pid.trim().parse().unwrap()).await;
+    assert_gone(&[pid.trim().parse().unwrap()]).await;
 }
