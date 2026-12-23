@@ -19,8 +19,9 @@
 // Each agent's account e-mail, asked once a page for every row of every machine that is connected
 // and compatible, drawn or not: the blocks of one account on two machines are merged by it.
 // Asking may fail (the machine went offline): that is kept as no e-mail, while `lastEmails` keeps
-// the last one read, so a merged block stays one while a machine is away. Signing out forgets
-// them.
+// the last one read, so a merged block stays one while a machine is away. An agent signed in to
+// (`agent.account`, PRD-45) may be another account's now: its machine's are asked anew, and its
+// own last one goes too. Signing out forgets them.
 //
 // And whether the usage panel is open, kept in this browser's localStorage.
 
@@ -246,7 +247,17 @@ function onQuotaEvent(e: AgentEvent) {
   usageState.quotas = { ...usageState.quotas, [m]: { ...usageState.quotas[m], [q.agentId]: q } }
 }
 
+// Its quota needs nothing here: the core sends the new account's as `agent.quota`.
+function onAccountEvent(e: AgentEvent) {
+  if (e.type !== 'agent.account' || !machinesState.order.includes(e.machine)) return
+  const m = e.machine
+  forgetEmails(m)
+  const { [String(e.data?.agentId)]: _old, ...last } = usageState.lastEmails[m] ?? {}
+  usageState.lastEmails = { ...usageState.lastEmails, [m]: last }
+}
+
 onAgentEvent(onQuotaEvent)
+onAgentEvent(onAccountEvent)
 // What was missed of another machine cannot be given: read its quotas and e-mails again.
 onMachineResync((m) => {
   if (m === 'local' || !machinesState.order.includes(m)) return

@@ -18,6 +18,7 @@ import {
   type AgentKind,
   type ScanResult,
 } from '../../api'
+import { onAgentEvent } from '../../events'
 import { reloadSessions, removeSessions, sessionsOf } from '../../sessions'
 import {
   agentsAsked,
@@ -120,6 +121,10 @@ async function loadKinds() {
 }
 
 let stopSignIns: ((closed: boolean) => void) | null = null
+// Signed in to on any device: its status is another one now.
+const stopAccounts = onAgentEvent((e) => {
+  if (e.type === 'agent.account' && e.machine === machine) void loadAgents({ background: true })
+})
 
 onMounted(() => {
   loadAgents()
@@ -129,6 +134,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   unmounted = true
+  stopAccounts()
   // Still the dialog to show: only hidden, by the lock or "Can't reach".
   stopSignIns?.(!(ui.dialog === 'agentSettings' && ui.machine === machine))
 })

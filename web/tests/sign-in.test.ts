@@ -15,7 +15,17 @@ import {
   watchSignIns,
 } from '../src/signIns'
 import { closeDialog, openAgentSettings } from '../src/ui'
-import { answer, calls, error, later, open, state, useFakeCore, wrapper } from './harness'
+import {
+  answer,
+  calls,
+  error,
+  lastSocket,
+  later,
+  open,
+  state,
+  useFakeCore,
+  wrapper,
+} from './harness'
 
 useFakeCore()
 
@@ -874,6 +884,31 @@ describe('signing in from Agent settings', () => {
     openAgentSettings()
     await settled()
     expect(steps().exists()).toBe(false)
+  })
+
+  it('the row turns Ready', async () => {
+    withMachineA()
+    answer(AGENTS, agents(agent()))
+    await opened()
+    const account = async (machine: string, seq: number) => {
+      const data = { agentId: 'A1' }
+      lastSocket().serverSend({ machine, seq, type: 'agent.account', session: null, data })
+      await settled()
+    }
+    expect(row().find('[data-test=status]').text()).toBe('Not signed in')
+    answer(AGENTS, agents(agent('A1', { status: 'ok', hint: null })))
+    calls.length = 0
+    await account('a', 50)
+    expect(asked(AGENTS)).toHaveLength(0)
+    expect(row().find('[data-test=status]').text()).toBe('Not signed in')
+    await account('local', 51)
+    expect(row().find('[data-test=status]').text()).toBe('Ready')
+    // Closed, it reads no more: only the sidebar's list does.
+    closeDialog()
+    await settled()
+    calls.length = 0
+    await account('local', 52)
+    expect(asked(AGENTS)).toHaveLength(1)
   })
 
   it('a start that fails otherwise', async () => {
