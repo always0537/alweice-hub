@@ -335,6 +335,8 @@ fn recording_cli_waits_for_a_file() {
     let cli = write_recording_cli(dir.path(), "agent", &script).unwrap();
     let mut running = Running::start(&cli);
     until("before\n", || running.out());
+    // That it holds the line back shows only as nothing coming; one that did not wait would
+    // print the next line at once.
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(running.out(), "before\n");
     std::fs::write(&first, "").unwrap();

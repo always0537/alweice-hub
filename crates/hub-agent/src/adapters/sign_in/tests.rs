@@ -139,6 +139,8 @@ async fn a_link_on_stderr_and_nobody_sending_codes() {
     assert_eq!(running.step().await, SignInStep::PasteCode { url });
 
     running.codes = tokio::sync::mpsc::unbounded_channel().0;
+    // Nothing marks that the runner saw the sender go and went on, so it gets a moment in which
+    // it could wrongly end the CLI.
     tokio::time::sleep(Duration::from_millis(300)).await;
     let pid = read_recording(&cli).unwrap().pid;
     assert!(super::testing::is_alive(pid));
