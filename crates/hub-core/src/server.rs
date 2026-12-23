@@ -63,6 +63,7 @@ use crate::relays::Relays;
 use crate::self_update::{SelfUpdate, Updater};
 use crate::sessions::Sessions;
 use crate::sessions_api;
+use crate::sign_ins::{self, SignIns};
 use crate::transfers::TransferId;
 use crate::transfers::queue::{Publish, Transfers};
 use crate::transfers::run::Runner;
@@ -184,6 +185,14 @@ pub struct TestHooks {
     /// notes nothing. Only for tests that run the core in-process.
     #[cfg(feature = "test-hooks")]
     pub quota_starts: Option<ReadStarts>,
+    /// How long a sign-in to an agent's account may take; `None` is 15 minutes. Only for tests
+    /// that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub sign_in_limit: Option<Duration>,
+    /// How long the result of such a sign-in is kept; `None` is 10 minutes. Only for tests that
+    /// run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub sign_in_keep: Option<Duration>,
     /// `HUB_TEST_PICTURE_SAVE_FAIL=1`: `render_html` fails every time it saves a copy.
     #[cfg(feature = "test-hooks")]
     pub picture_save_fail: bool,
@@ -338,6 +347,24 @@ impl TestHooks {
             return idle;
         }
         quotas::IDLE_EVERY
+    }
+
+    /// How long a sign-in to an agent's account may take.
+    fn sign_in_limit(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(limit) = self.sign_in_limit {
+            return limit;
+        }
+        sign_ins::LIMIT
+    }
+
+    /// How long the result of a sign-in to an agent's account is kept.
+    fn sign_in_keep(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(keep) = self.sign_in_keep {
+            return keep;
+        }
+        sign_ins::KEEP
     }
 
     /// What every quota read goes through instead of the agent's reader
@@ -508,6 +535,8 @@ pub struct AppState {
     pub(crate) updates: Updates,
     /// What the file routes keep (PRD-37).
     pub(crate) files: Files,
+    /// The sign-ins to the agents' accounts (PRD-45).
+    pub(crate) sign_ins: SignIns,
 }
 
 impl AppState {
@@ -585,6 +614,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .route(hub::UPDATE_PATH, post(hub::update).get(hub::update_state))
         .route(agent_mcp::MCP_PATH, post(agent_mcp::handle))
         .merge(agents::routes())
+        .merge(sign_ins::api::routes())
         .merge(dirs::routes())
         .merge(files::routes())
         .merge(sessions_api::routes())
@@ -645,6 +675,7 @@ pub struct RunningServer {
     /// The queue of transfers, whose engines stop with the server.
     queue: Transfers,
     relay: Relay,
+    sign_ins: SignIns,
     task: JoinHandle<io::Result<()>>,
 }
 
@@ -821,8 +852,8 @@ impl RunningServer {
         self.queue.notify_stuck(&id.to_string()).await;
     }
 
-    /// Stops accepting, closes the event sockets and the machines' forwards, lets open
-    /// requests finish and the sockets close (up to a few seconds) and returns. The live
+    /// Stops accepting, closes the event sockets and the machines' forwards, ends the sign-ins,
+    /// lets open requests finish and the sockets close (up to a few seconds) and returns. The live
     /// sessions are not ended here: see [`Sessions::shutdown`].
     pub async fn stop(mut self) -> io::Result<()> {
         // First: an engine must write nothing once another core may run on the same data.
@@ -840,9 +871,12 @@ impl RunningServer {
             // Err: every socket and the server are gone already.
             let _ = sockets.wait_for(|open| *open == 0).await;
         });
-        let (served, _) = tokio::join!(
+        let (served, _, ()) = tokio::join!(
             tokio::time::timeout(STOP_GRACE, &mut self.task),
-            sockets_closed
+            sockets_closed,
+            // Waited for, as the caller may drop the runtime next: their CLIs must be gone by
+            // then.
+            self.sign_ins.shutdown()
         );
         match served {
             Ok(Ok(result)) => result,
@@ -1022,6 +1056,24 @@ pub async fn serve(
     #[cfg(feature = "test-hooks")]
     let transfer_parts = files.transfer_parts.clone();
     let datalinks = DataLinks::new((*machines).clone(), config.hooks.version().to_string());
+    let sign_ins = {
+        // Weak, as for the machines: the bus must not outlive the server for this.
+        let weak = Arc::downgrade(&sessions);
+        SignIns::new(
+            log.clone(),
+            sign_ins::Settings {
+                limit: config.hooks.sign_in_limit(),
+                keep: config.hooks.sign_in_keep(),
+                on_success: Arc::new(move |agent_id: &str| {
+                    if let Some(sessions) = weak.upgrade() {
+                        sessions.quotas().account_changed(agent_id);
+                        let data = serde_json::json!({ "agentId": agent_id });
+                        sessions.publish("agent.account", None, data);
+                    }
+                }),
+            },
+        )
+    };
     // The engine reaches this machine through the state it is part of, so it is made with it.
     let state = Arc::new_cyclic(|weak: &Weak<AppState>| {
         let probe = Arc::new(MachineProbe {
@@ -1087,6 +1139,7 @@ pub async fn serve(
             self_update,
             updates: Updates::new(plan.clone()),
             files,
+            sign_ins: sign_ins.clone(),
         }
     });
     #[cfg(feature = "test-hooks")]
@@ -1143,6 +1196,7 @@ pub async fn serve(
         #[cfg(feature = "test-hooks")]
         transfers,
         relay,
+        sign_ins,
         task,
     })
 }

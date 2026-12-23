@@ -23,6 +23,8 @@ use tokio::time::Instant;
 
 use crate::log::Log;
 
+pub(crate) mod api;
+
 #[cfg(test)]
 mod tests;
 

@@ -278,8 +278,6 @@ impl Quotas {
     }
 
     /// The agent was just signed in anew: its quota is another account's from now on.
-    // Until the sign-in routes call it, only tests do.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn account_changed(&self, agent_id: &str) {
         self.send(Message::AccountChanged {
             agent_id: agent_id.to_string(),
