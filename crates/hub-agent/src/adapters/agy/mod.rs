@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::quota::BoxFuture;
 use crate::session::{AgentCtx, SessionDriver};
+use crate::sign_in::{SignInError, SignInIo};
 use crate::{AgentEnv, AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 
 mod background;
@@ -19,6 +20,7 @@ mod live;
 mod login_status;
 mod quota;
 mod sessions;
+mod sign_in;
 mod tools;
 
 #[cfg(test)]
@@ -95,5 +97,13 @@ impl AgentKind for Agy {
                 .ok()
                 .flatten()
         })
+    }
+
+    fn sign_in<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        io: SignInIo,
+    ) -> BoxFuture<'a, Result<(), SignInError>> {
+        Box::pin(sign_in::sign_in(ctx, io))
     }
 }

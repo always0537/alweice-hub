@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::quota::BoxFuture;
 use crate::session::{AgentCtx, SessionDriver};
+use crate::sign_in::{SignInError, SignInIo};
 use crate::{AgentEnv, AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 
 mod account;
@@ -120,5 +121,13 @@ impl AgentKind for Codex {
 
     fn account_email<'a>(&'a self, ctx: AgentCtx<'a>) -> BoxFuture<'a, Option<String>> {
         Box::pin(account::email(ctx))
+    }
+
+    fn sign_in<'a>(
+        &'a self,
+        _ctx: AgentCtx<'a>,
+        _io: SignInIo,
+    ) -> BoxFuture<'a, Result<(), SignInError>> {
+        Box::pin(async { Err(SignInError::Start) })
     }
 }

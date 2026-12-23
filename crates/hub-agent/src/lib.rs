@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use quota::BoxFuture;
 use session::AgentCtx;
+use sign_in::{SignInError, SignInIo};
 
 mod account;
 pub mod adapters;
@@ -66,6 +67,18 @@ pub trait AgentKind: Send + Sync {
         let _ = ctx;
         Box::pin(async { None })
     }
+    /// Signs the account at `ctx` in with the kind's own CLI, talking to the user through `io`.
+    /// Makes the default folder when that is the account's and it is missing; never another one.
+    ///
+    /// The sign-in is over when the future is; dropping the future cancels it and ends every
+    /// process it started. There is no limit on how long the user may take. Must be polled on a
+    /// thread that lives on (a Tokio worker), never inside `spawn_blocking`: on Linux the CLI
+    /// ends with the thread that started it (`hub_platform::spawn_grouped_tied`).
+    fn sign_in<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        io: SignInIo,
+    ) -> BoxFuture<'a, Result<(), SignInError>>;
 }
 
 /// An agent's state, checked each time agents are listed, in this order.
@@ -111,6 +124,15 @@ impl AgentEnv {
 /// The folder an agent uses: `dir`, or the kind's default folder when `None`.
 pub fn dir_path(kind: &dyn AgentKind, home: &Path, dir: Option<&Path>) -> PathBuf {
     dir.map_or_else(|| kind.default_dir(home), Path::to_path_buf)
+}
+
+/// Makes the kind's default folder when `ctx` is that account and it is missing: a CLI never
+/// used has none yet. Another folder is the user's to make.
+fn make_default_dir(kind: &dyn AgentKind, ctx: AgentCtx<'_>) -> std::io::Result<()> {
+    match ctx.dir {
+        Some(_) => Ok(()),
+        None => std::fs::create_dir_all(kind.default_dir(&ctx.env.home)),
+    }
 }
 
 /// Checks in order: CLI on PATH, folder exists, signed in. Blocks like [`AgentKind::signed_in`].

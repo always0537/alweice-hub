@@ -9,7 +9,6 @@ mod jsonrpc;
 mod kill_on_drop;
 mod relative;
 mod rfc3339;
-#[allow(dead_code)]
 mod sign_in;
 
 #[cfg(test)]

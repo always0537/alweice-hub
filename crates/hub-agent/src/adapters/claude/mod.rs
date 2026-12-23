@@ -20,6 +20,7 @@ use serde::{Deserialize, Deserializer};
 use crate::account::clean_email;
 use crate::quota::BoxFuture;
 use crate::session::{AgentCtx, SessionDriver};
+use crate::sign_in::{SignInError, SignInIo};
 use crate::{AgentEnv, AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 
 mod live;
@@ -27,6 +28,7 @@ mod paths;
 mod quota;
 mod rename;
 mod sessions;
+mod sign_in;
 mod title;
 mod tool_details;
 mod tool_title;
@@ -174,5 +176,13 @@ impl AgentKind for Claude {
                 .ok()
                 .flatten()
         })
+    }
+
+    fn sign_in<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        io: SignInIo,
+    ) -> BoxFuture<'a, Result<(), SignInError>> {
+        Box::pin(sign_in::sign_in(ctx, io))
     }
 }

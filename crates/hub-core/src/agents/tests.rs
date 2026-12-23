@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use hub_agent::quota::{BoxFuture, QuotaReader};
 use hub_agent::session::{AgentCtx, SessionDriver, UNSUPPORTED};
+use hub_agent::sign_in::{SignInError, SignInIo};
 use hub_agent::{AgentEnv, AgentKind, Status};
 
 use super::email_within;
@@ -49,6 +50,13 @@ impl AgentKind for Fake {
         } else {
             Box::pin(async { Some("a@example.com".to_string()) })
         }
+    }
+    fn sign_in<'a>(
+        &'a self,
+        _ctx: AgentCtx<'a>,
+        _io: SignInIo,
+    ) -> BoxFuture<'a, Result<(), SignInError>> {
+        Box::pin(async { Err(SignInError::Start) })
     }
 }
 
