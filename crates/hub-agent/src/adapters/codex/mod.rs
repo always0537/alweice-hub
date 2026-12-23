@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::quota::BoxFuture;
 use crate::session::{AgentCtx, SessionDriver};
-use crate::{AgentKind, Status, cli_not_found_hint, dir_missing_hint};
+use crate::{AgentEnv, AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 
 mod account;
 mod background;
@@ -90,8 +90,8 @@ impl AgentKind for Codex {
         found
     }
 
-    fn signed_in(&self, home: &Path, dir: Option<&Path>) -> bool {
-        let folder = crate::dir_path(self, home, dir);
+    fn signed_in(&self, env: &AgentEnv, dir: Option<&Path>) -> bool {
+        let folder = crate::dir_path(self, &env.home, dir);
         folder.join(AUTH_FILE).exists() || keyring_store(&folder)
     }
 

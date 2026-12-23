@@ -13,6 +13,13 @@ fn write(path: &Path, content: &str) {
     fs::write(path, content).unwrap();
 }
 
+fn env_at(home: &Path) -> AgentEnv {
+    AgentEnv {
+        home: home.to_path_buf(),
+        search_path: None,
+    }
+}
+
 #[test]
 fn candidate_dirs_are_codex_folders_in_name_order() {
     let home = tempfile::tempdir().unwrap();
@@ -33,15 +40,15 @@ fn candidate_dirs_are_codex_folders_in_name_order() {
 fn signed_in_with_auth_json() {
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
-    assert!(!Codex.signed_in(h, None));
+    assert!(!Codex.signed_in(&env_at(h), None));
     write(&h.join(".codex").join("auth.json"), "{}");
-    assert!(Codex.signed_in(h, None));
+    assert!(Codex.signed_in(&env_at(h), None));
 
     let other = h.join(".codex-work");
     fs::create_dir(&other).unwrap();
-    assert!(!Codex.signed_in(h, Some(&other)));
+    assert!(!Codex.signed_in(&env_at(h), Some(&other)));
     write(&other.join("auth.json"), "");
-    assert!(Codex.signed_in(h, Some(&other)));
+    assert!(Codex.signed_in(&env_at(h), Some(&other)));
 }
 
 #[test]
@@ -61,17 +68,21 @@ fn signed_in_follows_the_credentials_store() {
         ("[x]\ncli_auth_credentials_store = \"keyring\"\n", false),
     ] {
         fs::write(&config, content).unwrap();
-        assert_eq!(Codex.signed_in(h, Some(&dir)), expected, "{content}");
+        assert_eq!(
+            Codex.signed_in(&env_at(h), Some(&dir)),
+            expected,
+            "{content}"
+        );
     }
     fs::remove_file(&config).unwrap();
-    assert!(!Codex.signed_in(h, Some(&dir)));
+    assert!(!Codex.signed_in(&env_at(h), Some(&dir)));
 
     // The default folder reads its own config.toml.
     write(
         &h.join(".codex").join("config.toml"),
         "cli_auth_credentials_store = \"keyring\"\n",
     );
-    assert!(Codex.signed_in(h, None));
+    assert!(Codex.signed_in(&env_at(h), None));
 }
 
 #[test]

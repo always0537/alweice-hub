@@ -373,7 +373,7 @@ impl AgentKind for Plain {
     fn candidate_dirs(&self, _home: &Path) -> Vec<PathBuf> {
         Vec::new()
     }
-    fn signed_in(&self, _home: &Path, _dir: Option<&Path>) -> bool {
+    fn signed_in(&self, _env: &AgentEnv, _dir: Option<&Path>) -> bool {
         true
     }
     fn hint(&self, _status: Status, _dir_path: &Path, _is_default: bool) -> Option<String> {
@@ -399,4 +399,14 @@ async fn account_email_defaults_to_none() {
         dir: None,
     };
     assert_eq!(Plain.account_email(ctx).await, None);
+}
+
+#[test]
+fn sign_in_changed_does_nothing_by_default() {
+    let m = Machine::new();
+    let env = m.env();
+    assert!(Plain.signed_in(&env, None));
+    Plain.sign_in_changed(&env);
+    assert!(Plain.signed_in(&env, None));
+    assert_eq!(fs::read_dir(m.home.path()).unwrap().count(), 0);
 }

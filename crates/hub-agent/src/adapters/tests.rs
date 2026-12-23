@@ -1,7 +1,10 @@
 //! The adapters' own rules, on temporary home folders.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use hub_platform::testing::{write_failing_cli, write_fake_cli};
 
 use super::{ALL, find};
 use crate::session::AgentCtx;
@@ -43,15 +46,15 @@ fn kinds_are_listed_once_each() {
 fn claude_credentials_file_means_signed_in() {
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
-    assert!(!claude().signed_in(h, None));
+    assert!(!claude().signed_in(&env_at(h), None));
     write(&h.join(".claude").join(".credentials.json"), "{}");
-    assert!(claude().signed_in(h, None));
+    assert!(claude().signed_in(&env_at(h), None));
 
     let other = h.join(".claude-person");
     fs::create_dir(&other).unwrap();
-    assert!(!claude().signed_in(h, Some(&other)));
+    assert!(!claude().signed_in(&env_at(h), Some(&other)));
     write(&other.join(".credentials.json"), "");
-    assert!(claude().signed_in(h, Some(&other)));
+    assert!(claude().signed_in(&env_at(h), Some(&other)));
 }
 
 #[test]
@@ -59,12 +62,12 @@ fn claude_oauth_account_key_means_signed_in() {
     let home = tempfile::tempdir().unwrap();
     let other = home.path().join(".claude-person");
     write(&other.join(".claude.json"), r#"{"numStartups": 3}"#);
-    assert!(!claude().signed_in(home.path(), Some(&other)));
+    assert!(!claude().signed_in(&env_at(home.path()), Some(&other)));
     write(
         &other.join(".claude.json"),
         r#"{"numStartups": 3, "oauthAccount": {"x": [1, 2]}, "z": null}"#,
     );
-    assert!(claude().signed_in(home.path(), Some(&other)));
+    assert!(claude().signed_in(&env_at(home.path()), Some(&other)));
 }
 
 #[test]
@@ -79,12 +82,15 @@ fn claude_broken_or_odd_state_file_means_not_signed_in() {
         "",
     ] {
         write(&other.join(".claude.json"), content);
-        assert!(!claude().signed_in(home.path(), Some(&other)), "{content}");
+        assert!(
+            !claude().signed_in(&env_at(home.path()), Some(&other)),
+            "{content}"
+        );
     }
     // A folder where the file should be.
     let third = home.path().join(".claude-third");
     fs::create_dir_all(third.join(".claude.json")).unwrap();
-    assert!(!claude().signed_in(home.path(), Some(&third)));
+    assert!(!claude().signed_in(&env_at(home.path()), Some(&third)));
 }
 
 #[test]
@@ -95,30 +101,55 @@ fn claude_default_account_reads_the_home_folder_state_file() {
         &h.join(".claude").join(".claude.json"),
         r#"{"oauthAccount": {}}"#,
     );
-    assert!(!claude().signed_in(h, None));
+    assert!(!claude().signed_in(&env_at(h), None));
     write(&h.join(".claude.json"), r#"{"oauthAccount": {}}"#);
-    assert!(claude().signed_in(h, None));
+    assert!(claude().signed_in(&env_at(h), None));
 }
 
 #[test]
 fn agy_token_file_means_signed_in() {
-    let home = tempfile::tempdir().unwrap();
-    let h = home.path();
-    assert!(!agy().signed_in(h, None));
-    write(
-        &h.join(".gemini")
-            .join("antigravity-cli")
-            .join("antigravity-oauth-token"),
-        "",
-    );
-    assert!(agy().signed_in(h, None));
+    for name in AGY_TOKEN_FILES {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        assert!(!agy().signed_in(&env_at(h), None));
+        write(&agy_token_file(h, name), "");
+        assert!(agy().signed_in(&env_at(h), None), "{name}");
+    }
+}
+
+#[test]
+fn agy_is_asked_when_there_is_no_file() {
+    let signed_in = |fake: &dyn Fn(&Path)| {
+        let (home, bin) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        fake(bin.path());
+        agy().signed_in(&env_with(home.path(), bin.path()), None)
+    };
+    assert!(signed_in(&|bin| {
+        write_fake_cli(bin, "agy", AGY_SIGNED_IN).unwrap();
+    }));
+    assert!(!signed_in(&|bin| {
+        write_failing_cli(bin, "agy", "Error: not signed in", 1).unwrap();
+    }));
+    assert!(!signed_in(&|_| {}));
+}
+
+#[test]
+fn agy_is_asked_again_after_a_sign_in_change() {
+    let (home, bin) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let env = env_with(home.path(), bin.path());
+    write_failing_cli(bin.path(), "agy", "Error: not signed in", 1).unwrap();
+    assert!(!agy().signed_in(&env, None));
+    write_fake_cli(bin.path(), "agy", AGY_SIGNED_IN).unwrap();
+    assert!(!agy().signed_in(&env, None));
+    agy().sign_in_changed(&env);
+    assert!(agy().signed_in(&env, None));
 }
 
 #[test]
 fn agy_ignores_gemini_cli_credentials() {
     let home = tempfile::tempdir().unwrap();
     write(&home.path().join(".gemini").join("oauth_creds.json"), "{}");
-    assert!(!agy().signed_in(home.path(), None));
+    assert!(!agy().signed_in(&env_at(home.path()), None));
 }
 
 #[test]
@@ -219,24 +250,50 @@ fn every_kind_reads_quota() {
     let a = agy().quota().unwrap();
     assert!(a.needs_cli());
     assert!(a.reads_after_turn());
-    assert_eq!(
-        a.sign_in_file(home),
-        Some(
-            home.join(".gemini")
-                .join("antigravity-cli")
-                .join("antigravity-oauth-token")
-        )
-    );
+    assert_eq!(a.sign_in_file(home), None);
     let x = codex().quota().unwrap();
     assert!(x.needs_cli());
     assert!(!x.reads_after_turn());
     assert_eq!(x.sign_in_file(home), None);
 }
 
+#[test]
+fn agy_sign_in_file_is_the_newest() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let reader = agy().quota().unwrap();
+    assert_eq!(reader.sign_in_file(h), None);
+    let [old, unified] = AGY_TOKEN_FILES.map(|name| agy_token_file(h, name));
+    write(&unified, "");
+    assert_eq!(reader.sign_in_file(h), Some(unified.clone()));
+    fs::remove_file(&unified).unwrap();
+    write(&old, "");
+    assert_eq!(reader.sign_in_file(h), Some(old.clone()));
+    write(&unified, "");
+    let changed = |file: &Path, seconds: u64| {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+        let file = fs::File::options().write(true).open(file).unwrap();
+        file.set_modified(at).unwrap();
+    };
+    changed(&old, 1_700_000_000);
+    changed(&unified, 1_700_000_100);
+    assert_eq!(reader.sign_in_file(h), Some(unified));
+    changed(&old, 1_700_000_200);
+    assert_eq!(reader.sign_in_file(h), Some(old));
+}
+
 fn env_at(home: &Path) -> AgentEnv {
     AgentEnv {
         home: home.to_path_buf(),
         search_path: None,
+    }
+}
+
+/// With only the CLIs in `bin` on PATH.
+fn env_with(home: &Path, bin: &Path) -> AgentEnv {
+    AgentEnv {
+        home: home.to_path_buf(),
+        search_path: Some(bin.as_os_str().to_owned()),
     }
 }
 
@@ -313,51 +370,41 @@ async fn claude_account_email_ignores_credentials() {
         &dir.join(".credentials.json"),
         r#"{"claudeAiOauth":{"accessToken":"x"}}"#,
     );
-    assert!(claude().signed_in(home.path(), Some(&dir)));
+    assert!(claude().signed_in(&env_at(home.path()), Some(&dir)));
     assert_eq!(email_of(claude(), home.path(), Some(&dir)).await, None);
 }
 
-fn agy_token_file(home: &Path) -> std::path::PathBuf {
-    home.join(".gemini")
-        .join("antigravity-cli")
-        .join("antigravity-oauth-token")
+const AGY_TOKEN_FILES: [&str; 2] = ["antigravity-oauth-token", "antigravity-oauth-token-unified"];
+
+/// What `agy login --status` prints when signed in.
+const AGY_SIGNED_IN: &str = "Signed in as user@example.com (Google OAuth).";
+
+fn agy_token_file(home: &Path, name: &str) -> PathBuf {
+    home.join(".gemini").join("antigravity-cli").join(name)
 }
 
 #[tokio::test]
-async fn agy_account_email_reads_the_token_file() {
-    let home = tempfile::tempdir().unwrap();
-    let h = home.path();
+async fn agy_account_email_asks_agy() {
+    let (home, bin) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (h, b) = (home.path(), bin.path());
+    // The sign-in file's own e-mail is not read.
     write(
-        &agy_token_file(h),
-        r#"{"token":{"access_token":"x"},"auth_method":"oauth","id_token_email":"a@example.com"}"#,
+        &agy_token_file(h, AGY_TOKEN_FILES[0]),
+        r#"{"id_token_email":"file@example.com"}"#,
     );
-    write(
-        &h.join(".gemini").join("google_accounts.json"),
-        r#"{"active":"b@example.com"}"#,
+    let env = env_with(h, b);
+    let ctx = AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    assert_eq!(agy().account_email(ctx).await, None);
+    write_fake_cli(b, "agy", AGY_SIGNED_IN).unwrap();
+    assert_eq!(
+        agy().account_email(ctx).await.as_deref(),
+        Some("user@example.com")
     );
-    let other = h.join("elsewhere");
-    for dir in [None, Some(other.as_path())] {
-        assert_eq!(
-            email_of(agy(), h, dir).await,
-            Some("a@example.com".to_string()),
-            "{dir:?}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn agy_account_email_none_cases() {
-    let home = tempfile::tempdir().unwrap();
-    let h = home.path();
-    assert_eq!(email_of(agy(), h, None).await, None);
-    for content in [
-        r#"{"token":{}}"#,
-        r#"{"id_token_email":7}"#,
-        r#"{"id_token_email":""}"#,
-        r#"{"id_token_email":"#,
-        "",
-    ] {
-        write(&agy_token_file(h), content);
-        assert_eq!(email_of(agy(), h, None).await, None, "{content}");
-    }
+    write_fake_cli(b, "agy", "1.0").unwrap();
+    assert_eq!(agy().account_email(ctx).await, None);
+    write_failing_cli(b, "agy", "Error: not signed in", 1).unwrap();
+    assert_eq!(agy().account_email(ctx).await, None);
 }
