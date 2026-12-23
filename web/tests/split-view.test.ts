@@ -267,10 +267,11 @@ describe('the current part (V7, V8)', () => {
     expect(currentPart.value).toBe('a2')
     expect(path()).toBe('/sessions/S1')
     press('pointerup')
+    // With touch the click comes later.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(path()).toBe('/sessions/S1')
     press('click')
-    await new Promise((resolve) => setTimeout(resolve, 1))
-    await settle()
-    expect(path()).toBe('/sessions/S3')
+    await vi.waitFor(() => expect(path()).toBe('/sessions/S3'))
     router.back()
     await settle()
     expect(path()).toBe('/sessions/S1')
@@ -281,10 +282,8 @@ describe('the current part (V7, V8)', () => {
     await start(row(part('a1', S1), part('a2', S2, S3)))
     buttonOf(S3).dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
     buttonOf(S3).dispatchEvent(new MouseEvent(type, { bubbles: true }))
-    await new Promise((resolve) => setTimeout(resolve, 1))
-    await settle()
+    await vi.waitFor(() => expect(path()).toBe('/sessions/S2'))
     expect(currentPart.value).toBe('a2')
-    expect(path()).toBe('/sessions/S2')
   })
 
   it('is the one whose frame was pressed, also from one frame to another', async () => {

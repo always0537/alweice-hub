@@ -92,16 +92,20 @@ const corners = computed(() => {
 const isCurrent = (p: PartView) => p.id === currentPart.value
 const activeOf = (p: PartView) => (isCurrent(p) ? activeTab.value : p.active)
 
-/** Settles once the press going on is over, with its click. */
+/** How long after a press ends its click may take to come: with touch it is not there at once. */
+const CLICK_MS = 300
+/** Settles once the press going on is over and its click, if it is one, was seen to. */
 function released(): Promise<void> {
   return new Promise((resolve) => {
-    const end = () => {
-      window.removeEventListener('pointerup', end, true)
-      window.removeEventListener('pointercancel', end, true)
-      setTimeout(resolve)
-    }
-    window.addEventListener('pointerup', end, true)
-    window.addEventListener('pointercancel', end, true)
+    const listening = new AbortController()
+    const options = { capture: true, signal: listening.signal }
+    const endIn = (ms: number) => () => setTimeout(() => {
+      listening.abort()
+      resolve()
+    }, ms)
+    window.addEventListener('pointerup', endIn(CLICK_MS), options)
+    window.addEventListener('click', endIn(0), options)
+    window.addEventListener('pointercancel', endIn(0), options)
   })
 }
 /**
