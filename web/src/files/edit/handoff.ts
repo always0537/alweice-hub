@@ -9,7 +9,7 @@ import { pathKey } from '../path'
 import type { Draft } from './draftHooks'
 import { handOver, keepDraft, leaveBehind, takeBack, writeNow } from './drafts'
 import { drop, type EditDoc, hold, openEdit, openInTabs, release, restoreEdit } from './edits'
-import { draftOf, editHistory, type Entry, findEntry, isKept } from './entry'
+import { draftOf, editHistory, type Entry, findEntry, isKept, unsaved } from './entry'
 import { reachOf } from './reach'
 
 export interface PackedEdit {
@@ -65,6 +65,15 @@ export function holdEdit(m: MachineId, path: string): HeldEdit {
       if (e && isKept(e)) drop(e, packed === null)
     },
   }
+}
+
+/**
+ * Whether this window has words of the file that are not on the disk, or may have: also those that
+ * do not show, as they are still looked for or wait for what they were typed into.
+ */
+export function mayHaveWords(m: MachineId, path: string): boolean {
+  const e = findEntry(m, path)
+  return e !== null && (e.finding || e.draft !== null || e.heldBack || unsaved(e))
 }
 
 /** Whether what was packed has unsaved words. */

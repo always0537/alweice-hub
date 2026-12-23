@@ -124,6 +124,9 @@ async function dropOthers(): Promise<void> {
 let due: string[] | null = null
 let asking = false
 
+/** Whether window `id` is still to be opened, unless it answers; known once `settled`. */
+export const isDue = (id: string): boolean => due?.includes(id) ?? false
+
 const blocked = ref(0)
 /** How many windows are waiting for the browser to let them open; 0 until that was tried. */
 export const blockedWindows: Readonly<Ref<number>> = readonly(blocked)

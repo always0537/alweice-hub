@@ -12,6 +12,7 @@ import { registerServiceWorker, startSwBridge } from './swBridge'
 import { texts } from './texts'
 import { initTheme } from './theme'
 import { startDrags } from './windows/drag'
+import { startFind } from './windows/find'
 import { startLife } from './windows/life'
 import { decideMe } from './windows/me'
 import { startMoves } from './windows/move'
@@ -30,6 +31,8 @@ startSeenReporter()
 startSwBridge(router)
 startLockWatch()
 void mayMount.then(() => {
+  // Before App, whose setup looks at the address.
+  void startFind()
   createApp(App).use(router).mount('#app')
   void startRecords()
   void startLife()
