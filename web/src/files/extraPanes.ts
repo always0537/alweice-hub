@@ -8,6 +8,7 @@ import { isOpen, post } from '../windows/messages'
 import { bringToFront } from '../windows/open'
 import {
   clampWidth,
+  filesRoom,
   narrowScreen,
   openRightPanel,
   RIGHT_PANEL_WIDTH,
@@ -55,6 +56,14 @@ export function setPaneWidth(id: PaneId, width: number): void {
 }
 
 export const paneWidths = computed(() => allPanes().map((p) => paneWidth(p.id)))
+
+/**
+ * How wide the main list can be with every list in view. Wider, it only makes the lists scroll and
+ * the panel stays as it is.
+ */
+export const mainFits = computed(
+  () => filesRoom.value - paneWidths.value.reduce((sum, w) => sum + w, 0) + paneWidth(MAIN),
+)
 
 export const paneElement = (id: PaneId): HTMLElement | null =>
   document.querySelector(`[data-test=file-pane][data-pane="${id}"]`)

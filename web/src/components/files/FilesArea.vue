@@ -7,10 +7,10 @@
 // (FilePanel). On a narrow screen one list shows, picked with the tabs above them (PaneTabs); the
 // others are only hidden, so each is found as it was left.
 import { computed, useTemplateRef, watch } from 'vue'
-import { flashedPane, paneShown, paneWidth, severalPanes } from '../../files/extraPanes'
+import { flashedPane, mainFits, paneShown, paneWidth, severalPanes } from '../../files/extraPanes'
 import { allPanes, MAIN } from '../../files/panes'
 import { transfersView } from '../../files/transfersView'
-import { narrowScreen } from '../../workspace/layout'
+import { narrowScreen, RIGHT_PANEL_WIDTH } from '../../workspace/layout'
 import ConflictDialog from './ConflictDialog.vue'
 import DropHint from './DropHint.vue'
 import FilePanel from './FilePanel.vue'
@@ -72,7 +72,12 @@ watch(
         <PaneResize :pane="pane.id" />
       </div>
     </div>
-    <TransfersView v-if="covered" />
+    <!-- The main list's edge, hidden with the lists, is the whole panel's left one: here again,
+    as far as it moves the panel. No edge where the other lists alone leave it no room to. -->
+    <div v-if="covered" class="relative flex min-h-0 flex-1 flex-col">
+      <TransfersView />
+      <PaneResize v-if="mainFits >= RIGHT_PANEL_WIDTH.min" :pane="MAIN" :most="mainFits" />
+    </div>
     <PanelFooter scope="area" />
     <JobQuestions />
     <ConflictDialog />

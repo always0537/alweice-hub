@@ -9,6 +9,7 @@ import { startTransfersView } from '../files/transfersView'
 import { startTrashView } from '../files/trashView'
 import { useSidebarLayout } from '../useSidebarLayout'
 import {
+  filesRoom,
   fitLastList,
   fitLayout,
   fitLists,
@@ -36,6 +37,12 @@ export function startSides(router: Router) {
     severalPanes.value
       ? listsWidth(windowWidth(), sidebarSide(), paneWidths.value, mainMinWidth())
       : rightPanel.width,
+  )
+
+  watch(
+    () => listsWidth(windowWidth(), sidebarSide(), [Infinity], mainMinWidth()),
+    (room) => (filesRoom.value = room),
+    { immediate: true },
   )
 
   /** The columns on a wide screen: the sidebar and the files panel where open, the main area. */

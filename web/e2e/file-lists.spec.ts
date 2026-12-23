@@ -140,6 +140,43 @@ test('the edge dragged follows the pointer, the right edge of its list staying (
   expect((await boxOf(last)).width).toBe(340)
 })
 
+for (const added of [0, 1]) {
+  for (const view of ['transfers', 'trash'] as const) {
+    test(`the panel's edge is dragged with the ${view} open, ${added} added lists`, async ({
+      page,
+    }) => {
+      await openLists(page, 2000, added)
+      const area = page.getByTestId('right-panel')
+      const widthOf = async () => (await boxOf(area)).width
+      const all = 280 * (added + 1)
+      await expect.poll(widthOf).toBe(all)
+      if (view === 'transfers') await page.getByTestId('transfers-button').click()
+      else {
+        await lists(page).first().getByTestId('panel-places').click()
+        await lists(page).first().getByTestId('place-trash').click()
+      }
+      await expect(page.getByTestId(`${view}-title`)).toBeVisible()
+
+      const drag = async (by: number) => {
+        const x = (await boxOf(area)).x + 3
+        await page.mouse.move(x, 400)
+        await page.mouse.down()
+        await page.mouse.move(x + by, 400, { steps: 4 })
+        await page.mouse.up()
+      }
+      await drag(-60)
+      await expect.poll(widthOf).toBe(all + 60)
+      await drag(40)
+      await expect.poll(widthOf).toBe(all + 20)
+
+      await page.getByTestId(`${view}-back`).click()
+      await expect(page.getByTestId('tree').first()).toBeVisible()
+      expect(await widthOf()).toBe(all + 20)
+      if (added) expect((await boxOf(lists(page).last())).width).toBe(280)
+    })
+  }
+}
+
 test('the buttons of a list wrap where they do not fit, its machine staying wide enough', async ({
   page,
 }) => {
