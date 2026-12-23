@@ -5,6 +5,7 @@ import { decideMe } from '../src/windows/me'
 import { stopMessages } from '../src/windows/messages'
 import { startMoves, stopMoves } from '../src/windows/move'
 import { putRecord } from '../src/windows/records'
+import { startScreens, stopScreens } from '../src/windows/screens'
 import { oneEmptyPart } from '../src/workspace/parts'
 import { setTabsStart } from '../src/workspace/tabs'
 import { FakeBroadcastChannel, settle } from './harness'
@@ -41,12 +42,18 @@ export function useWindowApp(): void {
     answers = false
   })
   afterEach(() => {
-    stopDrags()
-    stopMoves()
-    stopMessages()
-    window.name = ''
+    stopWindow()
     vi.useRealTimers()
   })
+}
+
+/** As a page that is closed. */
+export function stopWindow(): void {
+  stopScreens()
+  stopDrags()
+  stopMoves()
+  stopMessages()
+  window.name = ''
 }
 
 /** The app in window `id`, with `parts` side by side; another window, `OTHER`, has a record. */
@@ -68,6 +75,7 @@ export async function inWindow(id: string, ...parts: ReturnType<typeof part>[]):
   setTabsStart({ window: '' })
   void startMoves()
   void startDrags()
+  void startScreens()
   await start(row(...parts))
 }
 

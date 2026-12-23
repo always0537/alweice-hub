@@ -16,6 +16,7 @@ import { startLife } from './windows/life'
 import { decideMe } from './windows/me'
 import { startMoves } from './windows/move'
 import { startRecords } from './windows/records'
+import { startScreens } from './windows/screens'
 import './style.css'
 
 document.title = texts.appName
@@ -33,4 +34,5 @@ void mayMount.then(() => {
   void startLife()
   void startMoves()
   void startDrags()
+  void startScreens()
 })

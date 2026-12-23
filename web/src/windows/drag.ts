@@ -11,6 +11,7 @@ import { me, settled } from './me'
 import { onMessage, post } from './messages'
 import { askFor, moveToNewWindow } from './move'
 import { groupRecords } from './records'
+import { canOpenAt } from './screens'
 
 /** How often the window dragged from says that it goes on. */
 const TELL_MS = 3000
@@ -54,8 +55,9 @@ function end(e: DragEvent, key: string): void {
   // `none`: nobody took it. Another window that did has asked for it, or is about to.
   if (!goesOn || e.type !== 'dragend' || e.dataTransfer?.dropEffect !== 'none') return
   if (!isOutside(e)) return
+  const { screenX: x, screenY: y } = e
   const { innerWidth: width, innerHeight: height } = window
-  moveToNewWindow(key, { x: e.screenX, y: e.screenY, width, height })
+  moveToNewWindow(key, canOpenAt(x, y) ? { x, y, width, height } : null)
 }
 
 const accepts = (e: DragEvent): boolean =>

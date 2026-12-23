@@ -1,14 +1,26 @@
 // Tabs dragged between Hub windows and out of them (PRD-42), in the whole app: what the window a tab
 // is dragged from does, and what one it is dragged into does. That a real mouse carries it from one
 // window to another is the browser's part.
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { groupRecords } from '../src/windows/records'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { groupRecords, putRecord } from '../src/windows/records'
+import { oneEmptyPart } from '../src/workspace/parts'
 import { partsCovered } from '../src/workspace/tabDrag'
 import { currentPart, layout, takeTab, tabKey } from '../src/workspace/tabs'
-import { settle, useFakeCore } from './harness'
+import { settle, useFakeCore, wrapper } from './harness'
 import { all, boxOf, buttonOf, conversation, names, part, partIds, useSplitApp } from './split-helpers'
 import { Carried, fire } from './tree-helpers'
-import { G, ID, inWindow, open, OTHER, saidOf, say, useWindowApp, wait } from './window-app-helpers'
+import {
+  G,
+  ID,
+  inWindow,
+  open,
+  OTHER,
+  saidOf,
+  say,
+  stopWindow,
+  useWindowApp,
+  wait,
+} from './window-app-helpers'
 
 useFakeCore()
 useSplitApp()
@@ -21,11 +33,14 @@ const TYPE = `application/x-alweice-tab.${G}`
 
 /** Where the window is on the screens, the browser's own bars with it. */
 const FRAME = { screenX: 100, screenY: 50, outerWidth: 1200, outerHeight: 900 }
+const SCREEN = { availLeft: 0, availTop: 0, width: 2560, height: 1440, isExtended: true }
 beforeEach(async () => {
   vi.stubGlobal('DragEvent', class extends MouseEvent {})
   for (const [key, value] of Object.entries(FRAME)) vi.stubGlobal(key, value)
-  await inWindow('main', part('a1', S1, S3), part('a2', S2))
+  vi.stubGlobal('screen', { ...SCREEN })
+  await openApp()
 })
+const openApp = (id = 'main') => inWindow(id, part('a1', S1, S3), part('a2', S2))
 
 const covered = () => partsCovered.value
 let carried: Carried
@@ -220,5 +235,90 @@ describe('while a tab is dragged in another window (V23)', () => {
     await say('want', { to: 'main', from: OTHER, key: tabKey(S3), nonce: 'n1' })
     expect(names()).toEqual({ a1: ['S1'], a2: ['S2'] })
     expect(saidOf('dragging').map((m) => m.on)).toEqual([true, false])
+  })
+})
+
+describe('another screen (V24)', () => {
+  const details = vi.fn(() => Promise.reject(new DOMException('no', 'NotAllowedError')))
+  beforeEach(() => {
+    details.mockClear()
+    vi.stubGlobal('getScreenDetails', details)
+  })
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, 'permissions')
+  })
+  const permission = { state: 'prompt' }
+  /** The page is loaded in a browser that says `state` when asked; `null`: it does not know that. */
+  async function loadWith(state: string | null, id = 'main') {
+    wrapper.unmount()
+    stopWindow()
+    permission.state = state ?? ''
+    const query = vi.fn(() => (state ? Promise.resolve(permission) : Promise.reject(new TypeError('no'))))
+    Object.defineProperty(navigator, 'permissions', { value: { query }, configurable: true })
+    await openApp(id)
+    expect(query).toHaveBeenCalledExactlyOnceWith({ name: 'window-management' })
+  }
+  /** Another window of the group is at `x`. */
+  const placeOther = (x: number, more: object = {}) =>
+    putRecord(OTHER, {
+      v: 1,
+      at: 1,
+      layout: oneEmptyPart('a1'),
+      bounds: { x, y: 100, width: 800, height: 600 },
+      ...more,
+    })
+  const press = () => document.body.click()
+
+  it.each([
+    ['granted', 'popup,left=3000,top=300,'],
+    ['prompt', 'popup,left=130,top=80,'],
+    ['denied', 'popup,left=130,top=80,'],
+    [null, 'popup,left=130,top=80,'],
+  ])('a tab let go there, %s', async (state, features) => {
+    await loadWith(state)
+    await startDrag()
+    await letGo(3000, 300)
+    expect(open.mock.calls[0]![2]).toContain(features)
+  })
+
+  it('a window is there: the next click asks, once', async () => {
+    await loadWith('prompt')
+    press()
+    expect(details).not.toHaveBeenCalled()
+    placeOther(3000)
+    press()
+    expect(details).toHaveBeenCalledTimes(1)
+    await settle()
+    press()
+    expect(details).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['the window is on this screen', () => placeOther(1700)],
+    ['the window is closed', () => placeOther(3000, { left: 1 })],
+    ['there is one screen only', () => vi.stubGlobal('screen', { ...SCREEN, isExtended: false })],
+    ['it was allowed or refused', () => (permission.state = 'denied')],
+  ])('%s: nothing is asked', async (_, change) => {
+    await loadWith('prompt')
+    placeOther(3000)
+    change()
+    press()
+    expect(details).not.toHaveBeenCalled()
+  })
+
+  it('in a detached window nothing is asked', async () => {
+    await loadWith('prompt', ID)
+    placeOther(3000)
+    press()
+    expect(details).not.toHaveBeenCalled()
+  })
+
+  it('a browser that has none of this: nothing goes wrong', async () => {
+    await loadWith(null)
+    vi.stubGlobal('getScreenDetails', undefined)
+    vi.stubGlobal('screen', { width: 2560, height: 1440 })
+    placeOther(3000)
+    press()
+    await settle()
   })
 })
