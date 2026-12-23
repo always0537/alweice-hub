@@ -21,7 +21,8 @@ pub enum SignInStep {
     PasteCode { url: String },
     /// Open `url` (always `https://`) and type `code` there; nothing has to come back.
     EnterCode { url: String, code: String },
-    /// The code just sent was only part of one; another can be sent.
+    /// What was just sent is not a whole code (part of one, or something else); the CLI waits
+    /// for another.
     IncompleteCode,
 }
 

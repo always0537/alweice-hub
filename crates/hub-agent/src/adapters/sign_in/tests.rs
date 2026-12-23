@@ -7,7 +7,7 @@ use hub_platform::testing::{CliScript, read_recording, write_failing_cli, write_
 use tokio::process::Command;
 
 use super::testing::{Running, WAIT};
-use super::{KEEP_BYTES, Kept, LINK_LIMIT, find_link, run};
+use super::{LINK_LIMIT, REFUSAL_LIMIT, find_link, has_text_line, run};
 use crate::adapters::testing::assert_gone;
 use crate::sign_in::{SignInError, SignInStep};
 
@@ -75,23 +75,18 @@ fn the_link_is_found() {
 }
 
 #[test]
-fn a_sentence_is_counted_once_also_past_the_limit() {
-    const SENTENCE: &str = "not the full code";
-    let mut kept = Kept::default();
-    let mut print = |text: &str| {
-        kept.bytes.extend_from_slice(text.as_bytes());
-        let new = kept.count_new(SENTENCE);
-        kept.trim(Some(SENTENCE));
-        assert!(kept.bytes.len() <= KEEP_BYTES);
-        new
-    };
-    assert_eq!(print("That is not the fu"), 0);
-    assert_eq!(print("ll code.\n"), 1);
-    assert_eq!(print("\n"), 0);
-    // Pushes the first one out; the second must count all the same.
-    assert_eq!(print(&"x".repeat(KEEP_BYTES)), 0);
-    assert_eq!(print("not the full code"), 1);
-    assert_eq!(print(&"x".repeat(100)), 0);
+fn a_line_counts_once_it_is_finished() {
+    for (output, expected) in [
+        ("", false),
+        ("That's not", false),
+        ("\n \r\n", false),
+        ("\n\u{1b}[31m\u{1b}[0m\n", false),
+        ("\nThat's not", false),
+        ("That's not it.\n", true),
+        ("\n\u{1b}[31mThat's not it.\u{1b}[0m\r\nPaste", true),
+    ] {
+        assert_eq!(has_text_line(output.as_bytes()), expected, "{output:?}");
+    }
 }
 
 fn start(cli: &Path, limit: Duration) -> Running {
@@ -147,6 +142,50 @@ async fn a_link_on_stderr_and_nobody_sending_codes() {
     assert!(super::testing::is_alive(pid));
     running.cancel().await;
     assert_gone(&[pid]).await;
+}
+
+/// Prints a line and then the link to stderr, so that the link's step says both were read.
+fn talks_on_stderr() -> CliScript {
+    CliScript {
+        stderr: vec!["A warning.".into(), format!("Visit {CLAUDE_URL}")],
+        err_replies: vec![("bad".into(), vec!["Not accepted.".into()])],
+        exits: vec![("bad".into(), 1), ("good".into(), 0)],
+        ..CliScript::default()
+    }
+}
+
+#[tokio::test]
+async fn a_line_before_the_code_is_not_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let cli = write_recording_cli(dir.path(), "agent", &talks_on_stderr()).unwrap();
+    let limit = Duration::from_millis(100);
+    let cmd = Command::new(&cli);
+    let mut running = Running::start(move |io| run(cmd, Some(limit), io, WAIT));
+    let url = CLAUDE_URL.to_string();
+    assert_eq!(running.step().await, SignInStep::PasteCode { url });
+
+    running.send("unanswered");
+    // Only time can show that no report comes: well past the limit after which one would.
+    tokio::time::sleep(limit * 10).await;
+    running.send("good");
+    assert_eq!(running.end().await, (Ok(()), vec![]));
+}
+
+#[tokio::test]
+async fn ending_right_after_the_line_is_a_refusal() {
+    assert_eq!(REFUSAL_LIMIT, Duration::from_secs(1));
+
+    let dir = tempfile::tempdir().unwrap();
+    let cli = write_recording_cli(dir.path(), "agent", &talks_on_stderr()).unwrap();
+    let cmd = Command::new(&cli);
+    // A long limit, so that a fake slow to end on a busy machine still ends within it.
+    let mut running = Running::start(move |io| run(cmd, Some(WAIT), io, WAIT));
+    running.step().await;
+    running.send("bad");
+    assert_eq!(
+        running.end().await,
+        (Err(SignInError::CodeRejected), vec![])
+    );
 }
 
 /// A process that starts a child sleeping 60 seconds on the same stdout, writes that child's

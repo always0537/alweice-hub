@@ -31,6 +31,18 @@ fn script() -> CliScript {
                 ],
             ),
             (
+                "https://claude.ai/".into(),
+                vec!["That's a web address, not the code.".into()],
+            ),
+            (
+                "http://localhost".into(),
+                vec!["That address only works in a browser on this machine.".into()],
+            ),
+            (
+                "123456".into(),
+                vec!["That looks like a verification code.".into()],
+            ),
+            (
                 "bad#code".into(),
                 vec![
                     "Couldn't log in: That code wasn't accepted. It may be incomplete, expired, \
@@ -68,7 +80,13 @@ async fn an_incomplete_code_can_be_pasted_again() {
     let cli = fake.cli(&Claude, &script());
     let mut running = fake.sign_in(&Claude, None);
     assert_eq!(running.step().await, paste_code());
-    for code in ["half", "half again"] {
+    for code in [
+        "half",
+        "half again",
+        URL,
+        "http://localhost:12345/callback?code=x&state=y",
+        "123456",
+    ] {
         running.send(code);
         assert_eq!(running.step().await, SignInStep::IncompleteCode);
         assert!(is_alive(read_recording(&cli).unwrap().pid));
@@ -84,10 +102,9 @@ async fn a_refused_code_fails() {
     let mut running = fake.sign_in(&Claude, None);
     assert_eq!(running.step().await, paste_code());
     running.send("bad#code");
-    assert_eq!(
-        running.end().await,
-        (Err(SignInError::CodeRejected), vec![])
-    );
+    // The steps are left to the runner's own test: a fake that takes longer than
+    // `REFUSAL_LIMIT` to end on a busy machine would add one here.
+    assert_eq!(running.end().await.0, Err(SignInError::CodeRejected));
 }
 
 #[tokio::test]

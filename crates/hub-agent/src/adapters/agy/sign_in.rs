@@ -25,6 +25,6 @@ fn command(exe: &Path, home: &Path) -> Command {
 pub(super) async fn sign_in(ctx: AgentCtx<'_>, io: SignInIo) -> Result<(), SignInError> {
     let exe = ctx.env.find_cli(&Agy).ok_or(SignInError::CliNotFound)?;
     make_default_dir(&Agy, ctx).map_err(|_| SignInError::Start)?;
-    // agy ends on any code it cannot use, so there is no sentence to look for.
+    // agy ends on any code it cannot use, so it never waits for another.
     run(command(&exe, &ctx.env.home), None, io, LINK_LIMIT).await
 }
