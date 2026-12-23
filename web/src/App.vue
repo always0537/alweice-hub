@@ -22,6 +22,7 @@ import Sidebar from './components/sidebar/Sidebar.vue'
 import NarrowBar from './components/workspace/NarrowBar.vue'
 import PartsView from './components/workspace/PartsView.vue'
 import RightPanel from './components/workspace/RightPanel.vue'
+import TabMenu from './components/workspace/TabMenu.vue'
 import Btn from './components/ui/Btn.vue'
 import Toast from './components/ui/Toast.vue'
 import Tooltip from './components/ui/Tooltip.vue'
@@ -224,6 +225,7 @@ onMounted(async () => {
     <Devices v-else-if="ui.dialog === 'devices'" @close="closeDialog()" />
     <Machines v-else-if="ui.dialog === 'machines'" @close="closeDialog()" />
     <CloseQuestion />
+    <TabMenu />
     <Tooltip />
   </div>
   <main v-else class="mx-auto max-w-xl px-6 py-10">

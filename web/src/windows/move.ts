@@ -11,6 +11,8 @@ import { draftsRead, draftsSettled } from '../files/edit/drafts'
 import { editOf } from '../files/edit/edits'
 import { lockState } from '../lock'
 import { session } from '../session'
+import { texts } from '../texts'
+import { showToast } from '../toast'
 import { focusCurrentTab } from '../workspace/layout'
 import { type Packed, packTab, type TabPack, unpackTab } from '../workspace/pack'
 import { asTab, fieldsOf, oneEmptyPart } from '../workspace/parts'
@@ -19,7 +21,7 @@ import { randomId } from './ask'
 import { holdClose } from './life'
 import { detached, me, settled } from './me'
 import { isOpen, type Message, onMessage, post } from './messages'
-import { openWindow } from './open'
+import { bringToFront, openWindow } from './open'
 import { clearWant, groupRecords, myWant, whereIs, type WindowRecord } from './records'
 
 /** How long either window waits for the other one. */
@@ -189,9 +191,24 @@ async function onPack({ nonce, pack }: Message): Promise<void> {
   post('got', { to: a.from, nonce })
 }
 
+/** The main window is to ask for a tab of a detached one: only the one that takes it can ask. */
+function onTake({ from, key }: Message): void {
+  if (!isText(from) || !isText(key) || !session.signedIn || lockState.locked) return
+  askFor({ from, key })
+}
+
+/** Moves the tab of this detached window to the main one. To be called in a click. */
+export async function moveToMain(key: string): Promise<void> {
+  if (me.value === null) return
+  const { id } = me.value
+  // Not found by its name, it may still be there: then only it does not come to the front.
+  if (!(await bringToFront('main')) && !(await isOpen('main'))) return
+  post('take', { to: 'main', from: id, key })
+}
+
 /**
  * Opens a new window that asks for the tab, which stays here until then. `false`: the browser
- * blocked it. To be called in a click, and nothing is waited for before the window opens.
+ * blocked it, which is said. To be called in a click, and nothing is waited for before the window opens.
  */
 export function moveToNewWindow(key: string, bounds: WindowRecord['bounds'] = null): boolean {
   const mine = me.value
@@ -204,7 +221,9 @@ export function moveToNewWindow(key: string, bounds: WindowRecord['bounds'] = nu
   )
   if (underWay) return true
   const want = { from: mine.id, key, tab, nonce: randomId() }
-  return openWindow({ layout: oneEmptyPart('a1'), bounds, want })
+  if (openWindow({ layout: oneEmptyPart('a1'), bounds, want })) return true
+  showToast(texts.windowBlocked)
+  return false
 }
 
 let scope: EffectScope | null = null
@@ -219,6 +238,7 @@ export async function startMoves(): Promise<void> {
       onMessage('want', (m) => void onWant(m)),
       onMessage('pack', (m) => void onPack(m)),
       onMessage('got', (m) => void onGot(m)),
+      onMessage('take', onTake),
     ]
     onScopeDispose(() => {
       for (const stop of stops) stop()

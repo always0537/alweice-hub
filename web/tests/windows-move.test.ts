@@ -249,6 +249,42 @@ describe('into a window that is open', () => {
   })
 })
 
+describe('to the main window (V17)', () => {
+  it('it comes to the front, and has the tab on the right of its current one', async () => {
+    const main = await openMain()
+    await show(main, S(1), S(2))
+    await main.go(() => main.showTab(main.tabKey(S(1))))
+    const one = await openDetached({ path: '/sessions/S3', opener: main.ref })
+    await show(one, S(4))
+    void one.run(() => one.moveToMain(one.tabKey(S(3))))
+    await arrive()
+    expect(main.ref.focus).toHaveBeenCalledTimes(1)
+    expect(partsOf(main)).toEqual(['S1 S3* S2'])
+    expect(partsOf(one)).toEqual(['S4*'])
+  })
+
+  it('one that is locked does not ask for it', async () => {
+    const main = await openMain()
+    const one = await openDetached({ path: '/sessions/S3', opener: main.ref })
+    await main.go(() => (main.lockState.locked = true))
+    const heard = other()
+    void one.run(() => one.moveToMain(one.tabKey(S(3))))
+    await arrive()
+    expect(heard.of('take')).toHaveLength(1)
+    expect(heard.of('want')).toEqual([])
+    expect(one.shown).toEqual(['S3'])
+  })
+
+  it('what does not say whose tab it is changes nothing', async () => {
+    await openMain()
+    const from = other()
+    for (const more of [{ from: 1, key: 'k' }, { from: ID }]) {
+      await from.say('take', { to: 'main', ...more })
+    }
+    expect(from.of('want')).toEqual([])
+  })
+})
+
 describe('the other window has no such tab (V8)', () => {
   it('a new window opens it as any other', async () => {
     const main = await openMain()
