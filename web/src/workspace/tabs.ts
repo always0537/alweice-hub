@@ -323,7 +323,7 @@ function fileTabOf(m: MachineId, path: string): FileOf | null {
 }
 
 /** Whether both are of the same conversation or file, however its path is spelled. */
-function isSame(a: Tab, b: Tab): boolean {
+export function isSame(a: Tab, b: Tab): boolean {
   if (a.kind === 'file' && b.kind === 'file') {
     return pathKey(a.machine, a.path) === pathKey(b.machine, b.path)
   }

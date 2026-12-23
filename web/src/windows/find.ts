@@ -13,6 +13,7 @@ import { packTab } from '../workspace/pack'
 import { asTab, partsIn } from '../workspace/parts'
 import {
   insertTab,
+  isSame,
   openFile,
   openSession,
   setElsewhere,
@@ -30,7 +31,6 @@ import {
   groupRecords,
   onRecords,
   readRecord,
-  sameKey,
   signedOut,
   whereIs,
   type WindowRecord,
@@ -39,7 +39,6 @@ import {
 /** How long a tab may be in two windows: moving one, the two write their records at different times. */
 const TWICE_MS = 1000
 
-const isSame = (a: Tab, b: Tab) => sameKey(tabKey(a)) === sameKey(tabKey(b))
 const tabsIn = ({ layout }: WindowRecord): Tab[] => partsIn(layout.root).flatMap((p) => p.tabs)
 
 /** Goes to a tab this window has, at `line` when given. */
