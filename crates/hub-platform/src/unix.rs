@@ -410,11 +410,31 @@ pub(crate) mod check {
         }
     }
 
+    /// The shell command that prints `word` (a shell word made from `line`) as a line, after
+    /// the files the line waits for. `to` is where it goes: empty, or ` >&2`.
+    fn sh_print(
+        script: &crate::testing::CliScript,
+        line: &str,
+        word: &str,
+        to: &str,
+    ) -> io::Result<String> {
+        let mut sh = String::new();
+        for file in script.waits_of(line) {
+            let file = file
+                .to_str()
+                .ok_or_else(|| io::Error::other("a file to wait for is not valid UTF-8"))?;
+            sh.push_str(&format!("wait_for {}\n", sh_quote(file)));
+        }
+        sh.push_str(&format!("printf '%s\\n' {word}{to}\n"));
+        Ok(sh)
+    }
+
     /// See `crate::testing::write_recording_cli`.
     pub(crate) fn write_recording_cli(
         dir: &Path,
         name: &str,
         script: &crate::testing::CliScript,
+        wait_limit: std::time::Duration,
     ) -> io::Result<PathBuf> {
         let cli = dir.join(name);
         let rec = crate::testing::recording_path(&cli);
@@ -424,6 +444,13 @@ pub(crate) mod check {
         let mut sh = String::from("#!/bin/sh\n");
         sh.push_str(&format!("rec={}\n", sh_quote(rec)));
         sh.push_str(SH_FIELD);
+        sh.push_str(&format!(
+            "wait_for() {{\n  tries={}\n  until [ -e \"$1\" ]; do\n    \
+             [ \"$tries\" -gt 0 ] || exit {}\n    tries=$((tries - 1))\n    sleep 0.1\n  \
+             done\n}}\n",
+            wait_limit.as_millis() / 100,
+            crate::testing::WAIT_FAILED,
+        ));
         sh.push_str(SH_RECORD);
         if script.grandchild {
             // A background job of a shell without job control stays in its process group.
@@ -431,20 +458,30 @@ pub(crate) mod check {
             sh.push_str("printf 'grandchild\\000%s\\000' \"$!\" >> \"$rec\"\n");
         }
         for line in &script.stdout {
-            sh.push_str(&format!("printf '%s\\n' {}\n", sh_quote(line)));
+            sh.push_str(&sh_print(script, line, &sh_quote(line), "")?);
+        }
+        if !script.prompt.is_empty() {
+            sh.push_str(&format!("printf '%s' {}\n", sh_quote(&script.prompt)));
         }
         for line in &script.stderr {
-            sh.push_str(&format!("printf '%s\\n' {} >&2\n", sh_quote(line)));
+            sh.push_str(&sh_print(script, line, &sh_quote(line), " >&2")?);
         }
         sh.push_str("while IFS= read -r line || [ -n \"$line\" ]; do\n");
         sh.push_str("  printf 'stdin\\000%s\\000' \"$line\" >> \"$rec\"\n");
-        sh.push_str("  case \"$line\" in\n");
-        for (needle, lines) in &script.replies {
-            sh.push_str(&format!("    *{}*)\n", sh_quote(needle)));
-            for line in lines {
-                sh.push_str(&format!("      printf '%s\\n' {}\n", sh_reply(line)));
+        for (rules, to) in [(&script.replies, ""), (&script.err_replies, " >&2")] {
+            sh.push_str("  case \"$line\" in\n");
+            for (needle, lines) in rules {
+                sh.push_str(&format!("    *{}*)\n", sh_quote(needle)));
+                for line in lines {
+                    sh.push_str(&sh_print(script, line, &sh_reply(line), to)?);
+                }
+                sh.push_str("      ;;\n");
             }
-            sh.push_str("      ;;\n");
+            sh.push_str("  esac\n");
+        }
+        sh.push_str("  case \"$line\" in\n");
+        for (needle, code) in &script.exits {
+            sh.push_str(&format!("    *{}*) exit {code} ;;\n", sh_quote(needle)));
         }
         sh.push_str("  esac\n");
         sh.push_str("  line=\ndone\n");

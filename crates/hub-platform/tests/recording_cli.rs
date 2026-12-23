@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use hub_platform::testing::{CliScript, read_recording, write_failing_cli, write_recording_cli};
+use hub_platform::testing::{
+    CliScript, WAIT_FAILED, read_recording, write_failing_cli, write_recording_cli,
+    write_recording_cli_waiting,
+};
 
 /// Runs `cli` with `args`, writes `stdin` to it, closes stdin and waits.
 fn run(cli: &PathBuf, args: &[&str], stdin: &[&str], setup: impl FnOnce(&mut Command)) -> Output {
@@ -188,4 +191,179 @@ fn failing_cli_prints_its_line_and_exits() {
         let err = write_failing_cli(dir.path(), "bad", bad, 1).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{bad:?}");
     }
+}
+
+/// How long a test waits for something a fake CLI does (PowerShell can take seconds to start).
+const WAIT: Duration = Duration::from_secs(30);
+
+struct Running {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    stdout: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    stderr: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+}
+
+fn collect(
+    mut pipe: impl std::io::Read + Send + 'static,
+) -> std::sync::Arc<std::sync::Mutex<Vec<u8>>> {
+    let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let into = std::sync::Arc::clone(&kept);
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 4096];
+        while let Ok(n) = pipe.read(&mut chunk)
+            && n > 0
+        {
+            into.lock().unwrap().extend_from_slice(&chunk[..n]);
+        }
+    });
+    kept
+}
+
+impl Running {
+    fn start(cli: &PathBuf) -> Running {
+        let mut child = Command::new(cli)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Running {
+            stdin: child.stdin.take(),
+            stdout: collect(child.stdout.take().unwrap()),
+            stderr: collect(child.stderr.take().unwrap()),
+            child,
+        }
+    }
+
+    fn send(&mut self, line: &str) {
+        let pipe = self.stdin.as_mut().unwrap();
+        pipe.write_all(format!("{line}\n").as_bytes()).unwrap();
+    }
+
+    fn out(&self) -> String {
+        String::from_utf8(self.stdout.lock().unwrap().clone()).unwrap()
+    }
+
+    fn err(&self) -> String {
+        String::from_utf8(self.stderr.lock().unwrap().clone()).unwrap()
+    }
+
+    fn exit_code(&mut self) -> Option<i32> {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status.code();
+            }
+            assert!(started.elapsed() < WAIT, "still runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+fn until(expected: &str, now: impl Fn() -> String) {
+    let started = Instant::now();
+    while now() != expected {
+        assert!(started.elapsed() < WAIT, "{:?} is not {expected:?}", now());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn recording_cli_prompts_without_a_line_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = "\u{1b}]8;;https://example.com/a?b=c\u{7}it's here…\u{1b}]8;;\u{7}";
+    let script = CliScript {
+        stdout: vec![link.into()],
+        prompt: "Paste code > ".into(),
+        ..CliScript::default()
+    };
+    let cli = write_recording_cli(dir.path(), "agent", &script).unwrap();
+    let mut running = Running::start(&cli);
+    // It waits for stdin now, so the prompt came without a line end after it.
+    until(&format!("{link}\nPaste code > "), || running.out());
+    assert!(running.child.try_wait().unwrap().is_none());
+    running.stdin = None;
+    assert_eq!(running.exit_code(), Some(0));
+}
+
+#[test]
+fn recording_cli_exits_on_a_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = CliScript {
+        replies: vec![("bad".into(), vec!["out".into()])],
+        err_replies: vec![
+            ("half".into(), vec!["not all of it".into()]),
+            (
+                "bad".into(),
+                vec!["refused {{id}}".into(), "it's over".into()],
+            ),
+        ],
+        exits: vec![("bad".into(), 4), ("bad code".into(), 5)],
+        ..CliScript::default()
+    };
+    let cli = write_recording_cli(dir.path(), "agent", &script).unwrap();
+    let mut running = Running::start(&cli);
+    running.send("half a code");
+    until("not all of it\n", || running.err());
+    assert!(running.child.try_wait().unwrap().is_none());
+    running.send("bad code");
+    assert_eq!(running.exit_code(), Some(4));
+    until("not all of it\nrefused null\nit's over\n", || running.err());
+    until("out\n", || running.out());
+    assert_eq!(
+        read_recording(&cli).unwrap().stdin,
+        ["half a code", "bad code"]
+    );
+}
+
+#[test]
+fn recording_cli_waits_for_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = (dir.path().join("it's one"), dir.path().join("two"));
+    let script = CliScript {
+        stdout: vec!["before".into(), "held one".into(), "after".into()],
+        replies: vec![("go".into(), vec!["reply".into(), "held {{id}}".into()])],
+        waits: vec![
+            ("held one".into(), first.clone()),
+            ("held {{id}}".into(), second.clone()),
+        ],
+        ..CliScript::default()
+    };
+    let cli = write_recording_cli(dir.path(), "agent", &script).unwrap();
+    let mut running = Running::start(&cli);
+    until("before\n", || running.out());
+    // That it holds the line back shows only as nothing coming; one that did not wait would
+    // print the next line at once.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(running.out(), "before\n");
+    std::fs::write(&first, "").unwrap();
+    until("before\nheld one\nafter\n", || running.out());
+
+    running.send("go");
+    until("before\nheld one\nafter\nreply\n", || running.out());
+    std::fs::write(&second, "").unwrap();
+    until("before\nheld one\nafter\nreply\nheld null\n", || {
+        running.out()
+    });
+    // Both files are there now: nothing is waited for.
+    running.send("go");
+    until(
+        "before\nheld one\nafter\nreply\nheld null\nreply\nheld null\n",
+        || running.out(),
+    );
+    running.stdin = None;
+    assert_eq!(running.exit_code(), Some(0));
+
+    let script = CliScript {
+        stdout: vec!["before".into()],
+        stderr: vec!["never".into()],
+        waits: vec![("never".into(), dir.path().join("missing"))],
+        ..CliScript::default()
+    };
+    let limit = Duration::from_millis(300);
+    let cli = write_recording_cli_waiting(dir.path(), "waits", &script, limit).unwrap();
+    let mut running = Running::start(&cli);
+    assert_eq!(running.exit_code(), Some(WAIT_FAILED));
+    until("before\n", || running.out());
+    assert_eq!(running.err(), "");
 }

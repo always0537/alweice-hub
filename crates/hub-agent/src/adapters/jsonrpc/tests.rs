@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 use super::{Header, MessageOrExit, RpcClient, RpcError, RpcMessage};
+use crate::adapters::testing::assert_gone;
 use crate::session::StdioProcess;
 
 fn lines(items: &[&str]) -> Vec<String> {
@@ -39,22 +40,6 @@ fn empty_result_for(method: &str) -> (String, Vec<String>) {
         format!("\"{method}\""),
         lines(&[r#"{"jsonrpc":"2.0","id":{{id}},"result":{}}"#]),
     )
-}
-
-/// Asserts every pid ends within 5 seconds.
-async fn assert_gone(pids: &[u32]) {
-    let platform = hub_platform::native();
-    let started = Instant::now();
-    while pids.iter().any(|&pid| platform.is_alive(pid)) {
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "still alive: {:?}",
-            pids.iter()
-                .filter(|&&p| platform.is_alive(p))
-                .collect::<Vec<_>>()
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
 }
 
 /// The recording once the fake CLI has started its grandchild.

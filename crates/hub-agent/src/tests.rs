@@ -386,6 +386,13 @@ impl AgentKind for Plain {
     fn quota(&self) -> Option<&dyn quota::QuotaReader> {
         None
     }
+    fn sign_in<'a>(
+        &'a self,
+        _ctx: session::AgentCtx<'a>,
+        _io: sign_in::SignInIo,
+    ) -> quota::BoxFuture<'a, Result<(), sign_in::SignInError>> {
+        Box::pin(async { Err(sign_in::SignInError::Start) })
+    }
 }
 
 #[tokio::test]

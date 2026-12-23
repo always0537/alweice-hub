@@ -17,6 +17,7 @@ use serde_json::{Map, Value};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::{Agy, token_files};
+use crate::adapters::kill_on_drop::KillOnDrop;
 use crate::quota::{BoxFuture, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow, mask};
 use crate::{AgentEnv, AgentKind, cli_not_found_hint};
 
@@ -101,16 +102,6 @@ impl QuotaReader for AgyQuota {
 
 fn fail(text: &str) -> QuotaError {
     QuotaError::unavailable(mask(text))
-}
-
-/// Kills the group when dropped: on Linux dropping a `ProcessGroup` leaves the processes
-/// running, and this also covers the future being dropped before the run is over.
-struct KillOnDrop(hub_platform::ProcessGroup);
-
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        self.0.kill();
-    }
 }
 
 /// Runs `agy -p /usage` once in `probe`, giving up after `limit`.

@@ -6,9 +6,13 @@ mod agy;
 mod claude;
 mod codex;
 mod jsonrpc;
+mod kill_on_drop;
 mod relative;
 mod rfc3339;
+mod sign_in;
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;
 

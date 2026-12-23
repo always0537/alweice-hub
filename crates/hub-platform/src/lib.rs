@@ -250,7 +250,7 @@ pub fn spawn_grouped(
 /// [`spawn_grouped`], and the child also ends when this process does, however this process
 /// ends: on Windows that is the Job object already (its last handle closes); on Linux the child
 /// gets `SIGKILL` when its parent goes (`PR_SET_PDEATHSIG`), and is never started when the
-/// parent is already gone. For the ssh processes of the core, which must not outlive it.
+/// parent is already gone. For processes of the core that must not outlive it.
 ///
 /// Linux ties the child to the *thread* that starts it, not to the process: call this on a
 /// thread that lives as long as the child should (a Tokio worker), never inside
@@ -824,6 +824,7 @@ pub mod testing {
     use std::collections::BTreeMap;
     use std::io;
     use std::path::{Path, PathBuf};
+    use std::time::Duration;
 
     /// `None` when the file's permissions are what `write_private_file` sets, otherwise what
     /// differs.
@@ -882,6 +883,9 @@ pub mod testing {
     pub struct CliScript {
         /// Printed to stdout, in order, as soon as it starts.
         pub stdout: Vec<String>,
+        /// Printed to stdout after `stdout`, without a line end, and flushed: what a program
+        /// that asks for something shows. Empty prints nothing.
+        pub prompt: String,
         /// Printed to stderr, in order, as soon as it starts.
         pub stderr: Vec<String>,
         /// For each line read from stdin: the first rule whose `.0` the line contains prints
@@ -889,6 +893,15 @@ pub mod testing {
         /// [`write_recording_cli`]). No rule matching prints nothing; a rule can match any
         /// number of times.
         pub replies: Vec<(String, Vec<String>)>,
+        /// As `replies`, printed to stderr. A line can match a rule of each.
+        pub err_replies: Vec<(String, Vec<String>)>,
+        /// For each line read from stdin: the first rule whose `.0` the line contains ends the
+        /// CLI with exit code `.1`, once the line's `replies` and `err_replies` are printed.
+        pub exits: Vec<(String, i32)>,
+        /// A line of `stdout`, `stderr`, `replies` or `err_replies` that contains `.0` (as
+        /// written here, its `{{key}}`s not filled in) is printed only once the file `.1`
+        /// exists. After 30 seconds without it the CLI exits with [`WAIT_FAILED`] instead.
+        pub waits: Vec<(String, PathBuf)>,
         /// The exit code once stdin reaches its end.
         pub exit_code: i32,
         /// Starts, before anything else is printed, a grandchild that sleeps 60 seconds, in
@@ -897,6 +910,21 @@ pub mod testing {
         pub grandchild: bool,
         /// At the end of stdin, sleeps 60 seconds before exiting with `exit_code`.
         pub stay_after_eof: bool,
+    }
+
+    /// The exit code of a fake CLI that gave up waiting for a file ([`CliScript::waits`]): one
+    /// no script uses for an outcome of its own, so a test sees which of the two happened.
+    pub const WAIT_FAILED: i32 = 97;
+
+    const WAIT_LIMIT: Duration = Duration::from_secs(30);
+
+    impl CliScript {
+        pub(crate) fn waits_of<'a>(&'a self, line: &'a str) -> impl Iterator<Item = &'a Path> {
+            self.waits
+                .iter()
+                .filter(move |(needle, _)| line.contains(needle.as_str()))
+                .map(|(_, file)| file.as_path())
+        }
     }
 
     /// What a fake CLI made by [`write_recording_cli`] was run with, and what it read.
@@ -918,12 +946,14 @@ pub mod testing {
     /// For tests of code that talks to a CLI over stdin and stdout, one JSON line at a time.
     ///
     /// When run, it first records its arguments, environment, working folder and pid (read them
-    /// with [`read_recording`]), prints `script.stdout` and `script.stderr`, then reads stdin a
-    /// line at a time: each line is added to the recording and answered as `script.replies`
-    /// says. Every line printed is flushed at once. At the end of stdin it exits with
-    /// `script.exit_code` (60 seconds later with `script.stay_after_eof`). With
-    /// `script.grandchild` it first starts a grandchild and records its pid. Text is UTF-8 and
-    /// printed as it is.
+    /// with [`read_recording`]), prints `script.stdout`, `script.prompt` (without a line end)
+    /// and `script.stderr`, then reads stdin a line at a time: each line is added to the
+    /// recording, answered as `script.replies` (stdout) and `script.err_replies` (stderr) say,
+    /// and ends the CLI when `script.exits` says so. Everything printed is flushed at once. At
+    /// the end of stdin it exits with `script.exit_code` (60 seconds later with
+    /// `script.stay_after_eof`). A line in `script.waits` is held back until its file exists.
+    /// With `script.grandchild` it first starts a grandchild and records its pid. Text is UTF-8
+    /// and printed as it is, control characters too.
     ///
     /// `{{key}}` in a reply is replaced with the JSON text of the value of `key` at the top
     /// level of the line read, taken as a JSON object: an integer as it is, a string that needs
@@ -931,7 +961,18 @@ pub mod testing {
     /// key, or the value is anything else. (The Linux script finds the key without checking the
     /// rest of the line is valid JSON.)
     pub fn write_recording_cli(dir: &Path, name: &str, script: &CliScript) -> io::Result<PathBuf> {
-        crate::os::check::write_recording_cli(dir, name, script)
+        write_recording_cli_waiting(dir, name, script, WAIT_LIMIT)
+    }
+
+    /// [`write_recording_cli`] with another limit on the wait for a file of
+    /// [`CliScript::waits`], for the test of that limit.
+    pub fn write_recording_cli_waiting(
+        dir: &Path,
+        name: &str,
+        script: &CliScript,
+        wait_limit: Duration,
+    ) -> io::Result<PathBuf> {
+        crate::os::check::write_recording_cli(dir, name, script, wait_limit)
     }
 
     /// The recording of the latest run of `cli` (a path [`write_recording_cli`] returned).
