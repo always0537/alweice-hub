@@ -897,6 +897,14 @@ export function startEdits(): Promise<void> {
   return reading
 }
 
+/**
+ * Settles once all that was to be written or deleted until now is, or cannot be. To be waited for
+ * before this window closes itself: what is still under way then may be undone. Never rejects.
+ */
+export async function draftsSettled(): Promise<void> {
+  await query<null>('readonly', () => {}, null)
+}
+
 /** Settles once the files with words of this window have their `EditDoc`. Never rejects. */
 export const draftsRead = (): Promise<void> => reading
 
