@@ -152,6 +152,8 @@ pub(super) struct Actor {
     /// The agent the session belongs to (for the quota service).
     agent_id: String,
     live: Box<dyn LiveSession>,
+    /// A moment just before the CLI was started (for the quota service).
+    started_at: Instant,
     commands: mpsc::UnboundedReceiver<Command>,
     /// Dropped when the actor is done, which wakes whoever waits for the end.
     _ended: watch::Sender<()>,
@@ -204,6 +206,7 @@ impl Actor {
         id: String,
         agent_id: String,
         live: Box<dyn LiveSession>,
+        started_at: Instant,
         launch: Option<LaunchTicket>,
         commands: mpsc::UnboundedReceiver<Command>,
         ended: watch::Sender<()>,
@@ -214,6 +217,7 @@ impl Actor {
             id,
             agent_id,
             live,
+            started_at,
             commands,
             _ended: ended,
             generation: counters.generation,
@@ -450,7 +454,7 @@ impl Actor {
             SessionEvent::Quota { windows } => {
                 self.sessions
                     .quotas()
-                    .observe(&self.agent_id, windows.clone());
+                    .observe(&self.agent_id, windows.clone(), self.started_at);
             }
             // Kept and told through `session.state`, never forwarded as `session.background`
             // (DESIGN-19 I2).

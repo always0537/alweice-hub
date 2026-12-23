@@ -16,6 +16,11 @@
 //! account not signed in is not read, nor an agent whose CLI is missing when reading needs it.
 //! Once reading says an agent with a sign-in file ([`QuotaReader::sign_in_file`]) is not signed
 //! in, it is not read again until that file changes.
+//!
+//! When the agent's account changes ([`Quotas::account_changed`]) everything known of the old
+//! one goes, the read in progress included, and the quota is read anew at once, browser or not.
+//! A session whose CLI started before that still uses the old account and brings its quota with
+//! every turn: those windows are not taken until the session is started again.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -28,7 +33,7 @@ use hub_agent::quota::{
 use hub_agent::{AgentEnv, AgentKind, Status, adapters, dir_path};
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
-use tokio::task::{JoinError, JoinSet};
+use tokio::task::{AbortHandle, JoinError, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::clock::Clock;
@@ -69,6 +74,7 @@ pub(crate) enum Trigger {
     Connect,
     Start,
     New,
+    SignIn,
 }
 
 impl Trigger {
@@ -80,6 +86,7 @@ impl Trigger {
             Trigger::Connect => "connect",
             Trigger::Start => "start",
             Trigger::New => "new",
+            Trigger::SignIn => "sign_in",
         }
     }
 }
@@ -135,10 +142,11 @@ pub(crate) struct QuotaAgent {
 
 /// What the sessions (and the reads' starters) tell the service (I5).
 enum Message {
-    /// A turn brought these windows (I1).
+    /// A turn brought these windows (I1); `started` is when the session's CLI was started.
     Observe {
         agent_id: String,
         windows: Vec<QuotaWindow>,
+        started: Instant,
     },
     /// A turn of one of the agent's sessions ended (or its CLI ended during one).
     TurnEnded { agent_id: String },
@@ -146,6 +154,8 @@ enum Message {
     SessionsChanged,
     /// Read the agent's quota once.
     Read { agent_id: String, trigger: Trigger },
+    /// The agent was signed in anew at `at`.
+    AccountChanged { agent_id: String, at: Instant },
 }
 
 /// One tracked agent.
@@ -177,6 +187,9 @@ struct State {
     /// How many reads were started: the number of the last one. A read's result is taken only
     /// by the entry that started it (not by one made anew for the same agent meanwhile).
     reads: u64,
+    /// When each agent's account last changed. Not in its entry: there is none yet while the
+    /// agent's first session is starting, with the old account.
+    account_changes: HashMap<String, Instant>,
 }
 
 /// The quota service. Lives in `Sessions` (`Sessions::quotas`); its task holds the sessions
@@ -215,6 +228,7 @@ struct Started {
     number: u64,
     trigger: Trigger,
     at: Instant,
+    task: AbortHandle,
 }
 
 /// What one read needs, taken from the entry when it starts.
@@ -253,11 +267,23 @@ impl Quotas {
         let _ = self.sender.send(message);
     }
 
-    /// A turn of one of the agent's sessions brought these windows (I1).
-    pub(crate) fn observe(&self, agent_id: &str, windows: Vec<QuotaWindow>) {
+    /// A turn of one of the agent's sessions brought these windows (I1); `started` is a moment
+    /// before that session's CLI was started.
+    pub(crate) fn observe(&self, agent_id: &str, windows: Vec<QuotaWindow>, started: Instant) {
         self.send(Message::Observe {
             agent_id: agent_id.to_string(),
             windows,
+            started,
+        });
+    }
+
+    /// The agent was just signed in anew: its quota is another account's from now on.
+    // Until the sign-in routes call it, only tests do.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn account_changed(&self, agent_id: &str) {
+        self.send(Message::AccountChanged {
+            agent_id: agent_id.to_string(),
+            at: Instant::now(),
         });
     }
 
@@ -327,12 +353,43 @@ impl Quotas {
                     }
                 }
             }
-            Message::Observe { agent_id, windows } => {
-                self.take_windows(sessions, &agent_id, &windows)
-            }
+            Message::Observe {
+                agent_id,
+                windows,
+                started,
+            } => self.take_windows(sessions, &agent_id, &windows, started),
             Message::TurnEnded { agent_id } => self.note_turn_end(&agent_id, reads),
             Message::Read { agent_id, trigger } => self.start_read(&agent_id, trigger, reads),
+            Message::AccountChanged { agent_id, at } => {
+                self.change_account(sessions, &agent_id, at, reads)
+            }
         }
+    }
+
+    /// Forgets what is known of the agent's old account, sends the empty entry (even when it
+    /// was empty already) and reads the new account's quota.
+    fn change_account(&self, sessions: &Sessions, agent_id: &str, at: Instant, reads: &mut Reads) {
+        {
+            let mut state = self.lock();
+            state.account_changes.insert(agent_id.to_string(), at);
+            let Some(entry) = state.entries.get_mut(agent_id) else {
+                return;
+            };
+            // Aborted, not left to end: at most one read of an agent runs at a time.
+            for read in reads.started.values().filter(|r| r.agent_id == agent_id) {
+                read.task.abort();
+            }
+            entry.reading = None;
+            entry.again = None;
+            entry.hold = None;
+            entry.retry_until = None;
+            entry.turn_windows.clear();
+            entry.view.quota = None;
+            entry.view.updated_at = None;
+            entry.view.error = None;
+            publish(sessions, &entry.view);
+        }
+        self.start_read(agent_id, Trigger::SignIn, reads);
     }
 
     /// Reads the quota of every agent idle for `idle`: no read of it runs or ran since, none
@@ -416,12 +473,26 @@ impl Quotas {
         new
     }
 
-    /// Merges a turn's windows into the agent's quota (not logged).
-    fn take_windows(&self, sessions: &Sessions, agent_id: &str, windows: &[QuotaWindow]) {
+    /// Merges a turn's windows into the agent's quota (not logged), unless the session's CLI
+    /// was `started` before the agent's account changed.
+    fn take_windows(
+        &self,
+        sessions: &Sessions,
+        agent_id: &str,
+        windows: &[QuotaWindow],
+        started: Instant,
+    ) {
         if windows.is_empty() {
             return;
         }
         let mut state = self.lock();
+        if state
+            .account_changes
+            .get(agent_id)
+            .is_some_and(|changed| started <= *changed)
+        {
+            return;
+        }
         let Some(entry) = state.entries.get_mut(agent_id) else {
             return;
         };
@@ -510,6 +581,7 @@ impl Quotas {
                 number,
                 trigger,
                 at,
+                task,
             },
         );
     }
