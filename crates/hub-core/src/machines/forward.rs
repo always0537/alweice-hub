@@ -34,10 +34,9 @@ use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 
 use super::{HttpClient, MachineId, Machines, Reason, Route};
-use crate::auth::Auth;
+use crate::auth::{Auth, VIA_BROWSER, VIA_HEADER};
 use crate::error::ApiError;
 use crate::files::upload::idle_limited;
-use crate::files::{VIA_BROWSER, VIA_HEADER};
 use crate::lock;
 use crate::server::{AppState, BODY_LIMIT};
 

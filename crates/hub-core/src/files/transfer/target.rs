@@ -208,7 +208,7 @@ pub(crate) async fn post_check(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let checked = async {
-        crate::files::allow_files(auth.as_deref(), &headers)?;
+        crate::auth::allow_browser(auth.as_deref(), &headers)?;
         let body = crate::body::object(body)?;
         let (dest, items) = parse_check(&body)?;
         let dest = absolute(&state, &dest)?;
@@ -515,7 +515,7 @@ pub(crate) async fn get_part(
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
 ) -> Response {
     let length = async {
-        crate::files::allow_files(auth.as_deref(), &headers)?;
+        crate::auth::allow_browser(auth.as_deref(), &headers)?;
         let Ok(Query(query)) = query else {
             return Err(ApiError::bad_request("Bad query."));
         };
@@ -538,7 +538,7 @@ pub(crate) async fn put_part(
     body: Body,
 ) -> Response {
     let written = async {
-        crate::files::allow_files(auth.as_deref(), &headers).map_err(WriteError::Api)?;
+        crate::auth::allow_browser(auth.as_deref(), &headers).map_err(WriteError::Api)?;
         check_upload_headers(&headers).map_err(WriteError::Api)?;
         let Ok(Query(query)) = query else {
             return Err(WriteError::Api(ApiError::bad_request("Bad query.")));
@@ -923,7 +923,7 @@ pub(crate) async fn post_finish(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let done = async {
-        crate::files::allow_files(auth.as_deref(), &headers)?;
+        crate::auth::allow_browser(auth.as_deref(), &headers)?;
         let body = crate::body::object(body)?;
         let f = parse_finish(&state, &body)?;
         finish(&state, &f).await
@@ -1061,7 +1061,7 @@ pub(crate) async fn put_file(
     body: Body,
 ) -> Response {
     let done = async {
-        crate::files::allow_files(auth.as_deref(), &headers)?;
+        crate::auth::allow_browser(auth.as_deref(), &headers)?;
         check_upload_headers(&headers)?;
         let Ok(Query(query)) = query else {
             return Err(ApiError::bad_request("Bad query."));
@@ -1204,7 +1204,7 @@ pub(crate) async fn post_discard(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let done = async {
-        crate::files::allow_files(auth.as_deref(), &headers)?;
+        crate::auth::allow_browser(auth.as_deref(), &headers)?;
         let body = crate::body::object(body)?;
         let parts = parse_discard(&state, &body)?;
         discard(&state, &parts).await

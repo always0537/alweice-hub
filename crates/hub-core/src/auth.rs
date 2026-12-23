@@ -139,6 +139,28 @@ pub(crate) enum Auth {
     Cookie { id_hash: String },
 }
 
+/// The header another hub adds to a browser's request it forwards here. Anyone can add it, so it
+/// only keeps a script that copies the web app's requests from using a browser-only route with the
+/// token; a program that can read the token file can do the same on this machine without the hub.
+pub(crate) const VIA_HEADER: &str = "x-alweice-via";
+pub(crate) const VIA_BROWSER: &str = "browser";
+
+/// Whether the request is a browser's (its cookie), or one another hub forwarded for a browser
+/// (the token and exactly one `x-alweice-via: browser`).
+pub(crate) fn allow_browser(auth: Option<&Auth>, headers: &HeaderMap) -> Result<(), ApiError> {
+    match auth {
+        Some(Auth::Cookie { .. }) => Ok(()),
+        Some(Auth::Bearer) => {
+            let mut via = headers.get_all(VIA_HEADER).iter();
+            match (via.next(), via.next()) {
+                (Some(v), None) if v.as_bytes() == VIA_BROWSER.as_bytes() => Ok(()),
+                _ => Err(ApiError::browser_only()),
+            }
+        }
+        None => Err(ApiError::browser_only()),
+    }
+}
+
 pub(crate) fn cookie_name(port: u16) -> String {
     format!("alweice_session_{port}")
 }

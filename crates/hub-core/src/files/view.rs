@@ -609,8 +609,8 @@ fn query_value(value: &str) -> String {
 async fn read_remote(state: &AppState, id: &str, path: &str) -> Response {
     let mut extra = HeaderMap::new();
     extra.insert(
-        super::VIA_HEADER,
-        HeaderValue::from_static(super::VIA_BROWSER),
+        crate::auth::VIA_HEADER,
+        HeaderValue::from_static(crate::auth::VIA_BROWSER),
     );
     let rest = format!("files/raw?path={}", query_value(path));
     let mut resp = forward_get(state, &id.to_string(), &rest, extra).await;

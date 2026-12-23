@@ -278,7 +278,7 @@ fn plan_paths(
     headers: &HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Vec<PathBuf>, ApiError> {
-    crate::files::allow_files(auth, headers)?;
+    crate::auth::allow_browser(auth, headers)?;
     let body = crate::body::object(body)?;
     let raw = crate::files::trash::string_list(&body, "paths")?;
     let home = home(state, "plan a transfer")?;
@@ -486,7 +486,7 @@ pub(crate) async fn get_read(
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
 ) -> Response {
     let opened = async {
-        crate::files::allow_files(auth.as_deref(), &headers)?;
+        crate::auth::allow_browser(auth.as_deref(), &headers)?;
         let Ok(Query(query)) = query else {
             return Err(ApiError::bad_request("Bad query."));
         };
@@ -527,7 +527,7 @@ pub(crate) async fn post_hash(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let hashed = async {
-        crate::files::allow_files(auth.as_deref(), &headers)?;
+        crate::auth::allow_browser(auth.as_deref(), &headers)?;
         let body = crate::body::object(body)?;
         let raw = crate::body::string_field(&body, "path")?;
         let path = absolute(raw, home(&state, "hash a file")?)?;
@@ -704,7 +704,7 @@ pub(crate) async fn post_trash(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let done = async {
-        crate::files::allow_files(auth.as_deref(), &headers)?;
+        crate::auth::allow_browser(auth.as_deref(), &headers)?;
         let body = crate::body::object(body)?;
         let top = absolute(
             crate::body::string_field(&body, "top")?,

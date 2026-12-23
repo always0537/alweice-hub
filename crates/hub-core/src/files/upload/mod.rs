@@ -126,7 +126,7 @@ async fn run_plan(
     headers: &HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Value, ApiError> {
-    crate::files::allow_files(auth, headers)?;
+    crate::auth::allow_browser(auth, headers)?;
     let body = crate::body::object(body)?;
     let plan = parse_plan(&body)?;
     let Some(home) = state.config.home.clone() else {
@@ -326,7 +326,7 @@ async fn run_upload(
     query: Result<Query<UploadQuery>, QueryRejection>,
     body: Body,
 ) -> Result<Value, ApiError> {
-    crate::files::allow_files(auth, headers)?;
+    crate::auth::allow_browser(auth, headers)?;
     let asked = read_request(headers, query)?;
     let Some(home) = state.config.home.clone() else {
         return Err(state.internal("upload a file", hub_platform::NO_HOME_MESSAGE));

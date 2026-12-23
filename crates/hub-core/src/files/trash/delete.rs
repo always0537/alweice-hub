@@ -42,7 +42,7 @@ async fn run(
     headers: &HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Vec<Value>, ApiError> {
-    crate::files::allow_files(auth, headers)?;
+    crate::auth::allow_browser(auth, headers)?;
     let body = crate::body::object(body)?;
     let raw = string_list(&body, "paths")?;
     let forever = match body.get("forever") {

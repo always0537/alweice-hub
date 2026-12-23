@@ -34,7 +34,7 @@ enum Owner {
 }
 
 impl Owner {
-    /// Of a request [`crate::files::allow_files`] let through.
+    /// Of a request [`crate::auth::allow_browser`] let through.
     fn of(auth: Option<&Auth>) -> Owner {
         match auth {
             Some(Auth::Cookie { id_hash }) => Owner::Cookie(id_hash.clone()),
@@ -160,7 +160,7 @@ fn add(
     headers: &HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<String, ApiError> {
-    crate::files::allow_files(auth, headers)?;
+    crate::auth::allow_browser(auth, headers)?;
     let body = crate::body::object(body)?;
     let raw: Vec<&str> = body
         .get("paths")

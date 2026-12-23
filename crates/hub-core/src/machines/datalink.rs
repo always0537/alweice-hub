@@ -20,7 +20,7 @@ use serde_json::Value;
 use super::forward::{NotSent, Outgoing, Target, request_headers, send_once, send_to};
 use super::remote::RemoteKind;
 use super::{MachineId, MachineState, Machines, Route, close_both, pinned_of, watch_data};
-use crate::files::{VIA_BROWSER, VIA_HEADER};
+use crate::auth::{VIA_BROWSER, VIA_HEADER};
 use crate::guard::UPLOAD_HEADER;
 
 #[cfg(test)]

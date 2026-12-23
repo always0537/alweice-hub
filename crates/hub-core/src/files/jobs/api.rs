@@ -64,7 +64,7 @@ pub(crate) async fn list(
     headers: HeaderMap,
 ) -> Response {
     answer_with(
-        crate::files::allow_files(auth.as_deref(), &headers).map(|()| {
+        crate::auth::allow_browser(auth.as_deref(), &headers).map(|()| {
             let jobs: Vec<Value> = state.files.jobs.list().iter().map(Job::to_json).collect();
             json!({ "jobs": jobs })
         }),
@@ -88,7 +88,7 @@ async fn start_job(
     headers: &HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Value, ApiError> {
-    crate::files::allow_files(auth, headers)?;
+    crate::auth::allow_browser(auth, headers)?;
     let body = crate::body::object(body)?;
     let op = match body.get("op").and_then(Value::as_str) {
         Some("copy") => Op::Copy,
@@ -193,7 +193,7 @@ fn give_answers(
     headers: &HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Value, ApiError> {
-    crate::files::allow_files(auth, headers)?;
+    crate::auth::allow_browser(auth, headers)?;
     let body = crate::body::object(body)?;
     let answers = parse_answers(body.get("answers").unwrap_or(&Value::Null))?;
     state
@@ -212,7 +212,7 @@ pub(crate) async fn cancel(
     headers: HeaderMap,
 ) -> Response {
     answer_with(
-        crate::files::allow_files(auth.as_deref(), &headers).and_then(|()| {
+        crate::auth::allow_browser(auth.as_deref(), &headers).and_then(|()| {
             state
                 .files
                 .jobs
@@ -231,7 +231,7 @@ pub(crate) async fn dismiss(
     headers: HeaderMap,
 ) -> Response {
     answer_with(
-        crate::files::allow_files(auth.as_deref(), &headers).and_then(|()| {
+        crate::auth::allow_browser(auth.as_deref(), &headers).and_then(|()| {
             state
                 .files
                 .jobs
