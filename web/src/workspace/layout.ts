@@ -4,6 +4,7 @@
 // `MAIN_MIN_WIDTH` wide. On a narrow screen the panel is a drawer (`ui.rightDrawer`) instead.
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { setRightDrawer, ui } from '../ui'
+import { detached } from '../windows/me'
 
 export const RIGHT_PANEL_WIDTH = { min: 220, max: 480, initial: 280 }
 export const MAIN_MIN_WIDTH = 480
@@ -58,7 +59,8 @@ export function resetRightPanel(): void {
   Object.assign(rightPanel, readSaved())
 }
 
-const narrow = () => window.innerWidth <= NARROW_MAX
+/** A detached window is laid out as a wide one, however narrow it is (PRD-42 decision 18). */
+const narrow = () => !detached.value && window.innerWidth <= NARROW_MAX
 
 // `window.innerWidth` is not reactive: bumped on every resize so what depends on it reads it again.
 const resized = ref(0)
@@ -76,13 +78,18 @@ export const narrowScreen = computed(() => {
   return narrow()
 })
 
-/** The files panel shows: open on a wide screen, or its drawer open on a narrow one. */
+/**
+ * The files panel shows: open on a wide screen, or its drawer open on a narrow one. A detached
+ * window has none, and leaves the main one's as it is.
+ */
 export const rightPanelShown = computed(() => {
   void resized.value
+  if (detached.value) return false
   return narrow() ? ui.rightDrawer : rightPanel.open
 })
 
 export function openRightPanel(): void {
+  if (detached.value) return
   if (narrow()) setRightDrawer(true)
   else rightPanel.open = true
 }

@@ -8,7 +8,7 @@ import { computed, effectScope, type EffectScope, nextTick, onScopeDispose, ref,
 import { lockState } from '../lock'
 import { session } from '../session'
 import { fileLinkState, tabs, waitingElsewhere } from '../workspace/tabs'
-import { becomeMain, type Me, me, nameOf, settled } from './me'
+import { becomeMain, detached, type Me, me, nameOf, settled } from './me'
 import { isOpen } from './messages'
 import { dropRecord, groupRecords, myWant, onRecords, readRecord } from './records'
 
@@ -58,7 +58,7 @@ export function holdClose(): () => void {
 /** Without tabs, and none is to come: a file's address has its tab only once its code is read. */
 const empty = computed(
   () =>
-    me.value?.main === false &&
+    detached.value &&
     ready() &&
     tabs.value.length === 0 &&
     holds.value === 0 &&

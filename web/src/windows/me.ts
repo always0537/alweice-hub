@@ -9,7 +9,7 @@
 //
 // Phones and tablets have no such windows (PRD-42 decision 17): `me` stays `null` there, and so it
 // does without `decideMe` (tests that mount only App); then nothing in this folder does anything.
-import { readonly, shallowRef, type Ref } from 'vue'
+import { computed, readonly, shallowRef, type Ref } from 'vue'
 import { touchPrimary } from '../touch'
 import { renameWindow, setTabsStart, TABS_KEY } from '../workspace/tabs'
 import { randomId } from './ask'
@@ -25,6 +25,9 @@ export interface Me {
 
 const mine = shallowRef<Me | null>(null)
 export const me: Readonly<Ref<Me | null>> = readonly(mine) as Readonly<Ref<Me | null>>
+
+/** This window has only its tabs: no sidebar and no files panel. */
+export const detached: Readonly<Ref<boolean>> = computed(() => mine.value?.main === false)
 
 let settle!: () => void
 /** Settles once it is known that no other window has the same identity. Never rejects. */

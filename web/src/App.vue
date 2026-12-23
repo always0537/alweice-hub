@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
+import {
+  computed,
+  getCurrentScope,
+  onBeforeUnmount,
+  onMounted,
+  type ShallowRef,
+  shallowRef,
+  watch,
+} from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AgentSettings from './components/dialogs/AgentSettings.vue'
 import Devices from './components/dialogs/Devices.vue'
@@ -39,17 +47,9 @@ import { watchSignIn } from './sessions'
 import { loadState } from './state'
 import { texts } from './texts'
 import { closeDialog, setDrawer, setRightDrawer, ui } from './ui'
-import { useSidebarLayout } from './useSidebarLayout'
-import {
-  fitLastList,
-  fitLayout,
-  fitLists,
-  focusContent,
-  listsWidth,
-  rightPanel,
-  type Side,
-  windowWidth,
-} from './workspace/layout'
+import { detached } from './windows/me'
+import { focusContent } from './workspace/layout'
+import { startSides } from './workspace/sides'
 import {
   activeTab,
   currentPart,
@@ -58,71 +58,11 @@ import {
   startTabs,
   tabKey,
 } from './workspace/tabs'
-import { paneWidths, severalPanes } from './files/extraPanes'
 import { startRetarget } from './files/manage'
-import { startFilePanel } from './files/panel'
-import { startTransfersView } from './files/transfersView'
-import { startTrashView } from './files/trashView'
 import { startPathLinks } from './files/pathLinks'
 
 const router = useRouter()
 const route = useRoute()
-
-const { width, collapsed } = useSidebarLayout()
-
-const sidebarSide = () => ({ open: !collapsed.value, width: width.value })
-const filesWidth = computed(() =>
-  severalPanes.value
-    ? listsWidth(windowWidth(), sidebarSide(), paneWidths.value)
-    : rightPanel.width,
-)
-
-/** The columns on a wide screen: the sidebar and the files panel where open, the main area. */
-const railCols = computed(() =>
-  [
-    collapsed.value ? null : `${width.value}px`,
-    'minmax(0,1fr)',
-    rightPanel.open ? `${filesWidth.value}px` : null,
-  ]
-    .filter((c) => c !== null)
-    .join(' '),
-)
-
-/**
- * Keeps the main area wide enough (`fitLayout`): `changed` is the side just opened or widened,
- * `null` for the window resized or the page loaded.
- */
-function fit(changed: 'left' | 'right' | null) {
-  if (severalPanes.value) {
-    const out = fitLists(window.innerWidth, sidebarSide(), rightPanel.open, changed)
-    collapsed.value = !out.left.open
-    width.value = out.left.width
-    rightPanel.open = out.open
-  } else apply(fitLayout(window.innerWidth, sidebarSide(), { ...rightPanel }, changed))
-}
-function apply(out: { left: Side; right: Side }) {
-  collapsed.value = !out.left.open
-  width.value = out.left.width
-  rightPanel.open = out.right.open
-  rightPanel.width = out.right.width
-}
-watch(width, () => fit('left'))
-watch(collapsed, (now) => {
-  if (!now) fit('left')
-})
-watch(
-  () => rightPanel.width,
-  () => fit('right'),
-)
-watch(
-  () => rightPanel.open,
-  (open) => {
-    if (open) fit('right')
-  },
-)
-const onResize = () => fit(null)
-window.addEventListener('resize', onResize)
-onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 
 /** Signed-in users belong on the app's pages, everyone else on /login. */
 function placeByState() {
@@ -166,14 +106,18 @@ const onLeave = (e: BeforeUnloadEvent) => {
 window.addEventListener('beforeunload', onLeave)
 onBeforeUnmount(() => window.removeEventListener('beforeunload', onLeave))
 startFileTabs()
-startFilePanel()
-// After the lists kept are back: the page loaded is fitted on mount.
-watch(severalPanes, (several) => {
-  if (several) fit('right')
-  else apply(fitLastList(window.innerWidth, sidebarSide(), { ...rightPanel }))
-})
-startTrashView()
-startTransfersView(router)
+/** The sidebar and the files panel; `null` in a detached window, until it is a main one. */
+const sides: ShallowRef<ReturnType<typeof startSides> | null> = shallowRef(null)
+const scope = getCurrentScope()!
+watch(
+  detached,
+  (is) => {
+    if (!is) sides.value ??= scope.run(() => startSides(router))!
+  },
+  { immediate: true },
+)
+// Of a detached window that is a main one now; those of the page loaded are fitted on mount.
+watch(sides, (now) => now?.fit(null), { flush: 'post' })
 startRetarget()
 startPathLinks()
 
@@ -219,7 +163,7 @@ watch(
   },
 )
 onMounted(async () => {
-  fit(null)
+  sides.value?.fit(null)
   await router.isReady()
   await loadState()
 })
@@ -233,17 +177,19 @@ onMounted(async () => {
   </LockScreen>
   <div
     v-else-if="workspace"
-    class="grid h-dvh grid-cols-[minmax(0,1fr)] bg-bg text-fg md:grid-cols-(--rail-cols)"
-    :style="{ '--rail-cols': railCols }"
+    class="grid h-dvh grid-cols-[minmax(0,1fr)] bg-bg text-fg"
+    :class="sides && 'md:grid-cols-(--rail-cols)'"
+    :style="sides && { '--rail-cols': sides.columns }"
   >
     <Sidebar
-      v-model:width="width"
+      v-if="sides"
+      v-model:width="sides.width"
       class="max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-30 max-md:w-[min(300px,86vw)] max-md:shadow-drawer motion-safe:max-md:transition-[translate,visibility] motion-safe:max-md:duration-200"
-      :class="[ui.drawer ? '' : 'max-md:invisible max-md:-translate-x-full', collapsed ? 'md:hidden' : '']"
-      @collapse="collapsed = true"
+      :class="[ui.drawer ? '' : 'max-md:invisible max-md:-translate-x-full', sides.collapsed ? 'md:hidden' : '']"
+      @collapse="sides.collapsed = true"
     />
     <div
-      v-if="ui.drawer"
+      v-if="sides && ui.drawer"
       class="fixed inset-0 z-[25] bg-scrim md:hidden"
       aria-hidden="true"
       data-test="scrim"
@@ -260,12 +206,17 @@ onMounted(async () => {
         {{ texts.connectionLost }}
       </p>
       <!-- One of the two shows: the tab bar on a wide screen, the narrow bar otherwise. The
-           narrow bar comes last, right above the content: its rename error sits between. -->
-      <TabBar :collapsed="collapsed" @show-sidebar="collapsed = false" />
-      <NarrowBar />
+           narrow bar comes last, right above the content: its rename error sits between. A
+           detached window has the tab bar, however narrow it is. -->
+      <TabBar
+        :collapsed="sides?.collapsed ?? false"
+        :detached="!sides"
+        @show-sidebar="sides && (sides.collapsed = false)"
+      />
+      <NarrowBar v-if="sides" />
       <PartContent :part="part" current />
     </main>
-    <RightPanel />
+    <RightPanel v-if="sides" />
 
     <!-- A new one for another machine (PRD-33). -->
     <AgentSettings v-if="ui.dialog === 'agentSettings'" :key="ui.machine" @close="closeDialog()" />
