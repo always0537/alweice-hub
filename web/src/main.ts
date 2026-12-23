@@ -11,12 +11,14 @@ import { startSeenReporter } from './sessions'
 import { registerServiceWorker, startSwBridge } from './swBridge'
 import { texts } from './texts'
 import { initTheme } from './theme'
+import { decideMe } from './windows/me'
 import './style.css'
 
 document.title = texts.appName
 // Before mounting, so the first paint already has the theme's colors.
 initTheme()
 registerServiceWorker()
+decideMe()
 const router = makeRouter()
 startSeenReporter()
 startSwBridge(router)

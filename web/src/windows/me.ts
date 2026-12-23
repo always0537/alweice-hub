@@ -1,0 +1,96 @@
+// Which window this is (PRD-42, ADR-42-4): a main window, or one detached from it, in the group
+// of that main window. Groups have nothing to do with each other. The browser keeps it: in
+// `window.name`, which lasts as long as the window and is how others of its group get hold of it,
+// and in what is kept of the window's tabs (sessionStorage), for when the name is gone.
+//
+// Browsers give a window opened from another, and a duplicated one, a copy of that one's
+// `sessionStorage`, so an identity found there may be another window's: that is asked, and the
+// one loaded later starts as a main window of its own.
+//
+// Phones and tablets have no such windows (PRD-42 decision 17): `me` stays `null` there, and so it
+// does without `decideMe` (tests that mount only App); then nothing in this folder does anything.
+import { readonly, shallowRef, type Ref } from 'vue'
+import { touchPrimary } from '../touch'
+import { renameWindow, setTabsStart, TABS_KEY } from '../workspace/tabs'
+import { randomId } from './ask'
+import { isTaken, loadedNow, startMessages } from './messages'
+
+/** The id of a main window is `main`. */
+export interface Me {
+  group: string
+  id: string
+  main: boolean
+}
+
+const mine = shallowRef<Me | null>(null)
+export const me: Readonly<Ref<Me | null>> = readonly(mine) as Readonly<Ref<Me | null>>
+
+let settle!: () => void
+/** Settles once it is known that no other window has the same identity. Never rejects. */
+export const settled = new Promise<void>((resolve) => (settle = resolve))
+
+const PREFIX = 'alweice.'
+const asText = ({ group, id }: Me) => `${group}.${id}`
+
+/** `<group>.<id>`; `null` for anything else, as a name another site left. */
+function asMe(text: string): Me | null {
+  const [, group, id] = /^([0-9a-f]{32})\.(main|[0-9a-f]{32})$/.exec(text) ?? []
+  return group && id ? { group, id, main: id === 'main' } : null
+}
+
+/** What is kept of the tabs: whose they are, or `old` when an older Hub kept them. */
+function keptBy(): string | 'old' | null {
+  try {
+    const kept = JSON.parse(sessionStorage.getItem(TABS_KEY) ?? 'null') as {
+      v?: unknown
+      window?: unknown
+    } | null
+    if (typeof kept !== 'object' || kept === null) return null
+    if (!('v' in kept)) return 'old'
+    return typeof kept.window === 'string' ? kept.window : null
+  } catch {
+    return null
+  }
+}
+
+function be(next: Me): void {
+  mine.value = next
+  window.name = PREFIX + asText(next)
+}
+
+const newMain = (): Me => ({ group: randomId(), id: 'main', main: true })
+
+/** Before the router is made, and only once: which window this is, and where its tabs start. */
+export function decideMe(): void {
+  if (touchPrimary()) {
+    settle()
+    return
+  }
+  const keeper = keptBy()
+  const name = window.name.startsWith(PREFIX) ? asMe(window.name.slice(PREFIX.length)) : null
+  const found = name ?? asMe(keeper ?? '')
+  be(found ?? newMain())
+  const self = asText(me.value!)
+  startMessages()
+  if (found === null) {
+    setTabsStart({ window: self })
+    settle()
+    return
+  }
+  // Tabs kept by another window came with the copy: not this one's.
+  setTabsStart(keeper === self ? { window: self } : { window: self, layout: null })
+  void isTaken(loadedNow()).then((taken) => {
+    if (taken) becomeMain(false)
+    settle()
+  })
+}
+
+/**
+ * This window is a new main window in a group of its own from now on, with its tabs or, without
+ * `keepTabs`, only the one its address stands for.
+ */
+export function becomeMain(keepTabs: boolean): void {
+  if (me.value === null) return
+  be(newMain())
+  renameWindow(asText(me.value), keepTabs)
+}
