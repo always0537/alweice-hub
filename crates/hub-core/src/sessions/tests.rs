@@ -222,10 +222,10 @@ fn errors_have_their_codes_and_messages() {
             "Agent not found.",
         ),
         (
-            SessionError::AgentUnavailable("Run claude in a terminal to sign in".into()),
+            SessionError::AgentUnavailable("Sign in from Agent settings.".into()),
             409,
             "AGENT_UNAVAILABLE",
-            "Run claude in a terminal to sign in",
+            "Sign in from Agent settings.",
         ),
         (
             SessionError::AlreadyAdded,

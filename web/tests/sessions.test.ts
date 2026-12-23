@@ -21,6 +21,7 @@ import {
 } from '../src/sessions'
 import type { BackgroundItem, Session } from '../src/api'
 import { lockNow, markUnlocked } from '../src/lock'
+import { closeDialog } from '../src/ui'
 import {
   answer,
   button,
@@ -938,6 +939,32 @@ describe('live list', () => {
       answer('GET /api/machines/a/api/agents', { status: 200, body: { agents: [] } })
       answer('GET /api/machines/a/api/sessions/S1/items', 'pending')
     }
+
+    it('a new account reads the list again', async () => {
+      answerBox()
+      await connected()
+      // Which reads this machine's agents for itself.
+      closeDialog()
+      await settle()
+      const reads = () =>
+        calls
+          .filter((c) => /\/api\/(sessions|agents)$/.test(c.path) && c.method === 'GET')
+          .map((c) => c.path)
+      const account = async (machine: string, seq: number) => {
+        calls.length = 0
+        await send({ machine, seq, type: 'agent.account', session: null, data: { agentId: 'A1' } })
+        await settle()
+      }
+      await account('a', 50)
+      expect(reads().sort()).toEqual([
+        '/api/machines/a/api/agents',
+        '/api/machines/a/api/sessions',
+      ])
+      await account('local', 51)
+      expect(reads().sort()).toEqual(['/api/agents', '/api/sessions'])
+      await account('gone', 52)
+      expect(reads()).toEqual([])
+    })
 
     it("another machine's conversation is seen on that machine (PRD-33)", async () => {
       answerBox(sessionOf('S1', { attention: 'done' }))

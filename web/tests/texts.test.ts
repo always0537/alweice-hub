@@ -46,6 +46,39 @@ describe('texts', () => {
     expect(texts.notificationsStopped).toBe('Notifications stopped on this device.')
   })
 
+  it('sign-in texts say what PRD-45 says', () => {
+    expect(texts.signIn).toBe('Sign in')
+    expect(texts.signInStarting).toBe('Starting sign-in…')
+    expect(texts.signInPaste).toBe('Open the sign-in page, then paste the code it gives you.')
+    expect(texts.signInEnter).toBe('Open the sign-in page and enter this code.')
+    expect(texts.signInIncomplete).toBe(
+      'That code is not complete. Copy all of it and paste it again.',
+    )
+    expect(texts.signInChecking).toBe('Checking the code…')
+    expect(texts.signInDone).toBe('Signed in.')
+    const r = texts.signInReason
+    expect(texts.signInFailed(r.code_not_accepted)).toBe(
+      'Sign-in failed. The code was not accepted.',
+    )
+    expect(texts.signInFailed(r.lost)).toBe(
+      'Sign-in failed. The connection to this machine was lost.',
+    )
+    expect(texts.signInFailed(r.restarted)).toBe('Sign-in failed. The Hub was restarted.')
+    expect(texts.signInFailed(r.no_link)).toBe('Sign-in failed. The agent gave no sign-in link.')
+    expect(texts.signInFailed(r.stopped)).toBe("Sign-in failed. The agent's sign-in stopped.")
+    expect(texts.signInAgentRemoved('work')).toBe(
+      'work: Sign-in failed. This agent was removed.',
+    )
+    expect(texts.signInTimedOut).toBe('Sign-in timed out after 15 minutes.')
+    expect(texts.openSignInPage).toBe('Open sign-in page')
+    expect(texts.copyLink).toBe('Copy link')
+    expect(texts.copyCode).toBe('Copy code')
+    expect(texts.pasteCode).toBe('Paste code')
+    expect(texts.continue).toBe('Continue')
+    expect(texts.cancel).toBe('Cancel')
+    expect(texts.tryAgain).toBe('Try again')
+  })
+
   it('editing texts say what PRD-40 says', () => {
     expect(texts.editSaving).toBe('Saving…')
     expect(texts.editSaved).toBe('Saved')
@@ -488,7 +521,7 @@ describe('other machines (PRD-33)', () => {
       "Version doesn't match: this Hub 0.8.0, the machine 0.9.0",
     )
     expect(texts.noReadyAgentOnMachine).toBe(
-      'No agent is ready on this machine. SSH into it, install and sign in to an agent CLI, then register it here.',
+      'No agent is ready on this machine. Install an agent CLI on it, then register it here and sign in.',
     )
     expect(texts.registerAgent).toBe('Register agent')
     expect(texts.collapseMachine('gpu')).toBe('Collapse gpu')

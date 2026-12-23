@@ -89,14 +89,12 @@ fn signed_in_follows_the_credentials_store() {
 fn codex_hints() {
     let d = Path::new("C:\\x\\.codex-work");
     assert_eq!(Codex.hint(Status::Ok, d, false), None);
-    assert_eq!(
-        Codex.hint(Status::NotSignedIn, d, true).as_deref(),
-        Some("Run codex login in a terminal to sign in")
-    );
-    assert_eq!(
-        Codex.hint(Status::NotSignedIn, d, false).unwrap(),
-        format!("Run codex login with CODEX_HOME={} to sign in", d.display())
-    );
+    for is_default in [true, false] {
+        assert_eq!(
+            Codex.hint(Status::NotSignedIn, d, is_default).as_deref(),
+            Some("Sign in from Agent settings.")
+        );
+    }
     assert_eq!(
         Codex.hint(Status::CliNotFound, d, false),
         Some(crate::cli_not_found_hint("codex"))

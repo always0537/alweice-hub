@@ -526,6 +526,41 @@ describe('usage of every machine (PRD-34)', () => {
     expect(sockets[0]!.url).toContain('m=a:R-a:9')
   })
 
+  it('a new account is asked for its e-mail', async () => {
+    await signedIn([A])
+    const account = (m: string, agentId: string) => ({
+      machine: m,
+      seq: ++eventSeq,
+      type: 'agent.account',
+      session: null,
+      data: { agentId },
+    })
+    const old = later()
+    answer('GET /api/agents/A1/account', mail('l@e.com'))
+    answer('GET /api/machines/a/api/agents/R1/account', mail('x@e.com'))
+    answer('GET /api/machines/a/api/agents/R2/account', mail('y@e.com'))
+    answer('GET /api/machines/a/api/agents/R3/account', old.reply)
+    await askEmails('local', ['A1'])
+    await askEmails('a', ['R1', 'R2'])
+    const asking = askEmails('a', ['R3'])
+
+    lastSocket().serverSend(account('a', 'R1'))
+    expect(usageState.emails).toEqual({ local: { A1: 'l@e.com' }, a: {} })
+    expect(usageState.lastEmails).toEqual({ local: { A1: 'l@e.com' }, a: { R2: 'y@e.com' } })
+    // Asked before the account changed: not taken.
+    old.give(mail('old@e.com'))
+    await asking
+    expect(usageState.emails.a).toEqual({})
+    answer('GET /api/machines/a/api/agents/R1/account', mail('new@e.com'))
+    await askEmails('a', ['R1', 'R2'])
+    expect(usageState.emails.a).toEqual({ R1: 'new@e.com', R2: 'y@e.com' })
+    expect(usageState.lastEmails.a).toEqual({ R1: 'new@e.com', R2: 'y@e.com' })
+
+    lastSocket().serverSend(account('gone', 'R1'))
+    expect(usageState.emails.gone).toBeUndefined()
+    expect(usageState.lastEmails.gone).toBeUndefined()
+  })
+
   it("a machine's resync reads it again and forgets its e-mails (V5)", async () => {
     await signedIn([A])
     answer('GET /api/agents/A1/account', mail('l@e.com'))

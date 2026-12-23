@@ -298,7 +298,7 @@ fn quota_script_entries() {
     let signed_out = json!({ &agent: {"error": {"kind": "not_signed_in"}} });
     assert_eq!(
         read(Some(&signed_out.to_string()))["error"],
-        json!({"kind": "not_signed_in", "hint": "Run claude in a terminal to sign in"})
+        json!({"kind": "not_signed_in", "hint": "Sign in from Agent settings."})
     );
     let ok = json!({ &agent: {"quota": quota(1500)} });
     let got = read(Some(&ok.to_string()));
@@ -377,7 +377,7 @@ fn status_comes_first() {
     assert_eq!(line, format!("quota {agent} claude connect not_signed_in"));
     assert_eq!(
         got["error"],
-        json!({"kind": "not_signed_in", "hint": format!("Run claude with CLAUDE_CONFIG_DIR={} to sign in", folder.display())})
+        json!({"kind": "not_signed_in", "hint": "Sign in from Agent settings."})
     );
     assert_eq!(got["quota"], Value::Null);
 
@@ -448,7 +448,7 @@ fn agy_sign_in_hold() {
     );
     assert_eq!(
         entry(&c, &agy).unwrap()["error"],
-        json!({"kind": "not_signed_in", "hint": "Run agy in a terminal to sign in"})
+        json!({"kind": "not_signed_in", "hint": "Sign in from Agent settings."})
     );
     turns_ended(&mut socket, 1);
 

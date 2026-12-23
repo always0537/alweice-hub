@@ -440,9 +440,9 @@ describe('usage panel', () => {
       [[], 'Loading…', undefined],
       [[quotaOf('A1', null)], 'Loading…', undefined],
       [
-        [quotaOf('A1', null, { kind: 'not_signed_in', hint: 'Run claude to sign in' })],
+        [quotaOf('A1', null, { kind: 'not_signed_in', hint: 'Sign in from Agent settings.' })],
         'Not signed in',
-        'Run claude to sign in',
+        'Sign in from Agent settings.',
       ],
       [
         [quotaOf('A1', null, { kind: 'unavailable', message: 'rate limited' })],
@@ -496,11 +496,11 @@ describe('usage panel', () => {
 
     usageState.quotas = {
       local: {
-        A1: quotaOf('A1', CLAUDE, { kind: 'not_signed_in', hint: 'Run claude to sign in' }, U),
+        A1: quotaOf('A1', CLAUDE, { kind: 'not_signed_in', hint: 'Sign in from Agent settings.' }, U),
       },
     }
     await nextTick()
-    expect(windowOf('A1', '5h').attributes('data-tip')).toContain('Run claude to sign in')
+    expect(windowOf('A1', '5h').attributes('data-tip')).toContain('Sign in from Agent settings.')
     expect(windowOf('A1', '5h').attributes('data-tip')).not.toContain('Not signed in')
 
     usageState.quotas = { local: { A1: quotaOf('A1', CLAUDE, null, U) } }

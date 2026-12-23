@@ -45,7 +45,7 @@ fn list_table_with_hints() {
         agent(
             "personal account",
             "not_signed_in",
-            Some("Run claude in a terminal to sign in"),
+            Some("Sign in from Agent settings."),
             false,
         ),
         agent(
@@ -61,7 +61,7 @@ fn list_table_with_hints() {
         "NAME              TYPE    FOLDER                STATUS\n\
          work              claude  /h/.claude (default)  Ready\n\
          personal account  claude  /h/.claude            Not signed in\n\
-         \x20 → Run claude in a terminal to sign in\n\
+         \x20 → Sign in from Agent settings.\n\
          x                 claude  /h/.claude            CLI not found\n\
          \x20 → claude not found on PATH.\n\
          y                 claude  /h/.claude            Folder missing\n\

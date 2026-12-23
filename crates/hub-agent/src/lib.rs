@@ -94,6 +94,11 @@ pub enum Status {
     DirMissing,
 }
 
+/// The hint for [`Status::NotSignedIn`], shared by the adapters.
+pub fn not_signed_in_hint() -> String {
+    "Sign in from Agent settings.".into()
+}
+
 /// The hint for [`Status::CliNotFound`], shared by the adapters.
 pub fn cli_not_found_hint(executable: &str) -> String {
     format!("{executable} not found on PATH. Install it, then refresh.")

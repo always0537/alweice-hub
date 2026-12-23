@@ -237,6 +237,24 @@ describe('CopyBtn', () => {
     await nextTick()
     expect(w.text()).toBe('Copy')
   })
+
+  it('copy button can have its own words', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const w = track(
+      mount(CopyBtn, { props: { text: 'abc', label: 'Copy link', caption: 'Copy link' } }),
+    )
+    expect(w.text()).toBe('Copy link')
+    clipboard(() => Promise.resolve())
+    expect(await clickAndSee(w)).toBe('Copied')
+    vi.advanceTimersByTime(2000)
+    await nextTick()
+    expect(w.text()).toBe('Copy link')
+    clipboard(undefined)
+    expect(await clickAndSee(w)).toBe("Couldn't copy")
+    vi.advanceTimersByTime(2000)
+    await nextTick()
+    expect(w.text()).toBe('Copy link')
+  })
 })
 
 describe('AgentLogo', () => {

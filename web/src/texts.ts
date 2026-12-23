@@ -140,7 +140,7 @@ export const texts = {
   machineIncompatible: (local: string, remote: string) =>
     `Version doesn't match: this Hub ${local}, the machine ${remote}`,
   noReadyAgentOnMachine:
-    'No agent is ready on this machine. SSH into it, install and sign in to an agent CLI, then register it here.',
+    'No agent is ready on this machine. Install an agent CLI on it, then register it here and sign in.',
   registerAgent: 'Register agent',
   collapseMachine: (name: string) => `Collapse ${name}`,
   expandMachine: (name: string) => `Expand ${name}`,
@@ -228,6 +228,27 @@ export const texts = {
     cli_not_found: 'CLI not found',
     dir_missing: 'Folder missing',
   },
+  // Signing in to an agent's account, in its row (PRD-45).
+  signInStarting: 'Starting sign-in…',
+  signInPaste: 'Open the sign-in page, then paste the code it gives you.',
+  signInEnter: 'Open the sign-in page and enter this code.',
+  signInIncomplete: 'That code is not complete. Copy all of it and paste it again.',
+  signInChecking: 'Checking the code…',
+  signInDone: 'Signed in.',
+  signInFailed: (reason: string) => `Sign-in failed. ${reason}`,
+  signInReason: {
+    code_not_accepted: 'The code was not accepted.',
+    no_link: 'The agent gave no sign-in link.',
+    stopped: "The agent's sign-in stopped.",
+    lost: 'The connection to this machine was lost.',
+    restarted: 'The Hub was restarted.',
+  },
+  /** Above the list, as the agent has no row any more. */
+  signInAgentRemoved: (name: string) => `${name}: Sign-in failed. This agent was removed.`,
+  signInTimedOut: 'Sign-in timed out after 15 minutes.',
+  openSignInPage: 'Open sign-in page',
+  copyLink: 'Copy link',
+  pasteCode: 'Paste code',
   removeAgentRunning: (count: number) => `${count} of them are running and will be ended.`,
 
   // Sessions: adding one and a conversation.

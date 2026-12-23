@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // Agent settings: the agent CLIs found on this machine, adding an agent, and the registered ones
-// with their status, renaming and removing. Nothing here depends on which kind an agent is: names
+// with their status, signing in (PRD-45: the steps open in the agent's row, SignInSteps.vue, and
+// signIns.ts follows them), renaming and removing. Nothing here depends on which kind an agent is: names
 // come from `kindName`, whether a folder can be picked from `customDir`, and how to fix a status
 // from `hint`. Messages from the core are shown as it wrote them.
-import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import {
   addAgent,
   ApiError,
@@ -17,7 +18,17 @@ import {
   type AgentKind,
   type ScanResult,
 } from '../../api'
+import { onAgentEvent } from '../../events'
 import { reloadSessions, removeSessions, sessionsOf } from '../../sessions'
+import {
+  agentsAsked,
+  agentsRead,
+  removedAgents,
+  signInOf,
+  startSignIn,
+  watchSignIns,
+  type SignInView,
+} from '../../signIns'
 import { texts } from '../../texts'
 import { ui } from '../../ui'
 import AgentLogo from '../ui/AgentLogo.vue'
@@ -26,6 +37,7 @@ import FolderPicker from '../ui/FolderPicker.vue'
 import Icon from '../ui/Icon.vue'
 import Modal from '../ui/Modal.vue'
 import Select from '../ui/Select.vue'
+import SignInSteps from './SignInSteps.vue'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -41,14 +53,32 @@ const agents = ref<Agent[] | null>(null)
 const defaultId = ref<string | null>(null)
 const listFailed = ref(false)
 
-async function loadAgents() {
-  listFailed.value = false
+let unmounted = false
+// Bumped on every read of the agents: only the last one counts.
+let listing = 0
+// Whether a read under way was asked for by the user, who is then told that it failed.
+let telling = false
+
+/** Reads the agents; in the `background`, a failure leaves the list as it is. */
+async function loadAgents({ background = false } = {}) {
+  const mine = ++listing
+  if (!background) {
+    telling = true
+    listFailed.value = false
+  }
+  const asked = agentsAsked()
   try {
     const list = await listAgentsWithDefault(machine)
+    if (mine !== listing || unmounted) return
+    telling = false
+    listFailed.value = false
     agents.value = list.agents
     defaultId.value = list.defaultAgentId
+    agentsRead(machine, list.agents, asked)
   } catch (e) {
-    if (isApiError(e)) listFailed.value = true
+    if (mine !== listing) return
+    if (isApiError(e) && (telling || agents.value === null)) listFailed.value = true
+    telling = false
   }
 }
 
@@ -90,10 +120,86 @@ async function loadKinds() {
   }
 }
 
+let stopSignIns: ((closed: boolean) => void) | null = null
+// Signed in to on any device: its status is another one now.
+const stopAccounts = onAgentEvent((e) => {
+  if (e.type === 'agent.account' && e.machine === machine) void loadAgents({ background: true })
+})
+
 onMounted(() => {
   loadAgents()
   loadKinds()
   runScan()
+  stopSignIns = watchSignIns(machine, () => void loadAgents({ background: true }))
+})
+onBeforeUnmount(() => {
+  unmounted = true
+  stopAccounts()
+  // Still the dialog to show: only hidden, by the lock or "Can't reach".
+  stopSignIns?.(!(ui.dialog === 'agentSettings' && ui.machine === machine))
+})
+
+// Signing in.
+const views = computed(
+  () => new Map((agents.value ?? []).map((a) => [a.id, signInOf(machine, a.id)])),
+)
+const removed = computed(() => removedAgents(machine))
+const steps = new Map<string, InstanceType<typeof SignInSteps>>()
+const signInButtons = new Map<string, InstanceType<typeof Btn>>()
+
+function keep<T>(map: Map<string, T>, id: string, el: unknown) {
+  if (el) map.set(id, el as T)
+  else map.delete(id)
+}
+
+const canSignIn = (agent: Agent) => agent.status === 'ok' || agent.status === 'not_signed_in'
+const signInButtonOf = (id: string) => signInButtons.get(id)?.$el as HTMLElement | undefined
+
+function signInTo(agent: Agent) {
+  // Safari gives a button no focus when it is clicked, and the steps take it from there.
+  signInButtonOf(agent.id)?.focus()
+  void startSignIn(machine, agent.id)
+}
+
+/** Where focus goes when a row's sign-in turns from `old` to `view`; `null`: it stays. */
+function focusTarget(old: SignInView | null, view: SignInView | null) {
+  if (old?.state === view?.state) return null
+  switch (view?.state) {
+    case undefined:
+    case 'succeeded':
+      return 'button'
+    case 'failed':
+    case 'timed_out':
+      return 'retry'
+    case 'paste_code':
+      return old?.state === 'checking' && view!.incomplete ? 'field' : 'block'
+    default:
+      return 'block'
+  }
+}
+
+// Focus follows the steps, but only from the steps or Sign in: not away from another row, a name
+// being typed or Remove. Looked at before the page changes (the default flush): with the button
+// pressed gone, the browser has dropped focus already. A phone opens its keyboard for the field,
+// so that has it only when a code is to be pasted again.
+watch(views, async (now, before) => {
+  const moves: [string, NonNullable<ReturnType<typeof focusTarget>>][] = []
+  for (const [id, view] of now) {
+    const target = focusTarget(before.get(id) ?? null, view)
+    const button = signInButtonOf(id)
+    const held =
+      steps.get(id)?.hasFocus() || (!!button && button === document.activeElement)
+    if (target && held) moves.push([id, target])
+  }
+  if (moves.length === 0) return
+  await nextTick()
+  for (const [id, target] of moves) {
+    const block = steps.get(id)
+    if (target === 'button') signInButtonOf(id)?.focus()
+    else if (target !== 'block') block?.focusOn(target)
+    // What had focus is gone, or was never there to take it (Sign in, while renaming).
+    if (document.activeElement === document.body) block?.focusOn('block')
+  }
 })
 
 function folderText(agent: Agent) {
@@ -393,11 +499,21 @@ const heading = 'flex-1 text-[13px] font-semibold'
 
       <section>
         <div class="mb-2 flex items-center justify-end">
-          <Btn size="sm" variant="quiet" @click="loadAgents">{{ texts.refresh }}</Btn>
+          <Btn size="sm" variant="quiet" @click="loadAgents()">{{ texts.refresh }}</Btn>
+        </div>
+        <div role="status">
+          <p
+            v-for="gone in removed"
+            :key="gone.agentId"
+            class="mb-2 text-[13px] break-words text-error"
+            data-test="removed-agent"
+          >
+            {{ texts.signInAgentRemoved(gone.name) }}
+          </p>
         </div>
         <div v-if="listFailed" class="flex flex-col items-start gap-2" data-test="list-failed">
           <p class="text-[13px] text-error">{{ texts.unreachable }}</p>
-          <Btn size="sm" @click="loadAgents">{{ texts.retry }}</Btn>
+          <Btn size="sm" @click="loadAgents()">{{ texts.retry }}</Btn>
         </div>
         <p v-else-if="agents === null" class="text-[13px] text-muted" data-test="list-loading">
           {{ texts.loading }}
@@ -409,7 +525,12 @@ const heading = 'flex-1 text-[13px] font-semibold'
         >
           {{ texts.noAgentsRegistered }}
         </p>
-        <ul v-else class="divide-y divide-line rounded-lg border border-line">
+        <!-- Only hidden by a failed Refresh: a code being typed in a row is there after Retry. -->
+        <ul
+          v-if="agents?.length"
+          v-show="!listFailed"
+          class="divide-y divide-line rounded-lg border border-line"
+        >
           <li
             v-for="agent in agents"
             :key="agent.id"
@@ -438,7 +559,7 @@ const heading = 'flex-1 text-[13px] font-semibold'
               </p>
             </form>
             <div v-else class="flex items-start gap-3 max-md:flex-wrap">
-              <div class="min-w-0 flex-1">
+              <div class="min-w-0 flex-1 max-md:basis-full">
                 <p class="flex min-w-0 items-center gap-1.5 text-[14px] font-medium">
                   <AgentLogo :kind="agent.kind" />
                   <span class="sr-only">{{ texts.columnName }}:</span>
@@ -469,15 +590,30 @@ const heading = 'flex-1 text-[13px] font-semibold'
                     >{{ folderText(agent) }}</span
                   >
                 </p>
+                <!-- Not signed in: Sign in is right beside it. -->
                 <p
-                  v-if="agent.status !== 'ok' && agent.hint"
+                  v-if="agent.status !== 'ok' && agent.status !== 'not_signed_in' && agent.hint"
                   class="mt-1 text-xs text-fg-2"
                   data-test="hint"
                 >
                   {{ agent.hint }}
                 </p>
               </div>
-              <div v-if="removingId !== agent.id" class="flex shrink-0 gap-1">
+              <div
+                v-if="removingId !== agent.id"
+                class="flex shrink-0 gap-1 max-md:shrink max-md:flex-wrap"
+              >
+                <Btn
+                  v-if="!views.get(agent.id) || views.get(agent.id)?.state === 'succeeded'"
+                  :ref="(el) => keep(signInButtons, agent.id, el)"
+                  size="sm"
+                  :variant="agent.status === 'not_signed_in' ? 'default' : 'quiet'"
+                  :disabled="!canSignIn(agent)"
+                  data-test="sign-in"
+                  @click="signInTo(agent)"
+                >
+                  {{ texts.signIn }}
+                </Btn>
                 <Btn size="sm" variant="quiet" data-test="toggle-default" @click="toggleDefault(agent)">
                   {{ defaultId === agent.id ? texts.clearDefault : texts.setDefault }}
                 </Btn>
@@ -485,6 +621,14 @@ const heading = 'flex-1 text-[13px] font-semibold'
                 <Btn size="sm" variant="quiet" @click="askRemove(agent)">{{ texts.remove }}</Btn>
               </div>
             </div>
+            <!-- Outside the renaming form: Enter in the code's field must not save the name. -->
+            <SignInSteps
+              v-if="views.get(agent.id)"
+              :ref="(el) => keep(steps, agent.id, el)"
+              :machine="machine"
+              :agent-id="agent.id"
+              :view="views.get(agent.id)!"
+            />
             <div
               v-if="removingId === agent.id"
               class="flex flex-col gap-2 rounded-lg border border-error-border bg-error-tint px-3 py-2.5"

@@ -287,7 +287,7 @@ describe('Agent settings', () => {
           isDefaultDir: false,
           dirPath: '/h/.claude-person',
           status: 'not_signed_in',
-          hint: 'Run claude with CLAUDE_CONFIG_DIR=/h/.claude-person to sign in',
+          hint: 'Sign in from Agent settings.',
         }),
         agentOf('A3', {
           name: 'gone cli',
@@ -318,7 +318,8 @@ describe('Agent settings', () => {
     ])
     const hints = rows().map((r) => r.find('[data-test=hint]'))
     expect(hints[0]!.exists()).toBe(false)
-    expect(hints[1]!.text()).toBe('Run claude with CLAUDE_CONFIG_DIR=/h/.claude-person to sign in')
+    // Sign in is right there (PRD-45).
+    expect(hints[1]!.exists()).toBe(false)
     expect(hints[2]!.text()).toBe('claude not found on PATH. Install it, then refresh.')
     expect(hints[3]!.text()).toBe('/x no longer exists. Restore it, or remove this agent.')
     expect(rows()[0]!.find('[data-test=folder]').text()).toBe('/h/.claude (default)')
@@ -790,7 +791,7 @@ describe('New conversation', () => {
     )
     answer(
       'GET /api/agents/A1/existing-sessions?cwd=%2Foff',
-      error(409, 'AGENT_UNAVAILABLE', 'Run claude in a terminal to sign in'),
+      error(409, 'AGENT_UNAVAILABLE', 'Sign in from Agent settings.'),
     )
     answer(
       'GET /api/agents/A1/existing-sessions?cwd=%2Fgone',
@@ -807,7 +808,7 @@ describe('New conversation', () => {
     await folderIs('/nope')
     expect(status().text()).toBe("/nope doesn't exist or isn't a folder.")
     await folderIs('/off')
-    expect(status().text()).toBe('Run claude in a terminal to sign in')
+    expect(status().text()).toBe('Sign in from Agent settings.')
     await folderIs('/gone')
     expect(status().text()).toBe('Agent not found.')
     await folderIs('/w')

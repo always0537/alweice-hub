@@ -33,6 +33,19 @@ pub(crate) fn sh(args: &[&str]) -> String {
         .to_string()
 }
 
+/// `probe` with the machine's git, asked again when it took too long: on a busy machine it can
+/// miss the limit, which `probe_gives_up_after_5_seconds` tests with a fake one.
+async fn probe_git(cwd: &Path) -> Probe {
+    let git = git();
+    for _ in 0..4 {
+        let found = probe(Some(&git), cwd).await;
+        if found != Probe::Unreadable(GIT_TIMED_OUT.into()) {
+            return found;
+        }
+    }
+    probe(Some(&git), cwd).await
+}
+
 fn s(path: &Path) -> &str {
     path.to_str().unwrap()
 }
@@ -83,7 +96,7 @@ pub(crate) fn worktree(main: &Path, path: &Path, branch: &str) {
 }
 
 async fn repo_probe(cwd: &Path) -> RepoProbe {
-    match probe(Some(&git()), cwd).await {
+    match probe_git(cwd).await {
         Probe::Repo(p) => *p,
         other => panic!("{}: {other:?}", cwd.display()),
     }
@@ -202,7 +215,7 @@ async fn plain_and_unreadable() {
     let tmp = tempfile::tempdir().unwrap();
     let plain = tmp.path().join("plain");
     std::fs::create_dir(&plain).unwrap();
-    match probe(Some(&git()), &plain).await {
+    match probe_git(&plain).await {
         Probe::Plain { .. } => {}
         other => panic!("{other:?}"),
     }
@@ -216,7 +229,7 @@ async fn plain_and_unreadable() {
     let (r, _, wt) = main_and_worktree(tmp.path());
     std::fs::rename(&r, tmp.path().join("r-moved")).unwrap();
     assert!(wt.join(".git").is_file());
-    match probe(Some(&git()), &wt).await {
+    match probe_git(&wt).await {
         Probe::Unreadable(why) => {
             // The wording differs between git versions ("not a git repository", "gitfile does
             // not point to a valid repository").
@@ -228,10 +241,7 @@ async fn plain_and_unreadable() {
     // An empty `.git` folder.
     let p = tmp.path().join("p");
     std::fs::create_dir_all(p.join(".git")).unwrap();
-    assert!(matches!(
-        probe(Some(&git()), &p).await,
-        Probe::Unreadable(_)
-    ));
+    assert!(matches!(probe_git(&p).await, Probe::Unreadable(_)));
 
     // git refuses the repo: its first line of errors.
     let bin = tmp.path().join("bin");
@@ -264,10 +274,7 @@ async fn probe_is_safe_with_odd_names() {
 
     let plain = tmp.path().join("plain").join(odd);
     std::fs::create_dir_all(&plain).unwrap();
-    assert!(matches!(
-        probe(Some(&git()), &plain).await,
-        Probe::Plain { .. }
-    ));
+    assert!(matches!(probe_git(&plain).await, Probe::Plain { .. }));
 }
 
 #[test]

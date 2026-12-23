@@ -239,7 +239,7 @@ fn cli_and_api_share_one_list() {
     );
     assert!(lines[1].starts_with("job  "), "{text}");
     assert!(lines[1].contains(" (default)  Not signed in"), "{text}");
-    assert_eq!(lines[2], "  → Run claude in a terminal to sign in");
+    assert_eq!(lines[2], "  → Sign in from Agent settings.");
 
     // Renamed by the CLI (any case), seen over HTTP.
     let o = s.agent(&["rename", "JOB", "work again"]);

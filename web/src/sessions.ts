@@ -49,6 +49,7 @@ import { clearAllDrafts } from './draft'
 import { clearEditDrafts } from './files/edit/drafts'
 import { resetWatches } from './files/watch'
 import {
+  onAgentEvent,
   onMachineEvent,
   onMachineResync,
   onResync,
@@ -530,6 +531,11 @@ onMachineEvent(onMachine)
 onMachineResync((m) => {
   if (!eventsStarted || !machinesState.order.includes(m)) return
   void loadList(m)
+})
+// An agent was signed in to (PRD-45): its status and hint are on its conversations and agents.
+onAgentEvent((e) => {
+  if (e.type !== 'agent.account' || !eventsStarted) return
+  if (lists.has(e.machine)) void loadList(e.machine)
 })
 
 /**

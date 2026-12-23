@@ -21,7 +21,9 @@ use crate::account::clean_email;
 use crate::quota::BoxFuture;
 use crate::session::{AgentCtx, SessionDriver};
 use crate::sign_in::{SignInError, SignInIo};
-use crate::{AgentEnv, AgentKind, Status, cli_not_found_hint, dir_missing_hint};
+use crate::{
+    AgentEnv, AgentKind, Status, cli_not_found_hint, dir_missing_hint, not_signed_in_hint,
+};
 
 mod live;
 mod paths;
@@ -147,14 +149,10 @@ impl AgentKind for Claude {
         has_account_key(&state_file(home, dir))
     }
 
-    fn hint(&self, status: Status, dir_path: &Path, is_default: bool) -> Option<String> {
+    fn hint(&self, status: Status, dir_path: &Path, _is_default: bool) -> Option<String> {
         match status {
             Status::Ok => None,
-            Status::NotSignedIn if is_default => Some("Run claude in a terminal to sign in".into()),
-            Status::NotSignedIn => Some(format!(
-                "Run claude with CLAUDE_CONFIG_DIR={} to sign in",
-                dir_path.display()
-            )),
+            Status::NotSignedIn => Some(not_signed_in_hint()),
             Status::CliNotFound => Some(cli_not_found_hint(self.executable())),
             Status::DirMissing => Some(dir_missing_hint(dir_path)),
         }
