@@ -1,12 +1,13 @@
 // The three areas of the workspace (PRD-37): the sidebar on the left, the main area with the tabs,
 // and the files panel on the right. Here is the files panel's state (kept in localStorage, not
-// cleared on signing out: it holds no file names) and the rule that keeps the main area at least
-// `MAIN_MIN_WIDTH` wide. On a narrow screen the panel is a drawer (`ui.rightDrawer`) instead.
+// cleared on signing out: it holds no file names) and the rule that keeps the main area
+// wide enough (`mainMinWidth` in sides.ts). On a narrow screen the panel is a drawer (`ui.rightDrawer`) instead.
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { setRightDrawer, ui } from '../ui'
 import { detached } from '../windows/me'
 
 export const RIGHT_PANEL_WIDTH = { min: 220, max: 480, initial: 280 }
+/** The least width of the main area while it is not split. */
 export const MAIN_MIN_WIDTH = 480
 /** Up to this width the screen is narrow (Tailwind's `md` starts at 768px). */
 export const NARROW_MAX = 767
@@ -106,8 +107,8 @@ export function toggleRightPanel(): void {
 
 /**
  * Where the two side columns end up for a window `w` px wide, keeping the main area at least
- * `MAIN_MIN_WIDTH` wide. `changed` is the side the user just opened or widened: the other side
- * gives way first, and if that is not enough the changed side is narrowed. With `null` (the
+ * `mainMin` wide. `changed` is the side the user just opened or widened: the other side
+ * gives way first, and if that is not enough the changed side is narrowed, but stays open. With `null` (the
  * window resized, or the page loaded) the right side closes first, then the left. Nothing is ever
  * opened here, and a narrow screen (drawers) is left as it is.
  */
@@ -116,22 +117,23 @@ export function fitLayout(
   left: Side,
   right: Side,
   changed: 'left' | 'right' | null,
+  mainMin: number,
 ): { left: Side; right: Side } {
   const out = { left: { ...left }, right: { ...right } }
   if (w <= NARROW_MAX) return out
   const main = () =>
     w - (out.left.open ? out.left.width : 0) - (out.right.open ? out.right.width : 0)
-  if (main() >= MAIN_MIN_WIDTH) return out
+  if (main() >= mainMin) return out
   if (changed === null) {
     out.right.open = false
-    if (main() < MAIN_MIN_WIDTH) out.left.open = false
+    if (main() < mainMin) out.left.open = false
     return out
   }
   const mine = changed === 'left' ? out.left : out.right
   const other = changed === 'left' ? out.right : out.left
   other.open = false
-  if (main() < MAIN_MIN_WIDTH) {
-    mine.width = Math.max(RIGHT_PANEL_WIDTH.min, w - MAIN_MIN_WIDTH)
+  if (main() < mainMin) {
+    mine.width = Math.max(RIGHT_PANEL_WIDTH.min, w - mainMin)
   }
   return out
 }
@@ -140,9 +142,9 @@ export function fitLayout(
  * How wide the files panel is with its lists `columns` wide, side by side: all of them where they
  * fit beside the main area, else what is left there, and the panel scrolls sideways.
  */
-export function listsWidth(w: number, left: Side, columns: number[]): number {
+export function listsWidth(w: number, left: Side, columns: number[], mainMin: number): number {
   const all = columns.reduce((sum, c) => sum + c, 0)
-  const room = w - (left.open ? left.width : 0) - MAIN_MIN_WIDTH
+  const room = w - (left.open ? left.width : 0) - mainMin
   return Math.min(all, Math.max(RIGHT_PANEL_WIDTH.min, room))
 }
 
@@ -155,15 +157,22 @@ export function fitLists(
   left: Side,
   open: boolean,
   changed: 'left' | 'right' | null,
+  mainMin: number,
 ): { left: Side; open: boolean } {
-  const out = fitLayout(w, left, { open, width: RIGHT_PANEL_WIDTH.min }, changed)
+  const out = fitLayout(w, left, { open, width: RIGHT_PANEL_WIDTH.min }, changed, mainMin)
   return { left: out.left, open: out.right.open }
 }
 
 /** The last list beside the main one closed: the main one narrows to fit, the sidebar stays. */
-export function fitLastList(w: number, left: Side, main: Side): { left: Side; right: Side } {
+export function fitLastList(
+  w: number,
+  left: Side,
+  main: Side,
+  mainMin: number,
+): { left: Side; right: Side } {
   if (!main.open || w <= NARROW_MAX) return { left: { ...left }, right: { ...main } }
-  return fitLayout(w, left, { ...main, width: listsWidth(w, left, [main.width]) }, null)
+  const width = listsWidth(w, left, [main.width], mainMin)
+  return fitLayout(w, left, { ...main, width }, null, mainMin)
 }
 
 /**
