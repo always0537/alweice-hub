@@ -63,6 +63,19 @@ const settled = (page: Page) =>
       }),
   )
 
+/** Adds a conversation of these items, titled `title`, and shows it at `WIDE`. */
+async function openConversation(page: Page, title: string, items: Record<string, unknown>[]) {
+  writeScript({
+    log: freshLog('part-content'),
+    existing: [{ agentSessionId: SESSION, title, updatedAt }],
+    history: { [SESSION]: { items, title, updatedAt } },
+  })
+  await page.setViewportSize(WIDE)
+  await signIn(page)
+  await addAgent(page, '~/.claude-e2e', AGENT)
+  await addExisting(page, title)
+}
+
 /** Scrolls to the middle and changes the width there and back: the top stays the same. */
 async function staysThroughWidths(page: Page, scroller: Locator, selector: string) {
   await scroller.evaluate((el) => {
@@ -98,15 +111,7 @@ test('a conversation keeps its place as the window gets narrower, and its sides 
     { type: 'user', text: `question ${n}` },
     { type: 'assistant', text: words(n), messageId: `m${n}` },
   ]).flat()
-  writeScript({
-    log: freshLog('part-content'),
-    existing: [{ agentSessionId: SESSION, title: 'Wide and narrow', updatedAt }],
-    history: { [SESSION]: { items, title: 'Wide and narrow', updatedAt } },
-  })
-  await page.setViewportSize(WIDE)
-  await signIn(page)
-  await addAgent(page, '~/.claude-e2e', AGENT)
-  await addExisting(page, 'Wide and narrow')
+  await openConversation(page, 'Wide and narrow', items)
   await expect(page.getByTestId('content').getByText('question 39', { exact: true })).toBeVisible()
   const body = page.getByTestId('conversation-body')
   await expect(body).toHaveCSS('padding-left', '24px')
@@ -120,6 +125,56 @@ test('a conversation keeps its place as the window gets narrower, and its sides 
   await page.setViewportSize({ width: 375, height: 720 })
   await expect(body).toHaveCSS('padding-left', '14px')
   await expect(body).toHaveCSS('padding-right', '14px')
+})
+
+test('a long answer keeps the paragraph being read at the top', async ({ page }) => {
+  const paragraphs = Array.from({ length: 60 }, (_, n) => words(n))
+  await openConversation(page, 'Long answer', [
+    { type: 'user', text: 'question' },
+    { type: 'assistant', text: paragraphs.join('\n\n'), messageId: 'm1' },
+  ])
+  await expect(page.getByTestId('content').getByText('Part 59')).toBeVisible()
+  await staysThroughWidths(page, page.getByTestId('scroller'), '.md p')
+})
+
+test('a paragraph taller than the screen keeps the line being read at the top', async ({ page }) => {
+  const text = Array.from({ length: 1500 }, (_, n) => `word${n}`).join(' ')
+  await openConversation(page, 'Long paragraph', [
+    { type: 'user', text: 'question' },
+    { type: 'assistant', text, messageId: 'm1' },
+  ])
+  const scroller = page.getByTestId('scroller')
+  await expect(scroller.getByText('word1499')).toBeVisible()
+  /** How far down the word `n` is; without `n`, the number of the one at the top. */
+  const word = (n?: number) =>
+    scroller.evaluate((el, n) => {
+      const text = el.querySelector('.md p')!.firstChild!
+      const top = el.getBoundingClientRect().top
+      const topOf = (n: number) => {
+        const at = text.textContent!.indexOf(`word${n}`)
+        const range = document.createRange()
+        range.setStart(text, at)
+        range.setEnd(text, at + 1)
+        return range.getBoundingClientRect().top - top
+      }
+      if (n !== undefined) return topOf(n)
+      let first = 0
+      while (topOf(first) < 0) first++
+      return first
+    }, n)
+
+  await scroller.evaluate((el) => {
+    el.scrollTop = el.scrollHeight / 2
+  })
+  await settled(page)
+  const read = await word()
+  const before = await word(read)
+  const line = 24
+  for (const size of [NARROWER, WIDE]) {
+    await page.setViewportSize(size)
+    await settled(page)
+    expect(Math.abs((await word(read)) - before)).toBeLessThanOrEqual(line)
+  }
 })
 
 test('files keep their place as the window gets narrower', async ({ page }) => {

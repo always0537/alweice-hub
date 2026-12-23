@@ -275,7 +275,9 @@ function layConversationsOut() {
   define('getBoundingClientRect', {
     value(this: HTMLElement) {
       const scroller = this.closest('[data-test=scroller]')
-      const at = scroller ? turnsOf(scroller).indexOf(this) : -1
+      // What is in a turn is as high as all of it.
+      const turn = this.closest('[data-turn-key]')
+      const at = scroller && turn ? turnsOf(scroller).indexOf(turn) : -1
       return at < 0
         ? new DOMRect(0, 0, size.width, size.height)
         : new DOMRect(0, at * turnHeight() - topOf(scroller!), size.width, turnHeight())
@@ -1007,7 +1009,7 @@ describe('a conversation whose width changes (V20)', () => {
     scrollTo(scroller, 330)
     frame()
     expect(topOf(3)).toBe(-30)
-    for (const width of [400, 200, 500, 800]) {
+    for (const width of [400, 500, 450, 800]) {
       size.width = width
       // As the browser may, before the change of width is told.
       scrollTo(scroller, scroller.scrollTop + 40)
@@ -1017,6 +1019,33 @@ describe('a conversation whose width changes (V20)', () => {
       scrollTo(scroller, scroller.scrollTop)
       frame()
     }
+  })
+
+  it('goes by how much was read of what is taller than the screen, there and back (V26)', async () => {
+    const { size, resized, frame, scroller, topOf } = await opened()
+    scrollTo(scroller, 330)
+    frame()
+    for (const [width, top] of [[200, -120], [100, -240], [800, -30]] as const) {
+      size.width = width
+      resized()
+      expect(topOf(3)).toBe(top)
+      scrollTo(scroller, scroller.scrollTop)
+      frame()
+    }
+    // Wider, 30 px would be past all of it.
+    size.width = 1600
+    resized()
+    expect(topOf(3)).toBe(-15)
+  })
+
+  it('goes by the whole turn once what was at the top is gone', async () => {
+    const { size, resized, frame, scroller, topOf } = await opened()
+    scrollTo(scroller, 330)
+    frame()
+    for (const el of scroller.querySelectorAll('[data-turn-key="3"] > *')) el.remove()
+    size.width = 400
+    resized()
+    expect(topOf(3)).toBe(-30)
   })
 
   it('scrolls nothing when only a scrollbar comes, as a group is opened', async () => {

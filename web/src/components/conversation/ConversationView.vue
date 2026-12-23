@@ -89,6 +89,7 @@ import { foldControlKey, type FoldControl } from './fold'
 import MoreMenu from './MoreMenu.vue'
 import QueuedItem from './QueuedItem.vue'
 import RequestCard from './RequestCard.vue'
+import { backToBlock, topBlock, type TopBlock } from './place'
 import { isScrolledUp, pictureScrollKey } from './scroll'
 import { STOP_WAIT_MS } from './stop'
 import TaskDock from './TaskDock.vue'
@@ -540,10 +541,14 @@ let placeTop = 0
 // The size of the scrolled area as last heard of; `null` before the first time. The width is with
 // the scrollbar, here and below: one that comes as a group is opened is no other width.
 let observed: { width: number; height: number } | null = null
-// The block at the top as the last scroll left it, for when the width changes: every line is then
-// drawn anew, and by the time that is heard of the block may be somewhere else.
-let place: ConversationUi['anchor'] = null
+// What is at the top as the last scroll left it, for when the width changes: every line is then
+// drawn anew, and by the time that is heard of it may be somewhere else. The turn is for when the
+// block in it is gone (its group folded, its answer drawn again).
+let place: { turn: NonNullable<ConversationUi['anchor']>; block: TopBlock | null } | null = null
 let placeFrame: number | null = null
+// Where a change of width scrolled to: its scroll event is not the reader's, and noting the place
+// again each time would let it drift.
+let keptTop: number | null = null
 
 /**
  * The browser may scroll by itself as the width changes, before `onResize` hears of that: where it
@@ -560,10 +565,25 @@ function readPlace() {
 function onScroll() {
   if (!scroller.value || widthChanged(scroller.value)) return
   readPlace()
-  // Every block is looked at: once a frame is enough.
+  if (placeTop !== keptTop) notePlace()
+}
+
+function placeNow(): typeof place {
+  const turn = anchorNow()
+  const el = turn && turnOf(turn.block)
+  return turn && { turn, block: el ? topBlock(scroller.value!, el) : null }
+}
+
+const turnOf = (key: string) =>
+  scroller.value?.querySelector(`[data-turn-key="${key}"]`) ?? null
+
+function notePlace() {
+  // Many blocks are measured: once a frame is enough.
   placeFrame ??= requestAnimationFrame(() => {
     placeFrame = null
-    if (scroller.value && placedDone && !widthChanged(scroller.value)) place = anchorNow()
+    if (!scroller.value || !placedDone || widthChanged(scroller.value)) return
+    keptTop = null
+    place = placeNow()
   })
 }
 
@@ -607,6 +627,8 @@ watch(
   (now, before) => {
     if (!changedInPlace(now, before)) return
     if (!scrolledUp.value) toBottom()
+    // The answer at the top may just have been drawn again, as other elements.
+    else notePlace()
   },
   { deep: true, flush: 'post' },
 )
@@ -653,7 +675,7 @@ watch(scrolledUp, (up) => {
 // The scrolled area changing height (the cards above the composer coming, going, opening or
 // changing rows, the window resized): a reader at the bottom stays there, one scrolled up stays
 // where they are (DESIGN-20 D7). Changing width (PRD-42), it draws every line anew: one scrolled
-// up keeps the block at the top where it was. Whether they were at the bottom is `scrolledUp` as
+// up keeps what is at the top there. Whether they were at the bottom is `scrolledUp` as
 // the last scroll left it: worked out again here, an area 148px shorter would count a reader at
 // the bottom as scrolled up. The first report after observing only notes the size, and so does any while
 // `show` puts the conversation in place (it puts the reader at their anchor itself).
@@ -669,12 +691,19 @@ function onResize(el: HTMLElement) {
   else if (now.width !== before.width) toPlace(el)
 }
 
-/** Puts the block at the top back where the last scroll left it. */
+/** Puts what was at the top back where the last scroll left it. */
 function toPlace(el: HTMLElement) {
-  const block = place && el.querySelector(`[data-turn-key="${place.block}"]`)
-  if (!place || !block) return
-  el.scrollTop += block.getBoundingClientRect().top - el.getBoundingClientRect().top - place.offset
+  if (!place) return
+  const { turn, block } = place
+  let by = block && backToBlock(el, block)
+  if (by === null) {
+    const whole = turnOf(turn.block)
+    if (!whole) return
+    by = whole.getBoundingClientRect().top - el.getBoundingClientRect().top - turn.offset
+  }
+  el.scrollTop += by
   readPlace()
+  keptTop = placeTop
 }
 
 watch(
@@ -784,7 +813,8 @@ async function show(target: CachedConversation) {
     // Where the reader is now, not where they were in the conversation shown before.
     readPlace()
   }
-  place = anchorNow()
+  place = placeNow()
+  keptTop = null
   markShown(target.id, target.machine)
   placedDone = true
 }
