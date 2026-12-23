@@ -291,6 +291,12 @@ test('built-in libraries draw', async ({ page, baseURL }) => {
     await storePicture(page, mermaid('flowchart TD; A--'), 'Broken'),
     await storePicture(page, "<body>Thrown<script>throw new Error('x')</script></body>", 'Thrown'),
   ]
+  // The first read of a file after a build can take seconds on Windows, while the virus scanner
+  // goes through it (over 2 s for Mermaid on an idle machine). Each library is read once here, so
+  // the waits below are for the drawing only.
+  for (const lib of ['mermaid@11/mermaid.min.js', 'chart.js@4/chart.umd.min.js']) {
+    expect((await page.request.get(`/picture-lib/${lib}`)).status(), lib).toBe(200)
+  }
   await showHistory(
     page,
     [
