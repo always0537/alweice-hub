@@ -17,6 +17,7 @@
 import { effectScope, type EffectScope, onScopeDispose, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { machinesState } from '../../machines'
+import { isLater, type Loaded, openTalk, randomId, type Talk } from '../../windows/ask'
 import { tabs } from '../../workspace/tabs'
 import { movedPath, pathKey } from '../path'
 import { type Draft, type DraftHooks, restoreEdit, setDraftHooks, setKept } from './draftHooks'
@@ -34,8 +35,6 @@ const OPEN_MS = 3000
 /** The sessionStorage key of this window's id. */
 const WINDOW_KEY = 'alweice-window'
 const CHANNEL = 'alweice-edits'
-/** How long the other windows have to answer. */
-const ANSWER_MS = 200
 
 /** `[window, machine, path]`, the path as it was spelled when written. */
 type Key = [string, MachineId, string]
@@ -103,65 +102,30 @@ type Message =
   | { type: 'who-has'; ask: string; machine: MachineId; path: string }
   | { type: 'i-have'; ask: string }
 
-let channel: BroadcastChannel | null = null
-/** The questions waiting for an answer, by number. */
-const asking = new Map<string, (answered: boolean) => void>()
+let talk: Talk | null = null
+const post = (message: Message) => talk?.post(message)
+const askOthers = (question: (ask: string) => Message): Promise<boolean> =>
+  talk?.askOthers(question) ?? Promise.resolve(false)
 
-/** `crypto.randomUUID` is only there on https and localhost. */
-const randomId = () =>
-  [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('')
-
-/** Whether another window answers. Without BroadcastChannel none does. */
-function askOthers(question: (ask: string) => Message): Promise<boolean> {
-  const to = channel
-  if (to === null) return Promise.resolve(false)
-  const ask = randomId()
-  return new Promise((resolve) => {
-    const end = (answered: boolean) => {
-      clearTimeout(timer)
-      asking.delete(ask)
-      resolve(answered)
-    }
-    const timer = setTimeout(() => end(false), ANSWER_MS)
-    asking.set(ask, end)
-    to.postMessage(question(ask))
-  })
-}
-
-type Loaded = { at: number; nonce: string }
-const isLater = (a: Loaded, b: Loaded) => (a.at === b.at ? a.nonce > b.nonce : a.at > b.at)
-
-function heard({ data }: MessageEvent): void {
+function heard(data: unknown): void {
   const d = data as Message
   if (d?.type === 'i-am' || d?.type === 'i-have') {
-    asking.get(d.ask)?.(true)
+    talk?.answered(d.ask)
   } else if (d?.type === 'who-is' && d.id === (me || claim?.id)) {
     // Both being loaded: the one loaded later gives the id up, and does not claim it here.
     if (claim && d.loaded && isLater(claim, d.loaded)) claim.giveUp()
-    else channel?.postMessage({ type: 'i-am', ask: d.ask } satisfies Message)
+    else post({ type: 'i-am', ask: d.ask })
   } else if (d?.type === 'who-has') {
     const wanted = pathKey(d.machine, d.path)
     const mine = [...files.values()].some((f) => pathKey(f.machine, f.path) === wanted)
     // One being handed over is there for whoever opens it.
-    if (mine && !handedOf(d.machine, d.path)) {
-      channel?.postMessage({ type: 'i-have', ask: d.ask } satisfies Message)
-    }
+    if (mine && !handedOf(d.machine, d.path)) post({ type: 'i-have', ask: d.ask })
   }
 }
 
 const isOpen = (id: string) => askOthers((ask) => ({ type: 'who-is', ask, id }))
 const othersHave = (machine: MachineId, path: string) =>
   askOthers((ask) => ({ type: 'who-has', ask, machine, path }))
-
-function openChannel(): void {
-  if (channel !== null || typeof BroadcastChannel !== 'function') return
-  try {
-    channel = new BroadcastChannel(CHANNEL)
-    channel.onmessage = heard
-  } catch {
-    // The browser refuses it here: as without one.
-  }
-}
 
 /** While it is not known whether the id found is this window's: it, and when this one asked. */
 let claim: { id: string; at: number; nonce: string; giveUp: () => void } | null = null
@@ -926,7 +890,7 @@ export function startEdits(): Promise<void> {
   on = true
   // Before anything is awaited: a file opened from now on waits for its record.
   setDraftHooks(hooks)
-  openChannel()
+  talk ??= openTalk(CHANNEL, heard)
   follow()
   forgetMachines()
   reading = restore()
@@ -962,9 +926,8 @@ export function resetDrafts(): void {
   forget()
   scope?.stop()
   scope = null
-  channel?.close()
-  channel = null
-  asking.clear()
+  talk?.close()
+  talk = null
   leaving.clear()
   claim = null
   knowing = null
