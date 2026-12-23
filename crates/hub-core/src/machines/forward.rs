@@ -6,10 +6,11 @@
 //! The routes that only make sense for this core (its events, stopping it, signing in, the
 //! browser's devices) are not passed on: [`is_forwarded`].
 //!
-//! Reading a remote machine's files (`files/*`, PRD-37) is a browser's only: the request must
-//! come with this core's sign-in cookie, and what goes out says so with
-//! `X-Alweice-Via: browser` (ADR-37-3). Without that check, this core's token would read every
-//! connected machine's disk.
+//! A remote machine's files (`files/*`, PRD-37) and signing in to its agents' accounts (PRD-45)
+//! are a browser's only ([`is_browser_only`]): the request must come with this core's sign-in
+//! cookie, and what goes out says so with `X-Alweice-Via: browser` (ADR-37-3). Without that
+//! check, this core's token would read every connected machine's disk, and the links and codes
+//! of the sign-ins there.
 //!
 //! A request's body is read whole so it can be sent again with a new token, except an upload
 //! (`PUT files/upload`, ADR-38-3) and a save (`PUT files/edit`): they may be large, so they are
@@ -88,6 +89,16 @@ pub(crate) fn is_forwarded(rest: &str) -> bool {
     !(refused.iter().any(|p| under(rest, p))
         || rest.starts_with("unlock")
         || rest.starts_with("devices"))
+}
+
+/// Whether the remote's `/api/<rest>` is for a browser only there (`auth::allow_browser`), so
+/// for one signed in here only.
+fn is_browser_only(rest: &str) -> bool {
+    under(rest, "files")
+        || matches!(
+            rest.split('/').collect::<Vec<_>>().as_slice(),
+            ["agents", "sign-ins"] | ["agents", _, "sign-in"] | ["agents", _, "sign-in", "code"]
+        )
 }
 
 /// Never passed on in either direction: they are about one connection, not the request.
@@ -210,7 +221,7 @@ async fn forward(
         return ApiError::not_forwarded().into_response();
     }
     let mut extra = HeaderMap::new();
-    if under(&rest, "files") || under(&raw, "files") {
+    if is_browser_only(&rest) || is_browser_only(&raw) {
         let auth = req.extensions().get::<Auth>().cloned().map(Extension);
         if let Err(refused) = lock::browser_sign_in(auth) {
             return refused;

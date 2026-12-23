@@ -1,5 +1,6 @@
 //! `/api/agents/sign-ins` and `/api/agents/{id}/sign-in*` (PRD-45), with fake CLIs in the
-//! core's own `bin`: no real CLI and no real account is ever touched.
+//! core's own `bin`: no real CLI and no real account is ever touched. Another machine is another
+//! core in this process, or a fake (`common::remote`).
 
 #![cfg(feature = "test-hooks")]
 
@@ -10,7 +11,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::live::{self, PASSWORD, wait_until};
-use common::machines::{browser, with_token};
+use common::machines::{browser, connect_route, connect_to, route_to, with_token};
+use common::remote::ok_remote;
 use common::{JSON, Resp, Socket, TestCore, files_under, next, sign_in, try_connect};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
@@ -184,15 +186,26 @@ fn assert_error(r: &Resp, status: u16, code: &str) {
     assert_eq!(r.code(), code, "{}", r.body);
 }
 
-/// The core's events from the start of its run; the `hello` read.
+/// The core's events from the start of its run, and its machines'; the `hello` read.
 fn events(c: &TestCore) -> (Socket, Value) {
-    let mut socket = try_connect(c, "since=0", &[("Authorization", &c.bearer())]).unwrap();
+    let mut socket = try_connect(c, "since=0&m=", &[("Authorization", &c.bearer())]).unwrap();
     let hello = next(&mut socket);
     assert_eq!(hello["type"], "hello");
     (socket, hello)
 }
 
-/// Every event sent so far and not read yet.
+/// The next `agent.account`, and every event before it.
+fn until_told(socket: &mut Socket) -> Vec<Value> {
+    let mut events = Vec::new();
+    loop {
+        events.push(next(socket));
+        if events.last().unwrap()["type"] == "agent.account" {
+            return events;
+        }
+    }
+}
+
+/// Every event of the core itself sent so far and not read yet.
 fn sent(c: &TestCore, socket: &mut Socket) -> Vec<Value> {
     c.sessions().publish("test.marker", None, json!({}));
     let mut events = Vec::new();
@@ -208,15 +221,11 @@ fn sent(c: &TestCore, socket: &mut Socket) -> Vec<Value> {
 /// None of `needles` in any file under the data folder, nor in `events`.
 fn assert_nowhere(c: &TestCore, events: &[Value], needles: &[&str]) {
     let files = files_under(&c.data_dir());
-    assert!(files.iter().any(|f| f.ends_with("core.log")));
+    assert!(files.iter().any(|f| f.ends_with("hub.db")));
     let events = serde_json::to_string(events).unwrap();
     for needle in needles {
         for file in &files {
-            // Some are held open by the running core in a way that cannot be read.
-            let Ok(bytes) = fs::read(file) else {
-                assert!(!file.ends_with("core.log") && !file.ends_with("hub.db"));
-                continue;
-            };
+            let bytes = fs::read(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
             assert!(
                 !bytes.windows(needle.len()).any(|w| w == needle.as_bytes()),
                 "{needle} in {}",
@@ -708,12 +717,7 @@ fn the_new_account_is_told() {
     let (id, _) = agent(&c, "claude", &claude());
     let attempt = waiting(&c, &cookie, &id);
     send_code(&c, &cookie, &id, &attempt, "good");
-    let told = loop {
-        let event = next(&mut socket);
-        if event["type"] == "agent.account" {
-            break event;
-        }
-    };
+    let told = until_told(&mut socket).pop().unwrap();
     assert_eq!(shown(&c, &cookie, &id)["state"], "succeeded");
     assert_eq!(told["session"], Value::Null);
     assert_eq!(told["data"], json!({ "agentId": id }));
@@ -731,4 +735,146 @@ fn the_new_account_is_told() {
         !events.iter().any(|e| e["type"] == "agent.account"),
         "{events:?}"
     );
+}
+
+/// Two cores, the second one machine `m1` of the first, which hears its events: the first, a
+/// browser's cookie for it, and the second.
+fn two_machines() -> (TestCore, String, TestCore) {
+    let (a, cookie) = core();
+    let b = TestCore::start(&[]);
+    connect_to(&a, "m1", &b);
+    wait_until("the machine's events", || {
+        a.relay().runs().contains_key("m1")
+    });
+    (a, cookie, b)
+}
+
+/// Signs `agent` of machine `m1` in from a browser of `a`, with `code`.
+fn sign_in_there(a: &TestCore, cookie: &str, agent: &str, code: &str) {
+    let there = |path: &str| path.replacen("/api/", "/api/machines/m1/api/", 1);
+    let find = |state: &str| {
+        let mut found = Value::Null;
+        wait_until(state, || {
+            let r = browser(a, cookie, "GET", &there(LIST), None);
+            assert_eq!(r.status, 200, "{}", r.body);
+            assert_eq!(r.all("cache-control"), ["no-store"]);
+            found = r.json()["signIns"][0].clone();
+            found["state"] == state
+        });
+        found
+    };
+    let path = there(&sign_in_path(agent));
+    let r = browser(a, cookie, "POST", &path, Some("{}"));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["state"], "starting");
+    let waiting = find("paste_code");
+    assert_eq!(waiting["url"], CLAUDE_URL);
+    assert_eq!(waiting["agentId"], agent);
+    let body = json!({ "attempt": waiting["attempt"], "code": code }).to_string();
+    let r = browser(a, cookie, "POST", &format!("{path}/code"), Some(&body));
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(
+        find("succeeded"),
+        ended(
+            agent,
+            waiting["attempt"].as_str().unwrap(),
+            "succeeded",
+            Value::Null
+        )
+    );
+}
+
+#[test]
+fn a_remote_agent_signs_in() {
+    let (a, cookie, b) = two_machines();
+    let (_, here) = agent(&a, "claude", &claude());
+    let (id, there) = agent(&b, "claude", &claude());
+    let (mut socket, _) = events(&a);
+    sign_in_there(&a, &cookie, &id, "good#code");
+    assert_eq!(read_recording(&there).unwrap().stdin, ["good#code"]);
+    assert!(read_recording(&here).is_err(), "this machine's CLI ran");
+    let told = until_told(&mut socket).pop().unwrap();
+    assert_eq!(told["machine"], "m1");
+    assert_eq!(told["data"], json!({ "agentId": id }));
+}
+
+#[test]
+fn only_a_browser_reaches_a_remote_sign_in() {
+    let (a, cookie) = core();
+    let remote = ok_remote(&a);
+    connect_route(&a, "m1", route_to(remote.port, &remote.token));
+    let bearer = a.bearer();
+    for rest in ["agents/x/sign%2Din", "%61gents/sign-ins"] {
+        let r = with_token(&a, "GET", &format!("/api/machines/m1/api/{rest}"), None);
+        assert_error(&r, 403, "BROWSER_ONLY");
+    }
+    assert!(!remote.seen().iter().any(|s| s.path.contains("sign")));
+    for (method, path, body) in [
+        ("GET", "/api/agents/sign-ins", None),
+        ("POST", "/api/agents/x/sign-in", Some("{}")),
+        ("POST", "/api/agents/x/sign-in/code", Some("{}")),
+        ("DELETE", "/api/agents/x/sign-in", None),
+    ] {
+        let sent = path.replacen("/api/", "/api/machines/m1/api/", 1) + "?attempt=y";
+        let send = |auth: &[(&str, &str)]| {
+            let mut headers = auth.to_vec();
+            headers.push(JSON);
+            a.req(method, &sent, &headers, body)
+        };
+        let seen = || {
+            let mut seen = remote.seen_at(path);
+            seen.retain(|s| s.method == method);
+            seen
+        };
+        for auth in [
+            vec![("Authorization", bearer.as_str())],
+            vec![("Authorization", bearer.as_str()), VIA],
+        ] {
+            assert_error(&send(&auth), 403, "BROWSER_ONLY");
+        }
+        assert!(seen().is_empty(), "{method} {path}");
+        for auth in [
+            vec![("Cookie", cookie.as_str())],
+            vec![("Cookie", cookie.as_str()), ("X-Alweice-Via", "evil")],
+        ] {
+            let r = send(&auth);
+            assert_eq!(r.status, 200, "{method} {path}: {}", r.body);
+        }
+        let seen = seen();
+        assert_eq!(seen.len(), 2, "{method} {path}");
+        for request in seen {
+            let via: Vec<&str> = request
+                .headers
+                .iter()
+                .filter(|(k, _)| k == "x-alweice-via")
+                .map(|(_, v)| v.as_str())
+                .collect();
+            assert_eq!(via, ["browser"], "{method} {path}");
+            assert_eq!(request.query.as_deref(), Some("attempt=y"));
+            assert_eq!(request.header("cookie"), None);
+        }
+    }
+}
+
+#[test]
+fn nothing_secret_is_kept_on_either_side() {
+    let (a, cookie, b) = two_machines();
+    let (id, _) = agent(&b, "claude", &claude());
+    let sockets = [events(&a).0, events(&b).0];
+    sign_in_there(&a, &cookie, &id, "good#c0de-Kp93xT");
+    for (core, mut socket) in [&a, &b].into_iter().zip(sockets) {
+        let mut events = until_told(&mut socket);
+        events.extend(sent(core, &mut socket));
+        assert_nowhere(
+            core,
+            &events,
+            &[
+                CLAUDE_URL,
+                "Zq81vLw3",
+                "c0de-Kp93xT",
+                SECRET_ERR,
+                SECRET_OUT,
+            ],
+        );
+    }
 }
