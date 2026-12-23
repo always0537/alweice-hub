@@ -6,20 +6,25 @@ import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef } from 'vue'
 import { paneWidth, setPaneWidth, severalPanes } from '../../files/extraPanes'
 import { MAIN, type PaneId } from '../../files/panes'
 import { texts } from '../../texts'
-import { RIGHT_PANEL_WIDTH } from '../../workspace/layout'
+import { clampWidth, RIGHT_PANEL_WIDTH } from '../../workspace/layout'
 
-const { pane } = defineProps<{ pane: PaneId }>()
+/** `most`: the width it stops at, where that is less than a list can have. */
+const { pane, most = RIGHT_PANEL_WIDTH.max } = defineProps<{ pane: PaneId; most?: number }>()
 
 const handleEl = useTemplateRef<HTMLElement>('handle')
-const width = computed(() => paneWidth(pane))
+const max = computed(() => Math.min(RIGHT_PANEL_WIDTH.max, most))
+const width = computed(() => Math.min(paneWidth(pane), max.value))
 const resizing = ref(false)
 
 async function resize(to: number) {
   const column = handleEl.value?.parentElement
   const columns = column?.parentElement
   if (!column || !columns) return
+  const next = Math.min(clampWidth(to), max.value)
+  // Where the edge does not move, a list wider than `most` keeps its width.
+  if (next === width.value) return
   const before = column.getBoundingClientRect().right
-  setPaneWidth(pane, to)
+  setPaneWidth(pane, next)
   await nextTick()
   columns.scrollLeft += column.getBoundingClientRect().right - before
 }
@@ -58,7 +63,7 @@ function onKey(e: KeyboardEvent) {
     ArrowLeft: width.value + 16,
     ArrowRight: width.value - 16,
     Home: RIGHT_PANEL_WIDTH.min,
-    End: RIGHT_PANEL_WIDTH.max,
+    End: max.value,
   }[e.key]
   if (next === undefined) return
   e.preventDefault()
@@ -77,7 +82,7 @@ function onKey(e: KeyboardEvent) {
     :aria-label="texts.resizeSidebar"
     :aria-valuenow="width"
     :aria-valuemin="RIGHT_PANEL_WIDTH.min"
-    :aria-valuemax="RIGHT_PANEL_WIDTH.max"
+    :aria-valuemax="max"
     :data-tip="texts.resizeSidebar"
     class="group/handle absolute inset-y-0 z-10 cursor-col-resize max-md:hidden"
     :class="severalPanes ? 'left-0 w-1.5' : '-left-1 w-2'"

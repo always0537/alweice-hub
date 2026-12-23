@@ -43,6 +43,9 @@ function readSaved(): Side {
 /** The files panel on a wide screen: whether it is open, and its width. */
 export const rightPanel = reactive<Side>(readSaved())
 
+/** The most the files panel can take beside the main area on a wide screen; sides.ts keeps it. */
+export const filesRoom = ref(Infinity)
+
 watch(
   () => ({ width: rightPanel.width, open: rightPanel.open }),
   (now) => {

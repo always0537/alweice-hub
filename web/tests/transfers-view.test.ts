@@ -684,6 +684,23 @@ describe('with more file lists than the main one (PRD-43)', () => {
   const treeOf = (id: string) => listOf(id).get('[data-test=tree]').element as HTMLElement
   const elsewhere = () => document.querySelector<HTMLElement>('[data-test=files-button]')!
 
+  /** The panel's left edges beside the transfers, not the ones hidden with the lists. */
+  const edges = () =>
+    wrapper
+      .findAll('[data-test=right-resize]')
+      .filter((e) => !columns().contains(e.element))
+  const cols = () =>
+    (byTest('sidebar').element.parentElement as HTMLElement).style.getPropertyValue('--rail-cols')
+  async function drag(el: HTMLElement, by: number) {
+    el.setPointerCapture = () => {}
+    const fire = (type: string, clientX: number) =>
+      el.dispatchEvent(new MouseEvent(type, { clientX, button: 0, bubbles: true }))
+    fire('pointerdown', 700)
+    fire('pointermove', 700 + by)
+    fire('pointerup', 700 + by)
+    await settle()
+  }
+
   /** The main list at `/w/p`, one added at `/w/x` and one on m1 at `/r/x`. */
   async function three() {
     answer('GET /api/files/trash', { status: 200, body: { items: [] } })
@@ -727,27 +744,15 @@ describe('with more file lists than the main one (PRD-43)', () => {
   })
 
   it('the panel’s left edge still sets the main list’s width; Back finds the others as wide as before', async () => {
-    setWidth(1600)
+    setWidth(1700)
     const { here, there } = await three()
     setPaneWidth(here, 300)
     await openList()
-    const edges = wrapper
-      .findAll('[data-test=right-resize]')
-      .filter((e) => !columns().contains(e.element))
-    expect(edges).toHaveLength(1)
-    const edge = edges[0]!
+    expect(edges()).toHaveLength(1)
+    const edge = edges()[0]!
     const widths = () => [rightPanel.width, paneWidth(here), paneWidth(there)]
-    const cols = () =>
-      (byTest('sidebar').element.parentElement as HTMLElement).style.getPropertyValue('--rail-cols')
 
-    const el = edge.element as HTMLElement
-    el.setPointerCapture = () => {}
-    const fire = (type: string, clientX: number) =>
-      el.dispatchEvent(new MouseEvent(type, { clientX, button: 0, bubbles: true }))
-    fire('pointerdown', 700)
-    fire('pointermove', 740)
-    fire('pointerup', 740)
-    await settle()
+    await drag(edge.element as HTMLElement, 40)
     expect(widths()).toEqual([240, 300, 280])
     expect(cols()).toBe('280px minmax(0,1fr) 820px')
     await edge.trigger('keydown', { key: 'ArrowRight' })
@@ -760,6 +765,37 @@ describe('with more file lists than the main one (PRD-43)', () => {
     await back()
     expect(widths()).toEqual([220, 300, 280])
     expect(wrapper.findAll('[data-test=right-resize]')).toHaveLength(1)
+  })
+
+  it('where the lists do not fit, the edge moves the panel or changes nothing', async () => {
+    // 780px of room for the lists, 840px wide.
+    setWidth(1540)
+    const { here } = await three()
+    await openList()
+    const edge = edges()[0]!
+    const el = edge.element as HTMLElement
+    expect(cols()).toBe('280px minmax(0,1fr) 780px')
+    expect(edge.attributes('aria-valuenow')).toBe('220')
+
+    setPaneWidth(here, 240)
+    await settle()
+    expect(edge.attributes('aria-valuenow')).toBe('260')
+    await drag(el, -50)
+    await edge.trigger('keydown', { key: 'End' })
+    await edge.trigger('dblclick')
+    expect(rightPanel.width).toBe(280)
+    expect(cols()).toBe('280px minmax(0,1fr) 780px')
+    await drag(el, 30)
+    expect(rightPanel.width).toBe(230)
+    expect(cols()).toBe('280px minmax(0,1fr) 750px')
+    await drag(el, -200)
+    expect(rightPanel.width).toBe(260)
+    expect(cols()).toBe('280px minmax(0,1fr) 780px')
+
+    // The others alone fill it.
+    setPaneWidth(here, 480)
+    await settle()
+    expect(edges()).toHaveLength(0)
   })
 
   it('opened with the focus nowhere, Back gives it to the main tree', async () => {
