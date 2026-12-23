@@ -198,6 +198,8 @@ export const steppingOver: Readonly<Ref<boolean>> = stepping
 
 /** A file address being opened: its code being read, or a code that no longer works. */
 export const fileLinkState = reactive({ state: 'none' as 'none' | 'resolving' | 'gone' })
+/** The address is a file's, whatever became of it. */
+export const onFileAddress = (): boolean => typeof lastRoute?.params.code === 'string'
 // The codes learnt, both ways: by a file tab's key, and what each code is.
 const codeOfTab = new Map<string, string>()
 const fileOfCode = new Map<string, { machine: MachineId; path: string }>()

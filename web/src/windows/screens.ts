@@ -3,6 +3,7 @@
 // when the screens are read, in a click; so that is done once a window of the group is on another
 // screen, however it got there: then it can be opened there again. Browsers without this never ask.
 import { effectScope, type EffectScope, onScopeDispose } from 'vue'
+import type { Rect } from '../workspace/parts'
 import { me, settled } from './me'
 import { groupRecords } from './records'
 
@@ -17,6 +18,26 @@ function isOnThisScreen(x: number, y: number): boolean {
 /** Whether a window can be opened with its corner at this point. */
 export const canOpenAt = (x: number, y: number): boolean =>
   permission?.state === 'granted' || isOnThisScreen(x, y)
+
+const areaOf = (s: Screen): Rect => ({
+  x: s.availLeft ?? 0,
+  y: s.availTop ?? 0,
+  width: s.availWidth,
+  height: s.availHeight,
+})
+
+/** Every screen, when the browser may tell without asking the user; else the one this window is on. */
+export async function screensNow(): Promise<Rect[]> {
+  if (permission?.state === 'granted') {
+    try {
+      const details = await window.getScreenDetails?.()
+      if (details) return details.screens.map(areaOf)
+    } catch {
+      // Taken back meanwhile.
+    }
+  }
+  return [areaOf(window.screen)]
+}
 
 /** Whether a detached window of this group is on another screen than this one. */
 const isSpread = (): boolean =>

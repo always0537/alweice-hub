@@ -24,7 +24,9 @@ const CLOSE_MS = 1000
 /** How long the page of a detached window may take to load again. */
 const LOAD_MS = 3000
 
-const ready = () => session.phase === 'ready' && session.signedIn && !lockState.locked
+/** Signed in and not locked. */
+export const ready = (): boolean =>
+  session.phase === 'ready' && session.signedIn && !lockState.locked
 
 let closing = false
 /**

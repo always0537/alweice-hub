@@ -48,6 +48,7 @@ import { loadState } from './state'
 import { texts } from './texts'
 import { closeDialog, setDrawer, setRightDrawer, ui } from './ui'
 import { detached } from './windows/me'
+import { reopenWindows } from './windows/restore'
 import { focusContent } from './workspace/layout'
 import { startSides } from './workspace/sides'
 import {
@@ -145,6 +146,7 @@ watch(
     // First, and so before a file's tab is mounted: a file opened from now on waits for its draft.
     void startEdits()
     void connectAgain()
+    void reopenWindows()
     startConversationCache()
     useCommands()
       .load({ quiet: true })

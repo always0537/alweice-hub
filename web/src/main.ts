@@ -16,6 +16,7 @@ import { startLife } from './windows/life'
 import { decideMe } from './windows/me'
 import { startMoves } from './windows/move'
 import { startRecords } from './windows/records'
+import { startRestore } from './windows/restore'
 import { startScreens } from './windows/screens'
 import './style.css'
 
@@ -35,4 +36,5 @@ void mayMount.then(() => {
   void startMoves()
   void startDrags()
   void startScreens()
+  void startRestore()
 })

@@ -4,11 +4,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WindowRecord } from '../src/windows/records'
 import type { Layout, Tab } from '../src/workspace/tabs'
 import { tabKey } from '../src/workspace/parts'
-import { FakeBroadcastChannel, setTouchPrimary, useFakeCore } from './harness'
+import { fakeFile, typeAtEnd } from './edit-helpers'
+import { fakeBrowser } from './edit-windows-helpers'
 import {
+  answer,
+  FakeBroadcastChannel,
+  later,
+  setTouchPrimary,
+  state,
+  useFakeCore,
+} from './harness'
+import {
+  arrive,
+  blanks,
   conversation,
   fakeWindows,
+  file,
   forgetWindows,
+  type Opening,
   openWindow,
   shared,
   wait,
@@ -17,11 +30,20 @@ import {
 
 useFakeCore()
 
-beforeEach(fakeWindows)
+beforeEach(() => {
+  fakeWindows()
+  // This window's screen; jsdom's has no size.
+  screenIs({ availLeft: 0, availTop: 0, availWidth: 1920, availHeight: 1040 })
+})
 afterEach(() => {
   forgetWindows()
+  Reflect.deleteProperty(navigator, 'permissions')
   vi.restoreAllMocks()
 })
+
+function screenIs(screen: object): void {
+  vi.stubGlobal('screen', { width: 1920, height: 1080, ...screen })
+}
 
 const G = 'a'.repeat(32)
 const H = 'e'.repeat(32)
@@ -208,4 +230,271 @@ it('phones and tablets have none of this (V16)', async () => {
   expect(w.shown).toEqual([])
   expect(shared.map).toEqual(before)
   expect(w.ctx.open).not.toHaveBeenCalled()
+})
+
+/** The detached windows `w` opened, by their ids. */
+const opened = (w: Win) => w.ctx.open.mock.calls.map(([, name]) => (name as string).split('.')[2])
+const main = (more: Opening = {}) => openWindow({ name: `alweice.${G}.main`, ...more })
+const lock = (w: Win, locked: boolean) => w.go(() => (w.lockState.locked = locked))
+/** As long as the windows have to answer. */
+const ASKED = 1000
+
+describe('the detached windows open again', () => {
+  it('once signed in and unlocked, and once for each time the page is loaded (V8)', async () => {
+    put('main', [S1], { left: 100 })
+    put(ID, [S2], { left: 100 })
+    const w = await openWindow({ locked: true })
+    await wait(10_000)
+    expect(opened(w)).toEqual([])
+    await lock(w, false)
+    await wait(ASKED - 1)
+    expect(opened(w)).toEqual([])
+    await wait(1)
+    expect(opened(w)).toEqual([ID])
+    expect(blanks[0]!.location.replace).toHaveBeenCalledExactlyOnceWith('/')
+    // It has its tabs from its record.
+    expect(tabsKept(ID)).toEqual([S2])
+    await lock(w, true)
+    await lock(w, false)
+    await wait(10_000)
+    expect(opened(w)).toEqual([ID])
+  })
+
+  it('locked again before the others could answer: only on unlocking', async () => {
+    put('main', [S1], { left: 100 })
+    put(ID, [S2], { left: 100 })
+    const w = await openWindow()
+    await wait(500)
+    await lock(w, true)
+    await wait(10_000)
+    expect(opened(w)).toEqual([])
+    await lock(w, false)
+    await wait(ASKED)
+    expect(opened(w)).toEqual([ID])
+  })
+
+  it.each<[string, number | undefined, number | undefined, boolean]>([
+    ['closed before the main window', 8999, 10_000, false],
+    ['closed with it', 9000, 10_000, true],
+    ['closed after it', 11_000, 10_000, true],
+    ['that crashed', undefined, 10_000, true],
+    ['closed at any time, when the main window crashed', 5000, undefined, true],
+  ])('one %s (V9)', async (_, left, mainLeft, opens) => {
+    put('main', [S1], { ...(mainLeft && { left: mainLeft }) })
+    put(ID, [S2], { ...(left && { left }) })
+    const w = await openWindow()
+    await wait(ASKED)
+    expect(opened(w)).toEqual(opens ? [ID] : [])
+    expect(kept(ID) !== null).toBe(opens)
+  })
+
+  it('also when the page before was closed while still locked', async () => {
+    put('main', [S1], { left: 100 })
+    put(ID, [S2], { left: 100 })
+    put(OTHER, [S3], { left: 1 })
+    const before = await openWindow({ locked: true })
+    await wait(60_000)
+    await before.close()
+    const w = await openWindow()
+    await wait(ASKED)
+    expect(opened(w)).toEqual([ID, OTHER])
+  })
+
+  it('not one that answers, however slowly (V10)', async () => {
+    put(ID, [S2], { waiting: true })
+    put(OTHER, [S3])
+    const from = new FakeBroadcastChannel('alweice-windows')
+    from.onmessage = ({ data }) => {
+      if (data.type !== 'who-is' || data.id !== ID) return
+      setTimeout(() => from.postMessage({ v: 1, type: 'i-am', group: G, ask: data.ask }), 900)
+    }
+    const w = await main()
+    await wait(ASKED)
+    expect(opened(w)).toEqual([OTHER])
+  })
+
+  it('are not cleared away as windows the user closed', async () => {
+    put('main', [S1], { left: 100 })
+    put(ID, [S2], { left: 100 })
+    const w = await openWindow({ locked: true })
+    await w.fire('storage', { key: keyOf(ID) })
+    await wait(5000)
+    expect(tabsKept(ID)).toEqual([S2])
+  })
+
+  it('also when the browser shows the page again as it was', async () => {
+    const w = await main({ path: '/sessions/S1' })
+    const one = await openWindow({ name: `alweice.${G}.${ID}`, opener: w.ref, path: '/sessions/S2' })
+    await wait(ASKED)
+    await w.fire('pagehide')
+    await one.close()
+    // No longer: a page kept that way does nothing meanwhile, and this one does.
+    await wait(2000)
+    await w.fire('pageshow', { persisted: true })
+    await wait(ASKED)
+    expect(opened(w)).toEqual([ID])
+    expect(tabsKept(ID)).toEqual([S2])
+  })
+
+  it('and those still open stay as they are when the main window loads again (V14)', async () => {
+    const w = await main({ path: '/sessions/S1' })
+    const one = await openWindow({ name: `alweice.${G}.${ID}`, opener: w.ref, path: '/sessions/S2' })
+    await one.go(() => one.openSession('local', 'S3'))
+    const { layout } = one.record
+    const again = await w.reload()
+    await wait(10_000)
+    expect(opened(again)).toEqual([])
+    expect(one.shown).toEqual(['S2', 'S3'])
+    expect(one.record.layout).toEqual(layout)
+    expect(one.ctx.close).not.toHaveBeenCalled()
+  })
+})
+
+describe('where they open (V11)', () => {
+  const bounds = { x: 100, y: 200, width: 900, height: 600 }
+  const beside = 'popup,left=40,top=50,width=900,height=600'
+  async function placeOf(bounds: WindowRecord['bounds']): Promise<string> {
+    put(ID, [S2], { bounds })
+    const w = await main()
+    await wait(ASKED)
+    return w.ctx.open.mock.calls[0]![2] as string
+  }
+  /** The browser's answer about the other screens, and what it says there are. */
+  function screensAre(state: string, ...screens: object[]) {
+    const details = vi.fn(async () => ({ screens }))
+    vi.stubGlobal('getScreenDetails', details)
+    const query = async () => ({ state })
+    Object.defineProperty(navigator, 'permissions', { value: { query }, configurable: true })
+    return details
+  }
+  const right = { availLeft: 1920, availTop: 0, availWidth: 1000, availHeight: 1000 }
+
+  it('is where they were, as big as they were', async () => {
+    expect(await placeOf(bounds)).toBe('popup,left=100,top=200,width=900,height=600')
+  })
+
+  it.each([
+    ['on the left of', { ...bounds, x: -900 }],
+    ['below', { ...bounds, y: 1040 }],
+  ])('is beside the main window for one %s every screen', async (_, at) => {
+    expect(await placeOf(at)).toBe(beside)
+  })
+
+  it('without a place is beside the main window, and as big', async () => {
+    expect(await placeOf(null)).toBe('popup,left=40,top=50,width=1280,height=720')
+  })
+
+  it('may be another screen, when the browser may tell of it', async () => {
+    screensAre('granted', { availLeft: 0, availTop: 0, availWidth: 1920, availHeight: 1040 }, right)
+    expect(await placeOf({ ...bounds, x: 2000 })).toBe('popup,left=2000,top=200,width=900,height=600')
+  })
+
+  it('goes by the screen of the main window alone, when it may not', async () => {
+    const details = screensAre('prompt', right)
+    expect(await placeOf({ ...bounds, x: 2000 })).toBe(beside)
+    expect(details).not.toHaveBeenCalled()
+  })
+})
+
+it.each([
+  ['locked', { locked: true }],
+  ['not signed in yet', { signedIn: false }],
+])('signed out while %s, none opens after signing in again (V15)', async (_, how) => {
+  put('main', [S1], { left: 100 })
+  put(ID, [S2], { left: 100 })
+  const w = await openWindow(how)
+  await w.go(() => (w.session.signedIn = false))
+  await w.go(() => Object.assign(w.session, { signedIn: true }))
+  await lock(w, false)
+  await wait(10_000)
+  expect(opened(w)).toEqual([])
+  expect(kept(ID)).toBeNull()
+})
+
+describe("the address's file (V22, V23)", () => {
+  const PATH = '/w/a.txt'
+  const found = { status: 200, body: { machine: 'local', path: PATH } }
+
+  it('comes out of the detached window that has it before that one opens', async () => {
+    const link = later()
+    answer('POST /api/files/link/resolve', link.reply)
+    put('main', [S1], { left: 100 })
+    put(ID, [S2, file(PATH)], { left: 100 })
+    put(OTHER, [file(PATH)], { left: 100 })
+    const w = await openWindow({ path: '/files/c1' })
+    await wait(3000)
+    expect(opened(w)).toEqual([])
+    link.give(found)
+    await arrive()
+    expect(w.shown).toEqual(['S1', PATH])
+    await wait(ASKED)
+    expect(opened(w)).toEqual([ID])
+    expect(tabsKept(ID)).toEqual([S2])
+    expect(kept(OTHER)).toBeNull()
+  })
+
+  it('with the words that were not saved there', async () => {
+    fakeBrowser()
+    fakeWindows()
+    answer('GET /api/auth/state', state(true, true))
+    answer('POST /api/files/link', { status: 200, body: { code: 'c1' } })
+    answer('POST /api/files/link/resolve', found)
+    fakeFile(PATH, 'ab').failSaves('DISK_FULL', 507)
+    const settled = async (ms: number) => {
+      await wait(ms)
+      for (let i = 0; i < 3; i++) await arrive()
+    }
+    const before = await main({ moves: true, path: '/sessions/S1' })
+    const one = await openWindow({
+      name: `alweice.${G}.${ID}`,
+      opener: before.ref,
+      moves: true,
+      path: '/sessions/S2',
+    })
+    await one.go(() => one.insertTab(file(PATH), null))
+    const doc = one.run(() => one.openEdit('local', PATH))
+    await settled(300)
+    one.run(() => typeAtEnd(doc, 'WORDS'))
+    await settled(1000)
+    await before.close()
+    await one.close()
+
+    const w = await openWindow({ path: '/files/c1', moves: true })
+    await settled(ASKED)
+    expect(w.shown).toEqual(['S1', PATH])
+    expect(tabsKept(ID)).toEqual([S2])
+    const here = w.run(() => w.openEdit('local', PATH))
+    // Read from the database first, then the other windows are asked.
+    await settled(0)
+    await settled(300)
+    expect(here.text()).toBe('abWORDS')
+  })
+
+  it.each<[string, number, Parameters<typeof answer>[1]]>([
+    ['at once when it cannot be found', 0, { status: 404, body: { error: { code: 'NOT_FOUND', message: '' } } }],
+    ['after 5 seconds without an answer', 5000, 'pending'],
+  ])('they open %s', async (_, ms, reply) => {
+    answer('POST /api/files/link/resolve', reply)
+    put(ID, [S2])
+    const w = await main({ path: '/files/c1' })
+    // Asked from the moment it is known who this window is, 200 ms after it was loaded.
+    await wait(ms + ASKED - 1)
+    expect(opened(w)).toEqual([])
+    await wait(1)
+    expect(opened(w)).toEqual([ID])
+  })
+
+  it('is waited for only when the address is a file', async () => {
+    put(ID, [S2])
+    const w = await openWindow(
+      {
+        name: `alweice.${G}.main`,
+        path: '/sessions/S1',
+        setup: (tabs) => tabs.setElsewhere(() => new Promise(() => {})),
+      },
+      false,
+    )
+    await wait(200 + ASKED)
+    expect(opened(w)).toEqual([ID])
+  })
 })
