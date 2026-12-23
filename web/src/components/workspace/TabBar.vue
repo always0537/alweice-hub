@@ -26,7 +26,8 @@ import Icon from '../ui/Icon.vue'
 import StuckDot from './StuckDot.vue'
 import TabList from './TabList.vue'
 
-defineProps<{ collapsed: boolean }>()
+/** `detached`: in a window with nothing beside its tabs, which has no other bar when narrow. */
+defineProps<{ collapsed: boolean; detached?: boolean }>()
 const emit = defineEmits<{ showSidebar: [] }>()
 
 const strip = useTemplateRef<HTMLElement>('strip')
@@ -85,9 +86,13 @@ function onDrop(at: number) {
 </script>
 
 <template>
-  <div class="flex h-9 shrink-0 items-center border-b border-line max-md:hidden" data-test="tab-bar">
+  <div
+    class="flex h-9 shrink-0 items-center border-b border-line"
+    :class="detached ? '' : 'max-md:hidden'"
+    data-test="tab-bar"
+  >
     <button
-      v-if="collapsed"
+      v-if="collapsed && !detached"
       type="button"
       class="mx-1 inline-grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-sunken hover:text-fg"
       :aria-label="texts.showSidebar"
@@ -148,6 +153,7 @@ function onDrop(at: number) {
     <div class="flex shrink-0 items-center gap-0.5 px-1">
       <TabList v-if="tabs.length > 0" variant="more" />
       <button
+        v-if="!detached"
         type="button"
         class="inline-grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-sunken hover:text-fg"
         :class="rightPanel.open ? 'bg-sunken text-fg' : ''"

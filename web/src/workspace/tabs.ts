@@ -779,8 +779,42 @@ export function closeGoneSession(r: Router, m: MachineId, id: string, notice: bo
 const signedOut = () => session.phase === 'ready' && !session.signedIn
 const ready = () => session.phase === 'ready' && session.signedIn && !lockState.locked
 
-/** Who writes what is kept: a window opened from another starts with a copy of that one's. */
-const WINDOW = ''
+type Start = { window: string; layout?: Layout | null }
+let start: Start = { window: '' }
+/** The parts this window was given in place of its own: not written as the ones changed last. */
+let given: Layout | null = null
+
+/**
+ * Before App is mounted: `window` is who writes what is kept, as a window opened from another
+ * starts with a copy of that one's. `layout`: what the window starts from, going to its current tab
+ * when the address is `/`; `null`: without tabs; left out: from what it kept itself, else from the
+ * tabs of the window changed last.
+ */
+export function setTabsStart(s: Start): void {
+  start = s
+}
+
+/**
+ * This window is `window` from now on. Without `keep` its tabs go, all but the address's; nobody is
+ * asked, as they are another window's, open there with whatever is unsaved.
+ */
+export function renameWindow(window: string, keep: boolean): void {
+  start = { window }
+  if (!keep) {
+    turn++
+    pick++
+    writing.length = 0
+    popped = null
+    put(oneEmptyPart(newId()))
+    decided()
+    away.value = true
+    // So the address is looked at again, as that of a page just loaded.
+    lastRoute = null
+    if (router !== null) sync(router)
+    given = state.value
+  }
+  if (router !== null && !signedOut()) write()
+}
 
 /** What is kept without a version: tabs in one part. What is no tab is left out. */
 function asOnePart(saved: Record<string, unknown>): Layout {
@@ -804,13 +838,15 @@ function readSaved(storage: () => Storage, key: string): Layout | null {
   if (typeof saved !== 'object' || saved === null) return null
   const fields = saved as Record<string, unknown>
   if (!('v' in fields)) return asOnePart(fields)
-  return fields.v === 2 && fields.window === WINDOW ? readLayout(fields.layout) : null
+  return fields.v === 2 && fields.window === start.window ? readLayout(fields.layout) : null
 }
 
 function write(): void {
   const active = activeTab.value && tabKey(activeTab.value)
+  const { window } = start
   try {
-    sessionStorage.setItem(TABS_KEY, JSON.stringify({ v: 2, layout: state.value, window: WINDOW }))
+    sessionStorage.setItem(TABS_KEY, JSON.stringify({ v: 2, layout: state.value, window }))
+    if (state.value === given) return
     localStorage.setItem(TABS_LAST_KEY, JSON.stringify({ tabs: tabs.value, active }))
   } catch {
     // Storage unavailable (private mode, quota): the tabs last until the page closes.
@@ -1164,8 +1200,11 @@ export function startTabs(r: Router): void {
     { immediate: true },
   )
   // Only what this window kept says it is not new: what it writes from now on does not count.
-  const own = readSaved(() => sessionStorage, TABS_KEY)
-  const saved = own ?? readSaved(() => localStorage, TABS_LAST_KEY)
+  const own = start.layout === undefined ? readSaved(() => sessionStorage, TABS_KEY) : null
+  const saved =
+    start.layout === undefined
+      ? (own ?? readSaved(() => localStorage, TABS_LAST_KEY))
+      : start.layout
   put(saved ?? oneEmptyPart(newId()))
   // Before the address is followed: the tabs may go, and nothing is written, once signed out.
   watch(
@@ -1213,6 +1252,11 @@ export function startTabs(r: Router): void {
       if (!signedOut()) write()
     },
   )
+  // Loaded again before anything changes, it starts from the same, not from another window's.
+  if (start.window !== '' && !signedOut()) {
+    given = state.value
+    write()
+  }
   if (own === null && saved !== null && r.currentRoute.value.path === '/') goToSaved(r)
   const stopListening = r.options.history.listen((to, _from, { direction }) => {
     const step = direction === 'back' ? -1 : direction === 'forward' ? 1 : 0
