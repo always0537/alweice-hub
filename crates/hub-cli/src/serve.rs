@@ -115,6 +115,8 @@ fn hooks() -> TestHooks {
             .filter(|ms| *ms > 0)
             .map(std::time::Duration::from_millis),
         quota_idle: None,
+        sign_in_limit: None,
+        sign_in_keep: None,
         quota_starts: None,
         quota_script: std::env::var_os("HUB_TEST_QUOTA_SCRIPT")
             .filter(|v| !v.is_empty())

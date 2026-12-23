@@ -33,7 +33,7 @@ pub(crate) async fn list(
     auth: Option<Extension<Auth>>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(e) = super::allow_files(auth.as_deref(), &headers) {
+    if let Err(e) = crate::auth::allow_browser(auth.as_deref(), &headers) {
         return e.into_response();
     }
     match state.db.call(|conn| entries(conn)).await {
@@ -67,7 +67,7 @@ async fn run(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<(), ApiError> {
     const DOING: &str = "record a root folder";
-    super::allow_files(auth, headers)?;
+    crate::auth::allow_browser(auth, headers)?;
     let body = crate::body::object(body)?;
     let raw = crate::body::string_field(&body, "path")?;
     let Some(home) = state.config.home.clone() else {

@@ -49,7 +49,7 @@ async fn list_items(
     auth: Option<&Auth>,
     headers: &HeaderMap,
 ) -> Result<Value, ApiError> {
-    crate::files::allow_files(auth, headers)?;
+    crate::auth::allow_browser(auth, headers)?;
     let oldest = oldest_kept(state.config.clock.now());
     let items = state
         .files
@@ -178,7 +178,7 @@ async fn restore_items(
     headers: &HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Value, ApiError> {
-    crate::files::allow_files(auth, headers)?;
+    crate::auth::allow_browser(auth, headers)?;
     let body = crate::body::object(body)?;
     let ids: Vec<String> = string_list(&body, "ids")?
         .into_iter()
@@ -350,7 +350,7 @@ async fn forever(
     body: Result<Bytes, BytesRejection>,
     all: bool,
 ) -> Result<Value, ApiError> {
-    crate::files::allow_files(auth, headers)?;
+    crate::auth::allow_browser(auth, headers)?;
     let body = crate::body::object(body)?;
     let ids: Option<Vec<String>> = if all {
         None

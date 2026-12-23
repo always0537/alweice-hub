@@ -62,6 +62,35 @@ fn this_cores_own_routes_are_not_forwarded() {
     }
 }
 
+#[test]
+fn sign_in_paths() {
+    // Decoded, as sent: either being one is enough.
+    for (rest, raw) in [
+        ("agents/sign-ins", "agents/sign-ins"),
+        ("agents/x/sign-in", "agents/x/sign-in"),
+        ("agents/x/sign-in/code", "agents/x/sign-in/code"),
+        ("agents/x/sign-in", "agents/x/sign%2Din"),
+        ("agents/sign-ins", "%61gents/sign-ins"),
+        // One segment as sent, two once decoded.
+        ("agents/x/y/sign-in", "agents/x%2Fy/sign-in"),
+        ("files/list", "f%69les/list"),
+    ] {
+        assert!(is_browser_only(rest) || is_browser_only(raw), "{raw}");
+        assert!(is_forwarded(rest) && is_forwarded(raw), "{raw}");
+    }
+    for rest in [
+        "agents",
+        "agents/x",
+        "agents/x/account",
+        "agents/x/sign-in-other",
+        "agents/sign-ins-other",
+        "sessions/x/sign-in",
+        "filesystem",
+    ] {
+        assert!(!is_browser_only(rest), "{rest}");
+    }
+}
+
 fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
     let mut h = HeaderMap::new();
     for (k, v) in pairs {

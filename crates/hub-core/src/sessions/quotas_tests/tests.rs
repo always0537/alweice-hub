@@ -7,12 +7,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hub_agent::quota::{MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaWindow};
+use hub_agent::registry::{self, NewAgent, Record};
+use hub_platform::testing::write_fake_cli;
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, watch};
 
 use crate::quotas::{QuotaSettings, ReadOverride, Trigger};
 use crate::sessions::live::tests::{
-    delay, ev, exited, live, subscribe, turn_done, until, until_ended, until_kind,
+    delay, ev, exited, live, ready_now, subscribe, turn_done, until, until_ended, until_kind,
 };
 use crate::sessions::tests::{Fixture, S1, S2, S3, START};
 use crate::sessions::{Sessions, Subscription};
@@ -52,6 +54,17 @@ async fn eventually(what: &str, check: impl Fn() -> bool) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("timed out waiting for {what}");
+}
+
+/// Runs a turn of session `id` and waits until the service took everything it sent: the actor
+/// tells the service of the turn's end last.
+async fn run_turn(sessions: &Sessions, id: &str) {
+    let before = sessions.quotas().turn_ends().len();
+    sessions.prompt(id, "go").await.unwrap();
+    eventually("the turn's end", || {
+        sessions.quotas().turn_ends().len() > before
+    })
+    .await;
 }
 
 /// Waits until the service took every message sent before this call: it takes them in order,
@@ -260,7 +273,7 @@ fn read_quota() -> Quota {
 }
 
 /// The `quota ...` lines of the core's log, each checked against
-/// `^\S+ INFO quota <agentId> claude (idle|turn|connect|start|new)
+/// `^\S+ INFO quota <agentId> (claude|agy) (idle|turn|connect|start|new|sign_in)
 /// (ok|not_signed_in|stale|unavailable(: .+)?)$`, as `quota ...` (without the time and level).
 fn quota_lines(fx: &Fixture) -> Vec<String> {
     let log = std::fs::read_to_string(fx.data.join("logs").join("core.log")).unwrap_or_default();
@@ -284,9 +297,9 @@ fn quota_lines(fx: &Fixture) -> Vec<String> {
                 !agent.is_empty() && agent.chars().all(|c| c.is_ascii_alphanumeric()),
                 "{line}"
             );
-            assert_eq!(kind, "claude", "{line}");
+            assert!(["claude", "agy"].contains(&kind), "{line}");
             assert!(
-                ["idle", "turn", "connect", "start", "new"].contains(&trigger),
+                ["idle", "turn", "connect", "start", "new", "sign_in"].contains(&trigger),
                 "{line}"
             );
             let ok = ["ok", "not_signed_in", "stale", "unavailable"].contains(&result)
@@ -548,4 +561,256 @@ async fn reply_arrived_is_not_a_turn_end() {
     until(&mut sub, "session.updated", |e| e["session"] == id.as_str()).await;
     settle(&sessions, "m1").await;
     assert_eq!(sessions.quotas().turn_ends(), [ok.as_str(), "m1"]);
+}
+
+/// A signed-in agent of a kind whose reads are held by its sign-in file.
+fn add_agy(fx: &Fixture) -> Record {
+    write_fake_cli(&fx.bin, "agy", "1.0").unwrap();
+    let folder = fx.home.join(".gemini").join("antigravity-cli");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("antigravity-oauth-token"), "token").unwrap();
+    let new = NewAgent {
+        kind: "agy",
+        dir: None,
+        name: "agy",
+    };
+    let prepared = registry::prepare(&fx.env(), new).unwrap();
+    registry::insert(&mut fx.conn(), &prepared).unwrap()
+}
+
+/// The empty `agent.quota` of an agent whose account just changed.
+fn nothing_known(agent_id: &str) -> Value {
+    json!({"agentId": agent_id, "quota": null, "updatedAt": null, "error": null})
+}
+
+/// A `quota` event of a turn: the `5h` window at `used_bp`.
+fn turn_quota(used_bp: u64) -> Value {
+    ev(
+        "quota",
+        json!({"windows": [
+            {"id": "5h", "label": "5h", "usedBp": used_bp, "resetsAt": 1_796_979_600},
+        ]}),
+    )
+}
+
+/// Another account's quota: `main: [5h=300]`.
+fn new_quota() -> Quota {
+    let mut quota = read_quota();
+    quota.groups[0].windows = vec![window("5h", 300)];
+    quota
+}
+
+#[tokio::test]
+async fn a_new_account_is_read_at_once() {
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({"agentSessionId": S2}),
+        json!({"prompts": [{"steps": [turn_quota(4200), turn_done()]}]}),
+    ));
+    let double = Double::new(Ok(read_quota()));
+    // No browser: nothing else starts a read.
+    let (sessions, _browsers) = start(fx.open(), &fx, &double);
+    let mut sub = subscribe(&sessions).await;
+    let ok = fx.ok.id.clone();
+    // A window a turn brought must not outlive the account it was of.
+    fx.create(&sessions, "one").await;
+    next_quota(&mut sub).await;
+    double.answer(Err(QuotaError::Stale));
+    sessions.quotas().read_now(&ok, Trigger::New);
+    assert_eq!(next_quota(&mut sub).await["error"]["kind"], "stale");
+
+    double.answer(Ok(new_quota()));
+    fx.clock.advance(60);
+    sessions.quotas().account_changed(&ok);
+    assert_eq!(next_quota(&mut sub).await, nothing_known(&ok));
+    assert_eq!(
+        next_quota(&mut sub).await,
+        json!({"agentId": ok, "quota": new_quota(), "updatedAt": START + 60, "error": null})
+    );
+    assert_eq!(double.calls().len(), 2);
+    assert_eq!(
+        quota_lines(&fx).last().unwrap(),
+        &format!("quota {ok} claude sign_in ok")
+    );
+
+    // Sent even when nothing was known, so a browser always sees the change.
+    double.answer(Err(QuotaError::Stale));
+    sessions.quotas().account_changed(&ok);
+    sessions.quotas().account_changed(&ok);
+    assert_eq!(next_quota(&mut sub).await, nothing_known(&ok));
+    until(&mut sub, "agent.quota", |e| e["data"] == nothing_known(&ok)).await;
+}
+
+#[tokio::test]
+async fn a_new_account_ends_the_waiting() {
+    let fx = Fixture::new();
+    std::fs::write(fx.home.join(".claude-off").join(".credentials.json"), "").unwrap();
+    fx.add_row("01A", &fx.ok, S1, "a", START);
+    fx.add_row("01B", &fx.off, S2, "b", START);
+    let (ok, other) = (fx.ok.id.clone(), fx.off.id.clone());
+    let double = Double::new(Err(QuotaError::Unavailable {
+        message: "rate limited".to_string(),
+        retry_after: Some(3600),
+    }));
+    // The other agent is never asked to wait: its idle reads show that time went by.
+    let free = Double::new(Ok(read_quota()));
+    let (reader, free_reader, free_id) = (double.reader(), free.reader(), other.clone());
+    let by_agent: ReadOverride = Arc::new(move |agent_id| {
+        if agent_id == free_id {
+            free_reader(agent_id)
+        } else {
+            reader(agent_id)
+        }
+    });
+    let sessions = Arc::new(fx.open());
+    let browsers = watch::Sender::new(1);
+    sessions.start_quotas(QuotaSettings {
+        idle: Duration::from_millis(300),
+        ..settings(&fx, Some(by_agent), &browsers)
+    });
+    // Both are read at the start; by the other's third read, one that did not wait would have
+    // been read again.
+    eventually("the other agent's idle reads", || free.calls().len() >= 3).await;
+    assert_eq!(double.calls(), [ok.as_str()]);
+
+    // Read at once, and the idle reads go on: the wait was the old account's.
+    double.answer(Ok(new_quota()));
+    sessions.quotas().account_changed(&ok);
+    eventually("the idle read", || {
+        quota_lines(&fx).contains(&format!("quota {ok} claude idle ok"))
+    })
+    .await;
+    let of_ok = quota_lines(&fx).into_iter().filter(|l| l.contains(&ok));
+    assert_eq!(
+        of_ok.take(2).collect::<Vec<_>>(),
+        [
+            format!("quota {ok} claude start unavailable: rate limited"),
+            format!("quota {ok} claude sign_in ok"),
+        ]
+    );
+
+    // Not signed in, with a sign-in file that stays as it is: held, so not read.
+    let fx = Fixture::new();
+    let agy = add_agy(&fx);
+    fx.add_row("01A", &agy, S1, "a", START);
+    let double = Double::new(Err(QuotaError::NotSignedIn));
+    let (sessions, _browsers) = start(fx.open(), &fx, &double);
+    sessions.quotas().read_now(&agy.id, Trigger::New);
+    eventually("the first read", || quota_lines(&fx).len() == 1).await;
+    sessions.quotas().read_now(&agy.id, Trigger::New);
+    settle(&sessions, "m1").await;
+    assert_eq!(double.calls().len(), 1);
+
+    double.answer(Ok(new_quota()));
+    sessions.quotas().account_changed(&agy.id);
+    eventually("the read of the new account", || {
+        quota_lines(&fx).len() == 2
+    })
+    .await;
+    assert_eq!(
+        quota_lines(&fx),
+        [
+            format!("quota {} agy new not_signed_in", agy.id),
+            format!("quota {} agy sign_in ok", agy.id),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_old_accounts_read_is_dropped() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "a", START);
+    let double = Double::held(Ok(read_quota()));
+    let (sessions, _browsers) = start(fx.open(), &fx, &double);
+    let mut sub = subscribe(&sessions).await;
+    let ok = fx.ok.id.clone();
+    sessions.quotas().read_now(&ok, Trigger::New);
+    // Asked for with the old account: not run after the new one's read.
+    sessions.quotas().read_now(&ok, Trigger::Idle);
+    eventually("the old read", || double.calls().len() == 1).await;
+
+    sessions.quotas().account_changed(&ok);
+    eventually("the old read to be dropped", || {
+        double.dropped.load(Ordering::SeqCst)
+    })
+    .await;
+    assert_eq!(next_quota(&mut sub).await, nothing_known(&ok));
+    eventually("the new read", || double.calls().len() == 2).await;
+    double.answer(Ok(new_quota()));
+    double.release();
+    assert_eq!(
+        next_quota(&mut sub).await["quota"],
+        serde_json::to_value(new_quota()).unwrap()
+    );
+    settle(&sessions, "m1").await;
+    assert_eq!(double.calls().len(), 2);
+    // Not a word of the dropped one, least of all that it panicked.
+    assert_eq!(quota_lines(&fx), [format!("quota {ok} claude sign_in ok")]);
+    assert!(!fx.log_text().contains("ERROR"), "{}", fx.log_text());
+}
+
+#[tokio::test]
+async fn an_old_process_brings_no_quota() {
+    let fx = Fixture::new();
+    std::fs::write(fx.home.join(".claude-off").join(".credentials.json"), "").unwrap();
+    let script = |id: &str, used: u64| {
+        live(
+            json!({"agentSessionId": id}),
+            json!({"prompts": [{"steps": [turn_quota(used), turn_done()]}]}),
+        )
+    };
+    fx.write_script(script(S1, 4200));
+    let double = Double::new(Ok(new_quota()));
+    let (sessions, _browsers) = start(fx.open(), &fx, &double);
+    let mut sub = subscribe(&sessions).await;
+    let ok = fx.ok.id.clone();
+    let id = fx.create(&sessions, "").await;
+    // Another agent's session, as old as that one.
+    fx.write_script(script(S2, 5200));
+    let other = sessions
+        .create(&fx.off.id, &fx.work_str(), "")
+        .await
+        .unwrap()
+        .id;
+
+    sessions.quotas().account_changed(&ok);
+    until(&mut sub, "agent.quota", |e| !e["data"]["quota"].is_null()).await;
+    run_turn(&sessions, &id).await;
+    let used = |agent: &str| {
+        let views = sessions.quotas().snapshot(|| 0).1;
+        let view = views.into_iter().find(|v| v.agent_id == agent).unwrap();
+        view.quota.map(|q| q.groups[0].windows[0].used_bp)
+    };
+    assert_eq!(used(&ok), Some(300));
+
+    // The other agent's account did not change.
+    run_turn(&sessions, &other).await;
+    assert_eq!(used(&fx.off.id), Some(5200));
+
+    // Started again, it uses the new account.
+    sessions.end(&id).await.unwrap();
+    until_ended(&mut sub, &id).await;
+    let mut again = script(S1, 700);
+    again["history"] = json!({ S1: {"items": []} });
+    fx.write_script(again);
+    sessions.resume(&id).await.unwrap();
+    run_turn(&sessions, &id).await;
+    assert_eq!(used(&ok), Some(700));
+}
+
+#[tokio::test]
+async fn an_agent_without_sessions_is_left_alone() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "a", START);
+    let double = Double::new(Ok(read_quota()));
+    let (sessions, _browsers) = start(fx.open(), &fx, &double);
+    let mut sub = subscribe(&sessions).await;
+
+    sessions.quotas().account_changed(&fx.off.id);
+    settle(&sessions, "m1").await;
+    assert!(ready_now(&mut sub).await.is_empty());
+    assert!(double.calls().is_empty());
+    let views = sessions.quotas().snapshot(|| 0).1;
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].agent_id, fx.ok.id);
 }

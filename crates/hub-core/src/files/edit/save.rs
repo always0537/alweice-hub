@@ -21,7 +21,7 @@ use tokio::sync::OwnedMutexGuard;
 
 use super::text::{ApplyError, Change, Eol, apply, convert_to_utf8, create, decode};
 use super::{MAX_EDITED, check_encoding, hash, read_at_most, too_big};
-use crate::auth::Auth;
+use crate::auth::{Auth, allow_browser};
 use crate::error::ApiError;
 use crate::files::manage::errors::{ItemCode, ItemError};
 use crate::files::manage::names;
@@ -29,7 +29,7 @@ use crate::files::manage::place::{PartFile, PlaceError, edited_name, place_no_re
 use crate::files::manage::protect::{Protected, path_locked, protected};
 use crate::files::upload::{check_upload_headers, idle_limited};
 use crate::files::view::read_text;
-use crate::files::{FileError, allow_files, millis, normalize_path};
+use crate::files::{FileError, millis, normalize_path};
 use crate::ids::new_hex_id;
 use crate::log::Log;
 use crate::server::AppState;
@@ -202,7 +202,7 @@ async fn run(
     headers: &HeaderMap,
     body: Body,
 ) -> Result<Value, ApiError> {
-    allow_files(auth, headers)?;
+    allow_browser(auth, headers)?;
     check_upload_headers(headers)?;
     let data = idle_limited(
         body.into_data_stream(),

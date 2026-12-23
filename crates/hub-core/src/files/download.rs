@@ -56,7 +56,7 @@ pub(crate) async fn download(
     headers: HeaderMap,
     query: Result<Query<DownloadQuery>, QueryRejection>,
 ) -> Response {
-    if let Err(e) = super::allow_files(auth.as_deref(), &headers) {
+    if let Err(e) = crate::auth::allow_browser(auth.as_deref(), &headers) {
         return e.into_response();
     }
     let Ok(Query(query)) = query else {

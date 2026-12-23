@@ -30,6 +30,7 @@ pub mod self_update;
 pub mod server;
 pub mod sessions;
 pub mod sessions_api;
+mod sign_ins;
 pub mod startup;
 pub mod store;
 mod transfers;

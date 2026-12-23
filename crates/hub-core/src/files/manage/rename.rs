@@ -45,7 +45,7 @@ async fn run(
     headers: &HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<PathBuf, ApiError> {
-    crate::files::allow_files(auth, headers)?;
+    crate::auth::allow_browser(auth, headers)?;
     let body = crate::body::object(body)?;
     let raw = crate::body::string_field(&body, "path")?;
     let name = crate::body::string_field(&body, "name")?.to_string();

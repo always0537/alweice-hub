@@ -46,7 +46,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
 
 impl AppState {
     /// Where agents are looked at; a 500 when the home folder is unknown.
-    fn agent_env(&self) -> Result<AgentEnv, Response> {
+    pub(crate) fn agent_env(&self) -> Result<AgentEnv, Response> {
         self.config.agent_env().ok_or_else(|| {
             self.internal("agents", hub_platform::NO_HOME_MESSAGE)
                 .into_response()
@@ -64,7 +64,7 @@ impl AppState {
     }
 
     /// Runs `f` on the database.
-    async fn with_db<T, F>(&self, context: &str, f: F) -> Result<T, Response>
+    pub(crate) async fn with_db<T, F>(&self, context: &str, f: F) -> Result<T, Response>
     where
         T: Send + 'static,
         F: FnOnce(&mut rusqlite::Connection) -> Result<T, AgentError> + Send + 'static,
@@ -93,7 +93,7 @@ impl AppState {
             .await
     }
 
-    async fn show_one(&self, env: AgentEnv, record: Record) -> Result<Agent, Response> {
+    pub(crate) async fn show_one(&self, env: AgentEnv, record: Record) -> Result<Agent, Response> {
         let mut shown = self.show(env, vec![record]).await?;
         Ok(shown.remove(0))
     }
@@ -284,10 +284,13 @@ async fn rename(
 }
 
 /// `DELETE /api/agents/{id}`: the agent and its sessions in the list; the agent's folder and
-/// history are not touched.
+/// history are not touched. A sign-in of it that goes on ends.
 async fn remove(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
     match state.sessions.remove_agent(&id).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            state.sign_ins.forget(&id);
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => state.session_error("remove agent", e),
     }
 }

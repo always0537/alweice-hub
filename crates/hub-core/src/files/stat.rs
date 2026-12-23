@@ -133,7 +133,7 @@ pub(crate) async fn stat(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    if let Err(e) = super::allow_files(auth.as_deref(), &headers) {
+    if let Err(e) = crate::auth::allow_browser(auth.as_deref(), &headers) {
         return e.into_response();
     }
     let (paths, probe) = match read_body(body) {

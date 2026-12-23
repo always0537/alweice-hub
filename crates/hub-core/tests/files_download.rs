@@ -520,7 +520,9 @@ mod forwarded {
                 let answer: &[u8] = if head.starts_with("GET /api/files/download") {
                     partial
                 } else {
-                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+                    // Said, not only done: the core would keep the connection for its next request,
+                    // the download, and find it closed.
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 };
                 let _ = stream.write_all(answer);
                 // Dropping the stream closes the connection mid-answer.

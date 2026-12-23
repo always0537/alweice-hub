@@ -1,7 +1,7 @@
 //! `/api/files/*` (PRD-37, PRD-38): reading and changing this machine's files for the web app's
 //! file panel.
 //!
-//! The routes are for a browser only ([`allow_files`]): a sign-in cookie, or the
+//! The routes are for a browser only ([`crate::auth::allow_browser`]): a sign-in cookie, or the
 //! token together with the marker another hub adds when it forwards a browser's request
 //! (ADR-37-3). The file links and html preview tokens take this core's sign-in cookie alone; an
 //! html preview (`/files-view/…`) is read with its token instead ([`view`]). Answers, errors
@@ -27,19 +27,12 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::auth::Auth;
 use crate::error::ApiError;
 use crate::server::AppState;
 use list::ListError;
-
-/// The header another hub adds to a browser's request it forwards here. Anyone can add it, so it
-/// only keeps a script that copies the web app's requests from reading files with the token; a
-/// program that can read the token file can read the disk anyway.
-pub(crate) const VIA_HEADER: &str = "x-alweice-via";
-pub(crate) const VIA_BROWSER: &str = "browser";
 
 /// What the routes keep between requests.
 pub(crate) struct Files {
@@ -228,22 +221,6 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
         ))
-}
-
-/// Whether the request may read or change files: a browser's (its cookie), or one another hub
-/// forwarded for a browser (the token and exactly one `x-alweice-via: browser`).
-pub(crate) fn allow_files(auth: Option<&Auth>, headers: &HeaderMap) -> Result<(), ApiError> {
-    match auth {
-        Some(Auth::Cookie { .. }) => Ok(()),
-        Some(Auth::Bearer) => {
-            let mut via = headers.get_all(VIA_HEADER).iter();
-            match (via.next(), via.next()) {
-                (Some(v), None) if v.as_bytes() == VIA_BROWSER.as_bytes() => Ok(()),
-                _ => Err(ApiError::browser_only()),
-            }
-        }
-        None => Err(ApiError::browser_only()),
-    }
 }
 
 /// Why a file cannot be read.

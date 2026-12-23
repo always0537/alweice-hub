@@ -13,6 +13,7 @@ use hub_agent::session::{
     AgentCtx, AgentMcpSpec, Answer, BackgroundItem, HubCommand, LiveSession, StartSpec, UNSUPPORTED,
 };
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
 
 use super::actor::{self, Command, Snapshot};
 use super::{
@@ -228,25 +229,27 @@ impl Sessions {
     }
 
     /// Starts the agent's CLI, given up after [`DRIVER_TIMEOUT`] or when the core stops (the
-    /// future is dropped, and with it the CLI, K112).
+    /// future is dropped, and with it the CLI, K112). Also a moment just before the start: the
+    /// CLI may have read its account at any time after it.
     pub(super) async fn start_live(
         &self,
         env: &AgentEnv,
         kind: &str,
         dir: Option<&str>,
         spec: StartSpec,
-    ) -> Result<Box<dyn LiveSession>, SessionError> {
+    ) -> Result<(Box<dyn LiveSession>, Instant), SessionError> {
         let driver = self.driver(kind).unwrap_or(&UNSUPPORTED);
         let ctx = AgentCtx {
             env,
             dir: dir.map(Path::new),
         };
         let mut stopping = self.stopping.subscribe();
+        let started_at = Instant::now();
         tokio::select! {
             started = tokio::time::timeout(DRIVER_TIMEOUT, driver.start(ctx, spec)) => match started {
                 Err(_) => Err(SessionError::AgentStartFailed(TIMEOUT_REASON.to_string())),
                 Ok(Err(e)) => Err(SessionError::AgentStartFailed(driver_reason(&e))),
-                Ok(Ok(live)) => Ok(live),
+                Ok(Ok(live)) => Ok((live, started_at)),
             },
             // The core stops: the start is dropped, and with it the CLI (K24).
             _ = stopping.wait_for(|stopping| *stopping) => Err(SessionError::ShuttingDown),
@@ -255,12 +258,17 @@ impl Sessions {
 
     /// Turns a starting session into a running one under the lock, sends `kind` with `view`
     /// (before the actor sends anything), and starts its actor, which keeps `launch` until its
-    /// agent ends.
+    /// agent ends. `started_at` is [`Sessions::start_live`]'s.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is a part of the session the actor takes over"
+    )]
     pub(super) fn run_actor(
         &self,
         mut guard: StartGuard<'_>,
         agent_id: &str,
         live: Box<dyn LiveSession>,
+        started_at: Instant,
         launch: Option<LaunchTicket>,
         kind: &str,
         view: &SessionView,
@@ -295,6 +303,7 @@ impl Sessions {
             id,
             agent_id.to_string(),
             live,
+            started_at,
             launch,
             receiver,
             ended_tx,
@@ -343,7 +352,7 @@ impl Sessions {
             resume: None,
             agent_mcp: agent_mcp_spec(launch.as_ref()),
         };
-        let mut live = self
+        let (mut live, started_at) = self
             .start_live(env, &agent.kind, agent.dir.as_deref(), spec)
             .await?;
         // Its agent may have started being removed meanwhile (K126), or the core stopping.
@@ -379,7 +388,15 @@ impl Sessions {
         self.quotas.sessions_changed();
         let facts = self.facts_of(&row).await?;
         let view = row.view(SessionState::Running, false, Vec::new(), None, &facts);
-        let commands = self.run_actor(guard, &agent.id, live, launch, "session.added", &view);
+        let commands = self.run_actor(
+            guard,
+            &agent.id,
+            live,
+            started_at,
+            launch,
+            "session.added",
+            &view,
+        );
         // After `session.added`: its folder's first `session.patch` must not come before it.
         self.folders.track(&view.id, &folder);
         if text.trim().is_empty() {
@@ -668,7 +685,7 @@ impl Sessions {
                 resume: Some(row.agent_session_id.clone()),
                 agent_mcp: agent_mcp_spec(launch.as_ref()),
             };
-            let mut live = self
+            let (mut live, started_at) = self
                 .start_live(env, &row.kind, row.dir.as_deref(), spec)
                 .await?;
             // Its agent may have started being removed meanwhile (K126), or the core stopping.
@@ -678,7 +695,15 @@ impl Sessions {
             }
             self.folders.track(&row.id, Path::new(&row.cwd));
             let view = row.view(SessionState::Running, false, Vec::new(), None, &facts);
-            self.run_actor(guard, &row.agent_id, live, launch, "session.updated", &view);
+            self.run_actor(
+                guard,
+                &row.agent_id,
+                live,
+                started_at,
+                launch,
+                "session.updated",
+                &view,
+            );
             return Ok(view);
         }
     }

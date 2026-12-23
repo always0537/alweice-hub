@@ -203,6 +203,12 @@ pub struct TestCore {
     /// `restart()`.
     #[cfg(feature = "test-hooks")]
     pub quota_starts: Option<hub_core::server::ReadStarts>,
+    /// `TestHooks::sign_in_limit` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub sign_in_limit: Option<Duration>,
+    /// `TestHooks::sign_in_keep` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub sign_in_keep: Option<Duration>,
     /// `TestHooks::picture_save_fail` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub picture_save_fail: bool,
@@ -285,6 +291,8 @@ impl TestCore {
             quota_script: None,
             #[cfg(feature = "test-hooks")]
             quota_starts: None,
+            sign_in_limit: None,
+            sign_in_keep: None,
             picture_save_fail: false,
             lock_idle_secs: None,
             ssh_config: None,
@@ -359,6 +367,8 @@ impl TestCore {
             quota_idle: self.quota_idle,
             quota_script: self.quota_script.clone(),
             quota_starts: self.quota_starts.clone(),
+            sign_in_limit: self.sign_in_limit,
+            sign_in_keep: self.sign_in_keep,
             picture_save_fail: self.picture_save_fail,
             lock_idle_secs: self.lock_idle_secs,
             ssh_config: self.ssh_config.clone(),
