@@ -24,12 +24,13 @@ type FakePort = { reply(data: unknown): void }
 
 /**
  * A tab: `answer` is what it replies when asked whether it views a conversation, `transfers`
- * when asked whether it has the transfers list open.
+ * when asked whether it has the transfers list open, `where` when a click asks what it has.
  */
 function tab(
   visibilityState: DocumentVisibilityState,
   answer: ((session: string, machine: string) => unknown) | 'silent' = 'silent',
   transfers: (() => unknown) | 'silent' = 'silent',
+  where: ((session: string, machine: string) => unknown) | 'silent' = 'silent',
 ) {
   return {
     visibilityState,
@@ -40,11 +41,23 @@ function tab(
         port!.reply(answer(m.session, m.machine))
       } else if (m.type === 'alweice-viewing-transfers?' && transfers !== 'silent') {
         port!.reply(transfers())
+      } else if (m.type === 'alweice-where?' && where !== 'silent') {
+        port!.reply(where(m.session, m.machine))
       }
     }),
     focus: vi.fn(async () => {}),
   } satisfies SwWindow
 }
+
+/** A window of `group` that answers a click; `has`: it has the tab of whatever is asked. */
+const windowOf = (group: string, main: boolean, has = false) =>
+  tab('visible', 'silent', 'silent', () => ({ has, main, group }))
+
+/** What a tab was sent, apart from the question a click asks every window. */
+const sent = (t: ReturnType<typeof tab>) =>
+  t.postMessage.mock.calls
+    .map(([message]) => message as { type: string })
+    .filter((m) => m.type !== 'alweice-where?')
 
 /** What the worker's own new subscription gives the core. */
 const SUBSCRIBED = { endpoint: 'https://push.example/mine', keys: { p256dh: 'P2', auth: 'A2' } }
@@ -104,7 +117,8 @@ async function push(scope: ReturnType<typeof scopeWith>, content: unknown) {
   return done
 }
 
-async function click(scope: ReturnType<typeof scopeWith>, data: unknown) {
+/** Clicks a notice with this data; what it does ends with `done`. */
+function startClick(scope: ReturnType<typeof scopeWith>, data: unknown) {
   let done: Promise<unknown> | null = null
   const close = vi.fn()
   const event: ClickEventLike = {
@@ -113,8 +127,16 @@ async function click(scope: ReturnType<typeof scopeWith>, data: unknown) {
       done = p
     },
   }
-  onNotificationClick(scope as unknown as SwScope, event)
+  onNotificationClick(scope as unknown as SwScope, event, fakeChannel)
   if (done === null) throw new Error('waitUntil was not called')
+  return { close, done: done as Promise<unknown> }
+}
+
+/** Clicks a notice and lets the time pass that windows have to answer. */
+async function click(scope: ReturnType<typeof scopeWith>, data: unknown) {
+  vi.useFakeTimers()
+  const { close, done } = startClick(scope, data)
+  await vi.advanceTimersByTimeAsync(VIEWING_TIMEOUT_MS)
   await done
   return close
 }
@@ -502,13 +524,11 @@ describe('a click on a notice', () => {
       includeUncontrolled: true,
     })
     expect(first.focus).toHaveBeenCalledOnce()
-    expect(first.postMessage).toHaveBeenCalledExactlyOnceWith({
-      type: 'alweice-open',
-      session: 'S1',
-      machine: 'local',
-    })
+    expect(sent(first)).toEqual([
+      { type: 'alweice-open', session: 'S1', machine: 'local' },
+    ])
     expect(second.focus).not.toHaveBeenCalled()
-    expect(second.postMessage).not.toHaveBeenCalled()
+    expect(sent(second)).toEqual([])
     expect(scope.clients.openWindow).not.toHaveBeenCalled()
   })
 
@@ -545,11 +565,9 @@ describe('a click on a notice', () => {
     const some = scopeWith([first, tab('visible')])
     await click(some, { session: 'S1', machine: 'a' })
     expect(first.focus).toHaveBeenCalledOnce()
-    expect(first.postMessage).toHaveBeenCalledExactlyOnceWith({
-      type: 'alweice-open',
-      session: 'S1',
-      machine: 'a',
-    })
+    expect(sent(first)).toEqual([
+      { type: 'alweice-open', session: 'S1', machine: 'a' },
+    ])
 
     // A machine that is not a string (or none, from an older worker): this machine's.
     for (const data of [
@@ -560,11 +578,9 @@ describe('a click on a notice', () => {
     ]) {
       const t = tab('visible')
       await click(scopeWith([t]), data)
-      expect(t.postMessage, JSON.stringify(data)).toHaveBeenCalledExactlyOnceWith({
-        type: 'alweice-open',
-        session: 'S1',
-        machine: 'local',
-      })
+      expect(sent(t), JSON.stringify(data)).toEqual([
+        { type: 'alweice-open', session: 'S1', machine: 'local' },
+      ])
     }
   })
 
@@ -594,9 +610,9 @@ describe("a click on a transfer's notice (PRD-39)", () => {
     const close = await click(scope, { transfers: true })
     expect(close).toHaveBeenCalledOnce()
     expect(first.focus).toHaveBeenCalledOnce()
-    expect(first.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'alweice-open-transfers' })
+    expect(sent(first)).toEqual([{ type: 'alweice-open-transfers' }])
     expect(second.focus).not.toHaveBeenCalled()
-    expect(second.postMessage).not.toHaveBeenCalled()
+    expect(sent(second)).toEqual([])
     expect(scope.clients.openWindow).not.toHaveBeenCalled()
   })
 
@@ -612,6 +628,154 @@ describe("a click on a transfer's notice (PRD-39)", () => {
       const none = scopeWith([])
       await click(none, data)
       expect(none.clients.openWindow, JSON.stringify(data)).toHaveBeenCalledExactlyOnceWith('/')
+    }
+  })
+})
+
+describe('which window a click on a notice goes to (PRD-42)', () => {
+  const OPEN = { type: 'alweice-open', session: 'S1', machine: 'local' }
+
+  /** Clicks the notice of S1; which of the windows came to the front, each sent just one thing. */
+  async function picked(windows: ReturnType<typeof tab>[], data: unknown = { session: 'S1' }) {
+    const scope = scopeWith(windows)
+    await click(scope, data)
+    const chosen = windows.filter((w) => w.focus.mock.calls.length > 0)
+    expect(chosen).toHaveLength(1)
+    expect(chosen[0]!.focus).toHaveBeenCalledOnce()
+    for (const w of windows) expect(sent(w)).toHaveLength(w === chosen[0] ? 1 : 0)
+    expect(scope.clients.openWindow).not.toHaveBeenCalled()
+    return windows.indexOf(chosen[0]!)
+  }
+
+  it('the detached window that has the conversation', async () => {
+    expect(await picked([windowOf('A', true), windowOf('A', false, true)])).toBe(1)
+  })
+
+  it('the most recently used group that has it', async () => {
+    const windows = [windowOf('B', true), windowOf('A', true, true), windowOf('B', false, true)]
+    expect(await picked(windows)).toBe(2)
+  })
+
+  it('a group without it is passed over, however recent', async () => {
+    const windows = [windowOf('B', true), windowOf('A', true), windowOf('A', false, true)]
+    expect(await picked(windows)).toBe(2)
+  })
+
+  it('the most recent of two in a group that both have it', async () => {
+    const windows = [windowOf('A', true), windowOf('A', false, true), windowOf('A', false, true)]
+    expect(await picked(windows)).toBe(1)
+  })
+
+  it('without one that has it, the most recent main window', async () => {
+    const windows = [windowOf('A', false), windowOf('A', true), windowOf('B', true)]
+    expect(await picked(windows)).toBe(1)
+  })
+
+  it('without a main window either, the most recent one', async () => {
+    expect(await picked([windowOf('A', false), windowOf('B', false)])).toBe(0)
+  })
+
+  it('asks every window at once about the conversation of that machine', async () => {
+    const hidden = tab('hidden', 'silent', 'silent', (session, machine) => ({
+      has: session === 'S1' && machine === 'a',
+      main: false,
+      group: 'A',
+    }))
+    const windows = [windowOf('A', true), hidden]
+    expect(await picked(windows, { session: 'S1', machine: 'a' })).toBe(1)
+    for (const w of windows) {
+      const [message, transfer] = w.postMessage.mock.calls[0]!
+      expect(message).toEqual({ type: 'alweice-where?', session: 'S1', machine: 'a' })
+      expect(transfer).toHaveLength(1)
+    }
+  })
+
+  it('silent windows count as main windows without it, after one wait for them all', async () => {
+    vi.useFakeTimers()
+    const detached = windowOf('A', false)
+    const old = tab('visible')
+    const frozen = tab('hidden')
+    const scope = scopeWith([detached, old, frozen])
+    const { done } = startClick(scope, { session: 'S1' })
+    await vi.advanceTimersByTimeAsync(0)
+    for (const w of [detached, old, frozen]) expect(w.postMessage).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(VIEWING_TIMEOUT_MS - 1)
+    expect(old.focus).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    await done
+    expect(old.focus).toHaveBeenCalledOnce()
+    expect(sent(old)).toEqual([OPEN])
+    expect(detached.focus).not.toHaveBeenCalled()
+    expect(frozen.focus).not.toHaveBeenCalled()
+
+    // One that has it is still found beside a silent one.
+    expect(await picked([tab('visible'), windowOf('A', false, true)])).toBe(1)
+  })
+
+  it('does not wait once every window answered', async () => {
+    vi.useFakeTimers()
+    const main = windowOf('A', true)
+    const { done } = startClick(scopeWith([windowOf('A', false), main]), { session: 'S1' })
+    await vi.advanceTimersByTimeAsync(0)
+    await done
+    expect(main.focus).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it("an answer it can't read counts as none", async () => {
+    for (const answer of [
+      null,
+      'yes',
+      7,
+      {},
+      { has: 'true', main: false, group: 'A' },
+      { has: true, main: 0, group: 'A' },
+      { has: true, main: false },
+      { has: true, main: false, group: null },
+    ]) {
+      // Taken for a main window without the conversation: after one that has it, before a
+      // detached one that does not.
+      const odd = () => tab('visible', 'silent', 'silent', () => answer)
+      const why = JSON.stringify(answer)
+      expect(await picked([odd(), windowOf('A', false, true)]), why).toBe(1)
+      expect(await picked([windowOf('A', false), odd()]), why).toBe(1)
+    }
+  })
+
+  it('comes to the front first, and opens it even when it cannot', async () => {
+    const w = windowOf('A', true, true)
+    await picked([w])
+    expect(sent(w)).toEqual([OPEN])
+    expect(w.focus.mock.invocationCallOrder[0]).toBeLessThan(
+      w.postMessage.mock.invocationCallOrder.at(-1)!,
+    )
+
+    const stuck = windowOf('A', true, true)
+    stuck.focus.mockRejectedValue(new Error('not allowed'))
+    await picked([stuck])
+    expect(sent(stuck)).toEqual([OPEN])
+  })
+
+  it("a transfer's notice goes to the most recent main window", async () => {
+    // Whatever a window says it has: the question names no conversation.
+    const windows = [windowOf('A', false, true), windowOf('B', true), windowOf('A', true, true)]
+    expect(await picked(windows, { transfers: true })).toBe(1)
+    expect(windows[1]!.postMessage.mock.calls[0]![0]).toEqual({
+      type: 'alweice-where?',
+      session: '',
+      machine: 'local',
+    })
+    expect(sent(windows[1]!)).toEqual([{ type: 'alweice-open-transfers' }])
+  })
+
+  it("a transfer's notice opens a window when there is no main one", async () => {
+    const windows = [windowOf('A', false), windowOf('B', false)]
+    const scope = scopeWith(windows)
+    await click(scope, { transfers: true })
+    expect(scope.clients.openWindow).toHaveBeenCalledExactlyOnceWith('/?transfers')
+    for (const w of windows) {
+      expect(w.focus).not.toHaveBeenCalled()
+      expect(sent(w)).toEqual([])
     }
   })
 })

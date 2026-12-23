@@ -1,6 +1,6 @@
 // What the service worker does (PRD-25), apart from hooking it up (sw.ts): shows the core's
 // pushes as system notifications, unless a tab on this device is looking at that conversation,
-// and brings a tab to the conversation when a notification is clicked. It has no `fetch`
+// and brings a window to the conversation when a notification is clicked. It has no `fetch`
 // handler: nothing is cached and every request goes to the network (PRD-25 decision 9), so an
 // updated Hub is what opens next time.
 //
@@ -14,6 +14,12 @@
 // is the transfer's, so a newer notice of the same transfer takes the place of the older one.
 // Before it shows, the tabs in front are asked whether they have the transfers list open; the
 // page answers that (PRD39-S8), and a page that does not know the question counts as no.
+//
+// On a click every window is asked `{ type: 'alweice-where?', session, machine }`, and answers
+// `{ has, main, group }` (PRD-42 I9): whether it has that conversation's tab, whether it is a main
+// window, and which main window it belongs with. The worker cannot read what the windows keep in
+// localStorage, so it has to ask (ADR-42-3). A transfer's notice asks the same with no
+// conversation (`session` empty), only for `main`: a detached window has no transfers list.
 //
 // The repo's TypeScript has only the DOM's types, not the worker's (no ServiceWorkerGlobalScope,
 // PushEvent and the like), so the worker is described here by just what it uses. Each function
@@ -29,7 +35,10 @@ import { fromBase64url } from '../base64url'
 import { noticeTag, sessionPath } from '../paths'
 import { texts } from '../texts'
 
-/** How long a visible tab has to say whether it is looking at the conversation. */
+/**
+ * How long a tab has to answer. On a click too: browsers let the worker focus a window only for a
+ * short time after it.
+ */
 export const VIEWING_TIMEOUT_MS = 300
 
 /** `NotificationOptions` lacks `renotify` in the DOM types. */
@@ -279,33 +288,38 @@ const questionFor = (ask: Ask) =>
     : { type: 'alweice-viewing-transfers?' }
 
 /**
- * Asks one tab whether it is looking at what `ask` is about; no answer within
- * `VIEWING_TIMEOUT_MS` (an older page that does not know the question) counts as no.
+ * Asks one tab `question`: what `read` makes of its answer, or of `undefined` without one within
+ * `VIEWING_TIMEOUT_MS` (an older page that does not know the question, a frozen one).
  */
-function askTab(tab: SwWindow, ask: Ask, newChannel: () => Channel): Promise<boolean> {
+function askTab<T>(
+  tab: SwWindow,
+  question: object,
+  read: (answer: unknown) => T,
+  newChannel: () => Channel,
+): Promise<T> {
   return new Promise((resolve) => {
     const channel = newChannel()
     let settled = false
-    const settle = (viewing: boolean) => {
+    const settle = (answer: unknown) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
       channel.port1.onmessage = null
       channel.port1.close()
-      resolve(viewing)
+      resolve(read(answer))
     }
-    const timer = setTimeout(() => settle(false), VIEWING_TIMEOUT_MS)
-    channel.port1.onmessage = (e) => {
-      const answer = e.data as { viewing?: unknown } | null
-      settle(typeof answer === 'object' && answer !== null && answer.viewing === true)
-    }
+    const timer = setTimeout(() => settle(undefined), VIEWING_TIMEOUT_MS)
+    channel.port1.onmessage = (e) => settle(e.data)
     try {
-      tab.postMessage(questionFor(ask), [channel.port2])
+      tab.postMessage(question, [channel.port2])
     } catch {
-      settle(false)
+      settle(undefined)
     }
   })
 }
+
+const isViewing = (answer: unknown): boolean =>
+  typeof answer === 'object' && answer !== null && 'viewing' in answer && answer.viewing === true
 
 /**
  * Whether a tab in front on this device is looking at what `ask` is about (ADR-25-3). Every
@@ -319,7 +333,7 @@ async function someTabViews(
 ): Promise<boolean> {
   const tabs = await scope.clients.matchAll({ type: 'window', includeUncontrolled: true })
   const visible = tabs.filter((t) => t.visibilityState === 'visible')
-  const answers = await Promise.all(visible.map((t) => askTab(t, ask, newChannel)))
+  const answers = await Promise.all(visible.map((t) => askTab(t, questionFor(ask), isViewing, newChannel)))
   return answers.includes(true)
 }
 
@@ -351,9 +365,54 @@ export function onPush(
 /** Where a click on a notice goes: a conversation, the transfers list, or just the Hub. */
 type OpenTo = Ask | null
 
-async function openFromNotice(scope: SwScope, open: OpenTo): Promise<void> {
+/** What a window says of itself when a notice is clicked. */
+interface Where {
+  has: boolean
+  main: boolean
+  group: string
+}
+
+/** Without an answer it can read: an older page, which is always a whole Hub. */
+function whereOf(answer: unknown): Where {
+  const { has, main, group } = (answer ?? {}) as Record<keyof Where, unknown>
+  return typeof has === 'boolean' && typeof main === 'boolean' && typeof group === 'string'
+    ? { has, main, group }
+    : { has: false, main: true, group: '' }
+}
+
+/**
+ * The window a clicked notice goes to (PRD-42 decision 23), of `tabs`, the most recently used
+ * first: the one with the conversation, in the most recently used group that has it; else the
+ * most recent main window; else the most recent one. For the transfers list only a main window.
+ */
+async function pickTab(
+  tabs: readonly SwWindow[],
+  open: Ask,
+  newChannel: () => Channel,
+): Promise<SwWindow | undefined> {
+  const { session, machine } = open.kind === 'session' ? open : { session: '', machine: 'local' }
+  const question = { type: 'alweice-where?', session, machine }
+  const asked = await Promise.all(
+    tabs.map(async (tab) => ({ tab, ...(await askTab(tab, question, whereOf, newChannel)) })),
+  )
+  const main = asked.find((w) => w.main)?.tab
+  if (open.kind === 'transfers') return main
+  // A group is as recent as its most recent window, which need not be the one that has it.
+  const groups = [...new Set(asked.map((w) => w.group))]
+  const having = groups
+    .map((group) => asked.find((w) => w.has && w.group === group))
+    .find((w) => w !== undefined)
+  return having?.tab ?? main ?? tabs[0]
+}
+
+async function openFromNotice(
+  scope: SwScope,
+  open: OpenTo,
+  newChannel: () => Channel,
+): Promise<void> {
   // Most recently focused first.
-  const [tab] = await scope.clients.matchAll({ type: 'window', includeUncontrolled: true })
+  const tabs = await scope.clients.matchAll({ type: 'window', includeUncontrolled: true })
+  const tab = open === null ? tabs[0] : await pickTab(tabs, open, newChannel)
   if (tab === undefined) {
     // The path is fixed, or made of the machine's and the conversation's ids only: never of
     // what the push said otherwise.
@@ -376,12 +435,16 @@ async function openFromNotice(scope: SwScope, open: OpenTo): Promise<void> {
 }
 
 /**
- * `notificationclick`: closes the notice and brings the most recent tab to its conversation, or
- * to the transfers list for a transfer's notice, or opens one when there is no tab (DESIGN-25 I8,
- * DESIGN-39 I15). A `machine` that is not a string (a notice an older worker showed has none) is
+ * `notificationclick`: closes the notice and brings a window (`pickTab`) to its conversation, or to
+ * the transfers list for a transfer's notice, or opens one when there is none for it (DESIGN-25 I8,
+ * DESIGN-39 I15). A notice about neither brings the most recent window, unasked. A `machine` that is not a string (a notice an older worker showed has none) is
  * this machine.
  */
-export function onNotificationClick(scope: SwScope, event: ClickEventLike): void {
+export function onNotificationClick(
+  scope: SwScope,
+  event: ClickEventLike,
+  newChannel: () => Channel = newMessageChannel,
+): void {
   event.notification.close()
   const data = event.notification.data as {
     session?: unknown
@@ -399,7 +462,7 @@ export function onNotificationClick(scope: SwScope, event: ClickEventLike): void
             machine: typeof data.machine === 'string' ? data.machine : 'local',
           }
         : null
-  event.waitUntil(openFromNotice(scope, open))
+  event.waitUntil(openFromNotice(scope, open, newChannel))
 }
 
 async function resubscribe(scope: SwScope, event: SubscriptionChangeEventLike): Promise<void> {

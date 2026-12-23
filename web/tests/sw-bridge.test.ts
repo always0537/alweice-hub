@@ -13,6 +13,7 @@ import { lockNow, lockState } from '../src/lock'
 import { makeRouter } from '../src/router'
 import { startSeenReporter } from '../src/sessions'
 import { registerServiceWorker, registration, startSwBridge } from '../src/swBridge'
+import type { Me } from '../src/windows/me'
 import { closeRightPanel, rightPanelShown } from '../src/workspace/layout'
 import { activeTab, moveTab, parts, startTabs, tabKey, tabs } from '../src/workspace/tabs'
 import {
@@ -28,6 +29,14 @@ import {
   useFakeCore,
   wrapper,
 } from './harness'
+
+/** Which window this is; tests set it. */
+const identity = vi.hoisted(() => ({ me: null as { value: Me | null } | null }))
+vi.mock('../src/windows/me', async (original) => {
+  const { shallowRef } = await import('vue')
+  identity.me = shallowRef<Me | null>(null)
+  return { ...(await original<object>()), me: identity.me }
+})
 
 useFakeCore()
 
@@ -101,6 +110,7 @@ afterEach(() => {
   scope = null
   install(undefined)
   lockState.locked = false
+  identity.me!.value = null
 })
 
 /** A router of its own, on `path`, for the tests that mount nothing. */
@@ -225,6 +235,75 @@ describe('whether this tab views a conversation', () => {
     await nextTick()
     expect(push).not.toHaveBeenCalled()
     expect(r.currentRoute.value.fullPath).toBe('/sessions/S1')
+  })
+})
+
+describe('which conversations this window has (PRD-42)', () => {
+  /** On `path`, with the tabs. */
+  async function bridgeOn(path: string) {
+    const sw = fakeContainer(async () => fakeRegistration())
+    install(sw)
+    registerServiceWorker()
+    const r = await routerOn(path)
+    scoped(() => {
+      startTabs(r)
+      startSwBridge(r)
+    })
+    const where = (session: unknown, machine: unknown = 'local', source: unknown = OWN) =>
+      sw.send({ type: 'alweice-where?', session, machine }, source)
+    const has = (session: string, machine?: string) =>
+      where(session, machine).mock.calls[0]![0].has as boolean
+    return { r, where, has }
+  }
+
+  it('has the tabs of every part, current or not', async () => {
+    const { r, has } = await bridgeOn('/sessions/S1')
+    await r.push('/sessions/S2')
+    await r.push('/sessions/S3')
+    await nextTick()
+    const s3 = tabs.value.find((t) => t.kind === 'session' && t.id === 'S3')!
+    moveTab(tabKey(s3), { part: parts.value[0]!.id, side: 'right' })
+    expect(parts.value).toHaveLength(2)
+    expect(['S1', 'S2', 'S3', 'S4', ''].map((id) => has(id))).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+    ])
+  })
+
+  it("another machine's conversation with the same id is not it", async () => {
+    const { has } = await bridgeOn('/sessions/S1')
+    expect(has('S1', 'a')).toBe(false)
+    expect(has('S1')).toBe(true)
+  })
+
+  it('says which window it is', async () => {
+    const { where } = await bridgeOn('/sessions/S1')
+    const group = 'a'.repeat(32)
+    for (const [me, main, inGroup] of [
+      [{ group, id: 'main', main: true }, true, group],
+      [{ group, id: 'b'.repeat(32), main: false }, false, group],
+      [null, true, ''],
+    ] as const) {
+      identity.me!.value = me
+      expect(where('S1')).toHaveBeenCalledExactlyOnceWith({ has: true, main, group: inGroup })
+    }
+  })
+
+  it('answers when locked', async () => {
+    const { where } = await bridgeOn('/sessions/S1')
+    lockState.locked = true
+    expect(where('S1')).toHaveBeenCalledExactlyOnceWith({ has: true, main: true, group: '' })
+  })
+
+  it('answers only its own worker, about a conversation', async () => {
+    const { where } = await bridgeOn('/sessions/S1')
+    for (const source of [null, {}, { scriptURL: 'https://elsewhere.example/sw.js' }]) {
+      expect(where('S1', 'local', source)).not.toHaveBeenCalled()
+    }
+    for (const session of [5, null, undefined]) expect(where(session)).not.toHaveBeenCalled()
   })
 })
 
