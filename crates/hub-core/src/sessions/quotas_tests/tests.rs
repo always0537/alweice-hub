@@ -644,22 +644,34 @@ async fn a_new_account_is_read_at_once() {
 #[tokio::test]
 async fn a_new_account_ends_the_waiting() {
     let fx = Fixture::new();
+    std::fs::write(fx.home.join(".claude-off").join(".credentials.json"), "").unwrap();
     fx.add_row("01A", &fx.ok, S1, "a", START);
+    fx.add_row("01B", &fx.off, S2, "b", START);
+    let (ok, other) = (fx.ok.id.clone(), fx.off.id.clone());
     let double = Double::new(Err(QuotaError::Unavailable {
         message: "rate limited".to_string(),
         retry_after: Some(3600),
     }));
+    // The other agent is never asked to wait: its idle reads show that time went by.
+    let free = Double::new(Ok(read_quota()));
+    let (reader, free_reader, free_id) = (double.reader(), free.reader(), other.clone());
+    let by_agent: ReadOverride = Arc::new(move |agent_id| {
+        if agent_id == free_id {
+            free_reader(agent_id)
+        } else {
+            reader(agent_id)
+        }
+    });
     let sessions = Arc::new(fx.open());
     let browsers = watch::Sender::new(1);
     sessions.start_quotas(QuotaSettings {
-        idle: Duration::from_millis(500),
-        ..settings(&fx, Some(double.reader()), &browsers)
+        idle: Duration::from_millis(300),
+        ..settings(&fx, Some(by_agent), &browsers)
     });
-    let ok = fx.ok.id.clone();
-    eventually("the read at the start", || quota_lines(&fx).len() == 1).await;
-    // Longer than an agent idles here: it waits as asked.
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert_eq!(double.calls().len(), 1);
+    // Both are read at the start; by the other's third read, one that did not wait would have
+    // been read again.
+    eventually("the other agent's idle reads", || free.calls().len() >= 3).await;
+    assert_eq!(double.calls(), [ok.as_str()]);
 
     // Read at once, and the idle reads go on: the wait was the old account's.
     double.answer(Ok(new_quota()));
@@ -668,7 +680,14 @@ async fn a_new_account_ends_the_waiting() {
         quota_lines(&fx).contains(&format!("quota {ok} claude idle ok"))
     })
     .await;
-    assert_eq!(quota_lines(&fx)[1], format!("quota {ok} claude sign_in ok"));
+    let of_ok = quota_lines(&fx).into_iter().filter(|l| l.contains(&ok));
+    assert_eq!(
+        of_ok.take(2).collect::<Vec<_>>(),
+        [
+            format!("quota {ok} claude start unavailable: rate limited"),
+            format!("quota {ok} claude sign_in ok"),
+        ]
+    );
 
     // Not signed in, with a sign-in file that stays as it is: held, so not read.
     let fx = Fixture::new();
