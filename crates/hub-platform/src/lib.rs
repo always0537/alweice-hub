@@ -48,6 +48,7 @@ compile_error!("hub-platform supports Windows and Linux");
 #[cfg(any(test, feature = "fake"))]
 pub use fake::{FAKE_STARTED_AT, FakePlatform, FakeState, Spawned};
 pub use paths::NotAbsolute;
+pub use process::first_line;
 
 /// How long an agent CLI's `--version` may take.
 pub const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
