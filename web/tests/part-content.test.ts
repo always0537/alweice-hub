@@ -234,7 +234,7 @@ afterEach(() => {
  * px at 800 px wide, higher as it gets narrower.
  */
 function layConversationsOut() {
-  const size = { width: 800, height: 200 }
+  const size = { width: 800, height: 200, scrollbar: 0 }
   const tops = new WeakMap<Element, number>()
   const isScroller = (el: Element) => (el as HTMLElement).dataset.test === 'scroller'
   const turnsOf = (el: Element) => [...el.querySelectorAll('[data-turn-key]')]
@@ -251,7 +251,8 @@ function layConversationsOut() {
   }
   const topOf = (el: Element) =>
     Math.max(0, Math.min(tops.get(el) ?? 0, heightOf(el) - size.height))
-  define('clientWidth', { get: () => size.width })
+  define('clientWidth', { get: () => size.width - size.scrollbar })
+  define('offsetWidth', { get: () => size.width })
   define('clientHeight', { get: () => size.height })
   define('scrollHeight', {
     get(this: HTMLElement) {
@@ -1016,6 +1017,16 @@ describe('a conversation whose width changes (V20)', () => {
       scrollTo(scroller, scroller.scrollTop)
       frame()
     }
+  })
+
+  it('scrolls nothing when only a scrollbar comes, as a group is opened', async () => {
+    const { size, resized, scroller } = await opened()
+    // Near enough to the bottom to be followed there.
+    scrollTo(scroller, scroller.scrollTop - 50)
+    const top = scroller.scrollTop
+    size.scrollbar = 7
+    resized()
+    expect(scroller.scrollTop).toBe(top)
   })
 
   it('scrolls nothing for one scrolled up when only the height changes', async () => {

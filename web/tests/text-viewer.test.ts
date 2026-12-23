@@ -395,10 +395,13 @@ describe('its width changing (PRD-42 V21)', () => {
   /** 300 lines, each as many rows as `rows` says once they wrap. */
   async function shown() {
     const { resized, frame } = fakeResizes()
-    const size = { width: 800, rows: 1 }
+    const size = { width: 800, rows: 1, scrollbar: 0 }
     const prefs = useWrap()
     const lineHeight = () => (prefs.wrap ? size.rows * 20 : 20)
-    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => size.width)
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(
+      () => size.width - size.scrollbar,
+    )
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => size.width)
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (
       this: HTMLElement,
     ) {
@@ -430,12 +433,12 @@ describe('its width changing (PRD-42 V21)', () => {
       const block = line.closest<HTMLElement>('[data-block]')!
       return parseFloat(block.style.top) + line.offsetTop - scrollOf(w).scrollTop
     }
-    return { size, settle, scroll, topOf, top: () => scrollOf(w).scrollTop }
+    return { w, size, settle, scroll, topOf, top: () => scrollOf(w).scrollTop }
   }
 
   it('keeps the line at the top where it was, once lines wrap', async () => {
     setWrap(true)
-    const { size, settle, scroll, topOf, top } = await shown()
+    const { w, size, settle, scroll, topOf, top } = await shown()
     await scroll(119 * 20 + 5)
     expect(topOf(120)).toBe(-5)
     for (const [width, rows] of [[400, 2], [200, 4], [800, 1]] as const) {
@@ -446,6 +449,12 @@ describe('its width changing (PRD-42 V21)', () => {
       expect(topOf(120)).toBe(-5)
       await scroll(top())
     }
+    // Only a scrollbar came: where it is scrolled to by then stays.
+    size.scrollbar = 7
+    const y = top() + 60
+    await scrollTo(w, y)
+    await settle()
+    expect(top()).toBe(y)
     // The reader goes on from there.
     await scroll(1000)
     await settle()

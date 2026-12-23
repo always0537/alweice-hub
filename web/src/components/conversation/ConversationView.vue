@@ -537,7 +537,8 @@ const visible = progressive.visible
 // The scroll position `scrolledUp` was last worked out at.
 let placeTop = 0
 
-// The size of the scrolled area as last heard of; `null` before the first time.
+// The size of the scrolled area as last heard of; `null` before the first time. The width is with
+// the scrollbar, here and below: one that comes as a group is opened is no other width.
 let observed: { width: number; height: number } | null = null
 // The block at the top as the last scroll left it, for when the width changes: every line is then
 // drawn anew, and by the time that is heard of the block may be somewhere else.
@@ -548,7 +549,7 @@ let placeFrame: number | null = null
  * The browser may scroll by itself as the width changes, before `onResize` hears of that: where it
  * ends up then is not where the reader was.
  */
-const widthChanged = (el: HTMLElement) => observed !== null && el.clientWidth !== observed.width
+const widthChanged = (el: HTMLElement) => observed !== null && el.offsetWidth !== observed.width
 
 function readPlace() {
   if (!scroller.value) return
@@ -659,7 +660,7 @@ watch(scrolledUp, (up) => {
 let resizer: ResizeObserver | undefined
 
 function onResize(el: HTMLElement) {
-  const now = { width: el.clientWidth, height: el.clientHeight }
+  const now = { width: el.offsetWidth, height: el.clientHeight }
   const before = observed
   observed = now
   if (before === null || !placedDone) return

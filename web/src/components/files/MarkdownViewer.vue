@@ -162,14 +162,15 @@ function onScroll() {
     frame = null
     // Its width just changed: the browser may have scrolled by itself, and the place to keep is the
     // one before.
-    if (alive && scrollEl.value?.clientWidth === width) saveScroll()
+    if (alive && scrollEl.value?.offsetWidth === width) saveScroll()
   })
 }
 
+/** With the scrollbar: one that comes or goes with the content is no other width. */
 let width = 0
 const resizer = new ResizeObserver(() => {
   const before = width
-  width = scrollEl.value?.clientWidth ?? 0
+  width = scrollEl.value?.offsetWidth ?? 0
   if (before !== 0 && width !== before) toSaved()
 })
 
@@ -372,7 +373,7 @@ watch(
 )
 
 onMounted(async () => {
-  width = scrollEl.value!.clientWidth
+  width = scrollEl.value!.offsetWidth
   resizer.observe(scrollEl.value!)
   if (!lines.value) {
     void refresh()

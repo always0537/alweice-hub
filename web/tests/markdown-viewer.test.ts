@@ -407,7 +407,7 @@ describe('its width changing (PRD-42 V21)', () => {
   it('keeps what is at the top where it was', async () => {
     const { resized, frame } = fakeResizes()
     let width = 800
-    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => width)
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => width)
     // Each line of the file is as high as the text gets narrow.
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
       this: HTMLElement,

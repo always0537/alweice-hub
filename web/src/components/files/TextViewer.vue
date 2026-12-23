@@ -153,6 +153,8 @@ type Place = { line: number; offset: number }
 let place: Place | null = null
 let placeFrame: number | null = null
 let lastWidth = -1
+/** With the scrollbar: one that comes with the content wraps the lines anew, but keeps no place. */
+let outerWidth = -1
 /**
  * The place kept to since the width changed, until the reader scrolls: the blocks above it are
  * only as high as they are guessed to be until each is drawn. `top`: where it was last scrolled to.
@@ -172,14 +174,14 @@ function notePlace() {
   placeFrame ??= requestAnimationFrame(() => {
     placeFrame = null
     const el = scrollEl.value
-    if (alive && el && !kept && el.clientWidth === lastWidth) place = lineAtHeight(el.scrollTop)
+    if (alive && el && !kept && el.offsetWidth === outerWidth) place = lineAtHeight(el.scrollTop)
   })
 }
 
 function onScroll() {
   scrollTop.value = scrollEl.value?.scrollTop ?? 0
   void loadMore()
-  if (!prefs.wrap || scrollEl.value?.clientWidth !== lastWidth) return
+  if (!prefs.wrap || scrollEl.value?.offsetWidth !== outerWidth) return
   if (kept?.top === scrollTop.value) return
   kept = null
   notePlace()
@@ -466,6 +468,9 @@ function measureBlocks(blocks: Iterable<Element>): boolean {
 const viewObserver = new ResizeObserver(() => {
   measure()
   const width = scrollEl.value?.clientWidth ?? 0
+  const outer = scrollEl.value?.offsetWidth ?? 0
+  const resized = outer !== outerWidth
+  outerWidth = outer
   if (width !== lastWidth) {
     lastWidth = width
     if (prefs.wrap && measured.size > 0) {
@@ -473,8 +478,9 @@ const viewObserver = new ResizeObserver(() => {
       // Those drawn may have told their new height already, before this was heard of.
       measureBlocks(observed)
       layoutRev.value++
-      if (kept === null && place) kept = { place, top: -1 }
-      keepPlace()
+      if (resized && kept === null && place) kept = { place, top: -1 }
+      if (kept) keepPlace()
+      else notePlace()
     }
   }
   void loadMore()

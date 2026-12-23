@@ -280,7 +280,9 @@ describe('the editor', () => {
   it('keeps the line at the top where it was as its width changes, once lines wrap (PRD-42 V21)', async () => {
     const { resized, frame } = fakeResizes()
     let width = 800
-    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => width)
+    let scrollbar = 0
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => width)
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => width - scrollbar)
     fakeFile(PATH, numbered(300))
     const { w } = await open()
     const view = viewOf(w)
@@ -310,6 +312,10 @@ describe('the editor', () => {
         expect.objectContaining({ y: 'start', yMargin: -5 }),
       ])
     }
+    expect(scroll).toHaveBeenCalledTimes(2)
+    // Only a scrollbar came, with what was pasted.
+    scrollbar = 7
+    resized()
     expect(scroll).toHaveBeenCalledTimes(2)
   })
 

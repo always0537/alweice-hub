@@ -132,6 +132,7 @@ function goToLine(v: EditorView, n: number) {
 
 // Lines that wrap are drawn anew when the width changes: the top one then stays where the last
 // scroll left it. Not read as that is heard of: the browser may have scrolled by itself by then.
+// The width is with the scrollbar: one that comes with what is pasted must not take the view back.
 let width = 0
 let place: Place | null = null
 let placeFrame: number | null = null
@@ -140,14 +141,14 @@ function notePlace() {
   // Finding the top line may measure every line drawn: once a frame is enough.
   placeFrame ??= requestAnimationFrame(() => {
     placeFrame = null
-    if (view && prefs.wrap && view.scrollDOM.clientWidth === width) place = topOf(view)
+    if (view && prefs.wrap && view.scrollDOM.offsetWidth === width) place = topOf(view)
   })
 }
 
 const resizer = new ResizeObserver(() => {
   if (!view) return
   const before = width
-  width = view.scrollDOM.clientWidth
+  width = view.scrollDOM.offsetWidth
   if (before === 0 || width === before || !prefs.wrap || !place) return
   view.dispatch({ effects: toPlace(view, placeAfter(place, view.state.doc)) })
 })
@@ -193,7 +194,7 @@ onMounted(() => {
     },
   })
   const { scrollDOM } = view
-  width = scrollDOM.clientWidth
+  width = scrollDOM.offsetWidth
   resizer.observe(scrollDOM)
   scrollDOM.addEventListener(
     'scroll',
