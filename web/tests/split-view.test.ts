@@ -262,16 +262,24 @@ describe('the current part (V7, V8)', () => {
     await start(row(part('a1', S1), part('a2', S2, S3)))
     const press = (type: string) =>
       buttonOf(S3).dispatchEvent(new MouseEvent(type, { bubbles: true }))
-    press('pointerdown')
-    await settle()
-    expect(currentPart.value).toBe('a2')
-    expect(path()).toBe('/sessions/S1')
-    press('pointerup')
-    // With touch the click comes later.
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(path()).toBe('/sessions/S1')
-    press('click')
-    await vi.waitFor(() => expect(path()).toBe('/sessions/S3'))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      press('pointerdown')
+      await settle()
+      expect(currentPart.value).toBe('a2')
+      expect(path()).toBe('/sessions/S1')
+      press('pointerup')
+      // With touch the click comes later.
+      await vi.advanceTimersByTimeAsync(200)
+      await settle()
+      expect(path()).toBe('/sessions/S1')
+      press('click')
+      await vi.advanceTimersByTimeAsync(1000)
+      await settle()
+      expect(path()).toBe('/sessions/S3')
+    } finally {
+      vi.useRealTimers()
+    }
     router.back()
     await settle()
     expect(path()).toBe('/sessions/S1')
