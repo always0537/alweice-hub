@@ -5,6 +5,11 @@
 //   that conversation of that machine right now (`shownSessions`: in front, not locked,
 //   shown in any part), so the worker does not show a notice for it (ADR-25-3). The answer goes back on the
 //   port.
+// - `{ type: 'alweice-where?', session, machine }`, with a port: a notice was clicked, and the
+//   worker picks the window it goes to (PRD-42 I9). Back goes whether any part of this window has
+//   that conversation's tab, current or not, whether this is a main window, and its group; phones
+//   and tablets, which have no groups, are main windows of the group ''. A locked window answers
+//   too: this gives away no name or path. For a transfer's notice `session` is empty.
 // - `{ type: 'alweice-open', session, machine }`: a notice for that conversation was clicked; the
 //   tab goes to it, `?from=notification` added (DESIGN-25 I8).
 //
@@ -36,8 +41,9 @@ import { machinesState } from './machines'
 import { noticeTag, sessionPath } from './paths'
 import { selectedMachine, selectedSessionId } from './selected'
 import { isShown, reloadSessions, sessionsOf, shownSessions } from './sessions'
+import { me } from './windows/me'
 import { openRightPanel, rightPanelShown } from './workspace/layout'
-import { closeGoneSession } from './workspace/tabs'
+import { closeGoneSession, tabKey, tabs } from './workspace/tabs'
 
 let registered: Promise<ServiceWorkerRegistration | null> = Promise.resolve(null)
 
@@ -99,6 +105,13 @@ function listen(router: Router, sw: ServiceWorkerContainer): void {
     const machine: MachineId = typeof data.machine === 'string' ? data.machine : 'local'
     if (data.type === 'alweice-viewing?') {
       e.ports[0]?.postMessage({ viewing: isShown(machine, data.session) })
+    } else if (data.type === 'alweice-where?') {
+      const key = tabKey({ kind: 'session', machine, id: data.session })
+      e.ports[0]?.postMessage({
+        has: tabs.value.some((t) => tabKey(t) === key),
+        main: me.value?.main ?? true,
+        group: me.value?.group ?? '',
+      })
     } else if (data.type === 'alweice-open') {
       void router.push(`${sessionPath(machine, data.session)}?from=notification`)
     }
