@@ -6,6 +6,7 @@ import { eventsState } from '../src/events'
 import { lockNow } from '../src/lock'
 import { becomeMain, decideMe } from '../src/windows/me'
 import { stopMessages } from '../src/windows/messages'
+import { clearWant, putRecord } from '../src/windows/records'
 import {
   narrowScreen,
   openRightPanel,
@@ -13,7 +14,8 @@ import {
   rightPanel,
   rightPanelShown,
 } from '../src/workspace/layout'
-import { tabs } from '../src/workspace/tabs'
+import { oneEmptyPart } from '../src/workspace/parts'
+import { insertTab, type Tab, tabKey, tabs } from '../src/workspace/tabs'
 import { answer, calls, open, sessionOf, settle, state, useFakeCore, wrapper } from './harness'
 
 useFakeCore()
@@ -82,6 +84,19 @@ describe('a detached window', () => {
     eventsState.reconnecting = true
     await settle()
     expect(has('reconnecting')).toBe(true)
+  })
+
+  it('says Loading… until the tab it was opened for is there', async () => {
+    const tab: Tab = { kind: 'session', machine: 'local', id: 'S1' }
+    const want = { from: 'main', key: tabKey(tab), tab, nonce: 'n1' }
+    putRecord('b'.repeat(32), { v: 1, at: 1, layout: oneEmptyPart('a1'), bounds: null, want })
+    await open('/')
+    expect(wrapper.get('[data-test=content]').text()).toBe('Loading…')
+    insertTab(tab, null)
+    clearWant()
+    await settle()
+    expect(has('content-loading')).toBe(false)
+    expect(has('conversation-body') || has('items-loading')).toBe(true)
   })
 
   it('is the lock screen while locked', async () => {

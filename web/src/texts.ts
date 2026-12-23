@@ -401,6 +401,12 @@ export const texts = {
   files: 'Files',
   /** The tab bar's list of every tab (PRD-37). */
   allTabs: 'All tabs',
+  /** A tab's menu (PRD-42); the second one in a detached window only. */
+  moveToNewWindow: 'Move to new window',
+  moveToMainWindow: 'Move to main window',
+  /** The browser did not let a tab be moved to a new window. */
+  windowBlocked:
+    'Your browser blocked the new window. Allow pop-ups for this site, then try again.',
   /** The narrow-screen button that lists the tabs, as a screen reader says it. */
   tabCount: (n: number) => `${n} tabs`,
   /** A file's address whose code no longer works (PRD-37). */

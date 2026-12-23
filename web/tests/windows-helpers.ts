@@ -50,9 +50,10 @@ class FakeStorage {
 export interface Ref {
   closed: boolean
   name: string
-  location: { href: string }
+  location: { href: string; replace?: (url: string) => void }
   __hubMain?: unknown
   close(): void
+  focus?: () => void
 }
 
 interface Ctx {
@@ -184,6 +185,9 @@ export interface Opening {
   /** Whether `window.close()` closes it. */
   closable?: boolean
   signedIn?: boolean
+  locked?: boolean
+  /** Gives and takes tabs, with what is unsaved of files; `fakeBrowser()` is needed. */
+  moves?: boolean
   /** Called before anything the page asked is answered. */
   setup?: (tabs: typeof import('../src/workspace/tabs')) => void
 }
@@ -203,7 +207,13 @@ function makeCtx({ name = '', storage = {}, opener = null, closable = true }: Op
     open: vi.fn((_url: string, wanted: string) => {
       const found = all.find((x) => x.name === wanted && !x.ref.closed)
       if (found) return found.ref
-      const blank = { closed: false, name: wanted, location: { href: 'about:blank' }, close: vi.fn() }
+      const blank = {
+        closed: false,
+        name: wanted,
+        location: { href: 'about:blank', replace: vi.fn() },
+        close: vi.fn(),
+        focus: vi.fn(),
+      }
       blanks.push(blank)
       return blank
     }),
@@ -219,6 +229,7 @@ function makeCtx({ name = '', storage = {}, opener = null, closable = true }: Op
         return c.hubMain === globalThis ? c.ref : c.hubMain
       },
       close: () => {},
+      focus: vi.fn(),
     },
   }
   for (const [k, v] of Object.entries(storage)) c.storage.setItem(k, v)
@@ -253,24 +264,29 @@ async function windowOf(c: Ctx, opening: Opening, settle: boolean): Promise<Win>
   })
 }
 
-async function load(c: Ctx, { path = '/', signedIn = true, setup }: Opening) {
+async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves: moving = false, setup }: Opening) {
   vi.resetModules()
   const run = <T>(fn: () => T): T => context.run(c, fn)
   return run(async () => {
     const identity = await import('../src/windows/me')
     const life = await import('../src/windows/life')
     const messages = await import('../src/windows/messages')
+    const moves = await import('../src/windows/move')
+    const opening = await import('../src/windows/open')
     const records = await import('../src/windows/records')
     const tabs = await import('../src/workspace/tabs')
     const machines = await import('../src/machines')
     const api = await import('../src/api')
     const events = await import('../src/events')
     const drafts = await import('../src/files/edit/drafts')
+    const edits = await import('../src/files/edit/edits')
+    const files = await import('../src/files/fileTabs')
     const { session } = await import('../src/session')
     const { lockState } = await import('../src/lock')
     const { makeRouter } = await import('../src/router')
     session.phase = 'ready'
     session.signedIn = signedIn
+    lockState.locked = locked
     const scope = effectScope()
     const router = makeRouter(createMemoryHistory())
     await router.push(path)
@@ -281,8 +297,10 @@ async function load(c: Ctx, { path = '/', signedIn = true, setup }: Opening) {
       if (stopped) return
       scope.run(() => tabs.startTabs(router))
       setup?.(tabs)
+      if (moving) void drafts.startEdits()
       void records.startRecords()
       void life.startLife()
+      if (moving) void moves.startMoves()
     })
     await arrive()
 
@@ -294,6 +312,8 @@ async function load(c: Ctx, { path = '/', signedIn = true, setup }: Opening) {
       messages.stopMessages()
       records.stopRecords()
       life.stopLife()
+      moves.stopMoves()
+      edits.resetEdits()
       events.stopEvents()
       drafts.resetDrafts()
     }
@@ -310,6 +330,10 @@ async function load(c: Ctx, { path = '/', signedIn = true, setup }: Opening) {
       ...messages,
       ...records,
       ...life,
+      ...opening,
+      ...moves,
+      ...edits,
+      fileTabEntry: files.fileTabEntry,
       lockState,
       listSessions: api.listSessions,
       startEvents: events.startEvents,

@@ -15,7 +15,8 @@ const drawnBy = shallowReactive(new Map<string, symbol>())
 // Only the current part looks beyond its own tab, as the address is that part's:
 // - While another window is asked about the address's tab, or the address is being stepped over,
 //   it shows Loading….
-// - Without a current tab it shows what the address says: the empty state on `/`. A conversation's
+// - Without a current tab it shows what the address says: the empty state on `/`, or Loading… in
+//   a new window whose tab is still to come from another one (windows/move.ts). A conversation's
 //   address: Loading… until the list is there, then the empty state, as one on the list would have
 //   its tab (or another window has it). A file's: Loading… while its code is read, "This link no
 //   longer works." when the code does not work (or is another machine's), the empty state once its
@@ -32,6 +33,7 @@ import { machinesState } from '../../machines'
 import { selectedMachine, selectedSessionId } from '../../selected'
 import { sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
+import { myWant } from '../../windows/records'
 import { inCurrentPartKey } from '../../workspace/partContext'
 import {
   activeTab,
@@ -84,7 +86,7 @@ function conversationState(m: MachineId, id: string): 'loading' | 'conversation'
 }
 
 function addressState(): 'loading' | 'empty' | 'link-gone' | 'address' {
-  if (route.path === '/') return 'empty'
+  if (route.path === '/') return myWant() === null ? 'empty' : 'loading'
   if (typeof route.params.code === 'string') {
     if (machineGone(typeof route.params.machine === 'string' ? route.params.machine : 'local')) {
       return 'empty'

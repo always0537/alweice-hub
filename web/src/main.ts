@@ -11,9 +11,12 @@ import { startSeenReporter } from './sessions'
 import { registerServiceWorker, startSwBridge } from './swBridge'
 import { texts } from './texts'
 import { initTheme } from './theme'
+import { startDrags } from './windows/drag'
 import { startLife } from './windows/life'
 import { decideMe } from './windows/me'
+import { startMoves } from './windows/move'
 import { startRecords } from './windows/records'
+import { startScreens } from './windows/screens'
 import './style.css'
 
 document.title = texts.appName
@@ -29,4 +32,7 @@ void mayMount.then(() => {
   createApp(App).use(router).mount('#app')
   void startRecords()
   void startLife()
+  void startMoves()
+  void startDrags()
+  void startScreens()
 })

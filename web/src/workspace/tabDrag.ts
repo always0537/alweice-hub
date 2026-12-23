@@ -23,8 +23,8 @@ export function setTabDragHooks(h: TabDragHooks | null): void {
 }
 
 /**
- * The tab whose menu was asked for, and where on the page. The browser's own menu is kept away, as
- * it would lie over this one; nothing draws this one yet (PRD42-S6a does).
+ * The tab whose menu was asked for last, and where on the page (`TabMenu` draws it). The browser's
+ * own menu is kept away, as it would lie over this one.
  */
 export const tabMenu: Ref<{ key: string; x: number; y: number } | null> = ref(null)
 
