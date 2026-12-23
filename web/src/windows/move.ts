@@ -24,7 +24,7 @@ import { holdClose } from './life'
 import { detached, me, settled } from './me'
 import { isOpen, type Message, onMessage, post } from './messages'
 import { bringToFront, openWindow } from './open'
-import { clearWant, groupRecords, myWant, whereIs, type WindowRecord } from './records'
+import { clearWant, groupRecords, myWant, sameKey, whereIs, type WindowRecord } from './records'
 
 /** How long either window waits for the other one. */
 const WAIT_MS = 5000
@@ -180,6 +180,10 @@ async function missed(nonce: string): Promise<void> {
   a.free()
   a.done(false)
 }
+
+/** Whether the tab is on its way to or from this window, which is not settled yet. */
+export const isMoving = (key: string): boolean =>
+  [...giving.values(), ...asking.values()].some((x) => sameKey(x.key) === sameKey(key))
 
 const isOpenHere = (tab: Tab): boolean =>
   tab.kind === 'file' &&

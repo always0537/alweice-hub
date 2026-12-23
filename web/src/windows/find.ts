@@ -3,8 +3,13 @@
 // address asks for is brought here instead, with what is unsaved of it: opened here first, it would
 // be without that. Where a tab is says the record of its window (ADR-42-3), which may be out of
 // date. A folder is always shown by the main window, the only one with file lists (decision 4).
-import { effectScope, type EffectScope, onScopeDispose } from 'vue'
+import { effectScope, type EffectScope, onScopeDispose, watch } from 'vue'
+import { draftsRead, draftsSettled } from '../files/edit/drafts'
+import { mayHaveWords } from '../files/edit/handoff'
 import { openFolderLink } from '../files/extraPanes'
+import { lockState } from '../lock'
+import { session } from '../session'
+import { packTab } from '../workspace/pack'
 import { asTab, partsIn } from '../workspace/parts'
 import {
   insertTab,
@@ -16,11 +21,23 @@ import {
   tabKey,
   tabs,
 } from '../workspace/tabs'
+import { holdClose } from './life'
 import { me, settled } from './me'
 import { isOpen, type Message, onMessage, post } from './messages'
-import { askFor, listening } from './move'
+import { askFor, isMoving, listening } from './move'
 import { bringToFront } from './open'
-import { readRecord, sameKey, signedOut, whereIs, type WindowRecord } from './records'
+import {
+  groupRecords,
+  onRecords,
+  readRecord,
+  sameKey,
+  signedOut,
+  whereIs,
+  type WindowRecord,
+} from './records'
+
+/** How long a tab may be in two windows: moving one, the two write their records at different times. */
+const TWICE_MS = 1000
 
 const isSame = (a: Tab, b: Tab) => sameKey(tabKey(a)) === sameKey(tabKey(b))
 const tabsIn = ({ layout }: WindowRecord): Tab[] => partsIn(layout.root).flatMap((p) => p.tabs)
@@ -73,6 +90,63 @@ function onFolder({ machine, path }: Message): void {
   if (typeof machine === 'string' && typeof path === 'string') openFolderLink(machine, path)
 }
 
+/**
+ * The windows that have the tab and keep it when this one has it too. All of them see the same
+ * records, so one rule says who keeps it: the main window, else the one whose id comes first.
+ */
+function keepersOf(tab: Tab): string[] {
+  const mine = me.value
+  if (mine === null || mine.main) return []
+  return [...groupRecords()].flatMap(([id, record]) => {
+    const isBefore = id === 'main' || id < mine.id
+    const has = isBefore && !record.waiting && tabsIn(record).some((t) => isSame(t, tab))
+    return has && id !== mine.id ? [id] : []
+  })
+}
+
+/** Takes the tab out of this window, unless what is unsaved of it would go, or nobody keeps it. */
+async function giveUp(key: string): Promise<void> {
+  await draftsRead()
+  const tab = tabs.value.find((t) => tabKey(t) === key)
+  if (!tab) return
+  const answers = await Promise.all(keepersOf(tab).map((id) => isOpen(id)))
+  const isBusy = !session.signedIn || lockState.locked || isMoving(key)
+  if (!answers.includes(true) || isBusy) return
+  if (tab.kind === 'file' && mayHaveWords(tab.machine, tab.path)) return
+  const free = holdClose()
+  const packed = await packTab(key)
+  // Closed there meanwhile, it stays here.
+  if (keepersOf(tab).length > 0) packed?.forget()
+  else packed?.keep()
+  await draftsSettled()
+  free()
+}
+
+/** Looks for tabs that stay in two windows, for as long as there are any. */
+function followTwice(): void {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let ended = false
+  const twice = () => tabs.value.filter((t) => keepersOf(t).length > 0).map(tabKey)
+  const look = () => {
+    if (ended || timer !== undefined) return
+    const before = twice()
+    if (before.length === 0) return
+    timer = setTimeout(async () => {
+      for (const key of twice()) if (before.includes(key)) await giveUp(key)
+      timer = undefined
+      look()
+    }, TWICE_MS)
+  }
+  const stopHearing = onRecords(look)
+  // The browser tells of this window's own record only the others.
+  watch(tabs, look, { immediate: true })
+  onScopeDispose(() => {
+    ended = true
+    stopHearing()
+    clearTimeout(timer)
+  })
+}
+
 let scope: EffectScope | null = null
 
 /** To be called before `startTabs`, which looks at the address of the page. */
@@ -91,6 +165,7 @@ export async function startFind(): Promise<void> {
   scope?.run(() => {
     onScopeDispose(onMessage('show', onShow))
     onScopeDispose(onMessage('folder', onFolder))
+    followTwice()
   })
 }
 

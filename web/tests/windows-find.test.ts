@@ -2,6 +2,7 @@
 // window, it is gone to where it is; what an address asks for is brought here with its words.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ToolItem } from '../src/api'
+import { loadDraft } from '../src/draft'
 import { resetKeepalive } from '../src/files/edit/api'
 import { openFolderLink } from '../src/files/extraPanes'
 import { fileTabEntry } from '../src/files/fileTabs'
@@ -365,6 +366,81 @@ describe('between windows', () => {
     })
   })
 
+  describe('one tab in two windows', () => {
+    it.each([
+      ['the detached window gives it up', false, ['S3']],
+      ['unless that ended by itself within a second', true, ['S3', 'S1']],
+    ])('of the main one and another: %s (V14)', async (_, ends, left) => {
+      const main = await openMain()
+      await show(main, S(1), S(2))
+      const one = await openDetached([S(3)], ID, { opener: main.ref })
+      await show(one, S(1))
+      await wait(800)
+      expect([main.shown, one.shown]).toEqual([
+        ['S1', 'S2'],
+        ['S3', 'S1'],
+      ])
+      if (ends) await main.go(() => void main.takeTab(main.tabKey(S(1))))
+      await wait(2000)
+      expect(main.shown).toEqual(ends ? ['S2'] : ['S1', 'S2'])
+      expect(one.shown).toEqual(left)
+    })
+
+    it('of two detached ones: the one with the later id gives it up, and closes without tabs (V15)', async () => {
+      const main = await openMain()
+      const one = await openDetached([S(1)], ID, { opener: main.ref })
+      const two = await openDetached([S(1)], OTHER, { opener: main.ref })
+      await wait(2000)
+      expect(one.shown).toEqual(['S1'])
+      expect(two.shown).toEqual([])
+      expect([closed(one), closed(two)]).toEqual([false, true])
+    })
+
+    it('the other window is gone, and only its record there: it stays', async () => {
+      const main = await openMain()
+      const two = await openDetached([S(1)], OTHER, { opener: main.ref })
+      main.run(() => main.putRecord(ID, { v: 1, at: 1, layout: layoutOf(S(1)), bounds: null }))
+      await wait(5000)
+      expect(two.shown).toEqual(['S1'])
+    })
+
+    it('while it is on its way from a third window it stays', async () => {
+      const main = await openMain()
+      await show(main, S(1))
+      const one = await openDetached([S(2), S(1)], ID, { opener: main.ref })
+      one.run(() => void one.askFor({ from: OTHER, key: one.tabKey(S(1)) }))
+      await wait(4800)
+      expect(one.shown).toEqual(['S2', 'S1'])
+      await wait(2000)
+      expect(one.shown).toEqual(['S2'])
+    })
+
+    it('a file with unsaved words is not given up, and those of the other one stay (V16, V23)', async () => {
+      const f = fakeFile(PATH, 'ab')
+      f.failSaves('DISK_FULL', 507)
+      const main = await openMain()
+      await show(main, S(1), TXT)
+      await typeWords(main, 'MAIN')
+      const one = await openDetached([S(2), TXT], ID, { opener: main.ref })
+      const doc = await typeWords(one, 'ONE')
+      await wait(5000)
+      expect([main.shown, one.shown]).toEqual([
+        ['S1', PATH],
+        ['S2', PATH],
+      ])
+      expect(doc.text()).toBe('abONE')
+
+      f.failSaves(null)
+      await one.go(() => void doc.retry())
+      expect(f.text).toBe('abONE')
+      await wait(2000)
+      expect(one.shown).toEqual(['S2'])
+      expect(main.shown).toEqual(['S1', PATH])
+      expect(main.editOf('local', PATH)!.text()).toBe('abMAIN')
+      expect([...(await kept()).keys()]).toEqual([`${main.storage['alweice-window']} local ${PATH}`])
+    })
+  })
+
   it('a detached window whose last tab went closes', async () => {
     const main = await openMain()
     const one = await openDetached([S(2)], ID, { opener: main.ref })
@@ -555,6 +631,18 @@ describe('everything that opens a tab, in the app', () => {
       expect(roots()).toEqual([])
       expect(app.open).not.toHaveBeenCalled()
     })
+  })
+
+  it('what was not sent in a conversation given up is there for the window that keeps it (V16)', async () => {
+    await app.inWindow(app.ID, part('a1', S(1)), part('a2', S(2)))
+    await wrapper.get('[data-part-box=a1] [data-test=chat-input]').setValue('not sent yet')
+    putRecord('main', { v: 1, at: 1, layout: layoutOf(S(1)), bounds: null })
+    app.othersAnswer()
+    window.dispatchEvent(new StorageEvent('storage', { key: null }))
+    await app.wait(1000)
+    await app.wait(1000)
+    expect(tabs.value).toEqual([S(2)])
+    expect(loadDraft('local/S1')).toBe('not sent yet')
   })
 
   it('a file shown at a line is scrolled to it (V2)', async () => {
