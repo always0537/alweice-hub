@@ -358,6 +358,15 @@ describe('between windows', () => {
       expect(partsOf(one)).toEqual(['S2*'])
     })
 
+    it('opens a tab that only a window closed since had', async () => {
+      const main = await visited()
+      await main.go(() => void main.closeTab(main.tabKey(S(2))))
+      const record = { v: 1 as const, at: 1, layout: layoutOf(S(2)), bounds: null, left: 1 }
+      main.run(() => main.putRecord(OTHER, record))
+      await go(main, -1)
+      expect([partsOf(main), addressOf(main)]).toEqual([['S1 S3 S2*'], '/sessions/S2'])
+    })
+
     it('opens a closed tab again (V13)', async () => {
       const main = await visited()
       await main.go(() => void main.closeTab(main.tabKey(S(2))))

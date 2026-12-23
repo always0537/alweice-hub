@@ -90,6 +90,12 @@ function onFolder({ machine, path }: Message): void {
   if (typeof machine === 'string' && typeof path === 'string') openFolderLink(machine, path)
 }
 
+/** The records of the other windows of this group that have the tab, by the window's id. */
+const othersWith = (tab: Tab): [string, WindowRecord][] =>
+  [...groupRecords()].filter(
+    ([id, r]) => id !== me.value?.id && !r.waiting && tabsIn(r).some((t) => isSame(t, tab)),
+  )
+
 /**
  * The windows that have the tab and keep it when this one has it too. All of them see the same
  * records, so one rule says who keeps it: the main window, else the one whose id comes first.
@@ -97,11 +103,9 @@ function onFolder({ machine, path }: Message): void {
 function keepersOf(tab: Tab): string[] {
   const mine = me.value
   if (mine === null || mine.main) return []
-  return [...groupRecords()].flatMap(([id, record]) => {
-    const isBefore = id === 'main' || id < mine.id
-    const has = isBefore && !record.waiting && tabsIn(record).some((t) => isSame(t, tab))
-    return has && id !== mine.id ? [id] : []
-  })
+  return othersWith(tab)
+    .map(([id]) => id)
+    .filter((id) => id === 'main' || id < mine.id)
 }
 
 /** Takes the tab out of this window, unless what is unsaved of it would go, or nobody keeps it. */
@@ -158,8 +162,9 @@ export async function startFind(): Promise<void> {
     const id = whereIs(tabKey(tab))
     return id === null ? Promise.resolve(false) : bringHere(id, tab, line)
   })
-  // Nobody can be asked meanwhile: a window that crashed is taken for one that is there.
-  setSkipInHistory((tab) => whereIs(tabKey(tab)) !== null)
+  // Nobody can be asked meanwhile. A window that was closed may have left its record, which says so;
+  // that of one that crashed does not, and counts as there.
+  setSkipInHistory((tab) => othersWith(tab).some(([, { left }]) => left === undefined))
   // Until then this may be a copy of the window a message is for.
   await settled
   scope?.run(() => {
