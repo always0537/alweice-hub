@@ -74,7 +74,8 @@ export interface Entry {
   base: Text
   baseHash: string
   bom: boolean
-  readable: boolean
+  /** `null`: not known, as another window did not say; it is told with the whole text only. */
+  readable: boolean | null
   changes: ChangeSet
   /** Oldest first. More than one when an answer did not come: any of them may be on the disk. */
   sents: Sent[]

@@ -350,7 +350,7 @@ const latest = (ids: PartId[]): PartId =>
 const partOf = (l: Layout, id: PartId) => partsIn(l.root).find((p) => p.id === id)
 
 /** `l` with the tab `key` replaced by `next`, at the same place. */
-function withTabChanged(l: Layout, key: string, next: Tab): Layout {
+export function withTabChanged(l: Layout, key: string, next: Tab): Layout {
   return changeParts(l, (p) => {
     if (!p.tabs.some((t) => tabKey(t) === key)) return p
     return {
@@ -1035,6 +1035,18 @@ function resolve(r: Router, code: string): void {
  */
 export const replacedTabs = ref(0)
 
+type Moved = (m: MachineId, from: string, to: string) => void
+const movedListeners = new Set<Moved>()
+/** `fn` hears that `from` became `to` for the tabs, and for files without one. */
+export function onFilesMoved(fn: Moved): () => void {
+  movedListeners.add(fn)
+  return () => movedListeners.delete(fn)
+}
+function filesMoved(m: MachineId, from: string, to: string): void {
+  retargetEdits(m, from, to)
+  for (const fn of [...movedListeners]) fn(m, from, to)
+}
+
 /**
  * Moves the tabs of `from` and of everything in it on machine `m` to where they are once `from`
  * became `to` (renamed or moved in the Hub), keeping what they show and where they were. The new
@@ -1050,7 +1062,11 @@ export async function retargetFiles(m: MachineId, from: string, to: string): Pro
     const path = movedPath(m, t.path, from, to)
     return path === null ? [] : [{ tab: t, path }]
   })
-  if (moving.length === 0) return
+  if (moving.length === 0) {
+    // One may be on its way to another window (pack.ts).
+    filesMoved(m, from, to)
+    return
+  }
   let codes: string[]
   try {
     codes = await Promise.all(moving.map((x) => encodeFileLink(m, x.path)))
@@ -1059,7 +1075,7 @@ export async function retargetFiles(m: MachineId, from: string, to: string): Pro
   }
   await saveBeforeRetarget(m, from, to)
   retargetFileTabs(m, from, to)
-  retargetEdits(m, from, to)
+  filesMoved(m, from, to)
   const moved = new Map<string, FileOf>()
   const oldCodes = new Map<string, string>()
   moving.forEach(({ tab: before, path }, i) => {

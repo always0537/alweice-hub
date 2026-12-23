@@ -23,6 +23,8 @@ export interface PackedEdit {
 export interface HeldEdit {
   /** `null` when there is no text to hand over: the other window opens the file as any other. */
   pack(): PackedEdit | null
+  /** The file is at `path` by now. */
+  moved(path: string): void
   /** It stays in this window, and goes on. */
   keep(): void
   /** The other window has it: with its words when the last `pack` gave them, else they wait there. */
@@ -46,20 +48,20 @@ export function holdEdit(m: MachineId, path: string): HeldEdit {
   const e = findEntry(m, path)
   if (e) hold(e)
   handOver(m, e?.path ?? path)
-  // Renamed meanwhile, it has another one.
-  const at = () => e?.path ?? path
+  let at = e?.path ?? path
   let packed: PackedEdit | null = null
   const keep = () => {
-    takeBack(m, at())
+    takeBack(m, at)
     if (e && isKept(e)) release(e)
   }
   return {
     pack: () => (packed = e && isKept(e) ? packOf(e) : null),
+    moved: (to) => void (at = to),
     keep,
     forget() {
       // Opened here again meanwhile: what was typed since is only here.
-      if (openInTabs().has(pathKey(m, at()))) return keep()
-      if (packed === null) leaveBehind(m, at())
+      if (openInTabs().has(pathKey(m, at))) return keep()
+      if (packed === null) leaveBehind(m, at)
       if (e && isKept(e)) drop(e, packed === null)
     },
   }
@@ -123,7 +125,7 @@ export function restorePacked(m: MachineId, path: string, packed: PackedEdit): E
     keepDraft(m, path, draft)
     return doc
   }
-  const doc = restoreEdit(m, path, draft)
+  const doc = restoreEdit(m, path, draft, { whole: true })
   writeNow(m, path)
   if (!touched) {
     findEntry(m, path)!.touched = false

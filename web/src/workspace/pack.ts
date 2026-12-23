@@ -16,13 +16,24 @@ import {
 import { editOf } from '../files/edit/edits'
 import { holdEdit, type PackedEdit, readPackedEdit, restorePacked } from '../files/edit/handoff'
 import { type FileTabEntry, fileTabEntry, putBackEntry } from '../files/fileTabs'
-import { pathKey } from '../files/path'
+import { movedPath, pathKey } from '../files/path'
 import { placeOf } from '../files/renderedPlaces'
 import { viewerKindOf } from '../files/viewers'
 import { lockState } from '../lock'
 import { session } from '../session'
-import { asTab } from './parts'
-import { insertTab, layout, restoreLayout, type Tab, tabKey, tabs, takeTab, type Target } from './tabs'
+import { asTab, fieldsOf } from './parts'
+import {
+  insertTab,
+  layout,
+  onFilesMoved,
+  restoreLayout,
+  type Tab,
+  tabKey,
+  tabs,
+  takeTab,
+  type Target,
+  withTabChanged,
+} from './tabs'
 
 export type FilePlace = { line: number; offset: number } | null
 interface PackedFile {
@@ -57,9 +68,10 @@ const LEAVE_MS = 1000
 
 const plain = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T
 
-/** What is packed and not settled yet. */
-const out = new Set<string>()
+/** The tabs packed and not settled yet, as they are by now: a file may be renamed meanwhile. */
+const out = new Set<{ tab: Tab }>()
 const sameKey = (tab: Tab) => (tab.kind === 'file' ? pathKey(tab.machine, tab.path) : tabKey(tab))
+const isIn = (list: readonly Tab[], tab: Tab) => list.some((t) => sameKey(t) === sameKey(tab))
 
 /**
  * Takes the tab out of this window and packs it. `null`, with nothing changed, when it is not open,
@@ -67,23 +79,31 @@ const sameKey = (tab: Tab) => (tab.kind === 'file' ? pathKey(tab.machine, tab.pa
  */
 export async function packTab(key: string): Promise<Packed | null> {
   const tab = tabs.value.find((t) => tabKey(t) === key)
-  if (!tab || out.has(sameKey(tab))) return null
-  // Kept: it changes once the machine's OS is known.
-  const mine = sameKey(tab)
+  if (!tab || isIn([...out].map((o) => o.tab), tab)) return null
+  const mine = { tab }
   out.add(mine)
   const before = layout.value
   const parts = tab.kind === 'file' ? fileParts(tab) : conversationParts(tab)
+  const stopFollowing = onFilesMoved((m, from, to) => {
+    const { tab: now } = mine
+    if (now.kind !== 'file' || now.machine !== m) return
+    const path = movedPath(m, now.path, from, to)
+    if (path === null) return
+    mine.tab = { ...now, path }
+    parts.moved(path)
+  })
   takeTab(key)
   const after = layout.value
   await nextTick()
   await parts.gone
-  const pack: TabPack = { v: 1, tab: { ...tab }, ...parts.pack() }
+  const pack: TabPack = { v: 1, tab: { ...mine.tab }, ...parts.pack() }
 
   let settled = false
   const once = (end: () => void) => () => {
     if (settled) return
     settled = true
     out.delete(mine)
+    stopFollowing()
     end()
   }
   return {
@@ -92,8 +112,8 @@ export async function packTab(key: string): Promise<Packed | null> {
       // Signing out closed every tab, this one too.
       if (!session.signedIn) return
       parts.keep()
-      if (layout.value === after) restoreLayout(before)
-      else insertTab(tab, null)
+      if (layout.value !== after || isIn(tabs.value, mine.tab)) insertTab(mine.tab, null)
+      else restoreLayout(mine.tab === tab ? before : withTabChanged(before, key, mine.tab))
     }),
     forget: once(() => parts.forget()),
   }
@@ -103,6 +123,8 @@ interface Parts {
   /** Settles once its view is gone. */
   gone: Promise<void>
   pack(): Partial<TabPack>
+  /** The file is at `path` by now. */
+  moved(path: string): void
   keep(): void
   forget(): void
 }
@@ -116,6 +138,7 @@ function conversationParts({ id, machine }: Tab & { kind: 'session' }): Parts {
   return {
     gone: Promise.race([gone, late]),
     pack: () => ({ conversation: entry?.ui ? plain(entry.ui) : null }),
+    moved() {},
     keep() {
       if (entry?.ui) rememberUi(id, machine, entry.ui)
     },
@@ -146,6 +169,10 @@ function fileParts(tab: FileOf): Parts {
       }
       return { file: plain(file), edit: held.pack() }
     },
+    moved(to) {
+      entry.path = to
+      held.moved(to)
+    },
     keep() {
       // Locking forgets what was read of every file.
       if (!lockState.locked) putBackEntry(entry)
@@ -155,8 +182,6 @@ function fileParts(tab: FileOf): Parts {
   }
 }
 
-const fieldsOf = (x: unknown) =>
-  typeof x === 'object' && x !== null ? (x as Record<string, unknown>) : null
 const isNumbers = (x: unknown): x is number[] =>
   Array.isArray(x) && x.every((n) => typeof n === 'number')
 
@@ -216,7 +241,7 @@ export function unpackTab(sent: TabPack, to: Target | null): void {
   const pack = readPack(sent)
   if (pack === null) return
   const { tab } = pack
-  if (!tabs.value.some((t) => sameKey(t) === sameKey(tab))) {
+  if (!isIn(tabs.value, tab)) {
     if (tab.kind === 'file') unpackFile(tab, pack)
     else if (pack.conversation) rememberUi(tab.id, tab.machine, pack.conversation)
   }

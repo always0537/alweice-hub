@@ -116,7 +116,8 @@ export async function ask(e: Entry): Promise<void> {
   let answer: EditText | EditSame | null = null
   let error: unknown = null
   try {
-    answer = await readNow(e, editing, e.doc.state === null ? undefined : e.baseHash)
+    const whole = e.doc.state === null || e.readable === null
+    answer = await readNow(e, editing, whole ? undefined : e.baseHash)
   } catch (x) {
     error = x
   }
@@ -156,6 +157,7 @@ export function applied(e: Entry, r: EditText | EditSame): void {
   e.size = r.size
   e.known = statKey(r)
   if (r.same || (r.hash === e.baseHash && e.doc.state !== null)) {
+    if (!r.same) e.readable = r.readable
     e.theirs = null
     e.attempt = null
     // Nothing sent is there, but it may still be written: forgotten only when the disk has what

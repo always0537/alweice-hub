@@ -181,6 +181,18 @@ function markLine(go: boolean) {
   if (go) setScroll(at.top - ABOVE_LINE)
 }
 
+/** Where this was left, unless there is a line to go to that it did not go to yet. */
+function goToPlace() {
+  const saved = place.scroll
+  if (props.line !== undefined && (place.lineShown !== props.line || saved === null)) {
+    markLine(true)
+    return
+  }
+  markLine(false)
+  const at = saved ? elementAt(saved.line) : null
+  if (saved && at) setScroll(at.top + saved.offset)
+}
+
 // --- Showing ---
 
 /**
@@ -212,7 +224,7 @@ async function show(next: readonly string[]) {
     )
     markLine(false)
   } else {
-    markLine(true)
+    goToPlace()
   }
   saveScroll()
 }
@@ -351,14 +363,7 @@ onMounted(async () => {
   }
   await nextTick()
   if (!alive) return
-  const saved = place.scroll
-  if (props.line !== undefined && (place.lineShown !== props.line || saved === null)) {
-    markLine(true)
-  } else {
-    markLine(false)
-    const at = saved ? elementAt(saved.line) : null
-    if (saved && at) setScroll(at.top + saved.offset)
-  }
+  goToPlace()
   // Changed while another tab was shown.
   if (file && file.version !== props.version) void refresh()
 })

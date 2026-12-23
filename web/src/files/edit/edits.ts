@@ -191,13 +191,14 @@ async function begin(e: Entry): Promise<void> {
   }
 }
 
-function beginWith(e: Entry, draft: Draft | null): void {
+function beginWith(e: Entry, draft: Draft | null, whole = false): void {
   e.heldBack = false
   if (draft !== null) {
     if (draft.base === null) e.draft = draft
     if (draft.base === null || showDraft(e, textOf(draft.base), draft)) {
       e.picked = draft.picked ? draft.encoding : null
       e.touched = true
+      if (whole) e.readable = null
       e.told = []
       e.ask = true
     }
@@ -207,8 +208,17 @@ function beginWith(e: Entry, draft: Draft | null): void {
   tunePoll()
 }
 
-/** The editing state of a file, made from its draft when it is not open (`draftHooks.ts`). */
-export function restoreEdit(m: MachineId, path: string, draft: Draft): EditDoc {
+/**
+ * The editing state of a file, made from its draft when it is not open (`draftHooks.ts`). `whole`:
+ * it is read whole next, as only that tells whether all of it can be read: one without words may
+ * be a file that cannot be edited.
+ */
+export function restoreEdit(
+  m: MachineId,
+  path: string,
+  draft: Draft,
+  { whole = false } = {},
+): EditDoc {
   const found = findEntry(m, path)
   if (found) {
     // It did not ask for the draft, as its Hub could not take it.
@@ -217,7 +227,7 @@ export function restoreEdit(m: MachineId, path: string, draft: Draft): EditDoc {
   }
   const e = addEntry(m, path)
   if (e.reach === 'outdated') cannotEdit(e, true)
-  else beginWith(e, draft)
+  else beginWith(e, draft, whole)
   return e.doc
 }
 

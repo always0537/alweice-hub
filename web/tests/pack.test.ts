@@ -19,13 +19,14 @@ import {
   openFile,
   openSession,
   parts,
+  retargetFiles,
   setFileMode,
   showTab,
   type Tab,
   tabKey,
   tabs,
 } from '../src/workspace/tabs'
-import { fakeFile } from './edit-helpers'
+import { fakeFile, typeAtEnd } from './edit-helpers'
 import { viewOf } from './edit-view-helpers'
 import { arrive, fakeBrowser, wait } from './edit-windows-helpers'
 import { serve } from './file-tab-helpers'
@@ -249,6 +250,34 @@ describe('a file', () => {
     expect(element('markdown-scroll').scrollTop).toBe(110)
   })
 
+  it('a Markdown file too big to edit: where View was', async () => {
+    const f = fakeFile(MD, 'x')
+    f.set(`# One\n\ntwo\n\nthree\n${' '.repeat(10 * 1024 * 1024)}`)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const { sourceLine } = this.dataset
+      const top = this.closest('[data-test=markdown-scroll]')?.scrollTop ?? 0
+      return new DOMRect(0, sourceLine ? (Number(sourceLine) - 1) * 50 - top : 0, 100, 40)
+    })
+    await start(['S1', MD])
+    element('markdown-scroll').scrollTop = 110
+    const pack = await sent(MD)
+    expect(pack.file!.rendered).toEqual({ line: 3, offset: 10 })
+    unpackTab(pack, null)
+    await arrive()
+    expect(element('markdown-scroll').scrollTop).toBe(110)
+  })
+
+  it('one that cannot be read completely stays read-only', async () => {
+    fakeFile(TXT, 'ab', { readable: false })
+    await start(['S1', TXT])
+    expect(editOf('local', TXT)!.readonly).toBe('unreadable')
+    unpackTab(await sent(TXT), null)
+    await arrive()
+    expect(editOf('local', TXT)).toMatchObject({ readonly: 'unreadable', status: null })
+  })
+
   it('a Markdown file in Edit stays in Edit', async () => {
     fakeFile(MD, '# One\n')
     await start(['S1', MD])
@@ -380,6 +409,38 @@ describe('put back', () => {
     expect(fileTabEntry('local', TXT)).toBe(entry)
     expect(entry.scroll).toEqual(packed.pack.file!.scroll)
   })
+})
+
+describe('renamed while it is out, then put back', () => {
+  for (const [what, from, to, path] of [
+    ['its folder, with another tab in it', '/w', '/v', '/v/a.txt'],
+    ['the file alone', TXT, '/w/c.txt', '/w/c.txt'],
+  ] as const) {
+    it(`${what}: its words are in its tab, at the new path`, async () => {
+      const f = fakeFile(TXT, 'ab')
+      const other = fakeFile('/w/b.txt', 'b')
+      f.failSaves('DISK_FULL', 507)
+      await start(['S1', '/w/b.txt', TXT])
+      typeAtEnd(editOf('local', TXT)!, 'WORDS')
+      await wait(1000)
+      const packed = (await packTab(keyOf(TXT)))!
+      f.move(path)
+      if (from === '/w') other.move('/v/b.txt')
+      await retargetFiles('local', from, to)
+      await arrive()
+      // Whether another window has the files is asked for 200 ms.
+      await wait(500)
+      packed.keep()
+      await arrive()
+      expect(nameOf(activeTab.value)).toBe(path)
+      expect(tabs.value.map(nameOf)).toEqual(['S1', from === '/w' ? '/v/b.txt' : '/w/b.txt', path])
+      expect(viewOf(wrapper).state.doc.toString()).toBe('abWORDS')
+      f.failSaves(null)
+      await editOf('local', path)!.retry()
+      await arrive()
+      expect(f.text).toBe('abWORDS')
+    })
+  }
 })
 
 describe('where it goes', () => {
