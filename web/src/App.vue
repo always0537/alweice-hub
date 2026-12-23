@@ -19,6 +19,7 @@ import LocalUpdating from './components/LocalUpdating.vue'
 import LockScreen from './components/LockScreen.vue'
 import PasskeyUnlock from './components/PasskeyUnlock.vue'
 import Sidebar from './components/sidebar/Sidebar.vue'
+import BlockedWindows from './components/workspace/BlockedWindows.vue'
 import NarrowBar from './components/workspace/NarrowBar.vue'
 import PartsView from './components/workspace/PartsView.vue'
 import RightPanel from './components/workspace/RightPanel.vue'
@@ -204,6 +205,7 @@ onMounted(async () => {
       >
         {{ texts.connectionLost }}
       </p>
+      <BlockedWindows v-if="sides" />
       <!-- Only on a narrow screen, where the parts have no tab bars; a detached window has those,
            however narrow it is. -->
       <NarrowBar v-if="sides" />

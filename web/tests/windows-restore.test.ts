@@ -411,6 +411,54 @@ it.each([
   expect(kept(ID)).toBeNull()
 })
 
+describe('the browser blocks them (V12)', () => {
+  const bounds = { x: 5000, y: 200, width: 900, height: 600 }
+  /** Loads the page again; the browser blocks all windows but `allowed`. */
+  async function load(w: Win, ...allowed: string[]): Promise<Win> {
+    const real = w.ctx.open.getMockImplementation() as (...args: unknown[]) => unknown
+    w.ctx.open.mockImplementation((url: string, name: string) =>
+      allowed.includes(name.split('.')[2]!) ? real(url, name) : null,
+    )
+    const next = await w.reload()
+    await wait(ASKED)
+    w.ctx.open.mockImplementation(real)
+    return next
+  }
+
+  it('all or some: they wait with their tabs, and open once it lets them', async () => {
+    const before = await main()
+    put(ID, [S2, S3], { bounds })
+    put(OTHER, [S4])
+    let w = await load(before)
+    expect(w.blockedWindows.value).toBe(2)
+    expect(kept(ID)).toMatchObject({ waiting: true, bounds, layout: layoutOf(S2, S3) })
+    expect(kept(OTHER)).toMatchObject({ waiting: true, layout: layoutOf(S4) })
+
+    w = await load(w)
+    expect(w.blockedWindows.value).toBe(2)
+    expect(kept(ID)).toMatchObject({ waiting: true, bounds, layout: layoutOf(S2, S3) })
+
+    w = await load(w, OTHER)
+    expect(w.blockedWindows.value).toBe(1)
+    expect(kept(ID)!.waiting).toBe(true)
+    expect(kept(OTHER)!.waiting).toBeUndefined()
+
+    w = await load(w, ID, OTHER)
+    expect(w.blockedWindows.value).toBe(0)
+    expect(kept(ID)!.waiting).toBeUndefined()
+    expect(tabsKept(ID)).toEqual([S2, S3])
+  })
+
+  it('and signing out forgets them', async () => {
+    const before = await main()
+    put(ID, [S2])
+    const w = await load(before)
+    await w.go(() => (w.session.signedIn = false))
+    expect(w.blockedWindows.value).toBe(0)
+    expect(kept(ID)).toBeNull()
+  })
+})
+
 describe("the address's file (V22, V23)", () => {
   const PATH = '/w/a.txt'
   const found = { status: 200, body: { machine: 'local', path: PATH } }

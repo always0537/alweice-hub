@@ -335,6 +335,7 @@ async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves
     }
     return {
       ...identity,
+      blockedWindows: restore.blockedWindows,
       ...messages,
       ...records,
       ...life,

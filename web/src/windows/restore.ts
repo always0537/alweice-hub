@@ -1,8 +1,18 @@
 // The group of windows closed last comes back (PRD-42 I10, ADR-42-3), from nothing but the records
 // its windows kept of themselves: its main window's tabs are where a new main window starts, while
 // there is no other one. Its detached windows open again once this one is signed in and unlocked,
-// also when it was only loaded again: those still open are left alone.
-import { effectScope, type EffectScope, nextTick, onScopeDispose, watch } from 'vue'
+// also when it was only loaded again: those still open are left alone. One the browser blocks is
+// `waiting` in its record, with its tabs, and is tried again the next time the page is loaded.
+import {
+  effectScope,
+  type EffectScope,
+  nextTick,
+  onScopeDispose,
+  readonly,
+  ref,
+  type Ref,
+  watch,
+} from 'vue'
 import { sessionPath } from '../paths'
 import { partsIn, type Rect } from '../workspace/parts'
 import {
@@ -112,6 +122,15 @@ async function dropOthers(): Promise<void> {
 let due: string[] | null = null
 let asking = false
 
+const blocked = ref(0)
+/** How many windows are waiting for the browser to let them open; 0 until that was tried. */
+export const blockedWindows: Readonly<Ref<number>> = readonly(blocked)
+
+function countBlocked(): void {
+  const waiting = [...groupRecords().values()].filter((r) => r.waiting)
+  blocked.value = due === null ? waiting.length : 0
+}
+
 /**
  * Notes which windows are to open again, `left` being when the main window's page was left. Done as
  * the page is loaded, though they open later: this page may be closed before it is unlocked, and by
@@ -174,11 +193,15 @@ export async function reopenWindows(): Promise<void> {
     const record = kept && takeOut(id, kept, here)
     if (record) open(id, record, screens)
   })
+  countBlocked()
 }
 
 function open(id: string, { layout, bounds, want }: WindowRecord, screens: Rect[]): void {
   const isSeen = bounds === null || screens.some((s) => overlap(s, bounds))
-  openWindow({ layout, bounds: isSeen ? bounds : besideThis(bounds), ...(want && { want }) }, id)
+  const kept = { layout, ...(want && { want }) }
+  if (openWindow({ ...kept, bounds: isSeen ? bounds : besideThis(bounds) }, id)) return
+  // Where it was, not where it would have opened this time.
+  putRecord(id, { ...kept, bounds, v: 1, at: Date.now(), waiting: true })
 }
 
 let scope: EffectScope | null = null
@@ -192,13 +215,16 @@ export async function startRestore(): Promise<void> {
     const begin = (left: number | null) => {
       if (!me.value?.main) return
       noteDue(left)
+      countBlocked()
       void reopenWindows()
     }
     begin(leftBefore())
     watch(
       signedOut,
       (out) => {
-        if (out) due = null
+        if (!out) return
+        due = null
+        blocked.value = 0
       },
       { immediate: true, flush: 'sync' },
     )
@@ -222,4 +248,5 @@ export function stopRestore(): void {
   scope?.stop()
   scope = null
   due = null
+  blocked.value = 0
 }
