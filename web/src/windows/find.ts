@@ -27,6 +27,7 @@ import { me, settled } from './me'
 import { isOpen, type Message, onMessage, post } from './messages'
 import { askFor, isMoving, listening } from './move'
 import { bringToFront } from './open'
+import { isDue } from './restore'
 import {
   groupRecords,
   onRecords,
@@ -66,8 +67,14 @@ async function bringHere(id: string, tab: Tab, line?: number): Promise<boolean> 
  * To be called in a click.
  */
 export async function goToTab(tab: Tab, line?: number): Promise<boolean> {
+  if (whereIs(tabKey(tab)) === null) return false
+  // Before that it is not known which windows are still to be opened, nor whether this is a copy.
+  await settled
   const id = whereIs(tabKey(tab))
   if (id === null) return false
+  // Not found by its name, its record would go, and the other tabs in it. Opened here, this one is
+  // taken out of the record before that window opens.
+  if (isDue(id) && !(await isOpen(id))) return false
   if (await bringToFront(id)) {
     post('show', { to: id, tab, line })
     return true

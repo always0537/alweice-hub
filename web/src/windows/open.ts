@@ -49,11 +49,17 @@ export function openWindow(record: Omit<WindowRecord, 'v' | 'at'>, id?: string):
     if (id === undefined) dropRecord(which)
     return false
   }
-  if (isBlank(opened)) opened.location.replace('/')
+  if (isBlank(opened)) {
+    opened.__hubComing = true
+    opened.location.replace('/')
+  }
   return true
 }
 
-/** Brings window `id` of this group to the front, if it is still there. */
+/**
+ * Brings window `id` of this group to the front, if it is still there. Not one whose page did not
+ * come yet: that could be told nothing, and its record is what it starts from.
+ */
 export async function bringToFront(id: string): Promise<boolean> {
   if (me.value === null) return false
   const name = nameOf({ group: me.value.group, id })
@@ -65,6 +71,7 @@ export async function bringToFront(id: string): Promise<boolean> {
     found.focus()
     return true
   }
+  if (found.__hubComing) return false
   found.close()
   // One that answers was opened again by the browser itself, which then does not find it by name.
   if (!answered) dropRecord(id)

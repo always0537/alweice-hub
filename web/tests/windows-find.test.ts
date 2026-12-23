@@ -238,6 +238,61 @@ describe('between windows', () => {
     })
   })
 
+  describe('its window did not open again yet (V24)', () => {
+    /** The main window loads; the detached one, with `tabs`, is to open a second later. */
+    async function loadMain(tabs: Tab[], settle = true) {
+      const before = await openMain()
+      await show(before, S(1))
+      before.run(() => before.putRecord(OTHER, { v: 1, at: 1, layout: layoutOf(...tabs), bounds: null }))
+      return before.reload({ moves: true, finds: true }, settle)
+    }
+    const tabsKept = (w: Win) => {
+      const root = w.run(() => w.readRecord(OTHER))?.layout.root
+      return root?.kind === 'part' ? root.tabs : null
+    }
+
+    it.each([
+      ['', true],
+      [' before it is known who this window is', false],
+    ])('picked%s, the tab opens here, and that window with the others', async (_, isSettled) => {
+      const main = await loadMain([S(2), S(3)], isSettled)
+      await pick(main, S(2))
+      await wait(isSettled ? 200 : 400)
+      expect(main.shown).toEqual(['S1', 'S2'])
+      expect(main.ctx.open).not.toHaveBeenCalled()
+      expect(tabsKept(main)).toEqual([S(2), S(3)])
+      await wait(1000)
+      expect(blanks.map((b) => b.name)).toEqual([`alweice.${G}.${OTHER}`])
+      expect(tabsKept(main)).toEqual([S(3)])
+      const one = await openIn(OTHER, { opener: main.ref })
+      expect([main.shown, one.shown]).toEqual([['S1', 'S2'], ['S3']])
+    })
+
+    it('it is open all the same: it comes to the front', async () => {
+      const before = await openMain()
+      const one = await openDetached([S(2), S(3)], ID, { opener: before.ref })
+      const main = await before.reload({ moves: true, finds: true })
+      await pick(main, S(2))
+      expect(focused(one)).toBe(1)
+      expect(partsOf(one)).toEqual(['S2* S3'])
+      expect(main.shown).toEqual([])
+    })
+
+    it('it opened, and its page is still to come: it is not closed, and loses no other tab', async () => {
+      const main = await loadMain([S(2), S(3)])
+      await wait(1000)
+      expect(blanks).toHaveLength(1)
+      await pick(main, S(2))
+      await wait(500)
+      expect(blanks).toHaveLength(1)
+      expect(blanks[0]!.closed).toBe(false)
+      expect(main.shown).toEqual(['S1', 'S2'])
+      const one = await openIn(OTHER, { opener: main.ref })
+      await wait(2000)
+      expect([main.shown, one.shown]).toEqual([['S1', 'S2'], ['S3']])
+    })
+  })
+
   describe('told to show a tab', () => {
     it('it does not have by then: it opens in the current part (V6)', async () => {
       const main = await openMain()

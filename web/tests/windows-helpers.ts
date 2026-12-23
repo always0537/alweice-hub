@@ -209,11 +209,13 @@ function makeCtx({ name = '', storage = {}, opener = null, closable = true }: Op
     open: vi.fn((_url: string, wanted: string) => {
       const found = all.find((x) => x.name === wanted && !x.ref.closed)
       if (found) return found.ref
-      const blank = {
+      const before = blanks.find((b) => b.name === wanted && !b.closed)
+      if (before) return before
+      const blank: Ref = {
         closed: false,
         name: wanted,
         location: { href: 'about:blank', replace: vi.fn() },
-        close: vi.fn(),
+        close: vi.fn(() => void (blank.closed = true)),
         focus: vi.fn(),
       }
       blanks.push(blank)
