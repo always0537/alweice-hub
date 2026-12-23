@@ -41,7 +41,7 @@ pub(crate) async fn expire(trash: &Trash) -> Result<Sweep, String> {
     let expired = trash
         .db
         .call(move |c| {
-            let tx = c.transaction()?;
+            let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let rows = {
                 let mut read = tx.prepare("SELECT id, root FROM trash_items WHERE at < ?1")?;
                 read.query_map([oldest], |r| {

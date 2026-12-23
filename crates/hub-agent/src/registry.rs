@@ -11,7 +11,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, params};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use serde::Serialize;
 
 use crate::{
@@ -227,7 +229,9 @@ fn write(tx: &Transaction, new: &Prepared) -> Result<(), AgentError> {
 /// Checks, in this order, folder already registered and name already used, then stores the
 /// agent.
 pub fn insert(conn: &mut Connection, new: &Prepared) -> Result<Record, AgentError> {
-    let tx = conn.transaction().map_err(db)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db)?;
     if let Some(owner) = dir_owner(&tx, new.kind, &new.dir_key)? {
         return Err(AgentError::DuplicateDir(
             new.dir_path.display().to_string(),
@@ -244,7 +248,9 @@ pub fn insert(conn: &mut Connection, new: &Prepared) -> Result<Record, AgentErro
 
 /// Gives an agent a new name; it may differ from its current name only in case.
 pub fn rename(conn: &mut Connection, id: &str, name: &str) -> Result<Record, AgentError> {
-    let tx = conn.transaction().map_err(db)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db)?;
     if find_record(&tx, id)?.is_none() {
         return Err(AgentError::NotFound);
     }

@@ -357,7 +357,7 @@ impl Transfers {
         self.0
             .db
             .call(move |c| {
-                let tx = c.transaction()?;
+                let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 let seq: i64 =
                     tx.query_row("SELECT COALESCE(MAX(seq) + 1, 0) FROM transfers", [], |r| {
                         r.get(0)
@@ -731,7 +731,7 @@ impl Transfers {
             .0
             .db
             .call(move |c| {
-                let tx = c.transaction()?;
+                let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 let ids = {
                     let mut stmt = tx.prepare(&format!(
                         "SELECT id FROM transfers

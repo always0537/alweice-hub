@@ -1003,6 +1003,19 @@ mod cleanup {
     }
 
     #[tokio::test]
+    async fn a_write_elsewhere_is_waited_for() {
+        let s = setup();
+        let now = s.clock.now();
+        let expired = id_at(now - 30 * 86_400 - 1);
+        insert_row(&s, &expired, now - 30 * 86_400 - 1);
+        let writer = store::write_elsewhere(&s.data());
+        let cleaned = cleanup_once(&s.trash).await;
+        writer.join().unwrap();
+        cleaned.unwrap();
+        assert!(s.row(&expired).is_none());
+    }
+
+    #[tokio::test]
     async fn expired_items_go_with_their_rows() {
         let s = setup();
         let files = data_trash(&s);

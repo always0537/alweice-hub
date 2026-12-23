@@ -20,7 +20,7 @@ use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
@@ -281,7 +281,7 @@ impl AppState {
         let counted = self
             .db
             .call(move |c| {
-                let tx = c.transaction()?;
+                let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let failures: Option<i64> = tx
                     .query_row(
                         "SELECT unlock_failures FROM login_sessions WHERE id_hash = ?1",
