@@ -140,7 +140,7 @@ export const texts = {
   machineIncompatible: (local: string, remote: string) =>
     `Version doesn't match: this Hub ${local}, the machine ${remote}`,
   noReadyAgentOnMachine:
-    'No agent is ready on this machine. SSH into it, install and sign in to an agent CLI, then register it here.',
+    'No agent is ready on this machine. Install an agent CLI on it, then register it here and sign in.',
   registerAgent: 'Register agent',
   collapseMachine: (name: string) => `Collapse ${name}`,
   expandMachine: (name: string) => `Expand ${name}`,

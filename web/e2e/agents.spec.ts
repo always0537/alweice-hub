@@ -31,7 +31,7 @@ test('scan, add, rename and remove an agent', async ({ page }) => {
   await expect(row.getByTestId('name')).toHaveText('e2e agent')
   await expect(row.getByTestId('folder')).toContainText('(default)')
   await expect(row.getByTestId('status')).toHaveText('Not signed in')
-  await expect(row.getByTestId('hint')).toHaveText('Run claude in a terminal to sign in')
+  await expect(row.getByTestId('hint')).toHaveText('Sign in from Agent settings.')
   await expect(form.getByLabel('Name')).toHaveValue('')
 
   // The same folder again is refused, next to the Config folder field (not the name: the

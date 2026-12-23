@@ -235,7 +235,7 @@ test('usage shows reading failures', async ({ page }) => {
   const short = rowOf(page, id).getByTestId('usage-short')
   await expect(short).toHaveText('Not signed in')
   await expect(short).toHaveClass(/text-rail-faint/)
-  await expect(await tipOn(page, short)).toContainText('to sign in')
+  await expect(await tipOn(page, short)).toContainText('Sign in from Agent settings.')
 
   // Read: the numbers.
   writeQuotaScript({ [id]: { quota: CLAUDE } })

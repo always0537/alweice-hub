@@ -77,10 +77,7 @@ fn add_shows_the_agent() {
         s.home.path().join(".claude").display().to_string()
     );
     assert_eq!(a.status, Status::NotSignedIn);
-    assert_eq!(
-        a.hint.as_deref(),
-        Some("Run claude in a terminal to sign in")
-    );
+    assert_eq!(a.hint.as_deref(), Some("Sign in from Agent settings."));
 
     let b = s
         .add("claude", Some("~/.claude-person/"), "person")

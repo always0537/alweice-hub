@@ -423,11 +423,11 @@ describe('details, the ended bar and resuming', () => {
       state: 'ended' as const,
       resumable: { ok: false, reason: 'Not signed in' },
       agentStatus: 'not_signed_in' as const,
-      agentHint: 'Run claude in a terminal to sign in',
+      agentHint: 'Sign in from Agent settings.',
     }
     await openS1(viewOf({ models: null, modes: null }, off), off)
     expect(byTest('resume').attributes('disabled')).toBeDefined()
-    expect(byTest('not-resumable').text()).toBe('Not signed in. Run claude in a terminal to sign in')
+    expect(byTest('not-resumable').text()).toBe('Not signed in. Sign in from Agent settings.')
     const settings = byTest('open-agent-settings')
     expect(settings.text()).toBe('Agent settings')
     await settings.trigger('click')

@@ -182,17 +182,16 @@ fn hints() {
     let d = Path::new("/x/.claude-person");
     let c = claude();
     assert_eq!(c.hint(Status::Ok, d, false), None);
-    assert_eq!(
-        c.hint(Status::NotSignedIn, d, true).as_deref(),
-        Some("Run claude in a terminal to sign in")
-    );
-    assert_eq!(
-        c.hint(Status::NotSignedIn, d, false).unwrap(),
-        format!(
-            "Run claude with CLAUDE_CONFIG_DIR={} to sign in",
-            d.display()
-        )
-    );
+    for kind in ALL {
+        for is_default in [true, false] {
+            assert_eq!(
+                kind.hint(Status::NotSignedIn, d, is_default).as_deref(),
+                Some("Sign in from Agent settings."),
+                "{}",
+                kind.kind()
+            );
+        }
+    }
     assert_eq!(
         c.hint(Status::CliNotFound, d, false).as_deref(),
         Some("claude not found on PATH. Install it, then refresh.")
@@ -205,10 +204,6 @@ fn hints() {
         )
     );
     let a = agy();
-    assert_eq!(
-        a.hint(Status::NotSignedIn, d, true).as_deref(),
-        Some("Run agy in a terminal to sign in")
-    );
     assert_eq!(
         a.hint(Status::CliNotFound, d, true).as_deref(),
         Some("agy not found on PATH. Install it, then refresh.")

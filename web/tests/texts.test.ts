@@ -488,7 +488,7 @@ describe('other machines (PRD-33)', () => {
       "Version doesn't match: this Hub 0.8.0, the machine 0.9.0",
     )
     expect(texts.noReadyAgentOnMachine).toBe(
-      'No agent is ready on this machine. SSH into it, install and sign in to an agent CLI, then register it here.',
+      'No agent is ready on this machine. Install an agent CLI on it, then register it here and sign in.',
     )
     expect(texts.registerAgent).toBe('Register agent')
     expect(texts.collapseMachine('gpu')).toBe('Collapse gpu')

@@ -117,20 +117,14 @@ fn add_then_list() {
     assert_eq!(a["isDefaultDir"], true);
     assert_eq!(a["dirPath"], path_text(&default));
     assert_eq!(a["status"], "not_signed_in");
-    assert_eq!(a["hint"], "Run claude in a terminal to sign in");
+    assert_eq!(a["hint"], "Sign in from Agent settings.");
     assert_eq!(a["id"].as_str().unwrap().len(), 26);
 
     let b = added(&c, "claude", Some("~/.claude-person/"), "Person");
     let person = c.home().join(".claude-person");
     assert_eq!(b["isDefaultDir"], false);
     assert_eq!(b["dirPath"], path_text(&person));
-    assert_eq!(
-        b["hint"],
-        format!(
-            "Run claude with CLAUDE_CONFIG_DIR={} to sign in",
-            path_text(&person)
-        )
-    );
+    assert_eq!(b["hint"], "Sign in from Agent settings.");
 
     let r = get(&c, "/api/agents");
     let agents = r.json()["agents"].as_array().unwrap().clone();

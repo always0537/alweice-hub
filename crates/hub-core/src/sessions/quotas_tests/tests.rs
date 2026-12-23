@@ -374,7 +374,7 @@ async fn failures_keep_the_last_quota() {
     let sent = next_quota(&mut sub).await;
     assert_eq!(
         sent["error"],
-        json!({"kind": "not_signed_in", "hint": "Run claude in a terminal to sign in"})
+        json!({"kind": "not_signed_in", "hint": "Sign in from Agent settings."})
     );
     assert_eq!(sent["quota"], q);
 

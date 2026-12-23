@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use crate::quota::BoxFuture;
 use crate::session::{AgentCtx, SessionDriver};
 use crate::sign_in::{SignInError, SignInIo};
-use crate::{AgentEnv, AgentKind, Status, cli_not_found_hint, dir_missing_hint};
+use crate::{
+    AgentEnv, AgentKind, Status, cli_not_found_hint, dir_missing_hint, not_signed_in_hint,
+};
 
 mod background;
 mod live;
@@ -75,7 +77,7 @@ impl AgentKind for Agy {
     fn hint(&self, status: Status, dir_path: &Path, _is_default: bool) -> Option<String> {
         match status {
             Status::Ok => None,
-            Status::NotSignedIn => Some("Run agy in a terminal to sign in".into()),
+            Status::NotSignedIn => Some(not_signed_in_hint()),
             Status::CliNotFound => Some(cli_not_found_hint(self.executable())),
             Status::DirMissing => Some(dir_missing_hint(dir_path)),
         }
