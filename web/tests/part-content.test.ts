@@ -763,6 +763,8 @@ describe('a tab moved to another part (V15)', () => {
     ['made earlier', 1, 0],
   ])('goes on as it was left, in a part %s', async (_, from, to) => {
     layConversationsOut()
+    // What is above is drawn a few ms at a time: a slow machine would not be done with it here.
+    vi.spyOn(performance, 'now').mockReturnValue(0)
     serveSessions(['S1', 'S2', 'S3'])
     serveItems('S1', [
       ...Array.from({ length: 6 }, (_, i) => u(`turn ${i}`)),
