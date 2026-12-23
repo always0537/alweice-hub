@@ -50,9 +50,10 @@ class FakeStorage {
 export interface Ref {
   closed: boolean
   name: string
-  location: { href: string }
+  location: { href: string; replace?: (url: string) => void }
   __hubMain?: unknown
   close(): void
+  focus?: () => void
 }
 
 interface Ctx {
@@ -203,7 +204,13 @@ function makeCtx({ name = '', storage = {}, opener = null, closable = true }: Op
     open: vi.fn((_url: string, wanted: string) => {
       const found = all.find((x) => x.name === wanted && !x.ref.closed)
       if (found) return found.ref
-      const blank = { closed: false, name: wanted, location: { href: 'about:blank' }, close: vi.fn() }
+      const blank = {
+        closed: false,
+        name: wanted,
+        location: { href: 'about:blank', replace: vi.fn() },
+        close: vi.fn(),
+        focus: vi.fn(),
+      }
       blanks.push(blank)
       return blank
     }),
@@ -219,6 +226,7 @@ function makeCtx({ name = '', storage = {}, opener = null, closable = true }: Op
         return c.hubMain === globalThis ? c.ref : c.hubMain
       },
       close: () => {},
+      focus: vi.fn(),
     },
   }
   for (const [k, v] of Object.entries(storage)) c.storage.setItem(k, v)
@@ -260,6 +268,7 @@ async function load(c: Ctx, { path = '/', signedIn = true, setup }: Opening) {
     const identity = await import('../src/windows/me')
     const life = await import('../src/windows/life')
     const messages = await import('../src/windows/messages')
+    const opening = await import('../src/windows/open')
     const records = await import('../src/windows/records')
     const tabs = await import('../src/workspace/tabs')
     const machines = await import('../src/machines')
@@ -310,6 +319,7 @@ async function load(c: Ctx, { path = '/', signedIn = true, setup }: Opening) {
       ...messages,
       ...records,
       ...life,
+      ...opening,
       lockState,
       listSessions: api.listSessions,
       startEvents: events.startEvents,
