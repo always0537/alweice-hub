@@ -1,5 +1,6 @@
 // The whole app in one Hub window of a group (PRD-42), the others of the group played by the test.
 import { afterEach, beforeEach, vi } from 'vitest'
+import { startDrags, stopDrags } from '../src/windows/drag'
 import { decideMe } from '../src/windows/me'
 import { stopMessages } from '../src/windows/messages'
 import { startMoves, stopMoves } from '../src/windows/move'
@@ -40,6 +41,7 @@ export function useWindowApp(): void {
     answers = false
   })
   afterEach(() => {
+    stopDrags()
     stopMoves()
     stopMessages()
     window.name = ''
@@ -65,6 +67,7 @@ export async function inWindow(id: string, ...parts: ReturnType<typeof part>[]):
   // As kept by this very window.
   setTabsStart({ window: '' })
   void startMoves()
+  void startDrags()
   await start(row(...parts))
 }
 

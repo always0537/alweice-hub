@@ -11,6 +11,7 @@ import { startSeenReporter } from './sessions'
 import { registerServiceWorker, startSwBridge } from './swBridge'
 import { texts } from './texts'
 import { initTheme } from './theme'
+import { startDrags } from './windows/drag'
 import { startLife } from './windows/life'
 import { decideMe } from './windows/me'
 import { startMoves } from './windows/move'
@@ -31,4 +32,5 @@ void mayMount.then(() => {
   void startRecords()
   void startLife()
   void startMoves()
+  void startDrags()
 })
