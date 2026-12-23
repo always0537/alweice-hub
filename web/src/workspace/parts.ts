@@ -274,6 +274,33 @@ export function withDividerMoved(
   return root === layout.root ? layout : { ...layout, root }
 }
 
+/**
+ * How long, in px, the item before a divider is, and how short and long dragging the divider can
+ * make it; all the same when there is no room for either to give way.
+ */
+export function dividerRange(
+  box: Box,
+  size: Size,
+  { path, index }: Pick<Divider, 'path' | 'index'>,
+): { now: number; min: number; max: number } | null {
+  let at = box
+  let rect: Rect = { x: 0, y: 0, ...size }
+  for (const step of path) {
+    if (at.kind === 'part' || !at.items[step]) return null
+    rect = itemRects(at, rect)[step]!
+    at = at.items[step]
+  }
+  if (at.kind === 'part') return null
+  const before = at.items[index]
+  const after = at.items[index + 1]
+  if (!before || !after) return null
+  const all = lengths(at, along(at.dir, rect))
+  const now = all[index]!
+  const min = along(at.dir, minSize(before))
+  const max = now + all[index + 1]! - along(at.dir, minSize(after))
+  return max < min ? { now, min: now, max: now } : { now, min, max }
+}
+
 const isText = (x: unknown): x is string => typeof x === 'string'
 export const fieldsOf = (x: unknown) =>
   typeof x === 'object' && x !== null ? (x as Record<string, unknown>) : null

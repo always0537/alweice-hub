@@ -40,6 +40,7 @@ import {
   part,
   placeOf,
   places,
+  reload,
   resizeMain,
   row,
   setMain,
@@ -419,6 +420,108 @@ describe('the focus as a part goes (V11)', () => {
     void closeTab(tabKey(S2))
     await settle()
     expect(document.activeElement).toBe(contentOf('a1'))
+  })
+})
+
+describe('the line between two parts (V12)', () => {
+  const lines = () => all('part-divider')
+  const now = (line: HTMLElement) => Number(line.getAttribute('aria-valuenow'))
+  const captured: number[] = []
+  beforeEach(() => {
+    captured.length = 0
+    // jsdom has no pointer capture.
+    HTMLElement.prototype.setPointerCapture = (id) => void captured.push(id)
+  })
+  afterEach(() => {
+    delete (HTMLElement.prototype as Partial<HTMLElement>).setPointerCapture
+  })
+  async function pointer(line: HTMLElement, type: string, clientX: number, clientY = 0) {
+    const e = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY })
+    Object.defineProperty(e, 'pointerId', { value: 7 })
+    line.dispatchEvent(e)
+    await settle()
+  }
+  const key = async (line: HTMLElement, name: string) => {
+    line.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }))
+    await settle()
+  }
+
+  it('is there between parts only, lying over their edges', async () => {
+    await start(row(part('a1', S1), column(part('a2', S2), part('a3', S3))))
+    expect(lines().map(placeOf)).toEqual([
+      { x: 596, y: 0, width: 8, height: 800 },
+      { x: 600, y: 396, width: 600, height: 8 },
+    ])
+    expect(lines().map((l) => [l.getAttribute('role'), l.getAttribute('aria-orientation')])).toEqual([
+      ['separator', 'vertical'],
+      ['separator', 'horizontal'],
+    ])
+    expect(lines().map(now)).toEqual([600, 400])
+    await windowWide(700)
+    expect(lines()).toEqual([])
+    await windowWide(1024)
+    void closeTab(tabKey(S2))
+    void closeTab(tabKey(S3))
+    await settle()
+    expect(lines()).toEqual([])
+  })
+
+  it('dragged, both sides follow, down to 320 px wide', async () => {
+    await start(row(part('a1', S1), part('a2', S2), part('a3', S3)))
+    const [line] = lines() as [HTMLElement]
+    expect(['min', 'now', 'max'].map((n) => line.getAttribute(`aria-value${n}`))).toEqual([
+      '320',
+      '400',
+      '480',
+    ])
+    await pointer(line, 'pointerdown', 502)
+    expect(captured).toEqual([7])
+    await pointer(line, 'pointermove', 532)
+    const widths = () => ['a1', 'a2', 'a3'].map((id) => Math.round(placeOf(boxOf(id)).width))
+    expect(widths()).toEqual([430, 370, 400])
+    await pointer(line, 'pointermove', 900)
+    expect(widths()).toEqual([480, 320, 400])
+    // The pointer has to come back to the line before the line follows again.
+    await pointer(line, 'pointermove', 590)
+    expect(widths()).toEqual([480, 320, 400])
+    await pointer(line, 'pointermove', 100)
+    expect(widths()).toEqual([320, 480, 400])
+    await pointer(line, 'pointermove', 472)
+    await pointer(line, 'pointerup', 472)
+    await pointer(line, 'pointermove', 900)
+    expect(widths()).toEqual([370, 430, 400])
+    expect(document.body.className).toBe('')
+
+    await reload()
+    expect(widths()).toEqual([370, 430, 400])
+  })
+
+  it('stops at 200 px high, and what is above it goes by its own split', async () => {
+    await start(row(part('a1', S1), column(part('a2', S2), part('a3', S3))))
+    const line = lines()[1]!
+    await pointer(line, 'pointerdown', 0, 450)
+    await pointer(line, 'pointermove', 0, 9999)
+    await pointer(line, 'pointerup', 0, 9999)
+    expect(placeOf(boxOf('a2'))).toEqual({ x: 600, y: 0, width: 600, height: 600 })
+    expect(placeOf(boxOf('a3'))).toEqual({ x: 600, y: 600, width: 600, height: 200 })
+    expect(placeOf(boxOf('a1')).height).toBe(800)
+  })
+
+  it('moves 16 px with an arrow key along it', async () => {
+    await start(row(part('a1', S1), column(part('a2', S2), part('a3', S3))))
+    const [across, down] = lines() as [HTMLElement, HTMLElement]
+    await key(across, 'ArrowRight')
+    expect(now(across)).toBe(616)
+    await key(across, 'ArrowLeft')
+    await key(across, 'ArrowLeft')
+    expect(now(across)).toBe(584)
+    await key(across, 'ArrowUp')
+    expect(now(across)).toBe(584)
+    await key(down, 'ArrowUp')
+    expect(now(down)).toBe(384)
+    await key(down, 'ArrowDown')
+    await key(down, 'ArrowRight')
+    expect(now(down)).toBe(400)
   })
 })
 

@@ -20,6 +20,7 @@ import {
   usePart,
 } from '../../workspace/tabs'
 import PartContent from './PartContent.vue'
+import PartDivider from './PartDivider.vue'
 import TabBar from './TabBar.vue'
 
 /** `detached`: in a window with nothing beside its tabs. */
@@ -133,5 +134,14 @@ watch(
       />
       <PartContent :part="p" :current="isCurrent(p)" />
     </div>
+    <template v-if="several && size && !narrowScreen">
+      <PartDivider
+        v-for="d in placed.dividers"
+        :key="[d.dir, ...d.path, d.index].join(' ')"
+        :divider="d"
+        :size="size"
+        :style="px(d.rect)"
+      />
+    </template>
   </div>
 </template>
