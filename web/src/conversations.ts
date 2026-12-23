@@ -91,6 +91,10 @@ const displayed = new Set<Key>()
 // When each was last shown, by a counter (not the clock: two in one millisecond would tie).
 const shownAt = new Map<Key, number>()
 let shownCount = 0
+// How the window looked for conversations not in the cache yet (a tab from another window).
+const uiToCome = new Map<Key, ConversationUi>()
+// Those waiting for a conversation not to be shown any more.
+const leaving = new Map<Key, (() => void)[]>()
 // Bumped on reset: an answer to a request sent before is dropped, slot and all.
 let generation = 0
 // The newest `seq` of any session event received, by machine.
@@ -141,9 +145,34 @@ export function peekConversation(id: string, m: MachineId = 'local'): CachedConv
  */
 export function releaseConversation(id: string, m: MachineId = 'local'): void {
   const key = keyOf(m, id)
-  displayed.delete(key)
+  left(key)
   if (entries.get(key)?.view?.unavailable) drop(key)
   evict()
+}
+
+function left(key: Key): void {
+  displayed.delete(key)
+  const waiting = leaving.get(key) ?? []
+  leaving.delete(key)
+  for (const resolve of waiting) resolve()
+}
+
+/**
+ * Settles once the conversation window left this one and stored how it looked; at once when it is
+ * not shown. Another conversation takes its place only when the address has changed.
+ */
+export function conversationLeft(id: string, m: MachineId = 'local'): Promise<void> {
+  const key = keyOf(m, id)
+  if (!displayed.has(key)) return Promise.resolve()
+  return new Promise((resolve) => leaving.set(key, [...(leaving.get(key) ?? []), resolve]))
+}
+
+/** The next time this one is shown, it looks as `ui` says; also when it is not in the cache yet. */
+export function rememberUi(id: string, m: MachineId, ui: ConversationUi): void {
+  const key = keyOf(m, id)
+  const entry = entries.get(key)
+  if (entry) entry.ui = ui
+  else uiToCome.set(key, ui)
 }
 
 /**
@@ -208,7 +237,8 @@ export function resetConversationCache(): void {
   readings.clear()
   queue = []
   active = 0
-  displayed.clear()
+  for (const key of [...displayed]) left(key)
+  uiToCome.clear()
   shownAt.clear()
   shownCount = 0
   latestSeq.clear()
@@ -221,8 +251,9 @@ function create(m: MachineId, id: string): CachedConversation {
     id,
     status: 'loading',
     view: null,
-    ui: null,
+    ui: uiToCome.get(keyOf(m, id)) ?? null,
   })
+  uiToCome.delete(keyOf(m, id))
   entries.set(keyOf(m, id), entry)
   return entry
 }
@@ -339,7 +370,7 @@ function failed(key: Key, r: Reading, e: unknown, quiet: boolean) {
 function drop(key: Key) {
   entries.delete(key)
   queue = queue.filter((q) => q !== key)
-  displayed.delete(key)
+  left(key)
   shownAt.delete(key)
   const r = readings.get(key)
   if (!r) return

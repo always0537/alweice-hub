@@ -275,7 +275,7 @@ export function withDividerMoved(
 }
 
 const isText = (x: unknown): x is string => typeof x === 'string'
-const fieldsOf = (x: unknown) =>
+export const fieldsOf = (x: unknown) =>
   typeof x === 'object' && x !== null ? (x as Record<string, unknown>) : null
 
 /** `x` as a tab; `null` when it is not one. */

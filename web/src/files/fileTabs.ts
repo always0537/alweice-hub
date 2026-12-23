@@ -140,6 +140,12 @@ export function isKept(entry: FileTabEntry): boolean {
   return find(pathKey(entry.machine, entry.path)) === entry
 }
 
+/** Keeps `entry` for its file again, for a tab taken out and put back. */
+export function putBackEntry(entry: FileTabEntry): void {
+  const key = pathKey(entry.machine, entry.path)
+  if (!find(key)) entries.set(key, entry)
+}
+
 /** Keeps `chunk` as the entry's first piece without making its bytes reactive. */
 export function keepFirst(entry: FileTabEntry, chunk: ChunkResult | null): void {
   entry.first = chunk === null ? null : markRaw(chunk)

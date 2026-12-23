@@ -74,7 +74,8 @@ export interface Entry {
   base: Text
   baseHash: string
   bom: boolean
-  readable: boolean
+  /** `null`: not known, as another window did not say; it is told with the whole text only. */
+  readable: boolean | null
   changes: ChangeSet
   /** Oldest first. More than one when an answer did not come: any of them may be on the disk. */
   sents: Sent[]
@@ -129,6 +130,11 @@ export interface Entry {
   told: unknown[] | null
   /** A tab showed it: it is forgotten once none does. */
   inTab: boolean
+  /**
+   * Its tab is being handed to another window (handoff.ts): nothing is asked or saved, and it is
+   * neither forgotten nor its draft cleared, until that is settled.
+   */
+  held: boolean
   /** To be read as soon as that can be. */
   ask: boolean
   /** The `epoch` of the newest read on its way. An older one, overtaken, starts none again. */
@@ -221,7 +227,7 @@ export function refresh(e: Entry): void {
 function tellDraft(e: Entry, waiting: boolean): void {
   if (!waiting) {
     // One still waiting for the disk is not settled yet.
-    if (e.told === null || e.draft !== null) return
+    if (e.told === null || e.draft !== null || e.held) return
     e.told = null
     draftHooks()?.cleared(e.machine, e.path)
     return
@@ -241,7 +247,7 @@ function sentOf(changes: ChangeSet): unknown {
 }
 
 /** Asked for at every key: the texts, which may be long, are made only when they are read. */
-function draftOf(e: Entry): Draft {
+export function draftOf(e: Entry): Draft {
   const { base, changes } = e
   const sent = e.sents.at(-1)
   return {

@@ -117,6 +117,7 @@ function makeEntry(m: MachineId, path: string): Entry {
     found: Promise.resolve(),
     told: null,
     inTab: false,
+    held: false,
     ask: false,
     asking: null,
     epoch: 0,
@@ -129,7 +130,7 @@ function makeEntry(m: MachineId, path: string): Entry {
 function watchFile(e: Entry): void {
   e.stopWatch()
   // Locking forgets every watch; unlocking starts them again.
-  if (lockState.locked) return
+  if (lockState.locked || e.held) return
   // In this scope: what `watchStat` follows would end with the view that opened the file.
   e.stopWatch = scope!.run(() =>
     watchStat(
@@ -190,13 +191,14 @@ async function begin(e: Entry): Promise<void> {
   }
 }
 
-function beginWith(e: Entry, draft: Draft | null): void {
+function beginWith(e: Entry, draft: Draft | null, whole = false): void {
   e.heldBack = false
   if (draft !== null) {
     if (draft.base === null) e.draft = draft
     if (draft.base === null || showDraft(e, textOf(draft.base), draft)) {
       e.picked = draft.picked ? draft.encoding : null
       e.touched = true
+      if (whole) e.readable = null
       e.told = []
       e.ask = true
     }
@@ -206,8 +208,17 @@ function beginWith(e: Entry, draft: Draft | null): void {
   tunePoll()
 }
 
-/** The editing state of a file, made from its draft when it is not open (`draftHooks.ts`). */
-export function restoreEdit(m: MachineId, path: string, draft: Draft): EditDoc {
+/**
+ * The editing state of a file, made from its draft when it is not open (`draftHooks.ts`). `whole`:
+ * it is read whole next, as only that tells whether all of it can be read: one without words may
+ * be a file that cannot be edited.
+ */
+export function restoreEdit(
+  m: MachineId,
+  path: string,
+  draft: Draft,
+  { whole = false } = {},
+): EditDoc {
   const found = findEntry(m, path)
   if (found) {
     // It did not ask for the draft, as its Hub could not take it.
@@ -216,7 +227,7 @@ export function restoreEdit(m: MachineId, path: string, draft: Draft): EditDoc {
   }
   const e = addEntry(m, path)
   if (e.reach === 'outdated') cannotEdit(e, true)
-  else beginWith(e, draft)
+  else beginWith(e, draft, whole)
   return e.doc
 }
 
@@ -310,25 +321,26 @@ export function retargetEdits(m: MachineId, from: string, to: string): void {
   }
 }
 
-/** Forgets the file; what is unsaved is gone. */
-function drop(e: Entry): void {
+/** Forgets the file; what is unsaved is gone, unless its draft is left for whoever opens it next. */
+export function drop(e: Entry, leaveDraft = false): void {
   const key = pathKey(e.machine, e.path)
   if (!isKept(e)) return
   entries.delete(key)
   e.stopWatch()
   stopTimer(e)
-  draftHooks()?.cleared(e.machine, e.path)
+  if (!leaveDraft) draftHooks()?.cleared(e.machine, e.path)
   tunePoll()
 }
 
-const openInTabs = () =>
+/** The files that have a tab, by `pathKey`. */
+export const openInTabs = () =>
   new Set(tabs.value.flatMap((t) => (t.kind === 'file' ? [pathKey(t.machine, t.path)] : [])))
 
 function followTabs(): void {
   const open = openInTabs()
   for (const e of [...entries.values()]) {
     if (open.has(pathKey(e.machine, e.path))) e.inTab = true
-    else if (e.inTab) drop(e)
+    else if (e.inTab && !e.held) drop(e)
   }
 }
 
@@ -340,6 +352,7 @@ function noteReach(e: Entry): void {
 }
 
 function reachChanged(e: Entry): void {
+  if (e.held) return
   const now = reachOf(e.machine)
   const before = e.reach
   if (now === before) return
@@ -361,6 +374,24 @@ function reachChanged(e: Entry): void {
       recover(e)
     }
   }
+}
+
+/** Stops everything that goes on by itself for the file, until `release`. */
+export function hold(e: Entry): void {
+  e.held = true
+  // A read on its way would change what was handed over.
+  e.epoch++
+  e.stopWatch()
+  stopTimer(e)
+}
+
+/** The file goes on as before `hold`. */
+export function release(e: Entry): void {
+  e.held = false
+  watchFile(e)
+  refresh(e)
+  reachChanged(e)
+  recover(e)
 }
 
 let scope: EffectScope | null = null
