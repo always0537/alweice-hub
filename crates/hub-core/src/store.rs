@@ -61,6 +61,10 @@ impl From<rusqlite::Error> for StoreError {
 
 /// Opens `<data_dir>/hub.db` (created when missing; the folder must exist) in WAL mode with a
 /// 5 s busy timeout, and runs the upgrades it lacks.
+///
+/// A transaction that reads before it writes must begin `Immediate`: once it has read, SQLite
+/// answers "database is locked" at once, without the busy timeout, when another connection is
+/// writing or has written since.
 pub fn open(data_dir: &Path) -> Result<Connection, StoreError> {
     open_with(data_dir, MIGRATIONS)
 }
@@ -153,6 +157,20 @@ fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<(), StoreError>
     )?;
     tx.commit()?;
     Ok(())
+}
+
+/// Another connection in the middle of a write, which it commits a second from now: well under
+/// the 5 s busy timeout. Join it before the folder is deleted.
+#[cfg(test)]
+pub(crate) fn write_elsewhere(data_dir: &Path) -> std::thread::JoinHandle<()> {
+    let other = open(data_dir).unwrap();
+    other
+        .execute_batch("BEGIN IMMEDIATE; UPDATE hub_meta SET hub_id = hub_id;")
+        .unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        other.execute_batch("COMMIT").unwrap();
+    })
 }
 
 #[cfg(test)]

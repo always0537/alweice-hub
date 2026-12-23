@@ -1054,6 +1054,23 @@ async fn clearing_drops_only_what_ended() {
     assert_eq!(r.events().len(), 1);
 }
 
+#[tokio::test]
+async fn a_write_elsewhere_is_waited_for() {
+    let r = rig();
+    r.add(A, 0, "m1").await;
+    r.set(A, "done", None, Some(1)).await;
+    let writer = crate::store::write_elsewhere(r._dir.path());
+    let cleared = r.transfers.clear().await;
+    writer.join().unwrap();
+    assert_eq!(cleared.unwrap(), [A]);
+
+    r.transfers.plans().put_ready(B, ready(Op::Copy, &[]), NOW);
+    let writer = crate::store::write_elsewhere(r._dir.path());
+    let started = r.transfers.start(B, &HashMap::new(), None).await;
+    writer.join().unwrap();
+    assert_eq!(started.unwrap()["transfer"]["id"], B);
+}
+
 // ---- V16 ----
 
 #[tokio::test(start_paused = true)]

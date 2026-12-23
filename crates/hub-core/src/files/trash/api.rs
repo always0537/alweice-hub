@@ -381,7 +381,7 @@ fn take_rows(
     ids: Option<&[String]>,
 ) -> rusqlite::Result<Vec<PathBuf>> {
     use rusqlite::OptionalExtension;
-    let tx = c.transaction()?;
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let rows: Vec<(String, String)> = match ids {
         None => {
             let mut read = tx.prepare("SELECT id, root FROM trash_items")?;

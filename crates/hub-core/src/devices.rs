@@ -17,7 +17,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch};
 use axum::{Json, Router};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::{Value, json};
 
 use crate::auth::{Auth, cleared_cookie};
@@ -88,7 +88,7 @@ impl AppState {
 /// Deletes the expired sign-ins, as signing in does, and lists the others. The `id_hash`es of
 /// the deleted ones come back too, for their lock records.
 fn live_devices(c: &mut Connection, now: i64) -> rusqlite::Result<(Vec<Device>, Vec<String>)> {
-    let tx = c.transaction()?;
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let expired = tx
         .prepare("SELECT id_hash FROM login_sessions WHERE expires_at <= ?1")?
         .query_map([now], |r| r.get(0))?
@@ -208,7 +208,7 @@ async fn remove(
     let removed = state
         .db
         .call(move |c| {
-            let tx = c.transaction()?;
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let id_hash: Option<String> = tx
                 .query_row(
                     "SELECT id_hash FROM login_sessions WHERE device_id = ?1 AND expires_at > ?2",
