@@ -28,6 +28,7 @@ import {
   dropTab,
   dropTarget,
   partsCovered,
+  refuseDrag,
 } from '../../workspace/tabDrag'
 import {
   activeTab,
@@ -153,10 +154,12 @@ function targetOf(e: DragEvent, id: PartId): Target {
   return side && canSplit(placed.value.parts.get(id)!, side) ? { part: id, side } : { part: id }
 }
 function onDragOver(e: DragEvent, id: PartId) {
-  if (!touchPrimary()) dragTabOver(e, targetOf(e, id))
+  if (touchPrimary()) refuseDrag(e)
+  else dragTabOver(e, targetOf(e, id))
 }
 function onDrop(e: DragEvent, id: PartId) {
-  if (!touchPrimary()) dropTab(e, targetOf(e, id))
+  if (touchPrimary()) refuseDrag(e)
+  else dropTab(e, targetOf(e, id))
 }
 /** Where the tab dragged would be; on a tab bar the bar tells. */
 const dropRect = computed(() => {

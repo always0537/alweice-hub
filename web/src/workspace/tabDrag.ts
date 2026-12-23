@@ -87,12 +87,27 @@ function takes(e: DragEvent, id: PartId): boolean {
   return parts.value.some((p) => p.id === id && p.tabs.some((t) => tabKey(t) === key))
 }
 
+/**
+ * For what is not taken: the browser would leave the Hub to open a file dropped here. Not where it
+ * is typed (an editor, a field): those take files and text by themselves.
+ */
+export function refuseDrag(e: DragEvent): void {
+  const at = e.composedPath()[0]
+  const el = at instanceof Element ? at : at instanceof Node ? at.parentElement : null
+  if (e.defaultPrevented || el?.closest('input, textarea, [contenteditable=true]')) return
+  e.preventDefault()
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'
+}
+
 const isSame = (a: Target | null, b: Target) =>
   a?.part === b.part &&
   ('side' in a ? a.side : a.index) === ('side' in b ? b.side : b.index)
 
 export function dragTabOver(e: DragEvent, to: Target): void {
-  if (!takes(e, to.part)) return
+  if (!takes(e, to.part)) {
+    refuseDrag(e)
+    return
+  }
   e.preventDefault()
   if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
   if (!isSame(target.value, to)) target.value = to
@@ -106,7 +121,10 @@ export function dragTabOut(e: DragEvent, id: PartId): void {
 }
 
 export function dropTab(e: DragEvent, to: Target): void {
-  if (!takes(e, to.part)) return
+  if (!takes(e, to.part)) {
+    refuseDrag(e)
+    return
+  }
   e.preventDefault()
   const key = source.value
   target.value = null

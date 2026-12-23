@@ -21,6 +21,8 @@ import {
   activeTab,
   currentPart,
   layout,
+  moveTab,
+  openFile,
   setTabsStart,
   type Tab,
   tabKey,
@@ -407,10 +409,11 @@ describe('the hooks for other windows (V19)', () => {
   it.each([
     ['no hooks', null],
     ['a no', { accepts: () => false, drop: () => expect.unreachable() }],
-  ])('%s: rows of a file list and anything else are not taken', async (_, hooks) => {
+  ])('%s: a file from the desktop is not taken, nor left to the browser to open', async (_, hooks) => {
     setTabDragHooks(hooks)
     carried = new Carried()
     carried.setData('Files', '')
+    carried.dropEffect = 'copy'
     const before = layout.value
     for (const e of [
       await over('a2', 0.9, 0.5),
@@ -418,11 +421,38 @@ describe('the hooks for other windows (V19)', () => {
       fire(itemOf(S3), 'dragover', carried),
       fire(itemOf(S3), 'drop', carried),
       fire(barOf('a1'), 'dragover', carried),
+      fire(barOf('a1'), 'drop', carried),
     ]) {
-      expect(e.defaultPrevented).toBe(false)
+      expect(e.defaultPrevented).toBe(true)
     }
+    expect(carried.dropEffect).toBe('none')
     expect(marks()).toEqual([])
     expect(layout.value).toBe(before)
+
+    // Over the layer for a tab of another window too.
+    coverParts(true)
+    await settle()
+    expect((await over('a2', 0.5, 0.5)).defaultPrevented).toBe(true)
+  })
+
+  it('what is dragged into a field or an editor is left to it', async () => {
+    fakeFile('/w/a.txt', 'one')
+    openFile('local', '/w/a.txt')
+    moveTab(tabKey(file('/w/a.txt')), { part: 'a2', side: 'bottom' })
+    await settle()
+    const editor = all('text-editor')[0]!.shadowRoot!.querySelector('.cm-content')!
+    for (const type of ['Files', 'text/plain']) {
+      carried = new Carried()
+      carried.setData(type, '')
+      carried.dropEffect = 'copy'
+      for (const el of [all('chat-input')[0]!, editor]) {
+        const e = new MouseEvent('dragover', { bubbles: true, cancelable: true, composed: true })
+        Object.defineProperty(e, 'dataTransfer', { value: carried })
+        el.dispatchEvent(e)
+        expect(e.defaultPrevented).toBe(false)
+      }
+      expect(carried.dropEffect).toBe('copy')
+    }
   })
 
   it("a tab's menu is asked for with the mouse and the keyboard", () => {
@@ -461,7 +491,8 @@ describe('a phone or a tablet (V20)', () => {
     await start(part('a1', S1, S2))
     await startDrag(S1)
     expect(covers()).toEqual([])
-    expect((await over('a1', 0.9, 0.5)).defaultPrevented).toBe(false)
+    await over('a1', 0.9, 0.5)
+    expect(carried.dropEffect).toBe('none')
     await drop('a1', 0.9, 0.5)
     expect(boxes()).toEqual(['a1'])
     expect(marks()).toEqual([])
@@ -473,8 +504,11 @@ describe('a phone or a tablet (V20)', () => {
     coverParts(true)
     await settle()
     expect(covers()).toEqual([])
-    expect(fire(itemOf(S2), 'dragover', new Carried()).defaultPrevented).toBe(false)
-    fire(itemOf(S2), 'drop', new Carried())
+    carried = new Carried()
+    fire(itemOf(S2), 'dragover', carried)
+    expect(carried.dropEffect).toBe('none')
+    expect(dropTarget.value).toBeNull()
+    fire(itemOf(S2), 'drop', carried)
 
     const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
     buttonOf(S1).dispatchEvent(menu)
