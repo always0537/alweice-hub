@@ -951,7 +951,7 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
 name = "hub-agent"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "async-trait",
  "hub-http",
@@ -968,7 +968,7 @@ dependencies = [
 
 [[package]]
 name = "hub-cli"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "clap",
  "flate2",
@@ -988,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "hub-client"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -1004,7 +1004,7 @@ dependencies = [
 
 [[package]]
 name = "hub-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "hub-http"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "rustls",
  "ureq",
@@ -1052,7 +1052,7 @@ dependencies = [
 
 [[package]]
 name = "hub-platform"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -1063,7 +1063,7 @@ dependencies = [
 
 [[package]]
 name = "hub-ssh"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "base64 0.22.1",
  "hub-client",
@@ -2796,7 +2796,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
