@@ -2,7 +2,8 @@
 // its windows kept of themselves: its main window's tabs are where a new main window starts, while
 // there is no other one. Its detached windows open again once this one is signed in and unlocked,
 // also when it was only loaded again: those still open are left alone. One the browser blocks is
-// `waiting` in its record, with its tabs, and is tried again the next time the page is loaded.
+// `waiting` in its record, with its tabs, and is tried again the next time the page is loaded; a tab
+// of it that is opened somewhere else meanwhile is no longer its own.
 import {
   effectScope,
   type EffectScope,
@@ -32,6 +33,7 @@ import {
   dropGroup,
   dropRecord,
   groupRecords,
+  onRecords,
   putRecord,
   readRecord,
   recordsKept,
@@ -126,6 +128,21 @@ const blocked = ref(0)
 /** How many windows are waiting for the browser to let them open; 0 until that was tried. */
 export const blockedWindows: Readonly<Ref<number>> = readonly(blocked)
 
+const keysOf = (list: readonly Tab[]) => list.map((t) => sameKey(tabKey(t)))
+
+/**
+ * Takes the tabs this window or an open one of its group has out of the windows waiting. Only the
+ * main window does: two that write the same record would undo what the other one did.
+ */
+function dropOpened(): void {
+  if (!me.value?.main || signedOut()) return
+  const others = [...groupRecords()].filter(([id]) => id !== 'main')
+  const open = others.flatMap(([, record]) => (record.waiting ? [] : keysOf(tabsOf(record))))
+  const elsewhere = new Set([...keysOf(tabs.value), ...open])
+  for (const [id, record] of others) if (record.waiting) takeOut(id, record, elsewhere)
+  countBlocked()
+}
+
 function countBlocked(): void {
   const waiting = [...groupRecords().values()].filter((r) => r.waiting)
   blocked.value = due === null ? waiting.length : 0
@@ -187,7 +204,7 @@ export async function reopenWindows(): Promise<void> {
   if (!ready()) return
   due = null
   // One place in a group has a tab: what the address opened here, or what was opened since.
-  const here = new Set(tabs.value.map((t) => sameKey(tabKey(t))))
+  const here = new Set(keysOf(tabs.value))
   ids.forEach((id, i) => {
     const kept = answers[i] ? null : readRecord(id)
     const record = kept && takeOut(id, kept, here)
@@ -228,6 +245,8 @@ export async function startRestore(): Promise<void> {
       },
       { immediate: true, flush: 'sync' },
     )
+    watch(() => keysOf(tabs.value).join('\u0001'), dropOpened, { immediate: true })
+    onScopeDispose(onRecords(dropOpened))
     // Back from another site the browser may show the page as it was, without loading it.
     let left: number | null = null
     const leave = () => (left = Date.now())

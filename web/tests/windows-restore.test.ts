@@ -459,6 +459,49 @@ describe('the browser blocks them (V12)', () => {
   })
 })
 
+describe('a tab of a window that waits, opened somewhere else (V13)', () => {
+  const FILE = file('C:\\Work\\a.txt')
+  async function blocked(): Promise<Win> {
+    put(ID, [S2, FILE])
+    put(OTHER, [S3])
+    const w = await openWindow({ name: `alweice.${G}.main`, path: '/sessions/S1' }, false)
+    w.ctx.open.mockImplementation(() => null)
+    await wait(200 + ASKED)
+    expect(w.blockedWindows.value).toBe(2)
+    return w
+  }
+
+  it('in the main window goes from it; without any left it no longer waits', async () => {
+    const w = await blocked()
+    w.machinesState.localOs = 'windows'
+    await w.go(() => w.openSession('local', 'S4'))
+    expect(tabsKept(ID)).toEqual([S2, FILE])
+    await w.go(() => w.insertTab(file('c:/work/A.TXT'), null))
+    expect(kept(ID)).toMatchObject({ waiting: true, layout: layoutOf(S2) })
+    expect(w.blockedWindows.value).toBe(2)
+    await w.go(() => w.openSession('local', 'S3'))
+    expect(kept(OTHER)).toBeNull()
+    expect(w.blockedWindows.value).toBe(1)
+    await w.go(() => w.openSession('local', 'S2'))
+    expect(kept(ID)).toBeNull()
+    expect(w.blockedWindows.value).toBe(0)
+  })
+
+  it('in another detached window does the same, but not in another group', async () => {
+    const w = await blocked()
+    await openWindow({ name: `alweice.${H}.${'d'.repeat(32)}`, path: '/sessions/S2' })
+    expect(tabsKept(ID)).toEqual([S2, FILE])
+    const third = { name: `alweice.${G}.${'d'.repeat(32)}`, opener: w.ref, path: '/sessions/S2' }
+    const one = await openWindow(third)
+    expect(tabsKept(ID)).toEqual([FILE])
+    expect(kept(ID)!.waiting).toBe(true)
+    expect(w.blockedWindows.value).toBe(2)
+    await one.go(() => one.openSession('local', 'S3'))
+    expect(kept(OTHER)).toBeNull()
+    expect(w.blockedWindows.value).toBe(1)
+  })
+})
+
 describe("the address's file (V22, V23)", () => {
   const PATH = '/w/a.txt'
   const found = { status: 200, body: { machine: 'local', path: PATH } }
