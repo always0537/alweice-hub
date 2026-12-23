@@ -31,7 +31,9 @@ let settle!: () => void
 export const settled = new Promise<void>((resolve) => (settle = resolve))
 
 const PREFIX = 'alweice.'
-const asText = ({ group, id }: Me) => `${group}.${id}`
+const asText = ({ group, id }: Pick<Me, 'group' | 'id'>) => `${group}.${id}`
+/** The `window.name` of a window. */
+export const nameOf = (which: Pick<Me, 'group' | 'id'>): string => PREFIX + asText(which)
 
 /** `<group>.<id>`; `null` for anything else, as a name another site left. */
 function asMe(text: string): Me | null {
@@ -56,7 +58,9 @@ function keptBy(): string | 'old' | null {
 
 function be(next: Me): void {
   mine.value = next
-  window.name = PREFIX + asText(next)
+  window.name = nameOf(next)
+  // For the windows opened from this one; a detached one puts there the one it finds (life.ts).
+  if (next.main) window.__hubMain = window
 }
 
 const newMain = (): Me => ({ group: randomId(), id: 'main', main: true })

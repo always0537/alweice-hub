@@ -160,9 +160,15 @@ export function forgetWindows(): void {
   vi.useRealTimers()
 }
 
+// Not one of the fake timers: the body of an answer is read by it.
+const { setImmediate } = globalThis as unknown as { setImmediate(fn: () => void): void }
+
 /** Lets what is under way arrive without moving the clock. */
 export async function arrive(): Promise<void> {
-  for (let i = 0; i < 15; i++) await vi.advanceTimersByTimeAsync(0)
+  for (let i = 0; i < 10; i++) {
+    await vi.advanceTimersByTimeAsync(0)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  }
 }
 export async function wait(ms: number): Promise<void> {
   await vi.advanceTimersByTimeAsync(ms)
@@ -252,12 +258,14 @@ async function load(c: Ctx, { path = '/', signedIn = true, setup }: Opening) {
   const run = <T>(fn: () => T): T => context.run(c, fn)
   return run(async () => {
     const identity = await import('../src/windows/me')
+    const life = await import('../src/windows/life')
     const messages = await import('../src/windows/messages')
     const records = await import('../src/windows/records')
     const tabs = await import('../src/workspace/tabs')
     const machines = await import('../src/machines')
     const drafts = await import('../src/files/edit/drafts')
     const { session } = await import('../src/session')
+    const { lockState } = await import('../src/lock')
     const { makeRouter } = await import('../src/router')
     session.phase = 'ready'
     session.signedIn = signedIn
@@ -272,6 +280,7 @@ async function load(c: Ctx, { path = '/', signedIn = true, setup }: Opening) {
       scope.run(() => tabs.startTabs(router))
       setup?.(tabs)
       void records.startRecords()
+      void life.startLife()
     })
     await arrive()
 
@@ -282,6 +291,7 @@ async function load(c: Ctx, { path = '/', signedIn = true, setup }: Opening) {
       scope.stop()
       messages.stopMessages()
       records.stopRecords()
+      life.stopLife()
       drafts.resetDrafts()
     }
     const page = { stop }
@@ -296,6 +306,8 @@ async function load(c: Ctx, { path = '/', signedIn = true, setup }: Opening) {
       ...identity,
       ...messages,
       ...records,
+      ...life,
+      lockState,
       machinesState: machines.machinesState,
       ...tabs,
       startEdits: drafts.startEdits,

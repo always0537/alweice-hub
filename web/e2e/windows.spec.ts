@@ -48,3 +48,39 @@ test('another main window starts without tabs, and each keeps its own', async ({
   await second.reload()
   await expect(tabsOf(second)).toHaveText(['Gamma'])
 })
+
+/** What the Hub will do for "Open in new window": a detached window of `page`'s group. */
+async function detach(page: Page, id: string): Promise<Page> {
+  const popup = page.waitForEvent('popup')
+  await page.evaluate((id) => {
+    const group = window.name.split('.')[1]
+    window.open(location.pathname, `alweice.${group}.${id}`, 'popup')
+  }, id)
+  const opened = await popup
+  await expect(tabsOf(opened)).toHaveText(['Gamma'])
+  return opened
+}
+
+test('detached windows close with their main window, not when it loads again', async ({ page }) => {
+  await mainWindow(page)
+  const [one, two, three] = [
+    await detach(page, '1'.repeat(32)),
+    await detach(page, '2'.repeat(32)),
+    await detach(page, '3'.repeat(32)),
+  ]
+  await page.reload()
+  await expect(tabsOf(page)).toHaveText(['Alpha', 'Beta', 'Gamma'])
+  // That nothing closes shows only by waiting, and a real browser's clock cannot be moved: longer
+  // than a detached window takes to notice (life.ts).
+  await page.waitForTimeout(5000)
+  expect([one, two, three].map((w) => w.isClosed())).toEqual([false, false, false])
+
+  await three.close()
+  // A detached window that loaded again still knows its main window.
+  await two.reload()
+  await expect(tabsOf(two)).toHaveText(['Gamma'])
+  await expect(tabsOf(one)).toHaveText(['Gamma'])
+
+  await page.close()
+  await expect.poll(() => [one, two].map((w) => w.isClosed()), { timeout: 5000 }).toEqual([true, true])
+})

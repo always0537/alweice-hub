@@ -11,6 +11,7 @@ import { startSeenReporter } from './sessions'
 import { registerServiceWorker, startSwBridge } from './swBridge'
 import { texts } from './texts'
 import { initTheme } from './theme'
+import { startLife } from './windows/life'
 import { decideMe } from './windows/me'
 import { startRecords } from './windows/records'
 import './style.css'
@@ -27,4 +28,5 @@ startLockWatch()
 void mayMount.then(() => {
   createApp(App).use(router).mount('#app')
   void startRecords()
+  void startLife()
 })
