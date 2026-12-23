@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use common::quota::write_email;
 use common::{JSON, Resp, TestCore, files_under};
-use hub_platform::testing::write_fake_cli;
+use hub_platform::testing::{write_failing_cli, write_fake_cli};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -197,13 +197,6 @@ fn add_errors() {
         "DIR_NOT_FOUND",
         &format!("Folder not found: {}", path_text(&missing)),
     );
-    // agy's default folder does not exist in this home.
-    assert_error(
-        &add(&c, "agy", None, "x"),
-        400,
-        "DIR_NOT_FOUND",
-        &format!("Folder not found: {}", path_text(&c.home().join(".gemini"))),
-    );
     added(&c, "claude", None, "Work");
     assert_error(
         &add(&c, "claude", None, "other"),
@@ -226,6 +219,25 @@ fn add_errors() {
         "An agent named \"work\" already exists.",
     );
     assert_eq!(names(&c), ["Work"]);
+}
+
+#[test]
+fn a_default_folder_need_not_exist() {
+    let c = TestCore::start(&[]);
+    c.set_password(PASSWORD);
+    for (kind, folder) in [
+        ("claude", ".claude"),
+        ("agy", ".gemini"),
+        ("codex", ".codex"),
+    ] {
+        write_failing_cli(&c.bin(), kind, "Error: not signed in", 1).unwrap();
+        let a = added(&c, kind, None, kind);
+        assert_eq!(a["status"], "not_signed_in", "{kind}");
+        assert_eq!(a["isDefaultDir"], true, "{kind}");
+        let folder = c.home().join(folder);
+        assert_eq!(a["dirPath"], path_text(&folder));
+        assert!(!folder.exists(), "{kind}");
+    }
 }
 
 #[test]

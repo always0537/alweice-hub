@@ -73,8 +73,10 @@ pub trait AgentKind: Send + Sync {
 pub enum Status {
     /// The CLI is on PATH, the folder exists and the account is signed in.
     Ok,
+    /// Also when the default folder does not exist: the CLI makes it when it first runs.
     NotSignedIn,
     CliNotFound,
+    /// A folder other than the default does not exist.
     DirMissing,
 }
 
@@ -110,7 +112,7 @@ pub fn dir_path(kind: &dyn AgentKind, home: &Path, dir: Option<&Path>) -> PathBu
     dir.map_or_else(|| kind.default_dir(home), Path::to_path_buf)
 }
 
-/// Checks in order: CLI on PATH, folder exists, signed in.
+/// Checks in order: CLI on PATH, folder exists, signed in. Blocks like [`AgentKind::signed_in`].
 pub fn status(kind: &dyn AgentKind, env: &AgentEnv, dir: Option<&Path>) -> Status {
     status_with_cli(kind, env, dir, env.find_cli(kind).is_some())
 }
@@ -125,7 +127,11 @@ pub fn status_with_cli(
     if !cli_found {
         Status::CliNotFound
     } else if !dir_path(kind, &env.home, dir).is_dir() {
-        Status::DirMissing
+        if dir.is_some() {
+            Status::DirMissing
+        } else {
+            Status::NotSignedIn
+        }
     } else if !kind.signed_in(env, dir) {
         Status::NotSignedIn
     } else {

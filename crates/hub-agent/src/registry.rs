@@ -168,15 +168,16 @@ pub struct Prepared {
     name_key: String,
 }
 
-/// Checks, in this order: kind, name, folder (absolute, allowed for the kind, exists). Looks at
-/// the file system, not the database.
+/// Checks, in this order: kind, name, folder (absolute, allowed for the kind, exists). The
+/// default folder need not exist: the CLI makes it when it first runs. Looks at the file system,
+/// not the database.
 pub fn prepare(env: &AgentEnv, new: NewAgent) -> Result<Prepared, AgentError> {
     let kind =
         adapters::find(new.kind).ok_or_else(|| AgentError::UnknownKind(new.kind.to_string()))?;
     let name = clean_name(new.name)?;
     let dir = resolve_dir(kind, &env.home, new.dir)?;
     let path = dir_path(kind, &env.home, dir.as_deref());
-    if !path.is_dir() {
+    if dir.is_some() && !path.is_dir() {
         return Err(AgentError::DirNotFound(path.display().to_string()));
     }
     Ok(Prepared {

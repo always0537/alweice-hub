@@ -138,18 +138,26 @@ fn checks_come_in_order() {
         s.add("agy", Some("~/elsewhere"), "x"),
         Err(AgentError::DirNotSupported("Antigravity CLI".into()))
     );
-    // agy's default folder (~/.gemini) does not exist here.
-    let gemini = s.home.path().join(".gemini");
-    assert_eq!(
-        s.add("agy", None, "x"),
-        Err(AgentError::DirNotFound(gemini.display().to_string()))
-    );
     let file = s.home.path().join(".claude-file");
     fs::write(&file, "").unwrap();
     assert_eq!(
         s.add("claude", Some(&file.display().to_string()), "x"),
         Err(AgentError::DirNotFound(file.display().to_string()))
     );
+    // A default folder (~/.gemini here) need not exist, and is not made.
+    let gemini = s.home.path().join(".gemini");
+    assert!(
+        prepare(
+            &s.env(),
+            NewAgent {
+                kind: "agy",
+                dir: None,
+                name: "x"
+            }
+        )
+        .is_ok()
+    );
+    assert!(!gemini.exists());
     s.add("claude", None, "work").unwrap();
     // Same folder and same name: the folder is reported.
     let default = s.home.path().join(".claude").display().to_string();

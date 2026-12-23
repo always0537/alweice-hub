@@ -183,7 +183,8 @@ fn status_order() {
     assert_eq!(status(claude(), &env, None), Status::CliNotFound);
     assert_eq!(status(claude(), &env, Some(&other)), Status::CliNotFound);
     m.install("claude", "1.0.0");
-    assert_eq!(status(claude(), &env, None), Status::DirMissing);
+    // Only a folder someone chose can be missing.
+    assert_eq!(status(claude(), &env, None), Status::NotSignedIn);
     assert_eq!(status(claude(), &env, Some(&other)), Status::DirMissing);
     fs::create_dir(&other).unwrap();
     fs::create_dir(m.home.path().join(".claude")).unwrap();
