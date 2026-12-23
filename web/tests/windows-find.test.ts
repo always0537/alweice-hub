@@ -3,7 +3,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ToolItem } from '../src/api'
 import { resetKeepalive } from '../src/files/edit/api'
+import { openFolderLink } from '../src/files/extraPanes'
 import { fileTabEntry } from '../src/files/fileTabs'
+import { panes } from '../src/files/panes'
 import { resetPathLinks } from '../src/files/pathLinks'
 import { putRecord } from '../src/windows/records'
 import { openRightPanel } from '../src/workspace/layout'
@@ -448,6 +450,74 @@ describe('everything that opens a tab, in the app', () => {
       { v: 1, type: 'show', group: app.G, to: app.OTHER, tab: line ? { ...tab, line } : tab, line },
     ])
     expect(tabs.value.map(tabKey)).not.toContain(tabKey(tab))
+  })
+
+  describe('a folder link', () => {
+    afterEach(() => {
+      panes.extra = []
+    })
+    const roots = () => panes.extra.map((p) => p.location?.root)
+    const storedPanes = () =>
+      [localStorage, sessionStorage].flatMap((s) =>
+        Object.keys(s).filter((k) => /^alweice-hub-(right-panel|panel|panes)/.test(k)),
+      )
+
+    it('in a detached window: the main one comes to the front and is told (V10)', async () => {
+      await app.inWindow(app.ID, part('a1', S(1)), part('a2', S(2)))
+      const front = vi.fn()
+      app.open.mockImplementation(() => ({ location: { href: 'http://hub/' }, focus: front }))
+      openFolderLink('local', '/w/docs')
+      await app.wait(200)
+      expect(app.open.mock.calls).toEqual([['', `alweice.${app.G}.main`]])
+      expect(front).toHaveBeenCalledTimes(1)
+      expect(app.saidOf('folder')).toEqual([
+        { v: 1, type: 'folder', group: app.G, machine: 'local', path: '/w/docs' },
+      ])
+      expect(roots()).toEqual([])
+      expect(storedPanes()).toEqual([])
+    })
+
+    it.each([
+      ['there, but not found by its name: it is told all the same', true, 1],
+      ['gone: nothing happens', false, 0],
+    ])('the main window is %s (V21)', async (_, answers, told) => {
+      await app.inWindow(app.ID, part('a1', S(1)), part('a2', S(2)))
+      if (answers) app.othersAnswer()
+      openFolderLink('local', '/w/docs')
+      await app.wait(200)
+      await app.wait(200)
+      expect(app.saidOf('folder')).toHaveLength(told)
+      expect(roots()).toEqual([])
+    })
+
+    it('the main window shows it in a list of its own (V10)', async () => {
+      await app.inWindow('main', part('a1', S(1)), part('a2', S(2)))
+      await app.say('folder', { machine: 'local', path: '/w/docs' })
+      expect(roots()).toEqual(['/w/docs'])
+      expect(wrapper.findAll('[data-test=file-pane]')).toHaveLength(2)
+    })
+
+    it('what is no such message, or for another window, changes nothing (V17)', async () => {
+      await app.inWindow('main', part('a1', S(1)), part('a2', S(2)))
+      const good = { machine: 'local', path: '/w/docs' }
+      for (const more of [
+        { machine: 1 },
+        { path: undefined },
+        { v: 2 },
+        { group: app.OTHER },
+        { to: app.ID },
+      ]) {
+        await app.say('folder', { ...good, ...more })
+      }
+      expect(roots()).toEqual([])
+    })
+
+    it('is none of the business of another detached window', async () => {
+      await app.inWindow(app.ID, part('a1', S(1)), part('a2', S(2)))
+      await app.say('folder', { machine: 'local', path: '/w/docs' })
+      expect(roots()).toEqual([])
+      expect(app.open).not.toHaveBeenCalled()
+    })
   })
 
   it('a file shown at a line is scrolled to it (V2)', async () => {

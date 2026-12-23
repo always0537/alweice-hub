@@ -2,8 +2,9 @@
 // for in another one, its window comes to the front and shows it. That takes a click, so a tab an
 // address asks for is brought here instead, with what is unsaved of it: opened here first, it would
 // be without that. Where a tab is says the record of its window (ADR-42-3), which may be out of
-// date.
+// date. A folder is always shown by the main window, the only one with file lists (decision 4).
 import { effectScope, type EffectScope, onScopeDispose } from 'vue'
+import { openFolderLink } from '../files/extraPanes'
 import { asTab, partsIn } from '../workspace/parts'
 import {
   insertTab,
@@ -66,6 +67,11 @@ function onShow({ tab: sent, line }: Message): void {
   else insertTab(tab.kind === 'file' && at !== undefined ? { ...tab, line: at } : tab, null)
 }
 
+function onFolder({ machine, path }: Message): void {
+  if (!me.value?.main || signedOut()) return
+  if (typeof machine === 'string' && typeof path === 'string') openFolderLink(machine, path)
+}
+
 let scope: EffectScope | null = null
 
 /** To be called before `startTabs`, which looks at the address of the page. */
@@ -81,6 +87,7 @@ export async function startFind(): Promise<void> {
   await settled
   scope?.run(() => {
     onScopeDispose(onMessage('show', onShow))
+    onScopeDispose(onMessage('folder', onFolder))
   })
 }
 

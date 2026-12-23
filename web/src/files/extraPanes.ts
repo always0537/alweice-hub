@@ -3,6 +3,9 @@
 // one list at a time (`activePane`). What is the same for every list is in panes.ts.
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import type { MachineId } from '../api'
+import { detached } from '../windows/me'
+import { isOpen, post } from '../windows/messages'
+import { bringToFront } from '../windows/open'
 import {
   clampWidth,
   narrowScreen,
@@ -114,9 +117,14 @@ function flash(id: PaneId): void {
 
 /**
  * Shows folder `path` of machine `m`, from a link, in a list of its own: the one added that has it
- * as its root, else a new one. The main list stays where it is, and so does the focus.
+ * as its root, else a new one. The main list stays where it is, and so does the focus. A detached
+ * window has no lists: the main one comes to the front and shows it. To be called in a click there.
  */
 export function openFolderLink(m: MachineId, path: string): void {
+  if (detached.value) {
+    void openInMain(m, path)
+    return
+  }
   const key = pathKey(m, path)
   const there = panes.extra.find(
     ({ location: loc }) => loc?.machine === m && pathKey(m, loc.root) === key,
@@ -130,6 +138,12 @@ export function openFolderLink(m: MachineId, path: string): void {
   openRightPanel()
   void showPane(there.id)
   flash(there.id)
+}
+
+async function openInMain(machine: MachineId, path: string): Promise<void> {
+  // Not found by its name, it may still be there: then only it does not come to the front.
+  if (!(await bringToFront('main')) && !(await isOpen('main'))) return
+  post('folder', { machine, path })
 }
 
 /** Puts back the lists kept, in place of any there, the one at `active` current. */
