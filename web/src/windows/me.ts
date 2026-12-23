@@ -11,10 +11,11 @@
 // does without `decideMe` (tests that mount only App); then nothing in this folder does anything.
 import { computed, readonly, shallowRef, type Ref } from 'vue'
 import { touchPrimary } from '../touch'
-import { renameWindow, setTabsStart, TABS_KEY } from '../workspace/tabs'
+import { type Layout, renameWindow, setTabsStart, TABS_KEY, takeTabsLast } from '../workspace/tabs'
 import { randomId } from './ask'
 import { isTaken, loadedNow, otherMains, startMessages } from './messages'
 import { dropRecord, readRecord } from './records'
+import { findLastGroup } from './restore'
 
 /** The id of a main window is `main`. */
 export interface Me {
@@ -69,16 +70,19 @@ function be(next: Me): void {
 const newMain = (): Me => ({ group: randomId(), id: 'main', main: true })
 
 let left: number | null = null
-/** When this window's page was left the last time, as its record said when this one was loaded. */
+/**
+ * When this window's page was left the last time, as its record said when this one was loaded; for a
+ * new main window that goes on with a group, when that one's main window was.
+ */
 export const leftBefore = (): number | null => left
 
 /**
  * Before the router is made, and only once: which window this is, and where its tabs start. The
  * identity is there when this returns; App is to be mounted once the promise settles, which waits
- * only for a new main window: it starts without tabs while there is another main window. Never
- * rejects.
+ * only for a new main window: it starts without tabs while there is another main window, and else
+ * goes on with the group closed last (restore.ts). `path` is the address's. Never rejects.
  */
-export async function decideMe(): Promise<void> {
+export async function decideMe(path = location.pathname): Promise<void> {
   if (touchPrimary()) {
     settle()
     return
@@ -91,8 +95,13 @@ export async function decideMe(): Promise<void> {
   startMessages()
   if (found === null) {
     // Tabs an older Hub kept are this window's own: it is no new one.
-    const empty = keeper !== 'old' && (await otherMains(loadedNow()))
-    setTabsStart(empty ? { window: self, layout: null } : { window: self })
+    if (keeper === 'old') setTabsStart({ window: self })
+    else {
+      const startLast = findLastGroup(path)
+      let layout: Layout | null = null
+      if (!(await otherMains(loadedNow()))) layout = (await startLast(join)) ?? takeTabsLast()
+      setTabsStart({ window: asText(me.value!), layout })
+    }
     settle()
     return
   }
@@ -106,6 +115,12 @@ export async function decideMe(): Promise<void> {
     if (taken) becomeMain(false)
     settle()
   })
+}
+
+/** This new main window is the one of `group`; it wrote no record in its own yet. */
+function join(group: string): void {
+  be({ group, id: 'main', main: true })
+  left = readRecord('main')?.left ?? null
 }
 
 /**

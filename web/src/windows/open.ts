@@ -1,6 +1,7 @@
 // Opening a detached window, and bringing a window of this group to the front (PRD-42 I8). Both go
 // by the window's name: `opener.focus()` brings nothing to the front (ADR-42-4). Called in a click,
-// or right after one: the browser blocks a window opened at any other time.
+// or right after one: the browser blocks a window opened at any other time, unless the user lets
+// this site open them.
 import { randomId } from './ask'
 import { me, nameOf } from './me'
 import { isOpen } from './messages'
@@ -9,13 +10,17 @@ import { dropRecord, putRecord, type WindowRecord } from './records'
 /** How far from this window's corner a window without a place of its own opens. */
 const OFFSET = 30
 
+/** Where a window of this size opens that has no place of its own. */
+export const besideThis = ({ width, height }: { width: number; height: number }) => ({
+  x: window.screenX + OFFSET,
+  y: window.screenY + OFFSET,
+  width,
+  height,
+})
+
 function featuresOf(bounds: WindowRecord['bounds']): string {
-  const { x, y, width, height } = bounds ?? {
-    x: window.screenX + OFFSET,
-    y: window.screenY + OFFSET,
-    width: window.innerWidth,
-    height: window.innerHeight,
-  }
+  const { x, y, width, height } =
+    bounds ?? besideThis({ width: window.innerWidth, height: window.innerHeight })
   return `popup,left=${x},top=${y},width=${width},height=${height}`
 }
 

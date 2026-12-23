@@ -3,7 +3,7 @@
 // `localStorage` and the BroadcastChannels are shared. Which window's these are at any moment
 // goes by whose code runs (`AsyncLocalStorage`), also after a timer or an `await`.
 import { vi } from 'vitest'
-import { effectScope } from 'vue'
+import { effectScope, watch } from 'vue'
 import { createMemoryHistory } from 'vue-router'
 import { FakeBroadcastChannel, sessionOf } from './harness'
 import type { Layout, PartBox } from '../src/workspace/parts'
@@ -274,6 +274,8 @@ async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves
     const moves = await import('../src/windows/move')
     const opening = await import('../src/windows/open')
     const records = await import('../src/windows/records')
+    const restore = await import('../src/windows/restore')
+    const screens = await import('../src/windows/screens')
     const tabs = await import('../src/workspace/tabs')
     const machines = await import('../src/machines')
     const api = await import('../src/api')
@@ -293,7 +295,7 @@ async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves
 
     let stopped = false
     // As main.ts does.
-    void identity.decideMe().then(() => {
+    void identity.decideMe(router.currentRoute.value.path).then(() => {
       if (stopped) return
       scope.run(() => tabs.startTabs(router))
       setup?.(tabs)
@@ -301,6 +303,10 @@ async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves
       void records.startRecords()
       void life.startLife()
       if (moving) void moves.startMoves()
+      void screens.startScreens()
+      void restore.startRestore()
+      // As App does.
+      scope.run(() => watch(life.ready, (is) => is && void restore.reopenWindows()))
     })
     await arrive()
 
@@ -313,6 +319,8 @@ async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves
       records.stopRecords()
       life.stopLife()
       moves.stopMoves()
+      screens.stopScreens()
+      restore.stopRestore()
       edits.resetEdits()
       events.stopEvents()
       drafts.resetDrafts()
@@ -327,6 +335,7 @@ async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves
     }
     return {
       ...identity,
+      blockedWindows: restore.blockedWindows,
       ...messages,
       ...records,
       ...life,

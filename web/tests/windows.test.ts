@@ -124,8 +124,8 @@ describe('a window that was duplicated', () => {
     expect(guard).not.toHaveBeenCalled()
     expect(one.self).toBe(self)
     expect(one.storage).toEqual(storage)
-    // The tabs of the other one are still those a new window starts from.
-    expect(last().tabs).toEqual([conversation('S1'), conversation('S2')])
+    // The record of the other one is still what the group comes back from.
+    expect(one.record.layout).toEqual(one.layout.value)
 
     const again = await two.reload()
     expect(again.self).toBe(two.self)
@@ -348,13 +348,13 @@ describe('a new main window', () => {
     const three = await openWindow({ path: '/sessions/S3' })
     expect(three.shown).toEqual(['S3'])
     expect(one.shown).toEqual(['S1', 'S2'])
-    // Nothing opened in them yet: a new one starts from the tabs of the first all the same.
-    expect(last().tabs).toEqual([conversation('S1'), conversation('S2')])
+    // Only phones and tablets keep the tabs changed last.
+    expect(last()).toBeNull()
 
     expect((await two.reload()).shown).toEqual([])
   })
 
-  it('starts from the tabs changed last once there is none, detached ones aside', async () => {
+  it('goes on with the group closed last once there is none, detached ones aside', async () => {
     const one = await openWindow()
     await opened(one, 'S1', 'S2')
     await openWindow({ name: `alweice.${G}.${ID}`, path: '/sessions/S1' })

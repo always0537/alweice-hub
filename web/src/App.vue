@@ -19,6 +19,7 @@ import LocalUpdating from './components/LocalUpdating.vue'
 import LockScreen from './components/LockScreen.vue'
 import PasskeyUnlock from './components/PasskeyUnlock.vue'
 import Sidebar from './components/sidebar/Sidebar.vue'
+import BlockedWindows from './components/workspace/BlockedWindows.vue'
 import NarrowBar from './components/workspace/NarrowBar.vue'
 import PartsView from './components/workspace/PartsView.vue'
 import RightPanel from './components/workspace/RightPanel.vue'
@@ -48,6 +49,7 @@ import { loadState } from './state'
 import { texts } from './texts'
 import { closeDialog, setDrawer, setRightDrawer, ui } from './ui'
 import { detached } from './windows/me'
+import { reopenWindows } from './windows/restore'
 import { focusContent } from './workspace/layout'
 import { startSides } from './workspace/sides'
 import {
@@ -145,6 +147,7 @@ watch(
     // First, and so before a file's tab is mounted: a file opened from now on waits for its draft.
     void startEdits()
     void connectAgain()
+    void reopenWindows()
     startConversationCache()
     useCommands()
       .load({ quiet: true })
@@ -202,6 +205,7 @@ onMounted(async () => {
       >
         {{ texts.connectionLost }}
       </p>
+      <BlockedWindows v-if="sides" />
       <!-- Only on a narrow screen, where the parts have no tab bars; a detached window has those,
            however narrow it is. -->
       <NarrowBar v-if="sides" />

@@ -33,8 +33,9 @@
 // file knows nothing of other windows, and without the two nothing is waited for.
 //
 // Each browser window keeps its own parts (sessionStorage, so loading the page again restores
-// them); its tabs are also written to localStorage on every change, where a new window starts
-// from, all in one part, going to the tab that was current there. Signing out forgets both.
+// them). On phones and tablets its tabs are also written to localStorage on every change, where a
+// new window starts from, all in one part, going to the tab that was current there; elsewhere a new
+// window is told what it starts from (`setTabsStart`). Signing out forgets both.
 import {
   computed,
   type ComputedRef,
@@ -197,6 +198,8 @@ export const steppingOver: Readonly<Ref<boolean>> = stepping
 
 /** A file address being opened: its code being read, or a code that no longer works. */
 export const fileLinkState = reactive({ state: 'none' as 'none' | 'resolving' | 'gone' })
+/** The address is a file's, whatever became of it. */
+export const onFileAddress = (): boolean => typeof lastRoute?.params.code === 'string'
 // The codes learnt, both ways: by a file tab's key, and what each code is.
 const codeOfTab = new Map<string, string>()
 const fileOfCode = new Map<string, { machine: MachineId; path: string }>()
@@ -825,14 +828,11 @@ const ready = () => session.phase === 'ready' && session.signedIn && !lockState.
 
 type Start = { window: string; layout?: Layout | null }
 let start: Start = { window: '' }
-/** The parts this window was given in place of its own: not written as the ones changed last. */
-let given: Layout | null = null
-
 /**
  * Before App is mounted: `window` is who writes what is kept, as a window opened from another
  * starts with a copy of that one's. `layout`: what the window starts from, going to its current tab
- * when the address is `/`; `null`: without tabs; left out: from what it kept itself, else from the
- * tabs of the window changed last.
+ * when the address is `/`; `null`: without tabs; left out: from what it kept itself. Not called, on
+ * phones and tablets: from what it kept itself, else from the tabs of the window changed last.
  */
 export function setTabsStart(s: Start): void {
   start = s
@@ -855,7 +855,6 @@ export function renameWindow(window: string, keep: boolean): void {
     // So the address is looked at again, as that of a page just loaded.
     lastRoute = null
     if (router !== null) sync(router)
-    given = state.value
   }
   if (router !== null && !signedOut()) write()
 }
@@ -885,12 +884,26 @@ function readSaved(storage: () => Storage, key: string): Layout | null {
   return fields.v === 2 && fields.window === start.window ? readLayout(fields.layout) : null
 }
 
+/**
+ * The tabs of the window changed last, which are forgotten with that: a computer has them only from
+ * a Hub that kept no groups of windows.
+ */
+export function takeTabsLast(): Layout | null {
+  const last = readSaved(() => localStorage, TABS_LAST_KEY)
+  try {
+    localStorage.removeItem(TABS_LAST_KEY)
+  } catch {
+    // As it could not be read, either.
+  }
+  return last
+}
+
 function write(): void {
-  const active = activeTab.value && tabKey(activeTab.value)
   const { window } = start
   try {
     sessionStorage.setItem(TABS_KEY, JSON.stringify({ v: 2, layout: state.value, window }))
-    if (state.value === given) return
+    if (window !== '') return
+    const active = activeTab.value && tabKey(activeTab.value)
     localStorage.setItem(TABS_LAST_KEY, JSON.stringify({ tabs: tabs.value, active }))
   } catch {
     // Storage unavailable (private mode, quota): the tabs last until the page closes.
@@ -1247,7 +1260,7 @@ export function startTabs(r: Router): void {
   const own = start.layout === undefined ? readSaved(() => sessionStorage, TABS_KEY) : null
   const saved =
     start.layout === undefined
-      ? (own ?? readSaved(() => localStorage, TABS_LAST_KEY))
+      ? (own ?? (start.window === '' ? readSaved(() => localStorage, TABS_LAST_KEY) : null))
       : start.layout
   put(saved ?? oneEmptyPart(newId()))
   // Before the address is followed: the tabs may go, and nothing is written, once signed out.
@@ -1297,10 +1310,7 @@ export function startTabs(r: Router): void {
     },
   )
   // Loaded again before anything changes, it starts from the same, not from another window's.
-  if (start.window !== '' && !signedOut()) {
-    given = state.value
-    write()
-  }
+  if (start.window !== '' && !signedOut()) write()
   if (own === null && saved !== null && r.currentRoute.value.path === '/') goToSaved(r)
   const stopListening = r.options.history.listen((to, _from, { direction }) => {
     const step = direction === 'back' ? -1 : direction === 'forward' ? 1 : 0

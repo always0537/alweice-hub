@@ -407,6 +407,9 @@ export const texts = {
   /** The browser did not let a tab be moved to a new window. */
   windowBlocked:
     'Your browser blocked the new window. Allow pop-ups for this site, then try again.',
+  /** The browser did not let the windows closed with the main one open again. */
+  windowsBlocked: (n: number) =>
+    `Your browser blocked ${n} ${n === 1 ? 'window' : 'windows'}. Allow pop-ups for this site, then reload.`,
   /** The narrow-screen button that lists the tabs, as a screen reader says it. */
   tabCount: (n: number) => `${n} tabs`,
   /** A file's address whose code no longer works (PRD-37). */
