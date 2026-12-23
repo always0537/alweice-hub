@@ -172,7 +172,7 @@ async function run(action: Action, event: MouseEvent) {
       <p class="min-w-0 text-center wrap-anywhere">{{ row.text }}</p>
       <div
         v-if="row.actions.length > 0"
-        class="flex flex-wrap justify-center gap-1.5 max-md:w-full"
+        class="flex flex-wrap justify-center gap-1.5 part-narrow:w-full"
       >
         <Btn
           v-for="(action, at) in row.actions"

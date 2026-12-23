@@ -651,10 +651,10 @@ watch(scrolledUp, (up) => {
 
 // The scrolled area changing height (the cards above the composer coming, going, opening or
 // changing rows, the window resized): a reader at the bottom stays there, one scrolled up stays
-// where they are (DESIGN-20 D7). Changing width (PRD-42), it draws every line anew: one scrolled up
-// keeps the block at the top where it was. Whether they were at the bottom is `scrolledUp` as the last
-// scroll left it: worked out again here, an area 148px shorter would count a reader at the bottom
-// as scrolled up. The first report after observing only notes the size, and so does any while
+// where they are (DESIGN-20 D7). Changing width (PRD-42), it draws every line anew: one scrolled
+// up keeps the block at the top where it was. Whether they were at the bottom is `scrolledUp` as
+// the last scroll left it: worked out again here, an area 148px shorter would count a reader at
+// the bottom as scrolled up. The first report after observing only notes the size, and so does any while
 // `show` puts the conversation in place (it puts the reader at their anchor itself).
 let resizer: ResizeObserver | undefined
 
@@ -885,7 +885,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
         @scroll="onScroll"
       >
         <div
-          class="mx-auto flex max-w-[780px] flex-col gap-3 px-6 pt-6 pb-4 transition-opacity duration-200 max-md:px-3.5 max-md:pt-4 motion-reduce:transition-none"
+          class="mx-auto flex max-w-[780px] flex-col gap-3 px-6 pt-6 pb-4 transition-opacity duration-200 part-narrow:px-3.5 part-narrow:pt-4 motion-reduce:transition-none"
           :class="resuming ? 'opacity-50' : ''"
           :aria-busy="resuming"
           :data-resuming="resuming"
@@ -978,7 +978,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
 
     <div
       v-if="view !== null || readOnly"
-      class="shrink-0 px-6 pt-1 pb-4 max-md:px-3 max-md:pb-3 [&>*]:mx-auto [&>*]:max-w-[780px]"
+      class="shrink-0 px-6 pt-1 pb-4 part-narrow:px-3 part-narrow:pb-3 [&>*]:mx-auto [&>*]:max-w-[780px]"
     >
       <!-- In the composer's place, as the ended bar is. -->
       <p

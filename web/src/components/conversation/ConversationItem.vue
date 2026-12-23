@@ -40,7 +40,7 @@ const picture = computed<Shown | null>(() => {
   <li :data-item="item.type" :data-index="index" data-test="item" class="flex min-w-0 flex-col">
     <div
       v-if="item.type === 'user'"
-      class="my-1 flex max-w-[80%] flex-col items-end gap-1 self-end max-md:max-w-[92%]"
+      class="my-1 flex max-w-[80%] flex-col items-end gap-1 self-end part-narrow:max-w-[92%]"
     >
       <!-- No whitespace around the text: pre-wrap would show it -->
       <p

@@ -1,6 +1,6 @@
 // Comparing what was typed with what others wrote (PRD-40), in place of the editor.
 import { EditorView } from '@codemirror/view'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { setKept } from '../src/files/edit/draftHooks'
 import { setWrap } from '../src/files/textPrefs'
 import { useTheme } from '../src/theme'
@@ -20,9 +20,17 @@ import {
   type View,
   viewOf,
 } from './edit-view-helpers'
-import { setScreenWidth } from './harness'
+import { PART_WIDE_MIN } from '../src/workspace/layout'
+import { fakeResizes } from './resize-helpers'
 
 useEditViews()
+
+/** How wide everything is, as jsdom lays nothing out: wide enough for two columns. */
+let width: number
+beforeEach(() => {
+  width = 1024
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => width)
+})
 
 const CHANGED = 'This file was changed while you were editing.'
 const COMPARING = [CHANGED, 'Back to editing', 'Keep mine', 'Use theirs']
@@ -103,8 +111,8 @@ describe('Compare', () => {
     expect(all(w, 'button')).toEqual([])
   })
 
-  it('is one column on a narrow screen: mine above what the disk has (V10)', async () => {
-    setScreenWidth(400)
+  it('is one column where it is narrow: mine above what the disk has (V10)', async () => {
+    width = 400
     const { w } = await compared()
     expect(editors(w)).toHaveLength(1)
     expect(textsOf(w, '.cm-line, .cm-deletedLine')).toEqual(['one', 'mine', 'theirs', 'three'])
@@ -122,25 +130,16 @@ describe('Compare', () => {
     expect(editors(w)[0]!.state.readOnly).toBe(true)
   })
 
-  it('changes between the two with the width of the screen (V9, V10)', async () => {
-    let changed = () => {}
-    const screen = {
-      matches: true,
-      addEventListener: (_: string, fn: () => void) => (changed = fn),
-      removeEventListener: () => {},
-    }
-    const real = window.matchMedia
-    vi.spyOn(window, 'matchMedia').mockImplementation((query) =>
-      query === '(min-width: 761px)' ? (screen as unknown as MediaQueryList) : real(query),
-    )
+  it('changes between the two with its own width (V9, V10)', async () => {
+    const { resized } = fakeResizes()
     const { w } = await compared()
     expect(editors(w)).toHaveLength(2)
-    screen.matches = false
-    changed()
+    width = PART_WIDE_MIN - 1
+    resized()
     await vi.advanceTimersByTimeAsync(0)
     expect(editors(w)).toHaveLength(1)
-    screen.matches = true
-    changed()
+    width = PART_WIDE_MIN
+    resized()
     await vi.advanceTimersByTimeAsync(0)
     expect(editors(w)).toHaveLength(2)
   })
@@ -164,7 +163,7 @@ describe('Compare', () => {
     file.set('{"a": 3}')
     await heard('/w/a.json')
     vi.useRealTimers()
-    setScreenWidth(400)
+    width = 400
     button(w, 'edit-compare').click()
     await vi.waitFor(() => {
       expect(all(w, '.cm-line span[class^="ͼ"]')).not.toEqual([])

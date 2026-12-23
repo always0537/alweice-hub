@@ -269,14 +269,14 @@ const iconBtn =
   <div
     v-if="shown"
     ref="bar"
-    class="absolute top-2 right-4 z-[6] flex max-w-[calc(100%-2rem)] items-center gap-1 rounded-lg border border-line-strong bg-surface py-1 pr-1 pl-2.5 shadow-md max-md:right-2"
+    class="absolute top-2 right-4 z-[6] flex max-w-[calc(100%-2rem)] items-center gap-1 rounded-lg border border-line-strong bg-surface py-1 pr-1 pl-2.5 shadow-md part-narrow:right-2"
     data-test="find-bar"
   >
     <input
       ref="input"
       v-model="query"
       type="text"
-      class="h-7 w-48 min-w-0 bg-transparent text-[13px] text-fg outline-none placeholder:text-faint max-md:w-36"
+      class="h-7 w-48 min-w-0 bg-transparent text-[13px] text-fg outline-none placeholder:text-faint part-narrow:w-36"
       :placeholder="texts.find"
       :aria-label="texts.find"
       spellcheck="false"

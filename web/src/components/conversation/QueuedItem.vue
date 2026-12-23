@@ -25,7 +25,7 @@ const cancelLabel = computed(() => (props.spec ? texts.cancelQueued(props.spec.n
 
 <template>
   <li data-item="queued" data-test="item" class="flex min-w-0 flex-col">
-    <div class="my-1 flex max-w-[80%] flex-col items-end gap-1 self-end max-md:max-w-[92%]">
+    <div class="my-1 flex max-w-[80%] flex-col items-end gap-1 self-end part-narrow:max-w-[92%]">
       <div class="flex min-w-0 items-center gap-1.5">
         <!-- No whitespace around the text: pre-wrap would show it -->
         <p

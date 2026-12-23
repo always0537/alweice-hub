@@ -9,6 +9,11 @@ export const RIGHT_PANEL_WIDTH = { min: 220, max: 480, initial: 280 }
 export const MAIN_MIN_WIDTH = 480
 /** Up to this width the screen is narrow (Tailwind's `md` starts at 768px). */
 export const NARROW_MAX = 767
+/**
+ * From this width on a part of the main area is laid out as a wide one. The same width as in the
+ * `part-narrow` and `part-wide` variants in src/style.css: change both.
+ */
+export const PART_WIDE_MIN = 761
 
 export type Side = { open: boolean; width: number }
 

@@ -19,7 +19,7 @@ const sides = EditorView.theme({
 
 <script setup lang="ts">
 // What was typed beside what the disk has (PRD-40 decision 30), in the middle of the frame of a
-// file others changed: side by side, or on a narrow screen in one column, where a line both have
+// file others changed: side by side, or in one column where it is narrow, where a line both have
 // is there once and a difference is mine above theirs. Its buttons are those of the bar.
 import { MergeView, unifiedMergeView } from '@codemirror/merge'
 import { EditorState, type Extension, type Text } from '@codemirror/state'
@@ -42,6 +42,7 @@ import { baseName } from '../../files/path'
 import { useWrap } from '../../files/textPrefs'
 import { texts } from '../../texts'
 import { useTheme } from '../../theme'
+import { PART_WIDE_MIN } from '../../workspace/layout'
 import Btn from '../ui/Btn.vue'
 
 const props = defineProps<{ machine: MachineId; path: string; doc: EditDoc }>()
@@ -55,10 +56,10 @@ const hostEl = useTemplateRef<HTMLDivElement>('host')
 const shown = shallowRef<{ theirs: Text; language: Extension | null } | null>(null)
 const failed = ref(false)
 
-const screen = window.matchMedia('(min-width: 761px)')
-const wide = ref(screen.matches)
-const followScreen = () => (wide.value = screen.matches)
-screen.addEventListener('change', followScreen)
+const rootEl = useTemplateRef<HTMLDivElement>('root')
+const wide = ref(false)
+const followWidth = () => (wide.value = rootEl.value!.clientWidth >= PART_WIDE_MIN)
+const resizer = new ResizeObserver(followWidth)
 
 interface Drawn {
   views: EditorView[]
@@ -152,10 +153,14 @@ watch([() => props.doc.theirsHash, () => props.path], ([hash]) => {
   if (hash !== null) void read()
 })
 
-onMounted(() => void read())
+onMounted(() => {
+  followWidth()
+  resizer.observe(rootEl.value!)
+  void read()
+})
 onBeforeUnmount(() => {
   reading++
-  screen.removeEventListener('change', followScreen)
+  resizer.disconnect()
   setSeen(props.doc, null)
   drawn?.destroy()
   drawn = null
@@ -163,7 +168,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex min-h-0 min-w-0 flex-1 flex-col" data-test="compare-view">
+  <div ref="root" class="flex min-h-0 min-w-0 flex-1 flex-col" data-test="compare-view">
     <div v-if="failed" class="p-6 text-[13.5px] text-muted">
       <p data-test="compare-error">{{ texts.fileUnreadable }}</p>
       <Btn class="mt-4" data-test="compare-retry" @click="retry">{{ texts.retry }}</Btn>
@@ -173,8 +178,8 @@ onBeforeUnmount(() => {
     </p>
     <template v-else>
       <div class="flex shrink-0 border-b border-line text-[12px] font-medium" data-test="compare-sides">
-        <span class="bg-del px-3 py-1 text-del-ink md:flex-1">{{ texts.editMine }}</span>
-        <span class="bg-add px-3 py-1 text-add-ink md:flex-1">{{ texts.editOnDisk }}</span>
+        <span class="bg-del px-3 py-1 text-del-ink part-wide:flex-1">{{ texts.editMine }}</span>
+        <span class="bg-add px-3 py-1 text-add-ink part-wide:flex-1">{{ texts.editOnDisk }}</span>
       </div>
       <div ref="host" class="flex min-h-0 min-w-0 flex-1 flex-col" data-test="compare-host" />
     </template>

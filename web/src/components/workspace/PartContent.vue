@@ -110,7 +110,7 @@ const saysGone = computed(() => props.current && conversationGone.value)
 <template>
   <!-- `data-current`: where `focusContent` (workspace/layout.ts) finds the current part. -->
   <section
-    class="flex min-h-0 min-w-0 flex-1 flex-col"
+    class="@container/part flex min-h-0 min-w-0 flex-1 flex-col"
     :data-part="part.id"
     :data-current="current || undefined"
   >

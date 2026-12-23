@@ -32,7 +32,7 @@ import {
   watchSignIn,
 } from '../src/sessions'
 import { loadState } from '../src/state'
-import { focusContent } from '../src/workspace/layout'
+import { focusContent, PART_WIDE_MIN } from '../src/workspace/layout'
 import {
   closeTab,
   currentPart,
@@ -65,6 +65,14 @@ import {
 } from './harness'
 
 useFakeCore()
+
+// The test runner blanks CSS imports, so it is read from the disk (this project has no Node types,
+// hence the cast).
+const fs = (await import('node:fs' as string)) as {
+  readFileSync(path: URL, encoding: 'utf8'): string
+}
+const here = import.meta.url
+const styles = fs.readFileSync(new URL('../src/style.css', here), 'utf8')
 
 const agent = {
   id: 'A1',
@@ -1023,5 +1031,40 @@ describe('a conversation whose width changes (V20)', () => {
     size.height = 100
     resized()
     expect(atBottom()).toBe(true)
+  })
+})
+
+describe('a part laid out by its own width (V22)', () => {
+  const classesOf = (name: string) => [...all(name)[0]!.classList]
+
+  it('is the container of what is in it, which says how it looks where it is narrow', async () => {
+    serveSessions(['S1'])
+    serveItems('S1', [u('one')], { turnRunning: true, queued: [{ queueId: 'q1', text: 'two' }] })
+    await openPage('/sessions/S1')
+    press('f')
+    await settle()
+    expect([...partShowing(sessionKey('S1')).classList]).toContain('@container/part')
+    expect(classesOf('conversation-body')).toEqual(
+      expect.arrayContaining(['part-narrow:px-3.5', 'part-narrow:pt-4']),
+    )
+    expect([...all('chat')[0]!.parentElement!.classList]).toEqual(
+      expect.arrayContaining(['part-narrow:px-3', 'part-narrow:pb-3']),
+    )
+    expect(classesOf('find-bar')).toContain('part-narrow:right-2')
+    expect(classesOf('find-input')).toContain('part-narrow:w-36')
+    expect(document.querySelectorAll('.part-narrow\\:max-w-\\[92\\%\\]')).toHaveLength(2)
+    // Nothing in a part goes by the width of the window.
+    expect(page.element.parentElement!.innerHTML).not.toMatch(/[" ](max-)?md:/)
+  })
+
+  it('is as narrow in the styles as in the code', () => {
+    const widths = [...styles.matchAll(/@container part \(width (<|>=) (\d+)px\)/g)].map((m) => [
+      m[1],
+      Number(m[2]),
+    ])
+    expect(widths).toEqual([
+      ['<', PART_WIDE_MIN],
+      ['>=', PART_WIDE_MIN],
+    ])
   })
 })
