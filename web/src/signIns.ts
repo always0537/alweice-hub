@@ -318,6 +318,8 @@ export async function startSignIn(m: MachineId, id: string): Promise<void> {
   const before = st.rows.get(id)
   if (before?.phase === 'starting') return
   if (before?.phase === 'going' && before.said === null && !isCancelled(before)) return
+  // The core keeps the old result when the new one cannot start: it was seen.
+  if (before?.phase === 'over' && before.attempt !== null) st.seen.add(before.attempt)
   st.rows.set(id, rowOf({}))
   const row = st.rows.get(id)!
   // Signed out meanwhile: whatever comes back is nobody's.

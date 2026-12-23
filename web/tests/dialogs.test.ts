@@ -318,7 +318,8 @@ describe('Agent settings', () => {
     ])
     const hints = rows().map((r) => r.find('[data-test=hint]'))
     expect(hints[0]!.exists()).toBe(false)
-    expect(hints[1]!.text()).toBe('Sign in from Agent settings.')
+    // Sign in is right there (PRD-45).
+    expect(hints[1]!.exists()).toBe(false)
     expect(hints[2]!.text()).toBe('claude not found on PATH. Install it, then refresh.')
     expect(hints[3]!.text()).toBe('/x no longer exists. Restore it, or remove this agent.')
     expect(rows()[0]!.find('[data-test=folder]').text()).toBe('/h/.claude (default)')
