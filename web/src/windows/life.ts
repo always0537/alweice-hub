@@ -1,7 +1,8 @@
 // When a window closes by itself (PRD-42 decisions 6 and 15, ADR-42-4): a detached one with its
-// main window, or without tabs. Whether the main window is closed is read off a reference to it:
-// `closed` stays false while it loads its page again, which nothing the page itself says tells
-// from closing. A browser may refuse to close a window: then it goes on as a main window.
+// main window, without tabs, or signed out. Whether the main window is closed is read off a
+// reference to it: `closed` stays false while it loads its page again, which nothing the page
+// itself says tells from closing. A browser may refuse to close a window: then it goes on as a
+// main window.
 //
 // The main window clears away the records of the detached ones the user closed.
 import { computed, effectScope, type EffectScope, nextTick, onScopeDispose, ref, watch } from 'vue'
@@ -10,7 +11,7 @@ import { session } from '../session'
 import { fileLinkState, tabs, waitingElsewhere } from '../workspace/tabs'
 import { becomeMain, detached, type Me, me, nameOf, settled } from './me'
 import { isOpen } from './messages'
-import { dropRecord, groupRecords, myWant, onRecords, readRecord } from './records'
+import { dropRecord, groupRecords, myWant, onRecords, readRecord, signedOut } from './records'
 
 const LOOK_MS = 1000
 /** Also looked at this long after the main window's page was left: it may have been closed. */
@@ -23,11 +24,13 @@ const CLOSE_MS = 1000
 /** How long the page of a detached window may take to load again. */
 const LOAD_MS = 3000
 
-const signedOut = () => session.phase === 'ready' && !session.signedIn
 const ready = () => session.phase === 'ready' && session.signedIn && !lockState.locked
 
 let closing = false
-/** Closes this window; when that cannot be, it goes on as a main window with its tabs. */
+/**
+ * Closes this window; when that cannot be, it goes on as a main window with its tabs, or signed
+ * out, as it is: at /login, keeping nothing.
+ */
 function closeSelf(): void {
   if (closing) return
   closing = true
@@ -205,6 +208,13 @@ export async function startLife(): Promise<void> {
         const following = effectScope()
         following.run(() => (now.main ? followDetached() : followMain(now, main)))
         onCleanup(() => following.stop())
+      },
+      { immediate: true },
+    )
+    watch(
+      signedOut,
+      (out) => {
+        if (out && detached.value) closeSelf()
       },
       { immediate: true },
     )

@@ -263,6 +263,8 @@ async function load(c: Ctx, { path = '/', signedIn = true, setup }: Opening) {
     const records = await import('../src/windows/records')
     const tabs = await import('../src/workspace/tabs')
     const machines = await import('../src/machines')
+    const api = await import('../src/api')
+    const events = await import('../src/events')
     const drafts = await import('../src/files/edit/drafts')
     const { session } = await import('../src/session')
     const { lockState } = await import('../src/lock')
@@ -292,6 +294,7 @@ async function load(c: Ctx, { path = '/', signedIn = true, setup }: Opening) {
       messages.stopMessages()
       records.stopRecords()
       life.stopLife()
+      events.stopEvents()
       drafts.resetDrafts()
     }
     const page = { stop }
@@ -308,6 +311,8 @@ async function load(c: Ctx, { path = '/', signedIn = true, setup }: Opening) {
       ...records,
       ...life,
       lockState,
+      listSessions: api.listSessions,
+      startEvents: events.startEvents,
       machinesState: machines.machinesState,
       ...tabs,
       startEdits: drafts.startEdits,

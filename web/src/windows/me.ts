@@ -45,7 +45,7 @@ function asMe(text: string): Me | null {
 }
 
 /** What is kept of the tabs: whose they are, or `old` when an older Hub kept them. */
-function keptBy(): string | 'old' | null {
+function keptBy(): string | null {
   try {
     const kept = JSON.parse(sessionStorage.getItem(TABS_KEY) ?? 'null') as {
       v?: unknown

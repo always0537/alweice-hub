@@ -162,7 +162,18 @@ export function clearWant(): void {
   wants.value++
 }
 
-const signedOut = () => session.phase === 'ready' && !session.signedIn
+/** Nothing is written from then on, by a page being left either, until signed in again. */
+export const signedOut = (): boolean => session.phase === 'ready' && !session.signedIn
+
+/** The records of every group: each window does this as it learns that it is signed out. */
+function forgetAll(): void {
+  try {
+    const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+    for (const key of keys) if (key?.startsWith(PREFIX)) localStorage.removeItem(key)
+  } catch {
+    // Nothing kept that could be forgotten.
+  }
+}
 
 function boundsNow(): WindowRecord['bounds'] {
   return {
@@ -203,6 +214,13 @@ export async function startRecords(): Promise<void> {
   scope = effectScope(true)
   scope.run(() => {
     watch([layout, me, signedOut], write, { immediate: true })
+    watch(
+      signedOut,
+      (out) => {
+        if (out) forgetAll()
+      },
+      { immediate: true },
+    )
     const leave = () => {
       left = Date.now()
       write()

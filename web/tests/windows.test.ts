@@ -3,13 +3,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Layout, Tab } from '../src/workspace/tabs'
 import { arrive as arriveKept, fakeBrowser, keep, kept } from './edit-windows-helpers'
-import { FakeBroadcastChannel, setTouchPrimary, useFakeCore } from './harness'
+import {
+  answer,
+  error,
+  FakeBroadcastChannel,
+  lastSocket,
+  setTouchPrimary,
+  useFakeCore,
+} from './harness'
 import {
   arrive,
   conversation,
   file,
   fakeWindows,
   forgetWindows,
+  type Opening,
   openWindow,
   shared,
   wait,
@@ -440,5 +448,67 @@ describe('messages', () => {
     ask(one, 'c'.repeat(32))
     await wait(200)
     expect(answers).toEqual([true, true, false])
+  })
+})
+
+describe('signing out', () => {
+  const records = () => [...shared.map.keys()].filter((k) => k.startsWith('alweice-hub-win.'))
+  const signOut = (w: Win) => w.go(() => (w.session.signedIn = false))
+  const both = async (more: Opening = {}) => {
+    const main = await openWindow({ name: `alweice.${G}.main`, path: '/sessions/S2' })
+    const name = `alweice.${G}.${ID}`
+    const one = await openWindow({ name, opener: main.ref, path: '/sessions/S1', ...more })
+    return { main, one }
+  }
+
+  it('forgets every window, and closes the detached ones', async () => {
+    const { main, one } = await both()
+    // Of a window that crashed, in another group.
+    shared.setItem(`alweice-hub-win.${'e'.repeat(32)}.main`, '{}')
+    expect(records()).toHaveLength(3)
+    await signOut(main)
+    expect(records()).toEqual([])
+    expect(main.shown).toEqual([])
+    await signOut(one)
+    expect(one.ctx.close).toHaveBeenCalledTimes(1)
+    expect(main.ctx.close).not.toHaveBeenCalled()
+    for (const event of ['resize', 'blur', 'pagehide']) {
+      main.ctx.bounds.screenX++
+      await main.fire(event)
+    }
+    await main.fire('pageshow', { persisted: true })
+    await wait(5000)
+    expect(records()).toEqual([])
+
+    await main.go(() => (main.session.signedIn = true))
+    expect(main.shown).toEqual([])
+    expect(main.record.layout).toEqual(main.layout.value)
+    await opened(main, 'S3')
+    expect(main.record.layout).toEqual(main.layout.value)
+    expect(records()).toHaveLength(1)
+  })
+
+  it('leaves a detached window that cannot be closed at the sign-in page', async () => {
+    const { main, one } = await both({ closable: false })
+    await signOut(main)
+    await signOut(one)
+    await wait(5000)
+    expect(one.ctx.close).toHaveBeenCalledTimes(1)
+    expect(one.me.value).toEqual({ group: G, id: ID, main: false })
+    expect(records()).toEqual([])
+  })
+
+  it.each(['a request', 'the event socket'])('by the core, as %s says, is the same', async (how) => {
+    const { one } = await both()
+    if (how === 'a request') {
+      answer('GET /api/sessions', error(401, 'UNAUTHORIZED', ''))
+      await one.go(() => void one.listSessions().catch(() => {}))
+    } else {
+      await one.go(() => one.startEvents(0, 'R'))
+      await one.go(() => lastSocket().serverClose(4401))
+    }
+    expect(one.session.signedIn).toBe(false)
+    expect(records()).toEqual([])
+    expect(one.ctx.close).toHaveBeenCalledTimes(1)
   })
 })
