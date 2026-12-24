@@ -592,6 +592,8 @@ export const texts = {
   reasonDiskFull: 'disk is full',
   reasonUnknown: 'something went wrong',
   reasonGone: 'no longer here',
+  /** An item to delete permanently that went to the trash and could not be deleted from it. */
+  stillInTrash: 'still in Recently deleted',
   reasonSkippedNew: 'skipped: a new item with this name appeared',
   savedAs: (name: string) => `saved as ${name}`,
   // Recently deleted, in the files panel (PRD-38 C8).
@@ -607,6 +609,7 @@ export const texts = {
   trashEmpty: 'The trash is empty.',
   trashUnreadable: "Can't load the trash.",
   deleteForeverAsk: (name: string) => `Delete ${name} permanently? This can't be undone.`,
+  deleteManyForeverAsk: (n: number) => `Delete ${n} items permanently? This can't be undone.`,
   emptyTrashAsk: (n: number) =>
     `Empty the trash? ${counted(n, 'item', 'items')} will be permanently deleted.`,
   fileSize: (n: number) =>

@@ -80,10 +80,17 @@ export function filesManage(m: MachineId): 'ok' | 'offline' | 'outdated' {
   return machineOf(m)?.features?.includes('files-manage') ? 'ok' : 'outdated'
 }
 
-async function call(m: MachineId, method: string, path: string, body?: unknown): Promise<Response> {
+async function call(
+  m: MachineId,
+  method: string,
+  path: string,
+  body?: unknown,
+  noTimeout = false,
+): Promise<Response> {
   return request(method, path, body, timeoutOf(m), {
     machine: m,
     apiErrors: true,
+    noTimeout,
   })
 }
 
@@ -108,7 +115,8 @@ const itemErrorOf = (e: unknown): ItemError | null => {
 /**
  * Deletes `paths` on machine `m` (into its trash unless `forever`); what became of each, in their
  * order. A batch that fails as a whole counts each of its items as failed with that error, and
- * the batches after it are still sent.
+ * the batches after it are still sent. `forever` waits as long as it takes: the core deletes
+ * everything in a folder before it answers.
  */
 export async function deletePaths(
   m: MachineId,
@@ -119,10 +127,13 @@ export async function deletePaths(
   const empty = bodyBytes({ paths: [], forever })
   for (const batch of batchBy(paths, MAX_ITEMS, BATCH_BYTES, empty)) {
     try {
-      const res = await call(m, 'POST', '/api/files/delete', {
-        paths: batch,
+      const res = await call(
+        m,
+        'POST',
+        '/api/files/delete',
+        { paths: batch, forever },
         forever,
-      })
+      )
       results.push(...((await res.json()) as { items: ItemResult[] }).items)
     } catch (e) {
       const error = itemErrorOf(e)
@@ -201,6 +212,23 @@ export async function restoreAsking(
 
 export async function deleteForever(m: MachineId, ids: string[]): Promise<void> {
   await call(m, 'POST', '/api/files/trash/delete', { ids })
+}
+
+/**
+ * Deletes the trash items `ids` of machine `m`, in batches; the ids whose batch failed, which are
+ * still in the trash.
+ */
+export async function deleteTrashed(m: MachineId, ids: string[]): Promise<Set<string>> {
+  const kept = new Set<string>()
+  for (const batch of batchBy(ids, MAX_ITEMS, BATCH_BYTES, bodyBytes({ ids: [] }))) {
+    try {
+      await deleteForever(m, batch)
+    } catch (e) {
+      if (itemErrorOf(e) === null) throw e
+      for (const id of batch) kept.add(id)
+    }
+  }
+  return kept
 }
 
 export async function emptyTrash(m: MachineId): Promise<void> {

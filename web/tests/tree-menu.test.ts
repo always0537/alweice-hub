@@ -73,7 +73,7 @@ describe('the menu (V2)', () => {
     expect(more.attributes('aria-haspopup')).toBe('menu')
     await openMenu('/w/p/a.txt')
     expect(menuOpen()).toBe(true)
-    expect(menuItems()).toEqual(['Rename', 'Copy', 'Cut', 'Download', 'Delete'])
+    expect(menuItems()).toEqual(['Rename', 'Copy', 'Cut', 'Download', 'Delete', 'Delete permanently'])
     expect(more.attributes('aria-expanded')).toBe('true')
     await openMenu('/w/p/docs')
     expect(menuItems()).toEqual([
@@ -82,6 +82,7 @@ describe('the menu (V2)', () => {
       'Cut',
       'Download as zip',
       'Delete',
+      'Delete permanently',
       'Upload here',
       'Upload folder',
       'New folder here',
@@ -109,7 +110,7 @@ describe('the menu (V2)', () => {
     await settle()
     expect(e.defaultPrevented).toBe(true)
     expect(menuOpen()).toBe(true)
-    expect(menuItems()).toEqual(['Rename', 'Copy', 'Cut', 'Download', 'Delete'])
+    expect(menuItems()).toEqual(['Rename', 'Copy', 'Cut', 'Download', 'Delete', 'Delete permanently'])
     expect(menu().attributes('style')).toContain('left: 40px')
     expect(menu().attributes('style')).toContain('top: 60px')
   })
@@ -127,6 +128,7 @@ describe('the menu (V2)', () => {
       'Cut',
       'Download as zip',
       'Delete',
+      'Delete permanently',
       'Upload here',
       'Upload folder',
       'New folder here',
@@ -191,7 +193,7 @@ describe('protected items (V3)', () => {
     ])
     await openMenu('/w/p/a.txt')
     expect(menuNotes()).toEqual([])
-    expect(menuItems()).toEqual(['Rename', 'Change', 'Copy', 'Cut', 'Download', 'Delete'])
+    expect(menuItems()).toEqual(['Rename', 'Change', 'Copy', 'Cut', 'Download', 'Delete', 'Delete permanently'])
     expect(newFolder().attributes()).not.toHaveProperty('disabled')
   })
 

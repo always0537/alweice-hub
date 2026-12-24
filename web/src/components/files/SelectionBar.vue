@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // The bar at the bottom of a file list while its items are selected (PRD-38 C6a): how many, the
 // actions on the bar that can be done on every one of them, and ✕ to clear the selection (and
-// leave touch's selection mode). An action that fails says why here until the next one.
+// leave touch's selection mode). What does not fit on one line (a phone, a narrow panel) goes on
+// the next. An action that fails says why here until the next one.
 import { computed } from 'vue'
 import { usePane } from '../../files/panes'
 import {
@@ -44,8 +45,8 @@ const btn =
     class="flex flex-col gap-1 border-t border-line px-3 py-2 text-[12.5px]"
     data-test="selection-bar"
   >
-    <div class="flex items-center gap-1.5">
-      <span class="min-w-0 flex-1 truncate" role="status" data-test="selection-count">{{
+    <div class="flex flex-wrap items-center gap-1.5">
+      <span class="min-w-max flex-1" role="status" data-test="selection-count">{{
         texts.nSelected(rows.length)
       }}</span>
       <template v-for="a in actions" :key="a.id">

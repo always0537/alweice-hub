@@ -127,6 +127,7 @@ describe('the folder menu (V1)', () => {
       'Cut',
       'Download as zip',
       'Delete',
+      'Delete permanently',
       'Upload here',
       'Upload folder',
       'New folder here',
