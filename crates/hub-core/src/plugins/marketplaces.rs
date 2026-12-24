@@ -12,7 +12,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use super::address::Address;
 use super::git;
 use super::list::Checked;
-use super::market::{MarketError, Marketplace, read_marketplace};
+use super::market::{MarketError, Marketplace, Rev, read_marketplace};
 use super::package;
 use super::service::{Failure, Inner, Refused, Run, move_folder, remove_folder};
 use crate::folders::probe::GIT_NOT_FOUND;
@@ -67,6 +67,24 @@ pub(super) fn checks(
         }
     }
     Ok(found)
+}
+
+/// Keeps what was found in `plugin`, downloaded for the marketplace `id` at its commit `commit`.
+pub(super) fn keep_check(
+    c: &Connection,
+    id: &str,
+    plugin: &str,
+    commit: &str,
+    found: &Checked,
+) -> rusqlite::Result<()> {
+    let result = serde_json::to_string(found)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    c.execute(
+        "INSERT OR REPLACE INTO plugin_checks (marketplace_id, plugin, commit_id, result)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![id, plugin, commit, result],
+    )?;
+    Ok(())
 }
 
 /// Whether the marketplace is there, by the `key` of its address.
@@ -124,14 +142,23 @@ fn already_added(name: &str) -> Failure {
     Failure::new("ALREADY_ADDED", &message)
 }
 
-/// Downloads the marketplace at `url` to `dir`; its commit and what it offers.
-async fn fetch(run: &Run, url: &str, dir: &Path) -> Result<(String, Marketplace), Failure> {
+/// Downloads the repository at `url` to `dir` for a job; the commit.
+pub(super) async fn download(
+    run: &Run,
+    url: &str,
+    rev: Option<&Rev>,
+    dir: &Path,
+) -> Result<String, Failure> {
     let failed = |message: String| Failure::new("DOWNLOAD_FAILED", &message);
     let git = run.inner.settings.git.as_deref();
     let git = git.ok_or_else(|| failed(GIT_NOT_FOUND.to_string()))?;
-    let commit = git::download(git, url, None, dir, &run.work)
-        .await
-        .map_err(failed)?;
+    let done = git::download(git, url, rev, dir, &run.work).await;
+    done.map_err(failed)
+}
+
+/// Downloads the marketplace at `url` to `dir`; its commit and what it offers.
+async fn fetch(run: &Run, url: &str, dir: &Path) -> Result<(String, Marketplace), Failure> {
+    let commit = download(run, url, None, dir).await?;
     let dir = dir.to_path_buf();
     let read = run.inner.blocking(move || read_marketplace(&dir)).await?;
     let marketplace = read.map_err(|e| {
@@ -214,13 +241,18 @@ pub(super) async fn refresh(run: &Run, id: &str) -> Result<(), Failure> {
         let _shelf = shelf;
         swap(&new, &current, &old, || {
             db.call_blocking(|c| {
-                c.execute(
+                let tx = c.transaction()?;
+                tx.execute(
                     "UPDATE plugin_marketplaces SET commit_id = ?2, refreshed_at = ?3
                      WHERE id = ?1",
                     params![id, commit, now],
-                )
+                )?;
+                // Also at the same commit: the repositories its plugins are kept in can have
+                // changed.
+                tx.execute("DELETE FROM plugin_checks WHERE marketplace_id = ?1", [&id])?;
+                tx.commit()
             })
-            .map(|_| changed.store(true, Ordering::SeqCst))
+            .map(|()| changed.store(true, Ordering::SeqCst))
         })
     });
     swapped.await?.map_err(|e| inner.internal(e))

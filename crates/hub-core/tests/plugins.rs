@@ -7,155 +7,26 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
-use common::live::{PASSWORD, wait_until};
+use common::live::wait_until;
 use common::machines::{browser, connect_route, route_to, with_token};
-use common::plugins::{FakePlugins, Repo, file_url, found, install, store, waiting_git};
+use common::plugins::{
+    INSTALLED, JOBS, LIST, MARKETPLACES, Repo, SKILL, VIA, add, agent, assert_error, core,
+    core_with, core_with_agents, core_with_waiting_git, ended, events, file_url, found, gate,
+    install, job, jobs, list, marketplaces, names_in, open, plugins_dir, post_marketplace, refresh,
+    row, sent, started, states, store, waiting_git,
+};
 use common::remote::ok_remote;
-use common::{JSON, Resp, Socket, TestCore, files_under, next, sign_in, try_connect};
+use common::{JSON, Resp, TestCore, files_under, next, sign_in};
 use hub_core::machines::{Reason, Route};
-use hub_platform::testing::{CliScript, read_recording, write_fake_cli, write_recording_cli};
+use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
-
-const LIST: &str = "/api/plugins";
-const JOBS: &str = "/api/plugins/jobs";
-const MARKETPLACES: &str = "/api/plugins/marketplaces";
-const VIA: (&str, &str) = ("X-Alweice-Via", "browser");
-
-/// A core with a password, and the cookie of a browser signed in to it.
-fn core() -> (TestCore, String) {
-    core_with(|_| {})
-}
-
-fn core_with(configure: impl FnOnce(&mut TestCore)) -> (TestCore, String) {
-    let mut c = TestCore::start(&[]);
-    c.set_password(PASSWORD);
-    configure(&mut c);
-    c.restart();
-    let cookie = sign_in(&c);
-    (c, cookie)
-}
-
-/// A core whose git waits until [`open`] is called.
-fn core_with_waiting_git(configure: impl FnOnce(&mut TestCore)) -> (TestCore, String) {
-    core_with(|c| {
-        c.git = Some(waiting_git(c, &gate(c)));
-        configure(c);
-    })
-}
-
-fn gate(c: &TestCore) -> PathBuf {
-    c.dir.path().join("gate")
-}
-
-fn open(c: &TestCore) {
-    fs::write(gate(c), "").unwrap();
-}
 
 /// A marketplace called `name` that offers nothing.
 fn empty(name: &str) -> Value {
     json!({ "name": name, "plugins": [] })
-}
-
-fn jobs(c: &TestCore, cookie: &str) -> Vec<Value> {
-    let r = browser(c, cookie, "GET", JOBS, None);
-    assert_eq!(r.status, 200, "{}", r.body);
-    r.json()["jobs"].as_array().unwrap().clone()
-}
-
-fn job(c: &TestCore, cookie: &str, id: &str) -> Option<Value> {
-    jobs(c, cookie).into_iter().find(|job| job["id"] == id)
-}
-
-fn post_marketplace(c: &TestCore, cookie: &str, url: &str) -> Resp {
-    let body = json!({ "url": url }).to_string();
-    browser(c, cookie, "POST", MARKETPLACES, Some(&body))
-}
-
-/// The id of the job a request started.
-fn started(r: &Resp) -> String {
-    assert_eq!(r.status, 202, "{}", r.body);
-    let body = r.json();
-    let id = body["job"].as_str().unwrap();
-    assert_eq!(body, json!({ "job": id }));
-    id.to_string()
-}
-
-/// Waits until the job ended; how it failed, or `None` when it worked.
-fn ended(c: &TestCore, cookie: &str, id: &str) -> Option<Value> {
-    let mut found = None;
-    wait_until("the job to end", || {
-        found = job(c, cookie, id);
-        found.as_ref().is_none_or(|job| job["state"] == "failed")
-    });
-    found
-}
-
-/// Adds the marketplace at `url`; its id.
-fn add(c: &TestCore, cookie: &str, url: &str) -> String {
-    let id = started(&post_marketplace(c, cookie, url));
-    assert_eq!(ended(c, cookie, &id), None);
-    let marketplaces = marketplaces(c);
-    marketplaces.last().unwrap()["id"].as_str().unwrap().into()
-}
-
-/// The rows of the marketplaces, in the order they were added.
-fn marketplaces(c: &TestCore) -> Vec<Value> {
-    let db = c.db();
-    let mut rows = db
-        .prepare(
-            "SELECT id, name, url, commit_id, refreshed_at FROM plugin_marketplaces ORDER BY rowid",
-        )
-        .unwrap();
-    let read = |r: &rusqlite::Row| {
-        Ok(json!({
-            "id": r.get::<_, String>(0)?,
-            "name": r.get::<_, String>(1)?,
-            "url": r.get::<_, String>(2)?,
-            "commit": r.get::<_, String>(3)?,
-            "refreshed": r.get::<_, i64>(4)?,
-        }))
-    };
-    rows.query_map([], read)
-        .unwrap()
-        .map(Result::unwrap)
-        .collect()
-}
-
-fn plugins_dir(c: &TestCore, name: &str) -> PathBuf {
-    c.data_dir().join("plugins").join(name)
-}
-
-fn names_in(dir: &Path) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let name = |e: std::io::Result<fs::DirEntry>| e.unwrap().file_name().into_string().unwrap();
-    let mut names: Vec<String> = entries.map(name).collect();
-    names.sort();
-    names
-}
-
-/// The core's events from the start of its run; the `hello` read.
-fn events(c: &TestCore) -> Socket {
-    let mut socket = try_connect(c, "since=0", &[("Authorization", &c.bearer())]).unwrap();
-    assert_eq!(next(&mut socket)["type"], "hello");
-    socket
-}
-
-/// Every event sent so far and not read yet.
-fn sent(c: &TestCore, socket: &mut Socket) -> Vec<Value> {
-    c.sessions().publish("test.marker", None, json!({}));
-    let mut events = Vec::new();
-    loop {
-        let event = next(socket);
-        if event["type"] == "test.marker" {
-            return events;
-        }
-        events.push(event);
-    }
 }
 
 /// `needle` is in no file under the data folder, nor in `events`.
@@ -172,11 +43,6 @@ fn assert_nowhere(c: &TestCore, events: &[Value], needle: &str) {
     assert!(!events.contains(needle), "{needle} in an event");
 }
 
-fn assert_error(r: &Resp, status: u16, code: &str) {
-    assert_eq!(r.status, status, "{}", r.body);
-    assert_eq!(r.code(), code, "{}", r.body);
-}
-
 /// Every endpoint: method, path, body, and what a browser gets.
 fn requests() -> Vec<(&'static str, &'static str, Option<&'static str>, u16)> {
     vec![
@@ -191,12 +57,25 @@ fn requests() -> Vec<(&'static str, &'static str, Option<&'static str>, u16)> {
             404,
         ),
         ("DELETE", "/api/plugins/marketplaces/x", None, 404),
+        (
+            "POST",
+            INSTALLED,
+            Some(r#"{"marketplace":"x","plugin":"x"}"#),
+            404,
+        ),
+        (
+            "PUT",
+            "/api/plugins/installed/x/agents/x",
+            Some(r#"{"on":true}"#),
+            404,
+        ),
+        ("DELETE", "/api/plugins/installed/x", None, 404),
     ]
 }
 
 #[test]
 fn only_an_unlocked_browser() {
-    let (c, cookie) = core();
+    let (c, cookie, fake, ids) = core_with_agents(&["claude"]);
     let market =
         json!({ "name": "qa-Zq81", "plugins": [{ "name": "jira-Zq81", "source": "./x" }] });
     add(&c, &cookie, &Repo::market(&c, "qa", &market, &[]).url());
@@ -229,17 +108,35 @@ fn only_an_unlocked_browser() {
         }
     }
 
-    // One that would work starts nothing.
-    let body = r#"{"url":"file:///no/such/repo"}"#;
+    // Those that would work start nothing, and no agent is asked.
+    let market = json!({ "name": "good", "plugins": [{ "name": "good", "source": "./good" }] });
+    let repo = Repo::market(&c, "good", &market, &[("good/skills/a/SKILL.md", SKILL)]);
+    let id = add(&c, &cookie, &repo.url());
+    install(&c, &id, "there", &[("skills/a/SKILL.md", SKILL)]);
+    let switch = format!("{INSTALLED}/there/agents/{}", ids[0]);
+    let good = json!({ "marketplace": id, "plugin": "good" }).to_string();
+    let calls = fake.calls();
     let token = ("Authorization", bearer.as_str());
-    for auth in [vec![], vec![token], vec![("Cookie", locked.as_str())]] {
-        let mut headers = auth;
-        headers.push(JSON);
-        let r = c.req("POST", MARKETPLACES, &headers, Some(body));
-        assert!([401, 403, 423].contains(&r.status), "{}", r.body);
-        assert!(!r.body.contains("job"), "{}", r.body);
+    for (method, path, body) in [
+        (
+            "POST",
+            MARKETPLACES,
+            Some(r#"{"url":"file:///no/such/repo"}"#),
+        ),
+        ("POST", INSTALLED, Some(good.as_str())),
+        ("PUT", &switch, Some(r#"{"on":true}"#)),
+        ("DELETE", "/api/plugins/installed/there", None),
+    ] {
+        for auth in [vec![], vec![token], vec![("Cookie", locked.as_str())]] {
+            let mut headers = auth;
+            headers.push(JSON);
+            let r = c.req(method, path, &headers, body);
+            assert!([401, 403, 423].contains(&r.status), "{}", r.body);
+            assert!(!r.body.contains("job"), "{}", r.body);
+        }
     }
     assert!(jobs(&c, &cookie).is_empty());
+    assert_eq!(fake.calls(), calls);
 }
 
 /// `path` of machine `m1`.
@@ -269,6 +166,9 @@ fn another_machines_plugins() {
         ("POST", "/api/plugins/marketplaces", Some("{}")),
         ("POST", "/api/plugins/marketplaces/x/refresh", Some("{}")),
         ("DELETE", "/api/plugins/marketplaces/x", None),
+        ("POST", INSTALLED, Some("{}")),
+        ("PUT", "/api/plugins/installed/x/agents/x", Some("{}")),
+        ("DELETE", "/api/plugins/installed/x", None),
     ] {
         let send = |auth: &[(&str, &str)]| {
             let mut headers = auth.to_vec();
@@ -304,7 +204,7 @@ fn another_machines_plugins() {
         .iter()
         .filter(|s| s.path.contains("lugins"))
         .count();
-    assert_eq!(asked, 5);
+    assert_eq!(asked, 8);
 }
 
 #[test]
@@ -629,11 +529,6 @@ fn stopping_ends_a_download() {
     assert!(marketplaces(&c).is_empty());
 }
 
-fn refresh(c: &TestCore, cookie: &str, id: &str) -> Resp {
-    let path = format!("{MARKETPLACES}/{id}/refresh");
-    browser(c, cookie, "POST", &path, Some("{}"))
-}
-
 fn remove(c: &TestCore, cookie: &str, id: &str) -> Resp {
     browser(c, cookie, "DELETE", &format!("{MARKETPLACES}/{id}"), None)
 }
@@ -800,57 +695,6 @@ fn removes_a_marketplace() {
     assert!(jobs(&c, &cookie).is_empty());
     assert_error(&remove(&c, &cookie, &id), 404, "NOT_FOUND");
 }
-
-fn list(c: &TestCore, cookie: &str) -> Value {
-    let r = browser(c, cookie, "GET", LIST, None);
-    assert_eq!(r.status, 200, "{}", r.body);
-    r.json()
-}
-
-/// The row of the plugin `name`.
-fn row(list: &Value, name: &str) -> Value {
-    let rows = list["plugins"].as_array().unwrap();
-    let mut rows = rows.iter().filter(|row| row["name"] == name);
-    let row = rows.next().unwrap_or_else(|| panic!("no {name} in {list}"));
-    assert!(rows.next().is_none(), "two {name} in {list}");
-    row.clone()
-}
-
-/// The state of the plugin `name` in each agent, in the order of the agents.
-fn states(list: &Value, name: &str) -> Vec<String> {
-    let row = row(list, name);
-    let agents = row["agents"].as_array().unwrap();
-    let all = list["agents"].as_array().unwrap();
-    assert_eq!(agents.len(), all.len());
-    for (state, agent) in agents.iter().zip(all) {
-        assert_eq!(state["id"], agent["id"]);
-    }
-    let text = |state: &Value| state["state"].as_str().unwrap().to_string();
-    agents.iter().map(text).collect()
-}
-
-/// Registers the agent `name` of `kind`; its id.
-fn agent(c: &TestCore, kind: &str, name: &str, dir: Option<&Path>) -> String {
-    let body = json!({ "kind": kind, "dir": dir, "name": name }).to_string();
-    let r = with_token(c, "POST", "/api/agents", Some(&body));
-    assert_eq!(r.status, 201, "{}", r.body);
-    r.json()["id"].as_str().unwrap().to_string()
-}
-
-/// A core whose agents have their plugins in memory, with a CLI for each of `kinds` and an agent
-/// of each, called `A`, `B`, …; their ids.
-fn core_with_agents(kinds: &[&str]) -> (TestCore, String, FakePlugins, Vec<String>) {
-    let fake = FakePlugins::default();
-    let (c, cookie) = core_with(|c| c.plugin_drivers = Some(fake.drivers()));
-    let add = |(kind, name): (&&str, char)| {
-        write_fake_cli(&c.bin(), kind, "1.0.0").unwrap();
-        agent(&c, kind, &name.to_string(), None)
-    };
-    let ids = kinds.iter().zip('A'..).map(add).collect();
-    (c, cookie, fake, ids)
-}
-
-const SKILL: &str = "---\nname: a\n---\nDo it.\n";
 
 #[test]
 fn the_whole_list() {

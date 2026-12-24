@@ -9,23 +9,20 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hub_agent::plugins::{Found as InAgent, Hub};
+use hub_agent::plugins::Found as InAgent;
 use hub_agent::quota::mask;
-use hub_agent::registry::{self, Record};
-use hub_agent::session::AgentCtx;
-use hub_agent::{AgentEnv, Status, adapters};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::macros::format_description;
-use tokio::task::JoinSet;
 
+use super::agents::{AgentView, Asked, ask_agents};
 use super::folder::same_name;
 use super::inspect::{self, inspect};
 use super::market::{Entry, Source, read_marketplace};
 use super::marketplaces::{self, Row, why_not_read};
 use super::package::{self, Installed};
-use super::service::{Driver, Inner, Plugins};
+use super::service::{Inner, Plugins};
 
 /// What was found in the plugins of a marketplace at one commit, by the plugin's name.
 #[derive(Default)]
@@ -43,17 +40,6 @@ pub(crate) struct List {
     plugins: Vec<PluginView>,
     outside: Vec<OutsideView>,
     jobs: Vec<Value>,
-}
-
-#[derive(Serialize)]
-struct AgentView {
-    id: String,
-    name: String,
-    available: bool,
-    /// What Agent settings says; `None` when available.
-    reason: Option<String>,
-    /// Why its plugins could not be read.
-    error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -101,7 +87,7 @@ struct OutsideView {
 /// Whether a plugin can be installed, or the first reason why not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Install {
+pub(super) enum Install {
     Yes,
     /// Kept outside the marketplace's repository, and not downloaded yet.
     Unchecked,
@@ -121,7 +107,7 @@ enum Install {
 /// A plugin in one agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum State {
+pub(super) enum State {
     On,
     Off,
     /// Someone else's plugin of this name.
@@ -136,21 +122,12 @@ enum State {
     Unknown,
 }
 
-/// An agent, and what it said of its plugins.
-struct Asked {
-    view: AgentView,
-    /// `None` when it is not available.
-    driver: Option<Driver>,
-    /// Empty too when they could not be read.
-    plugins: Vec<InAgent>,
-}
-
 /// What is in a plugin, wherever that was found.
-struct Content {
+pub(super) struct Content {
     version: Option<String>,
     description: Option<String>,
     skills: usize,
-    mcp: BTreeMap<String, Value>,
+    pub mcp: BTreeMap<String, Value>,
     extras: Vec<String>,
     claude_only_text: bool,
 }
@@ -168,7 +145,7 @@ impl Plugins {
     /// Poll this on a Tokio worker: it runs the agents' CLIs, which end when it is dropped.
     pub(crate) async fn list(&self) -> Result<List, String> {
         let inner = &self.0;
-        let (agents, read) = tokio::join!(ask_agents(inner), read_folders(inner));
+        let (agents, read) = tokio::join!(ask_agents(inner, None), read_folders(inner));
         let (agents, (marketplaces, offered, installed)) = (agents?, read?);
 
         let mut plugins: Vec<PluginView> = offered
@@ -196,77 +173,6 @@ impl Plugins {
             jobs: self.jobs(),
         })
     }
-}
-
-/// Every agent, by name; none when the home folder is unknown.
-async fn ask_agents(inner: &Arc<Inner>) -> Result<Vec<Asked>, String> {
-    let Some(env) = inner.settings.agent_env.clone() else {
-        return Ok(Vec::new());
-    };
-    let records = inner.settings.db.call(|c| Ok(registry::records(c))).await?;
-    let records = records.map_err(|e| e.to_string())?;
-    let shown = {
-        let (records, env) = (records.clone(), env.clone());
-        // It may run CLIs to see who is signed in.
-        tokio::task::spawn_blocking(move || registry::show(records, &env))
-            .await
-            .map_err(|e| e.to_string())?
-    };
-
-    let mut asked: Vec<Asked> = Vec::new();
-    let mut asking = JoinSet::new();
-    for (at, (agent, record)) in shown.into_iter().zip(records).enumerate() {
-        let driver = match agent.status {
-            Status::Ok | Status::NotSignedIn => {
-                adapters::find(&record.kind).map(|kind| inner.driver(kind))
-            }
-            Status::CliNotFound | Status::DirMissing => None,
-        };
-        if let Some(driver) = driver.clone() {
-            let (inner, env) = (inner.clone(), env.clone());
-            asking.spawn(async move { (at, ask(&inner, &env, &record, &driver).await) });
-        }
-        asked.push(Asked {
-            view: AgentView {
-                id: agent.id,
-                name: agent.name,
-                available: driver.is_some(),
-                reason: agent.hint.filter(|_| driver.is_none()),
-                error: None,
-            },
-            driver,
-            plugins: Vec::new(),
-        });
-    }
-    while let Some(answer) = asking.join_next().await {
-        let (at, answer) = answer.map_err(|e| e.to_string())?;
-        match answer {
-            Ok(plugins) => asked[at].plugins = plugins,
-            Err(message) => asked[at].view.error = Some(message),
-        }
-    }
-    Ok(asked)
-}
-
-async fn ask(
-    inner: &Inner,
-    env: &AgentEnv,
-    record: &Record,
-    driver: &Driver,
-) -> Result<Vec<InAgent>, String> {
-    let ctx = AgentCtx {
-        env,
-        dir: record.dir.as_deref().map(Path::new),
-    };
-    let (store, work) = (inner.store(), inner.work());
-    let hub = Hub {
-        id: &inner.hub_id,
-        market: &inner.market,
-        store: &store,
-        work: &work,
-    };
-    let listed = driver.get().list(ctx, hub).await;
-    listed.map_err(|e| e.message)
 }
 
 type Folders = (Vec<MarketplaceView>, Vec<Offered>, Vec<Installed>);
@@ -309,7 +215,7 @@ async fn read_folders(inner: &Arc<Inner>) -> Result<Folders, String> {
     .map_err(|e| e.to_string())?
 }
 
-fn rfc3339(unix: i64) -> String {
+pub(super) fn rfc3339(unix: i64) -> String {
     let format = format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]Z");
     OffsetDateTime::from_unix_timestamp(unix)
         .ok()
@@ -325,22 +231,7 @@ fn offers(
     let root = inner.marketplaces().join(&row.id);
     let marketplace = read_marketplace(&root).map_err(|e| mask(&why_not_read(e)))?;
     let offered = marketplace.plugins.into_iter().map(|entry| {
-        let content = match &entry.source {
-            Source::Unsupported => Err(Install::Source),
-            Source::Git { .. } => match checks.remove(&entry.name) {
-                Some(check) => Ok(check.into()),
-                None => Err(Install::Unchecked),
-            },
-            Source::Path(path) => match look(inner, row, folder_of(&root, path), &entry) {
-                Ok(found) => Ok(Content::from(&*found)),
-                Err(why) => {
-                    let what = format!("plugin {} of {}", mask(&entry.name), row.name);
-                    let line = format!("{what} cannot be read: {}", mask(&why));
-                    inner.settings.log.error(&line);
-                    Err(Install::Unreadable)
-                }
-            },
-        };
+        let content = content_of(inner, row, &entry, checks.remove(&entry.name));
         Offered {
             marketplace: row.id.clone(),
             name: entry.name,
@@ -351,9 +242,34 @@ fn offers(
     Ok(offered.collect())
 }
 
+/// What is in the plugin `entry` of the marketplace `row`, or why nobody knows; `check` is what
+/// was found the last time it was downloaded. Blocks.
+pub(super) fn content_of(
+    inner: &Inner,
+    row: &Row,
+    entry: &Entry,
+    check: Option<Checked>,
+) -> Result<Content, Install> {
+    let path = match &entry.source {
+        Source::Unsupported => return Err(Install::Source),
+        Source::Git { .. } => return check.map(Content::from).ok_or(Install::Unchecked),
+        Source::Path(path) => path,
+    };
+    let dir = folder_of(&inner.marketplaces().join(&row.id), path);
+    match look(inner, row, &dir, entry) {
+        Ok(found) => Ok(Content::from(&*found)),
+        Err(why) => {
+            let what = format!("plugin {} of {}", mask(&entry.name), row.name);
+            let line = format!("{what} cannot be read: {}", mask(&why));
+            inner.settings.log.error(&line);
+            Err(Install::Unreadable)
+        }
+    }
+}
+
 /// `path` in the repository at `root`, not resolved: [`inspect`] checks that no link on the way
 /// leads out, which it can only tell from the path as the marketplace names it.
-fn folder_of(root: &Path, path: &str) -> PathBuf {
+pub(super) fn folder_of(root: &Path, path: &str) -> PathBuf {
     match path {
         "" => root.to_path_buf(),
         path => root.join(path),
@@ -361,10 +277,10 @@ fn folder_of(root: &Path, path: &str) -> PathBuf {
 }
 
 /// [`inspect`], once for each commit. What fails is tried again every time.
-fn look(
+pub(super) fn look(
     inner: &Inner,
     row: &Row,
-    dir: PathBuf,
+    dir: &Path,
     entry: &Entry,
 ) -> Result<Arc<inspect::Found>, String> {
     let known = {
@@ -381,7 +297,7 @@ fn look(
     if let Some(found) = known {
         return Ok(found);
     }
-    let found = Arc::new(inspect(&dir, entry)?);
+    let found = Arc::new(inspect(dir, entry)?);
     if let Some(known) = inner.inspected().get_mut(&row.id)
         && known.commit == row.commit
     {
@@ -404,7 +320,7 @@ impl From<&inspect::Found> for Content {
 }
 
 /// `plugin_checks.result`.
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Checked {
     extras: Vec<String>,
@@ -412,6 +328,19 @@ pub(super) struct Checked {
     skills: usize,
     mcp: BTreeMap<String, Value>,
     claude_only_text: bool,
+}
+
+impl From<&inspect::Found> for Checked {
+    fn from(found: &inspect::Found) -> Checked {
+        let content = Content::from(found);
+        Checked {
+            extras: content.extras,
+            version: content.version,
+            skills: content.skills,
+            mcp: content.mcp,
+            claude_only_text: content.claude_only_text,
+        }
+    }
 }
 
 impl From<Checked> for Content {
@@ -447,14 +376,7 @@ fn as_offered(plugin: &Installed) -> Offered {
 fn view(offered: Offered, installed: &[Installed], agents: &[Asked]) -> PluginView {
     let in_store = in_store(installed, &offered.name);
     let own = in_store.filter(|plugin| plugin.marker.marketplace == offered.marketplace);
-    let install = match &offered.content {
-        Err(why @ (Install::Source | Install::Unreadable)) => *why,
-        Ok(content) if !content.extras.is_empty() => because_of(&content.extras),
-        Ok(content) if content.skills == 0 && content.mcp.is_empty() => Install::Empty,
-        _ if in_store.is_some() && own.is_none() => Install::SameName,
-        Err(why) => *why,
-        Ok(_) => Install::Yes,
-    };
+    let install = installable(&offered.content, in_store.is_some() && own.is_none());
     let content = offered.content.ok();
     let mcp = match own {
         Some(plugin) => Some(&plugin.mcp),
@@ -498,7 +420,19 @@ fn view(offered: Offered, installed: &[Installed], agents: &[Asked]) -> PluginVi
     }
 }
 
-fn in_store<'a>(installed: &'a [Installed], name: &str) -> Option<&'a Installed> {
+/// `is_taken`: the store has a plugin of this name from another marketplace.
+pub(super) fn installable(content: &Result<Content, Install>, is_taken: bool) -> Install {
+    match content {
+        Err(why @ (Install::Source | Install::Unreadable)) => *why,
+        Ok(content) if !content.extras.is_empty() => because_of(&content.extras),
+        Ok(content) if content.skills == 0 && content.mcp.is_empty() => Install::Empty,
+        _ if is_taken => Install::SameName,
+        Err(why) => *why,
+        Ok(_) => Install::Yes,
+    }
+}
+
+pub(super) fn in_store<'a>(installed: &'a [Installed], name: &str) -> Option<&'a Installed> {
     let is_it = |plugin: &&Installed| same_name(&plugin.marker.plugin, name);
     installed.iter().find(is_it)
 }
@@ -516,7 +450,7 @@ fn because_of(extras: &[String]) -> Install {
 
 /// The plugin `name` in `agent`. `installed` says whether the store has this very plugin,
 /// `in_store` whether it has any of this name.
-fn state(
+pub(super) fn state(
     agent: &Asked,
     name: &str,
     installed: bool,
@@ -530,12 +464,7 @@ fn state(
         Some(_) => return State::Unknown,
         None => return State::Unavailable,
     };
-    let find = |ours: bool| {
-        let mut plugins = agent.plugins.iter();
-        plugins.find(|plugin| plugin.ours == ours && same_name(&plugin.name, name))
-    };
-    let (own, other) = (find(true), find(false));
-    match (own, other) {
+    match (agent.plugin(name, true), agent.plugin(name, false)) {
         (Some(own), _) if installed && own.enabled => State::On,
         (Some(_), _) if installed => State::Off,
         (_, Some(other)) if other.enabled => State::OutsideOn,

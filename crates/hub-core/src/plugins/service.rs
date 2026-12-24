@@ -1,4 +1,4 @@
-//! The jobs that change the marketplaces (PRD-53): one at a time, in the order they were asked
+//! The jobs that change the marketplaces and the installed plugins (PRD-53): one at a time, in the order they were asked
 //! for, each with a time limit. Two at once could change the same folder, or the same agent.
 //!
 //! The jobs are in memory only: after a restart what is true is what is on the disk and in the
@@ -25,9 +25,11 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::address::Address;
+use super::folder::same_name;
 use super::list::Inspected;
-use super::{marketplaces, package};
+use super::{installed, marketplaces, package};
 use crate::clock::Clock;
+use crate::error::ApiError;
 use crate::files::manage::place::children;
 use crate::files::trash::remove_item;
 use crate::log::Log;
@@ -100,10 +102,21 @@ pub(crate) enum Refused {
     AlreadyAdded,
     NoGit,
     NotFound,
-    /// A job of the marketplace is not finished.
+    /// A job of the marketplace, or of a plugin of it, is not finished.
     Busy,
     /// The plugins of the marketplace that are installed, by name.
     Installed(Vec<String>),
+    AlreadyInstalled,
+    /// The plugin of this name that is installed is another marketplace's.
+    SameName,
+    CantInstall,
+    NoAgents,
+    /// The agent would not load one of the plugin's MCP servers.
+    CantUse,
+    /// The agent has someone else's plugin of this name.
+    Outside,
+    /// The agent cannot be used, and what to do about it.
+    Unavailable(String),
     /// The core is stopping.
     Stopping,
     /// For the log.
@@ -115,6 +128,20 @@ pub(crate) enum Refused {
 pub(crate) struct Failure {
     pub code: &'static str,
     pub message: String,
+    /// The agents it failed in; shown beside the error, not in it.
+    #[serde(skip)]
+    pub failures: Vec<AgentFailure>,
+}
+
+/// Why a job failed in one agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct AgentFailure {
+    /// The agent's id.
+    pub agent: String,
+    #[serde(skip)]
+    pub name: String,
+    /// What its driver said, masked.
+    pub message: String,
 }
 
 impl Failure {
@@ -123,7 +150,21 @@ impl Failure {
         Failure {
             code,
             message: mask(message),
+            failures: Vec::new(),
         }
+    }
+
+    /// `Ok` when there are none.
+    pub(super) fn in_agents(failures: Vec<AgentFailure>) -> Result<(), Failure> {
+        if failures.is_empty() {
+            return Ok(());
+        }
+        let names: Vec<&str> = failures.iter().map(|f| f.name.as_str()).collect();
+        Err(Failure {
+            code: "AGENTS_FAILED",
+            message: format!("Couldn't change {}", names.join(", ")),
+            failures,
+        })
     }
 
     fn timed_out() -> Failure {
@@ -135,34 +176,119 @@ impl Failure {
     }
 }
 
+/// A job can find out late what a request would have been refused for.
+impl From<ApiError> for Failure {
+    fn from(e: ApiError) -> Failure {
+        Failure::new(e.code, &e.message)
+    }
+}
+
 /// What a job does.
 #[derive(Clone)]
 pub(super) enum Task {
     Add(Address),
     /// Downloads the marketplace with this id again.
     Refresh(String),
+    /// Installs a plugin in every agent that can take it.
+    Install {
+        /// Its marketplace's id.
+        marketplace: String,
+        plugin: String,
+        /// Whether it is kept in another repository.
+        is_far: bool,
+    },
+    /// Turns an installed plugin on or off in one agent.
+    Switch {
+        marketplace: String,
+        plugin: String,
+        /// The agent's id.
+        agent: String,
+        on: bool,
+    },
+    /// Removes an installed plugin from every agent and the store.
+    Remove {
+        marketplace: String,
+        plugin: String,
+    },
 }
+
+const DOWNLOADING: &str = "downloading";
+const INSTALLING: &str = "installing";
 
 impl Task {
     fn kind(&self) -> &'static str {
         match self {
             Task::Add(_) => "add_marketplace",
             Task::Refresh(_) => "refresh",
+            Task::Install { .. } => "install",
+            Task::Switch { on: true, .. } => "turn_on",
+            Task::Switch { on: false, .. } => "turn_off",
+            Task::Remove { .. } => "remove",
         }
     }
 
-    /// What it is about: of two unfinished jobs of one kind about the same, one is enough.
-    fn target(&self) -> &str {
+    /// Whether both are about the same: of two unfinished jobs of one kind, one is enough then.
+    fn has_target_of(&self, other: &Task) -> bool {
+        match (self, other) {
+            (Task::Add(a), Task::Add(b)) => a.key == b.key,
+            (Task::Refresh(a), Task::Refresh(b)) => a == b,
+            (Task::Install { .. }, Task::Install { .. })
+            | (Task::Remove { .. }, Task::Remove { .. }) => self.has_plugin_of(other),
+            (Task::Switch { agent: a, .. }, Task::Switch { agent: b, .. }) => {
+                a == b && self.has_plugin_of(other)
+            }
+            _ => false,
+        }
+    }
+
+    fn has_plugin_of(&self, other: &Task) -> bool {
+        match (self.plugin(), other.plugin()) {
+            (Some(a), Some(b)) => same_name(a, b) && self.marketplace() == other.marketplace(),
+            _ => false,
+        }
+    }
+
+    /// The id of the marketplace it is about.
+    fn marketplace(&self) -> Option<&str> {
         match self {
-            Task::Add(address) => &address.key,
-            Task::Refresh(id) => id,
+            Task::Add(_) => None,
+            Task::Refresh(id) => Some(id),
+            Task::Install { marketplace, .. }
+            | Task::Switch { marketplace, .. }
+            | Task::Remove { marketplace, .. } => Some(marketplace),
+        }
+    }
+
+    fn plugin(&self) -> Option<&str> {
+        match self {
+            Task::Add(_) | Task::Refresh(_) => None,
+            Task::Install { plugin, .. }
+            | Task::Switch { plugin, .. }
+            | Task::Remove { plugin, .. } => Some(plugin),
+        }
+    }
+
+    fn agent(&self) -> Option<&str> {
+        match self {
+            Task::Switch { agent, .. } => Some(agent),
+            _ => None,
+        }
+    }
+
+    /// What a job does first.
+    fn first_step(&self) -> &'static str {
+        match self {
+            Task::Add(_) | Task::Refresh(_) | Task::Install { is_far: true, .. } => DOWNLOADING,
+            Task::Install { .. } => INSTALLING,
+            Task::Switch { .. } => "changing",
+            Task::Remove { .. } => "removing",
         }
     }
 }
 
 enum State {
     Waiting,
-    Running,
+    Running { step: &'static str },
     Failed { why: Failure, at: Instant },
 }
 
@@ -176,24 +302,24 @@ impl Job {
     fn view(&self) -> Value {
         let (state, step, error) = match &self.state {
             State::Waiting => ("waiting", None, None),
-            State::Running => ("running", Some("downloading"), None),
+            State::Running { step } => ("running", Some(*step), None),
             State::Failed { why, .. } => ("failed", None, Some(why)),
         };
-        let (marketplace, url) = match &self.task {
-            Task::Add(address) => (None, Some(&address.url)),
-            Task::Refresh(id) => (Some(id), None),
+        let url = match &self.task {
+            Task::Add(address) => Some(&address.url),
+            _ => None,
         };
         json!({
             "id": self.id,
             "kind": self.task.kind(),
-            "plugin": null,
-            "marketplace": marketplace,
-            "agent": null,
+            "plugin": self.task.plugin(),
+            "marketplace": self.task.marketplace(),
+            "agent": self.task.agent(),
             "url": url,
             "state": state,
             "step": step,
             "error": error,
-            "failures": [],
+            "failures": error.map(|why| why.failures.as_slice()).unwrap_or_default(),
         })
     }
 
@@ -217,7 +343,22 @@ impl Held {
     fn drop_old(&mut self, keep: Duration) {
         self.jobs.retain(|job| match job.state {
             State::Failed { at, .. } => at.elapsed() < keep,
-            State::Waiting | State::Running => true,
+            State::Waiting | State::Running { .. } => true,
+        });
+    }
+
+    /// The id of the unfinished job that is about to do the same as `task`. Only the last one
+    /// about the same counts: on, off and on again are three jobs.
+    fn unfinished(&self, task: &Task) -> Option<String> {
+        let is_same = |job: &&Job| job.task.has_target_of(task) && !job.is_over();
+        let last = self.jobs.iter().rfind(is_same)?;
+        (last.task.kind() == task.kind()).then(|| last.id.clone())
+    }
+
+    /// Drops what failed before `task`, which is about the same or about the same plugin.
+    fn forget_failures(&mut self, task: &Task) {
+        self.jobs.retain(|job| {
+            !(job.is_over() && (job.task.has_target_of(task) || job.task.has_plugin_of(task)))
         });
     }
 }
@@ -239,6 +380,8 @@ pub(super) struct Inner {
     /// Written while a folder of [`Inner::marketplaces`] or the store changes, read while one
     /// is read: Windows cannot move a folder someone reads in.
     shelf: Arc<RwLock<()>>,
+    /// See [`Inner::turn_of`].
+    turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Plugins {
@@ -254,6 +397,7 @@ impl Plugins {
             inspected: Mutex::default(),
             busy: Arc::default(),
             shelf: Arc::default(),
+            turns: Mutex::default(),
         }));
         let inner = plugins.0.clone();
         let cleaned = tokio::task::spawn_blocking(move || inner.clean_up()).await;
@@ -316,7 +460,8 @@ impl Plugins {
             marketplaces::remove(inner, &removing.id)?;
             {
                 let mut held = inner.lock();
-                held.jobs.retain(|job| job.task.target() != removing.id);
+                let id = Some(removing.id.as_str());
+                held.jobs.retain(|job| job.task.marketplace() != id);
             }
             inner.publish(true);
             Ok(())
@@ -326,26 +471,31 @@ impl Plugins {
             .map_err(|e| Refused::Internal(e.to_string()))?
     }
 
+    /// The id of the unfinished job that is about to do the same as `task`.
+    pub(super) fn unfinished(&self, task: &Task) -> Option<String> {
+        self.0.lock().unfinished(task)
+    }
+
     /// The id of the new job, or of the one that is about to do the same.
-    fn enqueue(&self, task: Task) -> Result<String, Refused> {
+    pub(super) fn enqueue(&self, task: Task) -> Result<String, Refused> {
         let inner = &self.0;
         let id = {
             let mut held = inner.lock();
             if held.stopping {
                 return Err(Refused::Stopping);
             }
-            if held.removing.contains(task.target()) {
+            if let Task::Refresh(id)
+            | Task::Install {
+                marketplace: id, ..
+            } = &task
+                && held.removing.contains(id)
+            {
                 return Err(Refused::NotFound);
             }
-            let is_same = |job: &&Job| job.task.target() == task.target();
-            let last = held.jobs.iter().rfind(|job| is_same(job) && !job.is_over());
-            if let Some(job) = last
-                && job.task.kind() == task.kind()
-            {
-                return Ok(job.id.clone());
+            if let Some(id) = held.unfinished(&task) {
+                return Ok(id);
             }
-            held.jobs
-                .retain(|job| !(job.is_over() && job.task.target() == task.target()));
+            held.forget_failures(&task);
             let id = ulid::Ulid::new().to_string();
             held.jobs.push(Job {
                 id: id.clone(),
@@ -403,7 +553,7 @@ impl Inner {
 
     /// Whether a job started. Only one runs at a time.
     fn start_next(self: &Arc<Self>, held: &mut Held) -> bool {
-        let is_running = |job: &Job| matches!(job.state, State::Running);
+        let is_running = |job: &Job| matches!(job.state, State::Running { .. });
         if held.stopping || held.jobs.iter().any(is_running) {
             return false;
         }
@@ -411,10 +561,16 @@ impl Inner {
         let Some(job) = held.jobs.iter_mut().find(is_waiting) else {
             return false;
         };
-        job.state = State::Running;
+        job.state = State::Running {
+            step: job.task.first_step(),
+        };
+        let (id, task) = (job.id.clone(), job.task.clone());
+        // One about the same can have failed while this one waited. What failed in another agent
+        // stays: nobody may have seen it yet.
+        held.jobs
+            .retain(|job| !(job.is_over() && job.task.has_target_of(&task)));
         while held.tasks.try_join_next().is_some() {}
-        held.tasks
-            .spawn(run_one(self.clone(), job.id.clone(), job.task.clone()));
+        held.tasks.spawn(run_one(self.clone(), id, task));
         true
     }
 
@@ -446,6 +602,14 @@ impl Inner {
 
     pub fn inspected(&self) -> MutexGuard<'_, HashMap<String, Inspected>> {
         self.inspected.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Held by a request to switch a plugin in the agent with the id `agent`, so that such
+    /// requests become jobs in the order they came.
+    pub fn turn_of(&self, agent: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut turns = self.turns.lock().unwrap_or_else(|p| p.into_inner());
+        turns.retain(|_, turn| Arc::strong_count(turn) > 1);
+        turns.entry(agent.to_string()).or_default().clone()
     }
 
     pub fn driver(&self, kind: &'static dyn AgentKind) -> Driver {
@@ -494,7 +658,7 @@ impl Removing {
         if held.stopping {
             return Err(Refused::Stopping);
         }
-        let has_job = |job: &Job| job.task.target() == id && !job.is_over();
+        let has_job = |job: &Job| job.task.marketplace() == Some(id.as_str()) && !job.is_over();
         if held.jobs.iter().any(has_job) || !held.removing.insert(id.clone()) {
             return Err(Refused::Busy);
         }
@@ -554,6 +718,7 @@ impl Drop for Turn {
 /// What a job's work gets.
 pub(super) struct Run {
     pub inner: Arc<Inner>,
+    id: String,
     /// A new empty folder, deleted after the job.
     pub work: PathBuf,
     /// Set in the blocking work that makes the job's change, once it is made: a job whose time
@@ -561,15 +726,31 @@ pub(super) struct Run {
     pub changed: Arc<AtomicBool>,
 }
 
+impl Run {
+    /// The job has downloaded what it needs and goes on to change the agents.
+    pub fn installing(&self) {
+        {
+            let mut held = self.inner.lock();
+            let mut jobs = held.jobs.iter_mut();
+            let Some(job) = jobs.find(|job| job.id == self.id) else {
+                return;
+            };
+            job.state = State::Running { step: INSTALLING };
+        }
+        self.inner.publish(false);
+    }
+}
+
 async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
     let work = inner.work().join(&id);
     let mut turn = Turn {
         inner: inner.clone(),
-        id,
+        id: id.clone(),
         result: Err(Failure::internal()),
     };
     let run = Run {
         inner: inner.clone(),
+        id,
         work: work.clone(),
         changed: Arc::default(),
     };
@@ -581,6 +762,21 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
         match task {
             Task::Add(address) => marketplaces::add(&run, &address).await,
             Task::Refresh(id) => marketplaces::refresh(&run, &id).await,
+            Task::Install {
+                marketplace,
+                plugin,
+                ..
+            } => installed::install(&run, &marketplace, &plugin).await,
+            Task::Switch {
+                marketplace,
+                plugin,
+                agent,
+                on,
+            } => installed::switch(&run, &marketplace, &plugin, &agent, on).await,
+            Task::Remove {
+                marketplace,
+                plugin,
+            } => installed::remove(&run, &marketplace, &plugin).await,
         }
     })
     .await;

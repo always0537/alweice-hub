@@ -9,9 +9,9 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::address::{self, Address, AddressError};
 use super::service::Refused;
@@ -26,6 +26,9 @@ pub(crate) const JOBS_PATH: &str = "/api/plugins/jobs";
 pub(crate) const MARKETPLACES_PATH: &str = "/api/plugins/marketplaces";
 pub(crate) const MARKETPLACE_PATH: &str = "/api/plugins/marketplaces/{id}";
 pub(crate) const REFRESH_PATH: &str = "/api/plugins/marketplaces/{id}/refresh";
+pub(crate) const INSTALLED_PATH: &str = "/api/plugins/installed";
+pub(crate) const INSTALLED_ONE_PATH: &str = "/api/plugins/installed/{name}";
+pub(crate) const SWITCH_PATH: &str = "/api/plugins/installed/{name}/agents/{agent}";
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -34,6 +37,9 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(MARKETPLACES_PATH, post(add_marketplace))
         .route(MARKETPLACE_PATH, delete(remove_marketplace))
         .route(REFRESH_PATH, post(refresh_marketplace))
+        .route(INSTALLED_PATH, post(install))
+        .route(INSTALLED_ONE_PATH, delete(uninstall))
+        .route(SWITCH_PATH, put(switch))
 }
 
 /// `202 {"job":"…"}`, or why there is none.
@@ -51,6 +57,13 @@ fn refusal(state: &AppState, refused: Refused) -> Response {
         Refused::NotFound => ApiError::not_found(),
         Refused::Busy => ApiError::marketplace_busy(),
         Refused::Installed(names) => ApiError::plugins_installed(&names.join(", ")),
+        Refused::AlreadyInstalled => ApiError::plugin_already_installed(),
+        Refused::SameName => ApiError::plugin_same_name(),
+        Refused::CantInstall => ApiError::cant_install_plugin(),
+        Refused::NoAgents => ApiError::no_agents_for_plugin(),
+        Refused::CantUse => ApiError::agent_cant_use_plugin(),
+        Refused::Outside => ApiError::plugin_outside(),
+        Refused::Unavailable(hint) => ApiError::agent_unavailable(hint),
         Refused::Stopping => return state.session_error("plugins", SessionError::ShuttingDown),
         Refused::Internal(e) => state.internal("plugins", e),
     }
@@ -135,5 +148,60 @@ async fn remove_marketplace(
     match state.plugins.remove(id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(refused) => refusal(&state, refused),
+    }
+}
+
+/// `POST /api/plugins/installed` with `{"marketplace":"…","plugin":"jira"}`. Asks every agent
+/// first, which runs their CLIs.
+async fn install(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let read = || {
+        allow_browser(auth.as_deref(), &headers)?;
+        let body = object(body)?;
+        let text = |key: &str| string_field(&body, key).map(str::to_string);
+        Ok::<_, ApiError>((text("marketplace")?, text("plugin")?))
+    };
+    match read() {
+        Ok((marketplace, plugin)) => {
+            started(&state, state.plugins.install(marketplace, plugin).await)
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+/// `PUT /api/plugins/installed/{name}/agents/{agent}` with `{"on":false}`. Asks that agent
+/// first, which runs its CLI.
+async fn switch(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    Path((name, agent)): Path<(String, String)>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let read = || {
+        allow_browser(auth.as_deref(), &headers)?;
+        let on = object(body)?.get("on").and_then(Value::as_bool);
+        on.ok_or_else(|| ApiError::bad_request("\"on\" must be true or false."))
+    };
+    match read() {
+        Ok(on) => started(&state, state.plugins.switch(name, agent, on).await),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// `DELETE /api/plugins/installed/{name}`: a job, as every agent is asked and changed.
+async fn uninstall(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    match allow_browser(auth.as_deref(), &headers) {
+        Ok(()) => started(&state, state.plugins.uninstall(name).await),
+        Err(e) => e.into_response(),
     }
 }

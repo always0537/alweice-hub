@@ -1,11 +1,13 @@
 //! For the tests of the plugins (PRD-53): marketplaces as Git repositories on this machine, and
-//! a git that waits; and agents whose plugins are in memory only ([`FakePlugins`]).
+//! a git that waits; agents whose plugins are in memory only ([`FakePlugins`]); and what the
+//! tests ask a core.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use hub_agent::plugins::{Found, Hub, Marker, PluginDriver, PluginError};
 use hub_agent::quota::BoxFuture;
@@ -14,10 +16,13 @@ use hub_core::plugins::inspect::inspect;
 use hub_core::plugins::market::{Entry, Source};
 use hub_core::plugins::package;
 use hub_core::server::PluginDrivers;
-use serde_json::Value;
+use hub_platform::testing::write_fake_cli;
+use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
-use super::TestCore;
+use super::live::PASSWORD;
+use super::machines::{browser, eventually, with_token};
+use super::{Resp, Socket, TestCore, next, sign_in, try_connect};
 
 /// The machine's git (CI has one).
 pub fn git() -> PathBuf {
@@ -202,12 +207,17 @@ impl FakePlugins {
         self.with(|f| f.plugins.entry(kind.into()).or_default().push(plugin));
     }
 
-    /// The plugins `kind` has now.
+    /// Removes the plugin `name` from `kind`, as its user can.
+    pub fn take(&self, kind: &str, name: &str) {
+        self.with(|f| f.plugins.get_mut(kind).unwrap().retain(|p| p.name != name));
+    }
+
     pub fn plugins(&self, kind: &str) -> Vec<Found> {
         self.with(|f| f.plugins.get(kind).cloned().unwrap_or_default())
     }
 
-    /// Every call so far, in order: `claude list`, `codex turn_on jira`.
+    /// Every call so far, in order: `claude list`, `codex turn_on jira`; installing again
+    /// what is there is `codex turn_on jira reinstall`.
     pub fn calls(&self) -> Vec<String> {
         self.with(|f| f.calls.clone())
     }
@@ -215,6 +225,11 @@ impl FakePlugins {
     /// From now on `method` of `kind` fails with `message`.
     pub fn fail(&self, kind: &str, method: &str, message: &str) {
         self.with(|f| f.failing.insert(format!("{kind} {method}"), message.into()));
+    }
+
+    /// `method` of `kind` works again.
+    pub fn mend(&self, kind: &str, method: &str) {
+        self.with(|f| f.failing.remove(&format!("{kind} {method}")));
     }
 
     /// From now on every call of `method` of `kind` waits for a permit of the semaphore.
@@ -288,7 +303,11 @@ impl PluginDriver for FakeDriver {
         reinstall: bool,
     ) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(async move {
-            self.call("turn_on", name).await?;
+            let what = match reinstall {
+                true => format!("{name} reinstall"),
+                false => name.to_string(),
+            };
+            self.call("turn_on", &what).await?;
             let in_store = package::installed(hub.store)
                 .into_iter()
                 .find(|plugin| plugin.marker.plugin == name);
@@ -361,4 +380,208 @@ pub fn found(name: &str, ours: bool, enabled: bool) -> Found {
         ours,
         error: None,
     }
+}
+
+pub const LIST: &str = "/api/plugins";
+pub const JOBS: &str = "/api/plugins/jobs";
+pub const MARKETPLACES: &str = "/api/plugins/marketplaces";
+pub const INSTALLED: &str = "/api/plugins/installed";
+pub const VIA: (&str, &str) = ("X-Alweice-Via", "browser");
+pub const SKILL: &str = "---\nname: a\n---\nDo it.\n";
+
+/// A core with a password, and the cookie of a browser signed in to it.
+pub fn core() -> (TestCore, String) {
+    core_with(|_| {})
+}
+
+pub fn core_with(configure: impl FnOnce(&mut TestCore)) -> (TestCore, String) {
+    let mut c = TestCore::start(&[]);
+    c.set_password(PASSWORD);
+    configure(&mut c);
+    c.restart();
+    let cookie = sign_in(&c);
+    (c, cookie)
+}
+
+/// A core whose git waits until [`open`] is called.
+pub fn core_with_waiting_git(configure: impl FnOnce(&mut TestCore)) -> (TestCore, String) {
+    core_with(|c| {
+        c.git = Some(waiting_git(c, &gate(c)));
+        configure(c);
+    })
+}
+
+pub fn gate(c: &TestCore) -> PathBuf {
+    c.dir.path().join("gate")
+}
+
+pub fn open(c: &TestCore) {
+    fs::write(gate(c), "").unwrap();
+}
+
+pub fn jobs(c: &TestCore, cookie: &str) -> Vec<Value> {
+    let r = browser(c, cookie, "GET", JOBS, None);
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["jobs"].as_array().unwrap().clone()
+}
+
+pub fn job(c: &TestCore, cookie: &str, id: &str) -> Option<Value> {
+    jobs(c, cookie).into_iter().find(|job| job["id"] == id)
+}
+
+pub fn post_marketplace(c: &TestCore, cookie: &str, url: &str) -> Resp {
+    let body = json!({ "url": url }).to_string();
+    browser(c, cookie, "POST", MARKETPLACES, Some(&body))
+}
+
+/// The id of the job a request started.
+pub fn started(r: &Resp) -> String {
+    assert_eq!(r.status, 202, "{}", r.body);
+    let body = r.json();
+    let id = body["job"].as_str().unwrap();
+    assert_eq!(body, json!({ "job": id }));
+    id.to_string()
+}
+
+/// Waits until the job ended; how it failed, or `None` when it worked.
+pub fn ended(c: &TestCore, cookie: &str, id: &str) -> Option<Value> {
+    let mut found = None;
+    // Not `wait_until`: every look is a connection, and Windows runs out of them.
+    eventually(Duration::from_secs(20), "the job to end", || {
+        found = job(c, cookie, id);
+        found.as_ref().is_none_or(|job| job["state"] == "failed")
+    });
+    found
+}
+
+/// Adds the marketplace at `url`; its id.
+pub fn add(c: &TestCore, cookie: &str, url: &str) -> String {
+    let id = started(&post_marketplace(c, cookie, url));
+    assert_eq!(ended(c, cookie, &id), None);
+    let marketplaces = marketplaces(c);
+    marketplaces.last().unwrap()["id"].as_str().unwrap().into()
+}
+
+/// The rows of the marketplaces, in the order they were added.
+pub fn marketplaces(c: &TestCore) -> Vec<Value> {
+    let db = c.db();
+    let mut rows = db
+        .prepare(
+            "SELECT id, name, url, commit_id, refreshed_at FROM plugin_marketplaces ORDER BY rowid",
+        )
+        .unwrap();
+    let read = |r: &rusqlite::Row| {
+        Ok(json!({
+            "id": r.get::<_, String>(0)?,
+            "name": r.get::<_, String>(1)?,
+            "url": r.get::<_, String>(2)?,
+            "commit": r.get::<_, String>(3)?,
+            "refreshed": r.get::<_, i64>(4)?,
+        }))
+    };
+    rows.query_map([], read)
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+pub fn plugins_dir(c: &TestCore, name: &str) -> PathBuf {
+    c.data_dir().join("plugins").join(name)
+}
+
+pub fn names_in(dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let name = |e: std::io::Result<fs::DirEntry>| e.unwrap().file_name().into_string().unwrap();
+    let mut names: Vec<String> = entries.map(name).collect();
+    names.sort();
+    names
+}
+
+/// The core's events from the start of its run; the `hello` read.
+pub fn events(c: &TestCore) -> Socket {
+    let mut socket = try_connect(c, "since=0", &[("Authorization", &c.bearer())]).unwrap();
+    assert_eq!(next(&mut socket)["type"], "hello");
+    socket
+}
+
+/// Every event sent so far and not read yet.
+pub fn sent(c: &TestCore, socket: &mut Socket) -> Vec<Value> {
+    c.sessions().publish("test.marker", None, json!({}));
+    let mut events = Vec::new();
+    loop {
+        let event = next(socket);
+        if event["type"] == "test.marker" {
+            return events;
+        }
+        events.push(event);
+    }
+}
+
+pub fn assert_error(r: &Resp, status: u16, code: &str) {
+    assert_eq!(r.status, status, "{}", r.body);
+    assert_eq!(r.code(), code, "{}", r.body);
+}
+
+pub fn refresh(c: &TestCore, cookie: &str, id: &str) -> Resp {
+    let path = format!("{MARKETPLACES}/{id}/refresh");
+    browser(c, cookie, "POST", &path, Some("{}"))
+}
+
+pub fn list(c: &TestCore, cookie: &str) -> Value {
+    let r = browser(c, cookie, "GET", LIST, None);
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()
+}
+
+/// The row of the plugin `name`.
+pub fn row(list: &Value, name: &str) -> Value {
+    let rows = list["plugins"].as_array().unwrap();
+    let mut rows = rows.iter().filter(|row| row["name"] == name);
+    let row = rows.next().unwrap_or_else(|| panic!("no {name} in {list}"));
+    assert!(rows.next().is_none(), "two {name} in {list}");
+    row.clone()
+}
+
+/// The state of the plugin `name` in each agent, in the order of the agents.
+pub fn states(list: &Value, name: &str) -> Vec<String> {
+    let row = row(list, name);
+    let agents = row["agents"].as_array().unwrap();
+    let all = list["agents"].as_array().unwrap();
+    assert_eq!(agents.len(), all.len());
+    for (state, agent) in agents.iter().zip(all) {
+        assert_eq!(state["id"], agent["id"]);
+    }
+    let text = |state: &Value| state["state"].as_str().unwrap().to_string();
+    agents.iter().map(text).collect()
+}
+
+/// Registers the agent `name` of `kind`; its id.
+pub fn agent(c: &TestCore, kind: &str, name: &str, dir: Option<&Path>) -> String {
+    let body = json!({ "kind": kind, "dir": dir, "name": name }).to_string();
+    let r = with_token(c, "POST", "/api/agents", Some(&body));
+    assert_eq!(r.status, 201, "{}", r.body);
+    r.json()["id"].as_str().unwrap().to_string()
+}
+
+/// The folder an agent of `kind` uses when none was chosen.
+pub fn default_dir(c: &TestCore, kind: &str) -> PathBuf {
+    let kind = hub_agent::adapters::find(kind).unwrap();
+    kind.default_dir(&c.home())
+}
+
+/// A core whose agents have their plugins in memory, with a CLI for each of `kinds` and an agent
+/// of each in its default folder, called `A`, `B`, …; their ids.
+pub fn core_with_agents(kinds: &[&str]) -> (TestCore, String, FakePlugins, Vec<String>) {
+    let fake = FakePlugins::default();
+    let (c, cookie) = core_with(|c| c.plugin_drivers = Some(fake.drivers()));
+    let add = |(kind, name): (&&str, char)| {
+        write_fake_cli(&c.bin(), kind, "1.0.0").unwrap();
+        let id = agent(&c, kind, &name.to_string(), None);
+        fs::create_dir_all(default_dir(&c, kind)).unwrap();
+        id
+    };
+    let ids = kinds.iter().zip('A'..).map(add).collect();
+    (c, cookie, fake, ids)
 }
