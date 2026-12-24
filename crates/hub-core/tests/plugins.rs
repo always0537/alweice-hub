@@ -63,12 +63,18 @@ fn requests() -> Vec<(&'static str, &'static str, Option<&'static str>, u16)> {
             Some(r#"{"marketplace":"x","plugin":"x"}"#),
             404,
         ),
+        (
+            "PUT",
+            "/api/plugins/installed/x/agents/x",
+            Some(r#"{"on":true}"#),
+            404,
+        ),
     ]
 }
 
 #[test]
 fn only_an_unlocked_browser() {
-    let (c, cookie, fake, _) = core_with_agents(&["claude"]);
+    let (c, cookie, fake, ids) = core_with_agents(&["claude"]);
     let market =
         json!({ "name": "qa-Zq81", "plugins": [{ "name": "jira-Zq81", "source": "./x" }] });
     add(&c, &cookie, &Repo::market(&c, "qa", &market, &[]).url());
@@ -105,6 +111,8 @@ fn only_an_unlocked_browser() {
     let market = json!({ "name": "good", "plugins": [{ "name": "good", "source": "./good" }] });
     let repo = Repo::market(&c, "good", &market, &[("good/skills/a/SKILL.md", SKILL)]);
     let id = add(&c, &cookie, &repo.url());
+    install(&c, &id, "there", &[("skills/a/SKILL.md", SKILL)]);
+    let switch = format!("{INSTALLED}/there/agents/{}", ids[0]);
     let good = json!({ "marketplace": id, "plugin": "good" }).to_string();
     let calls = fake.calls();
     let token = ("Authorization", bearer.as_str());
@@ -115,6 +123,7 @@ fn only_an_unlocked_browser() {
             Some(r#"{"url":"file:///no/such/repo"}"#),
         ),
         ("POST", INSTALLED, Some(good.as_str())),
+        ("PUT", &switch, Some(r#"{"on":true}"#)),
     ] {
         for auth in [vec![], vec![token], vec![("Cookie", locked.as_str())]] {
             let mut headers = auth;

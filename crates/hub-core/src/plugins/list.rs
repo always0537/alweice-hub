@@ -107,7 +107,7 @@ pub(super) enum Install {
 /// A plugin in one agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum State {
+pub(super) enum State {
     On,
     Off,
     /// Someone else's plugin of this name.
@@ -145,7 +145,7 @@ impl Plugins {
     /// Poll this on a Tokio worker: it runs the agents' CLIs, which end when it is dropped.
     pub(crate) async fn list(&self) -> Result<List, String> {
         let inner = &self.0;
-        let (agents, read) = tokio::join!(ask_agents(inner), read_folders(inner));
+        let (agents, read) = tokio::join!(ask_agents(inner, None), read_folders(inner));
         let (agents, (marketplaces, offered, installed)) = (agents?, read?);
 
         let mut plugins: Vec<PluginView> = offered
@@ -450,7 +450,7 @@ fn because_of(extras: &[String]) -> Install {
 
 /// The plugin `name` in `agent`. `installed` says whether the store has this very plugin,
 /// `in_store` whether it has any of this name.
-fn state(
+pub(super) fn state(
     agent: &Asked,
     name: &str,
     installed: bool,

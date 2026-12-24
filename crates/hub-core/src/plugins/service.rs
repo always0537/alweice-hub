@@ -112,6 +112,12 @@ pub(crate) enum Refused {
     CantInstall,
     /// No agent can take the plugin.
     NoAgents,
+    /// The agent would not load one of the plugin's MCP servers.
+    CantUse,
+    /// The agent has someone else's plugin of this name.
+    Outside,
+    /// The agent cannot be used, and what to do about it.
+    Unavailable(String),
     /// The core is stopping.
     Stopping,
     /// For the log.
@@ -192,6 +198,14 @@ pub(super) enum Task {
         /// Whether it is kept in another repository.
         is_far: bool,
     },
+    /// Turns an installed plugin on or off in one agent.
+    Switch {
+        marketplace: String,
+        plugin: String,
+        /// The agent's id.
+        agent: String,
+        on: bool,
+    },
 }
 
 const DOWNLOADING: &str = "downloading";
@@ -203,6 +217,8 @@ impl Task {
             Task::Add(_) => "add_marketplace",
             Task::Refresh(_) => "refresh",
             Task::Install { .. } => "install",
+            Task::Switch { on: true, .. } => "turn_on",
+            Task::Switch { on: false, .. } => "turn_off",
         }
     }
 
@@ -212,6 +228,9 @@ impl Task {
             (Task::Add(a), Task::Add(b)) => a.key == b.key,
             (Task::Refresh(a), Task::Refresh(b)) => a == b,
             (Task::Install { .. }, Task::Install { .. }) => self.has_plugin_of(other),
+            (Task::Switch { agent: a, .. }, Task::Switch { agent: b, .. }) => {
+                a == b && self.has_plugin_of(other)
+            }
             _ => false,
         }
     }
@@ -228,14 +247,23 @@ impl Task {
         match self {
             Task::Add(_) => None,
             Task::Refresh(id) => Some(id),
-            Task::Install { marketplace, .. } => Some(marketplace),
+            Task::Install { marketplace, .. } | Task::Switch { marketplace, .. } => {
+                Some(marketplace)
+            }
         }
     }
 
     fn plugin(&self) -> Option<&str> {
         match self {
             Task::Add(_) | Task::Refresh(_) => None,
-            Task::Install { plugin, .. } => Some(plugin),
+            Task::Install { plugin, .. } | Task::Switch { plugin, .. } => Some(plugin),
+        }
+    }
+
+    fn agent(&self) -> Option<&str> {
+        match self {
+            Task::Switch { agent, .. } => Some(agent),
+            _ => None,
         }
     }
 
@@ -244,6 +272,7 @@ impl Task {
         match self {
             Task::Add(_) | Task::Refresh(_) | Task::Install { is_far: true, .. } => DOWNLOADING,
             Task::Install { .. } => INSTALLING,
+            Task::Switch { .. } => "changing",
         }
     }
 }
@@ -276,7 +305,7 @@ impl Job {
             "kind": self.task.kind(),
             "plugin": self.task.plugin(),
             "marketplace": self.task.marketplace(),
-            "agent": null,
+            "agent": self.task.agent(),
             "url": url,
             "state": state,
             "step": step,
@@ -342,6 +371,8 @@ pub(super) struct Inner {
     /// Written while a folder of [`Inner::marketplaces`] or the store changes, read while one
     /// is read: Windows cannot move a folder someone reads in.
     shelf: Arc<RwLock<()>>,
+    /// See [`Inner::turn_of`].
+    turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Plugins {
@@ -357,6 +388,7 @@ impl Plugins {
             inspected: Mutex::default(),
             busy: Arc::default(),
             shelf: Arc::default(),
+            turns: Mutex::default(),
         }));
         let inner = plugins.0.clone();
         let cleaned = tokio::task::spawn_blocking(move || inner.clean_up()).await;
@@ -443,7 +475,10 @@ impl Plugins {
             if held.stopping {
                 return Err(Refused::Stopping);
             }
-            if let Some(id) = task.marketplace()
+            if let Task::Refresh(id)
+            | Task::Install {
+                marketplace: id, ..
+            } = &task
                 && held.removing.contains(id)
             {
                 return Err(Refused::NotFound);
@@ -556,6 +591,14 @@ impl Inner {
 
     pub fn inspected(&self) -> MutexGuard<'_, HashMap<String, Inspected>> {
         self.inspected.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Held by a request to switch a plugin in the agent with the id `agent`, so that such
+    /// requests become jobs in the order they came.
+    pub fn turn_of(&self, agent: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut turns = self.turns.lock().unwrap_or_else(|p| p.into_inner());
+        turns.retain(|_, turn| Arc::strong_count(turn) > 1);
+        turns.entry(agent.to_string()).or_default().clone()
     }
 
     pub fn driver(&self, kind: &'static dyn AgentKind) -> Driver {
@@ -715,6 +758,12 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
                 plugin,
                 ..
             } => installed::install(&run, &marketplace, &plugin).await,
+            Task::Switch {
+                marketplace,
+                plugin,
+                agent,
+                on,
+            } => installed::switch(&run, &marketplace, &plugin, &agent, on).await,
         }
     })
     .await;

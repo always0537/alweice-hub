@@ -41,6 +41,23 @@ fn install(c: &TestCore, cookie: &str, marketplace: &str, plugin: &str) -> Resp 
     browser(c, cookie, "POST", INSTALLED, Some(&body))
 }
 
+fn switch(c: &TestCore, cookie: &str, plugin: &str, agent: &str, on: bool) -> Resp {
+    let path = format!("{INSTALLED}/{plugin}/agents/{agent}");
+    browser(
+        c,
+        cookie,
+        "PUT",
+        &path,
+        Some(&json!({ "on": on }).to_string()),
+    )
+}
+
+/// Installs `jira` of the marketplace, which works.
+fn install_jira(c: &TestCore, cookie: &str, marketplace: &str) {
+    let id = started(&install(c, cookie, marketplace, "jira"));
+    assert_eq!(ended(c, cookie, &id), None);
+}
+
 /// Every call so far that changes an agent.
 fn changes(fake: &FakePlugins) -> Vec<String> {
     let mut calls = fake.calls();
@@ -334,6 +351,11 @@ fn an_install_that_takes_too_long() {
     let listed = list(&c, &cookie);
     assert_eq!(row(&listed, "jira")["installed"], true);
     assert_eq!(states(&listed, "jira"), ["on", "off"]);
+
+    let codex = listed["agents"][1]["id"].as_str().unwrap();
+    let id = started(&switch(&c, &cookie, "jira", codex, true));
+    assert_eq!(ended(&c, &cookie, &id), None);
+    assert_eq!(states(&list(&c, &cookie), "jira"), ["on", "on"]);
 }
 
 /// A marketplace `qa` that offers each of these plugins from the repository its source names.
@@ -581,4 +603,245 @@ fn no_agent_after_the_download() {
     assert_eq!(states(&listed, "far"), ["cant_use"]);
     // Now it is known before.
     assert_error(&install(&c, &cookie, &market, "far"), 409, "NO_AGENTS");
+}
+
+#[test]
+fn a_restart_during_an_install() {
+    let (mut c, cookie, fake, ids) = core_with_agents(&["claude", "codex", "agy"]);
+    let market = add_jira(&c, &cookie, "qa");
+    let held = fake.hold("codex", "turn_on");
+    started(&install(&c, &cookie, &market, "jira"));
+    wait_until("codex to be asked", || changes(&fake).len() == 2);
+    c.restart();
+    let cookie = sign_in(&c);
+    held.add_permits(9);
+    assert!(jobs(&c, &cookie).is_empty());
+    let listed = list(&c, &cookie);
+    assert_eq!(row(&listed, "jira")["installed"], true);
+    assert_eq!(states(&listed, "jira"), ["on", "off", "off"]);
+    for agent in &ids[1..] {
+        let id = started(&switch(&c, &cookie, "jira", agent, true));
+        assert_eq!(ended(&c, &cookie, &id), None);
+    }
+    assert_eq!(states(&list(&c, &cookie), "jira"), ["on", "on", "on"]);
+}
+
+#[test]
+fn switches_one_agent() {
+    let (c, cookie, fake, ids) = core_with_agents(&["claude", "codex"]);
+    let manifest = |version: &str| json!({ "name": "jira", "version": version }).to_string();
+    let first = manifest("1.0.0");
+    let files = [JIRA, ("jira/.claude-plugin/plugin.json", first.as_str())];
+    let repo = Repo::market(&c, "qa", &offering("qa", &["jira"]), &files);
+    let market = add(&c, &cookie, &repo.url());
+    install_jira(&c, &cookie, &market);
+    // A newer one in the marketplace is not what is turned on.
+    repo.commit(&[("jira/.claude-plugin/plugin.json", &manifest("2.0.0"))]);
+    let id = started(&refresh(&c, &cookie, &market));
+    assert_eq!(ended(&c, &cookie, &id), None);
+    let index = store(&c).join(".claude-plugin").join("marketplace.json");
+    let before = changes(&fake).len();
+
+    let held = fake.hold("codex", "turn_off");
+    let id = started(&switch(&c, &cookie, "JIRA", &ids[1], false));
+    wait_until("codex to be asked", || changes(&fake).len() > before);
+    assert_eq!(
+        jobs(&c, &cookie),
+        [json!({
+            "id": id, "kind": "turn_off", "plugin": "jira", "marketplace": market,
+            "agent": ids[1], "url": null, "state": "running", "step": "changing",
+            "error": null, "failures": [],
+        })]
+    );
+    held.add_permits(1);
+    assert_eq!(ended(&c, &cookie, &id), None);
+    assert_eq!(states(&list(&c, &cookie), "jira"), ["on", "off"]);
+
+    // Gone from the agent altogether, and an index that a stopped Hub left behind.
+    let id = started(&switch(&c, &cookie, "jira", &ids[1], false));
+    held.add_permits(1);
+    assert_eq!(ended(&c, &cookie, &id), None);
+    fake.take("codex", "jira");
+    fs::write(&index, "{").unwrap();
+    let held = fake.hold("codex", "turn_on");
+    let id = started(&switch(&c, &cookie, "jira", &ids[1], true));
+    wait_until("codex to be asked", || {
+        changes(&fake).last().unwrap() == "codex turn_on jira"
+    });
+    let index: Value = serde_json::from_slice(&fs::read(&index).unwrap()).unwrap();
+    assert_eq!(index["plugins"][0]["name"], "jira");
+    held.add_permits(1);
+    assert_eq!(ended(&c, &cookie, &id), None);
+    assert_eq!(states(&list(&c, &cookie), "jira"), ["on", "on"]);
+    assert_eq!(fake.plugins("codex")[0].version.as_deref(), Some("1.0.0"));
+    assert_eq!(
+        changes(&fake)[before..],
+        [
+            "codex turn_off jira",
+            "codex turn_off jira",
+            "codex turn_on jira"
+        ]
+    );
+}
+
+#[test]
+fn switches_that_are_refused() {
+    let (c, cookie, fake, ids) = core_with_agents(&["claude", "codex", "agy"]);
+    let away = c.home().join(".claude-away");
+    fs::create_dir(&away).unwrap();
+    let away_id = agent(&c, "claude", "D", Some(&away));
+    fs::remove_dir(&away).unwrap();
+    let skill = ("skills/a/SKILL.md", SKILL);
+    put_in_store(&c, "01GONE", "jira", &[skill, (".mcp.json", MCP)]);
+    put_in_store(&c, "01GONE", "both", &[skill]);
+    fake.cannot_use("claude", "odd");
+    fake.put("codex", found("jira", false, true));
+    fake.put("codex", found("both", false, true));
+    fake.put("codex", found("both", true, true));
+
+    let hint = list(&c, &cookie)["agents"][3]["reason"].clone();
+    for body in ["[]", "{}", r#"{"on":"true"}"#, r#"{"on":1}"#] {
+        let path = format!("{INSTALLED}/jira/agents/{}", ids[0]);
+        let r = browser(&c, &cookie, "PUT", &path, Some(body));
+        assert_error(&r, 400, "BAD_REQUEST");
+    }
+    let cant_use = json!("This agent can't use this plugin's MCP server.");
+    let outside = json!("This plugin was installed outside the Hub.");
+    let not_found = json!("Not found.");
+    for (plugin, agent, on, status, code, message) in [
+        ("none", &ids[0], true, 404, "NOT_FOUND", &not_found),
+        (
+            "jira",
+            &"01NOSUCH".to_string(),
+            true,
+            404,
+            "NOT_FOUND",
+            &not_found,
+        ),
+        ("jira", &away_id, true, 409, "UNAVAILABLE", &hint),
+        ("jira", &away_id, false, 409, "UNAVAILABLE", &hint),
+        ("jira", &ids[0], true, 409, "CANT_USE", &cant_use),
+        ("jira", &ids[1], true, 409, "OUTSIDE", &outside),
+        ("jira", &ids[1], false, 409, "OUTSIDE", &outside),
+    ] {
+        let r = switch(&c, &cookie, plugin, agent, on);
+        assert_error(&r, status, code);
+        assert_eq!(r.json()["error"]["message"], *message);
+    }
+    assert!(jobs(&c, &cookie).is_empty());
+    assert!(changes(&fake).is_empty());
+
+    // Off is fine where on is not, and so is its own next to someone else's.
+    for (plugin, agent) in [("jira", &ids[0]), ("both", &ids[1])] {
+        let id = started(&switch(&c, &cookie, plugin, agent, false));
+        assert_eq!(ended(&c, &cookie, &id), None);
+    }
+    assert_eq!(
+        changes(&fake),
+        ["claude turn_off jira", "codex turn_off both"]
+    );
+    // One that cannot be read is tried.
+    fake.fail("agy", "list", "cannot read it");
+    let id = started(&switch(&c, &cookie, "jira", &ids[2], true));
+    assert_eq!(ended(&c, &cookie, &id), None);
+    assert_eq!(changes(&fake)[2..], ["agy turn_on jira"]);
+}
+
+#[test]
+fn a_switch_that_fails() {
+    let (c, cookie, fake, ids) = core_with_agents(&["claude", "codex"]);
+    let market = add_jira(&c, &cookie, "qa");
+    install_jira(&c, &cookie, &market);
+    fake.fail("codex", "turn_off", "codex said no");
+    let id = started(&switch(&c, &cookie, "jira", &ids[1], false));
+    let failed = ended(&c, &cookie, &id).unwrap();
+    assert_eq!(
+        failed["error"],
+        json!({ "code": "AGENTS_FAILED", "message": "Couldn't change B" })
+    );
+    assert_eq!(
+        failed["failures"],
+        json!([{ "agent": ids[1], "message": "codex said no" }])
+    );
+    assert_eq!(failed["agent"], ids[1].as_str());
+    assert_eq!(states(&list(&c, &cookie), "jira"), ["on", "on"]);
+    // Something new with the plugin, also in another agent: the failure is old then.
+    let again = started(&switch(&c, &cookie, "jira", &ids[0], false));
+    assert_eq!(ended(&c, &cookie, &again), None);
+    assert!(jobs(&c, &cookie).is_empty());
+}
+
+#[test]
+fn the_last_press_wins() {
+    let (c, cookie, fake, ids) = core_with_agents(&["claude"]);
+    put_in_store(&c, "01GONE", "jira", &[("skills/a/SKILL.md", SKILL)]);
+    let held = fake.hold("claude", "turn_on");
+    let press = |on: bool| started(&switch(&c, &cookie, "jira", &ids[0], on));
+    let on = press(true);
+    assert_eq!(press(true), on);
+    let off = press(false);
+    let on_again = press(true);
+    assert_eq!(press(true), on_again);
+    let shown: Vec<Value> = jobs(&c, &cookie)
+        .iter()
+        .map(|job| job["id"].clone())
+        .collect();
+    assert_eq!(shown, [on.as_str(), off.as_str(), on_again.as_str()]);
+    held.add_permits(9);
+    assert_eq!(ended(&c, &cookie, &on_again), None);
+    assert!(jobs(&c, &cookie).is_empty());
+    assert_eq!(
+        changes(&fake),
+        [
+            "claude turn_on jira",
+            "claude turn_off jira",
+            "claude turn_on jira"
+        ]
+    );
+    assert_eq!(states(&list(&c, &cookie), "jira"), ["on"]);
+}
+
+#[test]
+fn presses_wait_for_the_one_before() {
+    let (c, cookie, fake, ids) = core_with_agents(&["claude"]);
+    put_in_store(&c, "01GONE", "jira", &[("skills/a/SKILL.md", SKILL)]);
+    let held = fake.hold("claude", "list");
+    let path = format!("{INSTALLED}/jira/agents/{}", ids[0]);
+    let origin = common::origin(&c);
+    let headers = [
+        ("Cookie", cookie.as_str()),
+        ("Origin", &origin),
+        common::JSON,
+    ];
+    let press = |body: &'static str| common::req(c.port, "PUT", &path, &headers, Some(body));
+    std::thread::scope(|s| {
+        let first = s.spawn(|| press(r#"{"on":true}"#));
+        wait_until("the agent to be asked", || fake.calls().len() == 1);
+        let second = s.spawn(|| press(r#"{"on":false}"#));
+        // Long enough for it to ask too, were it not waiting.
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(fake.calls(), ["claude list"]);
+        held.add_permits(9);
+        started(&first.join().unwrap());
+        started(&second.join().unwrap());
+    });
+    wait_until("both to end", || jobs(&c, &cookie).is_empty());
+    assert_eq!(
+        changes(&fake),
+        ["claude turn_on jira", "claude turn_off jira"]
+    );
+}
+
+#[test]
+fn a_new_agent_starts_off() {
+    let (c, cookie, fake, _) = core_with_agents(&["claude"]);
+    let market = add_jira(&c, &cookie, "qa");
+    install_jira(&c, &cookie, &market);
+    write_fake_cli(&c.bin(), "codex", "1.0.0").unwrap();
+    let new = agent(&c, "codex", "B", None);
+    assert_eq!(states(&list(&c, &cookie), "jira"), ["on", "off"]);
+    assert_eq!(changes(&fake).len(), 1);
+    let id = started(&switch(&c, &cookie, "jira", &new, true));
+    assert_eq!(ended(&c, &cookie, &id), None);
+    assert_eq!(states(&list(&c, &cookie), "jira"), ["on", "on"]);
 }

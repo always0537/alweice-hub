@@ -206,6 +206,11 @@ impl FakePlugins {
         self.with(|f| f.plugins.entry(kind.into()).or_default().push(plugin));
     }
 
+    /// Removes the plugin `name` from `kind`, as its user can.
+    pub fn take(&self, kind: &str, name: &str) {
+        self.with(|f| f.plugins.get_mut(kind).unwrap().retain(|p| p.name != name));
+    }
+
     /// The plugins `kind` has now.
     pub fn plugins(&self, kind: &str) -> Vec<Found> {
         self.with(|f| f.plugins.get(kind).cloned().unwrap_or_default())

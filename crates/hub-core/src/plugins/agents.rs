@@ -54,13 +54,15 @@ impl Asked {
     }
 }
 
-/// Every agent, by name; none when the home folder is unknown. Nobody is asked for plugins yet.
-async fn agents(inner: &Inner) -> Result<Vec<Asked>, String> {
+/// Every agent, by name, or only the one with the id `only`; none when the home folder is
+/// unknown. Nobody is asked for plugins yet.
+pub(super) async fn agents(inner: &Inner, only: Option<&str>) -> Result<Vec<Asked>, String> {
     let Some(env) = inner.settings.agent_env.clone() else {
         return Ok(Vec::new());
     };
     let records = inner.settings.db.call(|c| Ok(registry::records(c))).await?;
-    let records = records.map_err(|e| e.to_string())?;
+    let mut records = records.map_err(|e| e.to_string())?;
+    records.retain(|record| only.is_none_or(|id| record.id == id));
     let shown = {
         let records = records.clone();
         // It may run CLIs to see who is signed in.
@@ -91,10 +93,13 @@ async fn agents(inner: &Inner) -> Result<Vec<Asked>, String> {
     Ok(agents.collect())
 }
 
-/// Every agent, by name, with its plugins; all are asked at once. Poll this on a Tokio worker:
+/// [`agents`] with their plugins; all are asked at once. Poll this on a Tokio worker:
 /// it runs the agents' CLIs, which end when it is dropped.
-pub(super) async fn ask_agents(inner: &Arc<Inner>) -> Result<Vec<Asked>, String> {
-    let mut agents = agents(inner).await?;
+pub(super) async fn ask_agents(
+    inner: &Arc<Inner>,
+    only: Option<&str>,
+) -> Result<Vec<Asked>, String> {
+    let mut agents = agents(inner, only).await?;
     let mut asking = JoinSet::new();
     for (at, agent) in agents.iter().enumerate() {
         if let (Some(env), Some(driver)) = (&inner.settings.agent_env, &agent.driver) {
@@ -117,15 +122,34 @@ pub(super) async fn ask_agents(inner: &Arc<Inner>) -> Result<Vec<Asked>, String>
     Ok(agents)
 }
 
-/// Installs the store's plugin `name` in `agent`, also when it is there already; why it could
-/// not be, masked. Poll this on a Tokio worker, as [`ask_agents`].
-pub(super) async fn install(inner: &Inner, agent: &Asked, name: &str) -> Result<(), String> {
+/// What is done with a plugin in an agent.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Change {
+    /// Installed and on, with what the store holds now.
+    Install,
+    On,
+    Off,
+}
+
+/// Changes the store's plugin `name` in `agent`; why it could not be, masked. Poll this on a
+/// Tokio worker, as [`ask_agents`].
+pub(super) async fn change(
+    inner: &Inner,
+    agent: &Asked,
+    name: &str,
+    change: Change,
+) -> Result<(), String> {
     let (Some(env), Some(driver)) = (&inner.settings.agent_env, &agent.driver) else {
         return Err(agent.view.reason.clone().unwrap_or_default());
     };
     let places = Places::of(inner);
     let (ctx, hub) = (ctx(env, &agent.record), places.hub(inner));
-    let changed = driver.get().turn_on(ctx, hub, name, true).await;
+    let driver = driver.get();
+    let changed = match change {
+        Change::Install => driver.turn_on(ctx, hub, name, true).await,
+        Change::On => driver.turn_on(ctx, hub, name, false).await,
+        Change::Off => driver.turn_off(ctx, hub, name).await,
+    };
     changed.map_err(|e| e.message)
 }
 

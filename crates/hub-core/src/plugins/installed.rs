@@ -1,4 +1,5 @@
-//! Installing a marketplace's plugin: whether a request is taken, and the job that does it.
+//! Installing a marketplace's plugin and switching it in one agent: whether a request is taken,
+//! and the job that does it.
 //!
 //! A plugin is installed once it is in the store ([`package`]); an agent that then fails is a
 //! switch that is off, and does not undo it. Nothing here writes an agent's files: that is for
@@ -9,13 +10,15 @@ use std::sync::Arc;
 
 use hub_agent::plugins::Marker;
 
-use super::agents::{self, Asked, ask_agents};
+use super::agents::{Asked, Change, agents, ask_agents, change};
 use super::folder::same_name;
 use super::inspect::{Found, inspect};
-use super::list::{Checked, Install, content_of, folder_of, in_store, installable, look, rfc3339};
+use super::list::{
+    Checked, Install, State, content_of, folder_of, in_store, installable, look, rfc3339, state,
+};
 use super::market::{Entry, Source, read_marketplace};
 use super::marketplaces::{self, Row};
-use super::package;
+use super::package::{self, Installed};
 use super::service::{AgentFailure, Failure, Inner, Plugins, Refused, Run, Task};
 use crate::error::ApiError;
 
@@ -67,11 +70,61 @@ impl Plugins {
             _ => return Err(Refused::CantInstall),
         }
         let mcp = content.as_ref().ok().map(|content| &content.mcp);
-        let agents = ask_agents(&self.0).await.map_err(Refused::Internal)?;
-        if !agents.iter().any(|agent| agent.can_take(&entry.name, mcp)) {
+        let asked = ask_agents(&self.0, None).await;
+        let asked = asked.map_err(Refused::Internal)?;
+        if !asked.iter().any(|agent| agent.can_take(&entry.name, mcp)) {
             return Err(Refused::NoAgents);
         }
         self.enqueue(task)
+    }
+
+    /// Starts turning the installed plugin `name` on or off in the agent with the id `agent`;
+    /// the id of the job. Poll this on a Tokio worker: it runs the agent's CLI.
+    pub(crate) async fn switch(
+        &self,
+        name: String,
+        agent: String,
+        on: bool,
+    ) -> Result<String, Refused> {
+        // Before anything else is waited for: asking takes a while, and of presses close
+        // together the last one has to be the last job.
+        let _turn = self.0.turn_of(&agent).lock_owned().await;
+        let plugin = self.installed_plugin(name).await?;
+        let Marker {
+            plugin: name,
+            marketplace,
+            ..
+        } = plugin.marker;
+        let asked = ask_agents(&self.0, Some(&agent)).await;
+        let Some(asked) = asked.map_err(Refused::Internal)?.pop() else {
+            return Err(Refused::NotFound);
+        };
+        match state(&asked, &name, true, true, Some(&plugin.mcp)) {
+            State::Unavailable => {
+                return Err(Refused::Unavailable(asked.view.reason.unwrap_or_default()));
+            }
+            State::OutsideOn | State::OutsideOff => return Err(Refused::Outside),
+            State::CantUse if on => return Err(Refused::CantUse),
+            _ => {}
+        }
+        self.enqueue(Task::Switch {
+            marketplace,
+            plugin: name,
+            agent,
+            on,
+        })
+    }
+
+    /// The plugin `name` as the store has it.
+    async fn installed_plugin(&self, name: String) -> Result<Installed, Refused> {
+        let shelf = self.0.read_shelf().await;
+        let store = self.0.store();
+        let found = tokio::task::spawn_blocking(move || {
+            let _shelf = shelf;
+            in_store(&package::installed(&store), &name).cloned()
+        });
+        let found = found.await.map_err(|e| Refused::Internal(e.to_string()))?;
+        found.ok_or(Refused::NotFound)
     }
 }
 
@@ -125,8 +178,9 @@ pub(super) async fn install(run: &Run, marketplace: &str, plugin: &str) -> Resul
         return Err(ApiError::cant_install_plugin().into());
     }
 
-    let agents = ask_agents(inner).await.map_err(|e| inner.internal(e))?;
-    let takers: Vec<&Asked> = agents
+    let asked = ask_agents(inner, None).await;
+    let asked = asked.map_err(|e| inner.internal(e))?;
+    let takers: Vec<&Asked> = asked
         .iter()
         .filter(|agent| agent.can_take(&name, Some(&ready.found.mcp)))
         .collect();
@@ -145,15 +199,68 @@ pub(super) async fn install(run: &Run, marketplace: &str, plugin: &str) -> Resul
     // Packing has just written the store's index, which the agents read.
     let mut failures = Vec::new();
     for agent in takers {
-        if let Err(message) = agents::install(inner, agent, &name).await {
-            failures.push(AgentFailure {
-                agent: agent.view.id.clone(),
-                name: agent.view.name.clone(),
-                message,
-            });
+        if let Err(message) = change(inner, agent, &name, Change::Install).await {
+            failures.push(failure(agent, message));
         }
     }
     Failure::in_agents(failures)
+}
+
+/// The job that turns the installed plugin `plugin` on or off in the agent with the id `agent`.
+pub(super) async fn switch(
+    run: &Run,
+    marketplace: &str,
+    plugin: &str,
+    agent: &str,
+    on: bool,
+) -> Result<(), Failure> {
+    let inner = &run.inner;
+    // What is gone since the job was asked for is as good as off.
+    let gone = |what: &str| match on {
+        true => Err(because(what)),
+        false => Ok(()),
+    };
+    if !is_installed(inner, marketplace, plugin).await? {
+        return gone(&format!("{plugin} is not installed any more."));
+    }
+    let found = agents(inner, Some(agent)).await;
+    let Some(agent) = found.map_err(|e| inner.internal(e))?.pop() else {
+        return gone("This agent is not in the Hub any more.");
+    };
+    if on {
+        let shelf = inner.write_shelf().await;
+        let (store, market) = (inner.store(), inner.market.clone());
+        let rebuilt = inner.blocking(move || {
+            let _shelf = shelf;
+            package::rebuild_index(&store, &market)
+        });
+        rebuilt.await?.map_err(|why| because(&why))?;
+    }
+    let to = if on { Change::On } else { Change::Off };
+    let changed = change(inner, &agent, plugin, to).await;
+    let failed = changed.err().map(|message| failure(&agent, message));
+    Failure::in_agents(failed.into_iter().collect())
+}
+
+/// Whether the store has `plugin` from the marketplace with the id `marketplace`.
+async fn is_installed(inner: &Inner, marketplace: &str, plugin: &str) -> Result<bool, Failure> {
+    let shelf = inner.read_shelf().await;
+    let store = inner.store();
+    let installed = inner.blocking(move || {
+        let _shelf = shelf;
+        package::installed(&store)
+    });
+    let installed = installed.await?;
+    let there = in_store(&installed, plugin);
+    Ok(there.is_some_and(|there| there.marker.marketplace == marketplace))
+}
+
+fn failure(agent: &Asked, message: String) -> AgentFailure {
+    AgentFailure {
+        agent: agent.view.id.clone(),
+        name: agent.view.name.clone(),
+        message,
+    }
 }
 
 /// `INTERNAL` with a reason the user can do something about.

@@ -334,6 +334,27 @@ impl ApiError {
         )
     }
 
+    pub fn agent_cant_use_plugin() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "CANT_USE",
+            "This agent can't use this plugin's MCP server.",
+        )
+    }
+
+    pub fn plugin_outside() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "OUTSIDE",
+            "This plugin was installed outside the Hub.",
+        )
+    }
+
+    /// `hint` is what Agent settings says of it.
+    pub fn agent_unavailable(hint: String) -> ApiError {
+        Self::new(StatusCode::CONFLICT, "UNAVAILABLE", hint)
+    }
+
     pub fn not_found() -> ApiError {
         Self::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found.")
     }

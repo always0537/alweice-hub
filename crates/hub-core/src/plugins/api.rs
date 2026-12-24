@@ -9,9 +9,9 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::address::{self, Address, AddressError};
 use super::service::Refused;
@@ -27,6 +27,7 @@ pub(crate) const MARKETPLACES_PATH: &str = "/api/plugins/marketplaces";
 pub(crate) const MARKETPLACE_PATH: &str = "/api/plugins/marketplaces/{id}";
 pub(crate) const REFRESH_PATH: &str = "/api/plugins/marketplaces/{id}/refresh";
 pub(crate) const INSTALLED_PATH: &str = "/api/plugins/installed";
+pub(crate) const SWITCH_PATH: &str = "/api/plugins/installed/{name}/agents/{agent}";
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -36,6 +37,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(MARKETPLACE_PATH, delete(remove_marketplace))
         .route(REFRESH_PATH, post(refresh_marketplace))
         .route(INSTALLED_PATH, post(install))
+        .route(SWITCH_PATH, put(switch))
 }
 
 /// `202 {"job":"…"}`, or why there is none.
@@ -57,6 +59,9 @@ fn refusal(state: &AppState, refused: Refused) -> Response {
         Refused::SameName => ApiError::plugin_same_name(),
         Refused::CantInstall => ApiError::cant_install_plugin(),
         Refused::NoAgents => ApiError::no_agents_for_plugin(),
+        Refused::CantUse => ApiError::agent_cant_use_plugin(),
+        Refused::Outside => ApiError::plugin_outside(),
+        Refused::Unavailable(hint) => ApiError::agent_unavailable(hint),
         Refused::Stopping => return state.session_error("plugins", SessionError::ShuttingDown),
         Refused::Internal(e) => state.internal("plugins", e),
     }
@@ -162,6 +167,26 @@ async fn install(
         Ok((marketplace, plugin)) => {
             started(&state, state.plugins.install(marketplace, plugin).await)
         }
+        Err(e) => e.into_response(),
+    }
+}
+
+/// `PUT /api/plugins/installed/{name}/agents/{agent}` with `{"on":false}`. Asks that agent
+/// first, which runs its CLI.
+async fn switch(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    Path((name, agent)): Path<(String, String)>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let read = || {
+        allow_browser(auth.as_deref(), &headers)?;
+        let on = object(body)?.get("on").and_then(Value::as_bool);
+        on.ok_or_else(|| ApiError::bad_request("\"on\" must be true or false."))
+    };
+    match read() {
+        Ok(on) => started(&state, state.plugins.switch(name, agent, on).await),
         Err(e) => e.into_response(),
     }
 }
