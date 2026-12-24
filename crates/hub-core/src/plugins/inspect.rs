@@ -104,7 +104,7 @@ pub fn inspect(dir: &Path, entry: &Entry) -> Result<Found, String> {
             HOOKS => texts.iter().any(|text| front_matter(text, HOOKS).is_some()),
             LSP => folder.find(".lsp.json")?.is_some(),
             BUNDLES => has_bundles,
-            SHARED => breaks_when_moved(&skills, &texts, &mcp),
+            SHARED => may_break_when_moved(&skills, &texts, &mcp),
             _ => false,
         };
         let in_dir = match dir {
@@ -127,19 +127,18 @@ pub fn inspect(dir: &Path, entry: &Entry) -> Result<Found, String> {
     })
 }
 
-/// Whether packing would move files away from where a skill or an MCP server looks for them.
-fn breaks_when_moved(skills: &[SkillDir], texts: &[String], mcp: &BTreeMap<String, Value>) -> bool {
-    // Everything in the plugin's own folder moves with it.
-    let whole = skills.iter().any(|skill| skill.path.is_empty());
-    let looks_up = skills
-        .iter()
-        .zip(texts)
-        .any(|(skill, text)| (whole || !skill.in_place()) && text.contains("../"));
-    let in_plugin = || {
-        mcp.values()
-            .any(|server| server.to_string().contains("${CLAUDE_PLUGIN_ROOT}"))
-    };
-    looks_up || (whole && in_plugin())
+/// Whether packing could move files away from where a skill or an MCP server looks for them. A
+/// simple rule on purpose: it also refuses some plugins that would work, reads no paths and
+/// looks at no other files, so that few plugins are installed and then broken.
+fn may_break_when_moved(
+    skills: &[SkillDir],
+    texts: &[String],
+    mcp: &BTreeMap<String, Value>,
+) -> bool {
+    let looks_up = |text: &str| text.contains("../") || text.contains("${CLAUDE_PLUGIN_ROOT}");
+    skills.iter().any(|skill| !skill.in_place())
+        && (texts.iter().any(|text| looks_up(text))
+            || mcp.values().any(|server| looks_up(&server.to_string())))
 }
 
 /// The plugin's folder, once it is sure that no link on the way to it leads out of its

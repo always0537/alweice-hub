@@ -169,7 +169,6 @@ fn plan(
     let layout = Layout {
         skills: &found.skills,
         plugin,
-        all: all_skills(folder)?,
     };
     let mut files = BTreeMap::new();
     let (mut count, mut bytes) = (0, 0);
@@ -228,40 +227,10 @@ fn plan(
     Ok(files)
 }
 
-/// Every folder under `skills/` with a `SKILL.md`, however deep.
-fn all_skills(folder: &Folder) -> Result<Vec<String>, String> {
-    let skills = folder.on_disk("skills")?;
-    // A link to a skill is not walked into below.
-    let mut all: Vec<String> = folder
-        .folders_in(&skills)?
-        .into_iter()
-        .map(|name| format!("{skills}/{name}"))
-        .filter(|path| {
-            folder
-                .find(&format!("{path}/{SKILL_FILE}"))
-                .is_ok_and(|there| there.is_some())
-        })
-        .collect();
-    if let Some(real) = folder.find(&skills)? {
-        for item in walk_no_follow(&real) {
-            let item = item.map_err(|e| format!("cannot read {skills}: {e}"))?;
-            if let Some((path, file)) = item.rel.rsplit_once('/')
-                && item.kind != EntryKind::Dir
-                && same_name(file, SKILL_FILE)
-            {
-                all.push(format!("{skills}/{path}"));
-            }
-        }
-    }
-    Ok(all)
-}
-
 /// Where each file of a plugin goes. Agents look for skills one level under `skills/` only.
 struct Layout<'a> {
     skills: &'a [SkillDir],
     plugin: &'a str,
-    /// Every skill under `skills/`, those that are not packed too.
-    all: Vec<String>,
 }
 
 impl Layout<'_> {
@@ -288,7 +257,10 @@ impl Layout<'_> {
         if LEFT_OUT.iter().any(|name| same_name(name, top)) {
             return None;
         }
-        if self.all.iter().any(|skill| is_under(rel, skill)) {
+        // A skill the plugin does not list: without this file no agent loads it, and the listed
+        // ones still find its other files.
+        let file = rel.rsplit('/').next().unwrap_or(rel);
+        if same_name(top, "skills") && same_name(file, SKILL_FILE) {
             return None;
         }
         if self.skills.iter().any(|skill| skill.path.is_empty()) {

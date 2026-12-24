@@ -213,30 +213,6 @@ fn every_extra_is_found() {
     let found = look(&[("skills/a/SKILL.md", with_hooks)], json!({})).unwrap();
     assert_eq!(found.extras, ["hooks"]);
 
-    let up = "Read ../shared/x.md";
-    let moved = json!({"skills": ["./more/a", "./skills/group/b"]});
-    for file in ["SKILL.md", "more/a/SKILL.md", "skills/group/b/SKILL.md"] {
-        let found = look(&[(file, up)], moved.clone()).unwrap();
-        assert_eq!(found.extras, ["shared files"], "{file}");
-    }
-    let stays = look(&[("skills/a/SKILL.md", up)], json!({})).unwrap();
-    assert!(stays.can_install());
-
-    let in_plugin = r#"{"s":{"command":"uv","args":["${CLAUDE_PLUGIN_ROOT}/run.py"]}}"#;
-    let elsewhere = r#"{"s":{"command":"uvx","args":["server"]}}"#;
-    for (skill, servers, extras) in [
-        ("SKILL.md", in_plugin, vec!["shared files"]),
-        ("SKILL.md", elsewhere, vec![]),
-        ("skills/a/SKILL.md", in_plugin, vec![]),
-    ] {
-        let found = look(&[(skill, ""), (MCP_FILE, servers)], json!({})).unwrap();
-        assert_eq!(found.extras, extras, "{skill} {servers}");
-    }
-    // The root's files move into the root's skill, away from where the other one looks.
-    let files_up = [("SKILL.md", ""), ("skills/a/SKILL.md", up)];
-    let found = look(&files_up, json!({"skills": "./"})).unwrap();
-    assert_eq!(found.extras, ["shared files"]);
-
     let all: Vec<(&str, &str)> = files.iter().map(|(file, _)| (*file, "")).collect();
     let mut order: Vec<Extra> = files.iter().map(|(_, extra)| *extra).collect();
     order.extend(["channels", "MCP bundles"]);
@@ -246,6 +222,61 @@ fn every_extra_is_found() {
     )
     .unwrap();
     assert_eq!(found.extras, order);
+}
+
+const IN_PLUGIN: &str = r#"{"s":{"command":"uv","args":["${CLAUDE_PLUGIN_ROOT}/more/b/s.py"]}}"#;
+
+/// What is said of a plugin with these files that lists `more/b` as a skill too, if it is there.
+fn extras_of(files: &[(&str, &str)]) -> Vec<Extra> {
+    look(files, json!({"skills": "./more/b"})).unwrap().extras
+}
+
+#[test]
+fn a_moved_skill_that_looks_in_the_plugin_is_refused() {
+    let text = "Run ${CLAUDE_PLUGIN_ROOT}/scripts/x.py";
+    for file in ["SKILL.md", "more/b/SKILL.md"] {
+        for text in [text, "Read ../shared/x.md"] {
+            assert_eq!(extras_of(&[(file, text)]), ["shared files"], "{file}");
+        }
+        assert_eq!(extras_of(&[(file, "Read x.md")]), [""; 0], "{file}");
+    }
+    let deeper = [("skills/group/b/SKILL.md", text)];
+    let found = look(&deeper, json!({"skills": "./skills/group/b"})).unwrap();
+    assert_eq!(found.extras, ["shared files"]);
+}
+
+#[test]
+fn a_server_that_looks_in_the_plugin_is_refused_with_a_moved_skill() {
+    let up = r#"{"s":{"command":"uv","args":["../s.py"]}}"#;
+    for file in ["SKILL.md", "more/b/SKILL.md"] {
+        for servers in [IN_PLUGIN, up] {
+            let files = [(file, ""), (MCP_FILE, servers)];
+            assert_eq!(extras_of(&files), ["shared files"], "{file} {servers}");
+        }
+        let elsewhere = r#"{"s":{"command":"uvx","args":["server"]}}"#;
+        assert_eq!(extras_of(&[(file, ""), (MCP_FILE, elsewhere)]), [""; 0]);
+    }
+}
+
+#[test]
+fn a_skill_in_place_that_may_look_in_a_moved_one_is_refused() {
+    let files = [
+        ("skills/a/SKILL.md", "Read ../../more/b/r.md"),
+        ("more/b/SKILL.md", ""),
+        ("more/b/r.md", ""),
+    ];
+    assert_eq!(extras_of(&files), ["shared files"]);
+}
+
+#[test]
+fn nothing_is_refused_when_no_skill_moves() {
+    let text = "Read ../b/r.md, ../../docs/z.md and ${CLAUDE_PLUGIN_ROOT}/x.md";
+    let files = [
+        ("skills/a/SKILL.md", text),
+        ("skills/b/SKILL.md", ""),
+        (MCP_FILE, IN_PLUGIN),
+    ];
+    assert_eq!(extras_of(&files), [""; 0]);
 }
 
 #[test]

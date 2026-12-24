@@ -211,6 +211,7 @@ fn skills_end_up_in_one_place() {
     let files = [
         "skills/a/SKILL.md",
         "skills/b/SKILL.md",
+        "skills/b/r.md",
         "skills/group/foo/SKILL.md",
         "skills/group/foo/x.md",
         "skills/group/README.md",
@@ -231,17 +232,20 @@ fn skills_end_up_in_one_place() {
             MANIFEST,
             "more/README.md",
             "skills/a/SKILL.md",
+            "skills/b/r.md",
             "skills/bar/SKILL.md",
             "skills/bar/deep/x.md",
             "skills/foo/SKILL.md",
             "skills/foo/x.md",
             "skills/group/README.md",
+            "skills/group/unlisted/x.md",
         ]
     );
     assert_eq!(
         fixture.text("plugins/demo/skills/foo/x.md"),
         "skills/group/foo/x.md"
     );
+    assert_eq!(installed(&fixture.store())[0].skills, 3);
 
     let fixture = Fixture::new(&["SKILL.md", "scripts/x.py", "skills/notes.md", "plugin.json"]);
     fixture.pack("demo").unwrap();
@@ -292,6 +296,27 @@ fn files_a_skill_looks_up_are_where_it_looks() {
         let text = fs::read_to_string(skill.join(file)).unwrap();
         assert!(file.ends_with(text.trim_start_matches("skills/")), "{text}");
     }
+}
+
+#[test]
+fn a_skill_finds_the_files_of_one_that_is_not_listed() {
+    let fixture = Fixture::new(&["skills/b/SKILL.md", "skills/b/r.md"]);
+    fixture.write("skills/a/SKILL.md", "Read ../b/r.md");
+    let mut entry = entry("demo");
+    entry.source = Source::Path(String::new());
+    entry.overrides.insert("skills".into(), json!("./skills/a"));
+    fixture.pack_as(&entry, &LIMITS).unwrap();
+    assert_eq!(
+        fixture.text("plugins/demo/skills/a/../b/r.md"),
+        "skills/b/r.md"
+    );
+    assert!(
+        !fixture
+            .store()
+            .join("plugins/demo/skills/b/SKILL.md")
+            .exists()
+    );
+    assert_eq!(installed(&fixture.store())[0].skills, 1);
 }
 
 #[test]
