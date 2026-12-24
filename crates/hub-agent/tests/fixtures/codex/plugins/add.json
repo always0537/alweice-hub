@@ -1,0 +1,8 @@
+{
+  "pluginId": "demo@alweice-hub-a1b2c3",
+  "name": "demo",
+  "marketplaceName": "alweice-hub-a1b2c3",
+  "version": "1.0.0",
+  "installedPath": "<…>\\plugins\\cache\\alweice-hub-a1b2c3\\demo\\1.0.0",
+  "authPolicy": "ON_INSTALL"
+}

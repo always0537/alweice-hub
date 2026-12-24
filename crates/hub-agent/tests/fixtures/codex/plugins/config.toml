@@ -1,0 +1,6 @@
+[marketplaces.alweice-hub-a1b2c3]
+source_type = "local"
+source = '\\?\<store>'
+
+[plugins."demo@alweice-hub-a1b2c3"]
+enabled = true

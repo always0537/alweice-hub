@@ -21,6 +21,8 @@ use crate::{AgentKind, cli_not_found_hint};
 
 #[cfg(test)]
 pub(super) mod testing;
+#[cfg(test)]
+mod tests;
 
 const LIST_LIMIT: Duration = Duration::from_secs(20);
 /// For everything a change does, the listing before and after it included.
@@ -149,9 +151,46 @@ pub(super) fn split_id(id: &str) -> (String, Option<String>) {
     }
 }
 
+/// Runs `work`, which reads files, off the async threads.
+pub(super) async fn reading<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, PluginError> + Send + 'static,
+) -> Result<T, PluginError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|e| Err(PluginError::new(&e.to_string())))
+}
+
 /// The id the Hub's plugin `name` has in an agent that tells plugins apart by marketplace.
 pub(super) fn plugin_id(at: At<'_>, name: &str) -> String {
     format!("{name}@{}", at.hub.market)
+}
+
+/// Commands that fetch and start a server by themselves.
+const RUNNERS: [&str; 4] = ["npx", "uvx", "bunx", "docker"];
+
+/// Whether an agent other than Claude Code is known to load the MCP server with these settings:
+/// one at an address without headers, or one of [`RUNNERS`]. Neither may hold a `${`, which only
+/// Claude Code fills in. What has not been seen to work counts as not working.
+pub(super) fn known_to_load(server: &Value) -> bool {
+    let kind = server.get("type").and_then(Value::as_str);
+    let has = |key: &str| server.get(key).is_some();
+    let shape = if kind == Some("http") || (has("url") && kind != Some("sse")) {
+        !has("headers")
+    } else {
+        let command = server.get("command").and_then(Value::as_str);
+        kind != Some("sse") && command.is_some_and(|c| RUNNERS.contains(&c))
+    };
+    shape && !any_string(server, &|text| text.contains("${"))
+}
+
+/// Whether `test` holds for any string in `value`, however deep.
+fn any_string(value: &Value, test: &dyn Fn(&str) -> bool) -> bool {
+    match value {
+        Value::String(text) => test(text),
+        Value::Array(all) => all.iter().any(|v| any_string(v, test)),
+        Value::Object(all) => all.values().any(|v| any_string(v, test)),
+        _ => false,
+    }
 }
 
 fn ours<'f>(found: &'f [Found], name: &str) -> Option<&'f Found> {
