@@ -139,6 +139,17 @@ pub(super) const DENY_MESSAGE: &str = "The user denied this.";
 /// The message of a plan sent back to planning (K119).
 pub(super) const KEEP_PLANNING_MESSAGE: &str = "The user wants to keep planning.";
 
+/// The `response` of the answer to a request the person passed over for a new message.
+///
+/// ported from claude-agent-sdk 0.2.205 _internal/permissions.py answer_permission_request (the
+/// `PermissionResultDeny` shape); the text is the Hub's own.
+pub(super) fn not_answered() -> Value {
+    json!({
+        "behavior": "deny",
+        "message": "The user sent a new message instead of answering.",
+    })
+}
+
 /// A `can_use_tool` request waiting for the person's answer.
 #[derive(Debug, Clone)]
 pub(super) struct Asked {

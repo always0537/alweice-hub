@@ -381,6 +381,11 @@ fn labels(items: &[Item]) -> Vec<String> {
     items
         .iter()
         .map(|item| match item {
+            Item::User {
+                text,
+                mid_turn: true,
+                ..
+            } => format!("mid_turn:{text}"),
             Item::User { text, .. } => format!("user:{text}"),
             Item::Assistant { text, .. } => format!("assistant:{text}"),
             Item::Tool { .. } => "tool".to_string(),
@@ -2521,4 +2526,150 @@ fn picture_history_has_details() {
         .filter(|item| matches!(item, Item::Tool { .. }))
         .collect();
     assert_eq!(tools, picture_items());
+}
+
+/// The message the user sent mid-turn in `queued_command.jsonl`.
+const MID_TURN: &str = "mid_turn:New message A: include the word APPLE in your next reply, and \
+                        start no more commands.";
+
+/// `labels` with only the first word of what the assistant says.
+fn short_labels(items: &[Item]) -> Vec<String> {
+    labels(items)
+        .into_iter()
+        .map(|label| match label.strip_prefix("assistant:") {
+            Some(text) => format!("assistant:{}", text.split_whitespace().next().unwrap()),
+            None => label,
+        })
+        .collect()
+}
+
+#[test]
+fn history_shows_mid_turn_messages() {
+    // PRD-49 R3 (Claude Code 2.1.356), de-identified and shortened: read when a command was
+    // moved to the background.
+    let items = transcript_items(&fixture("queued_command.jsonl"));
+    let first = &short_labels(&items)[..5];
+    assert!(first[0].starts_with("user:Run this one shell command"));
+    assert_eq!(first[1..], ["tool", "tool", MID_TURN, "assistant:APPLE"]);
+}
+
+/// An entry of a session file: number `n`, below `parent`.
+fn entry_below(n: u32, parent: Option<u32>, fields: &serde_json::Value) -> String {
+    let uuid = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let mut entry = json!({"uuid": uuid(n), "parentUuid": parent.map(uuid)});
+    for (key, value) in fields.as_object().unwrap() {
+        entry[key] = value.clone();
+    }
+    entry.to_string()
+}
+
+/// The labels of a first message, then `entries` one below the other, then an answer.
+fn labels_with(entries: &[serde_json::Value]) -> Vec<String> {
+    let say =
+        |role: &str, text: &str| json!({"type": role, "message": {"role": role, "content": text}});
+    let mut all = vec![say("user", "one")];
+    all.extend_from_slice(entries);
+    all.push(say("assistant", "ok"));
+    let rows: Vec<String> = (1..)
+        .zip(&all)
+        .map(|(n, fields)| entry_below(n, (n > 1).then(|| n - 1), fields))
+        .collect();
+    labels(&transcript_items(&rows.join("\n")))
+}
+
+#[test]
+fn history_skips_other_queued_commands() {
+    // After the second message: a sub-agent's message and its report, then two notices of
+    // background work.
+    let content = fixture("queued_command.jsonl");
+    assert_eq!(content.matches("\"type\":\"queued_command\"").count(), 5);
+    let items = short_labels(&transcript_items(&content));
+    assert!(items[5].starts_with("user:Do two things."), "{items:?}");
+    assert_eq!(items[6..], ["tool", "tool", "assistant:The"]);
+
+    // Handwritten, each a change to one that is shown.
+    let queued = json!({"type": "attachment", "attachment": {
+        "type": "queued_command", "commandMode": "prompt", "prompt": "two"}});
+    assert_eq!(
+        labels_with(std::slice::from_ref(&queued)),
+        ["user:one", "mid_turn:two", "assistant:ok"]
+    );
+    type Change<'a> = &'a dyn Fn(&mut serde_json::Value);
+    let changed = |change: Change| {
+        let mut entry = queued.clone();
+        change(&mut entry);
+        labels_with(&[entry])
+    };
+    let skipped: [(&str, Change); 8] = [
+        ("mode", &|e| {
+            e["attachment"]["commandMode"] = json!("task-notification")
+        }),
+        ("meta", &|e| e["attachment"]["isMeta"] = json!(true)),
+        ("peer", &|e| {
+            e["attachment"]["origin"] = json!({"kind": "peer"})
+        }),
+        ("sidechain", &|e| e["isSidechain"] = json!(true)),
+        ("other attachment", &|e| {
+            e["attachment"]["type"] = json!("date")
+        }),
+        ("blank", &|e| e["attachment"]["prompt"] = json!(" \n\t")),
+        ("command", &|e| {
+            e["attachment"]["prompt"] = json!("<command-name>/clear</command-name>");
+        }),
+        ("no text", &|e| {
+            e["attachment"]["prompt"] = json!([{"type": "image"}, {"type": "text", "text": " "}]);
+        }),
+    ];
+    for (what, change) in skipped {
+        assert_eq!(changed(change), ["user:one", "assistant:ok"], "{what}");
+    }
+
+    // Typed in a terminal; and in blocks.
+    assert_eq!(
+        changed(&|e| {
+            e["attachment"]["origin"] = json!({"kind": "human"});
+            e["attachment"]["prompt"] = json!([
+                {"type": "text", "text": "two"},
+                {"type": "image"},
+                {"type": "text", "text": "three"},
+            ]);
+        }),
+        ["user:one", "mid_turn:two\nthree", "assistant:ok"]
+    );
+}
+
+#[test]
+fn history_ends_with_a_mid_turn_message() {
+    // The recording cut where the agent had read the message and not answered yet: right after
+    // it, and after another attachment.
+    let content = fixture("queued_command.jsonl");
+    let lines: Vec<&str> = content.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.contains("\"type\":\"queued_command\""))
+        .unwrap();
+    for end in [at, at + 1] {
+        let items = transcript_items(&lines[..=end].join("\n"));
+        assert_eq!(labels(&items)[1..], ["tool", "tool", MID_TURN]);
+    }
+    // Several, in order; what is not the user's stays out.
+    let more = |n: u32, prompt: &str, mode: &str| {
+        entry_below(
+            n,
+            Some(n - 1),
+            &json!({"type": "attachment", "attachment": {
+            "type": "queued_command", "commandMode": mode, "prompt": prompt}}),
+        )
+    };
+    let first = json!({"type": "user", "message": {"role": "user", "content": "one"}});
+    let rows = [
+        entry_below(1, None, &first),
+        more(2, "two", "prompt"),
+        more(3, "notice", "task-notification"),
+        more(4, "three", "prompt"),
+    ];
+    assert_eq!(
+        labels(&transcript_items(&rows.join("\n"))),
+        ["user:one", "mid_turn:two", "mid_turn:three"]
+    );
 }
