@@ -146,6 +146,7 @@ fn packs_a_plugin() {
             "README.md",
             "servers/plugin.json",
             "servers/run.py",
+            "skills/README.md",
             "skills/a/SKILL.md",
             "skills/a/scripts/x.py",
             "skills/b/SKILL.md",
@@ -197,7 +198,7 @@ fn packs_a_plugin() {
             ],
         })
     );
-    assert_eq!(files_in(&other.store()).len(), 11 + 3 + 1);
+    assert_eq!(files_in(&other.store()).len(), 12 + 3 + 1);
 }
 
 #[test]
@@ -213,6 +214,8 @@ fn skills_end_up_in_one_place() {
         "skills/group/foo/SKILL.md",
         "skills/group/foo/x.md",
         "skills/group/README.md",
+        "skills/group/unlisted/SKILL.md",
+        "skills/group/unlisted/x.md",
         "more/bar/SKILL.md",
         "more/bar/deep/x.md",
         "more/README.md",
@@ -232,6 +235,7 @@ fn skills_end_up_in_one_place() {
             "skills/bar/deep/x.md",
             "skills/foo/SKILL.md",
             "skills/foo/x.md",
+            "skills/group/README.md",
         ]
     );
     assert_eq!(
@@ -266,6 +270,28 @@ fn skills_end_up_in_one_place() {
             "skills/demo/x.md",
         ]
     );
+}
+
+#[test]
+fn files_a_skill_looks_up_are_where_it_looks() {
+    let fixture = Fixture::new(&[
+        "skills/shared/x.md",
+        "skills/other-skill/SKILL.md",
+        "skills/other-skill/references/y.md",
+        "docs/z.md",
+    ]);
+    let up = [
+        "../shared/x.md",
+        "../other-skill/references/y.md",
+        "../../docs/z.md",
+    ];
+    fixture.write("skills/a/SKILL.md", &format!("Read {}", up.join(", ")));
+    fixture.pack("demo").unwrap();
+    let skill = fixture.store().join("plugins/demo/skills/a");
+    for file in up {
+        let text = fs::read_to_string(skill.join(file)).unwrap();
+        assert!(file.ends_with(text.trim_start_matches("skills/")), "{text}");
+    }
 }
 
 #[test]
@@ -319,6 +345,9 @@ fn a_pack_that_fails_leaves_nothing() {
 
     let clash = Fixture::new(&["skills/a/SKILL.md", "more/A/SKILL.md"]);
     fails(&clash, &LIMITS, "two skills are called A");
+
+    let one_place = Fixture::new(&["more/a/SKILL.md", "more/a/x.md", "skills/a/x.md"]);
+    fails(&one_place, &LIMITS, "packed as skills/a/x.md");
 
     let three = Fixture::new(&["skills/a/SKILL.md", "x", "y"]);
     fails(&three, &small(2, 1_000), "more than 2 files");

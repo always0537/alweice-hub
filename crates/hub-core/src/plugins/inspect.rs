@@ -104,17 +104,14 @@ pub fn inspect(dir: &Path, entry: &Entry) -> Result<Found, String> {
             HOOKS => texts.iter().any(|text| front_matter(text, HOOKS).is_some()),
             LSP => folder.find(".lsp.json")?.is_some(),
             BUNDLES => has_bundles,
-            SHARED => skills
-                .iter()
-                .zip(&texts)
-                .any(|(skill, text)| !skill.in_place() && text.contains("../")),
+            SHARED => breaks_when_moved(&skills, &texts, &mcp),
             _ => false,
         };
         let in_dir = match dir {
             Some(dir) => has_file(&folder, dir)?,
             None => false,
         };
-        if more || in_dir || field.is_some_and(|field| fields.get(field).next().is_some()) {
+        if more || in_dir || field.is_some_and(|field| fields.has(field)) {
             extras.push(extra);
         }
     }
@@ -128,6 +125,21 @@ pub fn inspect(dir: &Path, entry: &Entry) -> Result<Found, String> {
         extras,
         claude_only_text: texts.iter().any(|text| is_claude_only(text)),
     })
+}
+
+/// Whether packing would move files away from where a skill or an MCP server looks for them.
+fn breaks_when_moved(skills: &[SkillDir], texts: &[String], mcp: &BTreeMap<String, Value>) -> bool {
+    // Everything in the plugin's own folder moves with it.
+    let whole = skills.iter().any(|skill| skill.path.is_empty());
+    let looks_up = skills
+        .iter()
+        .zip(texts)
+        .any(|(skill, text)| (whole || !skill.in_place()) && text.contains("../"));
+    let in_plugin = || {
+        mcp.values()
+            .any(|server| server.to_string().contains("${CLAUDE_PLUGIN_ROOT}"))
+    };
+    looks_up || (whole && in_plugin())
 }
 
 /// The plugin's folder, once it is sure that no link on the way to it leads out of its
@@ -169,6 +181,15 @@ impl<'a> Fields<'a> {
             .iter()
             .filter_map(|(file, fields)| Some((*file, fields.get(key)?)))
             .filter(|(_, value)| is_set(value))
+    }
+
+    /// Whether `key` is there and not empty; themes and monitors can be in `experimental` too.
+    fn has(&self, key: &str) -> bool {
+        self.get(key).next().is_some()
+            || (matches!(key, "themes" | "monitors")
+                && self
+                    .get("experimental")
+                    .any(|(_, value)| value.get(key).is_some_and(is_set)))
     }
 }
 

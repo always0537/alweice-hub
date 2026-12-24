@@ -190,6 +190,16 @@ fn every_extra_is_found() {
         }
     }
 
+    for (field, extra) in [("themes", "themes"), ("monitors", "monitors")] {
+        for (value, extras) in [(json!("./x"), vec![extra]), (json!([]), vec![])] {
+            let fields = json!({"experimental": { field: value, "evals": "./evals" }});
+            let in_entry = look(&[], fields.clone()).unwrap();
+            assert_eq!(in_entry.extras, extras, "{fields}");
+            let in_manifest = look(&[(MANIFEST, &fields.to_string())], json!({})).unwrap();
+            assert_eq!(in_manifest.extras, extras, "{fields}");
+        }
+    }
+
     for servers in [
         json!("./x.mcpb"),
         json!("https://example.com/x.json"),
@@ -211,6 +221,21 @@ fn every_extra_is_found() {
     }
     let stays = look(&[("skills/a/SKILL.md", up)], json!({})).unwrap();
     assert!(stays.can_install());
+
+    let in_plugin = r#"{"s":{"command":"uv","args":["${CLAUDE_PLUGIN_ROOT}/run.py"]}}"#;
+    let elsewhere = r#"{"s":{"command":"uvx","args":["server"]}}"#;
+    for (skill, servers, extras) in [
+        ("SKILL.md", in_plugin, vec!["shared files"]),
+        ("SKILL.md", elsewhere, vec![]),
+        ("skills/a/SKILL.md", in_plugin, vec![]),
+    ] {
+        let found = look(&[(skill, ""), (MCP_FILE, servers)], json!({})).unwrap();
+        assert_eq!(found.extras, extras, "{skill} {servers}");
+    }
+    // The root's files move into the root's skill, away from where the other one looks.
+    let files_up = [("SKILL.md", ""), ("skills/a/SKILL.md", up)];
+    let found = look(&files_up, json!({"skills": "./"})).unwrap();
+    assert_eq!(found.extras, ["shared files"]);
 
     let all: Vec<(&str, &str)> = files.iter().map(|(file, _)| (*file, "")).collect();
     let mut order: Vec<Extra> = files.iter().map(|(_, extra)| *extra).collect();

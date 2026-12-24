@@ -41,7 +41,8 @@ fn reads_every_source() {
             {
                 "name": "whole", "source": "./", "version": "1.2", "description": "All of it",
                 "category": "x", "strict": false,
-                "skills": ["./skills/a"], "commands": "./c", "hooks": {}, "mcpServers": null
+                "skills": ["./skills/a"], "commands": "./c", "hooks": {}, "mcpServers": null,
+                "experimental": {"themes": "./t"}
             },
         ],
     }))
@@ -97,7 +98,7 @@ fn reads_every_source() {
     assert_eq!(whole.description.as_deref(), Some("All of it"));
     assert_eq!(
         Value::Object(whole.overrides.clone()),
-        json!({"skills": ["./skills/a"], "commands": "./c", "hooks": {}, "mcpServers": null})
+        json!({"skills": ["./skills/a"], "commands": "./c", "hooks": {}, "mcpServers": null, "experimental": {"themes": "./t"}})
     );
 }
 

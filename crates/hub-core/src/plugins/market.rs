@@ -14,7 +14,7 @@ const FILE: &str = ".claude-plugin/marketplace.json";
 
 /// The fields that say what a plugin holds. They count in a marketplace entry as they do in the
 /// plugin's own `plugin.json`.
-const COMPONENTS: [&str; 13] = [
+const COMPONENTS: [&str; 14] = [
     "skills",
     "mcpServers",
     "commands",
@@ -28,6 +28,7 @@ const COMPONENTS: [&str; 13] = [
     "channels",
     "userConfig",
     "dependencies",
+    "experimental",
 ];
 
 #[derive(Debug, Clone, PartialEq)]
