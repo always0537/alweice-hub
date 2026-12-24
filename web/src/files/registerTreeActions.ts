@@ -73,6 +73,21 @@ registerRowAction({
     ),
 })
 
+registerRowAction({
+  id: 'delete-permanently',
+  label: () => texts.deleteForever,
+  order: 65,
+  bar: true,
+  mutates: true,
+  when: () => true,
+  run: (rows, ctx) =>
+    deleteItems(
+      ctx.machine,
+      rows.map((r) => r.path),
+      true,
+    ),
+})
+
 // Not `mutates`: that hides it on a protected folder, and the folders above Hub's own folder are
 // protected yet take new items. Whether this one does is its `inside`; whether the machine can
 // change files is asked here instead.

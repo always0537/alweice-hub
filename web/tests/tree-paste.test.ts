@@ -85,12 +85,12 @@ describe('the items (V1)', () => {
   it('files and folders have Copy and Cut; several selected, the bar has them too', async () => {
     await local()
     await openMenu('/w/p/a.txt')
-    expect(menuItems()).toEqual(['Rename', 'Copy', 'Cut', 'Download', 'Delete'])
+    expect(menuItems()).toEqual(['Rename', 'Copy', 'Cut', 'Download', 'Delete', 'Delete permanently'])
     await openMenu('/w/p/docs')
     expect(menuItems().slice(0, 3)).toEqual(['Rename', 'Copy', 'Cut'])
     await click('/w/p/a.txt', { ctrlKey: true })
     await click('/w/p/docs', { ctrlKey: true })
-    expect(barButtons()).toEqual(['Copy', 'Cut', 'Download', 'Delete'])
+    expect(barButtons()).toEqual(['Copy', 'Cut', 'Download', 'Delete', 'Delete permanently'])
   })
 
   it('a protected item has Copy but not Cut', async () => {

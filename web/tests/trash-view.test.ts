@@ -323,7 +323,7 @@ describe('the list (V2, V3, V4)', () => {
     expect(a!.get('[data-test=trash-where]').text()).toBe('/w/p')
     for (const r of [a!, b!]) {
       expect(r.get('[data-test=trash-restore]').text()).toBe('Restore')
-      expect(r.get('[data-test=trash-delete]').text()).toBe('Delete forever')
+      expect(r.get('[data-test=trash-delete]').text()).toBe('Delete permanently')
     }
   })
 
@@ -470,9 +470,9 @@ describe('deleting for good and emptying (V8)', () => {
     await openTrash()
     await rowOf('A').get('[data-test=trash-delete]').trigger('click')
     await settle()
-    expect(dialogTitle()).toBe("Delete report.md forever? This can't be undone.")
+    expect(dialogTitle()).toBe("Delete report.md permanently? This can't be undone.")
     expect(wrapper.get('[data-test=trash-cancel]').text()).toBe('Cancel')
-    expect(wrapper.get('[data-test=trash-confirm]').text()).toBe('Delete forever')
+    expect(wrapper.get('[data-test=trash-confirm]').text()).toBe('Delete permanently')
     await wrapper.get('[data-test=trash-cancel]').trigger('click')
     await settle()
     expect(wrapper.find('dialog').exists()).toBe(false)
@@ -497,7 +497,7 @@ describe('deleting for good and emptying (V8)', () => {
     expect(all().text()).toBe('Empty trash')
     await all().trigger('click')
     await settle()
-    expect(dialogTitle()).toBe('Empty the trash? 3 items will be deleted forever.')
+    expect(dialogTitle()).toBe('Empty the trash? 3 items will be permanently deleted.')
     await wrapper.get('[data-test=trash-cancel]').trigger('click')
     await settle()
     expect(listed(EMPTY)).toBe(0)
@@ -557,8 +557,8 @@ describe('the way out, more', () => {
   })
 
   it('names one item as one in the Empty trash question', () => {
-    expect(texts.emptyTrashAsk(1)).toBe('Empty the trash? 1 item will be deleted forever.')
-    expect(texts.emptyTrashAsk(3)).toBe('Empty the trash? 3 items will be deleted forever.')
+    expect(texts.emptyTrashAsk(1)).toBe('Empty the trash? 1 item will be permanently deleted.')
+    expect(texts.emptyTrashAsk(3)).toBe('Empty the trash? 3 items will be permanently deleted.')
   })
 })
 

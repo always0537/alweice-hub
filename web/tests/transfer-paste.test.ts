@@ -281,8 +281,8 @@ describe('no trash (V10)', () => {
     expect(dialog()?.querySelector('[data-test=no-trash-after]')?.textContent?.trim()).toBe(
       'After copying:',
     )
-    expect(buttons()).toEqual(['Delete originals forever', 'Keep originals'])
-    await press('Delete originals forever')
+    expect(buttons()).toEqual(['Delete originals permanently', 'Keep originals'])
+    await press('Delete originals permanently')
     expect(await tried).toBe(true)
     expect(sent(START)).toEqual([{ plan: 'P1', answers: {}, noTrash: 'delete' }])
   })
@@ -597,7 +597,7 @@ describe('two pastes asking about the trash (V10)', () => {
     await press('Keep originals')
     expect(await one).toBe(true)
     expect(items()).toEqual(['y'])
-    await press('Delete originals forever')
+    await press('Delete originals permanently')
     expect(await two).toBe(true)
     expect(sent(START)).toEqual([
       { plan: 'P1', answers: {}, noTrash: 'keep' },

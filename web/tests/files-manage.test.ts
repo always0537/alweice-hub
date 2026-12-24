@@ -6,6 +6,7 @@ import { startEvents, stopEvents } from '../src/events'
 import {
   deleteForever,
   deletePaths,
+  deleteTrashed,
   downloadMany,
   emptyTrash,
   filesManage,
@@ -175,6 +176,22 @@ describe('deletePaths', () => {
     expect(items[2000]!.trashId).toBe('t-/w/2000')
   })
 
+  it('waits as long as it takes to delete permanently, not for the trash', async () => {
+    vi.useFakeTimers()
+    try {
+      answer('POST /api/files/delete', 'pending')
+      let trash: unknown = null
+      let gone: unknown = null
+      void deletePaths('local', ['/w/a']).then((r) => (trash = r))
+      void deletePaths('local', ['/w/b'], true).then((r) => (gone = r))
+      await vi.advanceTimersByTimeAsync(3_600_000)
+      expect(trash).toMatchObject([{ path: '/w/a', error: { code: 'UNREACHABLE' } }])
+      expect(gone).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('counts a machine it cannot reach as UNREACHABLE', async () => {
     answer('POST /api/files/delete', 'network-error')
     const items = await deletePaths('local', ['/w/a'])
@@ -232,6 +249,18 @@ describe('the trash', () => {
     expect(bodyOf(2)).toEqual({ ids: ['A'], answers: { A: 'keep' } })
     expect(bodyOf(3)).toEqual({ ids: ['A', 'B'] })
     expect(bodyOf(4)).toEqual({})
+  })
+})
+
+describe('deleteTrashed', () => {
+  it('sends at most 1000 ids a request, and gives those whose request failed', async () => {
+    const ids = Array.from({ length: 2500 }, (_, i) => `t${i}`)
+    const ok = { status: 200, body: {} }
+    answer('POST /api/files/trash/delete', ok, error(500, 'FAILED', 'No.'), ok)
+    const kept = await deleteTrashed('local', ids)
+    expect(calls.flatMap((_, i) => bodyOf(i).ids)).toEqual(ids)
+    expect(calls.map((_, i) => bodyOf(i).ids.length)).toEqual([1000, 1000, 500])
+    expect([...kept]).toEqual(ids.slice(1000, 2000))
   })
 })
 

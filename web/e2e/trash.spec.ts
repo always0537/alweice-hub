@@ -144,10 +144,10 @@ test('restores to the disk, and deletes for good', async ({ page }) => {
 
   await deleteToTrash(page, [join(dir, 'gone.txt')])
   await expect(trashRow(page, 'gone.txt')).toHaveCount(1)
-  await trashRow(page, 'gone.txt').getByRole('button', { name: 'Delete forever' }).click()
+  await trashRow(page, 'gone.txt').getByRole('button', { name: 'Delete permanently' }).click()
   const dialog = page.getByRole('dialog')
-  await expect(dialog).toContainText("Delete gone.txt forever? This can't be undone.")
-  await dialog.getByRole('button', { name: 'Delete forever' }).click()
+  await expect(dialog).toContainText("Delete gone.txt permanently? This can't be undone.")
+  await dialog.getByRole('button', { name: 'Delete permanently' }).click()
   await expect(trashRow(page, 'gone.txt')).toHaveCount(0)
   expect(existsSync(join(dir, 'gone.txt'))).toBe(false)
 })

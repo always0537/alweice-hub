@@ -91,6 +91,20 @@ async function bottomOf(el: Locator): Promise<number> {
   return box.y + box.height
 }
 
+/** The parts of the selection bar (count, actions, ✕) that are cut off or covered. */
+const barPartsHidden = (page: Page) =>
+  barOf(page).evaluate((bar) =>
+    [...bar.querySelectorAll('[data-test=selection-count], [data-action], button')]
+      .filter((el) => {
+        const r = el.getBoundingClientRect()
+        const at = [r.left + 1, r.right - 1].map((x) =>
+          document.elementFromPoint(x, r.top + r.height / 2),
+        )
+        return el.scrollWidth > el.clientWidth + 1 || !at.every((hit) => hit && el.contains(hit))
+      })
+      .map((el) => el.textContent?.trim() || el.getAttribute('aria-label')),
+  )
+
 async function pick(page: Page, name: string, label: string) {
   await itemNamed(page, name).click({ button: 'right' })
   const menu = page.getByTestId('row-menu')
@@ -129,6 +143,15 @@ test('the selection bar keeps the tree where it is (V15)', async ({ page }) => {
   await page.getByRole('button', { name: 'Clear selection' }).click()
   await expect(barOf(page)).toHaveCount(0)
   expect(Math.abs((await scrollTopOf(page)) - scrolled)).toBeLessThanOrEqual(1)
+
+  // All of the bar can be read and pressed, in the panel as it opens and on a phone (PRD-47 V11).
+  await last.getByTestId('tree-item').click({ modifiers: ['Control'] })
+  await expect(barOf(page).locator('[data-action=delete-permanently]')).toBeVisible()
+  expect(await barPartsHidden(page)).toEqual([])
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.getByTestId('narrow-files').click()
+  await expect(barOf(page)).toBeVisible()
+  await expect.poll(() => barPartsHidden(page)).toEqual([])
 })
 
 test('the wheel scrolls away from the row with the focus, also after Set as root', async ({ page }) => {
