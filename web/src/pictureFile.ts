@@ -1,11 +1,17 @@
 // Making a picture ready to be sent to an agent (PRD-51). One the agents take as it is goes as it
 // is; any other the browser can open is drawn again, smaller, as a JPEG or, from a PNG that stays
 // small enough, as a PNG, which keeps the text of a screenshot sharp.
+//
+// A JPEG with Exif data is always drawn again: it may say how the camera was held, which an agent
+// may not heed, and where the photo was taken, which is nobody's business.
 
 /** The longest side a picture is sent with, in pixels. */
 export const MAX_SIDE = 2000
 /** The most bytes it is sent with; the core takes a little more. */
 export const MAX_BYTES = 3_500_000
+
+/** How much of a file's start is looked at. */
+const HEAD_BYTES = 64 * 1024
 
 /** Each tried when the one before is still too large. */
 const JPEG_QUALITIES = [0.9, 0.75, 0.6, 0.45, 0.3]
@@ -28,6 +34,26 @@ export function formatOf(head: Uint8Array): PictureFormat | null {
   return null
 }
 
+/** Whether the JPEG that starts with `head` has an Exif segment there. */
+export function hasExif(head: Uint8Array): boolean {
+  let at = 2
+  while (head[at] === 0xff) {
+    const marker = head[at + 1]
+    if (marker === 0xff) {
+      // Segments may have more of these in front.
+      at++
+      continue
+    }
+    // The picture itself starts: no more segments about it.
+    if (marker === 0xda) return false
+    if (marker === 0xe1 && String.fromCharCode(...head.slice(at + 4, at + 10)) === 'Exif\0\0') {
+      return true
+    }
+    at += 2 + (((head[at + 2] ?? 0) << 8) | (head[at + 3] ?? 0))
+  }
+  return false
+}
+
 /**
  * The size to draw a picture again at; `null` when it is sent as it is. `width` and `height` are as
  * it is seen: a photo that says how it was held is already turned.
@@ -37,9 +63,11 @@ export function redrawSize(p: {
   width: number
   height: number
   bytes: number
+  exif: boolean
 }): { width: number; height: number } | null {
   const longest = Math.max(p.width, p.height)
-  if (p.format !== null && longest <= MAX_SIDE && p.bytes <= MAX_BYTES) return null
+  const asItIs = p.format !== null && !p.exif
+  if (asItIs && longest <= MAX_SIDE && p.bytes <= MAX_BYTES) return null
   const scale = Math.min(1, MAX_SIDE / longest)
   const scaled = (side: number) => Math.max(1, Math.round(side * scale))
   return { width: scaled(p.width), height: scaled(p.height) }
@@ -83,14 +111,16 @@ async function redraw(
 export async function preparePicture(file: File): Promise<Blob> {
   const url = URL.createObjectURL(file)
   try {
-    const format = formatOf(new Uint8Array(await file.slice(0, 12).arrayBuffer()))
+    const head = new Uint8Array(await file.slice(0, HEAD_BYTES).arrayBuffer())
+    const format = formatOf(head)
+    const exif = format === 'jpeg' && hasExif(head)
     // Not createImageBitmap, which opens fewer kinds (no SVG).
     const img = new Image()
     img.src = url
     await img.decode()
     const { naturalWidth: width, naturalHeight: height } = img
     if (width === 0 || height === 0) throw new NotOpenable()
-    const size = redrawSize({ format, width, height, bytes: file.size })
+    const size = redrawSize({ format, width, height, bytes: file.size, exif })
     return size === null ? file : await redraw(img, size, format)
   } catch (e) {
     throw e instanceof NotOpenable ? e : new NotOpenable()

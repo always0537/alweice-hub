@@ -1,11 +1,14 @@
 // Which pictures are sent as they are and which are drawn again, and how large (PRD-51 V3). Really
 // opening and drawing one is a browser's: e2e/send-pictures.spec.ts.
 import { describe, expect, it } from 'vitest'
-import { formatOf, MAX_BYTES, redrawSize, type PictureFormat } from '../src/pictureFile'
+import { formatOf, hasExif, MAX_BYTES, redrawSize, type PictureFormat } from '../src/pictureFile'
 
 const bytes = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0))
-const size = (width: number, height: number, over: { bytes?: number; format?: PictureFormat | null } = {}) =>
-  redrawSize({ format: 'png', width, height, bytes: 1000, ...over })
+const size = (
+  width: number,
+  height: number,
+  over: { bytes?: number; format?: PictureFormat | null; exif?: boolean } = {},
+) => redrawSize({ format: 'png', width, height, bytes: 1000, exif: false, ...over })
 
 describe('the format', () => {
   it('is told by how the content starts', () => {
@@ -20,6 +23,29 @@ describe('the format', () => {
     expect(formatOf(bytes('\0\0\0\x18ftypheic'))).toBeNull()
     expect(formatOf(bytes('<svg xmlns='))).toBeNull()
     expect(formatOf(bytes(''))).toBeNull()
+  })
+})
+
+describe('Exif data of a JPEG', () => {
+  const APP0 = '\xff\xe0\0\x07JFIF\0'
+  const EXIF = '\xff\xe1\0\x0aExif\0\0MM'
+  const PICTURE = '\xff\xda\0\x02'
+  const found = (s: string) => hasExif(bytes(`\xff\xd8${s}`))
+
+  it('is found first, after another segment and after filling', () => {
+    expect(found(EXIF + PICTURE)).toBe(true)
+    expect(found(APP0 + EXIF + PICTURE)).toBe(true)
+    expect(found(`${APP0}\xff${EXIF}${PICTURE}`)).toBe(true)
+  })
+  it('is not anything that only looks like it', () => {
+    expect(found(APP0 + PICTURE)).toBe(false)
+    // XMP is in the same kind of segment.
+    expect(found(`\xff\xe1\0\x0ahttp://n${PICTURE}`)).toBe(false)
+    // Within the picture, or within another segment.
+    expect(found(PICTURE + EXIF)).toBe(false)
+    expect(found(`\xff\xfe\0\x0e${EXIF}${PICTURE}`)).toBe(false)
+    expect(found('')).toBe(false)
+    expect(found('\xff\xe0')).toBe(false)
   })
 })
 
@@ -39,5 +65,8 @@ describe('the size to draw again at', () => {
   it('stays the same for one with too many bytes, or of another kind', () => {
     expect(size(1200, 800, { bytes: MAX_BYTES + 1 })).toEqual({ width: 1200, height: 800 })
     expect(size(1200, 800, { format: null })).toEqual({ width: 1200, height: 800 })
+  })
+  it('stays the same for a small photo with Exif data', () => {
+    expect(size(600, 800, { format: 'jpeg', exif: true })).toEqual({ width: 600, height: 800 })
   })
 })

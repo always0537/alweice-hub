@@ -11,8 +11,8 @@ import {
   writeScript,
 } from './helpers'
 
-// Sending pictures (PRD-51) with a real browser and a real core: large ones are drawn again smaller
-// and the right way up, the message shows them, also after a reload, and all of it fits a phone.
+// Sending pictures (PRD-51) with a real browser and a real core: large ones are drawn again smaller,
+// photos the right way up, the message shows them, also after a reload, and all of it fits a phone.
 // The rest is in tests/add-pictures.test.ts.
 const AGENT = 'e2e send pictures'
 
@@ -21,19 +21,19 @@ test.afterEach(async () => {
   await removeAgents((name) => name === AGENT)
 })
 
-/** A picture 3000 px wide and 1000 px high: red on the left, blue on the right. */
-async function drawn(page: Page, type: string): Promise<Buffer> {
-  const url = await page.evaluate((type) => {
+/** A picture three times as wide as `height`: red on the left, blue on the right. */
+async function drawn(page: Page, type: string, height = 1000): Promise<Buffer> {
+  const url = await page.evaluate(({ type, height }) => {
     const canvas = document.createElement('canvas')
-    canvas.width = 3000
-    canvas.height = 1000
+    canvas.width = height * 3
+    canvas.height = height
     const ctx = canvas.getContext('2d')!
     ctx.fillStyle = '#f00'
-    ctx.fillRect(0, 0, 1500, 1000)
+    ctx.fillRect(0, 0, height * 1.5, height)
     ctx.fillStyle = '#00f'
-    ctx.fillRect(1500, 0, 1500, 1000)
+    ctx.fillRect(height * 1.5, 0, height * 1.5, height)
     return canvas.toDataURL(type)
-  }, type)
+  }, { type, height })
   return Buffer.from(url.slice(url.indexOf(',') + 1), 'base64')
 }
 
@@ -60,6 +60,20 @@ const looksOf = (img: Locator) =>
       return r! > 200 && b! < 50 ? 'red' : b! > 200 && r! < 50 ? 'blue' : 'other'
     }
     return { width, height, from: at(5, 5), to: at(width - 5, height - 5) }
+  })
+
+/** The size of the picture `img` shows as it is stored, whatever its Exif data says. */
+const storedSize = (img: Locator) =>
+  img.evaluate(async (el: HTMLImageElement) => {
+    const jpeg = new Uint8Array(await (await fetch(el.src)).arrayBuffer())
+    // The frame header (SOF0 to SOF2) has the height and the width.
+    for (let at = 2; at < jpeg.length; ) {
+      const marker = jpeg[at + 1]!
+      const word = (i: number) => (jpeg[at + i]! << 8) | jpeg[at + i + 1]!
+      if (marker >= 0xc0 && marker <= 0xc2) return { width: word(7), height: word(5) }
+      at += 2 + word(2)
+    }
+    return null
   })
 
 test('large pictures are sent smaller and stay in the message', async ({ page }) => {
@@ -89,10 +103,15 @@ test('large pictures are sent smaller and stay in the message', async ({ page })
       mimeType: 'image/jpeg',
       buffer: heldUpright(await drawn(page, 'image/jpeg')),
     },
+    {
+      name: 'small.jpg',
+      mimeType: 'image/jpeg',
+      buffer: heldUpright(await drawn(page, 'image/jpeg', 200)),
+    },
   ]
   await page.getByTestId('picture-input').setInputFiles(files)
   const tiles = page.getByTestId('composer-picture')
-  await expect(tiles).toHaveCount(2)
+  await expect(tiles).toHaveCount(3)
   for (const tile of await tiles.all()) await expect(tile).toHaveAttribute('data-state', 'ready')
 
   await page.setViewportSize({ width: 320, height: 640 })
@@ -107,7 +126,7 @@ test('large pictures are sent smaller and stay in the message', async ({ page })
   await expect(tiles).toHaveCount(0)
   const sent = page.getByTestId('content').getByTestId('sent-picture')
   const seen = async () => {
-    await expect(sent).toHaveCount(2)
+    await expect(sent).toHaveCount(3)
     for (const tile of await sent.all()) await expect(tile).toHaveAttribute('data-state', 'shown')
     expect(await looksOf(sent.nth(0).locator('img'))).toEqual({
       width: 2000,
@@ -121,6 +140,7 @@ test('large pictures are sent smaller and stay in the message', async ({ page })
       from: 'red',
       to: 'blue',
     })
+    expect(await storedSize(sent.nth(2).locator('img'))).toEqual({ width: 200, height: 600 })
   }
   await seen()
   await page.setViewportSize({ width: 1280, height: 800 })
