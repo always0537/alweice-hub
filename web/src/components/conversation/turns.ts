@@ -3,16 +3,17 @@
 // in `input.items`.
 //
 // The rules:
-// - Turns. Every user message that was sent (`sent !== false`) starts a new turn; a message that
-//   was not sent stays where it is, in the turn it falls in. Items before the first user message
-//   make a turn of their own with `user: null`.
+// - Turns. Every user message that was sent (`sent !== false`) starts a new turn, unless the agent
+//   read it while it worked (`midTurn`, PRD-49); that one, like a message that was not sent, stays
+//   where it is, in the turn it falls in. Items before the first message that starts a turn make a
+//   turn of their own with `user: null`.
 // - Within a turn. A turn is its user message and then `entries`: everything else, in the order
-//   it came (text, unsent messages, requests, thinking, notices, tool calls alone and groups of
-//   tool calls). Notices are entries like any other item. Nothing is folded away when the turn
+//   it came (text, mid-turn and unsent messages, requests, thinking, notices, tool calls alone and
+//   groups of tool calls). Notices are entries like any other item. Nothing is folded away when the turn
 //   ends (PRD-18 decision 1).
 // - Groups. Read in the turn's own order: a group starts at a tool call (a to-do update too) and
 //   takes the tool calls, requests and thinking that follow, up to the first item of another type
-//   (a notice, an assistant message, an unsent user message); requests and thinking at its end
+//   (a notice, an assistant message, a mid-turn or unsent user message); requests and thinking at its end
 //   are given back. With two tool calls or more it is a group (the requests and thinking inside it
 //   included), otherwise each item stands alone. The groups are the same while the turn runs and
 //   after it ended; whether thinking is shown is the components' call.
@@ -45,8 +46,8 @@ export type Turn = {
   /** Where the user message is; `null` for a turn that does not start with one. */
   user: number | null
   /**
-   * Everything but the user message, in order: text, unsent messages, requests, thinking,
-   * notices, tool calls on their own and groups of tool calls.
+   * Everything but the user message, in order: text, mid-turn and unsent messages, requests,
+   * thinking, notices, tool calls on their own and groups of tool calls.
    */
   entries: Entry[]
   running: boolean
@@ -54,7 +55,7 @@ export type Turn = {
   changedFiles: ChangedFile[]
 }
 export type Entry =
-  /** Text, a request, an unsent message, thinking, a notice, a tool call on its own. */
+  /** Text, a request, a mid-turn or unsent message, thinking, a notice, a tool call on its own. */
   | { type: 'item'; index: number }
   /** `indexes` includes the requests and thinking between its tool calls. */
   | { type: 'group'; key: number; indexes: number[]; summary: Summary; current: number | null }
@@ -149,7 +150,8 @@ function changedFiles(items: Item[], stretch: number[]): ChangedFile[] {
 
 const emptySummary = (): Summary => ({ counts: {}, failed: 0 })
 
-const isStart = (item: Item): boolean => item.type === 'user' && item.sent !== false
+const isStart = (item: Item): boolean =>
+  item.type === 'user' && item.sent !== false && !item.midTurn
 /** A compaction that is still running or failed: nothing shows it (PRD-21). */
 const hidden = (item: Item): boolean => item.type === 'compaction' && item.state !== undefined
 /** A picture card (PRD-24 I8), whatever its state. */

@@ -50,6 +50,7 @@ const live = {
       { id: 'plan', name: 'Plan only' },
     ],
     mode: 'ask',
+    canSendNow: true,
   },
   prompts: [
     {
@@ -65,12 +66,19 @@ const live = {
       ],
     },
     { match: 'ask', steps: [permission('r1', 'First request')] },
+    {
+      match: 'plan A',
+      steps: [text('m5', 'On plan A.'), delay(60_000), text('m6', 'On plan B now.'), done],
+    },
     { match: 'slow', steps: [text('m3', 'Slowly…'), delay(60_000), done] },
     { steps: [text('m4', 'OK.'), done] },
   ],
   // A message sent in a turn stays queued: sent at the very start of `slow`, it would else be read
   // at once.
   addPrompts: [{ read: 'never' }],
+  // Long enough for both windows to show Sending…, and under the 2 seconds after which the core
+  // forces it.
+  sendNow: { delayMs: 1500 },
   answers: [
     // Only an answer to r1 asks again. When A and B answer r2 at once, the first answer closes
     // r2 and the second must find nothing open; if allowing r2 asked again (as `r2`, the same
@@ -159,6 +167,44 @@ test('sent at the same time: one after the other, in the same order', async ({ b
   const first = await order(a)
   expect(new Set(first.map((t) => t?.trim()))).toEqual(new Set(['slow from A', 'slow from B']))
   expect(await order(b)).toEqual(first)
+})
+
+test('send now shows in both windows', async ({ browser }) => {
+  const { a, b } = await twoWindows(browser, 'sync-send-now')
+  await say(a, 'plan A')
+  for (const p of [a, b]) {
+    await soon(p.locator('[data-item=assistant]').last()).toHaveText('On plan A.')
+  }
+  await say(a, 'Use B')
+  for (const p of [a, b]) {
+    const queued = p.locator('[data-item=queued]')
+    await soon(queued.getByTestId('item-text')).toHaveText('Use B')
+    await soon(queued.getByTestId('queued')).toHaveText('Queued')
+    await soon(queued.getByTestId('send-now')).toHaveText('Send now')
+  }
+
+  await a.getByTestId('send-now').click()
+  // Together: the first window must not use up the time the second one shows it.
+  await Promise.all(
+    [a, b].map(async (p) => {
+      await soon(p.getByTestId('send-now')).toHaveText('Sending…')
+      await expect(p.getByTestId('send-now')).toBeDisabled()
+    }),
+  )
+
+  for (const p of [a, b]) {
+    await expect(p.locator('[data-item=queued]')).toHaveCount(0)
+    // Read in the turn that was running, which goes on.
+    const turn = p.getByTestId('turn').last()
+    await soon(turn.locator('[data-item=user], [data-item=assistant]')).toHaveText([
+      'plan A',
+      'On plan A.',
+      'Use B',
+      'On plan B now.',
+    ])
+    await expect(p.getByTestId('send-now-error')).toHaveCount(0)
+    await expect(p.getByTestId('send-error')).toHaveCount(0)
+  }
 })
 
 test('the first answer counts', async ({ browser }) => {

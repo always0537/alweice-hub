@@ -25,6 +25,10 @@
 // the Hub's commands (by the core's list, `commands.ts`) goes to the core as that command, unless the
 // web app runs it itself (`/resume`, which offers the earlier conversations, PRD-48), anything
 // else as a message; a queued command shows as the list says, with a button that cancels it.
+// A message sent while the agent works shows as queued until the agent reads it, then stays in the
+// turn running (PRD-49); Send now on any of them makes the agent read them all at once, where the
+// agent can. Why the agent refused one afterwards shows under the field, only in the
+// window that sent it.
 // What is typed is kept per conversation (`draft.ts`, PRD-37): as it is typed, on leaving the
 // conversation and as the page goes away; it comes back when the conversation opens again, taking
 // the focus on a wide screen only.
@@ -53,6 +57,7 @@ import {
   endSession,
   interruptSession,
   sendCommand,
+  sendNow,
   sendPrompt,
   setMode,
   setModel,
@@ -73,7 +78,13 @@ import {
 } from '../../conversations'
 import { compactionBusy } from '../../conversation'
 import { clearDraft, DRAFT_SAVE_MS, loadDraft, saveDraft } from '../../draft'
-import { eventsState, onMachineResync, onResync, onSessionEvent } from '../../events'
+import {
+  eventsState,
+  onMachineResync,
+  onResync,
+  onSessionEvent,
+  type SessionEvent,
+} from '../../events'
 import { conversationPathsKey } from '../../files/pathLinks'
 import { machineOf, machinesState } from '../../machines'
 import { resumeState, startResume } from '../../resume'
@@ -81,6 +92,7 @@ import { isRunning } from '../../update'
 import { session } from '../../session'
 import { removeSessions, sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
+import { touchPrimary } from '../../touch'
 import { partKey, useInCurrentPart } from '../../workspace/partContext'
 import type { PartId } from '../../workspace/tabs'
 import Icon from '../ui/Icon.vue'
@@ -168,6 +180,7 @@ const stopEvents = onSessionEvent((e) => {
   if (e.machine === machine.value && e.session === id.value && e.type === 'session.turn_ended') {
     stopDone()
   }
+  followSent(e)
 })
 const stopResync = onResync(() => {
   if (machine.value === 'local') resumedNotice.value = null
@@ -182,6 +195,8 @@ function resetPage() {
   sendError.value = ''
   switchError.value = ''
   endError.value = ''
+  sendNowError.value = null
+  sendNowFocus = null
   resumedNotice.value = null
   stopDone()
 }
@@ -285,9 +300,36 @@ const sending = ref(false)
 const sendError = ref('')
 // The Hub's commands, as the core lists them (PRD-21).
 const { commands, load } = useCommands(() => machine.value)
-// While a turn runs a message is still sent, and the core queues it: on a computer with Enter
-// (there is no Send button then), on a phone or tablet with the Send button beside Stop.
+// While a turn runs a message is still sent, and the agent reads it after the step it is at: on a
+// computer with Enter (there is no Send button then), on a phone or tablet with the Send button
+// beside Stop.
 const canSend = computed(() => !sending.value && text.value.trim() !== '')
+
+// The messages this window sent that are not read yet, as `<conversation>/<queue id>`: only here
+// does it show why the agent refused one later.
+const sentHere = new Set<string>()
+// The refusals of messages not known as this window's, kept while one is being sent: the event can
+// come before the answer that gives the message's queue id.
+const refusedEarly = new Map<string, string>()
+
+function followSent(e: SessionEvent) {
+  const conversation = `${e.machine}/${e.session}`
+  const key = `${conversation}/${e.data?.queueId}`
+  if (e.type === 'session.user_message') {
+    sentHere.delete(key)
+  } else if (e.type === 'session.prompt_dropped') {
+    const reason: string | undefined = e.data.reason
+    if (sentHere.delete(key)) showRefusal(conversation, reason)
+    else if (sending.value && reason) refusedEarly.set(key, reason)
+  } else if (e.type === 'session.updated' && e.data.state === 'ended') {
+    // Nothing sent is still waiting; and after the core restarts, queue ids start over.
+    for (const sent of sentHere) if (sent.startsWith(`${conversation}/`)) sentHere.delete(sent)
+  }
+}
+
+function showRefusal(conversation: string, reason: string | undefined) {
+  if (reason && conversation === shownKey.value) sendError.value = reason
+}
 
 async function send() {
   // One the web app runs is never sent: the list it opens is what carries it out.
@@ -307,8 +349,13 @@ async function send() {
     if (parseWebCommand(typed, list)) return
     const command = parseCommand(typed, list)
     // A message is sent as it was typed.
-    if (command) await sendCommand(sessionId, command, m)
-    else await sendPrompt(sessionId, typed, m)
+    if (command) {
+      await sendCommand(sessionId, command, m)
+    } else {
+      const key = `${at}/${await sendPrompt(sessionId, typed, m)}`
+      if (refusedEarly.has(key)) showRefusal(at, refusedEarly.get(key))
+      else sentHere.add(key)
+    }
     clearDraft(at)
     if (at === shownKey.value) text.value = ''
   } catch (e) {
@@ -316,6 +363,7 @@ async function send() {
     if (e instanceof ApiError && at === shownKey.value) sendError.value = e.message
   } finally {
     sending.value = false
+    refusedEarly.clear()
   }
 }
 
@@ -346,6 +394,72 @@ function cancel(q: QueuedPrompt) {
   // The row and its button go: the field to write in takes the focus.
   focusAfterWait()
 }
+
+// Send now (PRD-49).
+/** The conversations it was pressed in here, until the core answered: its event comes later. */
+const sendNowPressed = reactive(new Set<string>())
+const sendingNow = computed(
+  () => view.value?.sendingNow === true || sendNowPressed.has(shownKey.value),
+)
+const sendNowError = ref<{ queueId: string; message: string } | null>(null)
+/** The queued messages with the button. */
+const sendNowIds = computed(() => {
+  const v = view.value
+  if (!v?.canSendNow || !live.value || readOnly.value || compacting.value) return []
+  return v.queued.filter((q) => !q.command && !q.deferred).map((q) => q.queueId)
+})
+
+async function pressSendNow(queueId: string) {
+  if (sendingNow.value) return
+  const at = shownKey.value
+  sendNowError.value = null
+  sendNowPressed.add(at)
+  try {
+    await sendNow(id.value, machine.value)
+  } catch (e) {
+    if (e instanceof ApiError && at === shownKey.value) {
+      sendNowError.value = { queueId, message: e.message }
+    }
+  } finally {
+    sendNowPressed.delete(at)
+  }
+}
+
+// Read, dropped or deferred: the failure is over, also for a later message with the same queue id
+// (they start over when the core restarts).
+watch(
+  () => {
+    const failed = sendNowError.value?.queueId
+    return (
+      failed !== undefined &&
+      !view.value?.queued.some((q) => q.queueId === failed && !q.deferred)
+    )
+  },
+  (over) => {
+    if (over) sendNowError.value = null
+  },
+)
+
+// The button that has the focus. One disabled loses it to the page in some browsers, so the page's
+// focus alone does not tell once the button goes.
+let sendNowFocus: { queueId: string; button: HTMLButtonElement } | null = null
+
+function onSendNowFocus(queueId: string, button: HTMLButtonElement | null) {
+  if (button) sendNowFocus = { queueId, button }
+  else if (sendNowFocus?.queueId === queueId) sendNowFocus = null
+}
+
+// The button with the focus goes: the field to write in takes it, unless the user went elsewhere
+// meanwhile. Not on a phone or tablet, where the keyboard would come up. Before the page is
+// updated, while the button is still there to have the focus.
+watch(sendNowIds, (ids) => {
+  if (sendNowFocus === null || ids.includes(sendNowFocus.queueId)) return
+  const { button } = sendNowFocus
+  sendNowFocus = null
+  const at = document.activeElement
+  if (at !== null && at !== document.body && at !== button) return
+  if (!touchPrimary() && inCurrentPart.value) composer.value?.focus()
+})
 
 /**
  * The field to write in takes the focus once an answer came, unless the user went somewhere else
@@ -675,10 +789,12 @@ watch(
   },
   { deep: true, flush: 'post' },
 )
-// The resumed line comes after the conversation was read again: a reader at the bottom stays there.
+// The resumed line comes after the conversation was read again, and why Send now failed after its
+// event: a reader at the bottom stays there.
 watch(
-  showResumed,
-  (now) => {
+  [showResumed, sendNowError],
+  ([resumed, failed]) => {
+    const now = resumed || failed !== null
     if (now && !scrolledUp.value) toBottom()
   },
   { flush: 'post' },
@@ -1001,7 +1117,16 @@ const notice = 'self-center text-center text-[13px] text-faint'
                 :key="q.queueId"
                 :text="q.text"
                 :spec="specOf(q)"
+                :agent-name="current.agentName"
+                :deferred="q.deferred"
+                :can-send-now="sendNowIds.includes(q.queueId)"
+                :sending-now="sendingNow"
+                :send-now-error="
+                  sendNowError?.queueId === q.queueId ? sendNowError.message : undefined
+                "
                 @cancel="cancel(q)"
+                @send-now="pressSendNow(q.queueId)"
+                @focus-send-now="onSendNowFocus(q.queueId, $event)"
               />
               <li
                 v-if="showResumed"

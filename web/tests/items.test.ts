@@ -269,10 +269,24 @@ describe('items', () => {
     w = item({ type: 'user', text: 'sent' })
     expect(w.find('[data-test=not-sent]').exists()).toBe(false)
 
-    const queued = track(mount(QueuedItem, { props: { text: 'next **one**', spec: null } }))
+    const queued = track(
+      mount(QueuedItem, { props: { text: 'next **one**', spec: null, agentName: 'my agy' } }),
+    )
     expect(queued.attributes('data-item')).toBe('queued')
     expect(queued.get('[data-test=item-text]').text()).toBe('next **one**')
     expect(queued.get('[data-test=queued]').text()).toBe('Queued')
+    expect(queued.find('[data-test=deferred]').exists()).toBe(false)
+  })
+
+  it('a deferred message says when it is read, not Queued', () => {
+    const w = track(
+      mount(QueuedItem, {
+        props: { text: 'later', spec: null, agentName: 'my agy', deferred: true },
+      }),
+    )
+    expect(w.get('[data-test=item-text]').text()).toBe('later')
+    expect(w.get('[data-test=deferred]').text()).toBe('my agy will read this with your next message')
+    expect(w.text()).not.toContain('Queued')
   })
 })
 

@@ -119,6 +119,46 @@ describe('layoutTurns', () => {
     expect(turn.entries).toEqual([item(1), item(2), item(3)])
   })
 
+  it('a mid-turn message stays in the turn and splits its groups', () => {
+    const mid = (text = 'Use plan B'): Item => ({ type: 'user', text, midTurn: true })
+    const edit = (path: string): Item =>
+      t('edit', true, { target: path, diff: { path, oldText: 'a\n', newText: 'b\n' } })
+    const items = [u(), edit('a.rs'), edit('b.rs'), mid(), edit('a.rs'), t(), mid('And C'), a()]
+    const turn = only(items)
+    expect(turn.user).toBe(0)
+    expect(turn.entries).toEqual([
+      {
+        type: 'group',
+        key: 1,
+        indexes: [1, 2],
+        summary: summaryOf({ counts: { edits: 2 } }),
+        current: null,
+      },
+      item(3),
+      {
+        type: 'group',
+        key: 4,
+        indexes: [4, 5],
+        summary: summaryOf({ counts: { edits: 1, reads: 1 } }),
+        current: null,
+      },
+      item(6),
+      item(7),
+    ])
+    // One list of changed files, over the whole turn.
+    expect(turn.changedFiles).toEqual([
+      { path: 'a.rs', added: 2, removed: 2, diffs: [1, 4] },
+      { path: 'b.rs', added: 1, removed: 1, diffs: [2] },
+    ])
+    expect(turns(layout([...items, u('next')])).map((x) => x.user)).toEqual([0, 8])
+  })
+
+  it('a mid-turn message that comes first starts no turn of its own', () => {
+    const [first, second] = turns(layout([{ type: 'user', text: 'x', midTurn: true }, a(), u()]))
+    expect(first).toMatchObject({ key: 0, user: null, entries: [item(0), item(1)] })
+    expect(second).toMatchObject({ key: 2, user: 2, entries: [] })
+  })
+
   it('consecutive tools group', () => {
     const tools = summaryOf({ counts: { reads: 3 } })
     expect(only([u(), t(), t(), t(), a()]).entries).toEqual([

@@ -240,6 +240,50 @@ describe('conversation', () => {
   })
 })
 
+describe('messages sent while the agent works (PRD-49)', () => {
+  it('a message read mid-turn says so', () => {
+    const view = viewOf()
+    view.queued = [
+      { queueId: 'p2', text: 'plan B' },
+      { queueId: 'p3', text: 'next' },
+    ]
+    applyEvent(view, ev('user_message', { queueId: 'p2', text: 'plan B', midTurn: true }))
+    expect(view.queued).toEqual([{ queueId: 'p3', text: 'next' }])
+    expect(view.items).toEqual([{ type: 'user', text: 'plan B', midTurn: true }])
+    applyEvent(view, ev('user_message', { queueId: 'p3', text: 'next' }))
+    expect(view.queued).toEqual([])
+    expect(view.items[1]).toEqual({ type: 'user', text: 'next' })
+    expect('midTurn' in view.items[1]!).toBe(false)
+  })
+
+  it('a deferred message stays queued until it is read', () => {
+    const view = viewOf()
+    applyEvent(view, ev('prompt_queued', { queueId: 'p2', text: 'later' }))
+    applyEvent(view, ev('prompt_deferred', { queueId: 'p2' }))
+    expect(view.queued).toEqual([{ queueId: 'p2', text: 'later', deferred: true }])
+    expect(view.items).toEqual([])
+    applyEvent(view, ev('user_message', { queueId: 'p2', text: 'later' }))
+    expect(view.queued).toEqual([])
+    expect(view.items).toEqual([{ type: 'user', text: 'later' }])
+  })
+
+  it('only a deferred message stays when the session ends', () => {
+    const view = viewOf()
+    view.queued = [
+      { queueId: 'p2', text: 'later', deferred: true },
+      { queueId: 'p3', text: 'lost' },
+    ]
+    view.canSendNow = true
+    applyEvent(view, ev('send_now', { sending: true }))
+    expect(view.sendingNow).toBe(true)
+    applyEvent(view, ev('updated', { ...sessionOf('S1', { state: 'ended' }) }))
+    expect(view.queued).toEqual([{ queueId: 'p2', text: 'later', deferred: true }])
+    expect(view.items).toEqual([])
+    expect(view.sendingNow).toBe(false)
+    expect(view.canSendNow).toBe(false)
+  })
+})
+
 describe('compaction (PRD-21)', () => {
   const C = (trigger: 'manual' | 'auto', state?: 'pending' | 'failed'): Item =>
     state === undefined ? { type: 'compaction', trigger } : { type: 'compaction', trigger, state }

@@ -266,6 +266,12 @@ export const texts = {
   contextTokens: (used: string, size: string) => `${used} / ${size} tokens`,
   couldntStop: (why: string) => `Couldn't stop: ${why}`,
   queued: 'Queued',
+  // The button of a queued message that makes the agent read it now, and that at work (PRD-49).
+  sendNow: 'Send now',
+  sendingNow: 'Sending…',
+  couldntSendNow: (why: string) => `Couldn't send now: ${why}`,
+  // A message the agent gave back unread but still reads with the next one (PRD-49).
+  readWithNext: (agentName: string) => `${agentName} will read this with your next message`,
   // The compact button beside the context meter (PRD-21 decision 22).
   compactConversation: 'Compact conversation',
   compactionBusy: 'A compaction is already queued or running',
@@ -409,7 +415,7 @@ export const texts = {
   noContent: 'This conversation has no content.',
   conversationUnavailable: "This conversation's history is no longer available.",
   messagePlaceholder: 'Type a message',
-  messagePlaceholderBusy: 'The agent is still working; a message sent now is queued',
+  messagePlaceholderBusy: 'The agent is still working; it reads your message after this step',
   messageHint: 'Enter to send, Shift + Enter for a new line',
   searchConversations: 'Search title, folder, agent',
   clearSearch: 'Clear search',

@@ -1,6 +1,11 @@
 <script setup lang="ts">
-// A prompt waiting for the turn before it to end: the user's words as typed, marked Queued. A
-// queued Hub command (PRD-21) shows as its command list entry says: its label, followed by its
+// A prompt the agent has not read yet: the user's words as typed, marked Queued, or, when the agent
+// reads it only with the next message (`deferred`, PRD-49), with a line saying so. `canSendNow` puts
+// Send now beside the mark, which makes the agent read it at once; why that failed goes below.
+// `focus-send-now` tells that the button took the focus, and with `null` that the user took it away
+// (not that the button was disabled, which some browsers take the focus away for too).
+// A queued Hub command (PRD-21), which waits for the turn before it to end, shows as its command
+// list entry says: its label, followed by its
 // arguments when it has any (`Compact`, `Compact: keep x`), with a button that takes it off the
 // queue when it can be cancelled. `spec` is that entry; `null` (a prompt, or a command the list
 // does not have) shows the text as typed. The label and the noun are the core's English data, not
@@ -10,8 +15,26 @@ import type { CommandSpec } from '../../api'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
 
-const props = defineProps<{ text: string; spec: CommandSpec | null }>()
-const emit = defineEmits<{ cancel: [] }>()
+const props = defineProps<{
+  text: string
+  spec: CommandSpec | null
+  agentName: string
+  deferred?: boolean
+  canSendNow?: boolean
+  sendingNow?: boolean
+  sendNowError?: string
+}>()
+const emit = defineEmits<{
+  cancel: []
+  sendNow: []
+  focusSendNow: [button: HTMLButtonElement | null]
+}>()
+
+function onBlur(e: FocusEvent) {
+  const button = e.currentTarget as HTMLButtonElement
+  // Still the active element: the whole window lost the focus.
+  if (!button.disabled && document.activeElement !== button) emit('focusSendNow', null)
+}
 
 const shown = computed(() => {
   const spec = props.spec
@@ -44,7 +67,32 @@ const cancelLabel = computed(() => (props.spec ? texts.cancelQueued(props.spec.n
           <Icon name="close" :size="14" />
         </button>
       </div>
-      <span class="text-[12px] text-faint" data-test="queued">{{ texts.queued }}</span>
+      <span v-if="deferred" class="text-[12px] text-faint" data-test="deferred">{{
+        texts.readWithNext(agentName)
+      }}</span>
+      <div v-else class="flex items-center gap-2 text-[12px]">
+        <span class="text-faint" data-test="queued">{{ texts.queued }}</span>
+        <button
+          v-if="canSendNow"
+          type="button"
+          class="rounded-md px-1.5 py-0.5 font-medium text-fg-2 transition-colors duration-100 enabled:hover:bg-sunken enabled:hover:text-fg disabled:text-muted"
+          :disabled="sendingNow"
+          data-test="send-now"
+          @click="emit('sendNow')"
+          @focus="emit('focusSendNow', $event.currentTarget as HTMLButtonElement)"
+          @blur="onBlur"
+        >
+          {{ sendingNow ? texts.sendingNow : texts.sendNow }}
+        </button>
+      </div>
+      <p
+        v-if="sendNowError"
+        class="max-w-full text-right text-[12px] break-words text-error"
+        role="alert"
+        data-test="send-now-error"
+      >
+        {{ texts.couldntSendNow(sendNowError) }}
+      </p>
     </div>
   </li>
 </template>

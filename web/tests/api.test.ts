@@ -23,6 +23,7 @@ import {
   renameSession,
   resumeSession,
   sendCommand,
+  sendNow,
   sendPrompt,
   setMode,
   setModel,
@@ -533,6 +534,10 @@ describe('chat calls', () => {
     expect(await sendPrompt('S/1', 'more\n')).toBe('p2')
     expect(last()).toEqual({ method: 'POST', path: `${P}/prompts`, body: { text: 'more\n' } })
 
+    answer(`POST ${P}/send-now`, { status: 202, body: {} })
+    await sendNow('S/1')
+    expect(last()).toEqual({ method: 'POST', path: `${P}/send-now`, body: {} })
+
     answer(`POST ${P}/interrupt`, { status: 202, body: {} })
     await interruptSession('S/1')
     expect(last()).toEqual({ method: 'POST', path: `${P}/interrupt`, body: {} })
@@ -599,6 +604,7 @@ describe('chat calls', () => {
     for (const key of [
       'POST /api/sessions',
       `POST ${P}/prompts`,
+      `POST ${P}/send-now`,
       `POST ${P}/interrupt`,
       `POST ${P}/background/b%2F1/stop`,
       `PUT ${P}/model`,
@@ -612,6 +618,7 @@ describe('chat calls', () => {
     }
     await timesOutAfter(() => createSession('A/1', '/w', 'x'), 40_000)
     await timesOutAfter(() => resumeSession('S/1'), 40_000)
+    await timesOutAfter(() => sendNow('S/1'), 40_000)
     await timesOutAfter(() => deleteSession('S/1'), 60_000)
     await timesOutAfter(() => removeAgent('A/1'), 60_000)
     await timesOutAfter(() => sendPrompt('S/1', 'x'), 10_000)

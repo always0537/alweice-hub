@@ -9,6 +9,9 @@
 // A compaction (PRD-21) is pushed `pending` when it starts; when it ends the last pending one
 // loses its `state` (it succeeded) or becomes `failed`, and one still pending when the turn ends
 // or the session ends becomes `failed`. A queued command that is dropped leaves no "Not sent".
+// A prompt the agent read while it worked keeps `midTurn` (PRD-49). A deferred one, which the agent
+// reads only with the next message, stays in `queued`, also once the session ended: a resumed agent
+// still reads it, so it is not "Not sent". It goes only when the content is read again.
 
 import type { Item, ItemsView, Request, Session, ToolItem } from './api'
 import type { SessionEvent } from './events'
@@ -131,7 +134,19 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
       break
     case 'session.user_message':
       view.queued = view.queued.filter((q) => q.queueId !== d.queueId)
-      items.push({ type: 'user', text: d.text })
+      items.push(
+        d.midTurn
+          ? { type: 'user', text: d.text, midTurn: true }
+          : { type: 'user', text: d.text },
+      )
+      break
+    case 'session.prompt_deferred': {
+      const queued = view.queued.find((q) => q.queueId === d.queueId)
+      if (queued) queued.deferred = true
+      break
+    }
+    case 'session.send_now':
+      view.sendingNow = d.sending
       break
     case 'session.prompt_dropped': {
       const queued = view.queued.find((q) => q.queueId === d.queueId)
@@ -167,7 +182,9 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
         // The core cannot fold the end of a session into a compaction still running.
         failPending(items)
         view.pending = []
-        view.queued = []
+        view.queued = view.queued.filter((q) => q.deferred)
+        view.sendingNow = false
+        view.canSendNow = false
         view.models = null
         view.modes = null
         view.model = null
