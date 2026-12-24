@@ -1339,6 +1339,8 @@ pub(super) fn ended_items(items: Vec<Item>, unavailable: bool, session: SessionV
         models: None,
         modes: None,
         usage: None,
+        sending_now: false,
+        can_send_now: false,
     }
 }
 

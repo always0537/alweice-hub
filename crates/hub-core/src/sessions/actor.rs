@@ -184,6 +184,8 @@ pub(super) struct Snapshot {
     pub models: Vec<Choice>,
     pub modes: Vec<Choice>,
     pub usage: Option<Usage>,
+    pub sending_now: bool,
+    pub can_send_now: bool,
 }
 
 /// The agent being made to read its unread prompts.
@@ -1384,6 +1386,8 @@ impl Actor {
             models: self.models.clone(),
             modes: self.modes.clone(),
             usage: self.usage,
+            sending_now: self.sending.is_some(),
+            can_send_now: self.live.can_send_now(),
         }
     }
 

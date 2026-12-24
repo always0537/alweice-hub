@@ -192,8 +192,8 @@ pub struct Usage {
 
 /// An opened session: its conversation, or `unavailable` when it cannot be read. A live
 /// session's is what the core holds; an ended one's is read from the agent's history, and its
-/// `pending`, `queued`, `turnRunning`, `model`, `mode`, `models`, `modes` and `usage` are
-/// empty.
+/// `pending`, `queued`, `turnRunning`, `model`, `mode`, `models`, `modes`, `usage`,
+/// `sendingNow` and `canSendNow` are empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemsView {
@@ -212,6 +212,10 @@ pub struct ItemsView {
     pub modes: Option<Vec<Choice>>,
     /// The usage the agent of a live session reported last; `null` until it reports one.
     pub usage: Option<Usage>,
+    /// The agent is being made to read its unread prompts now.
+    pub sending_now: bool,
+    /// Whether the agent can be made to.
+    pub can_send_now: bool,
 }
 
 /// A session the agent has in a folder, and whether it is already in the list.
@@ -781,6 +785,8 @@ impl Sessions {
                 models: Some(snapshot.models),
                 modes: Some(snapshot.modes),
                 usage: snapshot.usage,
+                sending_now: snapshot.sending_now,
+                can_send_now: snapshot.can_send_now,
             });
         }
         let env = self.env()?;
@@ -813,6 +819,8 @@ impl Sessions {
             models: None,
             modes: None,
             usage: None,
+            sending_now: false,
+            can_send_now: false,
         };
         // A kind this version does not have: as if its history were gone.
         let Some(driver) = self.driver(&row.kind) else {

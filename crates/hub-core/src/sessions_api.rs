@@ -31,6 +31,7 @@ pub const EXISTING_PATH: &str = "/api/agents/{id}/existing-sessions";
 pub const RECENT_FOLDERS_PATH: &str = "/api/agents/{id}/recent-folders";
 pub const PROMPTS_PATH: &str = "/api/sessions/{id}/prompts";
 pub const INTERRUPT_PATH: &str = "/api/sessions/{id}/interrupt";
+pub const SEND_NOW_PATH: &str = "/api/sessions/{id}/send-now";
 pub const STOP_TASK_PATH: &str = "/api/sessions/{id}/background/{task_id}/stop";
 pub const REQUEST_PATH: &str = "/api/sessions/{id}/requests/{request_id}";
 pub const MODEL_PATH: &str = "/api/sessions/{id}/model";
@@ -55,6 +56,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(RECENT_FOLDERS_PATH, get(recent_folders))
         .route(PROMPTS_PATH, post(prompt))
         .route(INTERRUPT_PATH, post(interrupt))
+        .route(SEND_NOW_PATH, post(send_now))
         .route(STOP_TASK_PATH, post(stop_task))
         .route(REQUEST_PATH, post(answer))
         .route(MODEL_PATH, put(set_model))
@@ -254,6 +256,22 @@ async fn interrupt(
     match state.sessions.interrupt(&id).await {
         Ok(()) => (StatusCode::ACCEPTED, Json(json!({}))).into_response(),
         Err(e) => state.session_error("interrupt session", e),
+    }
+}
+
+/// `POST /api/sessions/{id}/send-now` with `{}`: answered once the agent has read every prompt
+/// that was unread, at the latest after 10 seconds.
+async fn send_now(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Err(e) = object(body) {
+        return e.into_response();
+    }
+    match state.sessions.send_now(&id).await {
+        Ok(()) => (StatusCode::ACCEPTED, Json(json!({}))).into_response(),
+        Err(e) => state.session_error("send now", e),
     }
 }
 

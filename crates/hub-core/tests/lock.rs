@@ -194,6 +194,7 @@ fn locked_refuses_everything_but_the_allow_list() {
         ("GET", "/api/sessions"),
         ("GET", "/api/sessions/x/items"),
         ("POST", "/api/sessions/x/prompts"),
+        ("POST", "/api/sessions/x/send-now"),
         ("POST", "/api/sessions/x/requests/r"),
         ("GET", "/api/pictures/x"),
         ("GET", "/api/pictures/x/view"),
