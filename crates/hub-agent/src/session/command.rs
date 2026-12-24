@@ -3,11 +3,13 @@
 //! and parses `/<name> [args]` the same way for every entry, and the core decides what to do
 //! from an entry's fields, never from its name.
 //!
-//! Adding a command takes three changes: a variant of [`HubCommand`], an entry in
-//! [`COMMANDS`], and each adapter's [`super::LiveSession::run_command`] handling it (one that
-//! cannot answers `Rejected`). Neither the core nor the web app changes.
+//! Who carries a command out is its [`Runs`]. Adding one the agent runs takes three changes: a
+//! variant of [`HubCommand`], an entry in [`COMMANDS`], and each adapter's
+//! [`super::LiveSession::run_command`] handling it (one that cannot answers `Rejected`); neither
+//! the core nor the web app changes. One the web app runs has an entry in [`COMMANDS`] and no
+//! variant: it never reaches a session, and what it does is written in the web app.
 
-/// A command of the Hub's, sent to a live session with
+/// A command of the Hub's that the agent runs, sent to a live session with
 /// [`super::LiveSession::run_command`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HubCommand {
@@ -31,8 +33,18 @@ impl HubCommand {
     }
 }
 
-/// One entry of [`COMMANDS`]. Not serialized as a whole (`build` is a function); whoever shows
-/// the list picks the fields it makes public.
+/// Who carries a command out.
+#[derive(Debug, Clone, Copy)]
+pub enum Runs {
+    /// The session's agent. Makes the command from its arguments, as given (trimming is the
+    /// caller's).
+    Agent(fn(Option<String>) -> HubCommand),
+    /// The web app: it is never sent to a session.
+    Web,
+}
+
+/// One entry of [`COMMANDS`]. Not serialized as a whole ([`Runs::Agent`] holds a function);
+/// whoever shows the list picks the fields it makes public.
 #[derive(Debug, Clone, Copy)]
 pub struct CommandSpec {
     /// `compact`: what follows the `/`.
@@ -49,25 +61,37 @@ pub struct CommandSpec {
     pub cancellable: bool,
     /// Whether only one of it may be queued or running at a time.
     pub exclusive: bool,
-    /// Makes the command from its arguments, as given (trimming is the caller's).
-    pub build: fn(Option<String>) -> HubCommand,
+    pub runs: Runs,
 }
 
 fn build_compact(args: Option<String>) -> HubCommand {
     HubCommand::Compact { instruction: args }
 }
 
-/// Every command of the Hub's; one entry for each [`HubCommand`] variant, names unique.
-pub const COMMANDS: &[CommandSpec] = &[CommandSpec {
-    name: "compact",
-    args: "[instructions]",
-    description: "Summarize the conversation to free up context",
-    label: "Compact",
-    noun: "compaction",
-    cancellable: true,
-    exclusive: true,
-    build: build_compact,
-}];
+/// Every command of the Hub's: one entry for each [`HubCommand`] variant, and those the web app
+/// runs. Names unique; in the order the web app shows them.
+pub const COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        name: "compact",
+        args: "[instructions]",
+        description: "Summarize the conversation to free up context",
+        label: "Compact",
+        noun: "compaction",
+        cancellable: true,
+        exclusive: true,
+        runs: Runs::Agent(build_compact),
+    },
+    CommandSpec {
+        name: "resume",
+        args: "[search]",
+        description: "Go back to an earlier conversation in this folder",
+        label: "Resume",
+        noun: "resume",
+        cancellable: false,
+        exclusive: false,
+        runs: Runs::Web,
+    },
+];
 
 /// The entry named `name` exactly (case counts).
 pub fn find(name: &str) -> Option<&'static CommandSpec> {
