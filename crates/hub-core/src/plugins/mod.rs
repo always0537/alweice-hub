@@ -6,10 +6,12 @@
 //! `spawn_blocking`. What comes from a marketplace is not trusted; nothing in it is ever run.
 
 pub mod address;
+mod agents;
 pub(crate) mod api;
 mod folder;
 pub mod git;
 pub mod inspect;
+mod installed;
 mod list;
 pub mod market;
 mod marketplaces;

@@ -1,4 +1,4 @@
-//! The jobs that change the marketplaces (PRD-53): one at a time, in the order they were asked
+//! The jobs that change the marketplaces and the installed plugins (PRD-53): one at a time, in the order they were asked
 //! for, each with a time limit. Two at once could change the same folder, or the same agent.
 //!
 //! The jobs are in memory only: after a restart what is true is what is on the disk and in the
@@ -25,9 +25,11 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::address::Address;
+use super::folder::same_name;
 use super::list::Inspected;
-use super::{marketplaces, package};
+use super::{installed, marketplaces, package};
 use crate::clock::Clock;
+use crate::error::ApiError;
 use crate::files::manage::place::children;
 use crate::files::trash::remove_item;
 use crate::log::Log;
@@ -104,6 +106,12 @@ pub(crate) enum Refused {
     Busy,
     /// The plugins of the marketplace that are installed, by name.
     Installed(Vec<String>),
+    AlreadyInstalled,
+    /// The plugin of this name that is installed is another marketplace's.
+    SameName,
+    CantInstall,
+    /// No agent can take the plugin.
+    NoAgents,
     /// The core is stopping.
     Stopping,
     /// For the log.
@@ -115,6 +123,20 @@ pub(crate) enum Refused {
 pub(crate) struct Failure {
     pub code: &'static str,
     pub message: String,
+    /// The agents it failed in; shown beside the error, not in it.
+    #[serde(skip)]
+    pub failures: Vec<AgentFailure>,
+}
+
+/// Why a job failed in one agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct AgentFailure {
+    /// The agent's id.
+    pub agent: String,
+    #[serde(skip)]
+    pub name: String,
+    /// What its driver said, masked.
+    pub message: String,
 }
 
 impl Failure {
@@ -123,7 +145,21 @@ impl Failure {
         Failure {
             code,
             message: mask(message),
+            failures: Vec::new(),
         }
+    }
+
+    /// `Ok` when there are none.
+    pub(super) fn in_agents(failures: Vec<AgentFailure>) -> Result<(), Failure> {
+        if failures.is_empty() {
+            return Ok(());
+        }
+        let names: Vec<&str> = failures.iter().map(|f| f.name.as_str()).collect();
+        Err(Failure {
+            code: "AGENTS_FAILED",
+            message: format!("Couldn't change {}", names.join(", ")),
+            failures,
+        })
     }
 
     fn timed_out() -> Failure {
@@ -135,12 +171,25 @@ impl Failure {
     }
 }
 
+/// A job can find out late what a request would have been refused for.
+impl From<ApiError> for Failure {
+    fn from(e: ApiError) -> Failure {
+        Failure::new(e.code, &e.message)
+    }
+}
+
 /// What a job does.
 #[derive(Clone)]
 pub(super) enum Task {
     Add(Address),
     /// Downloads the marketplace with this id again.
     Refresh(String),
+    /// Installs a plugin in every agent that can take it.
+    Install {
+        /// Its marketplace's id.
+        marketplace: String,
+        plugin: String,
+    },
 }
 
 impl Task {
@@ -148,14 +197,47 @@ impl Task {
         match self {
             Task::Add(_) => "add_marketplace",
             Task::Refresh(_) => "refresh",
+            Task::Install { .. } => "install",
         }
     }
 
-    /// What it is about: of two unfinished jobs of one kind about the same, one is enough.
-    fn target(&self) -> &str {
+    /// Whether both are about the same: of two unfinished jobs of one kind, one is enough then.
+    fn has_target_of(&self, other: &Task) -> bool {
+        match (self, other) {
+            (Task::Add(a), Task::Add(b)) => a.key == b.key,
+            (Task::Refresh(a), Task::Refresh(b)) => a == b,
+            (Task::Install { .. }, Task::Install { .. }) => self.has_plugin_of(other),
+            _ => false,
+        }
+    }
+
+    fn has_plugin_of(&self, other: &Task) -> bool {
+        match (self.plugin(), other.plugin()) {
+            (Some(a), Some(b)) => same_name(a, b) && self.marketplace() == other.marketplace(),
+            _ => false,
+        }
+    }
+
+    /// The id of the marketplace it is about.
+    fn marketplace(&self) -> Option<&str> {
         match self {
-            Task::Add(address) => &address.key,
-            Task::Refresh(id) => id,
+            Task::Add(_) => None,
+            Task::Refresh(id) => Some(id),
+            Task::Install { marketplace, .. } => Some(marketplace),
+        }
+    }
+
+    fn plugin(&self) -> Option<&str> {
+        match self {
+            Task::Add(_) | Task::Refresh(_) => None,
+            Task::Install { plugin, .. } => Some(plugin),
+        }
+    }
+
+    fn step(&self) -> &'static str {
+        match self {
+            Task::Add(_) | Task::Refresh(_) => "downloading",
+            Task::Install { .. } => "installing",
         }
     }
 }
@@ -176,24 +258,24 @@ impl Job {
     fn view(&self) -> Value {
         let (state, step, error) = match &self.state {
             State::Waiting => ("waiting", None, None),
-            State::Running => ("running", Some("downloading"), None),
+            State::Running => ("running", Some(self.task.step()), None),
             State::Failed { why, .. } => ("failed", None, Some(why)),
         };
-        let (marketplace, url) = match &self.task {
-            Task::Add(address) => (None, Some(&address.url)),
-            Task::Refresh(id) => (Some(id), None),
+        let url = match &self.task {
+            Task::Add(address) => Some(&address.url),
+            _ => None,
         };
         json!({
             "id": self.id,
             "kind": self.task.kind(),
-            "plugin": null,
-            "marketplace": marketplace,
+            "plugin": self.task.plugin(),
+            "marketplace": self.task.marketplace(),
             "agent": null,
             "url": url,
             "state": state,
             "step": step,
             "error": error,
-            "failures": [],
+            "failures": error.map(|why| why.failures.as_slice()).unwrap_or_default(),
         })
     }
 
@@ -218,6 +300,21 @@ impl Held {
         self.jobs.retain(|job| match job.state {
             State::Failed { at, .. } => at.elapsed() < keep,
             State::Waiting | State::Running => true,
+        });
+    }
+
+    /// The id of the unfinished job that is about to do the same as `task`. Only the last one
+    /// about the same counts: on, off and on again are three jobs.
+    fn unfinished(&self, task: &Task) -> Option<String> {
+        let is_same = |job: &&Job| job.task.has_target_of(task) && !job.is_over();
+        let last = self.jobs.iter().rfind(is_same)?;
+        (last.task.kind() == task.kind()).then(|| last.id.clone())
+    }
+
+    /// Drops what failed before `task`, which is about the same or about the same plugin.
+    fn forget_failures(&mut self, task: &Task) {
+        self.jobs.retain(|job| {
+            !(job.is_over() && (job.task.has_target_of(task) || job.task.has_plugin_of(task)))
         });
     }
 }
@@ -316,7 +413,8 @@ impl Plugins {
             marketplaces::remove(inner, &removing.id)?;
             {
                 let mut held = inner.lock();
-                held.jobs.retain(|job| job.task.target() != removing.id);
+                let id = Some(removing.id.as_str());
+                held.jobs.retain(|job| job.task.marketplace() != id);
             }
             inner.publish(true);
             Ok(())
@@ -326,26 +424,28 @@ impl Plugins {
             .map_err(|e| Refused::Internal(e.to_string()))?
     }
 
+    /// The id of the unfinished job that is about to do the same as `task`.
+    pub(super) fn unfinished(&self, task: &Task) -> Option<String> {
+        self.0.lock().unfinished(task)
+    }
+
     /// The id of the new job, or of the one that is about to do the same.
-    fn enqueue(&self, task: Task) -> Result<String, Refused> {
+    pub(super) fn enqueue(&self, task: Task) -> Result<String, Refused> {
         let inner = &self.0;
         let id = {
             let mut held = inner.lock();
             if held.stopping {
                 return Err(Refused::Stopping);
             }
-            if held.removing.contains(task.target()) {
+            if let Some(id) = task.marketplace()
+                && held.removing.contains(id)
+            {
                 return Err(Refused::NotFound);
             }
-            let is_same = |job: &&Job| job.task.target() == task.target();
-            let last = held.jobs.iter().rfind(|job| is_same(job) && !job.is_over());
-            if let Some(job) = last
-                && job.task.kind() == task.kind()
-            {
-                return Ok(job.id.clone());
+            if let Some(id) = held.unfinished(&task) {
+                return Ok(id);
             }
-            held.jobs
-                .retain(|job| !(job.is_over() && job.task.target() == task.target()));
+            held.forget_failures(&task);
             let id = ulid::Ulid::new().to_string();
             held.jobs.push(Job {
                 id: id.clone(),
@@ -412,9 +512,11 @@ impl Inner {
             return false;
         };
         job.state = State::Running;
+        let (id, task) = (job.id.clone(), job.task.clone());
+        // Those that failed while this one waited, too.
+        held.forget_failures(&task);
         while held.tasks.try_join_next().is_some() {}
-        held.tasks
-            .spawn(run_one(self.clone(), job.id.clone(), job.task.clone()));
+        held.tasks.spawn(run_one(self.clone(), id, task));
         true
     }
 
@@ -494,7 +596,8 @@ impl Removing {
         if held.stopping {
             return Err(Refused::Stopping);
         }
-        let has_job = |job: &Job| job.task.target() == id && !job.is_over();
+        let has_job =
+            |job: &Job| matches!(&job.task, Task::Refresh(of) if *of == id) && !job.is_over();
         if held.jobs.iter().any(has_job) || !held.removing.insert(id.clone()) {
             return Err(Refused::Busy);
         }
@@ -581,6 +684,10 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
         match task {
             Task::Add(address) => marketplaces::add(&run, &address).await,
             Task::Refresh(id) => marketplaces::refresh(&run, &id).await,
+            Task::Install {
+                marketplace,
+                plugin,
+            } => installed::install(&run, &marketplace, &plugin).await,
         }
     })
     .await;

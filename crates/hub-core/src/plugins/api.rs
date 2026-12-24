@@ -26,6 +26,7 @@ pub(crate) const JOBS_PATH: &str = "/api/plugins/jobs";
 pub(crate) const MARKETPLACES_PATH: &str = "/api/plugins/marketplaces";
 pub(crate) const MARKETPLACE_PATH: &str = "/api/plugins/marketplaces/{id}";
 pub(crate) const REFRESH_PATH: &str = "/api/plugins/marketplaces/{id}/refresh";
+pub(crate) const INSTALLED_PATH: &str = "/api/plugins/installed";
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -34,6 +35,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(MARKETPLACES_PATH, post(add_marketplace))
         .route(MARKETPLACE_PATH, delete(remove_marketplace))
         .route(REFRESH_PATH, post(refresh_marketplace))
+        .route(INSTALLED_PATH, post(install))
 }
 
 /// `202 {"job":"…"}`, or why there is none.
@@ -51,6 +53,10 @@ fn refusal(state: &AppState, refused: Refused) -> Response {
         Refused::NotFound => ApiError::not_found(),
         Refused::Busy => ApiError::marketplace_busy(),
         Refused::Installed(names) => ApiError::plugins_installed(&names.join(", ")),
+        Refused::AlreadyInstalled => ApiError::plugin_already_installed(),
+        Refused::SameName => ApiError::plugin_same_name(),
+        Refused::CantInstall => ApiError::cant_install_plugin(),
+        Refused::NoAgents => ApiError::no_agents_for_plugin(),
         Refused::Stopping => return state.session_error("plugins", SessionError::ShuttingDown),
         Refused::Internal(e) => state.internal("plugins", e),
     }
@@ -135,5 +141,27 @@ async fn remove_marketplace(
     match state.plugins.remove(id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(refused) => refusal(&state, refused),
+    }
+}
+
+/// `POST /api/plugins/installed` with `{"marketplace":"…","plugin":"jira"}`. Asks every agent
+/// first, which runs their CLIs.
+async fn install(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let read = || {
+        allow_browser(auth.as_deref(), &headers)?;
+        let body = object(body)?;
+        let text = |key: &str| string_field(&body, key).map(str::to_string);
+        Ok::<_, ApiError>((text("marketplace")?, text("plugin")?))
+    };
+    match read() {
+        Ok((marketplace, plugin)) => {
+            started(&state, state.plugins.install(marketplace, plugin).await)
+        }
+        Err(e) => e.into_response(),
     }
 }

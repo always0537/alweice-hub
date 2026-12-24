@@ -1,0 +1,161 @@
+//! The registered agents: asking each for its plugins, and changing them, through the driver of
+//! its kind.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use hub_agent::plugins::{Found, Hub};
+use hub_agent::registry::{self, Record};
+use hub_agent::session::AgentCtx;
+use hub_agent::{AgentEnv, Status, adapters};
+use serde::Serialize;
+use serde_json::Value;
+use tokio::task::JoinSet;
+
+use super::folder::same_name;
+use super::service::{Driver, Inner};
+
+#[derive(Serialize)]
+pub(super) struct AgentView {
+    pub id: String,
+    pub name: String,
+    pub available: bool,
+    /// What Agent settings says; `None` when available.
+    pub reason: Option<String>,
+    /// Why its plugins could not be read.
+    pub error: Option<String>,
+}
+
+/// An agent, and what it said of its plugins.
+pub(super) struct Asked {
+    pub view: AgentView,
+    /// `None` when it is not available.
+    pub driver: Option<Driver>,
+    /// Empty when it was not asked, and when they could not be read.
+    pub plugins: Vec<Found>,
+    record: Record,
+}
+
+impl Asked {
+    /// This Hub's plugin called `name` (`ours`), or someone else's.
+    pub fn plugin(&self, name: &str, ours: bool) -> Option<&Found> {
+        let mut plugins = self.plugins.iter();
+        plugins.find(|plugin| plugin.ours == ours && same_name(&plugin.name, name))
+    }
+
+    /// Whether the plugin `name` is to be installed in it. `mcp` is `None` when nobody knows its
+    /// servers yet. An agent whose plugins could not be read counts: trying shows what is wrong.
+    pub fn can_take(&self, name: &str, mcp: Option<&BTreeMap<String, Value>>) -> bool {
+        let Some(driver) = &self.driver else {
+            return false;
+        };
+        mcp.is_none_or(|mcp| driver.get().usable(mcp)) && self.plugin(name, false).is_none()
+    }
+}
+
+/// Every agent, by name; none when the home folder is unknown. Nobody is asked for plugins yet.
+async fn agents(inner: &Inner) -> Result<Vec<Asked>, String> {
+    let Some(env) = inner.settings.agent_env.clone() else {
+        return Ok(Vec::new());
+    };
+    let records = inner.settings.db.call(|c| Ok(registry::records(c))).await?;
+    let records = records.map_err(|e| e.to_string())?;
+    let shown = {
+        let records = records.clone();
+        // It may run CLIs to see who is signed in.
+        tokio::task::spawn_blocking(move || registry::show(records, &env))
+            .await
+            .map_err(|e| e.to_string())?
+    };
+    let agents = shown.into_iter().zip(records).map(|(agent, record)| {
+        let driver = match agent.status {
+            Status::Ok | Status::NotSignedIn => {
+                adapters::find(&record.kind).map(|kind| inner.driver(kind))
+            }
+            Status::CliNotFound | Status::DirMissing => None,
+        };
+        Asked {
+            view: AgentView {
+                id: agent.id,
+                name: agent.name,
+                available: driver.is_some(),
+                reason: agent.hint.filter(|_| driver.is_none()),
+                error: None,
+            },
+            driver,
+            plugins: Vec::new(),
+            record,
+        }
+    });
+    Ok(agents.collect())
+}
+
+/// Every agent, by name, with its plugins; all are asked at once. Poll this on a Tokio worker:
+/// it runs the agents' CLIs, which end when it is dropped.
+pub(super) async fn ask_agents(inner: &Arc<Inner>) -> Result<Vec<Asked>, String> {
+    let mut agents = agents(inner).await?;
+    let mut asking = JoinSet::new();
+    for (at, agent) in agents.iter().enumerate() {
+        if let (Some(env), Some(driver)) = (&inner.settings.agent_env, &agent.driver) {
+            let (inner, env) = (inner.clone(), env.clone());
+            let (record, driver) = (agent.record.clone(), driver.clone());
+            asking.spawn(async move {
+                let places = Places::of(&inner);
+                let listed = driver.get().list(ctx(&env, &record), places.hub(&inner));
+                (at, listed.await)
+            });
+        }
+    }
+    while let Some(answer) = asking.join_next().await {
+        let (at, answer) = answer.map_err(|e| e.to_string())?;
+        match answer {
+            Ok(plugins) => agents[at].plugins = plugins,
+            Err(e) => agents[at].view.error = Some(e.message),
+        }
+    }
+    Ok(agents)
+}
+
+/// Installs the store's plugin `name` in `agent`, also when it is there already; why it could
+/// not be, masked. Poll this on a Tokio worker, as [`ask_agents`].
+pub(super) async fn install(inner: &Inner, agent: &Asked, name: &str) -> Result<(), String> {
+    let (Some(env), Some(driver)) = (&inner.settings.agent_env, &agent.driver) else {
+        return Err(agent.view.reason.clone().unwrap_or_default());
+    };
+    let places = Places::of(inner);
+    let (ctx, hub) = (ctx(env, &agent.record), places.hub(inner));
+    let changed = driver.get().turn_on(ctx, hub, name, true).await;
+    changed.map_err(|e| e.message)
+}
+
+fn ctx<'a>(env: &'a AgentEnv, record: &'a Record) -> AgentCtx<'a> {
+    AgentCtx {
+        env,
+        dir: record.dir.as_deref().map(Path::new),
+    }
+}
+
+/// The folders a [`Hub`] borrows.
+struct Places {
+    store: PathBuf,
+    work: PathBuf,
+}
+
+impl Places {
+    fn of(inner: &Inner) -> Places {
+        Places {
+            store: inner.store(),
+            work: inner.work(),
+        }
+    }
+
+    fn hub<'a>(&'a self, inner: &'a Inner) -> Hub<'a> {
+        Hub {
+            id: &inner.hub_id,
+            market: &inner.market,
+            store: &self.store,
+            work: &self.work,
+        }
+    }
+}
