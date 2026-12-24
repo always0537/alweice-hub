@@ -144,6 +144,13 @@ fn usable_servers() {
     ]));
     assert!(!usable(&[rooted, json!({"command": "node"})]));
     assert!(!usable(&[json!({"command": "npx", "args": ["${TOKEN}"]})]));
+    for bad in [
+        json!({"type": "ws", "url": "wss://x.example"}),
+        json!({"type": "streamable-http", "url": "https://x.example"}),
+        json!({"type": "http", "url": "https://x.example", "headersHelper": "make"}),
+    ] {
+        assert!(!usable(std::slice::from_ref(&bad)), "{bad}");
+    }
 }
 
 #[tokio::test]

@@ -128,6 +128,14 @@ fn usable_servers() {
     assert!(usable(&[http.clone(), json!({"command": "uvx"})]));
     assert!(!usable(&[http, json!({"command": "node"})]));
     assert!(!usable(&[rooted]));
+    assert!(usable(&[json!({"url": "https://x.example"})]));
+    for bad in [
+        json!({"type": "ws", "url": "wss://x.example"}),
+        json!({"type": "streamable-http", "url": "https://x.example"}),
+        json!({"type": "http", "url": "https://x.example", "headersHelper": "make"}),
+    ] {
+        assert!(!usable(std::slice::from_ref(&bad)), "{bad}");
+    }
 }
 
 #[tokio::test]

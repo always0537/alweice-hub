@@ -114,6 +114,18 @@ fn usable_servers() {
             "b".to_string(),
             json!({"type": "sse", "url": "https://x.example"}),
         ),
+        (
+            "c".to_string(),
+            json!({"type": "ws", "url": "wss://x.example"}),
+        ),
+        (
+            "d".to_string(),
+            json!({"type": "streamable-http", "url": "https://x.example"}),
+        ),
+        (
+            "e".to_string(),
+            json!({"url": "https://x.example", "headersHelper": "make"}),
+        ),
     ]);
     assert!(Claude.plugins().usable(&mcp));
     assert!(Claude.plugins().usable(&BTreeMap::new()));

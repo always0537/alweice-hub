@@ -16,6 +16,11 @@ fn servers_known_to_load() {
     }
     for bad in [
         json!({"type": "sse", "url": "https://x.example/sse"}),
+        json!({"type": "ws", "url": "wss://x.example/mcp"}),
+        json!({"type": "streamable-http", "url": "https://x.example/mcp"}),
+        json!({"type": null, "url": "https://x.example/mcp"}),
+        json!({"type": "http", "url": "https://x.example", "headersHelper": "make"}),
+        json!({"url": "https://x.example", "headersHelper": "make"}),
         json!({"type": "http", "url": "https://x.example", "headers": {"A": "b"}}),
         json!({"url": "https://x.example", "headers": {"A": "b"}}),
         json!({"url": "https://x.example/${TOKEN}"}),

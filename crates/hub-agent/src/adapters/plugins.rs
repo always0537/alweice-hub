@@ -174,17 +174,24 @@ pub(super) fn plugin_id(at: At<'_>, name: &str) -> String {
 const RUNNERS: [&str; 4] = ["npx", "uvx", "bunx", "docker"];
 
 /// Whether an agent other than Claude Code is known to load the MCP server with these settings:
-/// one at an address without headers, or one of [`RUNNERS`]. Neither may hold a `${`, which only
-/// Claude Code fills in, apart from `filled_in`, which the agent does too. What has not been
-/// seen to work counts as not working.
+/// one at an `http` address (also when no type is given) without headers or a command that makes
+/// them, or one of [`RUNNERS`]. Neither may hold a `${`, which only Claude Code fills in, apart
+/// from `filled_in`, which the agent does too. What has not been seen to work counts as not
+/// working.
 pub(super) fn known_to_load(server: &Value, filled_in: Option<&str>) -> bool {
-    let kind = server.get("type").and_then(Value::as_str);
     let has = |key: &str| server.get(key).is_some();
-    let shape = if kind == Some("http") || (has("url") && kind != Some("sse")) {
-        !has("headers")
-    } else {
-        let command = server.get("command").and_then(Value::as_str);
-        kind != Some("sse") && command.is_some_and(|c| RUNNERS.contains(&c))
+    let kind = match server.get("type") {
+        Some(kind) => kind.as_str(),
+        None if has("url") => Some("http"),
+        None => Some("stdio"),
+    };
+    let shape = match kind {
+        Some("http") => !has("headers") && !has("headersHelper"),
+        Some("stdio") => server
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|command| RUNNERS.contains(&command)),
+        _ => false,
     };
     let left = |text: &str| match filled_in {
         Some(known) => text.replace(known, "").contains("${"),
