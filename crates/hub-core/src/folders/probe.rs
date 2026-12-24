@@ -3,13 +3,17 @@
 //! its own and is killed, with everything it started, after [`GIT_TIMEOUT`].
 
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
 use std::time::Duration;
+
+use hub_platform::Finished;
 
 use super::{FolderKind, RepoView};
 
 /// How long one git run may take.
 pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Bytes kept of what one git run prints to stdout and to stderr each.
+const KEEP_BYTES: usize = 64 * 1024;
 
 /// The reason given when there is no git to run.
 pub(crate) const GIT_NOT_FOUND: &str = "git not found";
@@ -69,8 +73,8 @@ pub(crate) fn usable_git(found: Option<PathBuf>) -> Option<PathBuf> {
     (!batch).then_some(path)
 }
 
-/// `git -C <cwd> <args>`, with the variables that would redirect git removed, its messages in
-/// English (`LC_ALL=C`), no stdin, and its output kept.
+/// `git -C <cwd> <args>`, with the variables that would redirect git removed and its messages in
+/// English (`LC_ALL=C`).
 pub(crate) fn git_command(git: &Path, cwd: &Path, args: &[&str]) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(git);
     cmd.arg("-C").arg(cwd).args(args);
@@ -79,41 +83,35 @@ pub(crate) fn git_command(git: &Path, cwd: &Path, args: &[&str]) -> tokio::proce
     }
     // Untranslated messages: a folder outside any repo is told apart by git's English text.
     cmd.env("LC_ALL", "C").env_remove("LANGUAGE");
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
     cmd
 }
 
 /// Runs git once and waits up to [`GIT_TIMEOUT`] for it; `Err` holds the reason it could not
 /// be read.
-async fn run(git: &Path, cwd: &Path, args: &[&str]) -> Result<Output, String> {
-    let (child, group) = hub_platform::spawn_grouped(git_command(git, cwd, args))
+async fn run(git: &Path, cwd: &Path, args: &[&str]) -> Result<Finished, String> {
+    let output = hub_platform::run_once(git_command(git, cwd, args), GIT_TIMEOUT, KEEP_BYTES)
+        .await
         .map_err(|e| format!("Couldn't run git: {e}"))?;
-    match tokio::time::timeout(GIT_TIMEOUT, child.wait_with_output()).await {
-        Ok(Ok(output)) => Ok(output),
-        Ok(Err(e)) => {
-            group.kill();
-            Err(format!("Couldn't run git: {e}"))
-        }
-        Err(_) => {
-            group.kill();
-            Err(GIT_TIMED_OUT.to_string())
-        }
+    if output.timed_out {
+        return Err(GIT_TIMED_OUT.to_string());
     }
+    Ok(output)
 }
 
 /// The first line of git's errors, without its line end; a stand-in when it printed none.
-fn first_error_line(output: &Output) -> String {
+fn first_error_line(output: &Finished) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     match stderr.lines().next().map(|l| l.trim_end_matches('\r')) {
         Some(line) if !line.is_empty() => line.to_string(),
-        _ => format!("git failed ({})", output.status),
+        _ => match output.code {
+            Some(code) => format!("git failed (exit code {code})"),
+            None => "git failed".to_string(),
+        },
     }
 }
 
 /// The first line of git's output, without white space around it.
-fn first_line(output: &Output) -> String {
+fn first_line(output: &Finished) -> String {
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .next()
@@ -201,7 +199,7 @@ pub(crate) async fn probe(git: Option<&Path>, cwd: &Path) -> Probe {
         Err(why) => return Probe::Unreadable(why),
     };
     let owned = cwd.to_path_buf();
-    if !output.status.success() {
+    if output.code != Some(0) {
         let why = first_error_line(&output);
         if !why.contains("not a git repository") {
             return Probe::Unreadable(why);
@@ -251,15 +249,15 @@ pub(crate) async fn probe(git: Option<&Path>, cwd: &Path) -> Probe {
         Ok(output) => output,
         Err(why) => return Probe::Unreadable(why),
     };
-    let (branch, head) = if output.status.success() {
+    let (branch, head) = if output.code == Some(0) {
         (Some(first_line(&output)), None)
-    } else if output.status.code() == Some(1) {
+    } else if output.code == Some(1) {
         // Detached: the commit instead.
         let output = match run(git, cwd, &["rev-parse", "--short=7", "HEAD"]).await {
             Ok(output) => output,
             Err(why) => return Probe::Unreadable(why),
         };
-        if !output.status.success() {
+        if output.code != Some(0) {
             return Probe::Unreadable(first_error_line(&output));
         }
         (None, Some(first_line(&output)))

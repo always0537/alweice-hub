@@ -17,6 +17,8 @@ mod paths;
 mod process;
 #[cfg(any(unix, test))]
 mod profile;
+#[cfg(feature = "process")]
+mod run_once;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -49,6 +51,8 @@ compile_error!("hub-platform supports Windows and Linux");
 pub use fake::{FAKE_STARTED_AT, FakePlatform, FakeState, Spawned};
 pub use paths::NotAbsolute;
 pub use process::first_line;
+#[cfg(feature = "process")]
+pub use run_once::{Finished, KillOnDrop, run_once};
 
 /// How long an agent CLI's `--version` may take.
 pub const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
