@@ -17,7 +17,8 @@
 //! passed on as they come, with their `Content-Length`, and sent once only ([`send_upload`]).
 //!
 //! Every answer that is not the remote's own comes with this core's error body and never as
-//! `504` or a bare 5xx (the web app takes those for this core being unreachable). The remote's
+//! `502` or `504` (a proxy in front of this core replaces their body) or a bare 5xx (the web app
+//! takes those for this core being unreachable). A remote that fails is `424`. The remote's
 //! sign-in answers are never given back as they are: the browser would take them for its own
 //! sign-in here ([`is_auth_error`]).
 

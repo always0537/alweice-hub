@@ -657,7 +657,7 @@ describe('notifications in the list', () => {
     answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
     answer(
       'PUT /api/push/subscription',
-      error(502, 'PUSH_SEND_FAILED', "Couldn't reach the push service."),
+      error(424, 'PUSH_SEND_FAILED', "Couldn't reach the push service."),
       { status: 204 },
     )
     await openDevices()

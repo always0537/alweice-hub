@@ -1817,7 +1817,12 @@ async fn a_refused_token_is_read_again_without_going_offline() {
 
 #[tokio::test(start_paused = true)]
 async fn a_remote_that_will_not_update_says_why() {
-    for (status, code) in [(409, "UPDATE_RUNNING"), (502, "UPDATE_START_FAILED")] {
+    for (status, code) in [
+        (409, "UPDATE_RUNNING"),
+        (424, "UPDATE_START_FAILED"),
+        // An older remote's.
+        (502, "UPDATE_START_FAILED"),
+    ] {
         let mut h = harness(vec![row("m1", 1)]);
         let _forward = h.connected("m1", "hub-m1").await;
         h.machines.update(&m1()).unwrap();

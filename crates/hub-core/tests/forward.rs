@@ -439,11 +439,11 @@ fn an_incompatible_machine_answers_its_list_from_the_cache() {
 }
 
 #[test]
-fn a_forward_nobody_listens_on_is_502() {
+fn a_forward_nobody_listens_on_is_424() {
     let a = TestCore::start(&[]);
     connect_route(&a, "m1", route_to(free_port(), "t"));
     let r = get(&a, "/api/machines/m1/api/hub");
-    assert_eq!((r.status, r.code().as_str()), (502, "MACHINE_UNREACHABLE"));
+    assert_eq!((r.status, r.code().as_str()), (424, "MACHINE_UNREACHABLE"));
     // Not this request's to decide: the forward's watcher does.
     assert_eq!(
         a.machines().get(&"m1".to_string()).unwrap().state,

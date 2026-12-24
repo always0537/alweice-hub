@@ -337,7 +337,7 @@ impl SessionError {
             SessionError::ListFailed(_)
             | SessionError::AgentStartFailed(_)
             | SessionError::AgentRejected(_)
-            | SessionError::AgentError(_) => StatusCode::BAD_GATEWAY,
+            | SessionError::AgentError(_) => StatusCode::FAILED_DEPENDENCY,
             SessionError::ShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
             SessionError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }

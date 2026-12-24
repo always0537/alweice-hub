@@ -416,7 +416,7 @@ fn a_refused_save_is_not_sent_again() {
     a.machines()
         .set_token_for_test(&"m1".to_string(), "new-token");
     let r = put(&a, &cookie, REMOTE_EDIT, b"{}");
-    assert_error(&r, 502, "MACHINE_UNREACHABLE");
+    assert_error(&r, 424, "MACHINE_UNREACHABLE");
     assert_eq!(remote.seen_at(EDIT).len(), 1);
 }
 

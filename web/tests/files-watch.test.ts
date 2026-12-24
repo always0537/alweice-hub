@@ -279,7 +279,7 @@ describe('watchStat', () => {
   it('a request saying the machine is offline tells so too', async () => {
     machinesState.list = [machine()]
     answer(REMOTE_WATCH, watching('L1'))
-    answer(REMOTE_STAT, error(502, 'MACHINE_OFFLINE', 'Offline.'))
+    answer(REMOTE_STAT, error(424, 'MACHINE_OFFLINE', 'Offline.'))
     const { seen, onChange } = heard()
     watchStat('m1', ['/a'], onChange)
     await flush()

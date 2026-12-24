@@ -1025,7 +1025,7 @@ describe('usage panel of every machine (PRD-34)', () => {
     // The machine's quotas can't be read now.
     answer(
       'GET /api/machines/a/api/quotas',
-      error(502, 'MACHINE_UNREACHABLE', 'Lost the connection to this machine.'),
+      error(424, 'MACHINE_UNREACHABLE', 'Lost the connection to this machine.'),
     )
     machineEvent('machine.resync', { id: 'a' })
     await settle()

@@ -748,6 +748,11 @@ async fn x_s_plan_failing_is_answered() {
     let e = r.post(body("copy", &["x"])).await.unwrap_err();
     assert_eq!(code(&e), (400, "BAD_REQUEST"));
     assert_eq!(e.message, "Not an absolute path: x");
+    r.fake
+        .on_plan(|_| Err(SideError::item("NEW_CODE", "Not known here.")));
+    let e = r.post(body("copy", &["/x"])).await.unwrap_err();
+    assert_eq!(code(&e), (424, "FAILED"));
+    assert_eq!(e.message, "Not known here.");
     for broke in [
         SideError::Machine(LinkError::MachineOffline),
         SideError::Interrupted("cut".into()),

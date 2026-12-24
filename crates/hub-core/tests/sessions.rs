@@ -432,7 +432,7 @@ fn existing_sessions_errors() {
     failing["listError"] = json!({"kind": "protocol", "message": "x"});
     write_script(&c, &failing);
     let r = get(&c, &existing_path(&agent, &work));
-    assert_error(&r, 502, "LIST_FAILED", "Unexpected reply from the CLI: x");
+    assert_error(&r, 424, "LIST_FAILED", "Unexpected reply from the CLI: x");
 }
 
 #[test]

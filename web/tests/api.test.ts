@@ -73,6 +73,20 @@ const S1 = {
 }
 
 describe('request', () => {
+  it('request: a 424 is an API error, from this machine and another', async () => {
+    session.phase = 'ready'
+    for (const [machine, path] of [
+      ['local', 'GET /api/sessions'],
+      ['a', 'GET /api/machines/a/api/sessions'],
+    ] as const) {
+      answer(path, error(424, 'LIST_FAILED', 'x'))
+      const e = await listSessions(machine).catch((e) => e)
+      expect(e).toBeInstanceOf(ApiError)
+      expect(e).toMatchObject({ status: 424, code: 'LIST_FAILED', message: 'x' })
+      expect(session.phase).toBe('ready')
+    }
+  })
+
   it('request: 502 and 503 with an error body are API errors', async () => {
     session.phase = 'ready'
     answer('GET /api/sessions', error(502, 'LIST_FAILED', 'x'))
@@ -106,10 +120,10 @@ describe('request', () => {
     }
 
     session.phase = 'ready'
-    answer('GET /api/sessions/S1/items', error(502, 'AGENT_ERROR', 'x'))
-    const e502 = await getItems('S1', { quiet: true }).catch((e) => e)
-    expect(e502).toBeInstanceOf(ApiError)
-    expect(e502).toMatchObject({ status: 502, code: 'AGENT_ERROR' })
+    answer('GET /api/sessions/S1/items', error(424, 'AGENT_ERROR', 'x'))
+    const e424 = await getItems('S1', { quiet: true }).catch((e) => e)
+    expect(e424).toBeInstanceOf(ApiError)
+    expect(e424).toMatchObject({ status: 424, code: 'AGENT_ERROR' })
     expect(session.phase).toBe('ready')
 
     answer('GET /api/sessions/S1/items', error(404, 'NOT_FOUND', 'gone'))
@@ -861,7 +875,7 @@ describe('machine management calls (PRD-33)', () => {
     session.phase = 'ready'
     answer(
       'POST /api/machines/a/host-key/probe',
-      error(502, 'UNREACHABLE', "Couldn't reach a.lan:22."),
+      error(424, 'UNREACHABLE', "Couldn't reach a.lan:22."),
     )
     const e = await probeHostKey('a').catch((x) => x)
     expect(e).toBeInstanceOf(ApiError)

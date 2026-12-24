@@ -148,7 +148,7 @@ describe('pinned, going between conversations (V1)', () => {
     })
     answer(
       'GET /api/machines/m1/api/sessions',
-      error(502, 'MACHINE_OFFLINE', 'B is offline.'),
+      error(424, 'MACHINE_OFFLINE', 'B is offline.'),
       { status: 200, body: { sessions: [S9], seq: 0, run: 'Ra' } },
     )
     await open('/m/m1/sessions/S9')

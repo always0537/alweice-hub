@@ -20,6 +20,12 @@ pub struct ApiError {
 
 impl ApiError {
     pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> ApiError {
+        // A proxy in front of the core (Cloudflare Tunnel) puts its own page in place of the body
+        // of these two. Something the core depends on failing is 424.
+        debug_assert!(
+            status != StatusCode::BAD_GATEWAY && status != StatusCode::GATEWAY_TIMEOUT,
+            "{code}: {status} loses its body behind a proxy; use 424"
+        );
         ApiError {
             status,
             code,
@@ -118,7 +124,7 @@ impl ApiError {
     /// than 404 and 410. The subscription is saved.
     pub fn push_send_failed() -> ApiError {
         Self::new(
-            StatusCode::BAD_GATEWAY,
+            StatusCode::FAILED_DEPENDENCY,
             "PUSH_SEND_FAILED",
             "Couldn't reach the push service.",
         )
@@ -208,7 +214,11 @@ impl ApiError {
 
     /// `update --background` did not start; `message` says why.
     pub fn update_start_failed(message: impl Into<String>) -> ApiError {
-        Self::new(StatusCode::BAD_GATEWAY, "UPDATE_START_FAILED", message)
+        Self::new(
+            StatusCode::FAILED_DEPENDENCY,
+            "UPDATE_START_FAILED",
+            message,
+        )
     }
 
     /// `POST /api/update` with neither this machine nor any other to update (PRD-35).
@@ -256,8 +266,8 @@ impl ApiError {
         )
     }
 
-    // The forwarding to a machine (PRD-33): like the five below, never 504 or a 5xx without
-    // this body.
+    // The forwarding to a machine (PRD-33): like the five below, the machine failing is 424, never
+    // 502 or 504, whose body a proxy replaces, nor a 5xx without this body.
 
     pub fn machine_offline() -> ApiError {
         Self::new(
@@ -277,7 +287,7 @@ impl ApiError {
 
     pub fn machine_unreachable() -> ApiError {
         Self::new(
-            StatusCode::BAD_GATEWAY,
+            StatusCode::FAILED_DEPENDENCY,
             "MACHINE_UNREACHABLE",
             "Lost the connection to this machine.",
         )
@@ -341,8 +351,8 @@ impl ApiError {
     }
 
     // The machine routes (PRD-33) and adding a machine share the five below. A failure out on
-    // the remote side is 502 with this body, never 504 or another 5xx: the web app takes those
-    // for the whole Hub being unreachable.
+    // the remote side is 424 with this body, never 502 or 504, whose body a proxy replaces, nor
+    // another 5xx: the web app takes those for the whole Hub being unreachable.
 
     /// A machine name that is not 1 to 40 characters once trimmed.
     pub fn invalid_name() -> ApiError {
@@ -365,7 +375,7 @@ impl ApiError {
 
     pub fn unreachable() -> ApiError {
         Self::new(
-            StatusCode::BAD_GATEWAY,
+            StatusCode::FAILED_DEPENDENCY,
             "UNREACHABLE",
             "Can't reach this machine.",
         )
@@ -373,7 +383,7 @@ impl ApiError {
 
     pub fn timeout() -> ApiError {
         Self::new(
-            StatusCode::BAD_GATEWAY,
+            StatusCode::FAILED_DEPENDENCY,
             "TIMEOUT",
             "This machine didn't answer in time.",
         )
@@ -400,7 +410,7 @@ impl ApiError {
     /// ssh could not check a host key it needs before the machine's own: a jump host's.
     pub fn host_key_unknown() -> ApiError {
         Self::new(
-            StatusCode::BAD_GATEWAY,
+            StatusCode::FAILED_DEPENDENCY,
             "HOST_KEY_UNKNOWN",
             "The jump host's key is not trusted yet. Connect to it once with ssh in a terminal first.",
         )
@@ -409,7 +419,7 @@ impl ApiError {
     /// The machine's host key is not the one the user checked.
     pub fn host_key_mismatch() -> ApiError {
         Self::new(
-            StatusCode::BAD_GATEWAY,
+            StatusCode::FAILED_DEPENDENCY,
             "HOST_KEY_MISMATCH",
             "The host key changed since you checked it. Check it again.",
         )
@@ -418,7 +428,7 @@ impl ApiError {
     /// The machine refused the hub's keys and the password.
     pub fn auth_failed() -> ApiError {
         Self::new(
-            StatusCode::BAD_GATEWAY,
+            StatusCode::FAILED_DEPENDENCY,
             "AUTH_FAILED",
             "Wrong password, or this account doesn't accept it.",
         )
@@ -481,7 +491,7 @@ impl ApiError {
             Some(log) => format!("Install failed on the machine. Log: {log}"),
             None => "Install failed on the machine.".to_string(),
         };
-        Self::new(StatusCode::BAD_GATEWAY, "INSTALL_FAILED", message)
+        Self::new(StatusCode::FAILED_DEPENDENCY, "INSTALL_FAILED", message)
     }
 
     /// Not in the API's list of common codes; `OPTIONS` (no CORS) and wrong methods get it.

@@ -175,7 +175,7 @@ describe('a file tab', () => {
     const file = fakeFile('/w/a.txt', 'hello')
     const w = mountTab()
     await flush()
-    file.failReads('MACHINE_UNREACHABLE', 502)
+    file.failReads('MACHINE_UNREACHABLE', 424)
     file.set('other')
     filesChanged('/w/a.txt')
     await flush()

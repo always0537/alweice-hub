@@ -30,10 +30,14 @@ fn the_machine_routes_codes_have_their_statuses() {
         ),
         (
             ApiError::unreachable(),
-            StatusCode::BAD_GATEWAY,
+            StatusCode::FAILED_DEPENDENCY,
             "UNREACHABLE",
         ),
-        (ApiError::timeout(), StatusCode::BAD_GATEWAY, "TIMEOUT"),
+        (
+            ApiError::timeout(),
+            StatusCode::FAILED_DEPENDENCY,
+            "TIMEOUT",
+        ),
         (ApiError::ssh_missing(), StatusCode::CONFLICT, "SSH_MISSING"),
         (
             ApiError::invalid_target(),
@@ -42,17 +46,17 @@ fn the_machine_routes_codes_have_their_statuses() {
         ),
         (
             ApiError::host_key_unknown(),
-            StatusCode::BAD_GATEWAY,
+            StatusCode::FAILED_DEPENDENCY,
             "HOST_KEY_UNKNOWN",
         ),
         (
             ApiError::host_key_mismatch(),
-            StatusCode::BAD_GATEWAY,
+            StatusCode::FAILED_DEPENDENCY,
             "HOST_KEY_MISMATCH",
         ),
         (
             ApiError::auth_failed(),
-            StatusCode::BAD_GATEWAY,
+            StatusCode::FAILED_DEPENDENCY,
             "AUTH_FAILED",
         ),
         (ApiError::duplicate_job(), StatusCode::CONFLICT, "DUPLICATE"),
@@ -79,7 +83,7 @@ fn the_forwarding_codes_have_their_statuses_and_messages() {
         ),
         (
             ApiError::machine_unreachable(),
-            StatusCode::BAD_GATEWAY,
+            StatusCode::FAILED_DEPENDENCY,
             "MACHINE_UNREACHABLE",
             "Lost the connection to this machine.",
         ),
@@ -121,4 +125,16 @@ async fn a_detail_stands_beside_the_message() {
         body,
         json!({"error": {"code": "BAD_REQUEST", "message": "No.", "detail": "😀"}})
     );
+}
+
+#[test]
+#[should_panic(expected = "loses its body behind a proxy")]
+fn a_502_is_refused_in_a_debug_build() {
+    ApiError::new(StatusCode::BAD_GATEWAY, "X", "x");
+}
+
+#[test]
+#[should_panic(expected = "loses its body behind a proxy")]
+fn a_504_is_refused_in_a_debug_build() {
+    ApiError::new(StatusCode::GATEWAY_TIMEOUT, "X", "x");
 }

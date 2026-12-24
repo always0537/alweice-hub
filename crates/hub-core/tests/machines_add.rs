@@ -303,7 +303,7 @@ fn probing_a_port_nobody_listens_on_is_unreachable() {
     );
     assert_eq!(
         (r.status, r.code()),
-        (502, "UNREACHABLE".into()),
+        (424, "UNREACHABLE".into()),
         "{}",
         r.body
     );
@@ -321,7 +321,7 @@ fn probing_a_machine_that_does_not_answer_is_timeout() {
     let resp = browser(&r.c, &cookie, "POST", "/api/machines/probe", Some(&body));
     assert_eq!(
         (resp.status, resp.code()),
-        (502, "TIMEOUT".into()),
+        (424, "TIMEOUT".into()),
         "{}",
         resp.body
     );

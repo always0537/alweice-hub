@@ -211,7 +211,7 @@ describe('following the sign-ins', () => {
     const list = onA(LIST)
     const lost = { state: 'failed', reason: 'lost' }
     for (const code of ['MACHINE_OFFLINE', 'MACHINE_INCOMPATIBLE', 'MACHINE_NOT_FOUND']) {
-      answer(list, kept(paste({ attempt: code })), error(502, code, 'No.'))
+      answer(list, kept(paste({ attempt: code })), error(424, code, 'No.'))
       const { stop } = await watchOn('a')
       expect(shown('a')?.state).toBe('paste_code')
       await pass(1000)
@@ -220,7 +220,7 @@ describe('following the sign-ins', () => {
     }
 
     // Four in a row, then an answer: nothing happened. Then five.
-    const no = error(502, 'MACHINE_UNREACHABLE', 'No.')
+    const no = error(424, 'MACHINE_UNREACHABLE', 'No.')
     answer(list, kept(paste()), no, no, no, no, kept(paste()), no, no, no, no, no)
     await watchOn('a')
     await pass(5000)
@@ -246,7 +246,7 @@ describe('following the sign-ins', () => {
 
   it('a lost sign-in that got through', async () => {
     const list = onA(LIST)
-    const off = error(502, 'MACHINE_OFFLINE', 'No.')
+    const off = error(424, 'MACHINE_OFFLINE', 'No.')
     answer(list, kept(paste()), off, kept(paste()), kept(signIn({ state: 'succeeded' })))
     const { reload } = await watchOn('a')
     await pass(1000)
@@ -261,7 +261,7 @@ describe('following the sign-ins', () => {
 
   it('a lost sign-in that ended otherwise stays lost', async () => {
     const list = onA(LIST)
-    const off = error(502, 'MACHINE_OFFLINE', 'No.')
+    const off = error(424, 'MACHINE_OFFLINE', 'No.')
     answer(list, kept(paste()), off, kept(signIn({ state: 'timed_out' })))
     await watchOn('a')
     await pass(10_000)
@@ -649,7 +649,7 @@ describe('signing in from Agent settings', () => {
   it('a machine lost when starting is said so', async () => {
     withMachineA()
     for (const code of ['MACHINE_OFFLINE', 'MACHINE_UNREACHABLE']) {
-      answer(onA(START), error(502, code, 'No.'), ok(signIn()))
+      answer(onA(START), error(424, code, 'No.'), ok(signIn()))
       await opened('a')
       calls.length = 0
       await press('Sign in')

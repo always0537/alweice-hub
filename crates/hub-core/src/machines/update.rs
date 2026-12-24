@@ -351,7 +351,8 @@ impl Machines {
             }
             let detail = match answer {
                 Ok((202, _)) => return Some(Ok(())),
-                Ok((409 | 502, body)) if error_message(&body).is_some() => {
+                // 502 is what a remote of 0.13.0 or older answers for 424.
+                Ok((409 | 424 | 502, body)) if error_message(&body).is_some() => {
                     let message = error_message(&body).unwrap_or_default();
                     return Some(Err(UpdateResult::failed(message)));
                 }

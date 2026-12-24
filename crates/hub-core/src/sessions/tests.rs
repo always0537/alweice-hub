@@ -265,7 +265,7 @@ fn errors_have_their_codes_and_messages() {
         ),
         (
             SessionError::ListFailed("The CLI wasn't found on PATH.".into()),
-            502,
+            424,
             "LIST_FAILED",
             "The CLI wasn't found on PATH.",
         ),

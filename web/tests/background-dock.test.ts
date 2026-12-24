@@ -308,7 +308,7 @@ describe('the background card', () => {
     it('refused: Stop at once and why under the row', async () => {
       answer(
         'POST /api/sessions/S1/background/a1/stop',
-        error(502, 'AGENT_ERROR', 'busy'),
+        error(424, 'AGENT_ERROR', 'busy'),
         'pending',
       )
       await openS1([item('a1'), item('a2')])
@@ -355,7 +355,7 @@ describe('the background card', () => {
       answer(
         'POST /api/sessions/S1/background/a1/stop',
         'pending',
-        error(502, 'AGENT_ERROR', 'busy'),
+        error(424, 'AGENT_ERROR', 'busy'),
       )
       await openS1([item('a1'), item('a2')])
       await openCard()

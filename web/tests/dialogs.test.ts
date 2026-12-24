@@ -797,7 +797,7 @@ describe('New conversation', () => {
       'GET /api/agents/A1/existing-sessions?cwd=%2Fgone',
       error(404, 'AGENT_NOT_FOUND', 'Agent not found.'),
     )
-    answer(LIST, error(502, 'LIST_FAILED', 'No reply within 30 seconds.'))
+    answer(LIST, error(424, 'LIST_FAILED', 'No reply within 30 seconds.'))
     await openNew()
 
     await folderIs('D:\\w x')
@@ -837,7 +837,7 @@ describe('New conversation', () => {
     answer(
       'POST /api/sessions',
       error(400, 'CWD_NOT_FOUND', "D:\\nope doesn't exist or isn't a folder."),
-      error(502, 'AGENT_START_FAILED', 'claude exited: boom'),
+      error(424, 'AGENT_START_FAILED', 'claude exited: boom'),
       'pending',
     )
     await openNew(undefined, sessionOf('S1'))
@@ -913,7 +913,7 @@ describe('New conversation', () => {
     answer(
       'POST /api/sessions/import',
       refused.reply,
-      error(502, 'LIST_FAILED', 'No reply within 30 seconds.'),
+      error(424, 'LIST_FAILED', 'No reply within 30 seconds.'),
       {
         status: 201,
         body: sessionOf('S9', { agentSessionId: 'X2', title: 'Second', updatedAt: 1766000000 }),
@@ -1615,7 +1615,7 @@ describe("another machine's dialogs (PRD-33)", () => {
     // That machine can't be reached: no folders, nothing said.
     answer(
       `GET ${remote('/agents/B1/recent-folders')}`,
-      error(502, 'MACHINE_UNREACHABLE', "Can't reach this machine."),
+      error(424, 'MACHINE_UNREACHABLE', "Can't reach this machine."),
     )
     openNewConversation({ machine: 'a' })
     await settle()

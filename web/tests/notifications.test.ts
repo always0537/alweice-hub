@@ -327,7 +327,7 @@ describe('turning on', () => {
   it('shows a fixed reason for each failure', async () => {
     await refresh(false)
     const cases = [
-      [error(502, 'PUSH_SEND_FAILED', "Couldn't reach the push service."), "can't reach the push service"],
+      [error(424, 'PUSH_SEND_FAILED', "Couldn't reach the push service."), "can't reach the push service"],
       [
         error(400, 'PUSH_SERVICE_UNKNOWN', "This browser's push service isn't supported."),
         "this browser's push service isn't supported",
@@ -353,7 +353,7 @@ describe('turning on', () => {
       await refresh(false)
       answer(
         'PUT /api/push/subscription',
-        error(502, 'PUSH_SEND_FAILED', "Couldn't reach the push service."),
+        error(424, 'PUSH_SEND_FAILED', "Couldn't reach the push service."),
       )
       answer('DELETE /api/push/subscription', deleted)
       await turnOn()
