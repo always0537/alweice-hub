@@ -100,8 +100,8 @@ pub struct SessionView {
     /// When the session was pinned (unix seconds); `None` when it is not. Changed only by
     /// `session.patch`.
     pub pinned_at: Option<i64>,
-    /// When a message typed in the Hub last reached the agent (unix seconds); answers to
-    /// requests and prompts dropped from the queue do not count. Changed only by
+    /// When the agent last read a message typed in the Hub (unix seconds); answers to requests
+    /// and prompts it never read do not count. Changed only by
     /// `session.patch`.
     pub last_sent_at: Option<i64>,
     /// What git says about the working folder (the last known). Changed only by
@@ -149,9 +149,10 @@ pub struct Resumable {
     pub reason: Option<String>,
 }
 
-/// A prompt, or a Hub command (PRD-21), waiting for the turn before it to end. JSON:
-/// `{"queueId":"p2","text":"…"}`; a command also names itself:
-/// `{"queueId":"p7","text":"/compact keep x","command":{"name":"compact"}}`.
+/// A prompt the agent has not read yet, or a Hub command (PRD-21) waiting for the turn before
+/// it to end. JSON: `{"queueId":"p2","text":"…"}`; a command also names itself:
+/// `{"queueId":"p7","text":"/compact keep x","command":{"name":"compact"}}`; a deferred prompt
+/// says so: `{"queueId":"p2","text":"…","deferred":true}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Queued {
@@ -164,6 +165,10 @@ pub struct Queued {
         serialize_with = "command_name"
     )]
     pub command: Option<HubCommand>,
+    /// The agent could not take the prompt back and reads it with the next one; no `deferred`
+    /// key when `false`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deferred: bool,
 }
 
 /// A queued command as the API shows it: its name only, `{"name":"compact"}`.
@@ -269,7 +274,7 @@ pub enum SessionError {
     CommandPending(&'static str),
     /// Cancelling something not in the queue (sent, dropped, or never there).
     NotQueued,
-    /// Cancelling a queued prompt, or a command its spec says cannot be cancelled.
+    /// Cancelling a prompt the agent has not read yet, or a command its spec says cannot be cancelled.
     NotCancellable,
     /// The background work asked to stop is one the agent cannot stop (`stoppable` false).
     TaskNotStoppable,

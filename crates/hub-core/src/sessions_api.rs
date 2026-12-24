@@ -223,8 +223,8 @@ fn string_body(body: Result<Bytes, BytesRejection>, key: &str) -> Result<String,
     object(body).and_then(|body| Ok(string_field(&body, key)?.to_string()))
 }
 
-/// `POST /api/sessions/{id}/prompts` with `{"text": "..."}`: queued, answered with its queue
-/// id.
+/// `POST /api/sessions/{id}/prompts` with `{"text": "..."}`: handed to the agent, answered with
+/// its queue id without waiting for the agent to read it.
 async fn prompt(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -480,8 +480,8 @@ fn args_of(body: &Map<String, Value>) -> Result<Option<String>, ApiError> {
 }
 
 /// `POST /api/sessions/{id}/commands` with `{"name": "compact", "args": "..."}`: made from the
-/// command list and queued as a prompt is, answered with its queue id. A name not in the list,
-/// or of a command the web app runs, is a 400 whether the session exists or not.
+/// command list and queued behind the running turn, answered with its queue id. A name not in
+/// the list, or of a command the web app runs, is a 400 whether the session exists or not.
 async fn run_command(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
