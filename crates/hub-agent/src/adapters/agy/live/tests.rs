@@ -364,6 +364,7 @@ async fn live_resume_replays_history_first() {
                 text: "Read the file list of this folder and reply with one short sentence."
                     .to_string(),
                 sent: true,
+                mid_turn: false,
             },
             Item::plain_tool(
                 "Get-ChildItem -Force | Select-Object Name, Mode, Length",
@@ -744,6 +745,7 @@ async fn live_resume_goes_on_counting() {
             Item::User {
                 text: "hi".to_string(),
                 sent: true,
+                mid_turn: false,
             },
             Item::Assistant {
                 text: "one".to_string(),

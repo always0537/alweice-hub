@@ -28,6 +28,7 @@ fn items_serialize_as_designed() {
             Item::User {
                 text: "hi".into(),
                 sent: true,
+                mid_turn: false,
             },
             json!({"type": "user", "text": "hi"}),
         ),
@@ -166,6 +167,7 @@ fn user(text: &str) -> Item {
     Item::User {
         text: text.into(),
         sent: true,
+        mid_turn: false,
     }
 }
 
@@ -565,6 +567,7 @@ fn live_items_serialize_as_designed() {
             Item::User {
                 text: "hi".into(),
                 sent: false,
+                mid_turn: false,
             },
             json!({"type": "user", "text": "hi", "sent": false}),
         ),
@@ -591,6 +594,7 @@ fn live_items_serialize_as_designed() {
         Item::User {
             text: "hi".into(),
             sent: true,
+            mid_turn: false,
         }
     );
 }
@@ -821,10 +825,12 @@ fn folder_push_user_keeps_sent() {
             Item::User {
                 text: "a".into(),
                 sent: true,
+                mid_turn: false,
             },
             Item::User {
                 text: "b".into(),
                 sent: false,
+                mid_turn: false,
             },
         ]
     );
@@ -2099,4 +2105,111 @@ fn folder_merges_picture() {
         picture_of(&items[0]),
         (Some(true), Some(agent_mcp_sentence()), None)
     );
+}
+
+#[test]
+fn prompt_events_json() {
+    let cases = [
+        (
+            SessionEvent::PromptTaken {
+                prompt_id: "p3".into(),
+                mid_turn: true,
+            },
+            r#"{"type":"prompt_taken","data":{"promptId":"p3","midTurn":true}}"#,
+        ),
+        (
+            SessionEvent::PromptDropped {
+                prompt_id: "p3".into(),
+                reason: None,
+            },
+            r#"{"type":"prompt_dropped","data":{"promptId":"p3","reason":null}}"#,
+        ),
+        (
+            SessionEvent::PromptDropped {
+                prompt_id: "p3".into(),
+                reason: Some("Claude Code dropped this message".into()),
+            },
+            r#"{"type":"prompt_dropped","data":{"promptId":"p3","reason":"Claude Code dropped this message"}}"#,
+        ),
+        (
+            SessionEvent::PromptDeferred {
+                prompt_id: "p3".into(),
+            },
+            r#"{"type":"prompt_deferred","data":{"promptId":"p3"}}"#,
+        ),
+    ];
+    for (event, want) in cases {
+        assert_eq!(serde_json::to_string(&event).unwrap(), want);
+        assert_eq!(serde_json::from_str::<SessionEvent>(want).unwrap(), event);
+    }
+}
+
+#[test]
+fn user_item_mid_turn_json() {
+    let item = |mid_turn| Item::User {
+        text: "Use plan B".into(),
+        sent: true,
+        mid_turn,
+    };
+    let cases = [
+        (
+            item(true),
+            r#"{"type":"user","text":"Use plan B","midTurn":true}"#,
+        ),
+        (item(false), r#"{"type":"user","text":"Use plan B"}"#),
+    ];
+    for (item, want) in cases {
+        assert_eq!(serde_json::to_string(&item).unwrap(), want);
+        assert_eq!(serde_json::from_str::<Item>(want).unwrap(), item);
+    }
+}
+
+#[test]
+fn folder_mid_turn_user() {
+    let mut folder = Folder::new();
+    for event in [
+        SessionEvent::PromptTaken {
+            prompt_id: "p1".into(),
+            mid_turn: true,
+        },
+        SessionEvent::PromptDropped {
+            prompt_id: "p2".into(),
+            reason: None,
+        },
+        SessionEvent::PromptDeferred {
+            prompt_id: "p3".into(),
+        },
+    ] {
+        folder.push_event(&event);
+    }
+    assert_eq!(folder.items(), []);
+    folder.push_mid_turn_user("Use plan B");
+    assert_eq!(
+        folder.items(),
+        [Item::User {
+            text: "Use plan B".into(),
+            sent: true,
+            mid_turn: true,
+        }]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn mid_turn_methods_are_refused_by_default() {
+    let mut live = Bare;
+    assert_eq!(
+        live.add_prompt("p1", "hi").await,
+        Err(DriverError::Rejected(
+            "this agent cannot take a message while it works".into()
+        ))
+    );
+    for force in [false, true] {
+        assert!(matches!(
+            live.send_now(force).await,
+            Err(DriverError::Rejected(m)) if m == "this agent cannot read messages at once"
+        ));
+    }
+    assert!(!live.can_send_now());
+    let next = tokio::time::timeout(std::time::Duration::from_millis(20), live.next_event()).await;
+    assert!(next.is_err(), "an event came: {next:?}");
 }

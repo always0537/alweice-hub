@@ -35,7 +35,7 @@
 //!       "delayMs": 0, "hang": false, "error": null, "agentSessionId": null,
 //!       "models": [{"id": "default", "name": "Default"}], "model": "default",
 //!       "modes": [{"id": "default", "name": "Ask before edits"}], "mode": "default",
-//!       "events": []
+//!       "canSendNow": false, "events": []
 //!     },
 //!     "prompts": [
 //!       {"match": "tool", "steps": [
@@ -58,7 +58,11 @@
 //!       {"match": "refuse", "error": {"kind": "rejected", "message": "no"}},
 //!       {"steps": []}
 //!     ],
-//!     "interrupt": {"reply": "ok", "message": "", "delayMs": 0, "endTurn": true, "steps": []},
+//!     "addPrompts": [{"match": "plan B", "error": null, "read": "step", "turnDelayMs": 0, "steps": []}],
+//!     "sendNow": {"reply": "ok", "message": "", "delayMs": 0, "read": true},
+//!     "forceSendNow": {"reply": "ok", "message": "", "delayMs": 0, "read": true,
+//!       "steps": [{"type": "turn_ended", "data": {"reason": "done"}}]},
+//!     "interrupt": {"reply": "ok", "message": "", "delayMs": 0, "endTurn": true, "unread": "drop", "steps": []},
 //!     "stopTask": [{"match": "b1", "reply": "ok", "message": "", "delayMs": 0, "steps": []}],
 //!     "setModel": {"reply": "ok", "message": "", "delayMs": 0},
 //!     "setMode": {"reply": "ok", "message": "", "delayMs": 0},
@@ -71,8 +75,8 @@
 //!
 //! A step is the JSON of a [`super::SessionEvent`], or `{"delayMs": N}` (the next step comes N
 //! milliseconds later, on Tokio's clock). Missing keys take the values shown above, except
-//! that `start` has no models or modes (`[]`, `null`), `prompts`, `answers`, `commands` and
-//! `stopTask` are `[]`, and `rename` and `listExisting` are `{"reply": "not_supported"}`.
+//! that `start` has no models or modes (`[]`, `null`), `prompts`, `answers`, `commands`,
+//! `addPrompts` and `stopTask` are `[]`, and `rename` and `listExisting` are `{"reply": "not_supported"}`.
 //! For example, a step can be `{"type":"background","data":{"items":[…]}}` or
 //! `{"type":"reply_arrived","data":{}}`; and a `turn_ended` followed by `{"delayMs": N}` and
 //! `{"type":"turn_started","data":{}}` is a turn the agent starts by itself.
@@ -86,7 +90,8 @@
 //!
 //! - `start`: an `error` is returned, `hang` never answers, `delayMs` waits first. Resuming
 //!   follows `history` as above and puts a `history` event first; a new session gets
-//!   `agentSessionId`, or a new UUID. Then a `ready` event, then `events`.
+//!   `agentSessionId`, or a new UUID. Then a `ready` event, then `events`. `canSendNow` is what
+//!   `can_send_now` answers for the whole session.
 //! - A prompt puts `turn_started`, then the steps of the first rule of `prompts` with no
 //!   `match` or whose `match` is in the text (no rule: `turn_ended` done).
 //! - An answer to a request handed out and not closed puts `request_closed` (answered, with the
@@ -98,11 +103,42 @@
 //!   (`compact_started` manual for `compact`), then the rule's `steps`; with no rule,
 //!   `compact_ended` ok and `turn_ended` done. An interrupt does not add `compact_ended`: to
 //!   play a CLI reporting the compaction failed, put it in `interrupt.steps`.
+//! - A prompt given with `add_prompt` takes the first rule of `addPrompts` with no `match` or
+//!   whose `match` is in the text (no rule: `read` `step`, no `steps`). A rule with an `error`
+//!   returns it and puts nothing. Else the prompt is unread until its `prompt_taken`, which
+//!   comes as `read` says:
+//!   - `step`: once the `delayMs` being waited for is over (at once when there is none), with
+//!     `midTurn` true, then the rule's `steps`, then the rest of the turn. While a request is
+//!     open or a compaction runs, only after `request_closed` or `compact_ended`;
+//!   - `turn`: the turn goes on to its `turn_ended`; `turnDelayMs` later a new `turn_started`,
+//!     `prompt_taken` with `midTurn` false, and the rule's `steps` (`turn_ended` done when
+//!     empty). The other prompts unread by then, and those added during `turnDelayMs`, are read
+//!     in the same new turn with `midTurn` true; a `turn_ended` in their `steps` is left out,
+//!     as the first prompt's `steps` end the turn;
+//!   - `never`: it stays unread.
+//!
+//!   A `step` prompt still unread at `turn_ended` starts a new turn as `turn` does, with no
+//!   delay. With no turn running, any prompt but a `never` one starts a turn at once. A step
+//!   `{"type":"prompt_dropped","data":{"promptId":"p2","reason":"no"}}` makes that prompt no
+//!   longer unread.
+//! - `send_now` follows `sendNow`, or `forceSendNow` when forced, and returns a
+//!   [`super::Reply`] at once. With nothing unread that is already `Ok`. `reject` and `hang`
+//!   answer as for `interrupt` and change nothing else. An `ok` cancels the open requests (one just answered is closed as answered), waits
+//!   `delayMs`, hands out `prompt_taken` (`midTurn` true) for every unread prompt when `read`
+//!   (also the `turn` and `never` ones; the `steps` of their rules are not played), then answers.
+//!   After that come the steps the turn had left, without the `delayMs` being waited for when
+//!   `read`; a forced one with `read` drops them and puts its own `steps`. With `read` false the
+//!   prompts stay unread, and closing the requests does not make the agent read them. Between
+//!   turns, a `send_now` with `read` starts the new turn at once, its first prompt with
+//!   `midTurn` false.
 //! - `interrupt`, `setModel`, `setMode` and `rename` return a [`super::Reply`] at once; `reply`
 //!   says what it gets (`ok`, `reject` with `message`, or `hang`: never), `delayMs` after the
 //!   steps before it. An interrupt that is `ok` drops the steps not handed out yet, cancels the
-//!   open requests, puts its `steps`, then `turn_ended` interrupted when `endTurn` and a turn is
-//!   running. A switch that is `ok` hands out `model_changed`/`mode_changed`; a `rename` that is
+//!   open requests, hands out `prompt_dropped` (`reason` null) for each unread prompt, puts its
+//!   `steps`, then `turn_ended` interrupted when `endTurn` and a turn is
+//!   running. With `"unread": "defer"` it hands out `prompt_deferred` instead, and the next turn
+//!   that a prompt starts has a `prompt_taken` (`midTurn` false) for each of those after its
+//!   `turn_started`. A prompt added before that `turn_ended` is read in a new turn. A switch that is `ok` hands out `model_changed`/`mode_changed`; a `rename` that is
 //!   `ok` hands out nothing. Unlike the others, `rename` defaults to `not_supported`: no
 //!   [`super::Reply`] (`Ok(None)`).
 //! - `listExisting` answers a live session's `list_existing` as `rename` is answered (also
@@ -122,7 +158,9 @@
 //! [`ScriptCall`], its fields in camelCase). A rename is
 //! `{"call":"rename","agentSessionId":"8f1c...","title":"My name"}`, and in a live session
 //! `{"call":"live_rename",…}` with the same fields; a listing asked of a live session is
-//! `{"call":"live_list_existing","agentSessionId":"8f1c..."}`. `kill` reads no script: it uses
+//! `{"call":"live_list_existing","agentSessionId":"8f1c..."}`. `add_prompt` is
+//! `{"call":"add_prompt","agentSessionId":"8f1c...","promptId":"p2","text":"hi"}`, `send_now` is
+//! `{"call":"send_now","agentSessionId":"8f1c...","force":false}`. `kill` reads no script: it uses
 //! the path the session read last. It lets a test in another process (the core run by the browser tests)
 //! see which calls were made.
 //! A `start` given the Hub's MCP endpoint ([`super::AgentMcpSpec`]) logs it under `agentMcp`:
@@ -177,6 +215,15 @@ pub enum ScriptCall {
     Prompt {
         agent_session_id: String,
         text: String,
+    },
+    AddPrompt {
+        agent_session_id: String,
+        prompt_id: String,
+        text: String,
+    },
+    SendNow {
+        agent_session_id: String,
+        force: bool,
     },
     /// A Hub command: `{"call":"command","agentSessionId":"8f1c...","name":"compact","args":null}`.
     Command {
@@ -358,6 +405,9 @@ struct LiveScript {
     prompts: Vec<Rule>,
     answers: Vec<Rule>,
     commands: Vec<CommandRule>,
+    add_prompts: Vec<AddPromptRule>,
+    send_now: SendNowScript,
+    force_send_now: SendNowScript,
     interrupt: InterruptScript,
     stop_task: Vec<StopTaskRule>,
     set_model: SwitchScript,
@@ -378,6 +428,7 @@ struct StartScript {
     model: Option<String>,
     modes: Vec<Choice>,
     mode: Option<String>,
+    can_send_now: bool,
     events: Vec<ScriptStep>,
 }
 
@@ -421,6 +472,62 @@ fn first_command_match(rules: Vec<CommandRule>, text: &str) -> Option<CommandRul
     rules
         .into_iter()
         .find(|rule| rule.pattern.as_deref().is_none_or(|p| text.contains(p)))
+}
+
+/// When the agent reads a prompt added while a turn runs.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReadAt {
+    /// After the step it is in.
+    #[default]
+    Step,
+    /// In a new turn after this one.
+    Turn,
+    Never,
+}
+
+/// What a prompt added while a turn runs gets when its text contains `match` (always, without
+/// one): `error` refuses it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct AddPromptRule {
+    #[serde(rename = "match")]
+    pattern: Option<String>,
+    error: Option<ScriptError>,
+    read: ReadAt,
+    turn_delay_ms: u64,
+    steps: Vec<ScriptStep>,
+}
+
+/// The first rule of `rules` that matches `text`; with none, read after the step.
+fn add_prompt_rule(rules: Vec<AddPromptRule>, text: &str) -> AddPromptRule {
+    rules
+        .into_iter()
+        .find(|rule| rule.pattern.as_deref().is_none_or(|p| text.contains(p)))
+        .unwrap_or_default()
+}
+
+/// What `send_now` gets. Only a forced one uses `steps`; `None` is a `turn_ended` done.
+#[derive(Debug, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct SendNowScript {
+    reply: ReplyKind,
+    message: String,
+    delay_ms: u64,
+    read: bool,
+    steps: Option<Vec<ScriptStep>>,
+}
+
+impl Default for SendNowScript {
+    fn default() -> SendNowScript {
+        SendNowScript {
+            reply: ReplyKind::Ok,
+            message: String::new(),
+            delay_ms: 0,
+            read: true,
+            steps: None,
+        }
+    }
 }
 
 /// One step of a script: wait, or hand out an event.
@@ -515,7 +622,17 @@ struct InterruptScript {
     message: String,
     delay_ms: u64,
     end_turn: bool,
+    unread: OnInterrupt,
     steps: Vec<ScriptStep>,
+}
+
+/// What an interrupt does with the unread prompts.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OnInterrupt {
+    #[default]
+    Drop,
+    Defer,
 }
 
 impl Default for InterruptScript {
@@ -525,6 +642,7 @@ impl Default for InterruptScript {
             message: String::new(),
             delay_ms: 0,
             end_turn: true,
+            unread: OnInterrupt::Drop,
             steps: Vec::new(),
         }
     }
@@ -729,6 +847,7 @@ impl SessionDriver for ScriptDriver {
             self.recorder.clone(),
             script.log,
             agent_session_id,
+            start.can_send_now,
             steps,
         )))
     }

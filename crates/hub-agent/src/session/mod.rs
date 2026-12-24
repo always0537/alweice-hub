@@ -147,6 +147,28 @@ pub enum SessionEvent {
     },
     /// The agent finished with a prompt.
     TurnEnded(TurnEnd),
+    /// The agent read a prompt it was given with [`LiveSession::add_prompt`]:
+    /// `{"type":"prompt_taken","data":{"promptId":"p3","midTurn":true}}`. Before the first output
+    /// the agent makes after reading it. `mid_turn` is `false` when the prompt started a new
+    /// turn; that turn's `turn_started` is then before this. Adds no item: the text is with the
+    /// caller, which adds it with [`Folder::push_mid_turn_user`] or [`Folder::push_user`].
+    PromptTaken {
+        prompt_id: String,
+        mid_turn: bool,
+    },
+    /// The agent will never read this prompt:
+    /// `{"type":"prompt_dropped","data":{"promptId":"p3","reason":null}}`. `reason` is `null`
+    /// when an interrupt dropped it, else why the agent did not take it. Adds no item.
+    PromptDropped {
+        prompt_id: String,
+        reason: Option<String>,
+    },
+    /// An interrupt could not take this prompt back; the agent reads it with the next `prompt`,
+    /// and its `prompt_taken` comes then:
+    /// `{"type":"prompt_deferred","data":{"promptId":"p3"}}`. Adds no item.
+    PromptDeferred {
+        prompt_id: String,
+    },
     /// The agent started to compact the conversation:
     /// `{"type":"compact_started","data":{"trigger":"manual"}}`. Inside a turn; a turn may have
     /// one manual compaction or one or more automatic ones. An instruction is not in it (it is
@@ -313,6 +335,10 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// One entry of a conversation, shown in order. JSON:
 /// `{"type":"assistant","text":"...","messageId":"m3"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -328,6 +354,11 @@ pub enum Item {
         /// session has such items. Left out of the JSON when `true`.
         #[serde(default = "yes", skip_serializing_if = "is_true")]
         sent: bool,
+        /// The agent read it while a turn ran, so it belongs to that turn:
+        /// `{"type":"user","text":"Use plan B","midTurn":true}`. Left out of the JSON when
+        /// `false`.
+        #[serde(default, skip_serializing_if = "is_false")]
+        mid_turn: bool,
     },
     Assistant {
         text: String,

@@ -66,6 +66,7 @@ fn user(text: &str) -> Item {
     Item::User {
         text: text.to_string(),
         sent: true,
+        mid_turn: false,
     }
 }
 

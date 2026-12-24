@@ -27,8 +27,9 @@ use super::{CompactionState, Item, RequestKind, SessionEvent, ToolPicture, TurnE
 ///   adapter missed its `compact_ended`), then adds a notice when the turn was interrupted
 ///   (`Interrupted.`) or failed (`This turn failed: <message>`), nothing when it was done;
 /// - the other events (`ready`, `history`, `turn_started`, `model_changed`, `mode_changed`,
-///   `usage`, `quota`, `background`, `reply_arrived`, `title`, `exited`) add nothing;
-/// - [`Folder::push_user`] adds a user item.
+///   `usage`, `quota`, `background`, `reply_arrived`, `title`, `prompt_taken`, `prompt_dropped`,
+///   `prompt_deferred`, `exited`) add nothing;
+/// - [`Folder::push_user`] and [`Folder::push_mid_turn_user`] add a user item.
 #[derive(Debug, Clone, Default)]
 pub struct Folder {
     items: Vec<Item>,
@@ -217,6 +218,9 @@ impl Folder {
             | SessionEvent::Background { .. }
             | SessionEvent::ReplyArrived {}
             | SessionEvent::Title { .. }
+            | SessionEvent::PromptTaken { .. }
+            | SessionEvent::PromptDropped { .. }
+            | SessionEvent::PromptDeferred { .. }
             | SessionEvent::Exited { .. } => {}
         }
     }
@@ -228,6 +232,16 @@ impl Folder {
         self.items.push(Item::User {
             text: text.to_string(),
             sent,
+            mid_turn: false,
+        });
+    }
+
+    /// As [`push_user`](Self::push_user), for a prompt the agent read while a turn ran.
+    pub fn push_mid_turn_user(&mut self, text: &str) {
+        self.items.push(Item::User {
+            text: text.to_string(),
+            sent: true,
+            mid_turn: true,
         });
     }
 
