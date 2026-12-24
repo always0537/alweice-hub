@@ -2,7 +2,8 @@
 // An installed plugin in one agent: its switch, or why there is none. The switch shows what the
 // agent said last; a press only shows as going on until the job has ended and the agent was
 // asked again.
-import { computed } from 'vue'
+import { computed, useTemplateRef } from 'vue'
+import { useKeptFocus } from '../../keptFocus'
 import {
   agentNote,
   failureText,
@@ -24,6 +25,9 @@ const { plugin, agent, context, blocked } = defineProps<{
   /** The whole plugin is being changed. */
   blocked: boolean
 }>()
+
+const itemEl = useTemplateRef<HTMLElement>('item')
+useKeptFocus(itemEl)
 
 const state = computed(() => stateIn(plugin, agent.id))
 const canSwitch = computed(() => state.value === 'on' || state.value === 'off')
@@ -65,7 +69,14 @@ const failure = computed(() => {
 </script>
 
 <template>
-  <li class="flex flex-col gap-1" data-test="plugin-agent" :data-id="agent.id">
+  <li
+    ref="item"
+    tabindex="-1"
+    class="flex flex-col gap-1 outline-none"
+    :aria-label="agent.name"
+    data-test="plugin-agent"
+    :data-id="agent.id"
+  >
     <div v-if="hasSwitch" class="flex items-center gap-2">
       <Switch
         :on="state === 'on'"

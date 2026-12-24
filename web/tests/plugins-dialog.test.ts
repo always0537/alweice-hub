@@ -666,8 +666,11 @@ describe('changing plugins', () => {
     hub.jobs = []
     hub.plugins = [installed('jira', { agents: states('on', 'off') })]
     answerHub()
+    failure.get<HTMLElement>('button').element.focus()
     await failure.get('button').trigger('click')
     await settle()
+    // The button pressed is gone; the focus stays with its agent.
+    expect(document.activeElement).toBe(agentIn('jira', 'A2').element)
     expect(sent(OFF)).toHaveLength(2)
     expect(JSON.parse(sent(OFF)[1]!.body!)).toEqual({ on: false })
     expect(switchOf('jira', 'A2').attributes('aria-checked')).toBe('false')
@@ -682,8 +685,12 @@ describe('changing plugins', () => {
       "Couldn't change agent-A1: the core said",
     )
     expect(switchOf('jira', 'A1').attributes('aria-checked')).toBe('true')
-    await agentIn('jira', 'A1').get('[data-test=plugin-try-again]').trigger('click')
+    const again = agentIn('jira', 'A1').get<HTMLElement>('[data-test=plugin-try-again]')
+    answer(switchKey('jira', 'A1'), 'pending')
+    again.element.focus()
+    await again.trigger('click')
     await settle()
+    expect(document.activeElement).toBe(agentIn('jira', 'A1').element)
     expect(sent(switchKey('jira', 'A1')).map((c) => c.body)).toEqual([
       '{"on":false}',
       '{"on":false}',
