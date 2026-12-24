@@ -6,7 +6,7 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 
 | Path | What |
 | :--- | :--- |
-| `crates/hub-core` | HTTP server, request checks, sign-in, database, web files, `core.json`, data folder lock |
+| `crates/hub-core` | HTTP server, request checks, sign-in, database, web files, `core.json`, data folder lock, reading plugin marketplaces and packing plugins into the store |
 | `crates/hub-platform` | Everything that differs between operating systems |
 | `crates/hub-agent` | Agent kinds (one adapter each in `src/adapters/`), folder and name rules, status, scan, the agents registry, installing and switching plugins |
 | `crates/hub-client` | The CLI's way to the core: `core.json`, the token, the API, connection messages; version numbers, the latest version (`latest.json`), release downloads, `SHA256SUMS` and its signature, the web app archive, the install lock |
