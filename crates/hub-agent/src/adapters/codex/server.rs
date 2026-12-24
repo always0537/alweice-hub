@@ -96,6 +96,11 @@ impl ShortLived {
         call(&mut self.client, method, params).await
     }
 
+    /// The connection itself, for a reader that a live conversation uses too.
+    pub fn client(&mut self) -> &mut RpcClient {
+        &mut self.client
+    }
+
     /// Closes stdin, gives the process 3 seconds to end, then kills it.
     pub async fn end(self) {
         self.client.end(END_WAIT).await;

@@ -18,6 +18,7 @@ use crate::{
 
 mod account;
 mod background;
+mod history;
 mod items;
 mod limits;
 mod live;
