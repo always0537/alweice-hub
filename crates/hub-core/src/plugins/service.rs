@@ -7,6 +7,7 @@
 //! The events say only that something changed ([`EVENT`]): the CLI's token hears them too, and
 //! only a browser may know which plugins there are.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -61,6 +62,11 @@ pub(crate) struct Settings {
 pub(crate) enum Refused {
     AlreadyAdded,
     NoGit,
+    NotFound,
+    /// A job of the marketplace is not finished.
+    Busy,
+    /// The plugins of the marketplace that are installed, by name.
+    Installed(Vec<String>),
     /// The core is stopping.
     Stopping,
     /// For the log.
@@ -96,12 +102,15 @@ impl Failure {
 #[derive(Clone)]
 pub(super) enum Task {
     Add(Address),
+    /// Downloads the marketplace with this id again.
+    Refresh(String),
 }
 
 impl Task {
     fn kind(&self) -> &'static str {
         match self {
             Task::Add(_) => "add_marketplace",
+            Task::Refresh(_) => "refresh",
         }
     }
 
@@ -109,6 +118,7 @@ impl Task {
     fn target(&self) -> &str {
         match self {
             Task::Add(address) => &address.key,
+            Task::Refresh(id) => id,
         }
     }
 }
@@ -132,14 +142,15 @@ impl Job {
             State::Running => ("running", Some("downloading"), None),
             State::Failed { why, .. } => ("failed", None, Some(why)),
         };
-        let url = match &self.task {
-            Task::Add(address) => Some(&address.url),
+        let (marketplace, url) = match &self.task {
+            Task::Add(address) => (None, Some(&address.url)),
+            Task::Refresh(id) => (Some(id), None),
         };
         json!({
             "id": self.id,
             "kind": self.task.kind(),
             "plugin": null,
-            "marketplace": null,
+            "marketplace": marketplace,
             "agent": null,
             "url": url,
             "state": state,
@@ -160,6 +171,8 @@ struct Held {
     jobs: Vec<Job>,
     /// The task of the running job, and those not seen ending yet.
     tasks: JoinSet<()>,
+    /// The ids of the marketplaces being removed: no job of theirs starts.
+    removing: HashSet<String>,
     stopping: bool,
 }
 
@@ -230,6 +243,39 @@ impl Plugins {
         self.enqueue(Task::Add(address))
     }
 
+    /// Starts downloading the marketplace `id` again; the id of the job.
+    pub(crate) async fn refresh(&self, id: String) -> Result<String, Refused> {
+        let row = id.clone();
+        let db = &self.0.settings.db;
+        let there = db.call(move |c| marketplaces::url(c, &row)).await;
+        if there.map_err(Refused::Internal)?.is_none() {
+            return Err(Refused::NotFound);
+        }
+        self.enqueue(Task::Refresh(id))
+    }
+
+    /// Removes the marketplace `id` and what was downloaded of it. Goes on to its end when the
+    /// future is dropped.
+    pub(crate) async fn remove(&self, id: String) -> Result<(), Refused> {
+        let removing = Removing::new(&self.0, id)?;
+        let shelf = self.0.write_shelf().await;
+        let removed = tokio::task::spawn_blocking(move || {
+            let _shelf = shelf;
+            let inner = &removing.inner;
+            // Stopping waits for the shelf, not for whoever waits for it too.
+            if inner.lock().stopping {
+                return Err(Refused::Stopping);
+            }
+            marketplaces::remove(inner, &removing.id)?;
+            let mut held = inner.lock();
+            held.jobs.retain(|job| job.task.target() != removing.id);
+            Ok(())
+        });
+        removed
+            .await
+            .map_err(|e| Refused::Internal(e.to_string()))?
+    }
+
     /// The id of the new job, or of the one that is about to do the same.
     fn enqueue(&self, task: Task) -> Result<String, Refused> {
         let inner = &self.0;
@@ -237,6 +283,9 @@ impl Plugins {
             let mut held = inner.lock();
             if held.stopping {
                 return Err(Refused::Stopping);
+            }
+            if held.removing.contains(task.target()) {
+                return Err(Refused::NotFound);
             }
             let is_same = |job: &&Job| job.task.target() == task.target();
             let last = held.jobs.iter().rfind(|job| is_same(job) && !job.is_over());
@@ -371,6 +420,35 @@ fn market_name(hub_id: &str) -> String {
     format!("alweice-hub-{}", end.to_lowercase())
 }
 
+/// Keeps jobs of the marketplace `id` from starting until it is dropped.
+struct Removing {
+    inner: Arc<Inner>,
+    id: String,
+}
+
+impl Removing {
+    fn new(inner: &Arc<Inner>, id: String) -> Result<Removing, Refused> {
+        let mut held = inner.lock();
+        if held.stopping {
+            return Err(Refused::Stopping);
+        }
+        let has_job = |job: &Job| job.task.target() == id && !job.is_over();
+        if held.jobs.iter().any(has_job) || !held.removing.insert(id.clone()) {
+            return Err(Refused::Busy);
+        }
+        Ok(Removing {
+            inner: inner.clone(),
+            id,
+        })
+    }
+}
+
+impl Drop for Removing {
+    fn drop(&mut self) {
+        self.inner.lock().removing.remove(&self.id);
+    }
+}
+
 /// Ends its job when dropped, so that a job that panics does not keep the others waiting.
 struct Turn {
     inner: Arc<Inner>,
@@ -440,6 +518,7 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
         made.map_err(|e| inner.internal(e))?;
         match task {
             Task::Add(address) => marketplaces::add(&run, &address).await,
+            Task::Refresh(id) => marketplaces::refresh(&run, &id).await,
         }
     })
     .await;

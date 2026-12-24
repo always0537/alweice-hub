@@ -182,6 +182,13 @@ fn requests() -> Vec<(&'static str, &'static str, Option<&'static str>, u16)> {
         ("GET", JOBS, None, 200),
         // Allowed, and then refused: the test starts no download.
         ("POST", MARKETPLACES, Some(r#"{"url":"-x"}"#), 400),
+        (
+            "POST",
+            "/api/plugins/marketplaces/x/refresh",
+            Some("{}"),
+            404,
+        ),
+        ("DELETE", "/api/plugins/marketplaces/x", None, 404),
     ]
 }
 
@@ -612,4 +619,134 @@ fn stopping_ends_a_download() {
     let cookie = sign_in(&c);
     assert!(jobs(&c, &cookie).is_empty());
     assert!(marketplaces(&c).is_empty());
+}
+
+fn refresh(c: &TestCore, cookie: &str, id: &str) -> Resp {
+    let path = format!("{MARKETPLACES}/{id}/refresh");
+    browser(c, cookie, "POST", &path, Some("{}"))
+}
+
+fn remove(c: &TestCore, cookie: &str, id: &str) -> Resp {
+    browser(c, cookie, "DELETE", &format!("{MARKETPLACES}/{id}"), None)
+}
+
+#[test]
+fn refreshes_a_marketplace() {
+    let (mut c, cookie) = core();
+    let repo = Repo::market(&c, "qa", &empty("qa"), &[("a.txt", "one")]);
+    let id = add(&c, &cookie, &repo.url());
+    install(&c, &id, "jira", &[("skills/a/SKILL.md", "a")]);
+    let text = || {
+        let folder = plugins_dir(&c, "marketplaces").join(&id);
+        fs::read_to_string(folder.join("a.txt")).unwrap()
+    };
+    assert_error(&refresh(&c, &cookie, "01NOSUCH"), 404, "NOT_FOUND");
+    let r = browser(
+        &c,
+        &cookie,
+        "POST",
+        &format!("{MARKETPLACES}/{id}/refresh"),
+        Some("[]"),
+    );
+    assert_error(&r, 400, "BAD_REQUEST");
+
+    // A new commit, and another name.
+    repo.offer(&empty("renamed"));
+    let commit = repo.commit(&[("a.txt", "two")]);
+    c.clock.advance(60);
+    let job = started(&refresh(&c, &cookie, &id));
+    assert_eq!(ended(&c, &cookie, &job), None);
+    let now = json!([{
+        "id": id, "name": "qa", "url": repo.url(), "commit": commit,
+        "refreshed": common::START + 60,
+    }]);
+    assert_eq!(json!(marketplaces(&c)), now);
+    assert_eq!(text(), "two");
+    assert!(names_in(&plugins_dir(&c, "work")).is_empty());
+    let installed = store(&c).join("plugins/jira/skills/a/SKILL.md");
+    assert_eq!(fs::read_to_string(&installed).unwrap(), "a");
+
+    // One that fails changes nothing.
+    c.clock.advance(60);
+    let away = repo.dir.with_extension("away");
+    fs::rename(&repo.dir, &away).unwrap();
+    let job = started(&refresh(&c, &cookie, &id));
+    let failed = ended(&c, &cookie, &job).unwrap();
+    assert_eq!(failed["error"]["code"], "DOWNLOAD_FAILED");
+    assert_eq!(failed["kind"], "refresh");
+    assert_eq!(failed["marketplace"], id.as_str());
+    assert_eq!(failed["url"], Value::Null);
+    assert_eq!(json!(marketplaces(&c)), now);
+    assert_eq!(text(), "two");
+    fs::rename(&away, &repo.dir).unwrap();
+    repo.offer(&json!({ "name": "qa" }));
+    let job = started(&refresh(&c, &cookie, &id));
+    let failed = ended(&c, &cookie, &job).unwrap();
+    assert_eq!(failed["error"]["code"], "BAD_MARKETPLACE");
+    assert_eq!(json!(marketplaces(&c)), now);
+    assert_eq!(text(), "two");
+    assert_eq!(fs::read_to_string(&installed).unwrap(), "a");
+
+    c.git = Some(PathBuf::new());
+    c.restart();
+    let cookie = sign_in(&c);
+    let job = started(&refresh(&c, &cookie, &id));
+    let failed = ended(&c, &cookie, &job).unwrap();
+    assert_eq!(
+        failed["error"],
+        json!({ "code": "DOWNLOAD_FAILED", "message": "git not found" })
+    );
+}
+
+#[test]
+fn removes_a_marketplace() {
+    let (c, cookie) = core_with_waiting_git(|_| {});
+    open(&c);
+    let repo = Repo::market(&c, "qa", &empty("qa"), &[]);
+    let id = add(&c, &cookie, &repo.url());
+    let other = Repo::market(&c, "other", &empty("other"), &[]);
+    let other = add(&c, &cookie, &other.url());
+    assert_error(&remove(&c, &cookie, "01NOSUCH"), 404, "NOT_FOUND");
+
+    for name in ["jira", "jenkins"] {
+        install(&c, &id, name, &[("skills/a/SKILL.md", "a")]);
+    }
+    let r = remove(&c, &cookie, &id);
+    assert_error(&r, 409, "PLUGINS_INSTALLED");
+    let error = &r.json()["error"];
+    assert_eq!(error["detail"], "jenkins, jira");
+    assert_eq!(
+        error["message"],
+        "Remove these plugins first: jenkins, jira"
+    );
+    fs::remove_dir_all(store(&c)).unwrap();
+
+    fs::remove_file(gate(&c)).unwrap();
+    let job = started(&refresh(&c, &cookie, &id));
+    // The same one again, as long as it is not finished.
+    assert_eq!(started(&refresh(&c, &cookie, &id)), job);
+    let r = remove(&c, &cookie, &id);
+    assert_error(&r, 409, "BUSY");
+    assert_eq!(
+        r.json()["error"]["message"],
+        "This marketplace is busy. Try again in a moment."
+    );
+    open(&c);
+    assert_eq!(ended(&c, &cookie, &job), None);
+
+    let away = repo.dir.with_extension("away");
+    fs::rename(&repo.dir, &away).unwrap();
+    let job = started(&refresh(&c, &cookie, &id));
+    assert!(ended(&c, &cookie, &job).is_some());
+    assert_eq!(names_in(&plugins_dir(&c, "marketplaces")).len(), 2);
+    let r = remove(&c, &cookie, &id);
+    assert_eq!((r.status, r.body.as_str()), (204, ""));
+    let left = marketplaces(&c);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["id"], other.as_str());
+    assert_eq!(names_in(&plugins_dir(&c, "marketplaces")), [other]);
+    assert!(names_in(&plugins_dir(&c, "work")).is_empty());
+    // Its failed job went with it.
+    assert!(jobs(&c, &cookie).is_empty());
+    assert_error(&remove(&c, &cookie, &id), 404, "NOT_FOUND");
 }

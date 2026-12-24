@@ -287,6 +287,20 @@ impl ApiError {
         )
     }
 
+    /// A marketplace whose plugins are installed: `names`, as `"jenkins, jira"`.
+    pub fn plugins_installed(names: &str) -> ApiError {
+        let message = format!("Remove these plugins first: {names}");
+        Self::new(StatusCode::CONFLICT, "PLUGINS_INSTALLED", message).with_detail(names)
+    }
+
+    pub fn marketplace_busy() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "BUSY",
+            "This marketplace is busy. Try again in a moment.",
+        )
+    }
+
     pub fn not_found() -> ApiError {
         Self::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found.")
     }

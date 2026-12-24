@@ -2,16 +2,19 @@
 //! change them (see [`super::service`]).
 
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
-use rusqlite::{Connection, ErrorCode, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 
 use super::address::Address;
 use super::git;
 use super::market::{MarketError, Marketplace, read_marketplace};
-use super::service::{Failure, Run, move_folder, remove_folder};
+use super::package;
+use super::service::{Failure, Inner, Refused, Run, move_folder, remove_folder};
 use crate::folders::probe::GIT_NOT_FOUND;
+use crate::ids::new_hex_id;
 
 pub(super) fn ids(c: &Connection) -> rusqlite::Result<Vec<String>> {
     c.prepare("SELECT id FROM plugin_marketplaces")?
@@ -26,6 +29,16 @@ pub(super) fn has_key(c: &Connection, key: &str) -> rusqlite::Result<bool> {
         [key],
         |r| r.get(0),
     )
+}
+
+/// What git downloads the marketplace `id` from; `None` when it is not there.
+pub(super) fn url(c: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
+    c.query_row(
+        "SELECT url FROM plugin_marketplaces WHERE id = ?1",
+        [id],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 fn has_name(c: &Connection, name: &str) -> rusqlite::Result<bool> {
@@ -122,3 +135,108 @@ pub(super) async fn add(run: &Run, address: &Address) -> Result<(), Failure> {
     });
     added.await?.map_err(|e: String| inner.internal(e))?
 }
+
+/// The job that downloads the marketplace `id` again. It keeps its name, also when the
+/// repository has another one now.
+pub(super) async fn refresh(run: &Run, id: &str) -> Result<(), Failure> {
+    let inner = &run.inner;
+    let row = id.to_string();
+    let url = inner.settings.db.call(move |c| url(c, &row)).await;
+    let Some(url) = url.map_err(|e| inner.internal(e))? else {
+        // Removed just before the job was made.
+        return Ok(());
+    };
+    let new = run.work.join("new");
+    let (commit, _) = fetch(run, &url, &new).await?;
+
+    let shelf = inner.write_shelf().await;
+    let current = inner.marketplaces().join(id);
+    let old = run.work.join("old");
+    let db = inner.settings.db.clone();
+    let now = inner.settings.clock.now();
+    let id = id.to_string();
+    let changed = run.changed.clone();
+    let swapped = inner.blocking(move || {
+        let _shelf = shelf;
+        swap(&new, &current, &old, || {
+            db.call_blocking(|c| {
+                c.execute(
+                    "UPDATE plugin_marketplaces SET commit_id = ?2, refreshed_at = ?3
+                     WHERE id = ?1",
+                    params![id, commit, now],
+                )
+            })
+            .map(|_| changed.store(true, Ordering::SeqCst))
+        })
+    });
+    swapped.await?.map_err(|e| inner.internal(e))
+}
+
+/// Puts the folder `new` in the place of `current`, which goes to `old`, and then calls `keep`.
+/// After an error `current` is as it was. Blocks.
+fn swap(
+    new: &Path,
+    current: &Path,
+    old: &Path,
+    keep: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let failed = |e: io::Error| format!("cannot replace a marketplace: {e}");
+    // Someone may have deleted it: then this puts it back.
+    let is_there = fs::symlink_metadata(current).is_ok();
+    if is_there {
+        move_folder(current, old).map_err(failed)?;
+    }
+    let placed = move_folder(new, current).map_err(failed);
+    let is_placed = placed.is_ok();
+    placed.and_then(|()| keep()).inspect_err(|_| {
+        if is_placed {
+            let _ = move_folder(current, new);
+        }
+        if is_there {
+            let _ = move_folder(old, current);
+        }
+    })
+}
+
+/// Removes the marketplace `id`, unless a plugin of it is installed. Blocks.
+pub(super) fn remove(inner: &Inner, id: &str) -> Result<(), Refused> {
+    let db = &inner.settings.db;
+    if db
+        .call_blocking(|c| url(c, id))
+        .map_err(Refused::Internal)?
+        .is_none()
+    {
+        return Err(Refused::NotFound);
+    }
+    let mut installed: Vec<String> = package::installed(&inner.store())
+        .into_iter()
+        .filter(|plugin| plugin.marker.marketplace == id)
+        .map(|plugin| plugin.marker.plugin)
+        .collect();
+    if !installed.is_empty() {
+        installed.sort();
+        return Err(Refused::Installed(installed));
+    }
+
+    let failed = |e: io::Error| Refused::Internal(format!("cannot remove a marketplace: {e}"));
+    let folder = inner.marketplaces().join(id);
+    let gone = inner.work().join(new_hex_id());
+    let is_there = fs::symlink_metadata(&folder).is_ok();
+    if is_there {
+        fs::create_dir_all(inner.work()).map_err(failed)?;
+        move_folder(&folder, &gone).map_err(failed)?;
+    }
+    db.call_blocking(|c| c.execute("DELETE FROM plugin_marketplaces WHERE id = ?1", [id]))
+        .map_err(|e| {
+            if is_there {
+                let _ = move_folder(&gone, &folder);
+            }
+            Refused::Internal(e)
+        })?;
+    // Left for the next start when it cannot be deleted.
+    let _ = remove_folder(&gone);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
