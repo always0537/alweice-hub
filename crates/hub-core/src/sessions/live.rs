@@ -77,7 +77,8 @@ pub(super) struct Handle {
     pub turn_running: bool,
     /// The work running in the background; set by the actor.
     pub background: Vec<BackgroundItem>,
-    /// Asked to end (End, delete, removing its agent, shutdown).
+    /// Asked to end: set by `begin_end` (End, delete, removing its agent, shutdown), and by the
+    /// actor when it ends an empty session (`EndIfEmpty`).
     pub ending: bool,
     /// The actor holds the sender; it is dropped once the actor is done.
     pub ended: watch::Receiver<()>,

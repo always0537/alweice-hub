@@ -3482,3 +3482,104 @@ async fn no_tools_start_as_before() {
     fx.create(&sessions, "").await;
     assert_eq!(start_mcps(&fx), [None]);
 }
+
+async fn end_if_empty(sessions: &Sessions, id: &str) -> bool {
+    let handle = sessions.settle(id).await.expect("not running");
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    assert!(
+        handle
+            .commands
+            .send(super::Command::EndIfEmpty { reply })
+            .is_ok()
+    );
+    answer.await.unwrap()
+}
+
+fn is_ending(sessions: &Sessions, id: &str) -> bool {
+    match sessions.live().entries.get(id) {
+        Some(super::Entry::Running(handle)) => handle.ending,
+        _ => panic!("{id} does not run"),
+    }
+}
+
+/// [`resumable`] whose sessions do not end when asked to.
+fn unclosing(ids: &[&str]) -> Value {
+    let mut script = resumable(0, ids);
+    script["live"]["close"] = json!({"exit": false});
+    script
+}
+
+#[tokio::test(start_paused = true)]
+async fn end_if_empty_ends_an_untouched_session() {
+    let fx = Fixture::new();
+    fx.write_script(unclosing(&[]));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "").await;
+    assert!(!is_ending(&sessions, &id));
+
+    assert!(end_if_empty(&sessions, &id).await);
+    assert!(is_ending(&sessions, &id));
+    assert_eq!(closes(&fx), 1);
+    assert_eq!(
+        sessions.prompt(&id, "late").await,
+        Err(SessionError::SessionEnded)
+    );
+    until_ended(&mut sub, &id).await;
+    assert!(prompts_sent(&fx).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn end_if_empty_leaves_the_others() {
+    let fx = Fixture::new();
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let starting_with =
+        |events: Value| live(json!({"agentSessionId": null, "events": events}), json!({}));
+
+    // With content, and no turn running.
+    fx.write_script(starting_with(json!([ev(
+        "text",
+        json!({"messageId": "m1", "delta": "Hello"})
+    )])));
+    let content = fx.create(&sessions, "").await;
+    until_kind(&mut sub, "session.text").await;
+    assert!(!end_if_empty(&sessions, &content).await);
+    assert!(!is_ending(&sessions, &content));
+    assert_eq!(sessions.prompt(&content, "go").await, Ok("p1".into()));
+
+    // With a history only.
+    fx.add_row("01A", &fx.ok, S1, "old", START);
+    fx.write_script(resumable(0, &[S1]));
+    sessions.resume("01A").await.unwrap();
+    assert!(!end_if_empty(&sessions, "01A").await);
+    assert!(!is_ending(&sessions, "01A"));
+    assert_eq!(sessions.prompt("01A", "go").await, Ok("p1".into()));
+
+    // A turn the agent started, with no content yet.
+    fx.write_script(starting_with(json!([ev("turn_started", json!({}))])));
+    let turn = fx.create(&sessions, "").await;
+    until(&mut sub, "session.turn_started", |e| {
+        e["session"] == turn.as_str()
+    })
+    .await;
+    assert!(!end_if_empty(&sessions, &turn).await);
+    assert!(!is_ending(&sessions, &turn));
+
+    // And a prompt queued behind that turn.
+    let before = prompts_sent(&fx);
+    assert_eq!(sessions.prompt(&turn, "queued").await, Ok("p1".into()));
+    assert_eq!(prompts_sent(&fx), before);
+    assert!(!end_if_empty(&sessions, &turn).await);
+    assert!(!is_ending(&sessions, &turn));
+    assert_eq!(sessions.items(&turn).await.unwrap().queued.len(), 1);
+    assert_eq!(closes(&fx), 0);
+
+    // Already ending: the end asked for first goes on.
+    fx.write_script(unclosing(&[]));
+    let ending = fx.create(&sessions, "").await;
+    sessions.end(&ending).await.unwrap();
+    assert!(!end_if_empty(&sessions, &ending).await);
+    assert_eq!(closes(&fx), 1);
+    until_ended(&mut sub, &ending).await;
+}

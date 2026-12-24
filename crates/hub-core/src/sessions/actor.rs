@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use super::live::{Counters, EndedBy, EndedInfo, Entry};
+use super::live::{Counters, END_GRACE, EndedBy, EndedInfo, Entry};
 use super::{NoticeKind, Queued, SessionError, SessionState, Sessions, Usage, db};
 use crate::agent_mcp::LaunchTicket;
 
@@ -74,6 +74,11 @@ pub(super) enum Command {
     /// Ends the session: asks the CLI to end, and kills it after `grace` (decision 15).
     End {
         grace: Duration,
+    },
+    /// Ends the session as [`Command::End`] does, but only when nothing was ever said in it;
+    /// answers whether it was. One command, so no prompt can come between the check and the end.
+    EndIfEmpty {
+        reply: oneshot::Sender<bool>,
     },
     /// Asks the agent to take a new name of the session (PRD-30); answers once the agent did.
     Rename {
@@ -573,12 +578,27 @@ impl Actor {
                 Command::Items { reply } => {
                     let _ = reply.send(self.snapshot());
                 }
+                Command::EndIfEmpty { reply } => {
+                    let _ = reply.send(false);
+                }
                 // Dropping the reply answers `SessionEnded` (a listing: its driver is asked instead).
                 _ => {}
             };
         }
         match command {
             Command::End { grace } => self.end(grace).await,
+            Command::EndIfEmpty { reply } => {
+                let empty = self.is_empty();
+                if empty {
+                    if let Some(Entry::Running(handle)) =
+                        self.sessions.live().entries.get_mut(&self.id)
+                    {
+                        handle.ending = true;
+                    }
+                    self.end(END_GRACE).await;
+                }
+                let _ = reply.send(empty);
+            }
             Command::Prompt { text, reply } => {
                 let _ = reply.send(self.prompt(text).await);
             }
@@ -725,6 +745,13 @@ impl Actor {
         self.ended_by = EndedBy::User;
         self.live.close().await;
         self.kill_at = Some(at);
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.turn_running
+            && self.queue.is_empty()
+            && self.history.is_empty()
+            && self.folder.items().is_empty()
     }
 
     /// Stops the turn (decision 17, K105, K128): nothing to stop answers at once; otherwise the
