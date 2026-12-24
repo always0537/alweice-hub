@@ -570,6 +570,17 @@ describe('composer earlier conversations', () => {
     expect(composer!.emitted('send')).toBeUndefined()
   })
 
+  it('while one is opened, the field cannot be typed in and the list stays', async () => {
+    mountOpen(listOf(['a'], { busy: true }))
+    const area = field().element as HTMLTextAreaElement
+    expect(area.readOnly).toBe(true)
+    expect(await press('Escape')).toBe(true)
+    expect(composer!.emitted('closeEarlier')).toBeUndefined()
+    // It could not be: another one can be picked, or something else typed.
+    await composer!.setProps({ earlier: listOf(['a']) })
+    expect(area.readOnly).toBe(false)
+  })
+
   it('on a touch device Enter picks; with nothing to pick it is a new line', async () => {
     setTouchPrimary(true)
     mountOpen(saying('Looking for earlier conversations…'))

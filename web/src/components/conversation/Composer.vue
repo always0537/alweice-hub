@@ -17,7 +17,9 @@
 // list of earlier conversations (`EarlierMenu`) is open while it is typed, never together with
 // `SlashMenu`. The view reads and filters it and says when it is open; here the first one is
 // selected whenever it changed, Enter opens the selected one, also on a phone, and Escape closes
-// it. Tab and Shift+Enter are the field's own.
+// it. Tab and Shift+Enter are the field's own. While the picked one is being opened the list stays
+// and the field cannot be typed in: it is emptied once that is done, and words typed meanwhile
+// would be lost.
 import { computed, nextTick, ref, useId, useTemplateRef, watch } from 'vue'
 import type { Choice, CommandSpec, ContextUsage } from '../../api'
 import { parseWebCommand } from '../../commands'
@@ -192,7 +194,7 @@ function pickEarlier(row: EarlierRow | undefined) {
 function onEarlierKey(e: KeyboardEvent): boolean {
   if (!props.earlier || e.isComposing) return false
   if (e.key === 'Escape') {
-    emit('closeEarlier')
+    if (!props.earlier.busy) emit('closeEarlier')
     return true
   }
   const count = earlierRows.value.length
@@ -267,6 +269,7 @@ const plain =
         :aria-expanded="menuOpen || !!earlier"
         :aria-controls="listId"
         :aria-activedescendant="activeId"
+        :readonly="earlier?.busy"
         rows="2"
         :aria-label="turnRunning ? texts.messagePlaceholderBusy : texts.messagePlaceholder"
         :placeholder="turnRunning ? texts.messagePlaceholderBusy : texts.messagePlaceholder"
