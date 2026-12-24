@@ -56,6 +56,7 @@ use crate::machines::relay::Relay;
 use crate::machines::{self, Machines};
 use crate::passkey::{self, Challenges};
 use crate::pictures::{self, RenderHtml};
+use crate::plugins;
 use crate::push::{self, Push};
 use crate::quotas::{self, QuotaSettings, ReadOverride};
 #[cfg(feature = "test-hooks")]
@@ -616,6 +617,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .route(agent_mcp::MCP_PATH, post(agent_mcp::handle))
         .merge(agents::routes())
         .merge(sign_ins::api::routes())
+        .merge(plugins::api::routes())
         .merge(dirs::routes())
         .merge(files::routes())
         .merge(sessions_api::routes())

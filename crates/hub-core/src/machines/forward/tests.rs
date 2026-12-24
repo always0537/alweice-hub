@@ -93,6 +93,34 @@ fn sign_in_paths() {
     }
 }
 
+#[test]
+fn plugin_paths() {
+    // Decoded, as sent: either being one is enough.
+    for (rest, raw) in [
+        ("plugins", "plugins"),
+        ("plugins/jobs", "plugins/jobs"),
+        ("plugins/marketplaces", "plugins/marketplaces"),
+        (
+            "plugins/marketplaces/x/refresh",
+            "plugins/marketplaces/x/refresh",
+        ),
+        (
+            "plugins/installed/jira/agents/x",
+            "plugins/installed/jira/agents/x",
+        ),
+        ("plugins", "%70lugins"),
+        ("plugins/jobs", "plugins%2Fjobs"),
+        // Something else once decoded.
+        ("plugins\u{0}/jobs", "plugins/jobs"),
+    ] {
+        assert!(is_browser_only(rest) || is_browser_only(raw), "{raw}");
+        assert!(is_forwarded(rest) && is_forwarded(raw), "{raw}");
+    }
+    for rest in ["pluginsx", "plugin", "agents/plugins", "sessions/plugins"] {
+        assert!(!is_browser_only(rest), "{rest}");
+    }
+}
+
 fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
     let mut h = HeaderMap::new();
     for (k, v) in pairs {
