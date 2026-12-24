@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// One entry of a conversation as V1 shows it: the user's own words as they were typed, the
+// One entry of a conversation as V1 shows it: the user's own words as they were typed, under the
+// pictures sent with them (PRD-51; with pictures only, no empty bubble), the
 // agent's answer as Markdown (with a cursor while it is still coming), a tool card, a request
 // that ended with the answer picked, the agent's thinking as a folded row (ThinkingRow), and the
 // Hub's own notices (interrupted, failed) as one small centered line, and a compaction as a
@@ -13,6 +14,7 @@ import Markdown from '../ui/Markdown.vue'
 import CompactionDivider from './CompactionDivider.vue'
 import ThinkingRow from './ThinkingRow.vue'
 import PictureCard from './PictureCard.vue'
+import SentPictures from './SentPictures.vue'
 import ToolCard from './ToolCard.vue'
 
 const props = defineProps<{
@@ -42,8 +44,10 @@ const picture = computed<Shown | null>(() => {
       v-if="item.type === 'user'"
       class="my-1 flex max-w-[80%] flex-col items-end gap-1 self-end part-narrow:max-w-[92%]"
     >
+      <SentPictures v-if="item.pictures?.length" :ids="item.pictures" />
       <!-- No whitespace around the text: pre-wrap would show it -->
       <p
+        v-if="item.text !== '' || !item.pictures?.length"
         class="rounded-xl border border-line bg-surface px-3.5 py-2.5 text-[14px] leading-[1.6] break-words whitespace-pre-wrap text-fg"
         data-test="item-text"
         data-find

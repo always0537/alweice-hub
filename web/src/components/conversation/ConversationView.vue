@@ -1116,6 +1116,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
                 v-for="q in view.queued"
                 :key="q.queueId"
                 :text="q.text"
+                :pictures="q.pictures"
                 :spec="specOf(q)"
                 :agent-name="current.agentName"
                 :deferred="q.deferred"

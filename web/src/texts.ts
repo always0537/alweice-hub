@@ -708,6 +708,10 @@ export const texts = {
   pictureUnavailable: 'Picture unavailable',
   pictureEnlarge: 'Enlarge',
   pictureOpenInNewTab: 'Open in new tab',
+  // The pictures the user sends with a message (PRD-51).
+  pictureNumber: (n: number) => `Picture ${n}`,
+  sentPictureGone: 'This picture is no longer kept.',
+  sentPictureFailed: "Couldn't load this picture.",
   diffStat: (added: number, removed: number) => `${added} lines added, ${removed} removed`,
   // The title of the card of the files a turn changed (PRD-11), before its lines added and removed.
   changedFiles: (count: number) => (count === 1 ? '1 file' : `${count} files`),
