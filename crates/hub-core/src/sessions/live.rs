@@ -685,8 +685,8 @@ impl Sessions {
     }
 
     /// Ends session `id` and takes it off the list, when it runs with agent `agent_id` in `cwd`,
-    /// the user neither named nor pinned it, and nothing was ever said in it. Anything else is
-    /// left as it is.
+    /// the user neither named nor pinned it, and it was opened new with nothing said in it.
+    /// Anything else is left as it is.
     async fn replace(&self, id: &str, agent_id: &str, cwd: &str) -> Result<(), SessionError> {
         // Held to the end: nobody resumes the session between its end and its removal.
         let _deleting = Mark::new(self, id, |live| &mut live.deleting);

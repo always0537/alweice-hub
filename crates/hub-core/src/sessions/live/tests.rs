@@ -3548,13 +3548,18 @@ async fn end_if_empty_leaves_the_others() {
     assert!(!is_ending(&sessions, &content));
     assert_eq!(sessions.prompt(&content, "go").await, Ok("p1".into()));
 
-    // With a history only.
+    // Resumed, with a history and with an empty one (a record the agent could not read).
     fx.add_row("01A", &fx.ok, S1, "old", START);
-    fx.write_script(resumable(0, &[S1]));
-    sessions.resume("01A", None).await.unwrap();
-    assert!(!end_if_empty(&sessions, "01A").await);
-    assert!(!is_ending(&sessions, "01A"));
-    assert_eq!(sessions.prompt("01A", "go").await, Ok("p1".into()));
+    fx.add_row("01B", &fx.ok, S2, "unreadable", START);
+    let mut script = resumable(0, &[S1]);
+    script["history"][S2] = json!({"items": []});
+    fx.write_script(script);
+    for id in ["01A", "01B"] {
+        sessions.resume(id, None).await.unwrap();
+        assert!(!end_if_empty(&sessions, id).await, "{id}");
+        assert!(!is_ending(&sessions, id));
+        assert_eq!(sessions.prompt(id, "go").await, Ok("p1".into()));
+    }
 
     // A turn the agent started, with no content yet.
     fx.write_script(starting_with(json!([ev("turn_started", json!({}))])));
@@ -3677,11 +3682,7 @@ async fn resume_keeps_what_is_not_an_empty_session() {
     let fx = Fixture::new();
     fx.add_row("01A", &fx.ok, S1, "old", START);
     fx.add_row("01B", &fx.ok, S2, "with a history", START);
-    fx.add_row("01C", &fx.ok, S3, "itself", START);
-    let mut script = resumable(0, &[S1, S2]);
-    // No history: only its id keeps it from being taken for an empty one.
-    script["history"][S3] = json!({"items": []});
-    fx.write_script(script);
+    fx.write_script(resumable(0, &[S1, S2]));
     let sessions = fx.open();
     let other_agent = fx.add_agent(".claude-alt", "alt", true);
     let other_folder = fx.work.join("other");
@@ -3703,6 +3704,8 @@ async fn resume_keeps_what_is_not_an_empty_session() {
         .await
         .unwrap()
         .id;
+    // Empty: only being the one resumed keeps it.
+    let itself = fx.create(&sessions, "").await;
     let ended = fx.create(&sessions, "").await;
     sessions.end(&ended).await.unwrap();
     all_done().await;
@@ -3718,7 +3721,7 @@ async fn resume_keeps_what_is_not_an_empty_session() {
         ("01A", &in_other_folder),
         ("01A", "nope"),
         ("01A", &ended),
-        ("01C", "01C"),
+        (&itself, &itself),
     ];
     for (id, replaces) in cases {
         let rows = fx.rows();
@@ -3726,12 +3729,7 @@ async fn resume_keeps_what_is_not_an_empty_session() {
         let view = sessions.resume(id, Some(replaces)).await.unwrap();
         assert_eq!(view.id, id);
         all_done().await;
-        let after = sessions.state_of(replaces).0;
-        if id == replaces {
-            assert_eq!(after, SessionState::Running);
-        } else {
-            assert_eq!(after, state, "{replaces}");
-        }
+        assert_eq!(sessions.state_of(replaces).0, state, "{replaces}");
         assert_eq!(fx.rows(), rows, "{replaces}");
         assert_eq!(closes(&fx), 1, "{replaces}");
     }

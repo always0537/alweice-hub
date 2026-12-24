@@ -75,8 +75,8 @@ pub(super) enum Command {
     End {
         grace: Duration,
     },
-    /// Ends the session as [`Command::End`] does, but only when nothing was ever said in it;
-    /// answers whether it was. One command, so no prompt can come between the check and the end.
+    /// Ends the session as [`Command::End`] does, but only when it was opened new (not resumed)
+    /// and nothing was said in it; answers whether it did. One command, so no prompt can come between the check and the end.
     EndIfEmpty {
         reply: oneshot::Sender<bool>,
     },
@@ -187,8 +187,8 @@ pub(super) struct Actor {
     generation: u32,
     /// The number of the last prompt.
     prompts: u64,
-    /// The content before a resumed session went on.
-    history: Vec<Item>,
+    /// The content before a resumed session went on; `None` for a session opened new.
+    history: Option<Vec<Item>>,
     folder: Folder,
     /// The agent's requests not closed yet, oldest first.
     open: Vec<Open>,
@@ -249,7 +249,7 @@ impl Actor {
             _ended: ended,
             generation: counters.generation,
             prompts: counters.prompts,
-            history: Vec::new(),
+            history: None,
             folder: Folder::new(),
             open: Vec::new(),
             closed: HashSet::new(),
@@ -401,7 +401,7 @@ impl Actor {
         match &event {
             SessionEvent::History { items } => {
                 // Only a resume brings a history.
-                self.history = items.clone();
+                self.history = Some(items.clone());
                 return;
             }
             SessionEvent::Ready {
@@ -747,10 +747,12 @@ impl Actor {
         self.kill_at = Some(at);
     }
 
+    /// Whether the session was opened new and nothing was said in it. A resumed one never is,
+    /// even with an empty history: an agent that cannot read its record gives that too.
     fn is_empty(&self) -> bool {
-        !self.turn_running
+        self.history.is_none()
+            && !self.turn_running
             && self.queue.is_empty()
-            && self.history.is_empty()
             && self.folder.items().is_empty()
     }
 
@@ -1042,7 +1044,7 @@ impl Actor {
     }
 
     fn snapshot(&self) -> Snapshot {
-        let mut items = self.history.clone();
+        let mut items = self.history.clone().unwrap_or_default();
         items.extend(self.folder.items());
         let pending = self
             .open
