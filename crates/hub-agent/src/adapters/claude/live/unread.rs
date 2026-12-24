@@ -32,6 +32,13 @@ pub(super) enum StepStop {
     No,
     /// Sent, not answered yet.
     Asked,
+    /// Claude Code stopped nothing yet but still may (`delivering`), while a prompt is unread:
+    /// the next `result` is the step's only when it says the run was aborted.
+    ///
+    /// Never recorded: from the protocol text inside Claude Code 2.1.356, which gives this
+    /// answer when it first moves work to the background or lets it finish, or is compacting by
+    /// itself, and "may still stop the turn later".
+    MayStop,
     /// Claude Code stopped the step: the next `result` is the step's, not the turn's.
     Stopped,
     /// That `result` was read: the unread prompts are started next.
@@ -157,12 +164,13 @@ impl ClaudeLive {
             .push_back(SessionEvent::TurnEnded(TurnEnd::Interrupted));
     }
 
-    /// Claude Code's answer to the `interrupt` with `send_now` (`response` as in the line). Only
-    /// when it says it stopped the step and has prompts to go on with is there a `result` that
-    /// does not end the turn.
+    /// Claude Code's answer to the `interrupt` with `send_now` (`response` as in the line). When
+    /// it says it stopped the step and has prompts to go on with, the next `result` does not end
+    /// the turn; when it says `delivering`, that is still open ([`StepStop::MayStop`]).
     pub(super) fn step_stop_answered(&mut self, response: &Value) {
         let data = response.get("response").unwrap_or(&Value::Null);
-        let stopped = data.get("send_now").and_then(Value::as_str) == Some("stopped")
+        let answer = data.get("send_now").and_then(Value::as_str);
+        let stopped = answer == Some("stopped")
             && data
                 .get("still_queued")
                 .and_then(Value::as_array)
@@ -170,13 +178,44 @@ impl ClaudeLive {
         if stopped {
             self.step_stop = StepStop::Stopped;
         } else if self.step_stop == StepStop::Asked {
-            self.step_stop = StepStop::No;
+            let may_stop = answer == Some("delivering") && self.in_turn && !self.unread.is_empty();
+            self.step_stop = if may_stop {
+                StepStop::MayStop
+            } else {
+                StepStop::No
+            };
         }
+    }
+
+    /// A `result` was read: whether the turn goes on after it, with the prompts its step was
+    /// stopped for. A Stop pressed since wins, and with none left to read nothing follows.
+    pub(super) fn goes_on_after(&mut self, result: &Value) -> bool {
+        let step_stopped = match self.step_stop {
+            StepStop::Stopped => true,
+            StepStop::MayStop => result
+                .get("terminal_reason")
+                .and_then(Value::as_str)
+                .is_some_and(|reason| reason.starts_with("aborted_")),
+            StepStop::No | StepStop::Asked | StepStop::Resuming => false,
+        };
+        let goes_on = step_stopped && !self.interrupted && !self.unread.is_empty();
+        // Whatever was still open ends with the turn.
+        self.step_stop = if goes_on {
+            StepStop::Resuming
+        } else {
+            StepStop::No
+        };
+        goes_on
     }
 
     fn take_unread(&mut self, uuid: &str) -> Option<Unread> {
         let at = self.unread.iter().position(|p| p.uuid == uuid)?;
-        self.unread.remove(at)
+        let prompt = self.unread.remove(at);
+        // Nothing is left to stop the turn for: an abort from here on is the turn's own.
+        if self.unread.is_empty() && self.step_stop == StepStop::MayStop {
+            self.step_stop = StepStop::No;
+        }
+        prompt
     }
 
     /// At the end of a turn of a Claude Code too old to tell what it reads: the unread prompts

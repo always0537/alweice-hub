@@ -254,6 +254,8 @@ impl ClaudeLive {
                         .and_then(|id| self.tool_calls.get(id))
                         .map(String::as_str);
                     if let Some(mut result) = tool_result_event(block, name, structured) {
+                        // Not in `MayStop`: a tool that fails there may have failed by itself,
+                        // and only the `result` after it tells.
                         if matches!(self.step_stop, StepStop::Asked | StepStop::Stopped) {
                             say_why_stopped(&mut result);
                         }
@@ -287,16 +289,7 @@ impl ClaudeLive {
                         .unwrap_or_else(|| "compaction did not finish".to_string())
                 });
                 let step_stopped = self.step_stop == StepStop::Stopped;
-                // The turn goes on with the prompts the step was stopped for. A Stop pressed
-                // since wins, and with none left to read nothing follows.
-                let goes_on = step_stopped && !self.interrupted && !self.unread.is_empty();
-                if step_stopped {
-                    self.step_stop = if goes_on {
-                        StepStop::Resuming
-                    } else {
-                        StepStop::No
-                    };
-                }
+                let goes_on = self.goes_on_after(message);
                 let end = if self.interrupted || step_stopped {
                     TurnEnd::Interrupted
                 } else if let Some(message) = failed {

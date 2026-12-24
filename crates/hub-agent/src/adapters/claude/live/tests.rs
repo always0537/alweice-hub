@@ -5024,3 +5024,123 @@ async fn live_send_now_twice_stays_in_the_turn() {
         );
     }
 }
+
+/// A turn with a tool running and the unread prompt `p1` (`A`), whose `send_now(true)` was
+/// answered `delivering`. Handwritten, as are the lines the tests read after it: from the
+/// protocol text inside Claude Code 2.1.356, never recorded.
+async fn delivering() -> Player {
+    let mut player = Player::new();
+    player.live.prompt("go.").await.unwrap();
+    player.read(
+        &json!({"type": "assistant", "parent_tool_use_id": null, "message": {
+        "id": "m", "content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]}}),
+    );
+    player.add("one", "A").await;
+    player.read(&lifecycle("A", "queued"));
+    player.send_now(true, "now").await;
+    player.read(&json!({"type": "control_response", "response": {
+        "subtype": "success", "request_id": "now",
+        "response": {"still_queued": ["A"], "send_now": "delivering"}}}));
+    assert_eq!(player.replies[0].try_recv(), Ok(Ok(())));
+    assert_eq!(player.marks().await, ["turn_started", "tool_call"]);
+    player
+}
+
+fn failed_tool() -> Value {
+    json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t", "content": "rejected", "is_error": true}]}})
+}
+
+fn aborted_result() -> Value {
+    json!({"type": "result", "subtype": "error_during_execution", "is_error": true,
+           "terminal_reason": "aborted_tools"})
+}
+
+#[tokio::test]
+async fn live_send_now_stops_later() {
+    let mut player = delivering().await;
+    player.read(&failed_tool());
+    player.read(&aborted_result());
+    player.read(&lifecycle("A", "started"));
+    player.read(&json!({"type": "system", "subtype": "init"}));
+    player.read(&done_result());
+    let events = player.events().await;
+    assert_eq!(
+        prompt_marks(&events),
+        ["tool_result:false", "taken:p1:true", "turn_ended:Done"]
+    );
+    // Not told why: it may have failed by itself.
+    assert_eq!(tool_outputs(&events), ["rejected"]);
+
+    // Ended by itself instead: the turn's end, and the prompt opens the next.
+    let mut player = delivering().await;
+    player.read(&done_result());
+    player.read(&lifecycle("A", "started"));
+    player.read(&aborted_result());
+    assert_eq!(
+        player.marks().await,
+        [
+            "turn_ended:Done",
+            "turn_started",
+            "taken:p1:false",
+            "turn_ended:Error { message: \"error_during_execution\" }"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_send_now_delivered_in_the_turn() {
+    let mut player = delivering().await;
+    player.read(&lifecycle("A", "started"));
+    player.read(&done_result());
+    assert_eq!(player.marks().await, ["taken:p1:true", "turn_ended:Done"]);
+
+    // What came of that `send_now` is over: with another prompt unread, a later abort is the
+    // end of its turn.
+    player.live.prompt("again.").await.unwrap();
+    player.add("two", "B").await;
+    player.read(&aborted_result());
+    assert_eq!(
+        player.marks().await,
+        [
+            "turn_started",
+            "turn_ended:Error { message: \"error_during_execution\" }"
+        ]
+    );
+
+    // Over in the same turn too, once it was read or dropped.
+    for state in ["started", "discarded"] {
+        let mut player = delivering().await;
+        player.read(&lifecycle("A", state));
+        player.add("two", "B").await;
+        player.read(&aborted_result());
+        assert_eq!(
+            player.marks().await.last().unwrap(),
+            "turn_ended:Error { message: \"error_during_execution\" }",
+            "{state}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_stop_after_delivering() {
+    let mut player = delivering().await;
+    player.stop("stop").await;
+    player.read(&lifecycle("A", "cancelled"));
+    player.read(&stop_answer("stop", &["A"]));
+    player.read(&aborted_result());
+    assert_eq!(
+        player.marks().await,
+        ["dropped:p1:None", "turn_ended:Interrupted"]
+    );
+
+    // The `result` before the prompt is given up.
+    let mut player = delivering().await;
+    player.stop("stop").await;
+    player.read(&aborted_result());
+    player.read(&stop_answer("stop", &["A"]));
+    assert_eq!(
+        player.marks().await,
+        ["turn_ended:Interrupted", "dropped:p1:None"]
+    );
+}
