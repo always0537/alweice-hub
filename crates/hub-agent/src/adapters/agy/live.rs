@@ -33,7 +33,6 @@ mod tests;
 pub(super) struct AgyLive {
     client: RpcClient,
     session_id: String,
-    /// The session's working folder.
     cwd: PathBuf,
     /// The home folder, which comparing folders needs.
     home: PathBuf,
@@ -77,7 +76,6 @@ pub(super) struct AgyLive {
 /// What a [`Reply`] is answered through.
 type ReplySender = tokio::sync::oneshot::Sender<Result<(), DriverError>>;
 
-/// What a [`ListReply`] is answered through.
 type ListSender = tokio::sync::oneshot::Sender<Result<Vec<ExistingSession>, DriverError>>;
 
 /// A switch the Hub asked for.

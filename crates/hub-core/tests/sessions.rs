@@ -465,7 +465,6 @@ fn running(c: &TestCore, agent_id: &str) -> String {
     r.json()["id"].as_str().unwrap().to_string()
 }
 
-/// [`import_body`] with `session`.
 fn import_body_with(agent_id: &str, agent_session_id: &str, cwd: &str, session: Value) -> String {
     let body = import_body(agent_id, agent_session_id, cwd);
     let mut body: Value = serde_json::from_str(&body).unwrap();

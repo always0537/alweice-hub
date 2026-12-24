@@ -104,7 +104,6 @@ async fn list(agy: &mut ShortLived) -> Result<Vec<Value>, DriverError> {
     entries_of(result)
 }
 
-/// The entries in a `session/list` result.
 pub(super) fn entries_of(result: Value) -> Result<Vec<Value>, DriverError> {
     match result {
         Value::Object(mut result) => match result.remove("sessions") {

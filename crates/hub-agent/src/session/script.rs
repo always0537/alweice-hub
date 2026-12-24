@@ -122,8 +122,8 @@
 //! [`ScriptCall`], its fields in camelCase). A rename is
 //! `{"call":"rename","agentSessionId":"8f1c...","title":"My name"}`, and in a live session
 //! `{"call":"live_rename",…}` with the same fields; a listing asked of a live session is
-//! `{"call":"live_list_existing","agentSessionId":"8f1c..."}`. `kill` reads no script: it uses the path the
-//! session read last. It lets a test in another process (the core run by the browser tests)
+//! `{"call":"live_list_existing","agentSessionId":"8f1c..."}`. `kill` reads no script: it uses
+//! the path the session read last. It lets a test in another process (the core run by the browser tests)
 //! see which calls were made.
 //! A `start` given the Hub's MCP endpoint ([`super::AgentMcpSpec`]) logs it under `agentMcp`:
 //! `{"mcpUrl", "key", "guideFile", "extraDirs", "autoAllow"}` (no guide text; the key on purpose,
@@ -488,7 +488,6 @@ struct LiveRenameScript {
     delay_ms: u64,
 }
 
-/// What a live session's `list_existing` gets.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct LiveListScript {

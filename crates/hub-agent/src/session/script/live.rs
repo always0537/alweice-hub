@@ -32,7 +32,6 @@ pub(super) enum Step {
         result: Result<(), DriverError>,
         event: Option<SessionEvent>,
     },
-    /// Sends `result` to a [`ListReply`].
     List {
         sender: ListSender,
         result: Result<Vec<ExistingSession>, DriverError>,

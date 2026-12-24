@@ -72,16 +72,21 @@ pub(super) enum Command {
         reply: oneshot::Sender<Result<String, SessionError>>,
     },
     /// Ends the session: asks the CLI to end, and kills it after `grace` (decision 15).
-    End { grace: Duration },
+    End {
+        grace: Duration,
+    },
     /// Asks the agent to take a new name of the session (PRD-30); answers once the agent did.
     Rename {
         title: String,
         reply: oneshot::Sender<Result<LiveRename, SessionError>>,
     },
-    /// Asks the agent for the sessions it has in this session's folder.
-    ListExisting { reply: ListSender },
+    ListExisting {
+        reply: ListSender,
+    },
     /// The content as it is now.
-    Items { reply: oneshot::Sender<Snapshot> },
+    Items {
+        reply: oneshot::Sender<Snapshot>,
+    },
 }
 
 /// What a listing asked of the agent is answered through: `None` when the agent gave no list,
@@ -568,7 +573,7 @@ impl Actor {
                 Command::Items { reply } => {
                     let _ = reply.send(self.snapshot());
                 }
-                // Dropping the reply answers `SessionEnded`.
+                // Dropping the reply answers `SessionEnded` (a listing: its driver is asked instead).
                 _ => {}
             };
         }
@@ -1052,8 +1057,8 @@ impl Actor {
         for open in std::mem::take(&mut self.open) {
             self.cancel(&open.request.request_id);
         }
-        // Whatever still waits gets `SessionEnded`: these by their dropped senders, the commands
-        // not taken yet with the receiver.
+        // Whatever still waits gets `SessionEnded` (a listing: its driver is asked instead): these
+        // by their dropped senders, the commands not taken yet with the receiver.
         self.waits.clear();
         self.commands.close();
         let exit_reason = match self.ended_by {
