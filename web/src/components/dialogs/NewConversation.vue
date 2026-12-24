@@ -1,8 +1,7 @@
 <script setup lang="ts">
-// New conversation: pick an agent and a working folder, then either start a new conversation
-// (without a first message: it is typed in the conversation) or put one of the agent's earlier
-// conversations in that folder on Hub's list. The earlier ones are listed once both are filled
-// in, and again when either changes.
+// New conversation: pick an agent and a working folder, then start (without a first message: it is
+// typed in the conversation). Nothing about the folder is asked before that: one that does not
+// exist is said when starting. Going back to an earlier conversation is `/resume` (PRD-48).
 // The folder field offers the folders the agent last started or added a conversation in, as the
 // core keeps them (PRD-36), and is filled in with the latest of them on opening and on picking
 // another agent, as long as it was not touched: typed in, picked from that list or from the
@@ -16,13 +15,9 @@ import { computed, onMounted, ref, watch } from 'vue'
 import {
   ApiError,
   createSession,
-  importSession,
   listAgentsWithDefault,
-  listExisting,
   listRecentFolders,
   type Agent,
-  type ExistingSession,
-  type Session,
 } from '../../api'
 import { addSession } from '../../sessions'
 import { texts } from '../../texts'
@@ -52,29 +47,12 @@ const folders = ref<string[]>([])
 // The folder was typed in or picked; a new agent then leaves it as it is.
 let touched = false
 
-/** A folder picked in the picker: filled in and listed, like leaving the field. */
+/** A folder picked in the folder picker. */
 function onPicked(path: string) {
   pickingFolder.value = false
   touched = true
   folder.value = path
-  forget()
-  onFolderChange()
 }
-
-/** A folder picked from the recent ones: listed straight away, as from the picker. */
-function onRecentPicked(path: string) {
-  touched = true
-  folder.value = path
-  forget()
-  onFolderChange()
-}
-
-function onTyped() {
-  touched = true
-  forget()
-}
-/** The conversation picked: `''` for a new one, otherwise an earlier one's `agentSessionId`. */
-const picked = ref('')
 
 onMounted(async () => {
   try {
@@ -98,74 +76,20 @@ const agentOptions = computed(() =>
 const noneAvailable = computed(
   () => agents.value !== null && !agents.value.some((a) => a.status === 'ok'),
 )
-const agent = computed(() => agents.value?.find((a) => a.id === agentId.value))
 
-// The earlier conversations, for the agent and folder they were listed for.
-const listed = ref<{ agent: Agent; folder: string; sessions: ExistingSession[] } | null>(null)
-const listing = ref(false)
-const listMessage = ref('')
-// Bumped on every listing and every change of agent or folder, so an answer for an agent or
-// folder no longer filled in is dropped.
-let generation = 0
-// The agent and folder last listed (or being listed); empty once either changed.
-let listedFor = ''
-const target = () => `${agentId.value}\n${folder.value}`
-
-/** Forgets what was listed: it was for another agent or folder. */
-function forget() {
-  generation++
-  listedFor = ''
-  listed.value = null
-  listing.value = false
-  listMessage.value = ''
-  picked.value = ''
-}
-
-async function list() {
-  forget()
-  const which = agent.value
-  // Sent as typed: the core checks and normalizes it.
-  const cwd = folder.value
-  if (!which || cwd.trim() === '') return
-  const mine = generation
-  listedFor = target()
-  listing.value = true
-  try {
-    const sessions = await listExisting(which.id, cwd, machine)
-    if (mine === generation) listed.value = { agent: which, folder: cwd, sessions }
-  } catch (e) {
-    if (mine !== generation || !(e instanceof ApiError)) return
-    listMessage.value =
-      e.code === 'LIST_FAILED'
-        ? texts.listConversationsFailed(which.name, e.message)
-        : e.message
-  } finally {
-    if (mine === generation) listing.value = false
-  }
-}
-
-// Bumped on every change of agent only, so an answer for an agent no longer picked is dropped.
-// Not `generation`: typing bumps that, and would drop the list of the agent still picked.
+// Bumped on every change of agent, so an answer for an agent no longer picked is dropped.
 let recentGeneration = 0
 
 /**
- * A new agent (also the first one, as the dialog opens) lists again: at once with the folder given
- * by the sidebar or a touched one; otherwise with the agent's latest folder, once its list came.
+ * A new agent (also the first one, as the dialog opens): its recent folders, and the latest of them
+ * in the field once they came, unless it was touched or given by the sidebar.
  */
 async function onAgent() {
-  if (preset !== null) {
-    void list()
-    return
-  }
+  if (preset !== null) return
   const mine = ++recentGeneration
   folders.value = []
-  if (touched) {
-    void list()
-  } else {
-    // Not the last agent's folder while waiting: starting there with this agent was not asked for.
-    folder.value = ''
-    forget()
-  }
+  // Not the last agent's folder while waiting: starting there with this agent was not asked for.
+  if (!touched) folder.value = ''
   let recent: string[] = []
   try {
     recent = (await listRecentFolders(agentId.value, machine)).map((f) => f.path)
@@ -174,16 +98,9 @@ async function onAgent() {
   }
   if (mine !== recentGeneration) return
   folders.value = recent
-  if (touched) return
-  folder.value = recent[0] ?? ''
-  void list()
+  if (!touched) folder.value = recent[0] ?? ''
 }
 watch(agentId, onAgent)
-
-/** Leaving the folder field lists again, unless that folder is already listed (after Enter). */
-function onFolderChange() {
-  if (target() !== listedFor) void list()
-}
 
 /** Closes this dialog for Agent settings: one dialog at a time. */
 function toAgentSettings() {
@@ -191,39 +108,10 @@ function toAgentSettings() {
   openAgentSettings(machine)
 }
 
-function when(updatedAt: number | null): string | undefined {
-  return updatedAt === null ? undefined : new Date(updatedAt * 1000).toLocaleString()
-}
-
-const conversationOptions = computed(() => [
-  { id: '', label: texts.newConversation },
-  ...(listed.value?.sessions ?? []).map((s) => ({
-    id: s.agentSessionId,
-    label: s.title || texts.untitledConversation,
-    description: [when(s.updatedAt), s.added ? texts.added : undefined]
-      .filter((part) => part !== undefined)
-      .join(' · ') || undefined,
-    disabled: s.added,
-  })),
-])
-
-const existingStatus = computed(() => {
-  if (listing.value) return { text: texts.lookingForEarlier, error: false }
-  if (listMessage.value) return { text: listMessage.value, error: true }
-  if (listed.value && listed.value.sessions.length === 0) {
-    return { text: texts.noEarlier(listed.value.agent.name, listed.value.folder), error: false }
-  }
-  return null
-})
-
 const sending = ref(false)
 const message = ref('')
-const isNew = computed(() => picked.value === '')
 const canSend = computed(
-  () =>
-    !sending.value &&
-    agentId.value !== '' &&
-    (isNew.value ? folder.value.trim() !== '' : listed.value !== null),
+  () => !sending.value && agentId.value !== '' && folder.value.trim() !== '',
 )
 
 async function send() {
@@ -231,24 +119,14 @@ async function send() {
   sending.value = true
   message.value = ''
   try {
-    let added: Session
-    if (isNew.value) {
-      // No first message: the conversation opens and you write in it.
-      added = await createSession(agentId.value, folder.value, '', machine)
-    } else {
-      const from = listed.value!
-      added = await importSession(from.agent.id, picked.value, from.folder, machine)
-    }
+    // No first message: the conversation opens and you write in it.
+    const added = await createSession(agentId.value, folder.value, '', machine)
     addSession(added, machine)
     emit('close')
     openSession(machine, added.id)
   } catch (e) {
     // What was typed stays, to fix and send again.
-    if (!(e instanceof ApiError)) return
-    if (isNew.value) message.value = texts.couldntStartConversation(e.message)
-    else if (e.code === 'LIST_FAILED')
-      message.value = texts.listConversationsFailed(listed.value!.agent.name, e.message)
-    else message.value = e.message
+    if (e instanceof ApiError) message.value = texts.couldntStartConversation(e.message)
   } finally {
     sending.value = false
   }
@@ -298,10 +176,8 @@ const label = 'mb-1.5 block text-[13px] font-medium text-fg-2'
             :folders="folders"
             :placeholder="texts.workingFolderPlaceholder"
             :readonly="preset !== null"
-            @input="onTyped"
-            @pick="onRecentPicked"
-            @change="onFolderChange"
-            @enter="list"
+            @input="touched = true"
+            @pick="touched = true"
           />
           <button
             v-if="preset === null"
@@ -324,29 +200,6 @@ const label = 'mb-1.5 block text-[13px] font-medium text-fg-2'
         />
       </div>
 
-      <div>
-        <div class="mb-1.5 flex items-center justify-between gap-2">
-          <span id="new-conversation-pick-label" class="text-[13px] font-medium text-fg-2">
-            {{ texts.conversationField }}
-          </span>
-        </div>
-        <Select
-          id="new-conversation-pick"
-          v-model="picked"
-          :options="conversationOptions"
-          labelledby="new-conversation-pick-label"
-        />
-        <p
-          v-if="existingStatus"
-          class="mt-1.5 text-xs"
-          :class="existingStatus.error ? 'text-error' : 'text-muted'"
-          :role="existingStatus.error ? 'alert' : 'status'"
-          data-test="existing-status"
-        >
-          {{ existingStatus.text }}
-        </p>
-      </div>
-
       <p
         v-if="message"
         class="rounded-lg border border-error-border bg-error-tint px-3 py-2 text-[13px] text-error"
@@ -359,28 +212,16 @@ const label = 'mb-1.5 block text-[13px] font-medium text-fg-2'
 
     <template #footer>
       <Btn variant="quiet" @click="emit('close')">{{ texts.cancel }}</Btn>
-      <template v-if="agents !== null && !noneAvailable">
-        <Btn
-          v-if="isNew"
-          type="submit"
-          form="new-conversation-form"
-          variant="primary"
-          :disabled="!canSend"
-          data-test="start-conversation"
-        >
-          {{ sending ? texts.starting : texts.startConversation }}
-        </Btn>
-        <Btn
-          v-else
-          type="submit"
-          form="new-conversation-form"
-          variant="primary"
-          :disabled="!canSend"
-          data-test="add-conversation"
-        >
-          {{ texts.addConversation }}
-        </Btn>
-      </template>
+      <Btn
+        v-if="agents !== null && !noneAvailable"
+        type="submit"
+        form="new-conversation-form"
+        variant="primary"
+        :disabled="!canSend"
+        data-test="start-conversation"
+      >
+        {{ sending ? texts.starting : texts.startConversation }}
+      </Btn>
     </template>
   </Modal>
 </template>

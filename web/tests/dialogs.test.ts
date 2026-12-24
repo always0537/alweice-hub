@@ -606,14 +606,6 @@ describe('New conversation', () => {
     agentOf('A4', { name: 'moved', status: 'dir_missing' }),
     agentOf('A5', { name: 'job' }),
   )
-  const LIST = 'GET /api/agents/A1/existing-sessions?cwd=%2Fw'
-  const found = (agentSessionId: string, title: string, updatedAt: number | null, added = false) => ({
-    agentSessionId,
-    title,
-    updatedAt,
-    added,
-  })
-
   /** Opens New conversation from the sidebar's + (or a folder's, with `preset`). */
   async function openNew(preset?: { cwd: string }, ...sessions: Session[]) {
     answer('GET /api/agents', AGENTS)
@@ -623,7 +615,6 @@ describe('New conversation', () => {
   }
 
   const folder = () => wrapper.find<HTMLInputElement>('#new-conversation-folder')
-  const status = () => wrapper.find('[data-test=existing-status]')
   const listCalls = () => calls.filter((c) => c.path.includes('/existing-sessions'))
 
   /** Types in the folder field without leaving it. */
@@ -632,7 +623,7 @@ describe('New conversation', () => {
     await folder().trigger('input')
   }
 
-  /** Fills in the folder and leaves the field, which lists. */
+  /** Fills in the folder and leaves the field. */
   async function folderIs(path: string) {
     await folder().setValue(path)
     await folder().trigger('change')
@@ -652,14 +643,6 @@ describe('New conversation', () => {
     return options
   }
 
-  /** Picks option `i` of the Conversation menu. */
-  async function pick(i: number) {
-    await wrapper.find('#new-conversation-pick').trigger('keydown', { key: 'ArrowDown' })
-    await settle()
-    await wrapper.findAll('#new-conversation-pick-list [role=option]')[i]!.trigger('mousedown')
-    await settle()
-  }
-
   it('new conversation fields', async () => {
     await openNew()
     expect(dialogs()).toHaveLength(1)
@@ -668,8 +651,13 @@ describe('New conversation', () => {
     expect(wrapper.find('label[for=new-conversation-folder]').text()).toBe('Working folder')
     expect(folder().attributes('placeholder')).toBe('Absolute path')
     expect(folder().attributes('readonly')).toBeUndefined()
-    expect(wrapper.find('#new-conversation-pick-label').text()).toBe('Conversation')
-    expect(wrapper.find('#new-conversation-pick').text()).toBe('New conversation')
+    // Nothing but these two, and one way to go on.
+    expect(dialog().findAll('label, [id$=-label]').map((l) => l.text())).toEqual([
+      'Agent',
+      'Working folder',
+    ])
+    expect(wrapper.find('[data-test=start-conversation]').text()).toBe('Start conversation')
+    expect(dialog().text()).not.toContain('Add conversation')
     expect(wrapper.find('[data-test=browse-working-folder]').attributes('aria-label')).toBe(
       'Browse folders',
     )
@@ -712,137 +700,96 @@ describe('New conversation', () => {
     expect(router.currentRoute.value.path).toBe('/')
   })
 
-  it('new conversation lists earlier ones', async () => {
-    const answerList = later()
-    answer(LIST, answerList.reply)
-    await openNew()
-
-    // Nothing is listed without a folder; typing alone does not list.
-    expect(listCalls()).toHaveLength(0)
-    await typeFolder('/w')
-    await settle()
-    expect(listCalls()).toHaveLength(0)
-
-    // Leaving the field lists, saying so meanwhile.
-    await folder().trigger('change')
-    await settle()
-    expect(listCalls().map((c) => c.path)).toEqual([LIST.slice(4)])
-    expect(status().text()).toBe('Looking for earlier conversations…')
-    answerList.give({
-      status: 200,
-      body: {
-        sessions: [
-          found('X1', 'First', 1765000000),
-          found('X2', '', null),
-          found('X3', 'Third', 1764000000, true),
-        ],
-      },
+  describe('new conversation never reads earlier ones', () => {
+    const REPO = { cwd: 'D:\\work\\repo' }
+    /** Picks option `i` of the menu or list `id`, opened first. */
+    async function choose(id: string, i: number) {
+      await wrapper.findAll(`#${id}-list [role=option]`)[i]!.trigger('mousedown')
+      await settle()
+    }
+    const ways: [string, { cwd: string } | undefined, () => Promise<unknown>, string][] = [
+      ['opening, the folder filled in', undefined, async () => {}, '/w'],
+      [
+        'picking an agent',
+        undefined,
+        async () => {
+          await wrapper.find('#new-conversation-agent').trigger('keydown', { key: 'ArrowDown' })
+          await settle()
+          await choose('new-conversation-agent', 4)
+        },
+        '/j',
+      ],
+      ['leaving the field', undefined, () => folderIs('/typed'), '/typed'],
+      [
+        'Enter',
+        undefined,
+        async () => {
+          await typeFolder('/typed')
+          await folder().trigger('keydown', { key: 'Enter' })
+        },
+        '/typed',
+      ],
+      [
+        'picking a recent folder',
+        undefined,
+        async () => {
+          await folder().trigger('click')
+          await choose('new-conversation-folder', 1)
+        },
+        '/x',
+      ],
+      [
+        'picking in the folder picker',
+        undefined,
+        async () => {
+          await wrapper.find('[data-test=browse-working-folder]').trigger('click')
+          await settle()
+          await wrapper.find('[data-test=folder-pick]').trigger('click')
+        },
+        '/w',
+      ],
+      ["opening from a folder's +", REPO, async () => {}, REPO.cwd],
+    ]
+    it.each(ways)('%s', async (_, preset, act, value) => {
+      const recent = (...paths: string[]) => ({
+        status: 200,
+        body: { folders: paths.map((path) => ({ path })) },
+      })
+      answer('GET /api/agents/A1/recent-folders', recent('/w', '/x'))
+      answer('GET /api/agents/A5/recent-folders', recent('/j'))
+      answer('GET /api/dirs?path=%2Fw', {
+        status: 200,
+        body: { path: '/w', parent: '/', dirs: [], roots: ['/'] },
+      })
+      await openNew(preset)
+      await act()
+      await settle()
+      expect(folder().element.value).toBe(value)
+      expect(dialogs()).toHaveLength(1)
+      expect(listCalls()).toEqual([])
+      expect(dialog().text()).not.toContain('Looking for earlier conversations…')
     })
-    await settle()
-    expect(status().exists()).toBe(false)
-    expect(await optionsOf('new-conversation-pick')).toEqual([
-      { text: 'New conversation', disabled: false },
-      { text: `First${new Date(1765000000 * 1000).toLocaleString()}`, disabled: false },
-      { text: 'New conversation', disabled: false },
-      { text: `Third${new Date(1764000000 * 1000).toLocaleString()} · Added`, disabled: true },
-    ])
-    // Neither the keys nor the mouse pick one already added.
-    await pick(3)
-    expect(wrapper.find('#new-conversation-pick').text()).toBe('New conversation')
-    await wrapper.find('#new-conversation-pick-list').trigger('keydown', { key: 'Escape' })
-    await settle()
-
-    // Leaving the field again without a change does not list again; Enter does.
-    await pick(1)
-    expect(wrapper.find('#new-conversation-pick').text()).toBe('First')
-    await folder().trigger('change')
-    await settle()
-    expect(listCalls()).toHaveLength(1)
-    await folder().trigger('keydown', { key: 'Enter' })
-    await settle()
-    expect(listCalls()).toHaveLength(2)
-    expect(wrapper.find('#new-conversation-pick').text()).toBe('New conversation')
-    expect(calls.some((c) => c.method === 'POST')).toBe(false)
-
-    // Another agent lists again, from New conversation.
-    await pick(1)
-    answer('GET /api/agents/A5/existing-sessions?cwd=%2Fw', { status: 200, body: { sessions: [] } })
-    await wrapper.find('#new-conversation-agent').trigger('keydown', { key: 'ArrowDown' })
-    await settle()
-    await wrapper.findAll('#new-conversation-agent-list [role=option]')[4]!.trigger('mousedown')
-    await settle()
-    expect(listCalls().at(-1)!.path).toBe('/api/agents/A5/existing-sessions?cwd=%2Fw')
-    expect(wrapper.find('#new-conversation-pick').text()).toBe('New conversation')
-    expect(status().text()).toBe('No earlier conversations for job in /w.')
-  })
-
-  it('new conversation says why it could not list', async () => {
-    answer('GET /api/agents/A1/existing-sessions?cwd=D%3A%5Cw%20x', {
-      status: 200,
-      body: { sessions: [] },
-    })
-    answer(
-      'GET /api/agents/A1/existing-sessions?cwd=relative',
-      error(400, 'CWD_NOT_ABSOLUTE', "relative isn't an absolute path."),
-    )
-    answer(
-      'GET /api/agents/A1/existing-sessions?cwd=%2Fnope',
-      error(400, 'CWD_NOT_FOUND', "/nope doesn't exist or isn't a folder."),
-    )
-    answer(
-      'GET /api/agents/A1/existing-sessions?cwd=%2Foff',
-      error(409, 'AGENT_UNAVAILABLE', 'Sign in from Agent settings.'),
-    )
-    answer(
-      'GET /api/agents/A1/existing-sessions?cwd=%2Fgone',
-      error(404, 'AGENT_NOT_FOUND', 'Agent not found.'),
-    )
-    answer(LIST, error(424, 'LIST_FAILED', 'No reply within 30 seconds.'))
-    await openNew()
-
-    await folderIs('D:\\w x')
-    expect(status().text()).toBe('No earlier conversations for work in D:\\w x.')
-    await folderIs('relative')
-    expect(status().text()).toBe("relative isn't an absolute path.")
-    expect(status().attributes('role')).toBe('alert')
-    await folderIs('/nope')
-    expect(status().text()).toBe("/nope doesn't exist or isn't a folder.")
-    await folderIs('/off')
-    expect(status().text()).toBe('Sign in from Agent settings.')
-    await folderIs('/gone')
-    expect(status().text()).toBe('Agent not found.')
-    await folderIs('/w')
-    expect(status().text()).toBe("Couldn't list work's conversations: No reply within 30 seconds.")
-    expect(wrapper.find('#new-conversation-pick').text()).toBe('New conversation')
-    // The core is up: only the dialog says what went wrong.
-    expect(session.phase).toBe('ready')
-
-    // An answer for a folder no longer filled in is dropped.
-    const slow = later()
-    answer(LIST, slow.reply)
-    await folder().trigger('keydown', { key: 'Enter' })
-    await settle()
-    await typeFolder('/w2')
-    await settle()
-    slow.give({ status: 200, body: { sessions: [found('X1', 'First', 1)] } })
-    await settle()
-    expect(status().exists()).toBe(false)
-    expect(await optionsOf('new-conversation-pick')).toEqual([
-      { text: 'New conversation', disabled: false },
-    ])
   })
 
   it('new conversation starts', async () => {
-    answer(LIST, { status: 200, body: { sessions: [] } })
+    const slow = later()
     answer(
       'POST /api/sessions',
       error(400, 'CWD_NOT_FOUND', "D:\\nope doesn't exist or isn't a folder."),
       error(424, 'AGENT_START_FAILED', 'claude exited: boom'),
-      'pending',
+      slow.reply,
     )
+    answer('GET /api/sessions/S9/items', 'pending')
+    // Never answered: starting waits for nothing.
+    answer('GET /api/agents/A1/recent-folders', 'pending')
     await openNew(undefined, sessionOf('S1'))
     const start = () => wrapper.find('[data-test=start-conversation]')
     const failed = () => wrapper.find('[data-test=start-error]')
+    const titles = () =>
+      wrapper
+        .find('aside')
+        .findAll('[data-test=session-title]')
+        .map((t) => t.text())
 
     // Only with a working folder that is more than white space; no first message is asked for.
     expect(start().text()).toBe('Start conversation')
@@ -864,10 +811,13 @@ describe('New conversation', () => {
       cwd: 'D:\\nope',
       text: '',
     })
-    // What was typed stays.
+    // What was typed stays, and no conversation was added.
     expect(wrapper.find('#new-conversation-agent').text()).toBe('work')
     expect(folder().element.value).toBe('D:\\nope')
+    expect(titles()).toEqual(['Title S1'])
 
+    // Put right, and sent again.
+    await typeFolder('/w')
     await wrapper.find('form').trigger('submit')
     await settle()
     expect(failed().text()).toBe("Couldn't start the conversation: claude exited: boom")
@@ -880,111 +830,24 @@ describe('New conversation', () => {
     await wrapper.find('form').trigger('submit')
     await settle()
     expect(posts()).toHaveLength(3)
-    closeDialog()
-    await settle()
+    expect(JSON.parse(posts()[2]!.body!)).toEqual({ agentId: 'A1', cwd: '/w', text: '' })
 
     // Started: on the list, and shown.
-    answer('POST /api/sessions', {
+    slow.give({
       status: 201,
       body: sessionOf('S9', { title: 'hello', state: 'running', updatedAt: 1 }),
     })
-    answer('GET /api/sessions/S9/items', 'pending')
-    openNewConversation()
-    await settle()
-    await folderIs('/w')
-    await wrapper.find('form').trigger('submit')
     await settle()
     expect(dialog().exists()).toBe(false)
-    expect(
-      wrapper
-        .find('aside')
-        .findAll('[data-test=session-title]')
-        .map((t) => t.text()),
-    ).toEqual(['hello', 'Title S1'])
+    expect(titles()).toEqual(['hello', 'Title S1'])
     expect(router.currentRoute.value.path).toBe('/sessions/S9')
-  })
-
-  it('new conversation adds an earlier one', async () => {
-    answer(LIST, {
-      status: 200,
-      body: { sessions: [found('X1', 'First', 1765000000), found('X2', 'Second', 1764000000)] },
-    })
-    const refused = later()
-    answer(
-      'POST /api/sessions/import',
-      refused.reply,
-      error(424, 'LIST_FAILED', 'No reply within 30 seconds.'),
-      {
-        status: 201,
-        body: sessionOf('S9', { agentSessionId: 'X2', title: 'Second', updatedAt: 1766000000 }),
-      },
-    )
-    answer('GET /api/sessions/S9/items', 'pending')
-    await openNew(undefined, sessionOf('S1'))
-    await folderIs('/w')
-
-    // An earlier one: Add conversation instead of Start conversation.
-    await pick(1)
-    expect(wrapper.find('[data-test=start-conversation]').exists()).toBe(false)
-    const add = () => wrapper.find('[data-test=add-conversation]')
-    expect(add().text()).toBe('Add conversation')
-    expect(add().attributes('disabled')).toBeUndefined()
-
-    // Refused: the core's message, and the dialog stays; not sent twice meanwhile.
-    await wrapper.find('form').trigger('submit')
-    await settle()
-    expect(add().attributes('disabled')).toBeDefined()
-    await wrapper.find('form').trigger('submit')
-    await settle()
-    refused.give(error(409, 'ALREADY_ADDED', 'This session is already on the list.'))
-    await settle()
-    const imports = () => calls.filter((c) => c.path === '/api/sessions/import')
-    expect(imports()).toHaveLength(1)
-    expect(wrapper.find('[data-test=start-error]').text()).toBe(
-      'This session is already on the list.',
-    )
-    expect(dialog().exists()).toBe(true)
-    await wrapper.find('form').trigger('submit')
-    await settle()
-    expect(wrapper.find('[data-test=start-error]').text()).toBe(
-      "Couldn't list work's conversations: No reply within 30 seconds.",
-    )
-
-    await pick(2)
-    await wrapper.find('form').trigger('submit')
-    await settle()
-    const post = imports().at(-1)!
-    expect(post.method).toBe('POST')
-    expect(JSON.parse(post.body!)).toEqual({ agentId: 'A1', agentSessionId: 'X2', cwd: '/w' })
-    expect(dialog().exists()).toBe(false)
-    expect(
-      wrapper
-        .find('aside')
-        .findAll('[data-test=session-title]')
-        .map((t) => t.text()),
-    ).toEqual(['Second', 'Title S1'])
-    expect(router.currentRoute.value.path).toBe('/sessions/S9')
-    expect(calls.some((c) => c.path === '/api/sessions' && c.method === 'POST')).toBe(false)
   })
 
   it("a folder's + brings its folder", async () => {
-    answer('GET /api/agents/A1/existing-sessions?cwd=D%3A%5Cwork%5Crepo', {
-      status: 200,
-      body: { sessions: [found('X1', 'First', 1765000000)] },
-    })
-    answer('GET /api/agents/A5/existing-sessions?cwd=D%3A%5Cwork%5Crepo', {
-      status: 200,
-      body: { sessions: [] },
-    })
     answer('POST /api/sessions', 'pending')
     await openNew({ cwd: 'D:\\work\\repo' })
     expect(folder().element.value).toBe('D:\\work\\repo')
     expect(folder().attributes('readonly')).toBeDefined()
-    // Listed as soon as it opens.
-    expect(listCalls().map((c) => c.path)).toEqual([
-      '/api/agents/A1/existing-sessions?cwd=D%3A%5Cwork%5Crepo',
-    ])
-    expect((await optionsOf('new-conversation-pick')).map((o) => o.text)).toHaveLength(2)
     // No folder button: the folder is the one given.
     expect(wrapper.find('[data-test=browse-working-folder]').exists()).toBe(false)
     // Nor recent folders (PRD-36), also for another agent.
@@ -1012,7 +875,6 @@ describe('New conversation', () => {
   })
 
   it('new conversation starts without a first message', async () => {
-    answer(LIST, { status: 200, body: { sessions: [] } })
     answer('POST /api/sessions', { status: 201, body: sessionOf('S9', { title: '' }) })
     answer('GET /api/sessions/S9/items', 'pending')
     await openNew()
@@ -1036,12 +898,6 @@ describe('New conversation', () => {
       answer(`GET /api/agents/${agent}/recent-folders`, {
         status: 200,
         body: { folders: paths.map((path) => ({ path })) },
-      })
-    /** The earlier conversations of `agent` in `cwd`: none. */
-    const noEarlier = (agent: string, cwd: string) =>
-      answer(`GET /api/agents/${agent}/existing-sessions?cwd=${encodeURIComponent(cwd)}`, {
-        status: 200,
-        body: { sessions: [] },
       })
     const recentCalls = () => calls.filter((c) => c.path.includes('/recent-folders'))
     const expanded = () => folder().attributes('aria-expanded')
@@ -1075,15 +931,11 @@ describe('New conversation', () => {
 
     it("new conversation fills in the agent's last folder", async () => {
       recent('A1', '/w', '/x')
-      answer(LIST, { status: 200, body: { sessions: [found('X1', 'First', 1765000000)] } })
       await openNew()
       expect(recentCalls().map((c) => `${c.method} ${c.path}`)).toEqual([
         'GET /api/agents/A1/recent-folders',
       ])
       expect(folder().element.value).toBe('/w')
-      // Listed straight away.
-      expect(listCalls().map((c) => c.path)).toEqual([LIST.slice(4)])
-      expect((await optionsOf('new-conversation-pick')).map((o) => o.text)).toHaveLength(2)
 
       expect(await clickFolder()).toBe(true)
       expect(recentPaths()).toEqual(['/w', '/x'])
@@ -1094,7 +946,6 @@ describe('New conversation', () => {
       expect(recentCalls()).toHaveLength(1)
       expect(folder().element.value).toBe('')
       expect(folder().attributes('placeholder')).toBe('Absolute path')
-      expect(listCalls()).toHaveLength(0)
       expect(await clickFolder()).toBe(false)
       expect(recentNames()).toEqual([])
     })
@@ -1103,7 +954,6 @@ describe('New conversation', () => {
       const KEY = 'alweice-hub.lastWorkingFolder'
       localStorage.setItem(KEY, '/old')
       try {
-        answer(LIST, { status: 200, body: { sessions: [] } })
         answer('POST /api/sessions', { status: 201, body: sessionOf('S9') })
         answer('GET /api/sessions/S9/items', 'pending')
         await openNew()
@@ -1127,31 +977,16 @@ describe('New conversation', () => {
       slow.give({ status: 200, body: { folders: [{ path: '/w' }] } })
       await settle()
       expect(folder().element.value).toBe('/typed')
-      expect(listCalls().filter((c) => c.path.includes('cwd=%2Fw'))).toEqual([])
-    })
-
-    it('a folder that is gone says so as before', async () => {
-      recent('A1', '/gone')
-      answer(
-        'GET /api/agents/A1/existing-sessions?cwd=%2Fgone',
-        error(400, 'CWD_NOT_FOUND', "/gone doesn't exist or isn't a folder."),
-      )
-      await openNew()
-      expect(folder().element.value).toBe('/gone')
-      expect(status().text()).toBe("/gone doesn't exist or isn't a folder.")
     })
 
     it('switching agents follows the new agent until the field is touched', async () => {
       recent('A1', '/w')
       recent('A5', '/j')
-      noEarlier('A1', '/w')
-      noEarlier('A5', '/j')
       await openNew()
       expect(folder().element.value).toBe('/w')
 
       await toAgent(4)
       expect(folder().element.value).toBe('/j')
-      expect(listCalls().at(-1)!.path).toBe('/api/agents/A5/existing-sessions?cwd=%2Fj')
       expect(await clickFolder()).toBe(true)
       expect(recentPaths()).toEqual(['/j'])
       await folder().trigger('blur')
@@ -1186,10 +1021,6 @@ describe('New conversation', () => {
     it('a touched field stays when switching agents', async () => {
       recent('A1', '/w')
       recent('A5', '/j')
-      for (const cwd of ['/w', '/t', '/', '/w/pasted']) {
-        noEarlier('A1', cwd)
-        noEarlier('A5', cwd)
-      }
       answer('GET /api/dirs?path=%2Fw', {
         status: 200,
         body: { path: '/w', parent: '/', dirs: [], roots: ['/'] },
@@ -1239,8 +1070,6 @@ describe('New conversation', () => {
     it('looking without picking is not touching', async () => {
       recent('A1', '/w')
       recent('A5', '/j')
-      noEarlier('A1', '/w')
-      noEarlier('A5', '/j')
       answer('GET /api/dirs?path=%2Fw', {
         status: 200,
         body: { path: '/w', parent: '/', dirs: [], roots: ['/'] },
@@ -1286,17 +1115,14 @@ describe('New conversation', () => {
       }
     })
 
-    it('picking a recent folder lists its conversations', async () => {
+    it('picking a recent folder fills it in', async () => {
       recent('A1', '/w', '/x')
-      noEarlier('A1', '/w')
-      noEarlier('A1', '/x')
       await openNew()
       expect(await clickFolder()).toBe(true)
       await wrapper.findAll('#new-conversation-folder-list [role=option]')[1]!.trigger('mousedown')
       await settle()
       expect(folder().element.value).toBe('/x')
       expect(expanded()).toBe('false')
-      expect(listCalls().at(-1)!.path).toBe('/api/agents/A1/existing-sessions?cwd=%2Fx')
     })
 
     it('an unreadable list is an empty one', async () => {
@@ -1333,7 +1159,6 @@ describe('New conversation', () => {
       const slow = later()
       answer('GET /api/agents/A1/recent-folders', slow.reply)
       recent('A5', '/j')
-      noEarlier('A5', '/j')
       await openNew()
       await toAgent(4)
       expect(folder().element.value).toBe('/j')
@@ -1379,10 +1204,6 @@ describe('New conversation', () => {
       status: 200,
       body: { path: '/h/w', parent: '/h', dirs: [], roots: ['/'] },
     })
-    answer('GET /api/agents/A1/existing-sessions?cwd=%2Fh%2Fw', {
-      status: 200,
-      body: { sessions: [found('X1', 'First', 1765000000)] },
-    })
     await openNew()
     await wrapper.find('[data-test=browse-working-folder]').trigger('click')
     await settle()
@@ -1392,23 +1213,14 @@ describe('New conversation', () => {
     await wrapper.find('[data-test=folder-pick]').trigger('click')
     await settle()
 
-    // Filled in and listed, as when leaving the field.
     expect(dialogs()).toHaveLength(1)
     expect(folder().element.value).toBe('/h/w')
-    expect(listCalls().map((c) => c.path)).toEqual([
-      '/api/agents/A1/existing-sessions?cwd=%2Fh%2Fw',
-    ])
-    expect((await optionsOf('new-conversation-pick')).map((o) => o.text)).toHaveLength(2)
   })
 })
 
 describe('opening the dialogs', () => {
   it('ui opens the new dialogs', async () => {
     answer('GET /api/agents', agentsReply(agentOf()))
-    answer('GET /api/agents/A1/existing-sessions?cwd=D%3A%5Cwork%5Crepo', {
-      status: 200,
-      body: { sessions: [] },
-    })
     await signedInWith(sessionOf('S1', { cwd: 'D:\\work\\repo' }))
     const aside = () => wrapper.find('aside')
 
@@ -1555,10 +1367,6 @@ describe("another machine's dialogs (PRD-33)", () => {
       status: 200,
       body: { path: '/home/u/proj', parent: '/home/u', dirs: [], roots: ['/'] },
     })
-    answer(`GET ${remote('/agents/B1/existing-sessions?cwd=%2Fhome%2Fu%2Fproj')}`, {
-      status: 200,
-      body: { sessions: [] },
-    })
     answer(`POST ${remote('/sessions')}`, {
       status: 201,
       body: sessionOf('S9', { agentId: 'B1', cwd: '/home/u/proj', state: 'running' }),
@@ -1584,6 +1392,7 @@ describe("another machine's dialogs (PRD-33)", () => {
         `POST ${remote('/sessions')}`,
       ]),
     )
+    expect(asked().filter((c) => c.includes('/existing-sessions'))).toEqual([])
     expect(router.currentRoute.value.path).toBe('/m/a/sessions/S9')
   })
 
@@ -1591,10 +1400,6 @@ describe("another machine's dialogs (PRD-33)", () => {
     answer(`GET ${remote('/agents/B1/recent-folders')}`, {
       status: 200,
       body: { folders: [{ path: '/home/u/proj' }] },
-    })
-    answer(`GET ${remote('/agents/B1/existing-sessions?cwd=%2Fhome%2Fu%2Fproj')}`, {
-      status: 200,
-      body: { sessions: [] },
     })
     await signedInWithBox()
     openNewConversation({ machine: 'a' })
@@ -1606,9 +1411,7 @@ describe("another machine's dialogs (PRD-33)", () => {
       (c) => c.includes('/recent-folders') && !c.includes(' /api/machines/a/api/'),
     )
     expect(elsewhere).toEqual([])
-    expect(asked()).toContain(
-      `GET ${remote('/agents/B1/existing-sessions?cwd=%2Fhome%2Fu%2Fproj')}`,
-    )
+    expect(asked().filter((c) => c.includes('/existing-sessions'))).toEqual([])
     closeDialog()
     await settle()
 

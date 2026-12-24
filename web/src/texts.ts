@@ -308,7 +308,6 @@ export const texts = {
   workingFolderPlaceholder: 'Absolute path',
   // The list of the agent's folders used last, under the working folder (PRD-36).
   recentFolders: 'Recent folders',
-  added: 'Added',
   close: 'Close',
 
   // Folder picker.
@@ -373,8 +372,6 @@ export const texts = {
   newConversation: 'New conversation',
   newConversationIn: (folder: string) => `New conversation in ${folder}`,
   startConversation: 'Start conversation',
-  addConversation: 'Add conversation',
-  conversationField: 'Conversation',
   lookingForEarlier: 'Looking for earlier conversations…',
   noEarlier: (agentName: string, folder: string) =>
     `No earlier conversations for ${agentName} in ${folder}.`,

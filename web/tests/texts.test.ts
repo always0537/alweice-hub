@@ -141,8 +141,6 @@ describe('texts', () => {
       needsYou: 'Needs you',
       newConversation: 'New conversation',
       startConversation: 'Start conversation',
-      addConversation: 'Add conversation',
-      conversationField: 'Conversation',
       lookingForEarlier: 'Looking for earlier conversations…',
       earlierConversations: 'Earlier conversations',
       noMatchingEarlier: 'No matching conversations.',
@@ -362,7 +360,6 @@ describe('texts', () => {
       fieldWorkingFolder: 'Working folder',
       workingFolderPlaceholder: 'Absolute path',
       recentFolders: 'Recent folders',
-      added: 'Added',
       close: 'Close',
     }
     for (const [key, value] of Object.entries(plain)) {
