@@ -2193,3 +2193,23 @@ fn folder_mid_turn_user() {
         }]
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn mid_turn_methods_are_refused_by_default() {
+    let mut live = Bare;
+    assert_eq!(
+        live.add_prompt("p1", "hi").await,
+        Err(DriverError::Rejected(
+            "this agent cannot take a message while it works".into()
+        ))
+    );
+    for force in [false, true] {
+        assert!(matches!(
+            live.send_now(force).await,
+            Err(DriverError::Rejected(m)) if m == "this agent cannot read messages at once"
+        ));
+    }
+    assert!(!live.can_send_now());
+    let next = tokio::time::timeout(std::time::Duration::from_millis(20), live.next_event()).await;
+    assert!(next.is_err(), "an event came: {next:?}");
+}

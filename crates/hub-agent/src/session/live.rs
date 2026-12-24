@@ -1,4 +1,4 @@
-//! A live session: an agent's CLI kept running, talked with one prompt at a time.
+//! A live session: an agent's CLI kept running, given prompts between turns and while one runs.
 
 use std::path::PathBuf;
 
@@ -48,9 +48,9 @@ impl std::fmt::Debug for AgentMcpSpec {
     }
 }
 
-/// The answer of the agent to [`LiveSession::interrupt`], [`LiveSession::stop_task`],
-/// [`LiveSession::set_model`], [`LiveSession::set_mode`] or [`LiveSession::rename`]: `Ok(())`
-/// once it took effect, `Err(DriverError::Rejected(..))` when the agent refused. The sender is
+/// The answer of the agent to [`LiveSession::interrupt`], [`LiveSession::send_now`],
+/// [`LiveSession::stop_task`], [`LiveSession::set_model`], [`LiveSession::set_mode`] or
+/// [`LiveSession::rename`]: `Ok(())` once it took effect (for `send_now`, once accepted), `Err(DriverError::Rejected(..))` when the agent refused. The sender is
 /// dropped when the CLI ends first (the caller takes that as exited).
 pub type Reply = tokio::sync::oneshot::Receiver<Result<(), DriverError>>;
 
@@ -68,8 +68,9 @@ pub type ListReply = tokio::sync::oneshot::Receiver<Result<Vec<ExistingSession>,
 /// `next_event` still gets whole events after another branch of a `select!` won.
 ///
 /// No method keeps a timer: the caller bounds the waits (the 8 seconds of `set_*`,
-/// `interrupt`, `stop_task`, `rename` and `list_existing` are the caller's). `prompt`,
-/// `run_command` and `answer` only send.
+/// `interrupt`, `send_now`, `stop_task`, `rename` and `list_existing` are the caller's, and so
+/// is any limit on how long a prompt stays unread). `prompt`, `add_prompt`, `run_command` and
+/// `answer` only send.
 #[async_trait::async_trait]
 pub trait LiveSession: Send {
     /// The agent's id for this session.
@@ -79,8 +80,49 @@ pub trait LiveSession: Send {
     /// for good. Cancel-safe (see above).
     async fn next_event(&mut self) -> Option<SessionEvent>;
 
-    /// Sends a prompt. `Err(DriverError::Exited)` once the CLI has ended.
+    /// Sends a prompt, when no turn runs. `Err(DriverError::Exited)` once the CLI has ended.
     async fn prompt(&mut self, text: &str) -> Result<(), DriverError>;
+
+    /// Gives the agent a prompt while a turn runs (also while it compacts or waits for an
+    /// answer). Only sends. May be called again before the agent has read the last one; it reads
+    /// them in the order of the calls. Until it is read the prompt is unread, and it ends in one
+    /// of these events, which carry `prompt_id`:
+    /// - `prompt_taken`: the agent read it, with `mid_turn` true in the turn that was running.
+    ///   When that turn ends first, `turn_ended` comes as usual and the prompt stays unread; a
+    ///   new `turn_started` and `prompt_taken` with `mid_turn` false follow;
+    /// - `prompt_dropped`: it will never be read.
+    ///
+    /// When the turn turns out to have ended already, the adapter starts a new one, as `prompt`
+    /// does. When the protocol takes no prompt at the moment, the adapter keeps it, sends it as
+    /// soon as it can, and drops it on an interrupt like any other. On `Err` there is no event
+    /// for it. The default: `Err(DriverError::Rejected("this agent cannot take a message while it
+    /// works"))`.
+    async fn add_prompt(&mut self, prompt_id: &str, text: &str) -> Result<(), DriverError> {
+        let _ = (prompt_id, text);
+        Err(DriverError::Rejected(
+            "this agent cannot take a message while it works".into(),
+        ))
+    }
+
+    /// Makes the agent read every unread prompt at once. First cancels the requests still
+    /// waiting, each reported as `request_closed` (cancelled). `force` false uses the way that
+    /// disturbs the agent least; true means that did not work, and stops the step it is in. A
+    /// stop made for this is no end of the turn: no `turn_ended`, the same turn goes on. Returns
+    /// a [`Reply`] at once, as `interrupt`: it only says the agent accepted this, and
+    /// `prompt_taken` says a prompt was read. With nothing unread the `Reply` is already `Ok`.
+    /// The default: `Err(DriverError::Rejected("this agent cannot read messages at once"))`.
+    async fn send_now(&mut self, force: bool) -> Result<Reply, DriverError> {
+        let _ = force;
+        Err(DriverError::Rejected(
+            "this agent cannot read messages at once".into(),
+        ))
+    }
+
+    /// Whether [`send_now`](Self::send_now) works. Answered from what the adapter knows, without
+    /// asking the agent: the caller asks on every read of the conversation. The default: `false`.
+    fn can_send_now(&self) -> bool {
+        false
+    }
 
     /// Runs one of the Hub's commands (see [`super::command`]). Like `prompt` it only sends.
     /// Every command is a turn: once this returns `Ok`, the adapter hands out `turn_started`
@@ -100,6 +142,13 @@ pub trait LiveSession: Send {
     /// interrupt, notes that an answer is due, and returns a [`Reply`] at once; the agent's
     /// answer is handed back when `next_event` reads it (as for `set_*`, K104, K128). A protocol
     /// whose interrupt is a notification with no answer returns a `Reply` that is already `Ok`.
+    ///
+    /// The adapter also reports each prompt still unread (see [`add_prompt`](Self::add_prompt));
+    /// the caller concludes nothing by itself. `prompt_dropped` with no `reason` is a promise
+    /// that the agent will not read it. When the agent cannot take it back, it is
+    /// `prompt_deferred` instead: the next `prompt` makes the agent read it too, and its
+    /// `prompt_taken` comes before the agent reads the new one. A `run_command` in between does
+    /// not read it.
     async fn interrupt(&mut self) -> Result<Reply, DriverError>;
 
     /// Stops one piece of work the agent runs (a task of `Background`), by its id. Only sends the
