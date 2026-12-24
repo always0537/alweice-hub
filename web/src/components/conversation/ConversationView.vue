@@ -38,6 +38,7 @@ import {
   provide,
   reactive,
   ref,
+  shallowReactive,
   shallowRef,
   toRaw,
   useTemplateRef,
@@ -48,7 +49,6 @@ import {
   cancelQueued,
   endSession,
   interruptSession,
-  resumeSession,
   sendCommand,
   sendPrompt,
   setMode,
@@ -73,9 +73,10 @@ import { clearDraft, DRAFT_SAVE_MS, loadDraft, saveDraft } from '../../draft'
 import { eventsState, onMachineResync, onResync, onSessionEvent } from '../../events'
 import { conversationPathsKey } from '../../files/pathLinks'
 import { machineOf, machinesState } from '../../machines'
+import { resumeState, startResume } from '../../resume'
 import { isRunning } from '../../update'
 import { session } from '../../session'
-import { removeSessions, replaceSession, sessionsOf } from '../../sessions'
+import { removeSessions, sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
 import { partKey, useInCurrentPart } from '../../workspace/partContext'
 import type { PartId } from '../../workspace/tabs'
@@ -177,7 +178,6 @@ function resetPage() {
   sendError.value = ''
   switchError.value = ''
   endError.value = ''
-  resumeError.value = ''
   resumedNotice.value = null
   stopDone()
 }
@@ -444,9 +444,12 @@ async function end() {
   }
 }
 
-// Resuming.
-const resuming = ref(false)
-const resumeError = ref('')
+// Resuming. The state is the conversation's (`resume.ts`), whoever started it; what this window
+// adds is following one it shows until the content is read again: the core has answered by then,
+// so the state alone no longer says so. By conversation, as leaving one does not end it.
+const followed = shallowReactive(new Map<string, Promise<boolean>>())
+const resumeOf = computed(() => resumeState(machine.value, id.value))
+const resuming = computed(() => resumeOf.value.resuming || followed.has(shownKey.value))
 const resumable = computed(
   () =>
     current.value !== null &&
@@ -464,20 +467,29 @@ const notResumable = computed(() => {
   return s.resumable.reason
 })
 
-async function resume() {
+function resume() {
   if (resuming.value || !resumable.value) return
+  void startResume(machine.value, id.value)
+}
+
+/**
+ * Follows the resume going on of the conversation shown: once it runs and is read again, the line
+ * saying so and the focus, if it is (still, or again) the one shown then.
+ */
+async function followResume() {
   const sessionId = id.value
   const m = machine.value
   const at = shownKey.value
-  resuming.value = true
-  resumeError.value = ''
+  // One is going on, so this gives its promise and starts nothing.
+  const going = startResume(m, sessionId)
+  if (followed.get(at) === going) return
+  followed.set(at, going)
   try {
-    const resumed = await resumeSession(sessionId, m)
-    replaceSession(resumed, m)
-    if (at !== shownKey.value) return
+    if (!(await going)) return
     // Read again in the background: what is on screen stays until the new content arrives.
     const ok = await refreshConversation(sessionId, m)
-    if (at === shownKey.value && ok && view.value !== null && live.value) {
+    if (at !== shownKey.value || followed.get(at) !== going) return
+    if (ok && view.value !== null && live.value) {
       resumedNotice.value = { id: at, after: view.value.items.length }
     }
     // On a wide screen the field to write in takes the focus (on a phone the keyboard would
@@ -486,14 +498,19 @@ async function resume() {
     if (at === shownKey.value && window.matchMedia('(min-width: 768px)').matches) {
       focusAfterWait()
     }
-  } catch (e) {
-    if (!(e instanceof ApiError) || at !== shownKey.value) return
-    if (e.status === 404) removeSessions([sessionId], m)
-    else resumeError.value = texts.couldntResume(e.message)
   } finally {
-    resuming.value = false
+    if (followed.get(at) === going) followed.delete(at)
   }
 }
+
+// One that ended before its conversation was shown is not followed: nothing says it was resumed.
+watch(
+  () => (current.value !== null && resumeOf.value.resuming ? shownKey.value : null),
+  (key) => {
+    if (key !== null) void followResume()
+  },
+  { immediate: true },
+)
 
 // The resumed line goes once a user message follows it (from this window or another, sent or
 // not), once the conversation ends, and once the connection drops.
@@ -1064,7 +1081,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
           :resumable="resumable"
           :not-resumable="view.unavailable ? null : notResumable"
           :resuming="resuming"
-          :resume-error="resumeError"
+          :resume-error="resumeOf.error"
           @resume="resume"
         />
       </template>

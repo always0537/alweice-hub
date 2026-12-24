@@ -1110,9 +1110,17 @@ export async function endSession(id: string, m: MachineId = 'local'): Promise<vo
   await request('POST', sessionPath(id, 'end'), {}, TIMEOUT_MS, { machine: m })
 }
 
-/** Starts the agent's CLI on the session again. */
-export async function resumeSession(id: string, m: MachineId = 'local'): Promise<Session> {
-  const res = await request('POST', sessionPath(id, 'resume'), {}, SLOW_TIMEOUT_MS, { machine: m })
+/**
+ * Starts the agent's CLI on the session again. `replaces`: an empty session the core removes once
+ * this one runs.
+ */
+export async function resumeSession(
+  id: string,
+  m: MachineId = 'local',
+  replaces?: string,
+): Promise<Session> {
+  const body = replaces === undefined ? {} : { replaces }
+  const res = await request('POST', sessionPath(id, 'resume'), body, SLOW_TIMEOUT_MS, { machine: m })
   return (await res.json()) as Session
 }
 

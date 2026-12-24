@@ -563,6 +563,8 @@ describe('chat calls', () => {
     answer(`POST ${P}/resume`, { status: 200, body: S })
     expect(await resumeSession('S/1')).toEqual(S)
     expect(last()).toEqual({ method: 'POST', path: `${P}/resume`, body: {} })
+    await resumeSession('S/1', 'local', 'S2')
+    expect(last()).toEqual({ method: 'POST', path: `${P}/resume`, body: { replaces: 'S2' } })
 
     // How long each may take before the core counts as unreachable.
     vi.useFakeTimers()
