@@ -2394,3 +2394,635 @@ async fn live_rename_after_exit() {
     }
     assert!(renamed.await.is_err());
 }
+
+/// A rule for the `turn/steer` or `turn/start` that carries the message `prompt_id`.
+fn on_message(method: &str, prompt_id: &str, out: Vec<String>) -> (String, Vec<String>) {
+    // The fake looks for one text only, and the Hub writes a line's keys sorted: the method
+    // and the params are next to each other, the message's id first among the params.
+    let rule = format!(r#""method":"{method}","params":{{"clientUserMessageId":"{prompt_id}""#);
+    (rule, out)
+}
+
+/// Codex's answer to an accepted `turn/steer`.
+fn steer_accepted(turn: &str) -> String {
+    reply(&json!({"turnId": turn}))
+}
+
+/// What Codex 0.180.0 prints when it reads the message `prompt_id`.
+fn message_read(turn: &str, prompt_id: &str) -> Vec<String> {
+    let params = json!({
+        "threadId": ID,
+        "turnId": turn,
+        "item": {
+            "type": "userMessage",
+            "id": format!("item-{prompt_id}"),
+            "clientId": prompt_id,
+            "content": [{"type": "text", "text": "x", "text_elements": []}],
+        },
+    });
+    vec![
+        note("item/started", params.clone()),
+        note("item/completed", params),
+    ]
+}
+
+fn answer_text(turn: &str, item: &str, text: &str) -> String {
+    note(
+        "item/agentMessage/delta",
+        json!({"threadId": ID, "turnId": turn, "itemId": item, "delta": text}),
+    )
+}
+
+fn command_item(method: &str, status: &str) -> String {
+    note(
+        method,
+        json!({
+            "threadId": ID,
+            "turnId": "t1",
+            "item": {
+                "type": "commandExecution",
+                "id": "x1",
+                "command": "ls",
+                "commandActions": [{"type": "unknown", "command": "ls"}],
+                "status": status,
+                "exitCode": 0,
+            },
+        }),
+    )
+}
+
+/// `parts` in one list.
+fn lines(parts: Vec<Vec<String>>) -> Vec<String> {
+    parts.concat()
+}
+
+fn taken(prompt_id: &str, mid_turn: bool) -> SessionEvent {
+    SessionEvent::PromptTaken {
+        prompt_id: prompt_id.to_string(),
+        mid_turn,
+    }
+}
+
+fn dropped(prompt_id: &str, reason: Option<&str>) -> SessionEvent {
+    SessionEvent::PromptDropped {
+        prompt_id: prompt_id.to_string(),
+        reason: reason.map(str::to_string),
+    }
+}
+
+fn started_and(rest: Vec<SessionEvent>) -> Vec<SessionEvent> {
+    let mut events = vec![SessionEvent::TurnStarted {}];
+    events.extend(rest);
+    events
+}
+
+/// The ids of the messages in the `method` lines the fake read, in order.
+fn message_ids(cli: &Path, method: &str) -> Vec<Value> {
+    requests_of(cli, method)
+        .into_iter()
+        .map(|params| params["clientUserMessageId"].clone())
+        .collect()
+}
+
+/// Once this returns, the fake has read everything the Hub wrote before.
+async fn all_written(live: &mut Box<dyn LiveSession>, cli: &Path) {
+    let name = format!("mark-{}", sent(cli).len());
+    live.rename(&name).await.unwrap();
+    wait_sent(cli, |line| line["params"]["name"] == name).await;
+}
+
+const ENDED_UNREAD: &str = "Codex ended the turn before reading this";
+
+#[tokio::test]
+async fn live_add_prompt_steers_the_turn() {
+    let fake = Fake::new();
+    let read = |id: &str| lines(vec![vec![steer_accepted("t1")], message_read("t1", id)]);
+    let rules = vec![
+        on_message("turn/steer", "m0", read("m0")),
+        on_message("turn/steer", "m1", read("m1")),
+        on_message(
+            "turn/steer",
+            "m2",
+            lines(vec![
+                read("m2"),
+                vec![
+                    command_item("item/completed", "completed"),
+                    turn_ends("t1", "completed"),
+                ],
+            ]),
+        ),
+        on(
+            "turn/start",
+            lines(vec![
+                turn_begins("t1"),
+                vec![command_item("item/started", "inProgress")],
+            ]),
+        ),
+    ];
+    let (mut live, cli) = started(&fake, rules).await;
+    live.prompt("go").await.unwrap();
+    until(&mut live, |e| matches!(e, SessionEvent::ToolCall { .. })).await;
+    for id in ["m0", "m1", "m2"] {
+        live.add_prompt(id, &format!("text of {id}")).await.unwrap();
+    }
+    let events = turn(&mut live).await;
+    assert_eq!(
+        events[..3],
+        [taken("m0", true), taken("m1", true), taken("m2", true)]
+    );
+    assert!(matches!(events[3], SessionEvent::ToolResult { .. }));
+    assert_eq!(events[4..], [SessionEvent::TurnEnded(TurnEnd::Done)]);
+
+    let expected: Vec<Value> = ["m0", "m1", "m2"]
+        .iter()
+        .map(|id| {
+            json!({
+                "threadId": ID,
+                "expectedTurnId": "t1",
+                "clientUserMessageId": id,
+                "input": [{"type": "text", "text": format!("text of {id}"), "text_elements": []}],
+            })
+        })
+        .collect();
+    assert_eq!(requests_of(&cli, "turn/steer"), expected);
+}
+
+#[tokio::test]
+async fn live_add_prompt_waits_for_the_turn() {
+    let fake = Fake::new();
+    let gate = fake.root.join("turn-started");
+    let read = |id: &str| lines(vec![vec![steer_accepted("t1")], message_read("t1", id)]);
+    let mut script = fake.rules(
+        vec![
+            on_message("turn/steer", "p1", read("p1")),
+            on_message(
+                "turn/steer",
+                "p2",
+                lines(vec![read("p2"), vec![turn_ends("t1", "completed")]]),
+            ),
+            on("turn/start", turn_begins("t1")),
+        ],
+        "linux",
+    );
+    script.waits = vec![(r#""turn/started""#.to_string(), gate.clone())];
+    let cli = fake.codex_with(script);
+    let mut live = fake.start(None).await.unwrap();
+    assert_eq!(live.next_event().await, Some(ready()));
+
+    live.prompt("go").await.unwrap();
+    live.add_prompt("p1", "one").await.unwrap();
+    live.add_prompt("p2", "two").await.unwrap();
+    live.rename("mark").await.unwrap();
+    std::fs::write(&gate, "").unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        started_and(vec![
+            taken("p1", true),
+            taken("p2", true),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ])
+    );
+    let after_start = sent_from(&cli, "turn/start");
+    assert_eq!(
+        methods(&after_start),
+        vec!["turn/start", "thread/name/set", "turn/steer", "turn/steer"]
+    );
+    assert_eq!(message_ids(&cli, "turn/steer"), vec!["p1", "p2"]);
+}
+
+#[tokio::test]
+async fn live_add_prompt_waits_for_a_compaction() {
+    for manual in [true, false] {
+        let fake = Fake::new();
+        let gate = fake.root.join("compacted");
+        let mut compacting = fake.jsonl(if manual {
+            "compact.jsonl"
+        } else {
+            "compact_auto_mid_turn.jsonl"
+        });
+        // Codex's own compaction leaves the turn running: it ends after the messages are read.
+        let last = if manual {
+            turn_ends("t2", "completed")
+        } else {
+            compacting.pop().unwrap()
+        };
+        let turn_id = if manual {
+            "t2"
+        } else {
+            "01a27256-bc7d-7760-aa81-ebe3548476c0"
+        };
+        let read = |id: &str| {
+            lines(vec![
+                vec![steer_accepted(turn_id)],
+                message_read(turn_id, id),
+            ])
+        };
+        let mut script = fake.rules(
+            vec![
+                on_message(
+                    "turn/start",
+                    "p1",
+                    lines(vec![turn_begins("t2"), message_read("t2", "p1")]),
+                ),
+                on_message("turn/steer", "p1", read("p1")),
+                on_message("turn/steer", "p2", lines(vec![read("p2"), vec![last]])),
+                on(
+                    if manual {
+                        "thread/compact/start"
+                    } else {
+                        "turn/start"
+                    },
+                    compacting,
+                ),
+            ],
+            "linux",
+        );
+        script.waits = vec![(
+            r#""item/completed","params":{"item":{"type":"contextCompaction""#.to_string(),
+            gate.clone(),
+        )];
+        let cli = fake.codex_with(script);
+        let mut live = fake.start(None).await.unwrap();
+        assert_eq!(live.next_event().await, Some(ready()));
+
+        if manual {
+            live.run_command(&compact()).await.unwrap();
+        } else {
+            live.prompt("go").await.unwrap();
+        }
+        until(&mut live, |e| {
+            matches!(e, SessionEvent::CompactStarted { .. })
+        })
+        .await;
+        live.add_prompt("p1", "one").await.unwrap();
+        live.add_prompt("p2", "two").await.unwrap();
+        live.rename("mark").await.unwrap();
+        std::fs::write(&gate, "").unwrap();
+
+        until(&mut live, |e| {
+            matches!(e, SessionEvent::CompactEnded { ok: true })
+        })
+        .await;
+        let done = SessionEvent::TurnEnded(TurnEnd::Done);
+        if manual {
+            assert_eq!(turn(&mut live).await, vec![done.clone()]);
+            assert_eq!(
+                turn(&mut live).await,
+                started_and(vec![taken("p1", false), taken("p2", true), done])
+            );
+            assert_eq!(message_ids(&cli, "turn/start"), vec!["p1"]);
+            assert_eq!(message_ids(&cli, "turn/steer"), vec!["p2"]);
+            assert_eq!(
+                methods(&sent_from(&cli, "thread/compact/start")),
+                vec![
+                    "thread/compact/start",
+                    "thread/name/set",
+                    "turn/start",
+                    "turn/steer"
+                ]
+            );
+        } else {
+            assert_eq!(
+                turn(&mut live).await,
+                vec![taken("p1", true), taken("p2", true), done]
+            );
+            assert_eq!(message_ids(&cli, "turn/steer"), vec!["p1", "p2"]);
+            assert_eq!(
+                methods(&sent_from(&cli, "turn/start")),
+                vec!["turn/start", "thread/name/set", "turn/steer", "turn/steer"]
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn live_add_prompt_after_the_turn() {
+    let fake = Fake::new();
+    let mut rules = vec![on_message(
+        "turn/start",
+        "p1",
+        lines(vec![
+            turn_begins("t2"),
+            message_read("t2", "p1"),
+            vec![turn_ends("t2", "completed")],
+        ]),
+    )];
+    rules.extend(quick_turns());
+    let (mut live, cli) = started(&fake, rules).await;
+    live.prompt("go").await.unwrap();
+    turn(&mut live).await;
+    live.add_prompt("p1", "one").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        started_and(vec![
+            taken("p1", false),
+            SessionEvent::TurnEnded(TurnEnd::Done)
+        ])
+    );
+    assert_eq!(
+        turn_starts(&cli)[1],
+        json!({
+            "threadId": ID,
+            "clientUserMessageId": "p1",
+            "input": [{"type": "text", "text": "one", "text_elements": []}],
+        })
+    );
+    assert!(requests_of(&cli, "turn/steer").is_empty());
+}
+
+#[tokio::test]
+async fn live_steer_racing_the_end() {
+    let refused = || error_reply(-32600, "no active turn to steer");
+    let end = || turn_ends("t1", "completed");
+    // Codex's refusal may overtake its `turn/completed`.
+    for steered in [vec![end(), refused()], vec![refused(), end()]] {
+        let fake = Fake::new();
+        let rules = vec![
+            on_message(
+                "turn/start",
+                "p1",
+                lines(vec![
+                    turn_begins("t2"),
+                    message_read("t2", "p1"),
+                    vec![turn_ends("t2", "completed")],
+                ]),
+            ),
+            on_message("turn/steer", "p1", steered),
+            on("turn/start", turn_begins("t1")),
+        ];
+        let (mut live, cli) = started(&fake, rules).await;
+        live.prompt("go").await.unwrap();
+        assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+        live.add_prompt("p1", "one").await.unwrap();
+        let done = SessionEvent::TurnEnded(TurnEnd::Done);
+        assert_eq!(turn(&mut live).await, vec![done.clone()]);
+        assert_eq!(
+            turn(&mut live).await,
+            started_and(vec![taken("p1", false), done])
+        );
+        assert_eq!(message_ids(&cli, "turn/steer"), vec!["p1"]);
+        assert_eq!(
+            message_ids(&cli, "turn/start"),
+            vec![json!(null), json!("p1")]
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_refused_steer() {
+    let fake = Fake::new();
+    let rules = vec![
+        // The one refusal recorded; the Hub never steers a compaction itself.
+        on_message(
+            "turn/steer",
+            "p1",
+            fake.jsonl("steer_compact_refused.jsonl"),
+        ),
+        on_message(
+            "turn/steer",
+            "p2",
+            lines(vec![
+                vec![steer_accepted("t1")],
+                message_read("t1", "p2"),
+                vec![answer_text("t1", "a1", "hi"), turn_ends("t1", "completed")],
+            ]),
+        ),
+        on("turn/start", turn_begins("t1")),
+    ];
+    let (mut live, _cli) = started(&fake, rules).await;
+    live.prompt("go").await.unwrap();
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+    live.add_prompt("p1", "one").await.unwrap();
+    live.add_prompt("p2", "two").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            dropped("p1", Some("cannot steer a compact turn")),
+            taken("p2", true),
+            SessionEvent::Text {
+                message_id: "a1".to_string(),
+                delta: "hi".to_string()
+            },
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+
+    live.kill();
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Exited { .. })
+    ));
+    assert_eq!(
+        live.add_prompt("p3", "three").await,
+        Err(DriverError::Exited)
+    );
+    assert_eq!(live.next_event().await, None);
+}
+
+#[tokio::test]
+async fn live_refused_turn_of_an_added_prompt() {
+    let fake = Fake::new();
+    let mut rules = vec![
+        on_message("turn/start", "p1", vec![error_reply(-32603, "boom")]),
+        on_message(
+            "turn/start",
+            "p2",
+            lines(vec![
+                turn_begins("t2"),
+                message_read("t2", "p2"),
+                vec![turn_ends("t2", "completed")],
+            ]),
+        ),
+    ];
+    rules.extend(quick_turns());
+    let (mut live, _cli) = started(&fake, rules).await;
+    live.prompt("go").await.unwrap();
+    turn(&mut live).await;
+    live.add_prompt("p1", "one").await.unwrap();
+    live.add_prompt("p2", "two").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        started_and(vec![
+            dropped("p1", Some("boom")),
+            SessionEvent::TurnEnded(TurnEnd::Error {
+                message: "boom".to_string()
+            }),
+        ])
+    );
+    assert_eq!(
+        turn(&mut live).await,
+        started_and(vec![
+            taken("p2", false),
+            SessionEvent::TurnEnded(TurnEnd::Done)
+        ])
+    );
+}
+
+#[tokio::test]
+async fn live_add_prompt_waits_for_an_answer() {
+    let fake = Fake::new();
+    let rules = vec![
+        on_message("turn/steer", "p1", vec![steer_accepted("t1"), marker()]),
+        (
+            r#""decision":"accept""#.to_string(),
+            lines(vec![
+                vec![resolved(0)],
+                message_read("t1", "p1"),
+                vec![turn_ends("t1", "completed")],
+            ]),
+        ),
+        on(
+            "turn/start",
+            lines(vec![turn_begins("t1"), vec![command_approval(0, "t1")]]),
+        ),
+    ];
+    let (mut live, _cli) = started(&fake, rules).await;
+    live.prompt("go").await.unwrap();
+    until_request(&mut live).await;
+    live.add_prompt("p1", "one").await.unwrap();
+    // The marker follows Codex's answer to the steer: nothing else came of it.
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Quota { .. })
+    ));
+    live.answer("c0", option("accept")).await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            closed("c0", RequestOutcome::Answered, Some("Allow once")),
+            taken("p1", true),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_steer_leaves_a_switch_for_the_next_turn() {
+    // The next turn is the core's, or one the adapter opens for a message.
+    for added in [false, true] {
+        let fake = Fake::new();
+        let rules = vec![
+            on_message(
+                "turn/steer",
+                "p1",
+                lines(vec![
+                    vec![steer_accepted("t1")],
+                    message_read("t1", "p1"),
+                    vec![turn_ends("t1", "completed")],
+                ]),
+            ),
+            on("turn/start", turn_begins("t1")),
+        ];
+        let (mut live, cli) = started(&fake, rules).await;
+        live.prompt("go").await.unwrap();
+        assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+        live.set_mode("read-only").await.unwrap();
+        live.set_model("gpt-5.6-luna").await.unwrap();
+        live.add_prompt("p1", "one").await.unwrap();
+        turn(&mut live).await;
+        if added {
+            live.add_prompt("p2", "two").await.unwrap();
+        } else {
+            live.prompt("two").await.unwrap();
+        }
+        assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+
+        let steers = requests_of(&cli, "turn/steer");
+        assert_eq!(steers.len(), 1);
+        let starts = turn_starts(&cli);
+        assert_eq!(starts.len(), 2);
+        for key in ["approvalPolicy", "sandboxPolicy", "model"] {
+            assert!(steers[0].get(key).is_none(), "{key}");
+            assert!(starts[0].get(key).is_none(), "{key}");
+        }
+        assert_eq!(starts[1]["approvalPolicy"], "on-request");
+        assert_eq!(
+            starts[1]["sandboxPolicy"],
+            json!({"type": "readOnly", "networkAccess": false})
+        );
+        assert_eq!(starts[1]["model"], "gpt-5.6-luna");
+    }
+}
+
+#[tokio::test]
+async fn live_send_now_is_not_supported() {
+    let fake = Fake::new();
+    let (mut live, _cli) = started(&fake, vec![]).await;
+    assert!(!live.can_send_now());
+    assert!(matches!(
+        live.send_now(false).await,
+        Err(DriverError::Rejected(_))
+    ));
+}
+
+#[tokio::test]
+async fn live_add_prompt_after_the_answer() {
+    let fake = Fake::new();
+    let rules = vec![
+        on_message(
+            "turn/steer",
+            "p1",
+            lines(vec![
+                vec![steer_accepted("t1")],
+                message_read("t1", "p1"),
+                vec![
+                    answer_text("t1", "a2", "APPLE"),
+                    turn_ends("t1", "completed"),
+                ],
+            ]),
+        ),
+        on(
+            "turn/start",
+            lines(vec![turn_begins("t1"), vec![answer_text("t1", "a1", "Hi")]]),
+        ),
+    ];
+    let (mut live, cli) = started(&fake, rules).await;
+    live.prompt("go").await.unwrap();
+    until(&mut live, |e| matches!(e, SessionEvent::Text { .. })).await;
+    live.add_prompt("p1", "one").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            taken("p1", true),
+            SessionEvent::Text {
+                message_id: "a2".to_string(),
+                delta: "APPLE".to_string()
+            },
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+    all_written(&mut live, &cli).await;
+    assert_eq!(message_ids(&cli, "turn/steer"), vec!["p1"]);
+    assert_eq!(turn_starts(&cli).len(), 1);
+}
+
+#[tokio::test]
+async fn live_accepted_but_never_read() {
+    let end = || turn_ends("t1", "completed");
+    let drop = dropped("p1", Some(ENDED_UNREAD));
+    let done = SessionEvent::TurnEnded(TurnEnd::Done);
+    // The answer may also come after the end of the turn, and so does the event then.
+    for (steered, expected) in [
+        (
+            vec![steer_accepted("t1"), end()],
+            [drop.clone(), done.clone()],
+        ),
+        (vec![end(), steer_accepted("t1")], [done, drop]),
+    ] {
+        let fake = Fake::new();
+        let rules = vec![
+            on_message("turn/steer", "p1", steered),
+            on("turn/start", turn_begins("t1")),
+        ];
+        let (mut live, cli) = started(&fake, rules).await;
+        live.prompt("go").await.unwrap();
+        assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+        live.add_prompt("p1", "one").await.unwrap();
+        for event in expected {
+            assert_eq!(live.next_event().await, Some(event));
+        }
+        all_written(&mut live, &cli).await;
+        assert_eq!(message_ids(&cli, "turn/steer"), vec!["p1"]);
+        assert_eq!(turn_starts(&cli).len(), 1);
+    }
+}
