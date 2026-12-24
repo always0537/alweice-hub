@@ -299,7 +299,7 @@ export class Aborted extends Error {}
 export function putByXhr(
   m: MachineId,
   path: string,
-  body: File | string | null,
+  body: Blob | string | null,
   {
     onProgress,
     idleMs,
@@ -1009,9 +1009,19 @@ export async function createSession(
   return (await res.json()) as Session
 }
 
-/** Sends a prompt (while a turn runs the agent reads it after its step); answers its queue id. */
-export async function sendPrompt(id: string, text: string, m: MachineId = 'local'): Promise<string> {
-  const res = await request('POST', sessionPath(id, 'prompts'), { text }, TIMEOUT_MS, { machine: m })
+/**
+ * Sends a prompt (while a turn runs the agent reads it after its step); answers its queue id. With
+ * `pictures`, the ids of uploaded ones (PRD-51), `text` may be empty; one the core no longer has is
+ * a 409 `PICTURE_GONE`.
+ */
+export async function sendPrompt(
+  id: string,
+  text: string,
+  m: MachineId = 'local',
+  pictures: string[] = [],
+): Promise<string> {
+  const body = pictures.length > 0 ? { text, pictures } : { text }
+  const res = await request('POST', sessionPath(id, 'prompts'), body, TIMEOUT_MS, { machine: m })
   return ((await res.json()) as { queueId: string }).queueId
 }
 

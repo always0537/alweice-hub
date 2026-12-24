@@ -447,7 +447,8 @@ describe('the hooks for other windows (V19)', () => {
       carried = new Carried()
       carried.setData(type, '')
       carried.dropEffect = 'copy'
-      for (const el of [all('chat-input')[0]!, editor]) {
+      // Files over the message being written are the conversation's to take (PRD-51).
+      for (const el of type === 'Files' ? [editor] : [all('chat-input')[0]!, editor]) {
         const e = new MouseEvent('dragover', { bubbles: true, cancelable: true, composed: true })
         Object.defineProperty(e, 'dataTransfer', { value: carried })
         el.dispatchEvent(e)
