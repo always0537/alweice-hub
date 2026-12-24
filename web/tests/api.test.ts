@@ -375,6 +375,20 @@ describe('session calls', () => {
     expect(post).toMatchObject({ method: 'POST', path: '/api/sessions/import' })
     expect(post.headers['Content-Type']).toBe('application/json')
     expect(JSON.parse(post.body!)).toEqual({ agentId: 'A1', agentSessionId: 'abc', cwd: '/w' })
+
+    // With the conversation whose agent the core can ask.
+    answer('GET /api/agents/A1/existing-sessions?cwd=%2Fw&session=S1', {
+      status: 200,
+      body: { sessions: found },
+    })
+    expect(await listExisting('A1', '/w', 'local', 'S1')).toEqual(found)
+    await importSession('A1', 'abc', '/w', 'local', 'S1')
+    expect(JSON.parse(calls.at(-1)!.body!)).toEqual({
+      agentId: 'A1',
+      agentSessionId: 'abc',
+      cwd: '/w',
+      session: 'S1',
+    })
   })
 
   it('listRecentFolders reads the paths', async () => {
