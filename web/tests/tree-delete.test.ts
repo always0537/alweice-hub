@@ -154,7 +154,7 @@ describe('a disk without a trash (V14)', () => {
   it('asks about those, deletes them forever if told, and tells both rounds as one', async () => {
     await deleteThree()
     const dialog = byTest('forever-confirm')
-    expect(dialog.get('h2').text()).toBe("Can't move this to the trash here. Delete it forever?")
+    expect(dialog.get('h2').text()).toBe("Can't move this to the trash here. Delete it permanently?")
     expect(dialog.findAll('li').map((l) => l.text())).toEqual(['b.txt'])
     expect(byTest('forever-cancel').text()).toBe('Cancel')
     await byTest('forever-delete').trigger('click')

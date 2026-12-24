@@ -512,7 +512,7 @@ export const texts = {
   lockTrash: 'Use Recently deleted to manage the trash.',
   lockRoot: "Drives and your home folder can't be changed.",
   /** Asked when an item can't go to the trash: the dialog's title. */
-  noTrashAsk: "Can't move this to the trash here. Delete it forever?",
+  noTrashAsk: "Can't move this to the trash here. Delete it permanently?",
   pasteTooMany: (n: number) => `Select at most ${n} items to paste.`,
   // Cut, copy and paste in the tree (PRD-38 S6b); Copy is `copy`.
   cut: 'Cut',
@@ -536,7 +536,7 @@ export const texts = {
   /** Asked when a cut item's machine has no trash for it: the dialog's title. */
   noTrashTitle: (machine: string) => `${machine} can't keep these in the trash.`,
   afterCopying: 'After copying:',
-  deleteOriginalsForever: 'Delete originals forever',
+  deleteOriginalsForever: 'Delete originals permanently',
   keepOriginals: 'Keep originals',
   /** An item the panel could not change because the machine did not answer. */
   cantReachShort: "Can't reach this machine.",
@@ -600,15 +600,15 @@ export const texts = {
   deletedAt: (time: string) => `Deleted ${time}`,
   replacedAt: (time: string) => `Replaced ${time}`,
   restore: 'Restore',
-  deleteForever: 'Delete forever',
+  deleteForever: 'Delete permanently',
   emptyTrash: 'Empty trash',
   /** A trash item whose size the core does not know. */
   sizeUnknown: '…',
   trashEmpty: 'The trash is empty.',
   trashUnreadable: "Can't load the trash.",
-  deleteForeverAsk: (name: string) => `Delete ${name} forever? This can't be undone.`,
+  deleteForeverAsk: (name: string) => `Delete ${name} permanently? This can't be undone.`,
   emptyTrashAsk: (n: number) =>
-    `Empty the trash? ${counted(n, 'item', 'items')} will be deleted forever.`,
+    `Empty the trash? ${counted(n, 'item', 'items')} will be permanently deleted.`,
   fileSize: (n: number) =>
     n < 1024
       ? `${n} B`

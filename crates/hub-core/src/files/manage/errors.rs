@@ -71,7 +71,7 @@ impl ItemError {
     pub(crate) fn no_trash() -> ItemError {
         ItemError::new(
             ItemCode::NoTrash,
-            "Can't move this to the trash here. Delete it forever?",
+            "Can't move this to the trash here. Delete it permanently?",
         )
     }
 
