@@ -56,7 +56,7 @@ use crate::machines::relay::Relay;
 use crate::machines::{self, Machines};
 use crate::passkey::{self, Challenges};
 use crate::pictures::{self, RenderHtml};
-use crate::plugins;
+use crate::plugins::{self, service::Plugins};
 use crate::push::{self, Push};
 use crate::quotas::{self, QuotaSettings, ReadOverride};
 #[cfg(feature = "test-hooks")]
@@ -195,6 +195,14 @@ pub struct TestHooks {
     /// run the core in-process.
     #[cfg(feature = "test-hooks")]
     pub sign_in_keep: Option<Duration>,
+    /// How long a job of the plugins may take; `None` is 5 minutes. Only for tests that run the
+    /// core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub plugin_job_limit: Option<Duration>,
+    /// How long a failed one is kept; `None` is 10 minutes. Only for tests that run the core
+    /// in-process.
+    #[cfg(feature = "test-hooks")]
+    pub plugin_job_keep: Option<Duration>,
     /// `HUB_TEST_PICTURE_SAVE_FAIL=1`: `render_html` fails every time it saves a copy.
     #[cfg(feature = "test-hooks")]
     pub picture_save_fail: bool,
@@ -369,6 +377,24 @@ impl TestHooks {
         sign_ins::KEEP
     }
 
+    /// How long a job of the plugins may take.
+    fn plugin_job_limit(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(limit) = self.plugin_job_limit {
+            return limit;
+        }
+        plugins::service::LIMIT
+    }
+
+    /// How long a failed job of the plugins is kept.
+    fn plugin_job_keep(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(keep) = self.plugin_job_keep {
+            return keep;
+        }
+        plugins::service::KEEP
+    }
+
     /// What every quota read goes through instead of the agent's reader
     /// (`HUB_TEST_QUOTA_SCRIPT`).
     fn quota_reader(&self) -> Option<ReadOverride> {
@@ -478,13 +504,19 @@ impl Db {
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
     {
-        let db = self.0.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut conn = db.lock().unwrap_or_else(|p| p.into_inner());
-            f(&mut conn).map_err(|e| e.to_string())
-        })
-        .await
-        .map_err(|e| e.to_string())?
+        let db = self.clone();
+        tokio::task::spawn_blocking(move || db.call_blocking(f))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+
+    /// [`Db::call`] on a thread that may block.
+    pub(crate) fn call_blocking<T>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
+    ) -> Result<T, String> {
+        let mut conn = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        f(&mut conn).map_err(|e| e.to_string())
     }
 }
 
@@ -539,6 +571,8 @@ pub struct AppState {
     pub(crate) files: Files,
     /// The sign-ins to the agents' accounts (PRD-45).
     pub(crate) sign_ins: SignIns,
+    /// The plugin marketplaces and the jobs that change them (PRD-53).
+    pub(crate) plugins: Plugins,
 }
 
 impl AppState {
@@ -680,6 +714,7 @@ pub struct RunningServer {
     queue: Transfers,
     relay: Relay,
     sign_ins: SignIns,
+    plugins: Plugins,
     task: JoinHandle<io::Result<()>>,
 }
 
@@ -856,9 +891,9 @@ impl RunningServer {
         self.queue.notify_stuck(&id.to_string()).await;
     }
 
-    /// Stops accepting, closes the event sockets and the machines' forwards, ends the sign-ins,
-    /// lets open requests finish and the sockets close (up to a few seconds) and returns. The live
-    /// sessions are not ended here: see [`Sessions::shutdown`].
+    /// Stops accepting, closes the event sockets and the machines' forwards, ends the sign-ins and the
+    /// job of the plugins, lets open requests finish and the sockets close (up to a few seconds)
+    /// and returns. The live sessions are not ended here: see [`Sessions::shutdown`].
     pub async fn stop(mut self) -> io::Result<()> {
         // First: an engine must write nothing once another core may run on the same data.
         self.queue.stop_all();
@@ -875,12 +910,13 @@ impl RunningServer {
             // Err: every socket and the server are gone already.
             let _ = sockets.wait_for(|open| *open == 0).await;
         });
-        let (served, _, ()) = tokio::join!(
+        let (served, _, (), ()) = tokio::join!(
             tokio::time::timeout(STOP_GRACE, &mut self.task),
             sockets_closed,
             // Waited for, as the caller may drop the runtime next: their CLIs must be gone by
             // then.
-            self.sign_ins.shutdown()
+            self.sign_ins.shutdown(),
+            self.plugins.shutdown()
         );
         match served {
             Ok(Ok(result)) => result,
@@ -1079,6 +1115,25 @@ pub async fn serve(
             },
         )
     };
+    let plugins = {
+        // Weak, as for the machines: the bus must not outlive the server for this.
+        let bus = Arc::downgrade(&sessions);
+        Plugins::start(plugins::service::Settings {
+            data_dir: config.data_dir.clone(),
+            db: db.clone(),
+            clock: config.clock.clone(),
+            log: log.clone(),
+            git: config.hooks.git(),
+            limit: config.hooks.plugin_job_limit(),
+            keep: config.hooks.plugin_job_keep(),
+            publish: Arc::new(move |kind: &str, data: serde_json::Value| {
+                if let Some(sessions) = bus.upgrade() {
+                    sessions.publish(kind, None, data);
+                }
+            }),
+        })
+        .await
+    };
     // The engine reaches this machine through the state it is part of, so it is made with it.
     let state = Arc::new_cyclic(|weak: &Weak<AppState>| {
         let probe = Arc::new(MachineProbe {
@@ -1145,6 +1200,7 @@ pub async fn serve(
             updates: Updates::new(plan.clone()),
             files,
             sign_ins: sign_ins.clone(),
+            plugins: plugins.clone(),
         }
     });
     #[cfg(feature = "test-hooks")]
@@ -1202,6 +1258,7 @@ pub async fn serve(
         transfers,
         relay,
         sign_ins,
+        plugins,
         task,
     })
 }

@@ -1,0 +1,494 @@
+//! The jobs that change the marketplaces (PRD-53): one at a time, in the order they were asked
+//! for, each with a time limit. Two at once could change the same folder, or the same agent.
+//!
+//! The jobs are in memory only: after a restart what is true is what is on the disk and in the
+//! agents. A failed one is kept for a while so that every open web page can say why.
+//!
+//! The events say only that something changed ([`EVENT`]): the CLI's token hears them too, and
+//! only a browser may know which plugins there are.
+
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use hub_agent::quota::mask;
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
+use tokio::task::JoinSet;
+use tokio::time::Instant;
+
+use super::address::Address;
+use super::{marketplaces, package};
+use crate::clock::Clock;
+use crate::files::manage::place::children;
+use crate::files::trash::remove_item;
+use crate::log::Log;
+use crate::server::Db;
+use crate::store;
+
+/// How long one job may take, from when it starts to run.
+pub(crate) const LIMIT: Duration = Duration::from_secs(5 * 60);
+
+/// How long a failed job is kept.
+pub(crate) const KEEP: Duration = Duration::from_secs(10 * 60);
+
+/// Sent at every change of a job, with `{"done":true}` when one ended.
+pub(crate) const EVENT: &str = "plugins.changed";
+
+/// Sends an event of a kind with its data. Must not block.
+pub(crate) type Publish = Arc<dyn Fn(&str, Value) + Send + Sync>;
+
+pub(crate) struct Settings {
+    pub data_dir: PathBuf,
+    pub db: Db,
+    pub clock: Arc<dyn Clock>,
+    pub log: Log,
+    /// `None` when this machine has none.
+    pub git: Option<PathBuf>,
+    /// [`LIMIT`] but in tests.
+    pub limit: Duration,
+    /// [`KEEP`] but in tests.
+    pub keep: Duration,
+    pub publish: Publish,
+}
+
+/// Why a request was turned away; no job was made.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    AlreadyAdded,
+    NoGit,
+    /// The core is stopping.
+    Stopping,
+    /// For the log.
+    Internal(String),
+}
+
+/// Why a job failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Failure {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl Failure {
+    /// `message` may come from outside: it is masked here.
+    pub(super) fn new(code: &'static str, message: &str) -> Failure {
+        Failure {
+            code,
+            message: mask(message),
+        }
+    }
+
+    fn timed_out() -> Failure {
+        Failure::new("TIMED_OUT", "This took too long.")
+    }
+
+    fn internal() -> Failure {
+        Failure::new("INTERNAL", "Something went wrong; see logs/core.log.")
+    }
+}
+
+/// What a job does.
+#[derive(Clone)]
+pub(super) enum Task {
+    Add(Address),
+}
+
+impl Task {
+    fn kind(&self) -> &'static str {
+        match self {
+            Task::Add(_) => "add_marketplace",
+        }
+    }
+
+    /// What it is about: of two unfinished jobs of one kind about the same, one is enough.
+    fn target(&self) -> &str {
+        match self {
+            Task::Add(address) => &address.key,
+        }
+    }
+}
+
+enum State {
+    Waiting,
+    Running,
+    Failed { why: Failure, at: Instant },
+}
+
+struct Job {
+    id: String,
+    task: Task,
+    state: State,
+}
+
+impl Job {
+    fn view(&self) -> Value {
+        let (state, step, error) = match &self.state {
+            State::Waiting => ("waiting", None, None),
+            State::Running => ("running", Some("downloading"), None),
+            State::Failed { why, .. } => ("failed", None, Some(why)),
+        };
+        let url = match &self.task {
+            Task::Add(address) => Some(&address.url),
+        };
+        json!({
+            "id": self.id,
+            "kind": self.task.kind(),
+            "plugin": null,
+            "marketplace": null,
+            "agent": null,
+            "url": url,
+            "state": state,
+            "step": step,
+            "error": error,
+            "failures": [],
+        })
+    }
+
+    fn is_over(&self) -> bool {
+        matches!(self.state, State::Failed { .. })
+    }
+}
+
+#[derive(Default)]
+struct Held {
+    /// In the order they were asked for; one that worked is gone.
+    jobs: Vec<Job>,
+    /// The task of the running job, and those not seen ending yet.
+    tasks: JoinSet<()>,
+    stopping: bool,
+}
+
+impl Held {
+    fn drop_old(&mut self, keep: Duration) {
+        self.jobs.retain(|job| match job.state {
+            State::Failed { at, .. } => at.elapsed() < keep,
+            State::Waiting | State::Running => true,
+        });
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Plugins(pub(super) Arc<Inner>);
+
+pub(super) struct Inner {
+    pub settings: Settings,
+    held: Mutex<Held>,
+    /// Held by a job's work on files, in the blocking thread that does it: such work goes on
+    /// when its job is dropped, and nothing else may start before it has ended.
+    busy: Arc<tokio::sync::Mutex<()>>,
+    /// Written while a folder of [`Inner::marketplaces`] or the store changes, read while one
+    /// is read: Windows cannot move a folder someone reads in.
+    shelf: Arc<RwLock<()>>,
+}
+
+impl Plugins {
+    /// Cleans up what a core that stopped half way left, too. Before anything uses the folders.
+    pub(crate) async fn start(settings: Settings) -> Plugins {
+        let plugins = Plugins(Arc::new(Inner {
+            settings,
+            held: Mutex::default(),
+            busy: Arc::default(),
+            shelf: Arc::default(),
+        }));
+        let inner = plugins.0.clone();
+        let cleaned = tokio::task::spawn_blocking(move || inner.clean_up()).await;
+        if let Err(e) = cleaned.map_err(|e| e.to_string()).flatten() {
+            let log = &plugins.0.settings.log;
+            log.error(&format!("Couldn't clean up the plugins' folders: {e}"));
+        }
+        plugins
+    }
+
+    /// Every job not finished, and the ones that failed not long ago.
+    pub(crate) fn jobs(&self) -> Vec<Value> {
+        let mut held = self.0.lock();
+        held.drop_old(self.0.settings.keep);
+        held.jobs.iter().map(Job::view).collect()
+    }
+
+    /// Starts adding the marketplace at `address`; the id of the job.
+    pub(crate) async fn add(&self, address: Address) -> Result<String, Refused> {
+        let key = address.key.clone();
+        let there = self
+            .0
+            .settings
+            .db
+            .call(move |c| marketplaces::has_key(c, &key))
+            .await
+            .map_err(Refused::Internal)?;
+        if there {
+            return Err(Refused::AlreadyAdded);
+        }
+        if self.0.settings.git.is_none() {
+            return Err(Refused::NoGit);
+        }
+        self.enqueue(Task::Add(address))
+    }
+
+    /// The id of the new job, or of the one that is about to do the same.
+    fn enqueue(&self, task: Task) -> Result<String, Refused> {
+        let inner = &self.0;
+        let id = {
+            let mut held = inner.lock();
+            if held.stopping {
+                return Err(Refused::Stopping);
+            }
+            let is_same = |job: &&Job| job.task.target() == task.target();
+            let last = held.jobs.iter().rfind(|job| is_same(job) && !job.is_over());
+            if let Some(job) = last
+                && job.task.kind() == task.kind()
+            {
+                return Ok(job.id.clone());
+            }
+            held.jobs
+                .retain(|job| !(job.is_over() && job.task.target() == task.target()));
+            let id = ulid::Ulid::new().to_string();
+            held.jobs.push(Job {
+                id: id.clone(),
+                task,
+                state: State::Waiting,
+            });
+            inner.start_next(&mut held);
+            id
+        };
+        inner.publish(false);
+        Ok(id)
+    }
+
+    /// The core stops: drops the job that runs, and returns once its processes have been ended
+    /// and nothing changes the folders any more.
+    pub(crate) async fn shutdown(&self) {
+        let mut tasks = {
+            let mut held = self.0.lock();
+            held.stopping = true;
+            std::mem::take(&mut held.tasks)
+        };
+        tasks.shutdown().await;
+        drop(self.0.busy.lock().await);
+        drop(self.0.shelf.write().await);
+    }
+}
+
+impl Inner {
+    fn lock(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn publish(&self, done: bool) {
+        (self.settings.publish)(EVENT, json!({ "done": done }));
+    }
+
+    fn root(&self) -> PathBuf {
+        self.settings.data_dir.join("plugins")
+    }
+
+    /// Where jobs put what is not finished, each in a folder of its own.
+    pub fn work(&self) -> PathBuf {
+        self.root().join("work")
+    }
+
+    /// The downloaded marketplaces, each in a folder named after its id.
+    pub fn marketplaces(&self) -> PathBuf {
+        self.root().join("marketplaces")
+    }
+
+    /// The Hub's own marketplace, which the agents install from.
+    pub fn store(&self) -> PathBuf {
+        self.root().join("store")
+    }
+
+    /// Whether a job started. Only one runs at a time.
+    fn start_next(self: &Arc<Self>, held: &mut Held) -> bool {
+        let is_running = |job: &Job| matches!(job.state, State::Running);
+        if held.stopping || held.jobs.iter().any(is_running) {
+            return false;
+        }
+        let is_waiting = |job: &&mut Job| matches!(job.state, State::Waiting);
+        let Some(job) = held.jobs.iter_mut().find(is_waiting) else {
+            return false;
+        };
+        job.state = State::Running;
+        while held.tasks.try_join_next().is_some() {}
+        held.tasks
+            .spawn(run_one(self.clone(), job.id.clone(), job.task.clone()));
+        true
+    }
+
+    /// Runs `f`, which works on files, on a blocking thread. It goes on when the future is
+    /// dropped, and [`Inner::busy`] is held until it has ended.
+    pub async fn blocking<T: Send + 'static>(
+        &self,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, Failure> {
+        let busy = self.busy.clone().lock_owned().await;
+        let done = tokio::task::spawn_blocking(move || {
+            let _busy = busy;
+            f()
+        });
+        done.await.map_err(|e| self.internal(e))
+    }
+
+    /// For [`Inner::blocking`] work that changes a marketplace's folder or the store: `f` takes
+    /// it along.
+    pub async fn write_shelf(&self) -> OwnedRwLockWriteGuard<()> {
+        self.shelf.clone().write_owned().await
+    }
+
+    /// Logs what went wrong, for the user to find there.
+    pub fn internal(&self, e: impl std::fmt::Display) -> Failure {
+        self.settings.log.error(&format!("plugins: {e}"));
+        Failure::internal()
+    }
+
+    /// Blocks.
+    fn clean_up(&self) -> Result<(), String> {
+        let (ids, hub_id) = self.settings.db.call_blocking(|c| {
+            let ids = marketplaces::ids(c)?;
+            Ok((ids, store::hub_id(c)?))
+        })?;
+        for left in children(&self.work()).unwrap_or_default() {
+            let _ = remove_item(&self.work().join(left));
+        }
+        for folder in children(&self.marketplaces()).unwrap_or_default() {
+            if !ids.iter().any(|id| folder == id.as_str()) {
+                let _ = remove_item(&self.marketplaces().join(folder));
+            }
+        }
+        let hub_id = hub_id.ok_or("this Hub has no id")?;
+        package::sweep(&self.store());
+        package::rebuild_index(&self.store(), &market_name(&hub_id))
+    }
+}
+
+/// What the agents know the store as.
+fn market_name(hub_id: &str) -> String {
+    let end = &hub_id[hub_id.len().saturating_sub(6)..];
+    format!("alweice-hub-{}", end.to_lowercase())
+}
+
+/// Ends its job when dropped, so that a job that panics does not keep the others waiting.
+struct Turn {
+    inner: Arc<Inner>,
+    id: String,
+    result: Result<(), Failure>,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let started = {
+            let mut held = self.inner.lock();
+            if held.stopping {
+                return;
+            }
+            let Some(at) = held.jobs.iter().position(|job| job.id == self.id) else {
+                return;
+            };
+            let log = &self.inner.settings.log;
+            let what = format!("plugin job {} {}", self.id, held.jobs[at].task.kind());
+            match std::mem::replace(&mut self.result, Ok(())) {
+                Ok(()) => {
+                    log.info(&format!("{what} done"));
+                    held.jobs.remove(at);
+                }
+                Err(why) => {
+                    // Not the message: git's can name the address.
+                    log.info(&format!("{what} failed: {}", why.code));
+                    let at_now = Instant::now();
+                    held.jobs[at].state = State::Failed { why, at: at_now };
+                }
+            }
+            self.inner.start_next(&mut held)
+        };
+        self.inner.publish(true);
+        if started {
+            self.inner.publish(false);
+        }
+    }
+}
+
+/// What a job's work gets.
+pub(super) struct Run {
+    pub inner: Arc<Inner>,
+    /// A new empty folder, deleted after the job.
+    pub work: PathBuf,
+    /// Set in the blocking work that makes the job's change, once it is made: a job whose time
+    /// is up right then has worked all the same.
+    pub changed: Arc<AtomicBool>,
+}
+
+async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
+    let work = inner.work().join(&id);
+    let mut turn = Turn {
+        inner: inner.clone(),
+        id,
+        result: Err(Failure::internal()),
+    };
+    let run = Run {
+        inner: inner.clone(),
+        work: work.clone(),
+        changed: Arc::default(),
+    };
+    let changed = run.changed.clone();
+    let result = tokio::time::timeout(inner.settings.limit, async {
+        let work = run.work.clone();
+        let made = inner.blocking(move || fs::create_dir_all(work)).await?;
+        made.map_err(|e| inner.internal(e))?;
+        match task {
+            Task::Add(address) => marketplaces::add(&run, &address).await,
+        }
+    })
+    .await;
+    turn.result = match result {
+        Ok(result) => result,
+        Err(_) => {
+            drop(inner.busy.lock().await);
+            if changed.load(Ordering::SeqCst) {
+                Ok(())
+            } else {
+                Err(Failure::timed_out())
+            }
+        }
+    };
+    // What cannot be deleted is left for the next start.
+    let _ = inner.blocking(move || remove_folder(&work)).await;
+}
+
+/// How often something is tried that Windows refuses while a program looks at a file: one just
+/// ended, or a virus scanner at files just written.
+const TRIES: u32 = 20;
+const TRY_AGAIN: Duration = Duration::from_millis(100);
+
+/// Blocks.
+fn patiently(mut f: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    for _ in 1..TRIES {
+        match f() {
+            Err(e)
+                if e.kind() == ErrorKind::PermissionDenied
+                    || e.kind() == ErrorKind::DirectoryNotEmpty
+                    || hub_platform::is_file_in_use(&e) =>
+            {
+                std::thread::sleep(TRY_AGAIN);
+            }
+            result => return result,
+        }
+    }
+    f()
+}
+
+/// Deletes the folder `path`; one that is not there is fine. Blocks.
+pub(super) fn remove_folder(path: &Path) -> io::Result<()> {
+    patiently(|| match remove_item(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        result => result,
+    })
+}
+
+/// Moves a folder to a name that is free. Blocks.
+pub(super) fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
+    patiently(|| hub_platform::rename_no_replace(from, to))
+}

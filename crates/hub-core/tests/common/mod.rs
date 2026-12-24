@@ -7,6 +7,8 @@ pub mod live;
 #[cfg(feature = "test-hooks")]
 pub mod machines;
 #[cfg(feature = "test-hooks")]
+pub mod plugins;
+#[cfg(feature = "test-hooks")]
 pub mod push;
 pub mod quota;
 #[cfg(feature = "test-hooks")]
@@ -209,6 +211,12 @@ pub struct TestCore {
     /// `TestHooks::sign_in_keep` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub sign_in_keep: Option<Duration>,
+    /// `TestHooks::plugin_job_limit` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub plugin_job_limit: Option<Duration>,
+    /// `TestHooks::plugin_job_keep` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub plugin_job_keep: Option<Duration>,
     /// `TestHooks::picture_save_fail` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub picture_save_fail: bool,
@@ -293,6 +301,8 @@ impl TestCore {
             quota_starts: None,
             sign_in_limit: None,
             sign_in_keep: None,
+            plugin_job_limit: None,
+            plugin_job_keep: None,
             picture_save_fail: false,
             lock_idle_secs: None,
             ssh_config: None,
@@ -369,6 +379,8 @@ impl TestCore {
             quota_starts: self.quota_starts.clone(),
             sign_in_limit: self.sign_in_limit,
             sign_in_keep: self.sign_in_keep,
+            plugin_job_limit: self.plugin_job_limit,
+            plugin_job_keep: self.plugin_job_keep,
             picture_save_fail: self.picture_save_fail,
             lock_idle_secs: self.lock_idle_secs,
             ssh_config: self.ssh_config.clone(),

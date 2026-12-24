@@ -11,4 +11,6 @@ mod folder;
 pub mod git;
 pub mod inspect;
 pub mod market;
+mod marketplaces;
 pub mod package;
+pub(crate) mod service;
