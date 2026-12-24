@@ -137,7 +137,6 @@ fn check_user(user: &str) -> Result<(), AddressError> {
     Ok(())
 }
 
-/// `host` in lower case.
 fn host_name(host: &str) -> Result<String, AddressError> {
     let ok = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
     if host.is_empty() || host.starts_with(['-', '.']) || !host.chars().all(ok) {

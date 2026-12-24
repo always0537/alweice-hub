@@ -275,7 +275,6 @@ fn find_skills(folder: &Folder, entry: &Entry, fields: &Fields) -> Result<Vec<Sk
     Ok(found)
 }
 
-/// One path or a list of them.
 fn path_list(value: &Value) -> Option<Vec<&str>> {
     match value {
         Value::Array(items) => items.iter().map(Value::as_str).collect(),

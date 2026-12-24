@@ -60,7 +60,6 @@ pub struct Installed {
     /// `None` when the plugin has none of its own.
     pub version: Option<String>,
     pub description: Option<String>,
-    /// How many skills it has.
     pub skills: usize,
     /// Each MCP server's settings by its name.
     pub mcp: BTreeMap<String, Value>,
@@ -362,8 +361,8 @@ fn read_installed(dir: &Path) -> Option<Installed> {
             .unwrap_or_default()
     };
     let manifest = json(MANIFEST);
-    let mcp = match json(MCP_FILE)["mcpServers"].take() {
-        Value::Object(servers) => servers.into_iter().collect(),
+    let mcp = match json(MCP_FILE).get_mut("mcpServers").map(Value::take) {
+        Some(Value::Object(servers)) => servers.into_iter().collect(),
         _ => BTreeMap::new(),
     };
     let texts: Vec<Vec<u8>> = children(&dir.join("skills"))

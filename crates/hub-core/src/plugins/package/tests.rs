@@ -461,6 +461,21 @@ fn lists_what_is_in_the_store() {
 }
 
 #[test]
+fn a_damaged_plugin_is_still_listed() {
+    let fixture = Fixture::new(&["skills/a/SKILL.md"]);
+    fixture.pack("demo").unwrap();
+    for broken in ["{", "[]", "1", "{}", r#"{"mcpServers":1}"#] {
+        write(&fixture.store(), "plugins/demo/.mcp.json", broken);
+        write(
+            &fixture.store(),
+            "plugins/demo/.claude-plugin/plugin.json",
+            broken,
+        );
+        assert_eq!(fixture.installed(), ["demo"], "{broken}");
+    }
+}
+
+#[test]
 fn the_index_follows_the_folders() {
     let fixture = Fixture::new(&["skills/a/SKILL.md"]);
     let store = fixture.store();
