@@ -1,6 +1,8 @@
 //! A Claude session file turned into the items of a conversation. The record format has no
 //! documentation; this follows the official Claude Agent SDK (Python), which reads the same
-//! files.
+//! files. Where the Hub shows more or less than the SDK is said at [`transcript_items`] and
+//! [`build_conversation_chain`]: the conversation before a compaction, `/compact` itself, and
+//! what the user sent while a turn ran.
 
 use std::collections::{HashMap, HashSet};
 
@@ -250,6 +252,11 @@ fn is_compact_boundary(entry: &Value) -> bool {
 /// through its `logicalParentUuid`, back into the conversation before the compaction. The SDK
 /// stops there and keeps only the compaction summary; the Hub shows the whole conversation,
 /// from the first prompt to the last (and leaves the summary out, see [`transcript_items`]).
+///
+/// Another one: the leaf is a `user` or `assistant` entry, and the messages the user sent
+/// mid-turn that hang below it ([`mid_turn_text`]) are added after it. The SDK leaves out what
+/// follows the leaf, and every such message with it; without this one the agent read and never
+/// got to answer would be lost.
 fn build_conversation_chain(entries: &[Value]) -> Vec<usize> {
     if entries.is_empty() {
         return Vec::new();
@@ -329,7 +336,78 @@ fn build_conversation_chain(entries: &[Value]) -> Vec<usize> {
         cur = parent.and_then(|p| by_uuid.get(p));
     }
     chain.reverse();
-    recover_orphaned_parallel_tool_results(entries, &by_uuid, chain, &mut chain_seen)
+    let mut chain =
+        recover_orphaned_parallel_tool_results(entries, &by_uuid, chain, &mut chain_seen);
+    chain.extend(mid_turn_messages_below(entries, &by_uuid, leaf));
+    chain
+}
+
+/// The user's mid-turn messages between `leaf` and the last entry of the file that descends from
+/// it with no other `user` or `assistant` entry between, oldest first.
+fn mid_turn_messages_below(entries: &[Value], by_uuid: &ByUuid, leaf: usize) -> Vec<usize> {
+    for last in (0..entries.len()).rev() {
+        let mut below = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut cur = Some(last);
+        while let Some(i) = cur {
+            let entry = &entries[i];
+            if i == leaf {
+                below.reverse();
+                return below;
+            }
+            if matches!(type_of(entry), Some("user" | "assistant")) || !seen.insert(uuid_of(entry))
+            {
+                break;
+            }
+            if mid_turn_text(entry).is_some() {
+                below.push(i);
+            }
+            cur = non_empty_str(entry, "parentUuid").and_then(|p| by_uuid.get(p));
+        }
+    }
+    Vec::new()
+}
+
+/// The text of a message the user sent while a turn ran, which Claude Code writes as an
+/// `attachment` entry of type `queued_command` where the agent read it. `None` for any other
+/// entry, and for what else comes that way: a sub-agent's report (`isMeta`, its `origin` a
+/// `peer`), a notice of background work (`commandMode` `task-notification`), and text that is
+/// not the user's words ([`is_skipped_user_text`]).
+///
+/// The Hub's own rule (PRD-49): the SDK (0.2.205) shows no `attachment` entries. The fields are
+/// those of Claude Code 2.1.356's files.
+fn mid_turn_text(entry: &Value) -> Option<String> {
+    let attachment = entry.get("attachment")?;
+    let field = |key: &str| attachment.get(key).and_then(Value::as_str);
+    let from_user = match attachment.get("origin") {
+        None | Some(Value::Null) => true,
+        Some(origin) => origin.get("kind").and_then(Value::as_str) == Some("human"),
+    };
+    if type_of(entry) != Some("attachment")
+        || field("type") != Some("queued_command")
+        || field("commandMode") != Some("prompt")
+        || !from_user
+        || truthy(attachment.get("isMeta"))
+        || truthy(entry.get("isMeta"))
+        || truthy(entry.get("isSidechain"))
+        || truthy(entry.get("teamName"))
+    {
+        return None;
+    }
+    let texts: Vec<&str> = match attachment.get("prompt")? {
+        Value::String(text) => vec![text],
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|block| block_type(block) == Some("text"))
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .collect(),
+        _ => return None,
+    };
+    let kept: Vec<&str> = texts
+        .into_iter()
+        .filter(|text| !is_skipped_user_text(text))
+        .collect();
+    (!kept.is_empty()).then(|| kept.join("\n"))
 }
 
 /// The API `message.id` of an assistant entry.
@@ -710,6 +788,9 @@ fn push_assistant_entry(folder: &mut Folder, names: &mut HashMap<String, String>
 /// where the boundary is, before that entry (or at the end), as its trigger says (missing:
 /// automatic). An automatic one (`auto`, or a trigger not known) goes where its boundary is:
 /// after the user's message and before the answer, as live.
+///
+/// And (PRD-49): what the user sent while a turn ran ([`mid_turn_text`]) is a user item with
+/// `mid_turn`, where the agent read it.
 pub(super) fn transcript_items(content: &str) -> Vec<Item> {
     let entries = parse_transcript_entries(content);
     let mut folder = Folder::new();
@@ -728,6 +809,13 @@ pub(super) fn transcript_items(content: &str) -> Vec<Item> {
                 None => waiting = Some(Trigger::Auto),
                 Some(Trigger::Auto) => push_compaction(&mut folder, Trigger::Auto),
             }
+        }
+        if let Some(text) = mid_turn_text(entry) {
+            if let Some(trigger) = waiting.take() {
+                push_compaction(&mut folder, trigger);
+            }
+            folder.push_mid_turn_user(&text);
+            continue;
         }
         if !is_visible_message(entry) || truthy(entry.get("isCompactSummary")) {
             continue;
