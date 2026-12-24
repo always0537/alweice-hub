@@ -28,6 +28,9 @@ const ALLOW_FILE: bool = cfg!(any(test, feature = "test-hooks"));
 const RIGHTS: &str = "Please make sure you have the correct access rights";
 const NOT_READ: &str = "fatal: Could not read from remote repository.";
 
+/// What git says of `HEAD` in a repository without commits, which it does download.
+const NO_HEAD: &str = "ambiguous argument 'HEAD'";
+
 /// Downloads the repository at `url`, an [`super::address::Address::url`], into the new folder
 /// `dir`: one commit, `rev` or the newest of the default branch. Returns the commit's id, or why
 /// it failed, masked; `dir` can then be there half done.
@@ -56,7 +59,12 @@ pub async fn download(
     for cmd in download.commands() {
         run(cmd, LIMIT).await?;
     }
-    let head = run(download.command(dir, &["rev-parse", "HEAD"]), LIMIT).await?;
+    let head = run(download.command(dir, &["rev-parse", "HEAD"]), LIMIT)
+        .await
+        .map_err(|said| match said.contains(NO_HEAD) {
+            true => "This repository has no commits.".to_string(),
+            false => said,
+        })?;
     Ok(String::from_utf8_lossy(&head.stdout).trim().to_string())
 }
 
@@ -194,17 +202,22 @@ fn not_started(e: std::io::Error) -> String {
     mask(&format!("Couldn't run git: {e}"))
 }
 
-/// The line of git's errors that says what went wrong: the last one, or for ssh the last one
-/// before the advice that is the same for every reason.
+/// The line of git's errors that says what went wrong. When ssh could not read the repository
+/// that is the last one before the advice, which is the same for every reason; otherwise the
+/// first that git calls an error, as advice can follow it, or else the last one.
 fn why(stderr: &str) -> Option<&str> {
     let lines: Vec<&str> = stderr
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect();
-    let end = lines.iter().position(|line| line.starts_with(RIGHTS));
-    let said = &lines[..end.unwrap_or(lines.len())];
-    match said {
+    let is_error = |line: &&str| line.starts_with("error:") || line.starts_with("fatal:");
+    let end = lines
+        .iter()
+        .position(|line| line.starts_with(RIGHTS))
+        .or_else(|| Some(lines.iter().position(is_error)? + 1))
+        .unwrap_or(lines.len());
+    match &lines[..end] {
         [.., reason, last] if *last == NOT_READ => Some(reason),
         [.., last] => Some(last),
         [] => None,

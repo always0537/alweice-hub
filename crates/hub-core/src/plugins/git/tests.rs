@@ -276,6 +276,51 @@ async fn a_download_that_fails() {
     assert!(error.starts_with("Couldn't run git: "), "{error}");
 }
 
+#[tokio::test]
+async fn a_repo_without_commits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init(&repo);
+    let to = tmp.path().join("to");
+    let done = download(&git(), &url_of(&repo), None, &to, tmp.path()).await;
+    assert_eq!(done, Err("This repository has no commits.".to_string()));
+}
+
+#[tokio::test]
+async fn a_repo_with_a_name_that_cannot_be_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init(&repo);
+    let file = tmp.path().join("x");
+    fs::write(&file, "x").unwrap();
+    let blob = sh(&["-C", s(&repo), "hash-object", "-w", s(&file)]);
+    // Refused on every OS, as `a:b.txt` is on Windows.
+    let list = tmp.path().join("list");
+    fs::write(&list, format!("100644 blob {blob}\t.git\n")).unwrap();
+    let made = std::process::Command::new(git())
+        .args(["-C", s(&repo), "mktree"])
+        .stdin(fs::File::open(&list).unwrap())
+        .output()
+        .unwrap();
+    let tree = String::from_utf8(made.stdout).unwrap();
+    let commit = sh(&[
+        "-C",
+        s(&repo),
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit-tree",
+        tree.trim(),
+        "-m",
+        "x",
+    ]);
+    sh(&["-C", s(&repo), "update-ref", "refs/heads/main", &commit]);
+    let to = tmp.path().join("to");
+    let done = download(&git(), &url_of(&repo), None, &to, tmp.path()).await;
+    assert_eq!(done, Err("error: invalid path '.git'".to_string()));
+}
+
 #[test]
 fn the_line_that_says_why() {
     let rights =
@@ -304,6 +349,19 @@ fn the_line_that_says_why() {
         (
             "Cloning into 'x'...\nfatal: repository 'https://x/y.git/' not found\n\n".to_string(),
             Some("fatal: repository 'https://x/y.git/' not found"),
+        ),
+        (
+            "Cloning into 'x'...\nerror: invalid path 'a:b.txt'\n\
+             fatal: unable to checkout working tree\n\
+             warning: Clone succeeded, but checkout failed.\n\
+             You can inspect what was checked out with 'git status'\n\
+             and retry with 'git restore --source=HEAD :/'\n\n"
+                .to_string(),
+            Some("error: invalid path 'a:b.txt'"),
+        ),
+        (
+            "warning: one\nsomething else\n".to_string(),
+            Some("something else"),
         ),
         (rights.to_string(), None),
         (" \n\n".to_string(), None),
