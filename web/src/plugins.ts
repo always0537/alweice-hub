@@ -231,9 +231,13 @@ export function followPlugins(m: MachineId) {
     } catch (e) {
       if (stopped) return
       state.jobs = state.jobs.filter((job) => !ended.has(job.id))
-      if (state.list !== null) return
-      state.outdated = m !== 'local' && e instanceof ApiError && e.code === 'NOT_FOUND'
-      state.error = e instanceof ApiError ? e.message : texts.unreachable
+      // Whether the rest still go on is not known either. This comes to an end: a job found to
+      // have ended is let go of above when everything fails to be read once more.
+      if (state.jobs.some((job) => job.state !== 'failed')) wanted ??= 'jobs'
+      if (state.list === null) {
+        state.outdated = m !== 'local' && e instanceof ApiError && e.code === 'NOT_FOUND'
+        state.error = e instanceof ApiError ? e.message : texts.unreachable
+      }
     }
     ended = new Set()
   }

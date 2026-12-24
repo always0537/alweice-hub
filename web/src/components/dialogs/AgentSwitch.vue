@@ -53,13 +53,14 @@ function turn(on: boolean) {
 defineExpose({ agent: computed(() => agent.id), turn })
 
 const failure = computed(() => {
+  // Later than a job that failed. When it cannot be switched any more the note says why.
+  if (refused.value && canSwitch.value) return { why: refused.value.text, on: asked }
   const failed = job.value
   if (failed?.error) {
     const why = failed.failures[0]?.message ?? failureText(failed.error, context.machineName).text
     return { why, on: failed.kind === 'turn_on' }
   }
-  // Otherwise the note says why, now that the agent was asked again.
-  return refused.value && canSwitch.value ? { why: refused.value.text, on: null } : null
+  return null
 })
 </script>
 
@@ -82,7 +83,7 @@ const failure = computed(() => {
       v-if="failure"
       :text="texts.pluginChangeFailed(agent.name, failure.why)"
       :busy="busy"
-      :retry="canSwitch && !blocked ? () => turn(failure?.on ?? asked) : undefined"
+      :retry="canSwitch && !blocked ? () => turn(failure!.on) : undefined"
     />
   </li>
 </template>

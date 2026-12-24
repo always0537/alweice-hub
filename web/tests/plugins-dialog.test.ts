@@ -821,6 +821,19 @@ describe('changing plugins', () => {
       expect(install('jira').text()).toBe('Downloading…')
     })
 
+    it('and says why that was refused, not what failed before', async () => {
+      await openPlugins({
+        plugins: [plugin('jira')],
+        jobs: [failed('DOWNLOAD_FAILED', 'fatal: no', mine)],
+      })
+      answer(INSTALL, error(500, 'INTERNAL', 'the core said'))
+      await inside('jira', 'plugin-try-again')
+      expect(row('jira').findAll('[data-test=plugin-failure]')).toHaveLength(1)
+      expect(row('jira').get('[data-test=plugin-failure] p').text()).toBe('the core said')
+      await inside('jira', 'plugin-try-again')
+      expect(sent(INSTALL)).toHaveLength(2)
+    })
+
     it('not when it was installed and no agent failed', async () => {
       await openPlugins({ plugins: [installed('jira')], jobs: [failed('TIMED_OUT', '', mine)] })
       expect(row('jira').get('[data-test=plugin-failure]').text()).toBe(

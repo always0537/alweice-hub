@@ -35,8 +35,11 @@ const refreshing = computed(() => {
   if (job.value && isUnfinished(job.value)) return jobText(job.value)
   return refreshBusy.value ? texts.pluginJob.waiting : null
 })
-const refreshFailure = computed(() =>
-  job.value?.error ? failureText(job.value.error, context.machineName) : null,
+/** A refused request is later than the job that failed. */
+const refreshFailure = computed(
+  () =>
+    refreshRefused.value ??
+    (job.value?.error ? failureText(job.value.error, context.machineName) : null),
 )
 
 function refresh() {
@@ -103,13 +106,6 @@ async function remove() {
       v-if="refreshFailure"
       :text="refreshFailure.text"
       :detail="refreshFailure.detail"
-      :busy="refreshing !== null"
-      :retry="refresh"
-    />
-    <PluginFailure
-      v-else-if="refreshRefused"
-      :text="refreshRefused.text"
-      :detail="refreshRefused.detail"
       :busy="refreshing !== null"
       :retry="refresh"
     />

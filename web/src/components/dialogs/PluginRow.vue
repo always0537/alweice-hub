@@ -74,10 +74,13 @@ function install() {
 }
 
 const asking = ref(false)
-// Another page may remove it, and install it again.
+// Another page may have changed it: what was asked or refused here is about what it was.
 watch(
   () => plugin.installed,
-  () => (asking.value = false),
+  () => {
+    asking.value = false
+    refused.value = null
+  },
 )
 
 function remove() {
@@ -90,9 +93,9 @@ const switches = useTemplateRef<InstanceType<typeof AgentSwitch>[]>('switches')
 
 const nameOf = (agent: string) => agents.value.find((a) => a.id === agent)?.name ?? agent
 
-const failure = computed(() => {
+const jobFailure = computed(() => {
   const failed = job.value
-  if (!failed?.error) return refused.value && { ...refused.value, retry: undefined }
+  if (!failed?.error) return null
   const { error, failures, kind } = failed
   // The row says why by itself.
   if (error.code === 'CANT_INSTALL' || error.code === 'NO_AGENTS') return null
@@ -116,6 +119,10 @@ const failure = computed(() => {
   }
   return { ...said, retry: failures.length > 0 ? turnOn : undefined }
 })
+/** A refused request is later than the job that failed, which it was to try again. */
+const failure = computed(() =>
+  refused.value ? { ...refused.value, retry: jobFailure.value?.retry } : jobFailure.value,
+)
 </script>
 
 <template>

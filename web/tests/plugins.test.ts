@@ -310,6 +310,16 @@ describe('following a machine', () => {
     expect(state.jobs.map((j) => j.id)).toEqual(['J2'])
   })
 
+  it('finds out that a job is over when only the jobs can be read', async () => {
+    answer(LIST, listed({ jobs: [job('J1')] }), 'network-error')
+    const state = await follow()
+    answer(JOBS, jobsAre())
+    changed(true)
+    await flushPromises()
+    expect(asked()).toEqual([LIST, JOBS, LIST])
+    expect(state.jobs).toEqual([])
+  })
+
   it('reads the jobs right after starting one, and everything when it is over already', async () => {
     answer(LIST, listed())
     await follow()
