@@ -17,8 +17,10 @@
 // reader is at the bottom (PRD-18 decision 3). After Resume, only this screen
 // shows a line at the end of the conversation saying it was resumed; it goes once a message is
 // sent, the conversation ends, another session is shown or the connection drops, and lives only in
-// memory (PRD-13). A long conversation is drawn from its last part (or from where the reader was),
-// with more drawn above as the reader scrolls near the top (PRD-14). While a compaction runs the
+// memory (PRD-13). A conversation can be resumed before it is shown, and is not read meanwhile: the
+// ended bar then says so below the empty screen, and stays until the content is there (PRD-48).
+// A long conversation is drawn from its last part (or from where the reader was), with more drawn
+// above as the reader scrolls near the top (PRD-14). While a compaction runs the
 // Working line says "Compacting conversation…" (PRD-21). Text sent that starts with `/` and names one of
 // the Hub's commands (by the core's list, `commands.ts`) goes to the core as that command, anything
 // else as a message; a queued command shows as the list says, with a button that cancels it.
@@ -466,6 +468,16 @@ const notResumable = computed(() => {
   }
   return s.resumable.reason
 })
+
+/** Why it could not be resumed; not when its history is gone, as it can't be tried again then. */
+const resumeError = computed(() => (view.value?.unavailable ? '' : resumeOf.value.error))
+/**
+ * Whether there is something below the conversation. Before its content is there, only the ended
+ * bar, and only to say that it is being resumed or could not be.
+ */
+const hasBelow = computed(
+  () => view.value !== null || readOnly.value || resuming.value || resumeError.value !== '',
+)
 
 function resume() {
   if (resuming.value || !resumable.value) return
@@ -1025,7 +1037,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
     </div>
 
     <div
-      v-if="view !== null || readOnly"
+      v-if="hasBelow"
       class="shrink-0 px-6 pt-1 pb-4 part-narrow:px-3 part-narrow:pb-3 [&>*]:mx-auto [&>*]:max-w-[780px]"
     >
       <!-- In the composer's place, as the ended bar is. -->
@@ -1037,17 +1049,17 @@ const notice = 'self-center text-center text-[13px] text-faint'
       >
         {{ readOnlyText }}
       </p>
-      <template v-else-if="view !== null">
+      <template v-else>
         <!-- A new one for another session, so it starts closed there. -->
         <BackgroundDock
-          v-if="live"
+          v-if="view !== null && live"
           :key="shownKey"
           :session-id="id"
           :items="current.background ?? []"
         />
-        <TaskDock v-if="live" :key="shownKey" />
+        <TaskDock v-if="view !== null && live" :key="shownKey" />
         <Composer
-          v-if="live"
+          v-if="view !== null && live"
           ref="composer"
           v-model="text"
           :turn-running="turnRunning"
@@ -1079,9 +1091,9 @@ const notice = 'self-center text-center text-[13px] text-faint'
           v-else
           :session="current"
           :resumable="resumable"
-          :not-resumable="view.unavailable ? null : notResumable"
+          :not-resumable="view === null || view.unavailable ? null : notResumable"
           :resuming="resuming"
-          :resume-error="resumeOf.error"
+          :resume-error="resumeError"
           @resume="resume"
         />
       </template>

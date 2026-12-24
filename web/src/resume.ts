@@ -32,6 +32,13 @@ interface Kept {
 }
 
 const all = new Map<string, Kept>()
+const endListeners = new Set<() => void>()
+
+/** Calls `fn` each time a resume ended, either way. Returns the way to stop. */
+export function onResumeEnd(fn: () => void): () => void {
+  endListeners.add(fn)
+  return () => endListeners.delete(fn)
+}
 
 function keptOf(m: MachineId, id: string): Kept {
   const key = `${m}/${id}`
@@ -91,7 +98,9 @@ function end(kept: Kept, ok: boolean) {
   const going = kept.going
   kept.going = null
   kept.state.resuming = false
-  going?.settle(ok)
+  if (!going) return
+  going.settle(ok)
+  for (const fn of endListeners) fn()
 }
 
 function setError(kept: Kept, m: MachineId, id: string, error: string) {

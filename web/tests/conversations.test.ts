@@ -10,6 +10,7 @@ import {
   startConversationCache,
 } from '../src/conversations'
 import { startEvents } from '../src/events'
+import { startResume } from '../src/resume'
 import { session } from '../src/session'
 import { sessionsState } from '../src/sessions'
 import { answer, calls, error, lastSocket, later, sessionOf, useFakeCore } from './harness'
@@ -358,6 +359,61 @@ describe('loading ahead', () => {
     for (const id of ['S1', 'S2', 'S3', 'S4']) expect(openConversation(id).status).toBe('ready')
     await flush()
     expect(reads('S5')).toBe(0)
+  })
+
+  it('one being resumed waits without a slot, the others are read (PRD-48)', async () => {
+    const h = held('S1', 'S2', 'S3', 'S4')
+    sessionsState.sessions = ['S1', 'S2', 'S3', 'S4'].map((id) => sessionOf(id))
+    const resumed = later()
+    answer('POST /api/sessions/S1/resume', resumed.reply)
+    const done = startResume('local', 'S1')
+    for (const id of ['S2', 'S3', 'S4', 'S1']) openConversation(id)
+    await flush()
+    expect(sent()).toHaveLength(2)
+    for (const id of ['S2', 'S3', 'S4']) {
+      h[id]!.give(ok(viewOf(id)))
+      await flush()
+    }
+    expect(sent().sort()).toEqual(['S2', 'S3', 'S4'])
+    for (const id of ['S2', 'S3', 'S4']) expect(openConversation(id).status).toBe('ready')
+
+    resumed.give(error(424, 'AGENT_START_FAILED', 'boom'))
+    expect(await done).toBe(false)
+    await flush()
+    expect(reads('S1')).toBe(1)
+    h.S1!.give(ok(viewOf('S1')))
+    await flush()
+    expect(openConversation('S1').status).toBe('ready')
+    expect(reads('S1')).toBe(1)
+  })
+
+  it('a read out when resuming starts is used; one to send again waits (PRD-48)', async () => {
+    const h = held('S1', 'S2')
+    sessionsState.sessions = ['S1', 'S2'].map((id) => sessionOf(id))
+    const resumed = later()
+    answer('POST /api/sessions/S1/resume', resumed.reply)
+    answer('POST /api/sessions/S2/resume', 'pending')
+    openConversation('S1')
+    openConversation('S2')
+    await flush()
+    const done = startResume('local', 'S1')
+    void startResume('local', 'S2')
+    h.S2!.give(ok(viewOf('S2')))
+    await flush()
+    expect(openConversation('S2').status).toBe('ready')
+
+    // What was missed makes the answer on its way too old.
+    await send({ machine: 'local', seq: 9, type: 'resync', session: null, data: {} })
+    h.S1!.give(ok(viewOf('S1')))
+    await flush()
+    expect(openConversation('S1').status).toBe('loading')
+    expect(reads('S1')).toBe(1)
+    answer('GET /api/sessions/S1/items', ok(viewOf('S1')))
+    resumed.give(error(424, 'AGENT_START_FAILED', 'boom'))
+    await done
+    await flush()
+    expect(reads('S1')).toBe(2)
+    expect(openConversation('S1').status).toBe('ready')
   })
 
   it('the shown one goes first', async () => {

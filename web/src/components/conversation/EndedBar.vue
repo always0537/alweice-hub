@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // The bar under a conversation that does not run, as in V1: that it ended (or why the agent
 // exited), the details button, and a round Resume. While it resumes, a line runs along the bar's
-// own top edge and the bar says what happens. When Resume can't be pressed the bar says why; when
-// the agent itself is the reason, Agent settings is one click away. The view does the resuming.
+// own top edge and the bar says what happens. When Resume can't be pressed the bar says why (but
+// not while the history is still being read), and Retry can't be either; when the agent itself is
+// the reason, Agent settings is one click away. The view does the resuming.
 import type { Session } from '../../api'
 import { texts } from '../../texts'
 import { openAgentSettings } from '../../ui'
@@ -85,7 +86,13 @@ const emit = defineEmits<{ resume: [] }>()
       data-test="resume-error"
     >
       <span class="min-w-0 break-words text-error" role="alert">{{ props.resumeError }}</span>
-      <Btn size="sm" data-test="resume-retry" @click="emit('resume')">{{ texts.retry }}</Btn>
+      <Btn
+        size="sm"
+        :disabled="!props.resumable"
+        data-test="resume-retry"
+        @click="emit('resume')"
+        >{{ texts.retry }}</Btn
+      >
     </p>
   </div>
 </template>
