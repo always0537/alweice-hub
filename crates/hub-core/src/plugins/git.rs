@@ -11,7 +11,7 @@ use hub_platform::{Finished, run_once};
 use tokio::process::Command;
 
 use super::market::Rev;
-use crate::folders::probe::CLEARED_VARS;
+use crate::folders::probe::plain_env;
 use crate::ids::new_hex_id;
 
 /// How long one run of git may take. Only for a caller without a limit of its own: a job ends
@@ -168,15 +168,11 @@ impl Download<'_> {
     }
 }
 
-/// `git` in `cwd`, with no variable that would point it at another repository, and its messages
-/// in English: [`why`] reads them.
+/// `git` in `cwd`, in a [`plain_env`].
 fn plain(git: &Path, cwd: &Path) -> Command {
     let mut cmd = Command::new(git);
     cmd.current_dir(cwd);
-    for var in CLEARED_VARS {
-        cmd.env_remove(var);
-    }
-    cmd.env("LC_ALL", "C").env_remove("LANGUAGE");
+    plain_env(&mut cmd);
     cmd
 }
 

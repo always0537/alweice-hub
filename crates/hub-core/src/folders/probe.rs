@@ -22,7 +22,7 @@ pub(crate) const GIT_NOT_FOUND: &str = "git not found";
 pub(crate) const GIT_TIMED_OUT: &str = "git did not answer within 5 seconds";
 
 /// The variables that would point git somewhere other than the folder asked about.
-pub(crate) const CLEARED_VARS: [&str; 4] = [
+const CLEARED_VARS: [&str; 4] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_COMMON_DIR",
@@ -73,16 +73,20 @@ pub(crate) fn usable_git(found: Option<PathBuf>) -> Option<PathBuf> {
     (!batch).then_some(path)
 }
 
-/// `git -C <cwd> <args>`, with the variables that would redirect git removed and its messages in
-/// English (`LC_ALL=C`).
-pub(crate) fn git_command(git: &Path, cwd: &Path, args: &[&str]) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new(git);
-    cmd.arg("-C").arg(cwd).args(args);
+/// Removes the variables that would redirect git, and has its messages in English
+/// (`LC_ALL=C`): what it says is read.
+pub(crate) fn plain_env(cmd: &mut tokio::process::Command) {
     for var in CLEARED_VARS {
         cmd.env_remove(var);
     }
-    // Untranslated messages: a folder outside any repo is told apart by git's English text.
     cmd.env("LC_ALL", "C").env_remove("LANGUAGE");
+}
+
+/// `git -C <cwd> <args>` in a [`plain_env`].
+pub(crate) fn git_command(git: &Path, cwd: &Path, args: &[&str]) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(git);
+    cmd.arg("-C").arg(cwd).args(args);
+    plain_env(&mut cmd);
     cmd
 }
 
