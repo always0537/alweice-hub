@@ -1,0 +1,155 @@
+<script setup lang="ts">
+// The marketplaces and plugins of one machine, read for as long as this is mounted.
+//
+// Which plugins come first, the installed ones, is settled by the first reading: a row must not
+// move away under the pointer when what it is about gets installed, or when the list is read again
+// (PRD-53). What a later reading adds goes to the end.
+import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
+import type { MachineId } from '../../api'
+import { useKeptFocus } from '../../keptFocus'
+import { isSameName, pluginKey, type PluginsContext } from '../../pluginView'
+import { followPlugins, type Plugin } from '../../plugins'
+import { texts } from '../../texts'
+import Btn from '../ui/Btn.vue'
+import AddMarketplace from './AddMarketplace.vue'
+import MarketplaceRow from './MarketplaceRow.vue'
+import PluginRow from './PluginRow.vue'
+
+const { machine, machineName } = defineProps<{ machine: MachineId; machineName: string }>()
+
+const rootEl = useTemplateRef<HTMLElement>('root')
+useKeptFocus(rootEl)
+
+// Another machine mounts another one of these.
+const followed = followPlugins(machine)
+onBeforeUnmount(followed.stop)
+const state = followed.state
+const context = computed<PluginsContext>(() => ({ machine, machineName, followed }))
+
+const keyOf = (plugin: Plugin) => pluginKey(plugin.marketplace, plugin.name)
+const order = ref<string[]>([])
+let isSettled = false
+watch(
+  () => state.list,
+  (list) => {
+    if (list === null) return
+    const known = new Set(order.value)
+    const fresh = list.plugins.filter((plugin) => !known.has(keyOf(plugin)))
+    const sorted = isSettled
+      ? fresh
+      : [...fresh.filter((p) => p.installed), ...fresh.filter((p) => !p.installed)]
+    isSettled = true
+    order.value = [...order.value, ...sorted.map(keyOf)]
+  },
+)
+const plugins = computed(() => {
+  const byKey = new Map(state.list?.plugins.map((plugin) => [keyOf(plugin), plugin]))
+  return order.value.flatMap((key) => {
+    const plugin = byKey.get(key)
+    return plugin ? [{ key, plugin }] : []
+  })
+})
+
+/** What agents have that no row above is about. */
+const outside = computed(() => {
+  const list = state.list
+  if (list === null) return []
+  return list.outside
+    .filter((found) => !list.plugins.some((plugin) => isSameName(plugin.name, found.name)))
+    .map((found) => ({
+      ...found,
+      agentName: list.agents.find((agent) => agent.id === found.agent)?.name ?? '',
+    }))
+})
+
+const query = ref('')
+const wanted = computed(() => query.value.trim())
+const isFound = (...words: (string | null)[]) =>
+  words.some((text) => text?.toLowerCase().includes(wanted.value.toLowerCase()))
+const shownPlugins = computed(() =>
+  plugins.value.filter(({ plugin }) => isFound(plugin.name, plugin.description)),
+)
+const shownOutside = computed(() => outside.value.filter((found) => isFound(found.name)))
+const hasAny = computed(() => plugins.value.length > 0 || outside.value.length > 0)
+const nothingFound = computed(
+  () => hasAny.value && shownPlugins.value.length === 0 && shownOutside.value.length === 0,
+)
+
+const box = 'divide-y divide-line rounded-lg border border-line'
+</script>
+
+<template>
+  <div ref="root" tabindex="-1" class="flex flex-col gap-3 outline-none" data-test="plugin-manager">
+    <AddMarketplace :context="context" />
+    <ul v-if="state.list?.marketplaces.length" :class="box">
+      <MarketplaceRow
+        v-for="marketplace in state.list.marketplaces"
+        :key="marketplace.id"
+        :marketplace="marketplace"
+        :context="context"
+      />
+    </ul>
+    <p v-else-if="state.list" class="text-[13px] text-muted" data-test="no-marketplaces">
+      {{ texts.noMarketplaces }}
+    </p>
+    <div class="flex flex-col gap-1 text-xs text-fg-2">
+      <p data-test="plugins-trust">{{ texts.pluginsTrust }}</p>
+      <p data-test="plugins-when">{{ texts.pluginsWhen }}</p>
+    </div>
+
+    <div v-if="state.error !== null" class="flex flex-col items-start gap-2" role="alert">
+      <p class="text-[13px] break-words text-error" data-test="plugins-error">{{ state.error }}</p>
+      <Btn size="sm" data-test="plugins-retry" @click="followed.retry()">{{ texts.tryAgain }}</Btn>
+    </div>
+    <p v-else-if="state.list === null" class="text-[13px] text-muted" data-test="plugins-loading">
+      {{ texts.loadingPlugins }}
+    </p>
+
+    <input
+      v-if="hasAny"
+      v-model="query"
+      type="search"
+      class="h-8 w-full min-w-0 rounded-lg border border-line bg-bg px-2.5 text-[13px] text-fg placeholder:text-muted focus:border-accent focus:outline-none"
+      :placeholder="texts.searchPlugins"
+      :aria-label="texts.searchPlugins"
+      data-test="plugin-search"
+    />
+    <p
+      v-if="nothingFound"
+      class="text-[13px] break-words text-muted"
+      role="status"
+      data-test="no-plugins-match"
+    >
+      {{ texts.noPluginsMatch(wanted) }}
+    </p>
+    <ul v-if="shownPlugins.length > 0" :class="box">
+      <PluginRow
+        v-for="{ key, plugin } in shownPlugins"
+        :key="key"
+        :plugin="plugin"
+        :context="context"
+      />
+    </ul>
+    <ul v-if="shownOutside.length > 0" :class="box">
+      <li
+        v-for="(found, i) in shownOutside"
+        :key="i"
+        class="px-3.5 py-2.5"
+        data-test="outside-plugin"
+      >
+        <p class="text-[14px] font-medium break-words">{{ found.name }}</p>
+        <p class="flex flex-wrap gap-x-1 text-xs text-muted">
+          <span class="min-w-0 break-words">{{ found.agentName }}</span>
+          <template v-if="found.version">
+            <span aria-hidden="true">·</span>
+            <span class="min-w-0 break-words">{{ found.version }}</span>
+          </template>
+          <span aria-hidden="true">·</span>
+          <span>{{ texts.pluginOutside }}</span>
+          <span aria-hidden="true">·</span>
+          <span data-test="outside-state">{{ found.enabled ? texts.pluginOn : texts.pluginOff }}</span>
+        </p>
+      </li>
+    </ul>
+  </div>
+</template>

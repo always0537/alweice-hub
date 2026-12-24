@@ -14,6 +14,7 @@ import Devices from './components/dialogs/Devices.vue'
 import Machines from './components/dialogs/Machines.vue'
 import NewConversation from './components/dialogs/NewConversation.vue'
 import PasskeyPrompt from './components/dialogs/PasskeyPrompt.vue'
+import Plugins from './components/dialogs/Plugins.vue'
 import CloseQuestion from './components/files/CloseQuestion.vue'
 import LocalUpdating from './components/LocalUpdating.vue'
 import LockScreen from './components/LockScreen.vue'
@@ -232,6 +233,7 @@ onMounted(async () => {
     <PasskeyPrompt v-else-if="ui.dialog === 'passkeyPrompt'" @close="closeDialog()" />
     <Devices v-else-if="ui.dialog === 'devices'" @close="closeDialog()" />
     <Machines v-else-if="ui.dialog === 'machines'" @close="closeDialog()" />
+    <Plugins v-else-if="ui.dialog === 'plugins'" @close="closeDialog()" />
     <CloseQuestion />
     <TabMenu />
     <Tooltip />

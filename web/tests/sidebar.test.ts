@@ -634,7 +634,15 @@ describe('sidebar', () => {
     // In the footer's one row, after the theme, before Sign out.
     const footer = w.get('[data-test=sign-out]').element.parentElement!
     const order = [...footer.querySelectorAll('button')].map((b) => b.dataset.test)
-    expect(order).toEqual(['agent-settings', 'devices', 'machines', 'theme', 'lock-now', 'sign-out'])
+    expect(order).toEqual([
+      'agent-settings',
+      'devices',
+      'machines',
+      'plugins',
+      'theme',
+      'lock-now',
+      'sign-out',
+    ])
     const lock = w.get('[data-test=lock-now]')
     expect(lock.attributes('aria-label')).toBe('Lock now')
     expect(lock.attributes('data-tip')).toBe('Lock now')

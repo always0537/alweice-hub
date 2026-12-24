@@ -79,6 +79,32 @@ describe('texts', () => {
     expect(texts.tryAgain).toBe('Try again')
   })
 
+  it('plugin texts say what PRD-53 says', () => {
+    expect(texts.plugins).toBe('Plugins')
+    expect(texts.installPlugin).toBe('Install')
+    expect(texts.addMarketplace).toBe('Add a marketplace')
+    expect(texts.marketplacePlaceholder).toBe('owner/repo or Git address')
+    expect(texts.pluginsTrust).toBe(
+      'Only install plugins you trust. They can run programs on this machine.',
+    )
+    expect(texts.pluginsWhen).toBe(
+      'Changes apply to conversations you start or resume after this. Running ones may lose a plugin you turn off.',
+    )
+    expect(texts.pluginDownloadFailed('box')).toBe(
+      "Couldn't download it. Check the address, and that Git on box can read this repository.",
+    )
+    expect(texts.marketplaceHasSecret('box')).toBe(
+      'Remove the password or token from the address. Sign in to Git on box instead.',
+    )
+    expect(texts.removeMarketplaceConfirm('qa', 'box')).toBe('Remove "qa" from box?')
+    expect(texts.pluginJob).toEqual({
+      waiting: 'Waiting…',
+      downloading: 'Downloading…',
+      installing: 'Installing…',
+      removing: 'Removing…',
+    })
+  })
+
   it('editing texts say what PRD-40 says', () => {
     expect(texts.editSaving).toBe('Saving…')
     expect(texts.editSaved).toBe('Saved')
