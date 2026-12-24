@@ -1,5 +1,6 @@
 // The plugins dialog (PRD-53): marketplaces, and the plugins they offer to the agents.
 import { beforeEach, describe, expect, it } from 'vitest'
+import type { MachineView } from '../src/api'
 import type { Marketplace, OutsidePlugin, Plugin, PluginAgent, PluginJob } from '../src/plugins'
 import { texts } from '../src/texts'
 import { ui } from '../src/ui'
@@ -849,5 +850,156 @@ describe('changing plugins', () => {
     expect(install('jira').text()).toBe('Install')
     expect(canInstall('jira')).toBe(true)
     expect(switchOf('docs', 'A2').attributes('aria-busy')).toBeUndefined()
+  })
+})
+
+describe('other machines', () => {
+  const machine = (id: string, over: Partial<MachineView> = {}): MachineView => ({
+    id,
+    name: `box-${id}`,
+    target: `wc@${id}`,
+    os: 'linux',
+    state: 'connected',
+    reason: null,
+    actions: [],
+    warnings: [],
+    compatible: true,
+    remoteVersion: '0.14.0',
+    remoteApi: 1,
+    features: ['files', 'plugins'],
+    ...over,
+  })
+  const remote = (id: string) => `/api/machines/${id}/api`
+  const asked = (id: string) => calls.filter((c) => c.path.startsWith(`${remote(id)}/plugins`))
+
+  async function openWith(...machines: MachineView[]) {
+    answer('GET /api/machines', { status: 200, body: { machines, configHosts: [] } })
+    for (const { id } of machines) {
+      const sessions = { sessions: [], seq: 0, run: `R-${id}` }
+      answer(`GET ${remote(id)}/sessions`, { status: 200, body: sessions })
+      answer(`GET ${remote(id)}/agents`, { status: 200, body: { agents: [] } })
+      answer(`GET ${remote(id)}/quotas`, { status: 200, body: { seq: 0, quotas: [] } })
+    }
+    await openPlugins({ plugins: [plugin('here')] })
+  }
+  const picker = () => dialog().find<HTMLElement>('#plugins-machine')
+  async function pick(name: string) {
+    await picker().trigger('click')
+    await settle()
+    const option = dialog()
+      .findAll('[role=option]')
+      .find((o) => o.text().includes(name))
+    await option!.trigger('mousedown')
+    await settle()
+  }
+
+  it('picks a machine: only when there is another one', async () => {
+    await openWith()
+    expect(picker().exists()).toBe(false)
+  })
+
+  it('picks a machine', async () => {
+    await openWith(machine('a'), machine('b'))
+    expect(picker().text()).toBe('This computer')
+    expect(rowNames()).toEqual(['here'])
+    const slow = later()
+    answer(`GET ${remote('a')}/plugins`, slow.reply)
+    await pick('box-a')
+    expect(rowNames()).toEqual([])
+    expect(has('plugins-loading')).toBe(true)
+    // The picker is the same one, with the focus.
+    expect(document.activeElement).toBe(picker().element)
+
+    hub.plugins = [installed('there')]
+    answer(`GET ${remote('b')}/plugins`, listed())
+    await pick('box-b')
+    expect(rowNames()).toEqual(['there'])
+    slow.give({ status: 200, body: { ...hub, plugins: [plugin('late')] } })
+    await settle()
+    expect(rowNames()).toEqual(['there'])
+
+    await inside('there', 'plugin-remove')
+    expect(row('there').get('[data-test=plugin-remove-text]').text()).toBe(
+      'Remove "there" from every agent on box-b?',
+    )
+    answer(`DELETE ${remote('b')}/plugins/installed/there`, accepted())
+    answer(`GET ${remote('b')}/plugins/jobs`, {
+      status: 200,
+      body: { jobs: [job({ kind: 'remove', plugin: 'there', marketplace: 'M1' })] },
+    })
+    await inside('there', 'plugin-confirm-remove')
+    expect(sent(`DELETE ${remote('b')}/plugins/installed/there`)).toHaveLength(1)
+    expect(changes()).toEqual([])
+  })
+
+  it.each<[string, Partial<MachineView>, string]>([
+    [
+      'offline',
+      { state: 'offline', reason: 'unreachable' },
+      'box-a is offline. Reconnect it in Machines.',
+    ],
+    [
+      'another API',
+      { compatible: false, remoteVersion: '0.2.0' },
+      "Version doesn't match: this Hub 0.8.0, the machine 0.2.0",
+    ],
+    [
+      'no plugins feature',
+      { features: ['files'], remoteVersion: '0.13.0' },
+      'box-a runs Hub 0.13.0. Update it in Machines to manage its plugins.',
+    ],
+    [
+      'no features at all',
+      { features: undefined, remoteVersion: '0.5.0' },
+      'box-a runs Hub 0.5.0. Update it in Machines to manage its plugins.',
+    ],
+  ])('a machine that cannot be read: %s', async (_, over, why) => {
+    await openWith(machine('a', over))
+    await pick('box-a')
+    expect(textOf('plugins-notice')).toBe(why)
+    expect(has('plugin-manager')).toBe(false)
+    expect(has('no-marketplaces')).toBe(false)
+    expect(asked('a')).toEqual([])
+
+    // Read by itself once it can be.
+    hub.plugins = [plugin('there')]
+    answer(`GET ${remote('a')}/plugins`, listed())
+    lastSocket().serverSend({
+      machine: 'local',
+      seq: ++seq,
+      type: 'machine.state',
+      session: null,
+      data: machine('a'),
+    })
+    await settle()
+    expect(has('plugins-notice')).toBe(false)
+    expect(rowNames()).toEqual(['there'])
+  })
+
+  it('a machine that cannot be read: it does not know the route', async () => {
+    await openWith(machine('a', { remoteVersion: '0.13.0' }))
+    answer(`GET ${remote('a')}/plugins`, error(404, 'NOT_FOUND', 'Not found.'))
+    await pick('box-a')
+    expect(textOf('plugins-outdated')).toBe(
+      'box-a runs Hub 0.13.0. Update it in Machines to manage its plugins.',
+    )
+    expect(has('no-marketplaces')).toBe(false)
+    expect(has('marketplace-form')).toBe(false)
+  })
+
+  it('goes back to this computer when the machine is removed', async () => {
+    await openWith(machine('a'))
+    answer(`GET ${remote('a')}/plugins`, listed())
+    await pick('box-a')
+    lastSocket().serverSend({
+      machine: 'local',
+      seq: ++seq,
+      type: 'machine.removed',
+      session: null,
+      data: { id: 'a' },
+    })
+    await settle()
+    expect(picker().exists()).toBe(false)
+    expect(rowNames()).toEqual(['here'])
   })
 })

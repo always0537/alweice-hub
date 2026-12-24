@@ -144,6 +144,9 @@ export const texts = {
   thisComputer: 'this computer',
   loadingPlugins: 'Loading plugins…',
   noMarketplaces: 'No marketplaces yet. Add one to see its plugins.',
+  pluginsOffline: (machine: string) => `${machine} is offline. Reconnect it in Machines.`,
+  pluginsOutdated: (machine: string, version: string) =>
+    `${machine} runs Hub ${version}. Update it in Machines to manage its plugins.`,
   searchPlugins: 'Search plugins',
   noPluginsMatch: (query: string) => `No plugins match "${query}".`,
   addMarketplace: 'Add a marketplace',

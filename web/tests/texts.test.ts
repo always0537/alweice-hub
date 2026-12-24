@@ -96,6 +96,10 @@ describe('texts', () => {
     expect(texts.marketplaceHasSecret('box')).toBe(
       'Remove the password or token from the address. Sign in to Git on box instead.',
     )
+    expect(texts.pluginsOffline('box')).toBe('box is offline. Reconnect it in Machines.')
+    expect(texts.pluginsOutdated('box', '0.8.0')).toBe(
+      'box runs Hub 0.8.0. Update it in Machines to manage its plugins.',
+    )
     expect(texts.removeMarketplaceConfirm('qa', 'box')).toBe('Remove "qa" from box?')
     expect(texts.removePluginConfirm('jira', 'box')).toBe(
       'Remove "jira" from every agent on box?',

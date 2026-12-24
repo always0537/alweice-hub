@@ -7,6 +7,7 @@
 import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { useKeptFocus } from '../../keptFocus'
+import { machineOf } from '../../machines'
 import { isSameName, pluginKey, type PluginsContext } from '../../pluginView'
 import { followPlugins, type Plugin } from '../../plugins'
 import { texts } from '../../texts'
@@ -75,11 +76,30 @@ const nothingFound = computed(
   () => hasAny.value && shownPlugins.value.length === 0 && shownOutside.value.length === 0,
 )
 
+/** For a Hub that does not say it cannot do this, but does not know the route. */
+const outdated = computed(() =>
+  state.outdated
+    ? texts.pluginsOutdated(
+        machineName,
+        machineOf(machine)?.remoteVersion ?? texts.versionUnknown,
+      )
+    : null,
+)
+
 const box = 'divide-y divide-line rounded-lg border border-line'
 </script>
 
 <template>
-  <div ref="root" tabindex="-1" class="flex flex-col gap-3 outline-none" data-test="plugin-manager">
+  <p v-if="outdated" class="text-[13px] break-words text-muted" data-test="plugins-outdated">
+    {{ outdated }}
+  </p>
+  <div
+    v-else
+    ref="root"
+    tabindex="-1"
+    class="flex flex-col gap-3 outline-none"
+    data-test="plugin-manager"
+  >
     <AddMarketplace :context="context" />
     <ul v-if="state.list?.marketplaces.length" :class="box">
       <MarketplaceRow

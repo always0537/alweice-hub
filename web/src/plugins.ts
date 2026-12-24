@@ -7,6 +7,7 @@ import { reactive } from 'vue'
 import { ApiError, type MachineId, request, SLOW_TIMEOUT_MS } from './api'
 import { onAgentEvent, onMachineResync, onResync } from './events'
 import { timeoutOf } from './files/api'
+import { machineOf } from './machines'
 import { texts } from './texts'
 
 export interface PluginAgent {
@@ -102,6 +103,18 @@ export interface PluginList {
   plugins: Plugin[]
   outside: OutsidePlugin[]
   jobs: PluginJob[]
+}
+
+/**
+ * Whether machine `m`'s plugins can be read now: not while it is not connected, nor when its Hub
+ * has another API (`incompatible`) or no plugin routes (`outdated`).
+ */
+export function pluginsSupport(m: MachineId): 'ok' | 'offline' | 'incompatible' | 'outdated' {
+  if (m === 'local') return 'ok'
+  const machine = machineOf(m)
+  if (machine === null || machine.state !== 'connected') return 'offline'
+  if (!machine.compatible) return 'incompatible'
+  return machine.features?.includes('plugins') ? 'ok' : 'outdated'
 }
 
 const at = (...parts: string[]) => ['/api/plugins', ...parts.map(encodeURIComponent)].join('/')
