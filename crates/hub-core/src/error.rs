@@ -252,6 +252,55 @@ impl ApiError {
         )
     }
 
+    // The plugins (PRD-53). The web app has its own words for all but the messages of a job.
+
+    /// A marketplace's address that is none the Hub downloads from.
+    pub fn bad_url() -> ApiError {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "BAD_URL",
+            "Enter a Git address or a GitHub owner/repo.",
+        )
+    }
+
+    pub fn url_has_secret() -> ApiError {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "URL_HAS_SECRET",
+            "Remove the password or token from the address.",
+        )
+    }
+
+    pub fn marketplace_already_added() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "ALREADY_ADDED",
+            "This marketplace is already added.",
+        )
+    }
+
+    pub fn git_not_found() -> ApiError {
+        Self::new(
+            StatusCode::FAILED_DEPENDENCY,
+            "GIT_NOT_FOUND",
+            "Git isn't installed on this machine.",
+        )
+    }
+
+    /// A marketplace whose plugins are installed: `names`, as `"jenkins, jira"`.
+    pub fn plugins_installed(names: &str) -> ApiError {
+        let message = format!("Remove these plugins first: {names}");
+        Self::new(StatusCode::CONFLICT, "PLUGINS_INSTALLED", message).with_detail(names)
+    }
+
+    pub fn marketplace_busy() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "BUSY",
+            "This marketplace is busy. Try again in a moment.",
+        )
+    }
+
     pub fn not_found() -> ApiError {
         Self::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found.")
     }

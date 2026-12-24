@@ -1,0 +1,139 @@
+//! `/api/plugins*` (PRD-53): thin HTTP wrappers around [`super::service::Plugins`], for a
+//! browser only ([`allow_browser`]). What is installed runs in the user's agents, so this Hub's
+//! token alone neither changes nor reads it.
+
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Extension, Json, Router};
+use serde_json::json;
+
+use super::address::{self, Address, AddressError};
+use super::service::Refused;
+use crate::auth::{Auth, allow_browser};
+use crate::body::{object, string_field};
+use crate::error::ApiError;
+use crate::server::AppState;
+use crate::sessions::SessionError;
+
+pub(crate) const LIST_PATH: &str = "/api/plugins";
+pub(crate) const JOBS_PATH: &str = "/api/plugins/jobs";
+pub(crate) const MARKETPLACES_PATH: &str = "/api/plugins/marketplaces";
+pub(crate) const MARKETPLACE_PATH: &str = "/api/plugins/marketplaces/{id}";
+pub(crate) const REFRESH_PATH: &str = "/api/plugins/marketplaces/{id}/refresh";
+
+pub(crate) fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route(LIST_PATH, get(list))
+        .route(JOBS_PATH, get(jobs))
+        .route(MARKETPLACES_PATH, post(add_marketplace))
+        .route(MARKETPLACE_PATH, delete(remove_marketplace))
+        .route(REFRESH_PATH, post(refresh_marketplace))
+}
+
+/// `202 {"job":"…"}`, or why there is none.
+fn started(state: &AppState, job: Result<String, Refused>) -> Response {
+    match job {
+        Ok(id) => (StatusCode::ACCEPTED, Json(json!({ "job": id }))).into_response(),
+        Err(refused) => refusal(state, refused),
+    }
+}
+
+fn refusal(state: &AppState, refused: Refused) -> Response {
+    match refused {
+        Refused::AlreadyAdded => ApiError::marketplace_already_added(),
+        Refused::NoGit => ApiError::git_not_found(),
+        Refused::NotFound => ApiError::not_found(),
+        Refused::Busy => ApiError::marketplace_busy(),
+        Refused::Installed(names) => ApiError::plugins_installed(&names.join(", ")),
+        Refused::Stopping => return state.session_error("plugins", SessionError::ShuttingDown),
+        Refused::Internal(e) => state.internal("plugins", e),
+    }
+    .into_response()
+}
+
+/// `GET /api/plugins`: see [`super::list`]. Runs a CLI of every agent.
+async fn list(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = allow_browser(auth.as_deref(), &headers) {
+        return e.into_response();
+    }
+    match state.plugins.list().await {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => state.internal("list plugins", e).into_response(),
+    }
+}
+
+/// `GET /api/plugins/jobs`: `{"jobs":[…]}`. Asks no agent and reads no marketplace, so the web
+/// app can call it as often as it hears of a change.
+async fn jobs(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = allow_browser(auth.as_deref(), &headers) {
+        return e.into_response();
+    }
+    Json(json!({ "jobs": state.plugins.jobs() })).into_response()
+}
+
+/// `POST /api/plugins/marketplaces` with `{"url":"owner/repo"}`.
+async fn add_marketplace(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let address = allow_browser(auth.as_deref(), &headers).and_then(|()| read_address(body));
+    match address {
+        Ok(address) => started(&state, state.plugins.add(address).await),
+        Err(e) => e.into_response(),
+    }
+}
+
+fn read_address(body: Result<Bytes, BytesRejection>) -> Result<Address, ApiError> {
+    let body = object(body)?;
+    address::parse(string_field(&body, "url")?.trim()).map_err(|e| match e {
+        AddressError::Bad => ApiError::bad_url(),
+        AddressError::HasSecret => ApiError::url_has_secret(),
+    })
+}
+
+/// `POST /api/plugins/marketplaces/{id}/refresh` with `{}`.
+async fn refresh_marketplace(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    match allow_browser(auth.as_deref(), &headers).and_then(|()| object(body)) {
+        Ok(_) => started(&state, state.plugins.refresh(id).await),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// `DELETE /api/plugins/marketplaces/{id}`: not a job, as nothing is downloaded and no agent
+/// asked.
+async fn remove_marketplace(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(e) = allow_browser(auth.as_deref(), &headers) {
+        return e.into_response();
+    }
+    match state.plugins.remove(id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(refused) => refusal(&state, refused),
+    }
+}
