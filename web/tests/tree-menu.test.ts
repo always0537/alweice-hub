@@ -73,13 +73,14 @@ describe('the menu (V2)', () => {
     expect(more.attributes('aria-haspopup')).toBe('menu')
     await openMenu('/w/p/a.txt')
     expect(menuOpen()).toBe(true)
-    expect(menuItems()).toEqual(['Rename', 'Copy', 'Cut', 'Download', 'Delete', 'Delete permanently'])
+    expect(menuItems()).toEqual(['Rename', 'Copy', 'Cut', 'Copy path', 'Download', 'Delete', 'Delete permanently'])
     expect(more.attributes('aria-expanded')).toBe('true')
     await openMenu('/w/p/docs')
     expect(menuItems()).toEqual([
       'Rename',
       'Copy',
       'Cut',
+      'Copy path',
       'Download as zip',
       'Delete',
       'Delete permanently',
@@ -110,7 +111,7 @@ describe('the menu (V2)', () => {
     await settle()
     expect(e.defaultPrevented).toBe(true)
     expect(menuOpen()).toBe(true)
-    expect(menuItems()).toEqual(['Rename', 'Copy', 'Cut', 'Download', 'Delete', 'Delete permanently'])
+    expect(menuItems()).toEqual(['Rename', 'Copy', 'Cut', 'Copy path', 'Download', 'Delete', 'Delete permanently'])
     expect(menu().attributes('style')).toContain('left: 40px')
     expect(menu().attributes('style')).toContain('top: 60px')
   })
@@ -126,6 +127,7 @@ describe('the menu (V2)', () => {
       'Rename',
       'Copy',
       'Cut',
+      'Copy path',
       'Download as zip',
       'Delete',
       'Delete permanently',
@@ -168,11 +170,12 @@ describe('protected items (V3)', () => {
     )
     await openMenu('/w/p/hub')
     expect(menuNotes()).toEqual(['Hub needs this folder.'])
-    expect(menuItems()).toEqual(['Copy', 'Download as zip', 'Set as root'])
+    expect(menuItems()).toEqual(['Copy', 'Copy path', 'Download as zip', 'Set as root'])
     await openMenu('/w/p/up')
     expect(menuNotes()).toEqual(['Hub needs this folder.'])
     expect(menuItems()).toEqual([
       'Copy',
+      'Copy path',
       'Download as zip',
       'Upload here',
       'Upload folder',
@@ -185,6 +188,7 @@ describe('protected items (V3)', () => {
     expect(menuNotes()).toEqual(["Drives and your home folder can't be changed."])
     expect(menuItems()).toEqual([
       'Copy',
+      'Copy path',
       'Download as zip',
       'Upload here',
       'Upload folder',
@@ -193,7 +197,7 @@ describe('protected items (V3)', () => {
     ])
     await openMenu('/w/p/a.txt')
     expect(menuNotes()).toEqual([])
-    expect(menuItems()).toEqual(['Rename', 'Change', 'Copy', 'Cut', 'Download', 'Delete', 'Delete permanently'])
+    expect(menuItems()).toEqual(['Rename', 'Change', 'Copy', 'Cut', 'Copy path', 'Download', 'Delete', 'Delete permanently'])
     expect(newFolder().attributes()).not.toHaveProperty('disabled')
   })
 
@@ -219,9 +223,9 @@ describe('an older remote Hub, and offline (V4)', () => {
     const outdated = 'B runs Hub 0.8.2. Update it in Machines to manage its files.'
     await openMenu('/r/x/a.txt')
     expect(menuNotes()).toEqual([outdated])
-    expect(menuItems()).toEqual(['Download'])
+    expect(menuItems()).toEqual(['Copy path', 'Download'])
     await openMenu('/r/x/d')
-    expect(menuItems()).toEqual(['Download as zip', 'Set as root'])
+    expect(menuItems()).toEqual(['Copy path', 'Download as zip', 'Set as root'])
     expect(newFolder().attributes()).toHaveProperty('disabled')
     expect(newFolder().attributes('data-tip')).toBe(outdated)
   })

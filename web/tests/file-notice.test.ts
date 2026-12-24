@@ -59,6 +59,24 @@ describe('notify', () => {
     expect(notice().exists()).toBe(false)
   })
 
+  it('says a sentence of its own: done goes after 5 seconds, failed stays', async () => {
+    notify({ text: 'Path copied.', failed: false })
+    await flushPromises()
+    expect(text()).toBe('Path copied.')
+    expect(notice().attributes('role')).toBe('status')
+    expect(buttons()).toEqual(['Close'])
+    vi.advanceTimersByTime(5000)
+    await flushPromises()
+    expect(notice().exists()).toBe(false)
+
+    notify({ text: "Couldn't copy the path.", failed: true })
+    await flushPromises()
+    expect(notice().attributes('role')).toBe('alert')
+    vi.advanceTimersByTime(60_000)
+    await flushPromises()
+    expect(text()).toBe("Couldn't copy the path.")
+  })
+
   it('says what was copied and goes after 5 seconds', async () => {
     notify({ action: 'Copied', items: items('a', 'b', 'c') })
     await flushPromises()

@@ -332,7 +332,7 @@ describe('the menu and the top of the panel (V1)', () => {
     add(fake('fake-25', 25, { label: () => 'Fake', when: (r) => !r.dir, run }))
     await tree()
     await openMenu('/w/p/a.txt')
-    expect(items().slice(0, 5)).toEqual(['Rename', 'Copy', 'Fake', 'Cut', 'Download'])
+    expect(items().slice(0, 6)).toEqual(['Rename', 'Copy', 'Fake', 'Cut', 'Copy path', 'Download'])
     await pick('Fake')
     const [rows, ctx] = run.mock.calls[0]!
     expect(rows.map((r: EntryRow) => r.path)).toEqual(['/w/p/a.txt'])

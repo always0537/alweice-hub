@@ -125,6 +125,7 @@ describe('the folder menu (V1)', () => {
       'Rename',
       'Copy',
       'Cut',
+      'Copy path',
       'Download as zip',
       'Delete',
       'Delete permanently',
@@ -181,7 +182,7 @@ describe('the folder menu (V1)', () => {
     await openPanel('/m/m1/sessions/S9')
     await hello()
     await openMenu('/r/x/d')
-    expect(menuItems()).toEqual(['Download as zip', 'Set as root'])
+    expect(menuItems()).toEqual(['Copy path', 'Download as zip', 'Set as root'])
     expect(upload().attributes()).toHaveProperty('disabled')
   })
 
