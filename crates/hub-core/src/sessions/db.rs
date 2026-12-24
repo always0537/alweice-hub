@@ -87,6 +87,31 @@ pub(super) fn delete(conn: &mut Connection, id: &str) -> Result<(), SessionError
     }
 }
 
+/// No name by the user and no pin: what a session must have none of to be replaced. For the
+/// `sessions` table; `agents` has neither column.
+const UNMARKED: &str = "title_by_user = 0 AND pinned_at IS NULL";
+
+/// The session with this id, unless the user named or pinned it.
+pub(super) fn find_unmarked(conn: &Connection, id: &str) -> Result<Option<Row>, SessionError> {
+    conn.query_row(
+        &format!("{SELECT} WHERE s.id = ?1 AND {UNMARKED}"),
+        [id],
+        row_of,
+    )
+    .optional()
+    .map_err(internal)
+}
+
+/// Removes one session from the list, unless the user named or pinned it; whether it did.
+pub(super) fn delete_unmarked(conn: &Connection, id: &str) -> Result<bool, SessionError> {
+    conn.execute(
+        &format!("DELETE FROM sessions WHERE id = ?1 AND {UNMARKED}"),
+        [id],
+    )
+    .map(|deleted| deleted > 0)
+    .map_err(internal)
+}
+
 /// Removes an agent, its sessions and its recent folders together; returns the ids of the
 /// sessions removed.
 pub(super) fn remove_agent(

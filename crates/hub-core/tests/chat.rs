@@ -626,6 +626,63 @@ fn end_and_resume() {
     );
 }
 
+#[test]
+fn resume_takes_replaces() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    write_script(&c, resumable_script(&[]));
+    let old = create(&c, &agent, "hi");
+    let (id, as_id) = (id_of(&old), old["agentSessionId"].clone());
+    let empty = id_of(&create(&c, &agent, ""));
+    write_script(&c, resumable_script(&[&as_id]));
+    send(&c, "POST", &path(&id, "end"), Some("{}"));
+    wait_ended(&c, &id);
+
+    let before = call_names(&c);
+    for body in [r#"{"replaces":7}"#, r#"{"replaces":null}"#] {
+        let r = send(&c, "POST", &path(&id, "resume"), Some(body));
+        assert_error(&r, 400, "BAD_REQUEST", "\"replaces\" must be a string.");
+    }
+    assert_eq!(call_names(&c), before);
+    assert_eq!(state_of(&c, &id), "ended");
+
+    let r = send(&c, "POST", &path(&id, "resume"), Some("{}"));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["id"], id.as_str());
+    let body = json!({ "replaces": empty }).to_string();
+    let r = send(&c, "POST", &path(&id, "resume"), Some(&body));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["id"], id.as_str());
+    assert_eq!(r.json()["state"], "running");
+    wait_until("the empty session to go", || list(&c).len() == 1);
+    assert_eq!(list(&c)[0]["id"], id.as_str());
+}
+
+#[test]
+fn resume_with_replaces_needs_sign_in() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    write_script(&c, resumable_script(&[]));
+    let old = create(&c, &agent, "hi");
+    let id = id_of(&old);
+    let empty = id_of(&create(&c, &agent, ""));
+    write_script(&c, resumable_script(&[&old["agentSessionId"]]));
+    send(&c, "POST", &path(&id, "end"), Some("{}"));
+    wait_ended(&c, &id);
+
+    let before = call_names(&c);
+    let body = json!({ "replaces": empty }).to_string();
+    let r = c.req("POST", &path(&id, "resume"), &[JSON], Some(&body));
+    assert_eq!(r.status, 401, "{}", r.body);
+    assert_eq!(r.code(), "UNAUTHORIZED");
+    // Answered by the actor of the empty session: it still runs and takes commands.
+    let r = send(&c, "POST", &path(&empty, "interrupt"), Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(state_of(&c, &id), "ended");
+    assert_eq!(state_of(&c, &empty), "running");
+    assert_eq!(call_names(&c), before);
+}
+
 /// The ids in the `sessions` table.
 fn rows(c: &TestCore) -> Vec<String> {
     let db = c.db();

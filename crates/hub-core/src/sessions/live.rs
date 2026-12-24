@@ -49,7 +49,7 @@ pub(super) struct Live {
     pub counters: HashMap<String, Counters>,
     /// The agents being removed: their sessions are ended and no new one starts (K36).
     pub removing: HashMap<String, usize>,
-    /// The sessions being deleted: they are not resumed (K36).
+    /// The sessions being deleted or replaced: they are not resumed (K36).
     pub deleting: HashMap<String, usize>,
     /// The core is stopping: nothing starts any more.
     pub shutting_down: bool,
@@ -77,7 +77,8 @@ pub(super) struct Handle {
     pub turn_running: bool,
     /// The work running in the background; set by the actor.
     pub background: Vec<BackgroundItem>,
-    /// Asked to end (End, delete, removing its agent, shutdown).
+    /// Asked to end: set by `begin_end` (End, delete, removing its agent, shutdown), and by the
+    /// actor when it ends an empty session (`EndIfEmpty`).
     pub ending: bool,
     /// The actor holds the sender; it is dropped once the actor is done.
     pub ended: watch::Receiver<()>,
@@ -589,8 +590,7 @@ impl Sessions {
         self.end_and_wait(id).await;
         let key = id.to_string();
         self.with_db(move |conn| db::delete(conn, &key)).await?;
-        self.folders.untrack(id);
-        self.forget(id);
+        self.gone(id);
         Ok(())
     }
 
@@ -630,10 +630,15 @@ impl Sessions {
             .with_db(move |conn| db::remove_agent(conn, &key))
             .await?;
         for id in &removed {
-            self.folders.untrack(id);
-            self.forget(id);
+            self.gone(id);
         }
         Ok(())
+    }
+
+    /// What follows once a session's row is deleted.
+    fn gone(&self, id: &str) {
+        self.folders.untrack(id);
+        self.forget(id);
     }
 
     /// Forgets a session taken off the list, and says so.
@@ -648,12 +653,75 @@ impl Sessions {
     /// Goes on with an ended session (acceptance 8): its CLI is started again with the agent's
     /// id, and its history comes first. A session that runs (or starts) is answered as it is,
     /// without a second CLI; one that is ending is resumed once it has ended (K36).
-    pub async fn resume(&self, id: &str) -> Result<SessionView, SessionError> {
+    ///
+    /// Once it runs, the session `replaces` is taken off the list if it is still empty (see
+    /// [`Sessions::replace`]). That is not waited for, and goes on when the caller goes away; a
+    /// resume that failed replaces nothing.
+    pub async fn resume(
+        &self,
+        id: &str,
+        replaces: Option<&str>,
+    ) -> Result<SessionView, SessionError> {
         let this = self.clone();
-        let id = id.to_string();
-        tokio::spawn(async move { this.resume_now(&id).await })
-            .await
-            .map_err(db::internal)?
+        let (id, replaces) = (id.to_string(), replaces.map(str::to_string));
+        tokio::spawn(async move {
+            let view = this.resume_now(&id).await?;
+            if let Some(replaces) = replaces {
+                let (agent_id, cwd) = (view.agent_id.clone(), view.cwd.clone());
+                tokio::spawn(async move {
+                    if replaces == id {
+                        return;
+                    }
+                    if let Err(e) = this.replace(&replaces, &agent_id, &cwd).await {
+                        this.log
+                            .error(&format!("Couldn't remove replaced session {replaces}: {e}"));
+                    }
+                });
+            }
+            Ok(view)
+        })
+        .await
+        .map_err(db::internal)?
+    }
+
+    /// Ends session `id` and takes it off the list, when it runs with agent `agent_id` in `cwd`,
+    /// the user neither named nor pinned it, and it was opened new with nothing said in it.
+    /// Anything else is left as it is.
+    async fn replace(&self, id: &str, agent_id: &str, cwd: &str) -> Result<(), SessionError> {
+        // Held to the end: nobody resumes the session between its end and its removal.
+        let _deleting = Mark::new(self, id, |live| &mut live.deleting);
+        let key = id.to_string();
+        let Some(row) = self
+            .with_db(move |conn| db::find_unmarked(conn, &key))
+            .await?
+        else {
+            return Ok(());
+        };
+        if row.agent_id != agent_id
+            || hub_platform::dir_key(Path::new(&row.cwd)) != hub_platform::dir_key(Path::new(cwd))
+        {
+            return Ok(());
+        }
+        let Some(handle) = self.settle(id).await else {
+            return Ok(());
+        };
+        let (reply, empty) = oneshot::channel();
+        // A session that ends meanwhile drops the command or its reply.
+        if handle.commands.send(Command::EndIfEmpty { reply }).is_err()
+            || !empty.await.unwrap_or(false)
+        {
+            return Ok(());
+        }
+        wait_ended(handle).await;
+        // The user may have named or pinned it while it ended: `delete_unmarked` checks again.
+        let key = id.to_string();
+        if self
+            .with_db(move |conn| db::delete_unmarked(conn, &key))
+            .await?
+        {
+            self.gone(id);
+        }
+        Ok(())
     }
 
     async fn resume_now(&self, id: &str) -> Result<SessionView, SessionError> {

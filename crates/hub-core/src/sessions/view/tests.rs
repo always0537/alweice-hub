@@ -184,7 +184,7 @@ async fn view_has_turn_running() {
     fx.write_script(script);
     let _resuming = {
         let sessions = sessions.clone();
-        tokio::spawn(async move { sessions.resume("01B").await })
+        tokio::spawn(async move { sessions.resume("01B", None).await })
     };
     while !fx
         .driver
@@ -246,7 +246,7 @@ async fn view_has_background() {
     fx.write_script(script);
     let _resuming = {
         let sessions = sessions.clone();
-        tokio::spawn(async move { sessions.resume("01B").await })
+        tokio::spawn(async move { sessions.resume("01B", None).await })
     };
     while !fx
         .driver
