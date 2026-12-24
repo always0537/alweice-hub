@@ -1,15 +1,12 @@
 import { readFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname } from 'node:path'
 import { expect, type Page } from '@playwright/test'
 import {
   addAgent,
   addExisting,
-  earlierOptions,
-  listIn,
   openAgentSettings,
   openDetails,
   openNewConversation,
-  pickEarlier,
   removeAgents,
   rowsOf,
   scriptPath,
@@ -43,7 +40,6 @@ const alphaHistory = {
 
 type Script = {
   existing?: { agentSessionId: string; title: string; updatedAt: number | null }[]
-  listError?: { kind: string; message: string } | null
   history?: Record<string, unknown>
 }
 
@@ -93,7 +89,7 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
   await expect(page.getByTestId('empty-title')).toHaveText('No conversations yet')
   await expect(page.getByTestId('empty-action')).toHaveText('New conversation')
 
-  // 3. Two existing sessions; listing them.
+  // 3. New conversation offers the ready agent only.
   writeScript({
     existing: [
       { agentSessionId: S_A, title: 'Alpha', updatedAt: 1765000000 },
@@ -113,32 +109,11 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
   )
   await page.keyboard.press('Escape')
   await expect(dialog.locator('#new-conversation-agent')).toContainText(AGENT)
-  await page.route('**/existing-sessions*', async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, 500))
-    await route.continue()
-  })
-  // Leaving the folder field lists what the agent has there, saying so meanwhile.
-  await dialog.getByLabel('Working folder').fill(work)
-  await dialog.getByLabel('Working folder').blur()
-  await expect(dialog.getByTestId('existing-status')).toHaveText(
-    'Looking for earlier conversations…',
-  )
-  await expect(dialog.getByTestId('existing-status')).toHaveCount(0)
-  await page.unroute('**/existing-sessions*')
-  await dialog.locator('#new-conversation-pick').click()
-  await expect(page.locator('#new-conversation-pick-list [role=option]').first()).toHaveText(
-    'New conversation',
-  )
-  // Newest first, as the core lists them; one without a title shows as New conversation.
-  await expect(earlierOptions(page)).toHaveCount(2)
-  await expect(earlierOptions(page).nth(0)).toContainText('Alpha')
-  await expect(earlierOptions(page).nth(1)).toContainText('New conversation')
-  await page.keyboard.press('Escape')
-
-  // 4. Adding Alpha opens it.
-  await pickEarlier(page, 'Alpha')
-  await dialog.getByTestId('add-conversation').click()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toBeHidden()
+
+  // 4. Alpha, added and opened.
+  await addExisting(page, 'Alpha')
   await expect(rowsOf(page)).toHaveCount(1)
   await expect(rowsOf(page).getByTestId('session-title')).toHaveText('Alpha')
   await expect(rowsOf(page).getByTestId('session-agent')).toHaveText(AGENT)
@@ -147,17 +122,6 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
   await expect(page).toHaveURL(/\/sessions\/[^/]+$/)
   const alphaUrl = page.url()
   await expect(rowsOf(page)).toHaveAttribute('aria-current', 'page')
-  await openNewConversation(page)
-  await listIn(page, work)
-  await dialog.locator('#new-conversation-pick').click()
-  const alphaRow = earlierOptions(page).filter({ hasText: 'Alpha' })
-  await expect(alphaRow).toContainText('Added')
-  await expect(alphaRow).toHaveAttribute('aria-disabled', 'true')
-  await alphaRow.click({ force: true })
-  await expect(dialog.locator('#new-conversation-pick')).toHaveText('New conversation')
-  await page.keyboard.press('Escape')
-  await dialog.getByRole('button', { name: 'Cancel' }).click()
-  await expect(dialog).toBeHidden()
 
   // 5. The conversation, as text; the id, copied.
   const content = page.getByTestId('content')
@@ -330,26 +294,6 @@ test('unavailable, remove and errors', async ({ page }) => {
   await expect(content.getByTestId('group-summary')).toBeVisible()
   await unfold(page)
   await expect(content.getByTestId('item')).toHaveCount(5)
-
-  // 10. Listing errors, as the core words them.
-  const dialog = await openNewConversation(page)
-  const problem = dialog.getByTestId('existing-status')
-  await listIn(page, 'relative')
-  await expect(problem).toHaveText("relative isn't an absolute path.")
-  const missing = join(work, 'missing')
-  await listIn(page, missing)
-  await expect(problem).toHaveText(`${missing} doesn't exist or isn't a folder.`)
-  writeScript({ ...both, listError: { kind: 'protocol', message: 'boom' } })
-  await listIn(page, work)
-  await expect(problem).toHaveText(
-    `Couldn't list ${AGENT}'s conversations: Unexpected reply from the CLI: boom`,
-  )
-  // Enter in the folder field tries again.
-  writeScript({ history: both.history })
-  await listIn(page, work)
-  await expect(problem).toHaveText(`No earlier conversations for ${AGENT} in ${work}.`)
-  await dialog.getByRole('button', { name: 'Cancel' }).click()
-  writeScript(both)
 
   // 11. Removing Beta, after confirming; its history is not touched.
   const before = readFileSync(scriptPath, 'utf8')

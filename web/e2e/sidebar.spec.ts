@@ -132,18 +132,13 @@ test('folders, order, search and delete', async ({ page }) => {
   await expect(search).toHaveValue('')
   await expect(titlesOf(page)).toHaveCount(3)
 
-  // 5. A folder's + has the folder filled in, not to be changed, and lists what is there.
+  // 5. A folder's + has the folder filled in, not to be changed.
   const subRow = sidebarOf(page).getByTestId('project').filter({ hasText: 'side-e2e' })
   await subRow.getByRole('button', { name: 'New conversation in side-e2e' }).click()
   const dialog = page.getByRole('dialog', { name: 'New conversation' })
   await expect(dialog.getByLabel('Working folder')).toHaveValue(sub)
   await expect(dialog.getByLabel('Working folder')).toHaveAttribute('readonly', '')
   await expect(dialog.getByLabel('Working folder')).not.toBeEditable()
-  await page.locator('#new-conversation-pick').click()
-  const options = page.locator('#new-conversation-pick-list [role=option]')
-  await expect(options).toHaveCount(4)
-  await expect(options.first()).toHaveText('New conversation')
-  await page.keyboard.press('Escape')
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toBeHidden()
 
