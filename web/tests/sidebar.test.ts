@@ -556,7 +556,7 @@ describe('sidebar', () => {
     expect(router.currentRoute.value.path).toBe('/sessions/S1')
     expect(dialog()!.querySelector('h2')!.textContent).toBe('Delete “Live one”')
     expect(dialog()!.querySelector('[data-test=remove-session-text]')!.textContent).toBe(
-      `End and remove "Live one" from Alweice Hub? The agent will be stopped. The conversation stays in job's own history; you can add it back later.`,
+      `End and remove "Live one" from Alweice Hub? The agent will be stopped. The conversation stays in job's own history; you can bring it back later with /resume.`,
     )
     const buttonIn = (text: string) =>
       [...dialog()!.querySelectorAll('button')].find((b) => b.textContent!.trim() === text)!
@@ -571,7 +571,7 @@ describe('sidebar', () => {
     await del()[1]!.trigger('click')
     await settle()
     expect(dialog()!.querySelector('[data-test=remove-session-text]')!.textContent).toBe(
-      `Remove "New conversation" from Alweice Hub? The conversation stays in work's own history; you can add it back later.`,
+      `Remove "New conversation" from Alweice Hub? The conversation stays in work's own history; you can bring it back later with /resume.`,
     )
     buttonIn('Remove').click()
     await settle()

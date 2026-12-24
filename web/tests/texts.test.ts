@@ -381,10 +381,10 @@ describe('texts', () => {
     expect(texts.exited('work', 'x')).toBe('work exited: x')
     expect(texts.turnError('x')).toBe('This turn failed: x')
     expect(texts.removeLiveSessionConfirm('T', 'work')).toBe(
-      'End and remove "T" from Alweice Hub? The agent will be stopped. The conversation stays in work\'s own history; you can add it back later.',
+      'End and remove "T" from Alweice Hub? The agent will be stopped. The conversation stays in work\'s own history; you can bring it back later with /resume.',
     )
     expect(texts.removeSessionConfirm('T', 'work')).toBe(
-      'Remove "T" from Alweice Hub? The conversation stays in work\'s own history; you can add it back later.',
+      'Remove "T" from Alweice Hub? The conversation stays in work\'s own history; you can bring it back later with /resume.',
     )
   })
 

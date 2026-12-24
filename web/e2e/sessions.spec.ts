@@ -356,7 +356,7 @@ test('unavailable, remove and errors', async ({ page }) => {
   await rowsOf(page).filter({ hasText: 'Beta' }).click()
   await rowsOf(page).filter({ hasText: 'Beta' }).locator('..').getByTestId('delete-session').click()
   await expect(page.getByTestId('remove-session-text')).toHaveText(
-    `Remove "Beta" from Alweice Hub? The conversation stays in ${AGENT}'s own history; you can add it back later.`,
+    `Remove "Beta" from Alweice Hub? The conversation stays in ${AGENT}'s own history; you can bring it back later with /resume.`,
   )
   await page.getByTestId('confirm-remove-session').click()
   await expect(rowsOf(page).filter({ hasText: 'Beta' })).toHaveCount(0)

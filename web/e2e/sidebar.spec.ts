@@ -153,7 +153,7 @@ test('folders, order, search and delete', async ({ page }) => {
   await cardOf(page, 'Beta').locator('..').getByRole('button', { name: 'Delete “Beta”' }).click()
   const confirm = page.getByRole('dialog', { name: 'Delete “Beta”' })
   await expect(confirm.getByTestId('remove-session-text')).toHaveText(
-    `Remove "Beta" from Alweice Hub? The conversation stays in ${AGENT}'s own history; you can add it back later.`,
+    `Remove "Beta" from Alweice Hub? The conversation stays in ${AGENT}'s own history; you can bring it back later with /resume.`,
   )
   expect(page.url()).toBe(url)
   await confirm.getByRole('button', { name: 'Cancel' }).click()

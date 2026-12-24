@@ -294,9 +294,9 @@ export const texts = {
   // The line at the end of a conversation after it was resumed, until the next message (PRD-13).
   resumedNotice: 'Resumed this conversation.',
   removeLiveSessionConfirm: (title: string, agentName: string) =>
-    `End and remove "${title}" from Alweice Hub? The agent will be stopped. The conversation stays in ${agentName}'s own history; you can add it back later.`,
+    `End and remove "${title}" from Alweice Hub? The agent will be stopped. The conversation stays in ${agentName}'s own history; you can bring it back later with /resume.`,
   removeSessionConfirm: (title: string, agentName: string) =>
-    `Remove "${title}" from Alweice Hub? The conversation stays in ${agentName}'s own history; you can add it back later.`,
+    `Remove "${title}" from Alweice Hub? The conversation stays in ${agentName}'s own history; you can bring it back later with /resume.`,
 
   // Starting a new conversation.
   starting: 'Starting…',
