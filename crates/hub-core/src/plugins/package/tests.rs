@@ -188,7 +188,7 @@ fn packs_a_plugin() {
             "name": MARKET,
             "owner": {"name": "Alweice Hub"},
             "plugins": [
-                {"name": "Anc", "source": "./plugins/Anc", "version": "0.0.0-2de0088"},
+                {"name": "Anc", "source": "./plugins/Anc", "version": "0.0.0-g2de0088"},
                 {
                     "name": "jira",
                     "source": "./plugins/jira",
@@ -325,7 +325,7 @@ fn a_plugin_without_a_version() {
     fixture.pack("demo").unwrap();
     assert_eq!(
         fixture.json("plugins/demo/.claude-plugin/plugin.json"),
-        json!({"name": "demo", "version": "0.0.0-2de0088"})
+        json!({"name": "demo", "version": "0.0.0-g2de0088"})
     );
     assert_eq!(installed(&fixture.store())[0].version, None);
 }

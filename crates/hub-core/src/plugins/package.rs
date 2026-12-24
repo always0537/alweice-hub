@@ -145,9 +145,10 @@ fn package_within(
 }
 
 /// The version a plugin without one is packed with: agents want one, and a new commit has to
-/// look like a new version.
+/// look like a new version. The `g` is for a commit like `0123456`: a number that starts with 0 is
+/// not allowed there.
 fn no_version(commit: &str) -> String {
-    format!("0.0.0-{}", commit.chars().take(7).collect::<String>())
+    format!("0.0.0-g{}", commit.chars().take(7).collect::<String>())
 }
 
 /// The files to pack: each one's place in the packed plugin and where it is now.
