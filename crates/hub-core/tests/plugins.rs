@@ -707,6 +707,48 @@ fn refreshes_a_marketplace() {
 }
 
 #[test]
+fn removing_a_marketplace_is_told() {
+    let (c, cookie) = core_with_waiting_git(|_| {});
+    open(&c);
+    let repo = Repo::market(&c, "repo-Zq81", &empty("market-Jm27"), &[]);
+    let id = add(&c, &cookie, &repo.url());
+    let mut socket = events(&c);
+    // What adding it sent; the last one may still be on its way.
+    while next(&mut socket)["data"]["done"] != true {}
+    let mut told = || {
+        let mut told = sent(&c, &mut socket);
+        told.retain(|e| e["type"] == "plugins.changed");
+        told
+    };
+
+    assert_error(&remove(&c, &cookie, "01NOSUCH"), 404, "NOT_FOUND");
+    install(&c, &id, "jira", &[("skills/a/SKILL.md", "a")]);
+    assert_error(&remove(&c, &cookie, &id), 409, "PLUGINS_INSTALLED");
+    assert_eq!(told(), [] as [Value; 0]);
+    fs::remove_dir_all(store(&c)).unwrap();
+
+    fs::remove_file(gate(&c)).unwrap();
+    let job = started(&refresh(&c, &cookie, &id));
+    // The refresh's own.
+    assert_eq!(told().len(), 1);
+    assert_error(&remove(&c, &cookie, &id), 409, "BUSY");
+    assert_eq!(told(), [] as [Value; 0]);
+    open(&c);
+    assert_eq!(ended(&c, &cookie, &job), None);
+    wait_until("the refresh to be told", || !told().is_empty());
+
+    assert_eq!(remove(&c, &cookie, &id).status, 204);
+    let told = told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["data"], json!({ "done": true }));
+    assert_eq!(told[0]["session"], Value::Null);
+    let text = told[0].to_string();
+    for name in ["Zq81", "Jm27", &id] {
+        assert!(!text.contains(name), "{name} in {text}");
+    }
+}
+
+#[test]
 fn removes_a_marketplace() {
     let (c, cookie) = core_with_waiting_git(|_| {});
     open(&c);

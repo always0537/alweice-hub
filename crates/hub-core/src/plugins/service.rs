@@ -40,7 +40,8 @@ pub(crate) const LIMIT: Duration = Duration::from_secs(5 * 60);
 /// How long a failed job is kept.
 pub(crate) const KEEP: Duration = Duration::from_secs(10 * 60);
 
-/// Sent at every change of a job, with `{"done":true}` when one ended.
+/// Sent at every change of a job, with `{"done":true}` when one ended, and when a marketplace
+/// was removed, which is no job.
 pub(crate) const EVENT: &str = "plugins.changed";
 
 /// Sends an event of a kind with its data. Must not block.
@@ -313,8 +314,11 @@ impl Plugins {
                 return Err(Refused::Stopping);
             }
             marketplaces::remove(inner, &removing.id)?;
-            let mut held = inner.lock();
-            held.jobs.retain(|job| job.task.target() != removing.id);
+            {
+                let mut held = inner.lock();
+                held.jobs.retain(|job| job.task.target() != removing.id);
+            }
+            inner.publish(true);
             Ok(())
         });
         removed
