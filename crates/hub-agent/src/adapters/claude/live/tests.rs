@@ -15,11 +15,11 @@ use super::super::tests::{
     edit_item, fixture, fixture_in, picture_items, real_tempdir, session_file,
 };
 use super::super::transcript::transcript_items;
-use super::{ChildEnv, Launch, args, child_env};
+use super::{ChildEnv, ClaudeLive, Launch, args, child_env};
 use crate::session::{
     AgentCtx, AgentMcpSpec, BackgroundItem, BackgroundKind, Choice, DriverError, HubCommand, Item,
-    LiveSession, Reply, SessionDriver, SessionEvent, StartSpec, TodoEntry, TodoOp, TodoStatus,
-    ToolKind, ToolTodos, Trigger, TurnEnd, fold, valid_session_id,
+    LiveSession, Reply, SessionDriver, SessionEvent, StartSpec, StdioProcess, TodoEntry, TodoOp,
+    TodoStatus, ToolKind, ToolTodos, Trigger, TurnEnd, fold, valid_session_id,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -261,6 +261,7 @@ async fn live_start_args_and_cwd() {
             "--settings",
             "{\"showThinkingSummaries\":true}",
             "--include-partial-messages",
+            "--replay-user-messages",
             "--input-format",
             "stream-json",
         ]
@@ -4139,6 +4140,7 @@ fn new_args_with(id: &str, mcp: &AgentMcpSpec) -> Vec<String> {
         format!("--add-dir={}", mcp.extra_dirs[0].display()),
         "--mcp-config=".into(),
         "--include-partial-messages".into(),
+        "--replay-user-messages".into(),
         "--input-format".into(),
         "stream-json".into(),
     ]
@@ -4224,4 +4226,384 @@ async fn live_start_args_with_agent_mcp() {
     let (rest, config) = split_mcp_config(&read_recording(&cli).unwrap().args);
     assert_eq!(rest, new_args_with(&id, &mcp));
     assert_eq!(config, expected_mcp_config(&mcp));
+}
+
+/// A dialog with Claude Code 2.1.356 (`dialog_*.jsonl`: PRD-49 recordings, de-identified and
+/// shortened): each line with whether the Hub wrote it. Where a recording kept no text pieces or
+/// no `init`, one was put where Claude Code sends it.
+fn dialog(name: &str) -> Vec<(bool, Value)> {
+    live_lines(name)
+        .iter()
+        .map(|line| {
+            let mut line: Value = serde_json::from_str(line).unwrap();
+            (line["way"] == ">", line["msg"].take())
+        })
+        .collect()
+}
+
+/// A session a recorded dialog is played through: what the Hub wrote then, it is asked to write
+/// again; what Claude Code printed is read, with the ids of this session's own lines.
+struct Player {
+    _fake: Fake,
+    cli: PathBuf,
+    live: ClaudeLive,
+    /// The recorded ids of the Hub's lines, and this session's.
+    ids: Vec<(String, String)>,
+    /// How many prompts were given while a turn ran.
+    prompts: usize,
+}
+
+impl Player {
+    fn new() -> Player {
+        let fake = Fake::new();
+        let cli = fake.claude(&[]);
+        let mut cmd = tokio::process::Command::new(&cli);
+        cmd.current_dir(&fake.work);
+        let live = ClaudeLive::new(
+            StdioProcess::spawn(cmd).unwrap(),
+            ID.to_string(),
+            fake.account(),
+            fake.work.clone(),
+        );
+        Player {
+            _fake: fake,
+            cli,
+            live,
+            ids: Vec::new(),
+            prompts: 0,
+        }
+    }
+
+    /// Reads `line` as if Claude Code had printed it.
+    fn read(&mut self, line: &Value) {
+        let mut line = line.to_string();
+        for (recorded, own) in &self.ids {
+            line = line.replace(&format!("\"{recorded}\""), &format!("\"{own}\""));
+        }
+        self.live.take_line(serde_json::from_str(&line).unwrap());
+    }
+
+    /// Gives the prompt `text` as `p<n>`; `recorded` stands for its `uuid` in the lines read.
+    async fn add(&mut self, text: &str, recorded: &str) {
+        self.prompts += 1;
+        let id = format!("p{}", self.prompts);
+        self.live.add_prompt(&id, text).await.unwrap();
+        let uuid = self.live.unread.back().unwrap().uuid.clone();
+        self.ids.push((recorded.to_string(), uuid));
+    }
+
+    async fn write(&mut self, line: &Value) {
+        assert_eq!(line["type"], "user", "{line}");
+        let text = line["message"]["content"].as_str().unwrap();
+        if self.live.in_turn {
+            self.add(text, line["uuid"].as_str().unwrap()).await;
+        } else if text == "/compact" {
+            self.live.run_command(&compact(None)).await.unwrap();
+        } else {
+            self.live.prompt(text).await.unwrap();
+        }
+    }
+
+    /// Plays `lines`; returns the marks of the events they gave.
+    async fn play(&mut self, lines: &[(bool, Value)]) -> Vec<String> {
+        for (by_hub, line) in lines {
+            if *by_hub {
+                self.write(line).await;
+            } else {
+                self.read(line);
+            }
+        }
+        self.marks().await
+    }
+
+    /// The marks of the events waiting to be handed out.
+    async fn marks(&mut self) -> Vec<String> {
+        prompt_marks(&self.events().await)
+    }
+
+    /// Waits until the fake has read a line that `found` accepts; returns it. It keeps no record
+    /// before it has started, which nothing else here waits for.
+    async fn wait_sent(&self, found: impl Fn(&Value) -> bool) -> Value {
+        let started = Instant::now();
+        while read_recording(&self.cli).is_err() {
+            assert!(started.elapsed() < Duration::from_secs(30), "not started");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        wait_sent(&self.cli, found).await
+    }
+
+    async fn events(&mut self) -> Vec<SessionEvent> {
+        let mut events = Vec::new();
+        while !self.live.queue.is_empty() {
+            events.push(self.live.next_event().await.unwrap());
+        }
+        events
+    }
+}
+
+/// Events as short marks, the pieces of one text as one; what the prompts have no part in
+/// (usage, models, background work) left out.
+fn prompt_marks(events: &[SessionEvent]) -> Vec<String> {
+    let mut marks: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::PromptTaken {
+                prompt_id,
+                mid_turn,
+            } => Some(format!("taken:{prompt_id}:{mid_turn}")),
+            SessionEvent::PromptDropped { prompt_id, reason } => {
+                Some(format!("dropped:{prompt_id}:{reason:?}"))
+            }
+            SessionEvent::Text { .. } => Some("text".to_string()),
+            SessionEvent::Request(_) => Some("request".to_string()),
+            SessionEvent::RequestClosed { outcome, label, .. } => {
+                Some(format!("closed:{outcome:?}:{label:?}"))
+            }
+            SessionEvent::ToolResult { ok, .. } => Some(format!("tool_result:{ok}")),
+            SessionEvent::Usage { .. } => None,
+            e => compaction_marks(std::slice::from_ref(e)).pop(),
+        })
+        .collect();
+    marks.dedup_by(|a, b| a == "text" && b == "text");
+    marks
+}
+
+fn lifecycle(uuid: &str, state: &str) -> Value {
+    json!({"type": "command_lifecycle", "command_uuid": uuid, "state": state, "uuid": "x"})
+}
+
+fn done_result() -> Value {
+    json!({"type": "result", "subtype": "success", "is_error": false})
+}
+
+#[tokio::test]
+async fn live_add_prompt_is_read_in_order() {
+    // The recording without its `background_tasks`: the command ends by itself.
+    let lines: Vec<(bool, Value)> = dialog("dialog_three_unread.jsonl")
+        .into_iter()
+        .filter(|(_, l)| {
+            !matches!(
+                l["type"].as_str(),
+                Some("control_request" | "control_response")
+            ) && l["subtype"] != "background_tasks_changed"
+                && l["subtype"] != "task_updated"
+        })
+        .collect();
+    let mut player = Player::new();
+    assert_eq!(
+        player.play(&lines).await,
+        [
+            "turn_started",
+            "tool_call",
+            "tool_result:true",
+            "taken:p1:true",
+            "taken:p2:true",
+            "taken:p3:true",
+            "text",
+            "turn_ended:Done"
+        ]
+    );
+
+    player
+        .wait_sent(|l| {
+            l["message"]["content"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("New message C"))
+        })
+        .await;
+    let added = &sent(&player.cli)[1..];
+    let uuids: Vec<&str> = added.iter().map(|l| l["uuid"].as_str().unwrap()).collect();
+    assert_eq!(uuids.len(), 3);
+    assert!(uuids.iter().all(|u| uuid::Uuid::parse_str(u).is_ok()));
+    assert!(uuids[0] != uuids[1] && uuids[1] != uuids[2] && uuids[0] != uuids[2]);
+    let messages = lines
+        .iter()
+        .filter(|(by_hub, _)| *by_hub)
+        .skip(1)
+        .map(|(_, l)| &l["message"]);
+    for ((line, message), uuid) in added.iter().zip(messages).zip(&uuids) {
+        assert_eq!(
+            line,
+            &json!({"type": "user", "message": message, "parent_tool_use_id": null,
+                    "session_id": "default", "uuid": uuid})
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_prompt_taken_once() {
+    // Through the fake CLI: its `{{uuid}}` is the one the Hub gave the line.
+    let filled = |line: Value| line.to_string().replace("\"__UUID__\"", "{{uuid}}");
+    let replay = || {
+        filled(json!({"type": "user", "uuid": "__UUID__", "isReplay": true,
+                      "parent_tool_use_id": null, "message": {"role": "user", "content": "m"}}))
+    };
+    let state = |state: &str| filled(lifecycle("__UUID__", state));
+    for lines in [
+        vec![replay(), state("started")],
+        vec![state("started"), replay()],
+        vec![replay()],
+        vec![state("started")],
+    ] {
+        let fake = Fake::new();
+        let mut out = vec![state("queued")];
+        out.extend(lines.clone());
+        out.extend([state("completed"), done_result().to_string()]);
+        claude_on(
+            &fake,
+            vec![("go.".to_string(), vec![]), ("again.".to_string(), out)],
+        );
+        let mut live = started(&fake).await;
+        live.prompt("go.").await.unwrap();
+        live.add_prompt("p1", "again.").await.unwrap();
+        assert_eq!(
+            prompt_marks(&turn(&mut live).await),
+            ["turn_started", "taken:p1:true", "turn_ended:Done"],
+            "{lines:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_unread_opens_the_next_turn() {
+    let mut player = Player::new();
+    assert_eq!(
+        player.play(&dialog("dialog_unread_at_the_end.jsonl")).await,
+        [
+            "turn_started",
+            "text",
+            "turn_ended:Done",
+            "turn_started",
+            "taken:p1:false",
+            "text",
+            "turn_ended:Done"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_add_prompt_after_the_turn() {
+    let mut player = Player::new();
+    player.live.prompt("go.").await.unwrap();
+    // Read, but its `TurnEnded` not handed out yet.
+    player.read(&done_result());
+    player.add("again.", "A").await;
+    player.read(&lifecycle("A", "queued"));
+    player.read(&lifecycle("A", "started"));
+    player.read(&json!({"type": "system", "subtype": "init"}));
+    player.read(&done_result());
+    assert_eq!(
+        player.marks().await,
+        [
+            "turn_started",
+            "turn_ended:Done",
+            "turn_started",
+            "taken:p1:false",
+            "turn_ended:Done"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_add_prompt_waits_for_an_answer() {
+    let lines = dialog("dialog_question.jsonl");
+    let answered = lines
+        .iter()
+        .position(|(by_hub, l)| *by_hub && l["type"] == "control_response")
+        .unwrap();
+    let mut player = Player::new();
+    assert_eq!(
+        player.play(&lines[..answered]).await,
+        ["turn_started", "tool_call", "request"]
+    );
+    let request_id = player.live.requests.keys().next().unwrap().clone();
+
+    let picked = answers(&[("0", &["0"])]);
+    player.live.answer(&request_id, picked).await.unwrap();
+    assert_eq!(
+        player.play(&lines[answered + 1..]).await,
+        [
+            "closed:Answered:Some(\"Tea\")",
+            "tool_result:false",
+            "taken:p1:true",
+            "text",
+            "turn_ended:Done"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_old_cli_reads_at_the_end() {
+    let mut player = Player::new();
+    player.live.prompt("go.").await.unwrap();
+    player.add("one", "A").await;
+    player.add("two", "B").await;
+    player.read(&done_result());
+    assert_eq!(
+        player.marks().await,
+        [
+            "turn_started",
+            "taken:p1:true",
+            "taken:p2:true",
+            "turn_ended:Done"
+        ]
+    );
+    // Given after the turn: it opened the one that ends next.
+    player.add("three", "C").await;
+    player.read(&json!({"type": "system", "subtype": "init"}));
+    player.read(&done_result());
+    assert_eq!(
+        player.marks().await,
+        ["turn_started", "taken:p3:false", "turn_ended:Done"]
+    );
+
+    // A CLI that tells: still unread, and read later.
+    let mut player = Player::new();
+    player.live.prompt("go.").await.unwrap();
+    player.add("one", "A").await;
+    player.read(&lifecycle("A", "queued"));
+    player.read(&done_result());
+    assert_eq!(player.marks().await, ["turn_started", "turn_ended:Done"]);
+    player.read(&lifecycle("A", "started"));
+    assert_eq!(player.marks().await, ["turn_started", "taken:p1:false"]);
+}
+
+#[tokio::test]
+async fn live_add_prompt_while_compacting() {
+    let mut player = Player::new();
+    assert_eq!(
+        player.play(&dialog("dialog_compacting.jsonl")).await,
+        [
+            "turn_started",
+            "compact_started:Manual",
+            "compact_ended:true",
+            "turn_ended:Done",
+            "turn_started",
+            "taken:p1:false",
+            "text",
+            "turn_ended:Done"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_prompt_dropped_by_the_cli() {
+    for state in ["cancelled", "discarded", "completed"] {
+        let mut player = Player::new();
+        player.live.prompt("go.").await.unwrap();
+        player.add("one", "A").await;
+        player.read(&lifecycle("A", "queued"));
+        player.read(&lifecycle("A", state));
+        player.read(&lifecycle("A", "started"));
+        player.read(&done_result());
+        assert_eq!(
+            player.marks().await,
+            [
+                "turn_started",
+                "dropped:p1:Some(\"Claude Code dropped this message\")",
+                "turn_ended:Done"
+            ],
+            "{state}"
+        );
+    }
 }

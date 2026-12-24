@@ -214,6 +214,7 @@ impl ClaudeLive {
                 }
             }
             "user" if !from_subagent(message) => {
+                self.take_replay(message);
                 let results: Vec<&Value> = blocks(message)
                     .iter()
                     .filter(|block| {
@@ -240,6 +241,7 @@ impl ClaudeLive {
                     }
                 }
             }
+            "command_lifecycle" => self.take_lifecycle(message),
             "system" => self.take_system(message),
             // A sub-agent's too: the quota is the account's, whoever's turn it is.
             "rate_limit_event" => {
@@ -283,6 +285,7 @@ impl ClaudeLive {
                 if let Some((used, size)) = usage {
                     self.queue.push_back(SessionEvent::Usage { used, size });
                 }
+                self.assume_read();
                 self.queue.push_back(SessionEvent::TurnEnded(end));
                 // A compaction's `result` with no usage (a manual one's `iterations` is
                 // empty): the context left is asked for, so it comes after `TurnEnded`. After

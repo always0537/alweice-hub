@@ -6,9 +6,12 @@
 //!
 //! The official Claude Agent SDK (Python) is the only description of that protocol, so what it
 //! does is ported from it; each ported function names its source and the SDK version, and
-//! says why where it differs. The one exception is `rename_session`, which the SDK does not
-//! send (0.2.193): its shape is the one Claude Code 2.1.346 answered in a recording, and
-//! its [`LiveSession::rename`] is the Hub's own.
+//! says why where it differs. What the SDK does not have is the Hub's own, written from
+//! recordings:
+//! - `rename_session` ([`LiveSession::rename`]), which the SDK does not send (0.2.193): its
+//!   shape is the one Claude Code 2.1.346 answered;
+//! - prompts given while a turn runs ([`LiveSession::add_prompt`], [`unread`]): the SDK
+//!   (0.2.205) does not tell whether one was read; from Claude Code 2.1.356.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
@@ -33,6 +36,7 @@ use crate::session::{
 mod background;
 mod control;
 mod stream;
+mod unread;
 
 #[cfg(test)]
 mod tests;
@@ -64,7 +68,7 @@ pub(super) enum Launch<'a> {
 
 /// The arguments `claude` is run with.
 ///
-/// ported from claude-agent-sdk 0.2.193 _internal/transport/subprocess_cli.py _build_command
+/// ported from claude-agent-sdk 0.2.205 _internal/transport/subprocess_cli.py _build_command
 /// (the order it writes them in; a value flag is one `--flag=value` argument, except
 /// `--settings`, which the SDK writes as two (`--settings`, the value) because Claude Code
 /// 2.0.69 and older do not read `--settings=<value>`; the fixed `stream-json` values are
@@ -82,6 +86,8 @@ pub(super) enum Launch<'a> {
 ///   "Bearer …"}}}`: the Hub's own MCP endpoint, only with `agent_mcp` (no
 ///   `--strict-mcp-config`: the user's own MCP servers stay, PRD-24 acceptance 13);
 /// - `include_partial_messages=True`;
+/// - `extra_args={"replay-user-messages": None}`: the CLI hands each prompt back when the agent
+///   reads it ([`unread`]);
 /// - `permission_mode="auto"`: every session starts in auto mode;
 /// - `setting_sources` and `model` not set: no `--setting-sources` or `--model`, so the CLI
 ///   picks the model from its own settings (the Hub asks it which with `get_context_usage`).
@@ -147,6 +153,7 @@ pub(super) fn args(launch: Launch<'_>, agent_mcp: Option<&AgentMcpSpec>) -> Vec<
     out.extend(
         [
             "--include-partial-messages",
+            "--replay-user-messages",
             "--input-format",
             "stream-json",
         ]
@@ -296,8 +303,8 @@ pub(super) struct ClaudeLive {
     /// The tool calls handed out (an `assistant` message may be repeated), each with its
     /// tool's name, which its result is read by.
     tool_calls: HashMap<String, String>,
-    /// A turn runs: a prompt or a Hub command (`run_command`) was sent, or the CLI started one
-    /// by itself (its `init`), and its `result` has not come yet.
+    /// A turn runs: a prompt or a Hub command (`run_command`) was sent, the agent read an unread
+    /// prompt, or the CLI started one by itself (its `init`), and its `result` has not come yet.
     in_turn: bool,
     /// An interrupt was sent during this turn: its `result` ends it as interrupted.
     interrupted: bool,
@@ -308,6 +315,11 @@ pub(super) struct ClaudeLive {
     /// A compaction's boundary came during this turn: when its `result` has no usage (a
     /// manual compaction's has none), the usage is asked for again.
     usage_after_result: bool,
+    /// The prompts of `add_prompt` the agent has not read yet, in the order they were given.
+    unread: VecDeque<unread::Unread>,
+    /// This CLI has said of some prompt that it was read (any `command_lifecycle` or `isReplay`
+    /// line): one that never does is too old to.
+    tells_reads: bool,
     /// The background work, handed out whenever it changes (DESIGN-19 D2–D4).
     work: background::Work,
     /// `Exited` has been handed out.
@@ -345,6 +357,8 @@ impl ClaudeLive {
             manual: None,
             auto_running: false,
             usage_after_result: false,
+            unread: VecDeque::new(),
+            tells_reads: false,
             work: background::Work::default(),
             exited: false,
         }
@@ -360,20 +374,26 @@ impl ClaudeLive {
         format!("req_{}_{}", self.sent, &random[..8])
     }
 
-    /// Writes the user message `text` (a prompt, or a Hub command as the user would type it).
-    /// The text is a JSON string value, as it is.
+    /// Writes the user message `text` (a prompt, or a Hub command as the user would type it),
+    /// with `uuid` as the client's id for it when given. The text is a JSON string value, as it
+    /// is.
     ///
     /// ported from claude-agent-sdk 0.2.190 client.py ClaudeSDKClient.query (the user
     /// message it writes for a string prompt, with its default `session_id`). Checked against
-    /// 0.2.193: it passes the message through _internal/query.py stamp_user_message, which
-    /// changes nothing unless the `verbatim_prompts` option is set; the Hub does not set it.
-    async fn send_user(&mut self, text: &str) -> Result<(), DriverError> {
-        let message = json!({
+    /// 0.2.205: it passes the message through _internal/query.py stamp_user_message, which
+    /// changes nothing unless the `verbatim_prompts` option is set; the Hub does not set it. Then
+    /// through Query.track_prompt, which gives it a `uuid` only when `read_until_idle` is on;
+    /// the Hub gives one only to the prompts it has to tell apart.
+    async fn send_user(&mut self, text: &str, uuid: Option<&str>) -> Result<(), DriverError> {
+        let mut message = json!({
             "type": "user",
             "message": {"role": "user", "content": text},
             "parent_tool_use_id": null,
             "session_id": "default",
         });
+        if let Some(uuid) = uuid {
+            message["uuid"] = json!(uuid);
+        }
         self.process.send_line(&message).await
     }
 
@@ -421,7 +441,8 @@ impl ClaudeLive {
     /// `Background` event when the background work changed with it (DESIGN-19 D3). The
     /// `system` messages read are `init`, those with `permissionMode`, and `task_started`,
     /// `task_updated`, `task_notification` and `background_tasks_changed` (the background
-    /// work); the Stop hook's input gives the schedules. Lines of other types, and fields not
+    /// work); the Stop hook's input gives the schedules; `command_lifecycle` and `isReplay`
+    /// lines tell which prompts were read. Lines of other types, and fields not
     /// known, are skipped (`session_state_changed`, which `CLAUDE_CODE_SDK_READS_SESSION_STATE`
     /// asks for, among them).
     fn take_line(&mut self, line: Value) {
@@ -840,9 +861,26 @@ impl LiveSession for ClaudeLive {
     /// ported from claude-agent-sdk 0.2.190 client.py ClaudeSDKClient.query (see
     /// [`ClaudeLive::send_user`])
     async fn prompt(&mut self, text: &str) -> Result<(), DriverError> {
-        self.send_user(text).await?;
+        self.send_user(text, None).await?;
         self.in_turn = true;
         self.queue.push_back(SessionEvent::TurnStarted {});
+        Ok(())
+    }
+
+    /// A user message like any other, also while Claude Code compacts or waits for an answer: it
+    /// queues the message itself. Its `uuid` is what the CLI names it by when it is read.
+    ///
+    /// Without a turn running this starts none: whether the message is read, and so opens one,
+    /// is the CLI's to say ([`unread`]). A turn started here would never end if the message is
+    /// taken back first.
+    async fn add_prompt(&mut self, prompt_id: &str, text: &str) -> Result<(), DriverError> {
+        let uuid = uuid::Uuid::new_v4().to_string();
+        self.send_user(text, Some(&uuid)).await?;
+        self.unread.push_back(unread::Unread {
+            uuid,
+            prompt_id: prompt_id.to_string(),
+            after_turn: !self.in_turn,
+        });
         Ok(())
     }
 
@@ -857,7 +895,7 @@ impl LiveSession for ClaudeLive {
     async fn run_command(&mut self, cmd: &HubCommand) -> Result<(), DriverError> {
         match cmd {
             HubCommand::Compact { .. } => {
-                self.send_user(&command::text_of(cmd)).await?;
+                self.send_user(&command::text_of(cmd), None).await?;
                 self.in_turn = true;
                 self.manual = Some(Manual::default());
                 self.queue.push_back(SessionEvent::TurnStarted {});
