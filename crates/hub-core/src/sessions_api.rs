@@ -352,17 +352,25 @@ async fn end(
     }
 }
 
-/// `POST /api/sessions/{id}/resume` with `{}`: the CLI is started again on the session; one
-/// that runs (or starts) is answered as it is.
+/// `POST /api/sessions/{id}/resume` with `{"replaces": "<session id>"}`: the CLI is started again
+/// on the session; one that runs (or starts) is answered as it is. `replaces` (optional) is a
+/// session to take off the list once this one runs, if it is still empty; the answer does not
+/// wait for that or tell of it (`session.removed` does).
 async fn resume(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    if let Err(e) = object(body) {
-        return e.into_response();
-    }
-    match state.sessions.resume(&id).await {
+    let replaces = object(body).and_then(|body| {
+        body.contains_key("replaces")
+            .then(|| string_field(&body, "replaces").map(str::to_string))
+            .transpose()
+    });
+    let replaces = match replaces {
+        Ok(replaces) => replaces,
+        Err(e) => return e.into_response(),
+    };
+    match state.sessions.resume(&id, replaces.as_deref()).await {
         Ok(session) => Json(session).into_response(),
         Err(e) => state.session_error("resume session", e),
     }

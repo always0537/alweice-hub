@@ -793,7 +793,7 @@ async fn an_old_process_brings_no_quota() {
     let mut again = script(S1, 700);
     again["history"] = json!({ S1: {"items": []} });
     fx.write_script(again);
-    sessions.resume(&id).await.unwrap();
+    sessions.resume(&id, None).await.unwrap();
     run_turn(&sessions, &id).await;
     assert_eq!(used(&ok), Some(700));
 }

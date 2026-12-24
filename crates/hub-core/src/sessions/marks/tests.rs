@@ -228,7 +228,7 @@ async fn resume_failure_leaves_no_attention() {
     ));
     let sessions = fx.open();
     let mut sub = subscribe(&sessions).await;
-    let err = sessions.resume("01A").await.unwrap_err();
+    let err = sessions.resume("01A", None).await.unwrap_err();
     assert!(matches!(err, SessionError::AgentStartFailed(_)), "{err:?}");
     let events = ready_now(&mut sub).await;
     assert!(
@@ -332,7 +332,7 @@ async fn exit_before_ready_leaves_attention() {
     let sessions = fx.open_with(Some(fx.env()), driver);
     let mut sub = subscribe(&sessions).await;
     for (id, before) in [("01A", None), ("01B", Some(Attention::Done))] {
-        sessions.resume(id).await.unwrap();
+        sessions.resume(id, None).await.unwrap();
         let mut events = until_ended(&mut sub, id).await;
         assert_eq!(
             events.last().unwrap()["data"]["exitReason"],

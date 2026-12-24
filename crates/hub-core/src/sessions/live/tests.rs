@@ -930,7 +930,7 @@ async fn answers_check_and_strip_the_generation() {
     let mut script = live(json!({}), on_prompt(json!([request("q1")])));
     script["history"] = json!({ AS: {"items": []} });
     fx.write_script(script);
-    sessions.resume(&id).await.unwrap();
+    sessions.resume(&id, None).await.unwrap();
     assert_eq!(
         sessions.answer(&id, "g1-q1", allow("allow")).await,
         Err(SessionError::AlreadyAnswered)
@@ -1189,7 +1189,7 @@ async fn create_races_with_remove_agent() {
     let sessions = fx.open();
     let resuming = {
         let sessions = sessions.clone();
-        tokio::spawn(async move { sessions.resume("01A").await })
+        tokio::spawn(async move { sessions.resume("01A", None).await })
     };
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(sessions.remove_agent(&fx.ok.id).await, Ok(()));
@@ -1229,7 +1229,7 @@ async fn prompts_wait_for_the_start() {
     let sessions = fx.open();
     let resuming = {
         let sessions = sessions.clone();
-        tokio::spawn(async move { sessions.resume("01A").await })
+        tokio::spawn(async move { sessions.resume("01A", None).await })
     };
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(starts(&fx), 1);
@@ -1328,7 +1328,7 @@ async fn resume_starts_once() {
     fx.write_script(resumable(0, &[S1, S2]));
     let sessions = fx.open();
     let mut sub = subscribe(&sessions).await;
-    let view = sessions.resume("01A").await.unwrap();
+    let view = sessions.resume("01A", None).await.unwrap();
     assert_eq!(view.state, SessionState::Running);
     assert_eq!(view.id, "01A");
     assert_eq!(
@@ -1354,13 +1354,13 @@ async fn resume_starts_once() {
     );
 
     // Already running: the same one.
-    let again = sessions.resume("01A").await.unwrap();
+    let again = sessions.resume("01A", None).await.unwrap();
     assert_eq!(again.state, SessionState::Running);
     assert_eq!(starts(&fx), 1);
 
     // Two at once: one start.
     fx.write_script(resumable(500, &[S1, S2]));
-    let (a, b) = tokio::join!(sessions.resume("01B"), sessions.resume("01B"));
+    let (a, b) = tokio::join!(sessions.resume("01B", None), sessions.resume("01B", None));
     assert_eq!(a.unwrap().state, SessionState::Running);
     assert_eq!(b.unwrap().state, SessionState::Running);
     assert_eq!(starts(&fx), 2);
@@ -1385,20 +1385,20 @@ async fn resume_errors() {
     fx.write_script(resumable(0, &[S1, S2]));
     let sessions = fx.open();
     assert_eq!(
-        sessions.resume("01A").await,
+        sessions.resume("01A", None).await,
         Err(SessionError::AgentUnavailable(fx.hint(&fx.off)))
     );
-    let err = sessions.resume("01B").await.unwrap_err();
+    let err = sessions.resume("01B", None).await.unwrap_err();
     assert_eq!(err, SessionError::ResumeCwdNotFound(gone_str.clone()));
     assert_eq!(starts(&fx), 0);
     assert_eq!(
-        sessions.resume("01C").await,
+        sessions.resume("01C", None).await,
         Err(SessionError::AgentStartFailed(
             "This session's history is no longer available.".into()
         ))
     );
     assert_eq!(
-        sessions.resume("nope").await,
+        sessions.resume("nope", None).await,
         Err(SessionError::SessionNotFound)
     );
 
@@ -1415,7 +1415,7 @@ async fn resume_errors() {
         tokio::task::yield_now().await;
     }
     assert_eq!(
-        sessions.resume(&id).await,
+        sessions.resume(&id, None).await,
         Err(SessionError::SessionNotFound)
     );
     assert_eq!(deleting.await.unwrap(), Ok(()));
@@ -1423,7 +1423,7 @@ async fn resume_errors() {
     sessions.shutdown().await;
     fx.write_script(resumable(0, &[S1, S2, S3]));
     assert_eq!(
-        sessions.resume("01C").await,
+        sessions.resume("01C", None).await,
         Err(SessionError::ShuttingDown)
     );
 }
@@ -1454,7 +1454,7 @@ async fn delete_and_remove_agent_end_live_sessions_first() {
     fx.write_script(resumable(500, &[S1]));
     let resuming = {
         let sessions = sessions.clone();
-        tokio::spawn(async move { sessions.resume("01A").await })
+        tokio::spawn(async move { sessions.resume("01A", None).await })
     };
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(sessions.delete("01A").await, Ok(()));
@@ -1643,7 +1643,7 @@ async fn shutdown_ends_everything_within_four_seconds() {
         Err(SessionError::ShuttingDown)
     );
     assert_eq!(
-        sessions.resume("01A").await,
+        sessions.resume("01A", None).await,
         Err(SessionError::ShuttingDown)
     );
 }
@@ -1675,7 +1675,7 @@ async fn after_a_restart_everything_is_ended() {
         assert!(view.resumable.ok);
     }
     for view in &views {
-        let resumed = sessions.resume(&view.id).await.unwrap();
+        let resumed = sessions.resume(&view.id, None).await.unwrap();
         assert_eq!(resumed.state, SessionState::Running);
     }
 }
@@ -3434,7 +3434,7 @@ async fn resume_gives_a_new_launch_key() {
     until_ended(&mut sub, &id).await;
     assert!(!agent_mcp.active_sessions().contains(&id));
 
-    sessions.resume(&id).await.unwrap();
+    sessions.resume(&id, None).await.unwrap();
     let mcps = start_mcps(&fx);
     assert_eq!(mcps.len(), 2);
     let (first, again) = (mcps[0].clone().unwrap(), mcps[1].clone().unwrap());
@@ -3551,7 +3551,7 @@ async fn end_if_empty_leaves_the_others() {
     // With a history only.
     fx.add_row("01A", &fx.ok, S1, "old", START);
     fx.write_script(resumable(0, &[S1]));
-    sessions.resume("01A").await.unwrap();
+    sessions.resume("01A", None).await.unwrap();
     assert!(!end_if_empty(&sessions, "01A").await);
     assert!(!is_ending(&sessions, "01A"));
     assert_eq!(sessions.prompt("01A", "go").await, Ok("p1".into()));
@@ -3582,4 +3582,270 @@ async fn end_if_empty_leaves_the_others() {
     assert!(!end_if_empty(&sessions, &ending).await);
     assert_eq!(closes(&fx), 1);
     until_ended(&mut sub, &ending).await;
+}
+
+/// Lets everything under way finish, a CLI killed after [`super::END_GRACE`] included: the
+/// paused clock only moves on once every task waits.
+async fn all_done() {
+    tokio::time::sleep(Duration::from_secs(60)).await;
+}
+
+async fn until_closes(fx: &Fixture, count: usize) {
+    while closes(fx) < count {
+        tokio::task::yield_now().await;
+    }
+}
+
+fn in_list(fx: &Fixture, id: &str) -> bool {
+    fx.rows().iter().any(|r| r.0 == id)
+}
+
+fn removed(events: &[Value]) -> Vec<&str> {
+    events
+        .iter()
+        .filter(|e| e["type"] == "session.removed")
+        .map(|e| e["session"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn resume_replaces_an_empty_session() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "old", START);
+    fx.write_script(resumable(0, &[S1]));
+    let sessions = fx.open();
+    let empty = fx.create(&sessions, "").await;
+    let mut sub = subscribe(&sessions).await;
+
+    let view = sessions.resume("01A", Some(&empty)).await.unwrap();
+    assert_eq!(view.id, "01A");
+    assert_eq!(view.state, SessionState::Running);
+    let events = until_kind(&mut sub, "session.removed").await;
+    assert_eq!(removed(&events), [empty.as_str()]);
+    assert!(
+        events
+            .iter()
+            .any(|e| e["session"] == empty.as_str() && e["data"]["state"] == "ended"),
+        "{events:?}"
+    );
+    assert_eq!(closes(&fx), 1);
+    assert!(!in_list(&fx, &empty));
+    let (views, _) = sessions.list().await.unwrap();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].state, SessionState::Running);
+}
+
+#[tokio::test(start_paused = true)]
+async fn resume_of_a_running_session_still_replaces() {
+    // Running already.
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "old", START);
+    fx.write_script(resumable(0, &[S1]));
+    let sessions = fx.open();
+    let empty = fx.create(&sessions, "").await;
+    sessions.resume("01A", None).await.unwrap();
+    let before = starts(&fx);
+    let view = sessions.resume("01A", Some(&empty)).await.unwrap();
+    assert_eq!(view.id, "01A");
+    all_done().await;
+    assert_eq!(starts(&fx), before);
+    assert!(!in_list(&fx, &empty));
+
+    // Still starting.
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "old", START);
+    fx.write_script(resumable(500, &[S1]));
+    let sessions = fx.open();
+    let empty = fx.create(&sessions, "").await;
+    let before = starts(&fx);
+    let first = {
+        let sessions = sessions.clone();
+        tokio::spawn(async move { sessions.resume("01A", None).await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(starts(&fx), before + 1);
+    let view = sessions.resume("01A", Some(&empty)).await.unwrap();
+    assert_eq!(view.state, SessionState::Running);
+    assert!(first.await.unwrap().is_ok());
+    all_done().await;
+    assert_eq!(starts(&fx), before + 1);
+    assert!(!in_list(&fx, &empty));
+}
+
+#[tokio::test(start_paused = true)]
+async fn resume_keeps_what_is_not_an_empty_session() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "old", START);
+    fx.add_row("01B", &fx.ok, S2, "with a history", START);
+    fx.add_row("01C", &fx.ok, S3, "itself", START);
+    let mut script = resumable(0, &[S1, S2]);
+    // No history: only its id keeps it from being taken for an empty one.
+    script["history"][S3] = json!({"items": []});
+    fx.write_script(script);
+    let sessions = fx.open();
+    let other_agent = fx.add_agent(".claude-alt", "alt", true);
+    let other_folder = fx.work.join("other");
+    std::fs::create_dir(&other_folder).unwrap();
+
+    let named = fx.create(&sessions, "").await;
+    sessions.rename(&named, "Mine").await.unwrap();
+    let pinned = fx.create(&sessions, "").await;
+    sessions.set_pinned(&pinned, true).await.unwrap();
+    let content = fx.create(&sessions, "hi").await;
+    sessions.resume("01B", None).await.unwrap();
+    let of_other_agent = sessions
+        .create(&other_agent.id, &fx.work_str(), "")
+        .await
+        .unwrap()
+        .id;
+    let in_other_folder = sessions
+        .create(&fx.ok.id, &other_folder.to_string_lossy(), "")
+        .await
+        .unwrap()
+        .id;
+    let ended = fx.create(&sessions, "").await;
+    sessions.end(&ended).await.unwrap();
+    all_done().await;
+    assert_eq!(closes(&fx), 1);
+    let mut sub = subscribe(&sessions).await;
+
+    let cases = [
+        ("01A", named.as_str()),
+        ("01A", &pinned),
+        ("01A", &content),
+        ("01A", "01B"),
+        ("01A", &of_other_agent),
+        ("01A", &in_other_folder),
+        ("01A", "nope"),
+        ("01A", &ended),
+        ("01C", "01C"),
+    ];
+    for (id, replaces) in cases {
+        let rows = fx.rows();
+        let state = sessions.state_of(replaces).0;
+        let view = sessions.resume(id, Some(replaces)).await.unwrap();
+        assert_eq!(view.id, id);
+        all_done().await;
+        let after = sessions.state_of(replaces).0;
+        if id == replaces {
+            assert_eq!(after, SessionState::Running);
+        } else {
+            assert_eq!(after, state, "{replaces}");
+        }
+        assert_eq!(fx.rows(), rows, "{replaces}");
+        assert_eq!(closes(&fx), 1, "{replaces}");
+    }
+    assert!(removed(&ready_now(&mut sub).await).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_resume_replaces_nothing() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "old", START);
+    fx.write_script(resumable(0, &[]));
+    let sessions = fx.open();
+    let empty = fx.create(&sessions, "").await;
+    assert_eq!(
+        sessions.resume("01A", Some(&empty)).await,
+        Err(SessionError::AgentStartFailed(
+            "This session's history is no longer available.".into()
+        ))
+    );
+    all_done().await;
+    assert!(in_list(&fx, &empty));
+    assert_eq!(sessions.state_of(&empty).0, SessionState::Running);
+
+    fx.write_script(resumable(0, &[S1]));
+    sessions.resume("01A", None).await.unwrap();
+    all_done().await;
+    assert!(in_list(&fx, &empty));
+    assert_eq!(sessions.state_of(&empty).0, SessionState::Running);
+    assert_eq!(closes(&fx), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn replacing_does_not_hold_the_resume() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "old", START);
+    fx.write_script(unclosing(&[S1]));
+    let sessions = fx.open();
+    let empty = fx.create(&sessions, "").await;
+    let agent_session = fx.rows().into_iter().find(|r| r.0 == empty).unwrap().2;
+    let mut sub = subscribe(&sessions).await;
+
+    let before = tokio::time::Instant::now();
+    sessions.resume("01A", Some(&empty)).await.unwrap();
+    assert!(before.elapsed() < Duration::from_secs(1));
+    until_closes(&fx, 1).await;
+    assert!(in_list(&fx, &empty));
+    assert_eq!(kills_of(&fx, &agent_session), 0);
+
+    until_kind(&mut sub, "session.removed").await;
+    assert!(before.elapsed() >= super::END_GRACE);
+    assert_eq!(kills_of(&fx, &agent_session), 1);
+    assert!(!in_list(&fx, &empty));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replaced_session_is_not_resumed() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "old", START);
+    fx.write_script(unclosing(&[S1]));
+    let sessions = fx.open();
+    let empty = fx.create(&sessions, "").await;
+    sessions.resume("01A", Some(&empty)).await.unwrap();
+    until_closes(&fx, 1).await;
+    let before = starts(&fx);
+    assert_eq!(
+        sessions.resume(&empty, None).await,
+        Err(SessionError::SessionNotFound)
+    );
+    all_done().await;
+    assert_eq!(starts(&fx), before);
+    assert!(!in_list(&fx, &empty));
+}
+
+#[tokio::test(start_paused = true)]
+async fn replacing_goes_on_without_the_caller() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "old", START);
+    fx.write_script(resumable(500, &[S1]));
+    let sessions = fx.open();
+    let empty = fx.create(&sessions, "").await;
+    let gave_up = tokio::time::timeout(
+        Duration::from_millis(100),
+        sessions.resume("01A", Some(&empty)),
+    )
+    .await;
+    assert!(gave_up.is_err());
+    all_done().await;
+    assert_eq!(sessions.state_of("01A").0, SessionState::Running);
+    assert!(!in_list(&fx, &empty));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_named_or_pinned_while_ending_stays() {
+    for named in [true, false] {
+        let fx = Fixture::new();
+        fx.add_row("01A", &fx.ok, S1, "old", START);
+        fx.write_script(unclosing(&[S1]));
+        let sessions = fx.open();
+        let empty = fx.create(&sessions, "").await;
+        let mut sub = subscribe(&sessions).await;
+        sessions.resume("01A", Some(&empty)).await.unwrap();
+        until_closes(&fx, 1).await;
+        if named {
+            sessions.rename(&empty, "Mine").await.unwrap();
+        } else {
+            sessions.set_pinned(&empty, true).await.unwrap();
+        }
+        assert_eq!(sessions.state_of(&empty).0, SessionState::Running);
+        all_done().await;
+
+        let view = listed(sessions.list().await.unwrap().0, &empty);
+        assert_eq!(view.state, SessionState::Ended);
+        assert_eq!(view.title, if named { "Mine" } else { "" });
+        assert_eq!(view.pinned_at.is_some(), !named);
+        assert!(removed(&ready_now(&mut sub).await).is_empty());
+    }
 }

@@ -873,7 +873,7 @@ async fn existing_does_not_wait_for_a_starting_session() {
     let sessions = fx.open();
     let resuming = tokio::spawn({
         let sessions = sessions.clone();
-        async move { sessions.resume("01A").await }
+        async move { sessions.resume("01A", None).await }
     });
     while fx.driver.calls().is_empty() {
         tokio::time::sleep(Duration::from_millis(1)).await;
