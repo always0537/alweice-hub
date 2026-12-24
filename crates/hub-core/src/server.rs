@@ -937,6 +937,7 @@ pub async fn serve(
         config.agent_env(),
         config.hooks.session_driver(),
         config.hooks.git(),
+        config.data_dir.join(attachments::DIR),
     )
     // Every start of an agent gets a launch ticket: its key for `/mcp`, and the guide.
     .with_agent_mcp(agent_mcp.clone())

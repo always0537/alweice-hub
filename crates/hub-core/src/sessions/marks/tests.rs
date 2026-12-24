@@ -148,7 +148,7 @@ async fn turn_error_sets_failed_and_done_keeps_it() {
     assert_eq!(attention_of(&sessions, &id).await, Some(Attention::Failed));
 
     // A turn that ends well does not replace it; the patch still goes out.
-    sessions.prompt(&id, "fine").await.unwrap();
+    sessions.prompt(&id, "fine", &[]).await.unwrap();
     let patch = patch_of(&fx, &mut sub, "attention").await;
     assert_eq!(patch["data"], json!({"attention": "failed"}));
     assert_eq!(attention_of(&sessions, &id).await, Some(Attention::Failed));
@@ -401,7 +401,7 @@ async fn last_sent_only_when_the_agent_got_it() {
 
     // A prompt sent at once.
     fx.clock.advance(5);
-    sessions.prompt(&id, "more").await.unwrap();
+    sessions.prompt(&id, "more", &[]).await.unwrap();
     let patch = patch_of(&fx, &mut sub, "lastSentAt").await;
     assert_eq!(patch["data"], json!({"lastSentAt": START + 5}));
     until_kind(&mut sub, "session.turn_ended").await;
@@ -409,7 +409,7 @@ async fn last_sent_only_when_the_agent_got_it() {
 
     // Sending does not change the time of the session.
     fx.clock.advance(5);
-    sessions.prompt(&id, "long").await.unwrap();
+    sessions.prompt(&id, "long", &[]).await.unwrap();
     let events = until_kind(&mut sub, "session.request").await;
     assert_eq!(patches(&events, "lastSentAt").len(), 1, "{events:?}");
     assert!(
@@ -424,7 +424,7 @@ async fn last_sent_only_when_the_agent_got_it() {
 
     // Given to the agent while it works: not read yet.
     fx.clock.advance(5);
-    sessions.prompt(&id, "queued").await.unwrap();
+    sessions.prompt(&id, "queued", &[]).await.unwrap();
     let _ = sessions.items(&id).await.unwrap();
     let events = ready_now(&mut sub).await;
     assert!(
@@ -453,7 +453,7 @@ async fn last_sent_only_when_the_agent_got_it() {
     // Refused by the agent: dropped, not sent.
     std::fs::write(&fx.script, "not json").unwrap();
     fx.clock.advance(5);
-    let refused = sessions.prompt(&id, "refused").await;
+    let refused = sessions.prompt(&id, "refused", &[]).await;
     assert!(
         matches!(refused, Err(SessionError::AgentRejected(_))),
         "{refused:?}"
@@ -482,7 +482,7 @@ async fn last_sent_is_when_it_was_read() {
     until_kind(&mut sub, "session.request").await;
 
     fx.clock.advance(5);
-    sessions.prompt(&id, "more").await.unwrap();
+    sessions.prompt(&id, "more", &[]).await.unwrap();
     assert_eq!(stored(&fx, &id)["lastSentAt"], START);
     fx.clock.advance(5);
     let answer = Answer::Option {
@@ -600,7 +600,7 @@ async fn reply_arrived_sets_done() {
     assert_eq!(patch["data"], json!({"attention": null}));
 
     // An interrupted turn marks nothing: the `done` after it is the reply's.
-    sessions.prompt(&id, "two").await.unwrap();
+    sessions.prompt(&id, "two", &[]).await.unwrap();
     until(&mut sub, "session.state", |e| {
         e["data"]["turnRunning"] == false
     })
@@ -641,7 +641,7 @@ async fn reply_arrived_keeps_failed() {
     let patch = patch_of(&fx, &mut sub, "attention").await;
     assert_eq!(patch["data"], json!({"attention": "failed"}));
 
-    sessions.prompt(&id, "two").await.unwrap();
+    sessions.prompt(&id, "two", &[]).await.unwrap();
     let patch = patch_of(&fx, &mut sub, "attention").await;
     assert_eq!(patch["data"], json!({"attention": "failed"}));
     until_kind(&mut sub, "session.updated").await;

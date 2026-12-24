@@ -5,9 +5,12 @@
 
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use hub_agent::session::{Picture, picture_media_type};
 use sha2::{Digest, Sha256};
 
 use crate::files::transfer::target::hex;
@@ -71,4 +74,18 @@ fn store(dir: &Path, content: &[u8]) -> io::Result<Option<String>> {
         return Err(e);
     }
     Ok(Some(id))
+}
+
+/// The picture `id` in `dir`, to send to an agent, and where it is; its 30 days start again.
+/// `NotFound` when it is gone, and for an `id` that is not a picture's.
+pub(crate) fn read(dir: &Path, id: &str) -> io::Result<(PathBuf, Picture)> {
+    let media_type = picture_media_type(id).ok_or(io::ErrorKind::NotFound)?;
+    let path = std::path::absolute(dir)?.join(id);
+    touch(&path)?;
+    let content = fs::read(&path)?;
+    let picture = Picture {
+        media_type,
+        base64: BASE64.encode(content).into(),
+    };
+    Ok((path, picture))
 }

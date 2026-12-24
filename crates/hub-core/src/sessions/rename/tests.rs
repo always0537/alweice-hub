@@ -212,7 +212,7 @@ async fn same_title_by_the_user_only_sets_the_flag() {
     let id = created(&fx, &sessions, &mut sub, "X").await;
     assert_eq!(stored(&fx, &id), ("X".into(), START, 0));
     fx.clock.advance(10);
-    sessions.prompt(&id, "go").await.unwrap();
+    sessions.prompt(&id, "go", &[]).await.unwrap();
     let events = until_title(&mut sub, &id, "Other").await;
     sync(&sessions, &id).await;
     assert_eq!(stored(&fx, &id), ("X".into(), START, 1));
@@ -234,7 +234,7 @@ async fn live_titles_respect_the_users_name() {
     let named = created(&fx, &sessions, &mut sub, "Mine").await;
     set_by_user(&fx, &named);
     fx.clock.advance(10);
-    sessions.prompt(&named, "go").await.unwrap();
+    sessions.prompt(&named, "go", &[]).await.unwrap();
     let mut events = until_title(&mut sub, &named, "Agent").await;
     sync(&sessions, &named).await;
     events.extend(crate::sessions::live::tests::ready_now(&mut sub).await);
@@ -248,7 +248,7 @@ async fn live_titles_respect_the_users_name() {
     // Not the user's name: taken, at the time of now.
     let other = created(&fx, &sessions, &mut sub, "Theirs").await;
     fx.clock.advance(10);
-    sessions.prompt(&other, "go").await.unwrap();
+    sessions.prompt(&other, "go", &[]).await.unwrap();
     let events = until(&mut sub, "session.updated", |e| {
         e["session"] == other.as_str()
     })
@@ -271,7 +271,7 @@ async fn live_user_titles_replace_the_name() {
     let id = created(&fx, &sessions, &mut sub, "Mine").await;
     set_by_user(&fx, &id);
     fx.clock.advance(10);
-    sessions.prompt(&id, "go").await.unwrap();
+    sessions.prompt(&id, "go", &[]).await.unwrap();
     let events = until(&mut sub, "session.updated", |e| e["session"] == id.as_str()).await;
     let updated = events.last().unwrap();
     assert_eq!(updated["data"]["title"], "Renamed");
@@ -328,12 +328,12 @@ async fn first_prompt_keeps_a_renamed_name() {
     let sessions = fx.open();
     let named = fx.create(&sessions, "").await;
     sessions.rename(&named, "Named").await.unwrap();
-    sessions.prompt(&named, "First real").await.unwrap();
+    sessions.prompt(&named, "First real", &[]).await.unwrap();
     assert_eq!(stored(&fx, &named).0, "Named");
 
     let untitled = fx.create(&sessions, "").await;
     sessions
-        .prompt(&untitled, "First real\nmore")
+        .prompt(&untitled, "First real\nmore", &[])
         .await
         .unwrap();
     assert_eq!(stored(&fx, &untitled).0, "First real");

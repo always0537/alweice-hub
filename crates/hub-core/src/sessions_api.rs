@@ -225,18 +225,32 @@ fn string_body(body: Result<Bytes, BytesRejection>, key: &str) -> Result<String,
     object(body).and_then(|body| Ok(string_field(&body, key)?.to_string()))
 }
 
-/// `POST /api/sessions/{id}/prompts` with `{"text": "..."}`: handed to the agent, answered with
-/// its queue id without waiting for the agent to read it.
+/// `"pictures"` of a prompt's body: the ids `PUT /api/attachments` gave; none when missing.
+fn pictures_of(body: &Map<String, Value>) -> Result<Vec<String>, ApiError> {
+    let Some(pictures) = body.get("pictures") else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_value(pictures.clone())
+        .map_err(|_| ApiError::bad_request("\"pictures\" must be a list of strings."))
+}
+
+/// `POST /api/sessions/{id}/prompts` with `{"text": "...", "pictures": ["<id>"]}` (`pictures` is
+/// optional): handed to the agent, answered with its queue id without waiting for the agent to
+/// read it.
 async fn prompt(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let text = match string_body(body, "text") {
-        Ok(text) => text,
+    let fields = object(body).and_then(|body| {
+        let text = string_field(&body, "text")?.to_string();
+        Ok((text, pictures_of(&body)?))
+    });
+    let (text, pictures) = match fields {
+        Ok(f) => f,
         Err(e) => return e.into_response(),
     };
-    match state.sessions.prompt(&id, &text).await {
+    match state.sessions.prompt(&id, &text, &pictures).await {
         Ok(queue_id) => {
             (StatusCode::ACCEPTED, Json(json!({ "queueId": queue_id }))).into_response()
         }
