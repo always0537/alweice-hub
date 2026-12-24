@@ -146,7 +146,7 @@ async fn existing(
     query: Result<Query<CwdQuery>, QueryRejection>,
 ) -> Response {
     let cwd = query.ok().and_then(|Query(q)| q.cwd).unwrap_or_default();
-    match state.sessions.existing(&id, &cwd).await {
+    match state.sessions.existing(&id, &cwd, None).await {
         Ok(sessions) => Json(json!({ "sessions": sessions })).into_response(),
         Err(e) => state.session_error("existing sessions", e),
     }
@@ -195,7 +195,7 @@ async fn import(
     };
     match state
         .sessions
-        .import(&agent_id, &agent_session_id, &cwd)
+        .import(&agent_id, &agent_session_id, &cwd, None)
         .await
     {
         Ok(session) => (StatusCode::CREATED, Json(session)).into_response(),

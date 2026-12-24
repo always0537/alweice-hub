@@ -12,6 +12,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use super::live::tests::{AS, live, sync};
 use super::*;
 use crate::clock::ManualClock;
 use crate::store;
@@ -498,8 +499,8 @@ async fn existing_sorts_and_marks_added() {
     let sessions = fx.open();
     // Asked with a trailing separator: normalized before use.
     let asked = format!("{}/", fx.work_str());
-    sessions.import(&alt.id, S3, &asked).await.unwrap();
-    let found = sessions.existing(&alt.id, &asked).await.unwrap();
+    sessions.import(&alt.id, S3, &asked, None).await.unwrap();
+    let found = sessions.existing(&alt.id, &asked, None).await.unwrap();
     assert_eq!(
         found,
         vec![
@@ -529,7 +530,7 @@ async fn existing_sorts_and_marks_added() {
     };
     assert_eq!(fx.driver.calls(), vec![expected.clone(), expected]);
     // The same session for another agent is not "added".
-    let other = sessions.existing(&fx.ok.id, &asked).await.unwrap();
+    let other = sessions.existing(&fx.ok.id, &asked, None).await.unwrap();
     assert!(other.iter().all(|s| !s.added));
     assert_eq!(
         fx.driver.calls().last(),
@@ -547,30 +548,30 @@ async fn existing_errors() {
     let sessions = fx.open();
     let work = fx.work_str();
     assert_eq!(
-        sessions.existing("nope", &work).await,
+        sessions.existing("nope", &work, None).await,
         Err(SessionError::AgentNotFound)
     );
     assert_eq!(
-        sessions.existing(&fx.off.id, &work).await,
+        sessions.existing(&fx.off.id, &work, None).await,
         Err(SessionError::AgentUnavailable(fx.hint(&fx.off)))
     );
     assert!(fx.driver.calls().is_empty());
     assert_eq!(
-        sessions.existing(&fx.ok.id, "relative/x").await,
+        sessions.existing(&fx.ok.id, "relative/x", None).await,
         Err(SessionError::CwdNotAbsolute("relative/x".into()))
     );
-    let err = sessions.existing(&fx.ok.id, "").await.unwrap_err();
+    let err = sessions.existing(&fx.ok.id, "", None).await.unwrap_err();
     assert_eq!(err, SessionError::CwdNotAbsolute(String::new()));
     let missing = fx.work.join("missing").to_string_lossy().into_owned();
     assert_eq!(
-        sessions.existing(&fx.ok.id, &missing).await,
+        sessions.existing(&fx.ok.id, &missing, None).await,
         Err(SessionError::CwdNotFound(missing.clone()))
     );
     let file = fx.work.join("file.txt");
     std::fs::write(&file, "x").unwrap();
     let file = file.to_string_lossy().into_owned();
     assert_eq!(
-        sessions.existing(&fx.ok.id, &file).await,
+        sessions.existing(&fx.ok.id, &file, None).await,
         Err(SessionError::CwdNotFound(file.clone()))
     );
     assert!(fx.driver.calls().is_empty());
@@ -583,14 +584,14 @@ async fn existing_driver_failures() {
     let work = fx.work_str();
     fx.write_script(json!({"listError": {"kind": "protocol", "message": "x"}}));
     assert_eq!(
-        sessions.existing(&fx.ok.id, &work).await,
+        sessions.existing(&fx.ok.id, &work, None).await,
         Err(SessionError::ListFailed(
             "Unexpected reply from the CLI: x".into()
         ))
     );
     fx.write_script(json!({"listHang": true}));
     assert_eq!(
-        sessions.existing(&fx.ok.id, &work).await,
+        sessions.existing(&fx.ok.id, &work, None).await,
         Err(SessionError::ListFailed(
             "No reply within 30 seconds.".into()
         ))
@@ -606,7 +607,7 @@ async fn import_adds_a_row() {
     ]}));
     let sessions = fx.open();
     let view = sessions
-        .import(&fx.ok.id, S1, &format!("{}/", fx.work_str()))
+        .import(&fx.ok.id, S1, &format!("{}/", fx.work_str()), None)
         .await
         .unwrap();
     assert!(ulid::Ulid::from_string(&view.id).is_ok(), "{}", view.id);
@@ -657,7 +658,7 @@ async fn import_without_time_uses_now() {
     fx.clock.advance(42);
     let view = fx
         .open()
-        .import(&fx.ok.id, S1, &fx.work_str())
+        .import(&fx.ok.id, S1, &fx.work_str(), None)
         .await
         .unwrap();
     assert_eq!(view.updated_at, START + 42);
@@ -671,49 +672,344 @@ async fn import_errors() {
     let sessions = fx.open();
     let work = fx.work_str();
     assert_eq!(
-        sessions.import("nope", S1, &work).await,
+        sessions.import("nope", S1, &work, None).await,
         Err(SessionError::AgentNotFound)
     );
     assert_eq!(
-        sessions.import(&fx.off.id, S1, &work).await,
+        sessions.import(&fx.off.id, S1, &work, None).await,
         Err(SessionError::AgentUnavailable(fx.hint(&fx.off)))
     );
     assert_eq!(
-        sessions.import(&fx.ok.id, S1, "relative/x").await,
+        sessions.import(&fx.ok.id, S1, "relative/x", None).await,
         Err(SessionError::CwdNotAbsolute("relative/x".into()))
     );
     assert_eq!(
-        sessions.import(&fx.ok.id, S1, "").await,
+        sessions.import(&fx.ok.id, S1, "", None).await,
         Err(SessionError::CwdNotAbsolute(String::new()))
     );
     let missing = fx.work.join("missing").to_string_lossy().into_owned();
     assert_eq!(
-        sessions.import(&fx.ok.id, S1, &missing).await,
+        sessions.import(&fx.ok.id, S1, &missing, None).await,
         Err(SessionError::CwdNotFound(missing.clone()))
     );
     assert_eq!(
-        sessions.import(&fx.ok.id, "../x", &work).await,
+        sessions.import(&fx.ok.id, "../x", &work, None).await,
         Err(SessionError::BadSessionId)
     );
     assert!(fx.driver.calls().is_empty());
     assert_eq!(
-        sessions.import(&fx.ok.id, S2, &work).await,
+        sessions.import(&fx.ok.id, S2, &work, None).await,
         Err(SessionError::SessionNotInFolder)
     );
     fx.write_script(json!({"listError": {"kind": "cli_not_found"}}));
     assert_eq!(
-        sessions.import(&fx.ok.id, S1, &work).await,
+        sessions.import(&fx.ok.id, S1, &work, None).await,
         Err(SessionError::ListFailed(
             "The CLI wasn't found on PATH.".into()
         ))
     );
     fx.write_script(json!({"existing": [{"agentSessionId": S1, "title": "T", "updatedAt": 1}]}));
-    sessions.import(&fx.ok.id, S1, &work).await.unwrap();
+    sessions.import(&fx.ok.id, S1, &work, None).await.unwrap();
     assert_eq!(
-        sessions.import(&fx.ok.id, S1, &work).await,
+        sessions.import(&fx.ok.id, S1, &work, None).await,
         Err(SessionError::AlreadyAdded)
     );
     assert_eq!(fx.rows().len(), 1);
+}
+
+/// A script whose driver lists S1 ("from the driver") and whose running sessions answer a
+/// listing with `list_existing`.
+fn both_lists(list_existing: Value) -> Value {
+    let mut script = live(json!({}), json!({ "listExisting": list_existing }));
+    script["existing"] =
+        json!([{"agentSessionId": S1, "title": "from the driver", "updatedAt": 1}]);
+    script
+}
+
+/// A running session's answer: S3, the session itself, then S2, which is newer.
+fn live_answer() -> Value {
+    json!({"reply": "ok", "existing": [
+        {"agentSessionId": S3, "title": "no time", "updatedAt": null},
+        {"agentSessionId": AS, "title": "itself", "updatedAt": 100},
+        {"agentSessionId": S2, "title": "from the session", "updatedAt": 300},
+    ]})
+}
+
+/// What `existing` gives for the driver's list of [`both_lists`].
+fn from_the_driver() -> Vec<ExistingView> {
+    vec![ExistingView {
+        agent_session_id: S1.into(),
+        title: "from the driver".into(),
+        updated_at: Some(1),
+        added: false,
+    }]
+}
+
+/// How many listings were asked of (the running sessions, the driver).
+fn listings(fx: &Fixture) -> (usize, usize) {
+    let calls = fx.driver.calls();
+    let count = |pick: fn(&ScriptCall) -> bool| calls.iter().filter(|c| pick(c)).count();
+    (
+        count(|c| matches!(c, ScriptCall::LiveListExisting { .. })),
+        count(|c| matches!(c, ScriptCall::ListExisting { .. })),
+    )
+}
+
+#[tokio::test]
+async fn existing_asks_the_running_session() {
+    let fx = Fixture::new();
+    fx.write_script(both_lists(live_answer()));
+    let sessions = fx.open();
+    let id = fx.create(&sessions, "").await;
+    // Another spelling of the same folder.
+    let asked = format!("{}/", fx.work_str());
+    let found = sessions
+        .existing(&fx.ok.id, &asked, Some(&id))
+        .await
+        .unwrap();
+    let shown: Vec<(&str, &str, Option<i64>, bool)> = found
+        .iter()
+        .map(|s| {
+            (
+                s.agent_session_id.as_str(),
+                s.title.as_str(),
+                s.updated_at,
+                s.added,
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (S2, "from the session", Some(300), false),
+            (AS, "itself", Some(100), true),
+            (S3, "no time", None, false),
+        ]
+    );
+    assert_eq!(listings(&fx), (1, 0));
+    let starts = fx.driver.calls();
+    let starts = starts
+        .iter()
+        .filter(|c| matches!(c, ScriptCall::Start { .. }));
+    assert_eq!(starts.count(), 1, "only the session itself was started");
+}
+
+/// The driver's list comes back for `hint`, and no running session was asked.
+async fn assert_not_asked(
+    fx: &Fixture,
+    sessions: &Sessions,
+    agent: &Record,
+    cwd: &Path,
+    hint: Option<&str>,
+) {
+    let cwd = cwd.to_string_lossy();
+    let (_, before) = listings(fx);
+    assert_eq!(
+        sessions.existing(&agent.id, &cwd, hint).await,
+        Ok(from_the_driver())
+    );
+    assert_eq!(listings(fx), (0, before + 1));
+}
+
+#[tokio::test]
+async fn existing_without_a_session_asks_the_driver() {
+    let fx = Fixture::new();
+    fx.write_script(both_lists(live_answer()));
+    let sessions = fx.open();
+    fx.create(&sessions, "").await;
+    assert_not_asked(&fx, &sessions, &fx.ok, &fx.work, None).await;
+}
+
+#[tokio::test]
+async fn existing_with_an_unknown_session_asks_the_driver() {
+    let fx = Fixture::new();
+    fx.write_script(both_lists(live_answer()));
+    let sessions = fx.open();
+    fx.create(&sessions, "").await;
+    assert_not_asked(&fx, &sessions, &fx.ok, &fx.work, Some("nope")).await;
+}
+
+#[tokio::test]
+async fn existing_with_an_ended_session_asks_the_driver() {
+    let fx = Fixture::new();
+    fx.write_script(both_lists(live_answer()));
+    let sessions = fx.open();
+    let id = fx.create(&sessions, "").await;
+    sessions.end(&id).await.unwrap();
+    while sessions.live_items(&id).await.is_some() {
+        tokio::task::yield_now().await;
+    }
+    assert_not_asked(&fx, &sessions, &fx.ok, &fx.work, Some(&id)).await;
+}
+
+#[tokio::test]
+async fn existing_with_another_agents_session_asks_the_driver() {
+    let fx = Fixture::new();
+    let alt = fx.add_agent(".claude-alt", "alt", true);
+    fx.write_script(both_lists(live_answer()));
+    let sessions = fx.open();
+    let id = fx.create(&sessions, "").await;
+    assert_not_asked(&fx, &sessions, &alt, &fx.work, Some(&id)).await;
+}
+
+#[tokio::test]
+async fn existing_with_another_folders_session_asks_the_driver() {
+    let fx = Fixture::new();
+    fx.write_script(both_lists(live_answer()));
+    let sessions = fx.open();
+    let id = fx.create(&sessions, "").await;
+    let sub = fx.work.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    assert_not_asked(&fx, &sessions, &fx.ok, &sub, Some(&id)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn existing_does_not_wait_for_a_starting_session() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S2, "T", START);
+    let mut script = both_lists(live_answer());
+    script["live"]["start"]["hang"] = json!(true);
+    fx.write_script(script);
+    let sessions = fx.open();
+    let resuming = tokio::spawn({
+        let sessions = sessions.clone();
+        async move { sessions.resume("01A").await }
+    });
+    while fx.driver.calls().is_empty() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let before = tokio::time::Instant::now();
+    assert_not_asked(&fx, &sessions, &fx.ok, &fx.work, Some("01A")).await;
+    assert!(before.elapsed() < Duration::from_secs(1));
+    resuming.abort();
+}
+
+#[tokio::test]
+async fn existing_falls_back_when_the_session_cannot_tell() {
+    let fx = Fixture::new();
+    let sessions = fx.open();
+    for (n, list_existing) in [
+        json!({"reply": "not_supported"}),
+        json!({"reply": "reject", "message": "no"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut script = both_lists(list_existing);
+        script["live"]["start"]["agentSessionId"] = Value::Null;
+        fx.write_script(script);
+        let id = fx.create(&sessions, "").await;
+        assert_eq!(
+            sessions
+                .existing(&fx.ok.id, &fx.work_str(), Some(&id))
+                .await,
+            Ok(from_the_driver())
+        );
+        assert_eq!(listings(&fx), (n + 1, n + 1));
+    }
+}
+
+/// Ending while asked, and asked while ending: the driver answers in both cases.
+#[tokio::test(start_paused = true)]
+async fn existing_falls_back_when_the_session_ends() {
+    let fx = Fixture::new();
+    let mut script = both_lists(json!({"reply": "hang"}));
+    script["live"]["start"]["agentSessionId"] = Value::Null;
+    fx.write_script(script.clone());
+    let sessions = fx.open();
+    let work = fx.work_str();
+    let id = fx.create(&sessions, "").await;
+    let before = tokio::time::Instant::now();
+    let (found, ()) = tokio::join!(sessions.existing(&fx.ok.id, &work, Some(&id)), async {
+        while listings(&fx).0 == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        sessions.end(&id).await.unwrap();
+    });
+    assert_eq!(found, Ok(from_the_driver()));
+    assert_eq!(listings(&fx), (1, 1));
+
+    // Asked to end, but its CLI still runs.
+    script["live"]["close"] = json!({"exit": false});
+    fx.write_script(script);
+    let id = fx.create(&sessions, "").await;
+    sessions.end(&id).await.unwrap();
+    sync(&sessions, &id).await;
+    assert_eq!(
+        sessions.existing(&fx.ok.id, &work, Some(&id)).await,
+        Ok(from_the_driver())
+    );
+    assert_eq!(listings(&fx), (1, 2), "an ending session is not asked");
+    assert!(before.elapsed() < Duration::from_secs(8));
+}
+
+#[tokio::test(start_paused = true)]
+async fn existing_falls_back_after_8_seconds() {
+    let fx = Fixture::new();
+    fx.write_script(both_lists(json!({"reply": "hang"})));
+    let sessions = fx.open();
+    let id = fx.create(&sessions, "").await;
+    let before = tokio::time::Instant::now();
+    assert_eq!(
+        sessions
+            .existing(&fx.ok.id, &fx.work_str(), Some(&id))
+            .await,
+        Ok(from_the_driver())
+    );
+    assert!(before.elapsed() >= Duration::from_secs(8));
+    assert!(before.elapsed() < Duration::from_secs(9));
+    let log = fx.log_text();
+    assert!(log.contains("no reply to the listing within 8s"), "{log}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn existing_gives_up_after_30_seconds_in_all() {
+    let fx = Fixture::new();
+    let mut script = both_lists(json!({"reply": "hang"}));
+    script["listHang"] = json!(true);
+    fx.write_script(script);
+    let sessions = fx.open();
+    let id = fx.create(&sessions, "").await;
+    let before = tokio::time::Instant::now();
+    let err = sessions
+        .existing(&fx.ok.id, &fx.work_str(), Some(&id))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        SessionError::ListFailed("No reply within 30 seconds.".into())
+    );
+    assert_eq!(err.code(), "LIST_FAILED");
+    assert_eq!(err.status(), StatusCode::FAILED_DEPENDENCY);
+    assert!(before.elapsed() >= Duration::from_secs(30));
+    assert!(before.elapsed() < Duration::from_secs(31));
+    assert_eq!(listings(&fx), (1, 1));
+}
+
+#[tokio::test]
+async fn import_asks_the_running_session() {
+    let fx = Fixture::new();
+    fx.write_script(both_lists(live_answer()));
+    let sessions = fx.open();
+    let work = fx.work_str();
+    let id = fx.create(&sessions, "").await;
+    let view = sessions
+        .import(&fx.ok.id, S2, &work, Some(&id))
+        .await
+        .unwrap();
+    assert_eq!(view.agent_session_id, S2);
+    assert_eq!(view.title, "from the session");
+    assert_eq!(view.updated_at, 300);
+    // Only the driver lists S1.
+    assert_eq!(
+        sessions.import(&fx.ok.id, S1, &work, Some(&id)).await,
+        Err(SessionError::SessionNotInFolder)
+    );
+    assert_eq!(
+        sessions.import(&fx.ok.id, S2, &work, Some(&id)).await,
+        Err(SessionError::AlreadyAdded)
+    );
+    assert_eq!(listings(&fx), (3, 0));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -723,8 +1019,8 @@ async fn concurrent_imports_keep_one() {
     let sessions = fx.open();
     let work = fx.work_str();
     let (a, b) = tokio::join!(
-        sessions.import(&fx.ok.id, S1, &work),
-        sessions.import(&fx.ok.id, S1, &work)
+        sessions.import(&fx.ok.id, S1, &work, None),
+        sessions.import(&fx.ok.id, S1, &work, None)
     );
     let results = [a, b];
     assert_eq!(
@@ -785,7 +1081,7 @@ async fn import_after_agent_removed_leaves_no_orphan() {
     });
     let sessions = fx.open_with(Some(fx.env()), driver);
     assert_eq!(
-        sessions.import(&fx.ok.id, S1, &fx.work_str()).await,
+        sessions.import(&fx.ok.id, S1, &fx.work_str(), None).await,
         Err(SessionError::AgentNotFound)
     );
     assert!(fx.rows().is_empty());
@@ -998,11 +1294,14 @@ async fn without_home_only_driver_calls_fail() {
     let no_home = SessionError::Internal(hub_platform::NO_HOME_MESSAGE.to_string());
     let work = fx.work_str();
     assert_eq!(
-        sessions.existing(&fx.ok.id, &work).await.unwrap_err(),
+        sessions.existing(&fx.ok.id, &work, None).await.unwrap_err(),
         no_home
     );
     assert_eq!(
-        sessions.import(&fx.ok.id, S3, &work).await.unwrap_err(),
+        sessions
+            .import(&fx.ok.id, S3, &work, None)
+            .await
+            .unwrap_err(),
         no_home
     );
     assert_eq!(sessions.items("01A").await.unwrap_err(), no_home);

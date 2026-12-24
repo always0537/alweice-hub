@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use hub_agent::AgentEnv;
 use hub_agent::session::{
-    AgentCtx, AgentMcpSpec, Answer, BackgroundItem, HubCommand, LiveSession, StartSpec, UNSUPPORTED,
+    AgentCtx, AgentMcpSpec, Answer, BackgroundItem, ExistingSession, HubCommand, LiveSession,
+    StartSpec, UNSUPPORTED,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -437,6 +438,33 @@ impl Sessions {
             Some(_) => Err(SessionError::SessionEnded),
             None => Err(SessionError::SessionNotFound),
         }
+    }
+
+    /// The agent's sessions in `cwd`, asked of the running session `id`; `None` when it gives no
+    /// list, or does not run with agent `agent_id` in that folder. One that is only starting is
+    /// not waited for.
+    pub(super) async fn list_through(
+        &self,
+        id: &str,
+        agent_id: &str,
+        cwd: &Path,
+    ) -> Option<Vec<ExistingSession>> {
+        let commands = match self.live().entries.get(id) {
+            Some(Entry::Running(handle)) if handle.agent_id == agent_id => handle.commands.clone(),
+            _ => return None,
+        };
+        let key = id.to_string();
+        let row = self
+            .with_db(move |conn| db::find(conn, &key))
+            .await
+            .ok()??;
+        if hub_platform::dir_key(Path::new(&row.cwd)) != hub_platform::dir_key(cwd) {
+            return None;
+        }
+        let (reply, answer) = oneshot::channel();
+        commands.send(Command::ListExisting { reply }).ok()?;
+        // A session that ends meanwhile drops the reply.
+        answer.await.ok()?
     }
 
     /// A running session's content as its actor holds it; `None` when it does not run.

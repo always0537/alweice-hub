@@ -640,19 +640,30 @@ impl Sessions {
         .await?
     }
 
-    /// The agent's sessions in `cwd`, as its driver lists them (in no particular order).
+    /// The agent's sessions in `cwd` (in no particular order): asked of the running session
+    /// `session` when it can tell, else of the agent's driver. `session` is only a hint, so a
+    /// wrong one costs time and never changes the answer.
     async fn list_existing(
         &self,
         env: &AgentEnv,
         agent: &Record,
         cwd: &Path,
+        session: Option<&str>,
     ) -> Result<Vec<ExistingSession>, SessionError> {
         let driver = self.driver(&agent.kind).unwrap_or(&UNSUPPORTED);
         let ctx = AgentCtx {
             env,
             dir: agent.dir.as_deref().map(Path::new),
         };
-        match tokio::time::timeout(DRIVER_TIMEOUT, driver.list_existing(ctx, cwd)).await {
+        let listing = async {
+            if let Some(id) = session
+                && let Some(found) = self.list_through(id, &agent.id, cwd).await
+            {
+                return Ok(found);
+            }
+            driver.list_existing(ctx, cwd).await
+        };
+        match tokio::time::timeout(DRIVER_TIMEOUT, listing).await {
             Err(_) => Err(SessionError::ListFailed(TIMEOUT_REASON.to_string())),
             Ok(Err(e)) => Err(SessionError::ListFailed(driver_reason(&e))),
             Ok(Ok(sessions)) => Ok(sessions),
@@ -660,16 +671,18 @@ impl Sessions {
     }
 
     /// The sessions an agent has in a working folder, newest change first (unknown times last),
-    /// each marked with whether it is already in the list.
+    /// each marked with whether it is already in the list. `session` is a session of the list to
+    /// ask, when it runs with this agent in this folder.
     pub async fn existing(
         &self,
         agent_id: &str,
         cwd: &str,
+        session: Option<&str>,
     ) -> Result<Vec<ExistingView>, SessionError> {
         let env = self.env()?;
         let agent = self.usable_agent(env, agent_id).await?;
         let folder = self.working_folder(env, cwd).await?;
-        let mut found = self.list_existing(env, &agent, &folder).await?;
+        let mut found = self.list_existing(env, &agent, &folder, session).await?;
         let id = agent.id.clone();
         let added = self.with_db(move |conn| db::added(conn, &id)).await?;
         // Stable: sessions with the same time keep the driver's order.
@@ -686,12 +699,14 @@ impl Sessions {
     }
 
     /// Puts one of the agent's existing sessions in `cwd` in the list, with the title and time
-    /// the agent gives it. Sends `session.added`.
+    /// the agent gives it. `session` is as for [`existing`](Self::existing). Sends
+    /// `session.added`.
     pub async fn import(
         &self,
         agent_id: &str,
         agent_session_id: &str,
         cwd: &str,
+        session: Option<&str>,
     ) -> Result<SessionView, SessionError> {
         let env = self.env()?;
         let agent = self.usable_agent(env, agent_id).await?;
@@ -700,7 +715,7 @@ impl Sessions {
             return Err(SessionError::BadSessionId);
         }
         let found = self
-            .list_existing(env, &agent, &folder)
+            .list_existing(env, &agent, &folder, session)
             .await?
             .into_iter()
             .find(|s| s.agent_session_id == agent_session_id)
