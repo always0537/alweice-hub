@@ -1,0 +1,1 @@
+{"command":"uninstall","outcome":"failed","plugin":"demo@alweice-hub-a1b2c3","scope":"user","message":"Plugin \"demo@alweice-hub-a1b2c3\" not found in installed plugins","failureCode":"not_installed"}

@@ -1,0 +1,303 @@
+//! What the plugin drivers of the adapters share: the order in which an agent is asked and
+//! changed, and running its CLI. An adapter says how its CLI does each step ([`PluginCli`]);
+//! [`Driver`] makes that a [`PluginDriver`].
+//!
+//! Whether a change worked is seen by listing the plugins again, never from what the CLI says
+//! or its exit code: "already so" is a failure to some of them.
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::path::Path;
+use std::time::Duration;
+
+use hub_platform::Finished;
+use serde_json::Value;
+use tokio::process::Command;
+
+use crate::plugins::{Found, Hub, PluginDriver, PluginError, message_of};
+use crate::quota::BoxFuture;
+use crate::session::AgentCtx;
+use crate::{AgentKind, cli_not_found_hint};
+
+#[cfg(test)]
+pub(super) mod testing;
+
+const LIST_LIMIT: Duration = Duration::from_secs(20);
+/// For everything a change does, the listing before and after it included.
+const CHANGE_LIMIT: Duration = Duration::from_secs(60);
+
+/// Bytes kept of what a CLI prints to stdout and to stderr each. A list cut short cannot be
+/// read, so this is far more than one is long.
+const KEEP_BYTES: usize = 4 * 1024 * 1024;
+
+/// The agent account and the Hub a call is about.
+#[derive(Clone, Copy)]
+pub(super) struct At<'a> {
+    pub ctx: AgentCtx<'a>,
+    pub hub: Hub<'a>,
+}
+
+/// How a step that changes something went.
+pub(super) struct Ran {
+    /// The command, for a message.
+    pub command: String,
+    pub ok: bool,
+    /// What the CLI said, masked.
+    pub message: Option<String>,
+}
+
+impl Ran {
+    pub fn new(command: String, run: &Finished) -> Ran {
+        Ran {
+            command,
+            ok: run.code == Some(0),
+            message: message_of(run),
+        }
+    }
+
+    /// Why the agent is not as it should be after this step.
+    pub fn error(self) -> PluginError {
+        let command = self.command;
+        match self.message {
+            Some(message) if self.ok => {
+                PluginError::new(&format!("{command} had no effect: {message}"))
+            }
+            Some(message) => PluginError { message },
+            None => PluginError::new(&format!("{command} had no effect")),
+        }
+    }
+}
+
+/// How one kind's CLI does each step. A step that ran is `Ok`, whatever came of it.
+#[async_trait::async_trait]
+pub(super) trait PluginCli: Send + Sync {
+    fn kind(&self) -> &'static dyn AgentKind;
+    /// Sets what the CLI must find in its environment for the account in `dir`.
+    fn set_env(&self, cmd: &mut Command, dir: Option<&Path>);
+    /// See [`PluginDriver::usable`].
+    fn usable(&self, mcp: &BTreeMap<String, Value>) -> bool;
+    async fn list(&self, at: At<'_>) -> Result<Vec<Found>, PluginError>;
+    /// Makes the agent know the Hub's store, where it is now.
+    async fn add_store(&self, at: At<'_>) -> Result<(), PluginError>;
+    /// Installs the plugin, or installs it again.
+    async fn install(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
+    async fn enable(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
+    async fn disable(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
+    async fn uninstall(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
+}
+
+/// Runs `<cli> <verb> <rest>` in the work folder and returns the command (without `rest`) and
+/// how it ended.
+pub(super) async fn run_cli(
+    cli: &dyn PluginCli,
+    at: At<'_>,
+    verb: &[&str],
+    rest: &[&OsStr],
+) -> Result<(String, Finished), PluginError> {
+    let kind = cli.kind();
+    let exe = at
+        .ctx
+        .env
+        .find_cli(kind)
+        .ok_or_else(|| PluginError::new(&cli_not_found_hint(kind.executable())))?;
+    make_work_folder(at.hub)?;
+    let command = format!("{} {}", kind.executable(), verb.join(" "));
+    let mut cmd = Command::new(exe);
+    cmd.args(verb).args(rest).current_dir(at.hub.work);
+    cli.set_env(&mut cmd, at.ctx.dir);
+    // The time limit of the whole call is up first.
+    let run = hub_platform::run_once(cmd, CHANGE_LIMIT, KEEP_BYTES)
+        .await
+        .map_err(|e| PluginError::new(&format!("couldn't run {command}: {e}")))?;
+    if run.timed_out {
+        return Err(too_slow(CHANGE_LIMIT));
+    }
+    Ok((command, run))
+}
+
+pub(super) fn make_work_folder(hub: Hub<'_>) -> Result<(), PluginError> {
+    std::fs::create_dir_all(hub.work)
+        .map_err(|e| PluginError::new(&format!("couldn't make {}: {e}", hub.work.display())))
+}
+
+/// The JSON a listing command printed: all of stdout is one value, over many lines.
+pub(super) fn listed<T: serde::de::DeserializeOwned>(
+    command: &str,
+    run: &Finished,
+) -> Result<T, PluginError> {
+    if run.code != Some(0) {
+        return Err(PluginError {
+            message: message_of(run)
+                .unwrap_or_else(|| format!("{command} failed without saying why")),
+        });
+    }
+    serde_json::from_slice(&run.stdout).map_err(|_| {
+        let text = String::from_utf8_lossy(&run.stdout);
+        let first = text.lines().find(|line| !line.trim().is_empty());
+        PluginError::new(&format!(
+            "{command} did not print a list: {}",
+            first.unwrap_or("(nothing)")
+        ))
+    })
+}
+
+/// `<name>@<marketplace>` in two; the name may hold an `@` itself.
+pub(super) fn split_id(id: &str) -> (String, Option<String>) {
+    match id.rsplit_once('@') {
+        Some((name, marketplace)) => (name.to_string(), Some(marketplace.to_string())),
+        None => (id.to_string(), None),
+    }
+}
+
+/// The id the Hub's plugin `name` has in an agent that tells plugins apart by marketplace.
+pub(super) fn plugin_id(at: At<'_>, name: &str) -> String {
+    format!("{name}@{}", at.hub.market)
+}
+
+fn ours<'f>(found: &'f [Found], name: &str) -> Option<&'f Found> {
+    found.iter().find(|p| p.ours && p.name == name)
+}
+
+fn is_on(found: &[Found], name: &str) -> bool {
+    ours(found, name).is_some_and(|p| p.enabled)
+}
+
+/// Refuses when someone else's plugin called `name` is installed.
+fn refuse_other(found: &[Found], name: &str) -> Result<(), PluginError> {
+    let Some(other) = found.iter().find(|p| !p.ours && p.name == name) else {
+        return Ok(());
+    };
+    let from = match &other.marketplace {
+        Some(marketplace) => format!(" ({marketplace})"),
+        None => String::new(),
+    };
+    Err(PluginError::new(&format!(
+        "a plugin named {name} from another source{from} is already installed"
+    )))
+}
+
+async fn turn_on(
+    cli: &dyn PluginCli,
+    at: At<'_>,
+    name: &str,
+    reinstall: bool,
+) -> Result<(), PluginError> {
+    cli.add_store(at).await?;
+    let found = cli.list(at).await?;
+    refuse_other(&found, name)?;
+    let installed = ours(&found, name).is_some();
+    if !reinstall && is_on(&found, name) {
+        return Ok(());
+    }
+    if reinstall || !installed {
+        let ran = cli.install(at, name).await?;
+        // The list cannot show that the content is still the old one.
+        if installed && !ran.ok {
+            return Err(ran.error());
+        }
+        let found = cli.list(at).await?;
+        if is_on(&found, name) {
+            return Ok(());
+        }
+        if ours(&found, name).is_none() {
+            return Err(ran.error());
+        }
+    }
+    let ran = cli.enable(at, name).await?;
+    if is_on(&cli.list(at).await?, name) {
+        Ok(())
+    } else {
+        Err(ran.error())
+    }
+}
+
+async fn turn_off(cli: &dyn PluginCli, at: At<'_>, name: &str) -> Result<(), PluginError> {
+    let found = cli.list(at).await?;
+    if !is_on(&found, name) {
+        return Ok(());
+    }
+    let ran = cli.disable(at, name).await?;
+    if is_on(&cli.list(at).await?, name) {
+        Err(ran.error())
+    } else {
+        Ok(())
+    }
+}
+
+async fn remove(cli: &dyn PluginCli, at: At<'_>, name: &str) -> Result<(), PluginError> {
+    let found = cli.list(at).await?;
+    if ours(&found, name).is_none() {
+        return Ok(());
+    }
+    let ran = cli.uninstall(at, name).await?;
+    if ours(&cli.list(at).await?, name).is_some() {
+        Err(ran.error())
+    } else {
+        Ok(())
+    }
+}
+
+fn too_slow(limit: Duration) -> PluginError {
+    PluginError::new(&format!(
+        "the agent's CLI did not finish within {} seconds",
+        limit.as_secs()
+    ))
+}
+
+/// `work`, or an error once `limit` has passed; the CLI it was running is ended then.
+async fn within<T>(
+    limit: Duration,
+    work: impl Future<Output = Result<T, PluginError>>,
+) -> Result<T, PluginError> {
+    tokio::time::timeout(limit, work)
+        .await
+        .unwrap_or_else(|_| Err(too_slow(limit)))
+}
+
+/// The [`PluginDriver`] of a kind whose CLI is `C`.
+pub(super) struct Driver<C>(pub C);
+
+impl<C: PluginCli> PluginDriver for Driver<C> {
+    fn usable(&self, mcp: &BTreeMap<String, Value>) -> bool {
+        self.0.usable(mcp)
+    }
+
+    fn list<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+    ) -> BoxFuture<'a, Result<Vec<Found>, PluginError>> {
+        Box::pin(within(LIST_LIMIT, self.0.list(At { ctx, hub })))
+    }
+
+    fn turn_on<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+        reinstall: bool,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let work = turn_on(&self.0, At { ctx, hub }, name, reinstall);
+        Box::pin(within(CHANGE_LIMIT, work))
+    }
+
+    fn turn_off<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let work = turn_off(&self.0, At { ctx, hub }, name);
+        Box::pin(within(CHANGE_LIMIT, work))
+    }
+
+    fn remove<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let work = remove(&self.0, At { ctx, hub }, name);
+        Box::pin(within(CHANGE_LIMIT, work))
+    }
+}

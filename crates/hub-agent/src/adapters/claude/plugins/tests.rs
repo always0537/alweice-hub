@@ -1,0 +1,455 @@
+//! Claude Code's plugins against a fake `claude` that keeps what is installed in files, its
+//! output taken from Claude Code 2.1.356.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+use hub_platform::testing::{Change, StateRule};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::adapters::plugins::testing::{
+    DEMO, MARKET, Rig, assert_same_folder, check_limits, fixture, runs,
+};
+
+const LIST: &str = "plugin list --json";
+const ADD_STORE: &str = "plugin marketplace add <store> --json";
+const INSTALL: &str = "plugin install demo@alweice-hub-a1b2c3 --scope user --json";
+const ENABLE: &str = "plugin enable demo@alweice-hub-a1b2c3 --scope user --json";
+const DISABLE: &str = "plugin disable demo@alweice-hub-a1b2c3 --scope user --json";
+const UNINSTALL: &str = "plugin uninstall demo@alweice-hub-a1b2c3 --scope user --json";
+
+fn sample(name: &str) -> String {
+    fixture(&format!("claude/plugins/{name}.json"))
+}
+
+/// The Hub's `demo` as Claude lists it.
+fn demo(enabled: bool) -> Value {
+    let mut all: Value = serde_json::from_str(&sample("list")).unwrap();
+    let mut demo = all[0].take();
+    demo["enabled"] = json!(enabled);
+    demo
+}
+
+fn change(verb: &str) -> StateRule {
+    StateRule::args(&["plugin", verb, DEMO, "--scope", "user", "--json"])
+}
+
+/// A `claude` with the Hub's `demo` installed when the state `installed` is there, and on when
+/// `on` is. `others` are listed too. `first` goes before its own rules.
+fn claude(rig: &Rig, others: &[Value], first: Vec<StateRule>) -> PathBuf {
+    let (installed, on) = (rig.state("installed"), rig.state("on"));
+    let list = |ours: Option<Value>| {
+        let all: Vec<Value> = ours.into_iter().chain(others.iter().cloned()).collect();
+        StateRule {
+            stdout: format!("{:#}\n", Value::Array(all)),
+            ..StateRule::args(&["plugin", "list", "--json"])
+        }
+    };
+    let store = rig.store.to_str().unwrap();
+    let write = |path: &PathBuf| Change::Write(path.clone(), String::new());
+    let mut rules = first;
+    rules.extend([
+        StateRule {
+            missing: vec![installed.clone()],
+            ..list(None)
+        },
+        StateRule {
+            exists: vec![on.clone()],
+            ..list(Some(demo(true)))
+        },
+        list(Some(demo(false))),
+        StateRule {
+            stdout: sample("marketplace_add"),
+            ..StateRule::args(&["plugin", "marketplace", "add", store, "--json"])
+        },
+        StateRule {
+            changes: vec![write(&installed), write(&on)],
+            stdout: sample("install"),
+            ..change("install")
+        },
+        StateRule {
+            exists: vec![on.clone()],
+            stdout: sample("enable_again"),
+            exit_code: 1,
+            ..change("enable")
+        },
+        StateRule {
+            exists: vec![installed.clone()],
+            changes: vec![write(&on)],
+            ..change("enable")
+        },
+        StateRule {
+            exists: vec![on.clone()],
+            changes: vec![Change::Remove(on.clone())],
+            ..change("disable")
+        },
+        StateRule {
+            exists: vec![installed.clone()],
+            changes: vec![Change::Remove(on), Change::Remove(installed)],
+            ..change("uninstall")
+        },
+        StateRule {
+            stdout: sample("uninstall_missing"),
+            exit_code: 1,
+            ..change("uninstall")
+        },
+    ]);
+    rig.cli(&rules)
+}
+
+/// Someone else's plugin called `demo`.
+fn other_demo() -> Value {
+    json!({"id": "demo@team", "version": "3.0.0", "scope": "user", "enabled": true})
+}
+
+#[test]
+fn usable_servers() {
+    let mcp = BTreeMap::from([
+        (
+            "a".to_string(),
+            json!({"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/x"]}),
+        ),
+        (
+            "b".to_string(),
+            json!({"type": "sse", "url": "https://x.example"}),
+        ),
+    ]);
+    assert!(Claude.plugins().usable(&mcp));
+    assert!(Claude.plugins().usable(&BTreeMap::new()));
+}
+
+#[tokio::test]
+async fn lists_what_is_installed() {
+    let rig = Rig::new(&Claude);
+    let list = |text: String| {
+        rig.cli(&[StateRule {
+            stdout: text,
+            ..StateRule::args(&["plugin", "list", "--json"])
+        }]);
+    };
+    let ours = Found {
+        name: "demo".into(),
+        marketplace: Some(MARKET.into()),
+        version: Some("1.0.0".into()),
+        enabled: true,
+        ours: true,
+        error: None,
+    };
+    list(sample("list"));
+    assert_eq!(rig.list().await.unwrap(), std::slice::from_ref(&ours));
+
+    // The store has a newer one, and it is off.
+    let mut newer = demo(false);
+    newer["folderVersion"] = json!("2.0.0");
+    let all = json!([
+        newer,
+        {"id": "a@b@team", "version": "3.0.0", "scope": "user", "enabled": true},
+        {"id": "bare@team", "scope": "user", "enabled": false},
+        {"id": "demo@project", "version": "1", "scope": "project", "enabled": true},
+        {"id": "x@builtin", "version": "unknown", "scope": "user", "enabled": true},
+    ]);
+    list(format!("{all:#}"));
+    let team = |name: &str, version: Option<&str>, enabled| Found {
+        name: name.into(),
+        marketplace: Some("team".into()),
+        version: version.map(str::to_string),
+        enabled,
+        ours: false,
+        error: None,
+    };
+    assert_eq!(
+        rig.list().await.unwrap(),
+        [
+            Found {
+                version: Some("2.0.0".into()),
+                enabled: false,
+                ..ours
+            },
+            team("a@b", Some("3.0.0"), true),
+            team("bare", None, false),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_plugin_with_errors_is_listed() {
+    let rig = Rig::new(&Claude);
+    rig.cli(&[StateRule {
+        stdout: sample("list_errors"),
+        ..StateRule::args(&["plugin", "list", "--json"])
+    }]);
+    let found = rig.list().await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(found[0].ours && found[0].enabled);
+    assert_eq!(found[0].version.as_deref(), Some("1.0.0"));
+    assert_eq!(
+        found[0].error.as_deref(),
+        Some("Marketplace alweice-hub-a1b2c3 failed to load: cache-miss")
+    );
+}
+
+#[tokio::test]
+async fn a_list_that_fails() {
+    let rig = Rig::new(&Claude);
+    let list = |stdout: &str, stderr: &str, exit_code| {
+        rig.cli(&[StateRule {
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+            exit_code,
+            ..StateRule::args(&["plugin", "list", "--json"])
+        }]);
+    };
+    list("Hello me@x.example\n", "", 0);
+    assert_eq!(
+        rig.list().await.unwrap_err().message,
+        "claude plugin list did not print a list: Hello [email]"
+    );
+    list("[]", "WARNING: old\nno settings of me@x.example\n", 1);
+    assert_eq!(
+        rig.list().await.unwrap_err().message,
+        "no settings of [email]"
+    );
+}
+
+#[tokio::test]
+async fn it_gives_up_at_the_limits() {
+    check_limits(&Claude, true).await;
+}
+
+#[tokio::test]
+async fn turn_on_installs() {
+    for reinstall in [false, true] {
+        let rig = Rig::new(&Claude);
+        let cli = claude(&rig, &[], vec![]);
+        rig.turn_on(reinstall).await.unwrap();
+        assert_eq!(rig.commands(&cli, 0), [ADD_STORE, LIST, INSTALL, LIST]);
+        assert_eq!(rig.demo().await, Some(true));
+    }
+}
+
+#[tokio::test]
+async fn turn_on_enables() {
+    let rig = Rig::new(&Claude);
+    rig.set_state(&["installed"]);
+    let cli = claude(&rig, &[], vec![]);
+    rig.turn_on(false).await.unwrap();
+    assert_eq!(rig.commands(&cli, 0), [ADD_STORE, LIST, ENABLE, LIST]);
+    assert_eq!(rig.demo().await, Some(true));
+}
+
+#[tokio::test]
+async fn turn_on_twice() {
+    let rig = Rig::new(&Claude);
+    rig.set_state(&["installed", "on"]);
+    let cli = claude(&rig, &[], vec![]);
+    rig.turn_on(false).await.unwrap();
+    assert_eq!(rig.commands(&cli, 0), [ADD_STORE, LIST]);
+}
+
+#[tokio::test]
+async fn reinstall_takes_the_new_content() {
+    for state in [&["installed", "on"][..], &["installed"]] {
+        let rig = Rig::new(&Claude);
+        rig.set_state(state);
+        let cli = claude(&rig, &[], vec![]);
+        rig.turn_on(true).await.unwrap();
+        assert_eq!(rig.commands(&cli, 0), [ADD_STORE, LIST, INSTALL, LIST]);
+        assert_eq!(rig.demo().await, Some(true));
+    }
+}
+
+#[tokio::test]
+async fn a_reinstall_that_leaves_it_off_enables_it() {
+    let rig = Rig::new(&Claude);
+    rig.set_state(&["installed"]);
+    let cli = claude(&rig, &[], vec![change("install")]);
+    rig.turn_on(true).await.unwrap();
+    assert_eq!(
+        rig.commands(&cli, 0),
+        [ADD_STORE, LIST, INSTALL, LIST, ENABLE, LIST]
+    );
+    assert_eq!(rig.demo().await, Some(true));
+}
+
+#[tokio::test]
+async fn turn_off_ends_off() {
+    let rig = Rig::new(&Claude);
+    rig.set_state(&["installed", "on"]);
+    let cli = claude(&rig, &[], vec![]);
+    rig.turn_off().await.unwrap();
+    assert_eq!(rig.commands(&cli, 0), [LIST, DISABLE, LIST]);
+    assert_eq!(rig.demo().await, Some(false));
+
+    for state in [&["installed"][..], &[]] {
+        rig.set_state(state);
+        let before = runs(&cli).len();
+        rig.turn_off().await.unwrap();
+        assert_eq!(rig.commands(&cli, before), [LIST]);
+    }
+}
+
+#[tokio::test]
+async fn remove_ends_gone() {
+    let rig = Rig::new(&Claude);
+    rig.set_state(&["installed", "on"]);
+    let cli = claude(&rig, &[], vec![]);
+    rig.remove().await.unwrap();
+    assert_eq!(rig.commands(&cli, 0), [LIST, UNINSTALL, LIST]);
+    assert_eq!(rig.demo().await, None);
+
+    let before = runs(&cli).len();
+    rig.remove().await.unwrap();
+    assert_eq!(rig.commands(&cli, before), [LIST]);
+}
+
+#[tokio::test]
+async fn another_source_is_left_alone() {
+    let rig = Rig::new(&Claude);
+    let cli = claude(&rig, &[other_demo()], vec![]);
+    for reinstall in [false, true] {
+        let before = runs(&cli).len();
+        assert_eq!(
+            rig.turn_on(reinstall).await.unwrap_err().message,
+            "a plugin named demo from another source (team) is already installed"
+        );
+        assert_eq!(rig.commands(&cli, before), [ADD_STORE, LIST]);
+    }
+    let before = runs(&cli).len();
+    rig.turn_off().await.unwrap();
+    rig.remove().await.unwrap();
+    assert_eq!(rig.commands(&cli, before), [LIST, LIST]);
+
+    // Both are installed: only the Hub's id is ever named.
+    rig.set_state(&["installed", "on"]);
+    let before = runs(&cli).len();
+    rig.turn_off().await.unwrap();
+    rig.remove().await.unwrap();
+    assert_eq!(
+        rig.commands(&cli, before),
+        [LIST, DISABLE, LIST, LIST, UNINSTALL, LIST]
+    );
+}
+
+/// `verb` ends with `exit_code`, prints `stdout`, and changes nothing.
+fn broken(verb: &str, exit_code: i32, stdout: &str) -> StateRule {
+    StateRule {
+        stdout: stdout.into(),
+        exit_code,
+        ..change(verb)
+    }
+}
+
+#[tokio::test]
+async fn a_change_that_fails() {
+    let rig = Rig::new(&Claude);
+    let no = r#"{"outcome":"failed","message":"not for me@x.example"}"#;
+    let verbs = ["install", "enable", "disable", "uninstall"];
+    claude(&rig, &[], verbs.map(|verb| broken(verb, 1, no)).to_vec());
+    let said = Err(PluginError {
+        message: "not for [email]".into(),
+    });
+    assert_eq!(rig.turn_on(false).await, said);
+    rig.set_state(&["installed"]);
+    assert_eq!(rig.turn_on(false).await, said);
+    rig.set_state(&["installed", "on"]);
+    // It is on, but not known to be the new content.
+    assert_eq!(rig.turn_on(true).await, said);
+    assert_eq!(rig.turn_off().await, said);
+    assert_eq!(rig.remove().await, said);
+
+    let store = rig.store.to_str().unwrap();
+    let add = StateRule {
+        stderr: "no such folder\n".into(),
+        exit_code: 1,
+        ..StateRule::args(&["plugin", "marketplace", "add", store, "--json"])
+    };
+    let cli = claude(&rig, &[], vec![add]);
+    let before = runs(&cli).len();
+    assert_eq!(
+        rig.turn_on(false).await.unwrap_err().message,
+        "no such folder"
+    );
+    assert_eq!(rig.commands(&cli, before), [ADD_STORE]);
+}
+
+#[tokio::test]
+async fn success_is_checked() {
+    let rig = Rig::new(&Claude);
+    let first = vec![
+        broken("install", 0, r#"{"outcome":"ok","message":"Installed"}"#),
+        broken("enable", 0, ""),
+        broken("disable", 0, ""),
+        broken("uninstall", 0, ""),
+    ];
+    claude(&rig, &[], first);
+    let message = |result: Result<(), PluginError>| result.unwrap_err().message;
+    assert_eq!(
+        message(rig.turn_on(false).await),
+        "claude plugin install had no effect: Installed"
+    );
+    rig.set_state(&["installed"]);
+    assert_eq!(
+        message(rig.turn_on(false).await),
+        "claude plugin enable had no effect"
+    );
+    rig.set_state(&["installed", "on"]);
+    assert_eq!(
+        message(rig.turn_off().await),
+        "claude plugin disable had no effect"
+    );
+    assert_eq!(
+        message(rig.remove().await),
+        "claude plugin uninstall had no effect"
+    );
+}
+
+#[tokio::test]
+async fn runs_in_the_work_folder() {
+    let mut rig = Rig::new(&Claude);
+    let cli = claude(&rig, &[], vec![]);
+    assert!(!rig.work.exists());
+    rig.list().await.unwrap();
+    let account = rig.dir.path().join("work-account");
+    rig.account = Some(account.clone());
+    rig.turn_on(false).await.unwrap();
+    for (i, run) in runs(&cli).iter().enumerate() {
+        assert_same_folder(&run.cwd, &rig.work);
+        assert!(!run.env.contains_key("CLAUDECODE"));
+        let dir = run.env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+        assert_eq!(dir, (i > 0).then(|| account.clone()));
+    }
+
+    // One from the environment the Hub was started in goes.
+    let env = |dir: Option<&Path>| {
+        let mut cmd = Command::new("x");
+        CLAUDE_PLUGINS.0.set_env(&mut cmd, dir);
+        let envs = cmd.as_std().get_envs();
+        envs.map(|(k, v)| (k.to_owned(), v.map(OsStr::to_owned)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        env(None),
+        [
+            ("CLAUDECODE".into(), None),
+            ("CLAUDE_CONFIG_DIR".into(), None)
+        ]
+    );
+    assert_eq!(
+        env(Some(&account)),
+        [
+            ("CLAUDECODE".into(), None),
+            ("CLAUDE_CONFIG_DIR".into(), Some(account.clone().into()))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn without_the_cli() {
+    let rig = Rig::new(&Claude);
+    let hint = Err(PluginError {
+        message: "claude not found on PATH. Install it, then refresh.".into(),
+    });
+    assert_eq!(rig.turn_on(true).await, hint);
+    assert_eq!(rig.list().await.map(|_| ()), hint);
+}

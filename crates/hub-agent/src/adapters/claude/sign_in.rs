@@ -6,7 +6,7 @@ use std::path::Path;
 
 use tokio::process::Command;
 
-use super::Claude;
+use super::{Claude, set_account};
 use crate::adapters::sign_in::{LINK_LIMIT, REFUSAL_LIMIT, run};
 use crate::make_default_dir;
 use crate::session::AgentCtx;
@@ -17,15 +17,8 @@ mod tests;
 
 fn command(exe: &Path, home: &Path, dir: Option<&Path>) -> Command {
     let mut cmd = Command::new(exe);
-    cmd.args(["auth", "login"])
-        .current_dir(home)
-        // So the CLI does not take itself to run inside another Claude Code.
-        .env_remove("CLAUDECODE");
-    match dir {
-        Some(dir) => cmd.env("CLAUDE_CONFIG_DIR", dir),
-        // One from the environment the Hub was started in would sign in to another account.
-        None => cmd.env_remove("CLAUDE_CONFIG_DIR"),
-    };
+    cmd.args(["auth", "login"]).current_dir(home);
+    set_account(&mut cmd, dir);
     cmd
 }
 

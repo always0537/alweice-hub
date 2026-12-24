@@ -1,0 +1,1 @@
+{"command":"enable","outcome":"failed","plugin":"demo@alweice-hub-a1b2c3","scope":"user","message":"Plugin \"demo@alweice-hub-a1b2c3\" is already enabled at user scope","failureCode":"already_in_goal_state","alreadyInGoalState":true}

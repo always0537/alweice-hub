@@ -1,0 +1,22 @@
+[
+  {
+    "id": "demo@alweice-hub-a1b2c3",
+    "version": "1.0.0",
+    "scope": "user",
+    "enabled": true,
+    "installPath": "<…>\\plugins\\cache\\alweice-hub-a1b2c3\\demo\\1.0.0",
+    "installedAt": "2026-12-24T16:18:28.046Z",
+    "lastUpdated": "2026-12-24T16:18:28.046Z",
+    "errors": [
+      "Marketplace alweice-hub-a1b2c3 failed to load: cache-miss"
+    ],
+    "errorDetails": [
+      {
+        "type": "marketplace-load-failed",
+        "marketplace": "alweice-hub-a1b2c3",
+        "cause": "load-failed"
+      }
+    ],
+    "projectEnabled": false
+  }
+]
