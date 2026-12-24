@@ -1,0 +1,223 @@
+//! The plugins of an agent account: listing them, and installing, switching and removing the
+//! ones the Hub offers. Each kind does it through its [`PluginDriver`]
+//! ([`crate::AgentKind::plugins`]).
+//!
+//! The Hub packs every plugin again into a marketplace folder of its own, the store, and every
+//! agent installs from there. Nothing is remembered between calls: what is installed and what is
+//! on is asked from the agent each time. Every message an error carries went through [`mask`].
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::Path;
+
+use hub_platform::Finished;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::quota::{BoxFuture, mask};
+use crate::session::AgentCtx;
+
+#[cfg(test)]
+mod tests;
+
+/// The Hub a plugin is installed for, and where its folders are.
+#[derive(Debug, Clone, Copy)]
+pub struct Hub<'a> {
+    /// The whole `hub_id`.
+    pub id: &'a str,
+    /// The name of the Hub's marketplace.
+    pub market: &'a str,
+    /// The folder of that marketplace; a plugin is in `plugins/<name>` under it.
+    pub store: &'a Path,
+    /// Where the CLIs run (made when missing), so none of them reads a project's settings.
+    pub work: &'a Path,
+}
+
+/// A plugin installed for the user in an agent account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub name: String,
+    /// `None` when the agent does not say.
+    pub marketplace: Option<String>,
+    pub version: Option<String>,
+    pub enabled: bool,
+    /// Whether this Hub installed it.
+    pub ours: bool,
+    /// What the agent says is wrong with this plugin, on one line.
+    pub error: Option<String>,
+}
+
+/// Why an agent's plugins could not be read or changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginError {
+    /// One line, masked, at most [`crate::quota::MESSAGE_CHARS`] characters.
+    pub message: String,
+}
+
+impl PluginError {
+    /// An error saying `text`, which is masked here.
+    pub fn new(text: &str) -> PluginError {
+        PluginError {
+            message: mask(text),
+        }
+    }
+}
+
+impl fmt::Display for PluginError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for PluginError {}
+
+/// What a CLI said about how a run went, masked: `message` of the JSON object it printed, else
+/// the last line of stderr (a CLI may print warnings before it). `None` when it said nothing.
+pub fn message_of(run: &Finished) -> Option<String> {
+    let json = serde_json::from_slice::<Value>(&run.stdout).ok();
+    let message = json
+        .as_ref()
+        .and_then(|json| json.get("message"))
+        .and_then(Value::as_str)
+        .map(mask)
+        .filter(|message| !message.is_empty());
+    message.or_else(|| {
+        String::from_utf8_lossy(&run.stderr)
+            .lines()
+            .rev()
+            .map(mask)
+            .find(|line| !line.is_empty())
+    })
+}
+
+/// How one kind of agent manages plugins ([`crate::AgentKind::plugins`]).
+///
+/// The futures run CLIs with [`hub_platform::run_once`], so poll them on a Tokio worker, never
+/// inside `spawn_blocking`. They keep to a time limit of their own; dropping one ends the CLI it
+/// runs. `name` is trusted: the caller has checked it is a plugin name.
+///
+/// An agent that tells plugins apart by name and marketplace can have someone else's plugin of
+/// the same name next to the Hub's: turning on is refused then, the rest only touches the Hub's.
+/// One that goes by name alone has a single plugin of a name, and when that is someone else's
+/// every change is refused.
+pub trait PluginDriver: Send + Sync {
+    /// Whether the agent is known to load every one of these MCP servers (each name with its
+    /// settings in `.mcp.json`). Never touches the disk.
+    fn usable(&self, mcp: &BTreeMap<String, Value>) -> bool;
+
+    /// The plugins installed for the user.
+    fn list<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+    ) -> BoxFuture<'a, Result<Vec<Found>, PluginError>>;
+
+    /// Leaves the Hub's plugin `name` installed and on. With `reinstall` one already installed
+    /// is installed again, so that it is what the store holds now.
+    fn turn_on<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+        reinstall: bool,
+    ) -> BoxFuture<'a, Result<(), PluginError>>;
+
+    /// Leaves the Hub's plugin `name` off; for an agent without that, not installed.
+    fn turn_off<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>>;
+
+    /// Leaves the Hub's plugin `name` not installed.
+    fn remove<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>>;
+}
+
+/// The name of the [`Marker`] file, in the root of a packed plugin.
+pub const MARKER_FILE: &str = ".alweice-hub.json";
+
+/// What the Hub writes into every plugin it packs, so that a copy of it can be told apart from
+/// someone else's plugin of the same name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Marker {
+    pub plugin: String,
+    /// The id of the marketplace the plugin came from.
+    pub marketplace: String,
+    pub marketplace_name: String,
+    pub commit: String,
+    /// RFC 3339, in UTC.
+    pub packed_at: String,
+    /// The whole `hub_id` of the Hub that packed it.
+    pub hub: String,
+}
+
+impl Marker {
+    /// The marker in the plugin folder `dir`; `None` when there is none or it makes no sense.
+    pub fn read(dir: &Path) -> Option<Marker> {
+        serde_json::from_slice(&std::fs::read(dir.join(MARKER_FILE)).ok()?).ok()
+    }
+}
+
+/// The driver of an agent that has no plugins: no server is usable, everything else an error.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Unsupported;
+
+/// The one [`Unsupported`] driver adapters return.
+pub static UNSUPPORTED: Unsupported = Unsupported;
+
+fn not_supported<'a, T>() -> BoxFuture<'a, Result<T, PluginError>> {
+    Box::pin(async {
+        Err(PluginError::new(
+            "plugins are not supported for this agent yet",
+        ))
+    })
+}
+
+impl PluginDriver for Unsupported {
+    fn usable(&self, _mcp: &BTreeMap<String, Value>) -> bool {
+        false
+    }
+
+    fn list<'a>(
+        &'a self,
+        _ctx: AgentCtx<'a>,
+        _hub: Hub<'a>,
+    ) -> BoxFuture<'a, Result<Vec<Found>, PluginError>> {
+        not_supported()
+    }
+
+    fn turn_on<'a>(
+        &'a self,
+        _ctx: AgentCtx<'a>,
+        _hub: Hub<'a>,
+        _name: &'a str,
+        _reinstall: bool,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        not_supported()
+    }
+
+    fn turn_off<'a>(
+        &'a self,
+        _ctx: AgentCtx<'a>,
+        _hub: Hub<'a>,
+        _name: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        not_supported()
+    }
+
+    fn remove<'a>(
+        &'a self,
+        _ctx: AgentCtx<'a>,
+        _hub: Hub<'a>,
+        _name: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        not_supported()
+    }
+}

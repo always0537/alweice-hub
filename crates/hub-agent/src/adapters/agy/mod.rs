@@ -88,6 +88,10 @@ impl AgentKind for Agy {
         &sessions::AGY_SESSIONS
     }
 
+    fn plugins(&self) -> &dyn crate::plugins::PluginDriver {
+        &crate::plugins::UNSUPPORTED
+    }
+
     fn quota(&self) -> Option<&dyn crate::quota::QuotaReader> {
         Some(&quota::AGY_QUOTA)
     }

@@ -18,6 +18,7 @@ mod account;
 pub mod adapters;
 pub mod agent_mcp;
 mod error;
+pub mod plugins;
 pub mod quota;
 pub mod registry;
 mod scan;
@@ -59,6 +60,9 @@ pub trait AgentKind: Send + Sync {
     /// How this kind's sessions are read. An adapter that cannot read them yet returns
     /// [`session::UNSUPPORTED`].
     fn sessions(&self) -> &dyn session::SessionDriver;
+    /// How this kind's plugins are managed. An adapter that cannot do it yet returns
+    /// [`plugins::UNSUPPORTED`].
+    fn plugins(&self) -> &dyn plugins::PluginDriver;
     /// How this kind's account quota is read; `None` for a kind that has none.
     fn quota(&self) -> Option<&dyn quota::QuotaReader>;
     /// The e-mail of the account signed in at `ctx`, for the usage panel; `None` when there is

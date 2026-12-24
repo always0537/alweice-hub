@@ -162,6 +162,10 @@ impl AgentKind for Claude {
         &sessions::CLAUDE_SESSIONS
     }
 
+    fn plugins(&self) -> &dyn crate::plugins::PluginDriver {
+        &crate::plugins::UNSUPPORTED
+    }
+
     fn quota(&self) -> Option<&dyn crate::quota::QuotaReader> {
         Some(&quota::CLAUDE_QUOTA)
     }

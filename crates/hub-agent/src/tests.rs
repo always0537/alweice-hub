@@ -383,6 +383,9 @@ impl AgentKind for Plain {
     fn sessions(&self) -> &dyn session::SessionDriver {
         &session::UNSUPPORTED
     }
+    fn plugins(&self) -> &dyn plugins::PluginDriver {
+        &plugins::UNSUPPORTED
+    }
     fn quota(&self) -> Option<&dyn quota::QuotaReader> {
         None
     }

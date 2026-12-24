@@ -112,6 +112,10 @@ impl AgentKind for Codex {
         &sessions::CODEX_SESSIONS
     }
 
+    fn plugins(&self) -> &dyn crate::plugins::PluginDriver {
+        &crate::plugins::UNSUPPORTED
+    }
+
     fn quota(&self) -> Option<&dyn crate::quota::QuotaReader> {
         Some(&quota::CODEX_QUOTA)
     }

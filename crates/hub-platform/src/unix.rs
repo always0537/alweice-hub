@@ -493,6 +493,105 @@ pub(crate) mod check {
         Ok(cli)
     }
 
+    /// See `crate::testing::write_state_cli`.
+    pub(crate) fn write_state_cli(
+        dir: &Path,
+        name: &str,
+        rules: &[crate::testing::StateRule],
+    ) -> io::Result<PathBuf> {
+        use crate::testing::{NO_RULE, When, script_path};
+        let cli = dir.join(name);
+        let rec = crate::testing::recording_path(&cli);
+        let mut sh = format!(
+            "#!/bin/sh\nbase={}\nn=1\nwhile [ -e \"$base.$n\" ]; do n=$((n + 1)); done\n\
+             rec=\"$base.$n\"\n",
+            sh_quote(script_path(&rec)?)
+        );
+        sh.push_str(SH_FIELD);
+        sh.push_str("has() { case \"$1\" in *\"$2\"*) return 0 ;; esac; return 1; }\n");
+        sh.push_str(SH_RECORD);
+        let mut on_args = String::new();
+        let mut on_line = String::new();
+        for rule in rules {
+            let mut tests = Vec::new();
+            for path in &rule.exists {
+                tests.push(format!("[ -e {} ]", sh_quote(script_path(path)?)));
+            }
+            for path in &rule.missing {
+                tests.push(format!("[ ! -e {} ]", sh_quote(script_path(path)?)));
+            }
+            match &rule.when {
+                When::Args(args) => {
+                    tests.push(format!("[ $# -eq {} ]", args.len()));
+                    for (i, arg) in args.iter().enumerate() {
+                        tests.push(format!("[ \"${{{}}}\" = {} ]", i + 1, sh_quote(arg)));
+                    }
+                    on_args.push_str(&format!(
+                        "if {}; then\n{}",
+                        tests.join(" && "),
+                        sh_changes(&rule.changes)?
+                    ));
+                    for (text, to) in [(&rule.stdout, ""), (&rule.stderr, " >&2")] {
+                        on_args.push_str(&format!("printf '%s' {}{to}\n", sh_quote(text)));
+                    }
+                    if rule.reads_stdin {
+                        on_args.push_str("read_lines\n");
+                    }
+                    if rule.hangs {
+                        on_args.push_str("sleep 60\n");
+                    }
+                    on_args.push_str(&format!("exit {}\nfi\n", rule.exit_code));
+                }
+                When::Line(parts) => {
+                    for part in parts {
+                        tests.push(format!("has \"$line\" {}", sh_quote(part)));
+                    }
+                    tests.push(":".to_string());
+                    on_line.push_str(&format!(
+                        "if {}; then\n{}",
+                        tests.join(" && "),
+                        sh_changes(&rule.changes)?
+                    ));
+                    for (text, to) in [(&rule.stdout, ""), (&rule.stderr, " >&2")] {
+                        on_line.push_str(&format!("printf '%s' {}{to}\n", sh_reply(text)));
+                    }
+                    if rule.hangs {
+                        on_line.push_str("sleep 60\n");
+                    }
+                    on_line.push_str("continue\nfi\n");
+                }
+            }
+        }
+        sh.push_str(&format!(
+            "read_lines() {{\nwhile IFS= read -r line || [ -n \"$line\" ]; do\n\
+             printf 'stdin\\000%s\\000' \"$line\" >> \"$rec\"\n{on_line}line=\ndone\n}}\n{on_args}\
+             echo 'no rule for these arguments' >&2\nexit {NO_RULE}\n"
+        ));
+        write_script(&cli, &sh)?;
+        Ok(cli)
+    }
+
+    fn sh_changes(changes: &[crate::testing::Change]) -> io::Result<String> {
+        use crate::testing::{Change, script_path};
+        let mut sh = String::new();
+        for change in changes {
+            let (Change::Write(at, _) | Change::Remove(at) | Change::Copy { to: at, .. }) = change;
+            let at = sh_quote(script_path(at)?);
+            sh.push_str(&match change {
+                Change::Write(_, text) => format!(
+                    "mkdir -p \"$(dirname {at})\"\nprintf '%s' {} > {at}\n",
+                    sh_quote(text)
+                ),
+                Change::Remove(_) => format!("rm -rf {at}\n"),
+                Change::Copy { from, .. } => format!(
+                    "rm -rf {at}\nmkdir -p \"$(dirname {at})\"\ncp -R {} {at}\n",
+                    sh_quote(script_path(from)?)
+                ),
+            });
+        }
+        Ok(sh)
+    }
+
     /// Writes the recording's first part (see `crate::testing::parse_recording`).
     const SH_RECORD: &str = r#"{
   for a in "$@"; do printf 'arg\000%s\000' "$a"; done
