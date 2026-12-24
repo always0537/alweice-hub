@@ -70,7 +70,6 @@ fn changes(fake: &FakePlugins) -> Vec<String> {
     calls
 }
 
-/// The plugins in the store.
 fn in_store(c: &TestCore) -> Vec<String> {
     names_in(&store(c).join("plugins"))
 }

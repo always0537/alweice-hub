@@ -212,7 +212,6 @@ impl FakePlugins {
         self.with(|f| f.plugins.get_mut(kind).unwrap().retain(|p| p.name != name));
     }
 
-    /// The plugins `kind` has now.
     pub fn plugins(&self, kind: &str) -> Vec<Found> {
         self.with(|f| f.plugins.get(kind).cloned().unwrap_or_default())
     }
