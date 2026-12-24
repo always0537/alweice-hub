@@ -137,7 +137,7 @@ describe('the conversation area', () => {
   it('composer sends, queues and stops in one place', async () => {
     answer('POST /api/sessions/S1/prompts', { status: 202, body: { queueId: 'p1' } })
     const ok = { status: 202, body: {} }
-    answer('POST /api/sessions/S1/interrupt', ok, error(502, 'AGENT_ERROR', 'busy'))
+    answer('POST /api/sessions/S1/interrupt', ok, error(424, 'AGENT_ERROR', 'busy'))
     await openS1(viewOf({ items: [{ type: 'user', text: 'hi' }] }))
     const input = () => byTest('chat-input')
     const sendBtn = () => byTest('send')
@@ -176,7 +176,7 @@ describe('the conversation area', () => {
 
   it('chips switch model and permission mode', async () => {
     const switched = later()
-    answer('PUT /api/sessions/S1/model', switched.reply, error(502, 'AGENT_REJECTED', 'no'))
+    answer('PUT /api/sessions/S1/model', switched.reply, error(424, 'AGENT_REJECTED', 'no'))
     answer('PUT /api/sessions/S1/mode', { status: 200, body: { mode: 'plan' } })
     await openS1(
       viewOf({
@@ -459,7 +459,7 @@ describe('details, the ended bar and resuming', () => {
     answer(
       'POST /api/sessions/S1/resume',
       resumed.reply,
-      error(502, 'AGENT_START_FAILED', 'boom'),
+      error(424, 'AGENT_START_FAILED', 'boom'),
     )
     await openS1(viewOf({ items: [{ type: 'user', text: 'before' }] }, { state: 'ended' }), {
       state: 'ended',

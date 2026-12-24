@@ -342,7 +342,7 @@ describe('asking before an update (PRD35-S5)', () => {
       error(409, 'UPDATE_RUNNING', 'busy'),
       error(503, 'MACHINE_OFFLINE', 'offline'),
       error(400, 'NOTHING_TO_UPDATE', 'nothing'),
-      error(502, 'UPDATE_START_FAILED', 'boom'),
+      error(424, 'UPDATE_START_FAILED', 'boom'),
       error(404, 'MACHINE_NOT_FOUND', 'No machine a.'),
     )
     await row('a').get('[data-test=machine-update]').trigger('click')

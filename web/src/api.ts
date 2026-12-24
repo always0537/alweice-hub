@@ -2,9 +2,11 @@
 // - the core cannot be reached, does not answer in time, or answers 5xx → the whole app shows
 //   "Can't reach" with Retry; a read in the background can ask (`quiet`) for just the error
 //   (`Unreachable`) instead;
-// - a 502 or 503 with an error body (the core is up; the agent CLI behind it failed), or any
-//   answer with one for a call that asks (`apiErrors`, the file changes of PRD-38) → an
-//   ApiError, like the next case;
+// - something the core depends on failed (an agent CLI, another machine, the push service) → 424
+//   with an error body, an ApiError like any other 4xx. Not 502 or 504: a proxy in front of the
+//   core (Cloudflare Tunnel, for example) puts its own page in place of the body of those;
+// - a 502 (an older Hub's 424) or 503 with an error body, or any answer with one for a call that
+//   asks (`apiErrors`, the file changes of PRD-38) → an ApiError too;
 // - 401 other than a wrong password → signed out, back to /login with a notice (its own one
 //   after too many wrong passwords on the lock screen);
 // - 423 LOCKED (this device is locked) → the handler registered with `onLocked` is told (the page

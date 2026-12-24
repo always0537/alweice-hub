@@ -522,7 +522,7 @@ describe('usage of every machine (PRD-34)', () => {
 
     resetSessions()
     sockets.length = 0
-    await signedIn([A], { lists, remote: { a: error(502, 'MACHINE_UNREACHABLE', 'Lost.') } })
+    await signedIn([A], { lists, remote: { a: error(424, 'MACHINE_UNREACHABLE', 'Lost.') } })
     expect(sockets[0]!.url).toContain('m=a:R-a:9')
   })
 

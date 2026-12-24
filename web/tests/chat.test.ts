@@ -268,7 +268,7 @@ describe('a live session', () => {
     it('stop and stopping', async () => {
       // Taken by the agent, yet the turn goes on until it ends.
       const ok = { status: 202, body: {} }
-      answer('POST /api/sessions/S1/interrupt', ok, ok, ok, error(502, 'AGENT_ERROR', 'busy'), ok)
+      answer('POST /api/sessions/S1/interrupt', ok, ok, ok, error(424, 'AGENT_ERROR', 'busy'), ok)
       await openLive(liveView({ turnRunning: true }))
       vi.useFakeTimers()
       const stop = () => wrapper.find('[data-test=stop]')
@@ -422,7 +422,7 @@ describe('a live session', () => {
     answer(
       'PUT /api/sessions/S1/model',
       switched.reply,
-      error(502, 'AGENT_REJECTED', 'no'),
+      error(424, 'AGENT_REJECTED', 'no'),
     )
     await openLive(
       liveView({

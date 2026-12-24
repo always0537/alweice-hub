@@ -136,7 +136,7 @@ async function list() {
   } catch (e) {
     if (mine !== generation || !(e instanceof ApiError)) return
     listMessage.value =
-      e.status === 502 && e.code === 'LIST_FAILED'
+      e.code === 'LIST_FAILED'
         ? texts.listConversationsFailed(which.name, e.message)
         : e.message
   } finally {
@@ -246,7 +246,7 @@ async function send() {
     // What was typed stays, to fix and send again.
     if (!(e instanceof ApiError)) return
     if (isNew.value) message.value = texts.couldntStartConversation(e.message)
-    else if (e.status === 502 && e.code === 'LIST_FAILED')
+    else if (e.code === 'LIST_FAILED')
       message.value = texts.listConversationsFailed(listed.value!.agent.name, e.message)
     else message.value = e.message
   } finally {

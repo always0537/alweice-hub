@@ -415,8 +415,8 @@ describe('adding a machine (PRD-33)', () => {
 
     const failures = [
       error(400, 'INVALID_TARGET', 'That is not an SSH target.'),
-      error(502, 'UNREACHABLE', "Couldn't reach dev.lan:22."),
-      error(502, 'TIMEOUT', "dev.lan:22 didn't answer in time."),
+      error(424, 'UNREACHABLE', "Couldn't reach dev.lan:22."),
+      error(424, 'TIMEOUT', "dev.lan:22 didn't answer in time."),
       error(409, 'SSH_MISSING', 'There is no ssh on this computer.'),
     ]
     for (const f of failures) {
