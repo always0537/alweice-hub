@@ -775,14 +775,26 @@ fn commands_are_listed() {
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(
         r.json(),
-        json!({"commands": [{
-            "name": "compact",
-            "args": "[instructions]",
-            "description": "Summarize the conversation to free up context",
-            "label": "Compact",
-            "noun": "compaction",
-            "cancellable": true,
-        }]})
+        json!({"commands": [
+            {
+                "name": "compact",
+                "args": "[instructions]",
+                "description": "Summarize the conversation to free up context",
+                "label": "Compact",
+                "noun": "compaction",
+                "cancellable": true,
+                "runs": "agent",
+            },
+            {
+                "name": "resume",
+                "args": "[search]",
+                "description": "Go back to an earlier conversation in this folder",
+                "label": "Resume",
+                "noun": "resume",
+                "cancellable": false,
+                "runs": "web",
+            },
+        ]})
     );
     let r = c.get("/api/commands");
     assert_eq!(r.status, 401, "{}", r.body);
@@ -882,6 +894,9 @@ fn run_a_command() {
     // Errors.
     let post = |body: &str| send(&c, "POST", &commands, Some(body));
     let r = post(r#"{"name":"plan"}"#);
+    assert_error(&r, 400, "UNKNOWN_COMMAND", "Unknown command.");
+    // On the list, but the web app's to run.
+    let r = post(r#"{"name":"resume","args":"login"}"#);
     assert_error(&r, 400, "UNKNOWN_COMMAND", "Unknown command.");
     let r = send(
         &c,

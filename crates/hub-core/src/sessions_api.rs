@@ -14,7 +14,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use hub_agent::session::Answer;
-use hub_agent::session::command::{self, COMMANDS};
+use hub_agent::session::command::{self, COMMANDS, Runs};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -456,6 +456,10 @@ async fn list_commands() -> Response {
                 "label": spec.label,
                 "noun": spec.noun,
                 "cancellable": spec.cancellable,
+                "runs": match spec.runs {
+                    Runs::Agent(_) => "agent",
+                    Runs::Web => "web",
+                },
             })
         })
         .collect();
@@ -476,8 +480,8 @@ fn args_of(body: &Map<String, Value>) -> Result<Option<String>, ApiError> {
 }
 
 /// `POST /api/sessions/{id}/commands` with `{"name": "compact", "args": "..."}`: made from the
-/// command list and queued as a prompt is, answered with its queue id. A name not in the list
-/// is a 400 whether the session exists or not.
+/// command list and queued as a prompt is, answered with its queue id. A name not in the list,
+/// or of a command the web app runs, is a 400 whether the session exists or not.
 async fn run_command(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -492,10 +496,10 @@ async fn run_command(
         Ok(f) => f,
         Err(e) => return e.into_response(),
     };
-    let Some(spec) = command::find(&name) else {
+    let Some(Runs::Agent(build)) = command::find(&name).map(|spec| spec.runs) else {
         return state.session_error("run command", SessionError::UnknownCommand);
     };
-    match state.sessions.command(&id, (spec.build)(args)).await {
+    match state.sessions.command(&id, build(args)).await {
         Ok(queue_id) => {
             (StatusCode::ACCEPTED, Json(json!({ "queueId": queue_id }))).into_response()
         }

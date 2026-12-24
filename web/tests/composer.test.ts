@@ -1,8 +1,9 @@
 // The composer, mounted on its own: when its model and mode menus show, and what they offer.
-import { COMPACT, setTouchPrimary } from './harness'
-import { afterEach, describe, expect, it } from 'vitest'
+import { COMPACT, RESUME, setTouchPrimary } from './harness'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import Composer from '../src/components/conversation/Composer.vue'
+import type { EarlierList } from '../src/earlier'
 
 let composer: VueWrapper | undefined
 afterEach(() => {
@@ -459,5 +460,136 @@ describe('composer enter', () => {
       expect(sent()).toBe(0)
       composer!.unmount()
     }
+  })
+})
+
+describe('composer earlier conversations', () => {
+  const field = () => composer!.find('[data-test=chat-input]')
+  const menu = () => composer!.find('[data-test=earlier-menu]')
+  const options = () => composer!.findAll('[data-test=earlier-option]')
+  const selected = () =>
+    options()
+      .filter((o) => o.attributes('aria-selected') === 'true')
+      .map((o) => o.attributes('data-id'))
+  const listOf = (ids: string[], over: Partial<EarlierList> = {}): EarlierList => ({
+    rows: ids.map((id) => ({ id, title: `Title ${id}`, time: '', inSidebar: false })),
+    status: null,
+    busy: false,
+    ...over,
+  })
+  const saying = (text: string) => listOf([], { status: { text, error: false } })
+  const mountOpen = (earlier: EarlierList) =>
+    mountComposer({ modelValue: '/resume', commands: [COMPACT, RESUME], earlier })
+
+  /** Presses a key in the field; answers whether the browser was kept from its own handling. */
+  async function press(key: string, init: KeyboardEventInit = {}) {
+    const e = new KeyboardEvent('keydown', { key, cancelable: true, bubbles: true, ...init })
+    field().element.dispatchEvent(e)
+    await flushPromises()
+    return e.defaultPrevented
+  }
+  const picked = () => (composer!.emitted('pickEarlier') ?? []).map(([row]) => (row as { id: string }).id)
+
+  it('the keys go round, Enter picks, Escape closes', async () => {
+    mountOpen(listOf(['a', 'b', 'c']))
+    expect(menu().attributes('role')).toBe('listbox')
+    expect(menu().attributes('aria-label')).toBe('Earlier conversations')
+    expect(field().attributes('aria-controls')).toBe(menu().attributes('id'))
+    expect(field().attributes('aria-expanded')).toBe('true')
+    expect(composer!.find('[data-test=slash-menu]').exists()).toBe(false)
+    expect(selected()).toEqual(['a'])
+    expect(await press('ArrowUp')).toBe(true)
+    expect(selected()).toEqual(['c'])
+    expect(field().attributes('aria-activedescendant')).toBe(options()[2]!.attributes('id'))
+    await press('ArrowDown')
+    await press('ArrowDown')
+    expect(selected()).toEqual(['b'])
+
+    // Composing, and what stays the field's own.
+    for (const key of ['ArrowDown', 'Enter', 'Escape']) {
+      expect(await press(key, { isComposing: true })).toBe(false)
+    }
+    expect(await press('Tab')).toBe(false)
+    expect(await press('Enter', { shiftKey: true })).toBe(false)
+    expect(selected()).toEqual(['b'])
+    expect(picked()).toEqual([])
+    expect(composer!.emitted('closeEarlier')).toBeUndefined()
+
+    expect(await press('Enter')).toBe(true)
+    expect(picked()).toEqual(['b'])
+    expect(await press('Escape')).toBe(true)
+    expect(composer!.emitted('closeEarlier')).toHaveLength(1)
+    expect(composer!.emitted('send')).toBeUndefined()
+  })
+
+  it('a click picks, and the focus stays in the field', async () => {
+    mountOpen(listOf(['a', 'b']))
+    const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    options()[1]!.element.dispatchEvent(press)
+    expect(press.defaultPrevented).toBe(true)
+    expect(picked()).toEqual(['b'])
+  })
+
+  it('the first one is selected again when the text or the rows change', async () => {
+    mountOpen(listOf(['a', 'b', 'c']))
+    await press('ArrowDown')
+    await composer!.setProps({ modelValue: '/resume t' })
+    expect(selected()).toEqual(['a'])
+    await press('ArrowDown')
+    await composer!.setProps({ earlier: listOf(['b', 'c']) })
+    expect(selected()).toEqual(['b'])
+    // Only renamed: it stays.
+    await press('ArrowDown')
+    const renamed = listOf(['b', 'c'])
+    renamed.rows[0]!.title = 'New'
+    await composer!.setProps({ earlier: renamed })
+    expect(selected()).toEqual(['c'])
+  })
+
+  it('the selected one is scrolled to when that changes, not when the rows are only made anew', async () => {
+    const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView')
+    mountOpen(listOf(['a', 'b', 'c']))
+    await press('ArrowDown')
+    expect(scrolled.mock.contexts).toEqual([options()[1]!.element])
+    await composer!.setProps({ earlier: listOf(['a', 'b', 'c']) })
+    await flushPromises()
+    expect(scrolled).toHaveBeenCalledOnce()
+    await composer!.setProps({ earlier: listOf(['b', 'c']) })
+    await flushPromises()
+    expect(scrolled).toHaveBeenCalledTimes(2)
+    scrolled.mockRestore()
+  })
+
+  it('while one is opened, none can be picked', async () => {
+    mountOpen(listOf(['a', 'b'], { busy: true }))
+    expect(await press('Enter')).toBe(true)
+    await press('ArrowDown')
+    await options()[1]!.trigger('mousedown')
+    expect(selected()).toEqual(['a'])
+    expect(picked()).toEqual([])
+    expect(composer!.emitted('send')).toBeUndefined()
+  })
+
+  it('while one is opened, the field cannot be typed in and the list stays', async () => {
+    mountOpen(listOf(['a'], { busy: true }))
+    const area = field().element as HTMLTextAreaElement
+    expect(area.readOnly).toBe(true)
+    expect(await press('Escape')).toBe(true)
+    expect(composer!.emitted('closeEarlier')).toBeUndefined()
+    // It could not be: another one can be picked, or something else typed.
+    await composer!.setProps({ earlier: listOf(['a']) })
+    expect(area.readOnly).toBe(false)
+  })
+
+  it('on a touch device Enter picks; with nothing to pick it is a new line', async () => {
+    setTouchPrimary(true)
+    mountOpen(saying('Looking for earlier conversations…'))
+    expect(await press('Enter')).toBe(false)
+    await composer!.setProps({ earlier: saying('No matching conversations.') })
+    expect(await press('Enter')).toBe(false)
+    await composer!.setProps({ earlier: listOf(['a']) })
+    expect(await press('Enter')).toBe(true)
+    expect(picked()).toEqual(['a'])
+    expect(composer!.emitted('send')).toBeUndefined()
   })
 })

@@ -838,6 +838,8 @@ export interface CommandSpec {
   label: string
   noun: string
   cancellable: boolean
+  /** Who carries it out: the session's agent, or this web app, which then never sends it. */
+  runs: 'agent' | 'web'
 }
 
 /** The context a live session uses, as its agent last reported it: tokens used of `size`. */
@@ -1124,15 +1126,20 @@ export async function resumeSession(
   return (await res.json()) as Session
 }
 
-/** The sessions an agent has in its own history for the folder `cwd`. */
+/**
+ * The sessions an agent has in its own history for the folder `cwd`. `session`: a conversation of
+ * that agent whose running CLI the core can ask, which is faster than starting one.
+ */
 export async function listExisting(
   agentId: string,
   cwd: string,
   m: MachineId = 'local',
+  session?: string,
 ): Promise<ExistingSession[]> {
+  const hint = session === undefined ? '' : `&session=${encodeURIComponent(session)}`
   const res = await request(
     'GET',
-    `/api/agents/${encodeURIComponent(agentId)}/existing-sessions?cwd=${encodeURIComponent(cwd)}`,
+    `/api/agents/${encodeURIComponent(agentId)}/existing-sessions?cwd=${encodeURIComponent(cwd)}${hint}`,
     undefined,
     SLOW_TIMEOUT_MS,
     { machine: m },
@@ -1166,17 +1173,18 @@ export async function listRecentFolders(
   return folders.map((f) => ({ path: f.path, used: typeof f.used === 'number' ? f.used : 0 }))
 }
 
-/** Puts one of an agent's existing sessions on Hub's list. */
+/** Puts one of an agent's existing sessions on Hub's list. `session`: as for `listExisting`. */
 export async function importSession(
   agentId: string,
   agentSessionId: string,
   cwd: string,
   m: MachineId = 'local',
+  session?: string,
 ): Promise<Session> {
   const res = await request(
     'POST',
     '/api/sessions/import',
-    { agentId, agentSessionId, cwd },
+    { agentId, agentSessionId, cwd, session },
     SLOW_TIMEOUT_MS,
     { machine: m },
   )

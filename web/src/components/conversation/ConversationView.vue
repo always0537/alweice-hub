@@ -22,7 +22,8 @@
 // A long conversation is drawn from its last part (or from where the reader was), with more drawn
 // above as the reader scrolls near the top (PRD-14). While a compaction runs the
 // Working line says "Compacting conversation…" (PRD-21). Text sent that starts with `/` and names one of
-// the Hub's commands (by the core's list, `commands.ts`) goes to the core as that command, anything
+// the Hub's commands (by the core's list, `commands.ts`) goes to the core as that command, unless the
+// web app runs it itself (`/resume`, which offers the earlier conversations, PRD-48), anything
 // else as a message; a queued command shows as the list says, with a button that cancels it.
 // What is typed is kept per conversation (`draft.ts`, PRD-37): as it is typed, on leaving the
 // conversation and as the page goes away; it comes back when the conversation opens again, taking
@@ -60,7 +61,7 @@ import {
   type MachineId,
   type QueuedPrompt,
 } from '../../api'
-import { parseCommand, useCommands } from '../../commands'
+import { parseCommand, parseWebCommand, useCommands } from '../../commands'
 import {
   markShown,
   openConversation,
@@ -100,6 +101,7 @@ import { todoState, todoStateKey } from './todos'
 import TurnBlock from './TurnBlock.vue'
 import { machineKey } from './machine'
 import { layoutTurns } from './turns'
+import { useEarlier } from './useEarlier'
 import { useProgressiveBlocks } from './useProgressiveBlocks'
 
 const props = defineProps<{ machine: MachineId; id: string; part: PartId }>()
@@ -288,7 +290,8 @@ const { commands, load } = useCommands(() => machine.value)
 const canSend = computed(() => !sending.value && text.value.trim() !== '')
 
 async function send() {
-  if (!canSend.value) return
+  // One the web app runs is never sent: the list it opens is what carries it out.
+  if (!canSend.value || parseWebCommand(text.value, commands.value)) return
   resumedNotice.value = null
   const sessionId = id.value
   const m = machine.value
@@ -300,9 +303,9 @@ async function send() {
     // Only text starting with `/` can be a command: anything else goes at once, list or not.
     // Without the list (not read yet, or the read failed) it is read first; failing, nothing is
     // sent, so a command is never sent as a message.
-    const command = typed.startsWith('/')
-      ? parseCommand(typed, commands.value ?? (await load()))
-      : null
+    const list = typed.startsWith('/') ? (commands.value ?? (await load())) : null
+    if (parseWebCommand(typed, list)) return
+    const command = parseCommand(typed, list)
     // A message is sent as it was typed.
     if (command) await sendCommand(sessionId, command, m)
     else await sendPrompt(sessionId, typed, m)
@@ -315,6 +318,17 @@ async function send() {
     sending.value = false
   }
 }
+
+// Going back to an earlier conversation with `/resume` (PRD-48), offered over the field.
+const earlier = useEarlier({
+  machine,
+  current,
+  shownKey,
+  text,
+  commands,
+  writable: computed(() => view.value !== null && live.value && !readOnly.value),
+  error: sendError,
+})
 
 /** The command list's entry of a queued command; `null` for a prompt or a command it lacks. */
 function specOf(q: QueuedPrompt): CommandSpec | null {
@@ -1076,7 +1090,10 @@ const notice = 'self-center text-center text-[13px] text-faint'
           :compact-busy="compactionBusy(view)"
           :sending="sending"
           :commands="commands"
+          :earlier="earlier.list.value"
           @send="send"
+          @pick-earlier="earlier.pick($event.id)"
+          @close-earlier="earlier.close()"
           @load-commands="load().catch(() => {})"
           @compact="compact"
           @stop="stop"

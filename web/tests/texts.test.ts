@@ -144,6 +144,9 @@ describe('texts', () => {
       addConversation: 'Add conversation',
       conversationField: 'Conversation',
       lookingForEarlier: 'Looking for earlier conversations…',
+      earlierConversations: 'Earlier conversations',
+      noMatchingEarlier: 'No matching conversations.',
+      inSidebar: 'In sidebar',
       agentSettings: 'Agent settings',
       noAgentFound:
         'No supported agent was found on this machine (Claude Code, Antigravity CLI, Codex). Install one, then scan again.',

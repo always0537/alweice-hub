@@ -578,6 +578,18 @@ export const COMPACT: CommandSpec = {
   label: 'Compact',
   noun: 'compaction',
   cancellable: true,
+  runs: 'agent',
+}
+
+/** The resume command, which the web app runs; the fake core lists it only where a test says so. */
+export const RESUME: CommandSpec = {
+  name: 'resume',
+  args: '[search]',
+  description: 'Go back to an earlier conversation in this folder',
+  label: 'Resume',
+  noun: 'resume',
+  cancellable: false,
+  runs: 'web',
 }
 
 // The real timers started during a test: a request's deadline (10 seconds or more, `api.ts`),

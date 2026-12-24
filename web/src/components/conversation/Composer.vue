@@ -13,14 +13,23 @@
 // (`SlashMenu`), while the caret is before the first space: the arrow keys select one, Enter or Tab
 // puts `/<name> ` in the field, Escape closes the list until the text changes. Nothing is selected
 // when it opens, so Enter does what it does without the list (sends, or a new line on a phone)
-// unless one was selected.
+// unless one was selected. A command the web app itself runs (`/resume`, PRD-48) is not sent: the
+// list of earlier conversations (`EarlierMenu`) is open while it is typed, never together with
+// `SlashMenu`. The view reads and filters it and says when it is open; here the first one is
+// selected whenever it changed, Enter opens the selected one, also on a phone, and Escape closes
+// it. Tab and Shift+Enter are the field's own. While the picked one is being opened the list stays
+// and the field cannot be typed in: it is emptied once that is done, and words typed meanwhile
+// would be lost.
 import { computed, nextTick, ref, useId, useTemplateRef, watch } from 'vue'
 import type { Choice, CommandSpec, ContextUsage } from '../../api'
+import { parseWebCommand } from '../../commands'
+import type { EarlierList, EarlierRow } from '../../earlier'
 import { texts } from '../../texts'
 import { touchPrimary } from '../../touch'
 import Icon from '../ui/Icon.vue'
 import Select from '../ui/Select.vue'
 import ContextMeter from './ContextMeter.vue'
+import EarlierMenu from './EarlierMenu.vue'
 import SlashMenu from './SlashMenu.vue'
 
 const props = defineProps<{
@@ -42,6 +51,8 @@ const props = defineProps<{
   sending: boolean
   // The Hub's commands, as the core lists them; `null` until read.
   commands: CommandSpec[] | null
+  // The list of earlier conversations; missing or `null` while closed.
+  earlier?: EarlierList | null
 }>()
 const text = defineModel<string>({ required: true })
 const emit = defineEmits<{
@@ -52,6 +63,8 @@ const emit = defineEmits<{
   compact: []
   // `/` was typed before the command list was read.
   loadCommands: []
+  pickEarlier: [row: EarlierRow]
+  closeEarlier: []
 }>()
 
 // A chip only shows once the agent has said what is in use: a guess would show the wrong
@@ -71,8 +84,10 @@ const field = useTemplateRef<HTMLTextAreaElement>('field')
 const uid = useId()
 const modelId = `${uid}-session-model`
 const modeId = `${uid}-session-mode`
-const listId = `${uid}-slash-menu`
+const slashListId = `${uid}-slash-menu`
 const optionId = (spec: CommandSpec) => `${uid}-slash-option-${spec.name}`
+const earlierListId = `${uid}-earlier-menu`
+const earlierOptionId = (index: number) => `${uid}-earlier-option-${index}`
 
 defineExpose({
   focus: () => field.value?.focus(),
@@ -93,7 +108,7 @@ function readCaret() {
 /** What is typed after `/` up to the first whitespace; `null` when no list is to show. */
 const typedName = computed(() => {
   const t = text.value
-  if (!t.startsWith('/')) return null
+  if (!t.startsWith('/') || parseWebCommand(t, props.commands)) return null
   const space = t.search(/\s/)
   if (space !== -1 && caret.value > space) return null
   return t.slice(1, space === -1 ? undefined : space)
@@ -104,7 +119,14 @@ const matches = computed(() => {
   return props.commands.filter((c) => c.name.startsWith(name))
 })
 const menuOpen = computed(() => dismissed.value !== text.value && matches.value.length > 0)
+const earlierActive = ref(0)
+const earlierRows = computed(() => props.earlier?.rows ?? [])
+
+const listId = computed(() => (props.earlier ? earlierListId : slashListId))
 const activeId = computed(() => {
+  if (props.earlier) {
+    return earlierRows.value[earlierActive.value] ? earlierOptionId(earlierActive.value) : undefined
+  }
   const spec = menuOpen.value ? matches.value[active.value] : undefined
   return spec ? optionId(spec) : undefined
 })
@@ -117,6 +139,11 @@ watch(text, () => {
 watch(typedName, (name) => {
   active.value = -1
   if (name !== null && props.commands === null) emit('loadCommands')
+})
+
+// By what is in it, not by the list itself: a new time or name on the sidebar moves nothing.
+watch([text, () => earlierRows.value.map((row) => row.id).join('\n')], () => {
+  earlierActive.value = 0
 })
 
 async function pick(spec: CommandSpec) {
@@ -159,11 +186,40 @@ function onMenuKey(e: KeyboardEvent): boolean {
   return false
 }
 
+function pickEarlier(row: EarlierRow | undefined) {
+  if (row && !props.earlier?.busy) emit('pickEarlier', row)
+}
+
+/** The same for the list of earlier conversations. */
+function onEarlierKey(e: KeyboardEvent): boolean {
+  if (!props.earlier || e.isComposing) return false
+  if (e.key === 'Escape') {
+    if (!props.earlier.busy) emit('closeEarlier')
+    return true
+  }
+  const count = earlierRows.value.length
+  // Nothing to pick: the keys do what they do without the list.
+  if (count === 0) return false
+  switch (e.key) {
+    case 'ArrowDown':
+      if (!props.earlier.busy) earlierActive.value = (earlierActive.value + 1) % count
+      return true
+    case 'ArrowUp':
+      if (!props.earlier.busy) earlierActive.value = (earlierActive.value + count - 1) % count
+      return true
+    case 'Enter':
+      if (e.shiftKey) return false
+      pickEarlier(earlierRows.value[earlierActive.value])
+      return true
+  }
+  return false
+}
+
 // Read once: the device does not change while the field is shown.
 const onTouch = touchPrimary()
 
 function onKey(e: KeyboardEvent) {
-  if (onMenuKey(e)) {
+  if (onEarlierKey(e) || onMenuKey(e)) {
     e.preventDefault()
     return
   }
@@ -191,18 +247,29 @@ const plain =
         v-if="menuOpen"
         :commands="matches"
         :active="active"
-        :list-id="listId"
+        :list-id="slashListId"
         :option-id="optionId"
         @pick="pick"
+      />
+      <EarlierMenu
+        v-if="earlier"
+        :rows="earlier.rows"
+        :status="earlier.status"
+        :active="earlierActive"
+        :busy="earlier.busy"
+        :list-id="earlierListId"
+        :option-id="earlierOptionId"
+        @pick="pickEarlier"
       />
       <textarea
         ref="field"
         v-model="text"
         role="combobox"
         aria-autocomplete="list"
-        :aria-expanded="menuOpen"
+        :aria-expanded="menuOpen || !!earlier"
         :aria-controls="listId"
         :aria-activedescendant="activeId"
+        :readonly="earlier?.busy"
         rows="2"
         :aria-label="turnRunning ? texts.messagePlaceholderBusy : texts.messagePlaceholder"
         :placeholder="turnRunning ? texts.messagePlaceholderBusy : texts.messagePlaceholder"

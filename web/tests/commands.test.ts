@@ -2,8 +2,8 @@
 // list is read.
 import { describe, expect, it } from 'vitest'
 import { Unreachable, type CommandSpec } from '../src/api'
-import { parseCommand, resetCommands, useCommands } from '../src/commands'
-import { answer, calls, COMPACT, later, open, state, useFakeCore, wrapper } from './harness'
+import { parseCommand, parseWebCommand, resetCommands, useCommands } from '../src/commands'
+import { answer, calls, COMPACT, later, open, RESUME, state, useFakeCore, wrapper } from './harness'
 
 useFakeCore()
 
@@ -28,6 +28,24 @@ describe('parseCommand', () => {
     const plan: CommandSpec = { ...COMPACT, name: 'plan', label: 'Plan', noun: 'plan' }
     expect(parseCommand('/plan x', [plan])).toStrictEqual({ name: 'plan', args: 'x' })
     expect(parseCommand('/compact x', [plan])).toBeNull()
+  })
+})
+
+describe('parseWebCommand', () => {
+  it('by who runs it, not by name', () => {
+    const list = [COMPACT, RESUME]
+    expect(parseWebCommand('/resume', list)).toStrictEqual({ name: 'resume' })
+    expect(parseWebCommand('/resume login page', list)).toStrictEqual({
+      name: 'resume',
+      args: 'login page',
+    })
+    expect(parseWebCommand('/compact', list)).toBeNull()
+    expect(parseWebCommand('/resume', [{ ...RESUME, runs: 'agent' }])).toBeNull()
+    for (const text of ['/resumex', ' /resume', '/Resume', 'resume', '']) {
+      expect(parseCommand(text, list), text).toBeNull()
+      expect(parseWebCommand(text, list), text).toBeNull()
+    }
+    expect(parseWebCommand('/resume', null)).toBeNull()
   })
 })
 

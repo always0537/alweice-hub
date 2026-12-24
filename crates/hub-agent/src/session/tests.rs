@@ -1,5 +1,6 @@
 use serde_json::json;
 
+use super::command::Runs;
 use super::*;
 
 fn to_json<T: Serialize>(value: &T) -> serde_json::Value {
@@ -1613,12 +1614,12 @@ fn commands_list_compact() {
     assert_eq!(spec.noun, "compaction");
     assert!(spec.cancellable);
     assert!(spec.exclusive);
+    let Runs::Agent(build) = spec.runs else {
+        panic!("the agent runs it");
+    };
+    assert_eq!(build(None), HubCommand::Compact { instruction: None });
     assert_eq!(
-        (spec.build)(None),
-        HubCommand::Compact { instruction: None }
-    );
-    assert_eq!(
-        (spec.build)(Some("x".into())),
+        build(Some("x".into())),
         HubCommand::Compact {
             instruction: Some("x".into())
         }
@@ -1626,6 +1627,21 @@ fn commands_list_compact() {
     for name in ["Compact", "compactx", "plan", ""] {
         assert!(command::find(name).is_none(), "{name:?}");
     }
+}
+
+#[test]
+fn commands_list_resume_for_the_web_app() {
+    let spec = command::find("resume").unwrap();
+    assert_eq!(spec.args, "[search]");
+    assert_eq!(
+        spec.description,
+        "Go back to an earlier conversation in this folder"
+    );
+    assert_eq!(spec.label, "Resume");
+    assert_eq!(spec.noun, "resume");
+    assert!(!spec.cancellable);
+    assert!(!spec.exclusive);
+    assert!(matches!(spec.runs, Runs::Web));
 }
 
 #[test]
@@ -1643,7 +1659,10 @@ fn every_hub_command_has_a_spec() {
         }
         let spec = command::spec_of(cmd);
         assert_eq!(spec.name, cmd.name());
-        assert_eq!((spec.build)(cmd.args().map(String::from)), *cmd);
+        let Runs::Agent(build) = spec.runs else {
+            panic!("{} is not run by the agent", spec.name);
+        };
+        assert_eq!(build(cmd.args().map(String::from)), *cmd);
     }
     let mut names: Vec<_> = command::COMMANDS.iter().map(|spec| spec.name).collect();
     names.sort_unstable();
