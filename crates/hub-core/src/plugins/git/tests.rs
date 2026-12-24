@@ -149,7 +149,13 @@ async fn the_download_command_is_fixed() {
     for cmd in commands(Some(&Rev::Sha(sha.into())), true) {
         let mut envs = cmd.as_std().get_envs();
         assert!(!envs.any(|(key, _)| key.eq_ignore_ascii_case("GIT_SSH_COMMAND")));
+        let mut envs = cmd.as_std().get_envs();
+        assert!(!envs.any(|(key, _)| key.eq_ignore_ascii_case("GIT_SSH")));
     }
+    for name in ["GIT_SSH_COMMAND", "GIT_SSH"] {
+        assert!(has_ssh_variable(|asked| asked == name), "{name}");
+    }
+    assert!(!has_ssh_variable(|_| false));
 
     let tmp = tempfile::tempdir().unwrap();
     init(tmp.path());

@@ -41,8 +41,8 @@ pub async fn download(
     dir: &Path,
     work: &Path,
 ) -> Result<String, String> {
-    let ssh_is_set =
-        std::env::var_os("GIT_SSH_COMMAND").is_some() || has_ssh_command(git, work).await?;
+    let ssh_is_set = has_ssh_variable(|name| std::env::var_os(name).is_some())
+        || has_ssh_command(git, work).await?;
     let hooks = NoHooks::new(work)?;
     let download = Download {
         git,
@@ -58,6 +58,12 @@ pub async fn download(
     }
     let head = run(download.command(dir, &["rev-parse", "HEAD"]), LIMIT).await?;
     Ok(String::from_utf8_lossy(&head.stdout).trim().to_string())
+}
+
+/// Whether a variable of the user's says how git runs ssh. `GIT_SSH` too: git would take the
+/// Hub's `GIT_SSH_COMMAND` over it.
+fn has_ssh_variable(is_set: impl Fn(&str) -> bool) -> bool {
+    ["GIT_SSH_COMMAND", "GIT_SSH"].into_iter().any(is_set)
 }
 
 /// Whether the user's git settings say how ssh is run.
