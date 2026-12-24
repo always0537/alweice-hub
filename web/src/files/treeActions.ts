@@ -24,7 +24,7 @@ export interface RowAction {
   /** Given the rows it is for when shown for some (a folder's Download says "as zip"). */
   label: (rows?: EntryRow[]) => string
   /**
-   * Smallest first: Rename 10, Copy 20, Cut 30, Paste 40, Download 50, Delete 60,
+   * Smallest first: Rename 10, Copy 20, Cut 30, Paste 40, Copy path 45, Download 50, Delete 60,
    * Delete permanently 65, Upload here 70, New folder here 80, Set as root 90, Select 100.
    */
   order: number

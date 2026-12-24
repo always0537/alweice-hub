@@ -524,6 +524,10 @@ export const texts = {
   // Cut, copy and paste in the tree (PRD-38 S6b); Copy is `copy`.
   cut: 'Cut',
   paste: 'Paste',
+  copyPath: 'Copy path',
+  pathsCopied: (n: number) => (n === 1 ? 'Path copied.' : `${n} paths copied.`),
+  pathsCopyFailed: (n: number) =>
+    n === 1 ? "Couldn't copy the path." : "Couldn't copy the paths.",
   /** Beside the pointer while dragging rows; for a copy it is `copy`. */
   dropMove: 'Move',
   copyingProgress: (i: number, n: number, done: string, total: string) =>

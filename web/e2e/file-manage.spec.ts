@@ -147,6 +147,7 @@ test('the selection bar keeps the tree where it is (V15)', async ({ page }) => {
   // All of the bar can be read and pressed, in the panel as it opens and on a phone (PRD-47 V11).
   await last.getByTestId('tree-item').click({ modifiers: ['Control'] })
   await expect(barOf(page).locator('[data-action=delete-permanently]')).toBeVisible()
+  await expect(barOf(page).locator('[data-action=copy-path]')).toBeVisible()
   expect(await barPartsHidden(page)).toEqual([])
   await page.setViewportSize({ width: 320, height: 640 })
   await page.getByTestId('narrow-files').click()

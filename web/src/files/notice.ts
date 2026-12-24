@@ -20,6 +20,12 @@ export interface NoticeResult {
   undo?: () => void
 }
 
+/** A result that is not about changing items: its own sentence. */
+export interface NoticeText {
+  text: string
+  failed: boolean
+}
+
 export const DONE_MS = 5000
 export const DELETED_MS = 10_000
 
@@ -55,9 +61,14 @@ function reasonOf(item: NoticeItem): string {
 }
 
 /** Shows `result` in place of the notice shown. */
-export function notify(result: NoticeResult): void {
+export function notify(result: NoticeResult | NoticeText): void {
   clearTimeout(timer)
   timer = undefined
+  if ('text' in result) {
+    noticeState.notice = { ...result, details: [], undo: null }
+    if (!result.failed) timer = setTimeout(hideNotice, DONE_MS)
+    return
+  }
   const { action, items } = result
   const marked = items.filter((i) => i.error !== undefined || i.savedAs !== undefined)
   const failed = items.filter((i) => i.error !== undefined).length

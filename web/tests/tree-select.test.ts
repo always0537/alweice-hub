@@ -103,7 +103,7 @@ describe('with a mouse (V5)', () => {
     await click('/w/p/a', { ctrlKey: true })
     await click('/w/p/b', { ctrlKey: true })
     expect(byTest('selection-count').text()).toBe('2 selected')
-    expect(barButtons()).toEqual(['Copy', 'Cut', 'Download', 'Delete', 'Delete permanently'])
+    expect(barButtons()).toEqual(['Copy', 'Cut', 'Copy path', 'Download', 'Delete', 'Delete permanently'])
     const clear = byTest('selection-clear')
     expect(clear.attributes('aria-label')).toBe('Clear selection')
     // Outside the tree, which only gets shorter.
@@ -227,11 +227,12 @@ describe('downloading several from an older remote Hub (V4, V7)', () => {
     answer(LIST('/r/x', 0, 'm1'), page('/r/x', [file('a'), file('b')], { parent: '/r' }))
     await openPanel('/m/m1/sessions/S9')
     await click('/r/x/a', { ctrlKey: true })
-    expect(barButtons()).toEqual(['Download'])
+    expect(barButtons()).toEqual(['Copy path', 'Download'])
     await click('/r/x/b', { ctrlKey: true })
-    expect(barButtons()).toEqual([])
+    expect(barButtons()).toEqual(['Copy path'])
     await openMenu('/r/x/a')
-    expect(wrapper.findAll('[data-test=row-menu] [role=menuitem]')).toHaveLength(0)
+    const items = wrapper.findAll('[data-test=row-menu] [role=menuitem]')
+    expect(items.map((i) => i.text())).toEqual(['Copy path'])
   })
 
   it('a failure from a selected row’s menu shows on the bar too', async () => {

@@ -5,10 +5,12 @@ import ForeverConfirm from '../components/files/ForeverConfirm.vue'
 import SelectionBar from '../components/files/SelectionBar.vue'
 import { texts } from '../texts'
 import { touchPrimary } from '../touch'
+import { copyText } from '../useCopy'
 import { downloadUrl } from './api'
 import { deleteItems } from './deleteItems'
 import { addPanelFooter } from './footer'
 import { downloadMany, filesManage } from './manage'
+import { notify } from './notice'
 import { type PaneId, paneOf, setRoot } from './panes'
 import { recordRoot } from './roots'
 import {
@@ -38,6 +40,20 @@ registerRowAction({
   mutates: true,
   when: () => true,
   run: (rows, ctx) => startRename(ctx.machine, rows[0]!, ctx.pane),
+})
+
+registerRowAction({
+  id: 'copy-path',
+  label: () => texts.copyPath,
+  order: 45,
+  bar: true,
+  mutates: false,
+  when: () => true,
+  run: async (rows) => {
+    const ok = await copyText(rows.map((r) => r.path).join('\n'))
+    const text = ok ? texts.pathsCopied(rows.length) : texts.pathsCopyFailed(rows.length)
+    notify({ text, failed: !ok })
+  },
 })
 
 registerRowAction({
