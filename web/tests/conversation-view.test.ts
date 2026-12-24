@@ -5,6 +5,7 @@ import { nextTick } from 'vue'
 import { DRAFT_SAVE_MS, DRAFT_STORAGE_KEY } from '../src/draft'
 import { RECONNECT_MS } from '../src/events'
 import type { Session } from '../src/api'
+import { startResume } from '../src/resume'
 import { session } from '../src/session'
 import { sessionRoute, sessionsState } from '../src/sessions'
 import { isScrolledUp } from '../src/components/conversation/scroll'
@@ -517,6 +518,218 @@ describe('details, the ended bar and resuming', () => {
     await settle()
     expect(byTest('chat-input').exists()).toBe(true)
     expect(document.activeElement).not.toBe(byTest('chat-input').element)
+  })
+})
+
+describe('leaving a conversation while it is resumed (PRD-48)', () => {
+  /** S1 (ended) shown and being resumed, S2 (ended) beside it; the resume is still to answer. */
+  async function resumingS1() {
+    const resumed = later()
+    answer('POST /api/sessions/S1/resume', resumed.reply)
+    await openS1(viewOf({ items: [{ type: 'user', text: 'one' }] }, { state: 'ended' }), {
+      state: 'ended',
+    })
+    sessionsState.sessions = [sessionOf('S2'), sessionOf('S1')]
+    answer('GET /api/sessions/S2/items', {
+      status: 200,
+      body: { ...viewOf({ items: [{ type: 'user', text: 'two' }] }), session: sessionOf('S2') },
+    })
+    await byTest('resume').trigger('click')
+    await settle()
+    expect(byTest('resuming').exists()).toBe(true)
+    return resumed
+  }
+  async function go(id: string) {
+    await router.push(`/sessions/${id}`)
+    await settle()
+  }
+  const runsAgain = () =>
+    answer('GET /api/sessions/S1/items', {
+      status: 200,
+      body: viewOf({ items: [{ type: 'user', text: 'one' }], seq: 20 }),
+    })
+
+  it('it still says so on coming back, and then finishes as usual', async () => {
+    const resumed = await resumingS1()
+    await go('S2')
+    expect(byTest('ended').exists()).toBe(true)
+    expect(byTest('resuming').exists()).toBe(false)
+    await go('S1')
+    expect(byTest('resuming').text()).toBe('Resuming… reading the conversation and starting work')
+    expect(byTest('resume').attributes('disabled')).toBeDefined()
+
+    runsAgain()
+    resumed.give({ status: 200, body: sessionOf('S1', { state: 'running' }) })
+    await settle()
+    expect(wrapper.findAll('[data-test=resumed-notice]')).toHaveLength(1)
+    expect(document.activeElement).toBe(byTest('chat-input').element)
+    expect(calls.filter((c) => c.path === '/api/sessions/S1/resume')).toHaveLength(1)
+  })
+
+  it('why it failed and Retry are still there on coming back', async () => {
+    const resumed = await resumingS1()
+    resumed.give(error(424, 'AGENT_START_FAILED', 'boom'))
+    await settle()
+    await go('S2')
+    expect(byTest('resume-error').exists()).toBe(false)
+    await go('S1')
+    expect(byTest('resume-error').text()).toContain("Couldn't resume: boom")
+    expect(byTest('resume-retry').exists()).toBe(true)
+  })
+
+  it('resumed after leaving: the one shown gets no line and keeps the focus', async () => {
+    const resumed = await resumingS1()
+    await go('S2')
+    const focused = byTest('more').element as HTMLElement
+    focused.focus()
+    runsAgain()
+    resumed.give({ status: 200, body: sessionOf('S1', { state: 'running' }) })
+    await settle()
+    expect(sessionsState.sessions!.find((s) => s.id === 'S1')!.state).toBe('running')
+    expect(byTest('resumed-notice').exists()).toBe(false)
+    expect(document.activeElement).toBe(focused)
+
+    await go('S1')
+    expect(byTest('chat-input').exists()).toBe(true)
+    expect(byTest('resumed-notice').exists()).toBe(false)
+  })
+})
+
+describe('a conversation opened while it is resumed, not read yet (PRD-48)', () => {
+  const OLD = [{ type: 'user', text: 'before' }]
+  const reads = () => calls.filter((c) => c.path === '/api/sessions/S1/items').length
+  const itemsOf = (state: 'ended' | 'running', over: Record<string, unknown> = {}) => ({
+    status: 200,
+    body: viewOf({ items: OLD, seq: 20, ...over }, { state }),
+  })
+  const resumedS1 = { status: 200, body: sessionOf('S1', { state: 'running' }) }
+  const refused = error(424, 'AGENT_START_FAILED', 'boom')
+  const disabled = (name: string) => byTest(name).attributes('disabled') !== undefined
+
+  /** S2 shown, S1 (ended, never read) being resumed; the resume is still to answer. */
+  async function resumingFromS2() {
+    const resumed = later()
+    answer('POST /api/sessions/S1/resume', resumed.reply)
+    answer('GET /api/auth/state', state(true, true))
+    answer('GET /api/agents', { status: 200, body: { agents: [agent] } })
+    answer('GET /api/sessions', {
+      status: 200,
+      body: { sessions: [sessionOf('S2'), sessionOf('S1')], seq: 0, run: 'R' },
+    })
+    answer('GET /api/sessions/S2/items', {
+      status: 200,
+      body: { ...viewOf(), session: sessionOf('S2') },
+    })
+    await open('/sessions/S2')
+    lastSocket().serverOpen()
+    lastSocket().serverSend({ machine: 'local', seq: 0, type: 'hello', session: null, data: { run: 'R' } })
+    void startResume('local', 'S1')
+    await settle()
+    return resumed
+  }
+  async function openResuming() {
+    const resumed = await resumingFromS2()
+    await router.push('/sessions/S1')
+    await settle()
+    return resumed
+  }
+
+  it('is not read; says it is read and, below, that it is resumed', async () => {
+    await openResuming()
+    expect(reads()).toBe(0)
+    expect(byTest('items-loading').text()).toBe('Reading the conversation from work…')
+    expect(byTest('resuming').text()).toBe('Resuming… reading the conversation and starting work')
+    expect(disabled('resume')).toBe(true)
+    expect(byTest('chat-input').exists()).toBe(false)
+  })
+
+  it('resumed: read once, the line at the end and the field focused', async () => {
+    const resumed = await openResuming()
+    answer('GET /api/sessions/S1/items', itemsOf('running'))
+    resumed.give(resumedS1)
+    await settle()
+    expect(reads()).toBe(1)
+    expect(byTest('items').text()).toContain('before')
+    expect(byTest('resumed-notice').element).toBe(byTest('items').element.lastElementChild)
+    expect(byTest('ended').exists()).toBe(false)
+    expect(document.activeElement).toBe(byTest('chat-input').element)
+  })
+
+  it('resumed: the bar stays until the content is there', async () => {
+    const resumed = await openResuming()
+    const items = later()
+    answer('GET /api/sessions/S1/items', items.reply)
+    // What was below at any moment, also between two frames.
+    const missing: boolean[] = []
+    const watching = new MutationObserver(() =>
+      missing.push(!byTest('ended').exists() && !byTest('chat').exists()),
+    )
+    watching.observe(document.body, { childList: true, subtree: true })
+    resumed.give(resumedS1)
+    await settle()
+    expect(reads()).toBe(1)
+    expect(sessionsState.sessions!.find((s) => s.id === 'S1')!.state).toBe('running')
+    expect(byTest('resuming').exists()).toBe(true)
+    expect(byTest('chat-input').exists()).toBe(false)
+    items.give(itemsOf('running'))
+    await settle()
+    watching.disconnect()
+    expect(byTest('ended').exists()).toBe(false)
+    expect(byTest('chat-input').exists()).toBe(true)
+    expect(missing).not.toContain(true)
+  })
+
+  it('failed: says why at once; Retry and Resume wait for the old content', async () => {
+    const resumed = await openResuming()
+    const items = later()
+    answer('GET /api/sessions/S1/items', items.reply)
+    expect(reads()).toBe(0)
+    resumed.give(refused)
+    await settle()
+    expect(reads()).toBe(1)
+    expect(byTest('items-loading').exists()).toBe(true)
+    expect(byTest('resume-error').text()).toContain("Couldn't resume: boom")
+    expect(byTest('resuming').exists()).toBe(false)
+    expect(disabled('resume-retry')).toBe(true)
+    expect(disabled('resume')).toBe(true)
+
+    items.give(itemsOf('ended'))
+    await settle()
+    expect(reads()).toBe(1)
+    expect(byTest('items').text()).toContain('before')
+    expect(byTest('resume-error').text()).toContain("Couldn't resume: boom")
+    expect(disabled('resume-retry')).toBe(false)
+    expect(disabled('resume')).toBe(false)
+    expect(byTest('resume').attributes('aria-label')).toBe('Resume conversation')
+  })
+
+  it('failed with its history gone: only that it is gone', async () => {
+    const resumed = await openResuming()
+    answer('GET /api/sessions/S1/items', itemsOf('ended', { items: [], unavailable: true }))
+    resumed.give(refused)
+    await settle()
+    expect(byTest('items-unavailable').text()).toBe(
+      "This conversation's history is no longer available.",
+    )
+    expect(disabled('resume')).toBe(true)
+    expect(byTest('resume-error').exists()).toBe(false)
+    expect(byTest('resume-retry').exists()).toBe(false)
+  })
+
+  it('resumed before it is opened: opens as any other', async () => {
+    const resumed = await resumingFromS2()
+    answer('GET /api/sessions/S1/items', itemsOf('running'))
+    resumed.give(resumedS1)
+    await settle()
+    const focused = document.body.appendChild(document.createElement('button'))
+    focused.focus()
+    await router.push('/sessions/S1')
+    await settle()
+    expect(byTest('items').text()).toContain('before')
+    expect(byTest('chat-input').exists()).toBe(true)
+    expect(byTest('resumed-notice').exists()).toBe(false)
+    expect(document.activeElement).toBe(focused)
+    focused.remove()
   })
 })
 

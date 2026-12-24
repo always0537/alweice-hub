@@ -63,6 +63,7 @@ import {
 import { lockState } from './lock'
 import { machineReady, machinesState, resetMachines, setUpdateInfo } from './machines'
 import { sessionPath } from './paths'
+import { resetResumes } from './resume'
 import { session } from './session'
 import { showToast } from './toast'
 import { texts } from './texts'
@@ -339,8 +340,8 @@ export function registerTabSeq(id: string, seq: number, m: MachineId = 'local'):
 }
 
 /**
- * Forgets the lists, the machines, the events, the conversations and the Hub's command list
- * kept, as on signing out.
+ * Forgets the lists, the machines, the events, the conversations, the resumes and the Hub's
+ * command list kept, as on signing out.
  */
 export function resetSessions(): void {
   generation++
@@ -354,6 +355,7 @@ export function resetSessions(): void {
   Object.assign(sessionsState, blankState())
   resetMachines()
   resetConversationCache()
+  resetResumes()
   resetCommands()
   resetUsage()
   resetWatches()

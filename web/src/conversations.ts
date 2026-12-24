@@ -8,6 +8,10 @@
 // A conversation is one of a machine's (PRD-33): the cache keeps them by machine and id, follows
 // each machine's events by its own `seq`, and reads them through that machine. Those of a machine
 // that is offline or incompatible are not loaded ahead; a removed machine's are forgotten.
+//
+// While a conversation is being resumed (PRD-48) it is not read: for some agents reading the
+// history starts a process of its own beside the one starting. Its read waits, without taking a
+// slot, until the resume ends either way; a read already out is left alone.
 
 import { effectScope, onScopeDispose, reactive, watch, type EffectScope } from 'vue'
 import { ApiError, getItems, Unreachable, type ItemsView, type MachineId } from './api'
@@ -21,6 +25,7 @@ import {
   type SessionEvent,
 } from './events'
 import { machinesState } from './machines'
+import { onResumeEnd, resumeState } from './resume'
 import { registerTabSeq, removeSessions, replaceSessionFrom, sessionsOf } from './sessions'
 
 /** A conversation in the cache. Reactive; the cache updates `view` in place. */
@@ -224,6 +229,7 @@ export function startConversationCache(): void {
     onScopeDispose(onResync(() => onResyncEvent('local')))
     onScopeDispose(onMachineResync(onResyncEvent))
     onScopeDispose(onMachineEvent(onMachine))
+    onScopeDispose(onResumeEnd(pump))
     watch(() => [...liveIds()], preload, { immediate: true })
   })
 }
@@ -270,17 +276,25 @@ function ask(key: Key, first: boolean): Reading {
   return r
 }
 
+/** Whether reading it has to wait: it is being resumed. */
+function held(key: Key): boolean {
+  const entry = entries.get(key)
+  return entry !== undefined && resumeState(entry.machine, entry.id).resuming
+}
+
 /**
- * Sends what is queued while a slot is free, in the next microtask: asks in the same tick only
- * wait on the same read.
+ * Sends what is queued and not held while a slot is free, in the next microtask: asks in the same
+ * tick only wait on the same read.
  */
 function pump() {
   if (pumping) return
   pumping = true
   queueMicrotask(() => {
     pumping = false
-    while (active < MAX_READS && queue.length > 0) {
-      const key = queue.shift()!
+    while (active < MAX_READS) {
+      const at = queue.findIndex((key) => !held(key))
+      if (at === -1) return
+      const key = queue.splice(at, 1)[0]!
       const r = readings.get(key)
       if (!r || r.sent || !entries.has(key)) continue
       active++
@@ -305,6 +319,18 @@ function send(key: Key, r: Reading) {
   )
 }
 
+/**
+ * Sends `r` once more: its answer was no use. It keeps its slot, unless the conversation is being
+ * resumed by now: then it goes back to wait, ahead of the others.
+ */
+function sendAgain(key: Key, r: Reading) {
+  if (!held(key)) return send(key, r)
+  r.sent = false
+  active--
+  queue = [key, ...queue]
+  pump()
+}
+
 /** Whether `r` is still the read of an entry (not dropped since). */
 function current(key: Key, r: Reading): CachedConversation | null {
   return readings.get(key) === r ? (entries.get(key) ?? null) : null
@@ -325,7 +351,7 @@ function landed(key: Key, r: Reading, answer: ItemsView) {
     // Sent before a resync: it may be older than what was missed. The events keep waiting.
     r.voided = false
     r.needSeq = null
-    return send(key, r)
+    return sendAgain(key, r)
   }
   const seq = answer.seq
   let again = false
@@ -341,7 +367,7 @@ function landed(key: Key, r: Reading, answer: ItemsView) {
     // Asked for again meanwhile, and this answer is older than what was known then.
     r.needSeq = null
     r.early = []
-    return send(key, r)
+    return sendAgain(key, r)
   }
   finish(key, r, true)
   if (again) void refreshKey(key)
@@ -359,7 +385,7 @@ function failed(key: Key, r: Reading, e: unknown, quiet: boolean) {
   if (quiet && e instanceof Unreachable && displayed.has(key) && entry.view === null) {
     // It became the one shown without content while it was read: try once more, loudly.
     r.voided = false
-    return send(key, r)
+    return sendAgain(key, r)
   }
   r.voided = false
   if (entry.view === null) entry.status = 'failed'
