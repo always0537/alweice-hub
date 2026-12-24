@@ -87,8 +87,8 @@ fn dir_key_of(raw: &str, home: &Path) -> Option<String> {
 /// (only what the list shows: sub-agent sessions are skipped, so are sessions with no title,
 /// as the SDK skips those with no summary)
 ///
-/// Difference, on purpose: the file's working folder (the first `"cwd":"` in its first
-/// 64 KiB) must be the folder asked about, once both are normalized; a file without one is
+/// Difference, on purpose: the file's working folder (the first `"cwd":"` in its head,
+/// [`read_head`]) must be the folder asked about, once both are normalized; a file without one is
 /// skipped. Encoded names collide (`a-b` and `a/b` are both `a-b`), so the folder name alone
 /// does not tell. `cwd_keys` holds the folder as asked and as its realpath: the project folder
 /// is found by the realpath, and Claude Code may have written either (on Linux `getcwd`

@@ -114,7 +114,6 @@ fn id_of_line(line: &str) -> Option<&str> {
     (parts.next() == Some(FOLDER)).then_some(id)
 }
 
-/// Whether `text` starts with the line of a picture.
 pub fn starts_with_picture(text: &str) -> bool {
     text.split('\n')
         .next()

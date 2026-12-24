@@ -33,7 +33,6 @@ use super::DriverError;
 /// How long the process may go without taking in any more of a line. Not a limit on the whole
 /// line: one with pictures in it is tens of MB.
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
-/// How much of a line is written at a time.
 const PIECE: usize = 64 * 1024;
 /// How many of the last stderr lines are kept.
 const STDERR_LINES: usize = 20;

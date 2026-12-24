@@ -740,7 +740,6 @@ impl ClaudeLive {
     }
 }
 
-/// The `content` of a user message.
 fn content_of(prompt: &Prompt) -> Value {
     if prompt.pictures.is_empty() {
         return json!(prompt.text);
