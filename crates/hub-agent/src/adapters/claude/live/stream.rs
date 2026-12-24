@@ -3,6 +3,7 @@
 use serde_json::{Map, Value};
 
 use super::control::py_truthy;
+use super::unread::{STOPPED_TO_READ, StepStop};
 use super::{ClaudeLive, background};
 use crate::adapters::claude::tool_details::{tool_call_event, tool_result_event};
 use crate::adapters::claude::transcript::py_strip;
@@ -166,6 +167,22 @@ fn synthetic_text(message: &Value) -> Option<String> {
     Some(texts.join("\n"))
 }
 
+/// Adds [`STOPPED_TO_READ`] as the last line of the output of a tool that failed. The Hub's own
+/// rule (PRD-49): the CLI says the user rejected the tool. After the output was cut to size, so
+/// the line is always there.
+fn say_why_stopped(result: &mut SessionEvent) {
+    if let SessionEvent::ToolResult {
+        ok: false, output, ..
+    } = result
+    {
+        let text = output.get_or_insert_default();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(STOPPED_TO_READ);
+    }
+}
+
 /// The blocks of a message's `message.content`, when it is a list.
 fn blocks(message: &Value) -> &[Value] {
     message
@@ -236,7 +253,10 @@ impl ClaudeLive {
                         .and_then(Value::as_str)
                         .and_then(|id| self.tool_calls.get(id))
                         .map(String::as_str);
-                    if let Some(result) = tool_result_event(block, name, structured) {
+                    if let Some(mut result) = tool_result_event(block, name, structured) {
+                        if matches!(self.step_stop, StepStop::Asked | StepStop::Stopped) {
+                            say_why_stopped(&mut result);
+                        }
                         self.queue.push_back(result);
                     }
                 }
@@ -266,7 +286,18 @@ impl ClaudeLive {
                         .or(m.synthetic)
                         .unwrap_or_else(|| "compaction did not finish".to_string())
                 });
-                let end = if self.interrupted {
+                let step_stopped = self.step_stop == StepStop::Stopped;
+                // The turn goes on with the prompts the step was stopped for. A Stop pressed
+                // since wins, and with none left to read nothing follows.
+                let goes_on = step_stopped && !self.interrupted && !self.unread.is_empty();
+                if step_stopped {
+                    self.step_stop = if goes_on {
+                        StepStop::Resuming
+                    } else {
+                        StepStop::No
+                    };
+                }
+                let end = if self.interrupted || step_stopped {
                     TurnEnd::Interrupted
                 } else if let Some(message) = failed {
                     TurnEnd::Error { message }
@@ -278,15 +309,17 @@ impl ClaudeLive {
                     TurnEnd::Done
                 };
                 self.interrupted = false;
-                self.in_turn = false;
+                self.in_turn = goes_on;
                 self.work.turn_ended();
                 // Whether the turn was done, interrupted or failed.
                 let usage = usage_of_result(message, self.init_model.as_deref());
                 if let Some((used, size)) = usage {
                     self.queue.push_back(SessionEvent::Usage { used, size });
                 }
-                self.assume_read();
-                self.queue.push_back(SessionEvent::TurnEnded(end));
+                if !goes_on {
+                    self.assume_read();
+                    self.queue.push_back(SessionEvent::TurnEnded(end));
+                }
                 // A compaction's `result` with no usage (a manual one's `iterations` is
                 // empty): the context left is asked for, so it comes after `TurnEnded`. After
                 // the `result`, as recorded (Claude Code 2.1.345); not from the boundary's
@@ -384,6 +417,10 @@ impl ClaudeLive {
         self.take_compaction(message);
         if message.get("subtype").and_then(Value::as_str) != Some("init") {
             return;
+        }
+        // What the CLI goes on with has started, the unread prompts or not.
+        if self.step_stop == StepStop::Resuming {
+            self.step_stop = StepStop::No;
         }
         // An `init` while no turn runs: the CLI started a turn by itself (a background task
         // that ended woke it). The Hub's own rule (DESIGN-19 D1): claude-agent-sdk 0.2.193

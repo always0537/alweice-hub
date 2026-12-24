@@ -11,7 +11,9 @@
 //! - `rename_session` ([`LiveSession::rename`]), which the SDK does not send (0.2.193): its
 //!   shape is the one Claude Code 2.1.346 answered;
 //! - prompts given while a turn runs ([`LiveSession::add_prompt`], [`unread`]): the SDK
-//!   (0.2.205) does not tell whether one was read; from Claude Code 2.1.356.
+//!   (0.2.205) does not tell whether one was read; from Claude Code 2.1.356;
+//! - reading them at once ([`LiveSession::send_now`]): the request `background_tasks` and the
+//!   `send_now` of `interrupt`, neither in the SDK (0.2.205); from Claude Code 2.1.356.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
@@ -235,6 +237,10 @@ enum Pending {
         String,
     ),
     StopTask(tokio::sync::oneshot::Sender<Result<(), DriverError>>),
+    /// `background_tasks`, for `send_now`.
+    ToBackground(tokio::sync::oneshot::Sender<Result<(), DriverError>>),
+    /// `interrupt` with `send_now`.
+    StopStep(tokio::sync::oneshot::Sender<Result<(), DriverError>>),
     Rename(tokio::sync::oneshot::Sender<Result<(), DriverError>>),
     /// `get_context_usage` after a compaction: its answer becomes a `Usage` event.
     Usage,
@@ -320,6 +326,8 @@ pub(super) struct ClaudeLive {
     /// This CLI has said of some prompt that it was read (any `command_lifecycle` or `isReplay`
     /// line): one that never does is too old to.
     tells_reads: bool,
+    /// How far a `send_now` that stops the agent's step has come.
+    step_stop: unread::StepStop,
     /// The background work, handed out whenever it changes (DESIGN-19 D2–D4).
     work: background::Work,
     /// `Exited` has been handed out.
@@ -359,6 +367,7 @@ impl ClaudeLive {
             usage_after_result: false,
             unread: VecDeque::new(),
             tells_reads: false,
+            step_stop: unread::StepStop::No,
             work: background::Work::default(),
             exited: false,
         }
@@ -403,6 +412,23 @@ impl ClaudeLive {
         let line = json!({"type": "control_request", "request_id": request_id, "request": request});
         self.process.send_line(&line).await?;
         Ok(request_id)
+    }
+
+    /// Refuses every request still waiting, so the agent goes on without its answer.
+    async fn close_requests(&mut self) -> Result<(), DriverError> {
+        let mut waiting: Vec<String> = self.requests.keys().cloned().collect();
+        waiting.sort();
+        for id in waiting {
+            let line = control::success(&self.requests[&id].request_id, control::not_answered());
+            self.process.send_line(&line).await?;
+            self.requests.remove(&id);
+            self.queue.push_back(SessionEvent::RequestClosed {
+                request_id: id,
+                outcome: RequestOutcome::Cancelled,
+                label: None,
+            });
+        }
+        Ok(())
     }
 
     /// Asks for the context in use (after a compaction); the answer comes back through
@@ -548,8 +574,12 @@ impl ClaudeLive {
                     self.queue.push_back(SessionEvent::ModeChanged { mode });
                 }
             }
-            Pending::StopTask(reply) | Pending::Rename(reply) => {
+            Pending::StopTask(reply) | Pending::Rename(reply) | Pending::ToBackground(reply) => {
                 let _ = reply.send(result);
+            }
+            Pending::StopStep(reply) => {
+                let _ = reply.send(result);
+                self.step_stop_answered(response);
             }
             Pending::Usage => {
                 let data = response.get("response").unwrap_or(&Value::Null);
@@ -882,6 +912,37 @@ impl LiveSession for ClaudeLive {
             after_turn: !self.in_turn,
         });
         Ok(())
+    }
+
+    /// `force` false: `background_tasks`, which moves the commands and sub-agents the turn waits
+    /// for to the background, so the agent goes on and reads. `force` true: `interrupt` with
+    /// `send_now`, which stops the step and starts on the unread prompts at once; the `result`
+    /// of what it stopped does not end the turn ([`unread::StepStop`]).
+    ///
+    /// Both are the Hub's own, not in claude-agent-sdk (0.2.205), whose Query.interrupt sends
+    /// only the `subtype`: written from the recordings of Claude Code 2.1.356.
+    async fn send_now(&mut self, force: bool) -> Result<Reply, DriverError> {
+        if self.exited {
+            return Err(DriverError::Exited);
+        }
+        if self.unread.is_empty() {
+            let (reply, receiver) = tokio::sync::oneshot::channel();
+            let _ = reply.send(Ok(()));
+            return Ok(receiver);
+        }
+        self.close_requests().await?;
+        if !force {
+            let request = json!({"subtype": "background_tasks"});
+            return self.send_pending(request, Pending::ToBackground).await;
+        }
+        let request = json!({"subtype": "interrupt", "send_now": true});
+        let reply = self.send_pending(request, Pending::StopStep).await?;
+        self.step_stop = unread::StepStop::Asked;
+        Ok(reply)
+    }
+
+    fn can_send_now(&self) -> bool {
+        true
     }
 
     /// `compact`: the user message `/compact` or `/compact <instruction>`, which Claude Code

@@ -4251,6 +4251,8 @@ struct Player {
     ids: Vec<(String, String)>,
     /// How many prompts were given while a turn ran.
     prompts: usize,
+    /// The answers to the control requests, in the order they were sent.
+    replies: Vec<Reply>,
 }
 
 impl Player {
@@ -4271,6 +4273,7 @@ impl Player {
             live,
             ids: Vec::new(),
             prompts: 0,
+            replies: Vec::new(),
         }
     }
 
@@ -4292,7 +4295,31 @@ impl Player {
         self.ids.push((recorded.to_string(), uuid));
     }
 
+    /// `send_now`; `recorded` stands for the id of its control request in the lines read.
+    async fn send_now(&mut self, force: bool, recorded: &str) {
+        let before: Vec<String> = self.live.pending.keys().cloned().collect();
+        self.replies.push(self.live.send_now(force).await.unwrap());
+        self.name_request(&before, recorded);
+    }
+
+    fn name_request(&mut self, before: &[String], recorded: &str) {
+        let id = self.live.pending.keys().find(|id| !before.contains(id));
+        self.ids
+            .push((recorded.to_string(), id.expect("a request").clone()));
+    }
+
     async fn write(&mut self, line: &Value) {
+        if line["type"] == "control_request" {
+            let recorded = line["request_id"].as_str().unwrap();
+            match line["request"]["subtype"].as_str() {
+                Some("background_tasks") => self.send_now(false, recorded).await,
+                Some("interrupt") if line["request"]["send_now"] == true => {
+                    self.send_now(true, recorded).await;
+                }
+                other => panic!("{other:?}"),
+            }
+            return;
+        }
         assert_eq!(line["type"], "user", "{line}");
         let text = line["message"]["content"].as_str().unwrap();
         if self.live.in_turn {
@@ -4605,5 +4632,225 @@ async fn live_prompt_dropped_by_the_cli() {
             ],
             "{state}"
         );
+    }
+}
+
+/// The `request` of each control request the fake has read, once it read one like `last`.
+async fn requests_until(player: &Player, last: &Value) -> Vec<Value> {
+    player.wait_sent(|l| l["request"] == *last).await;
+    sent(&player.cli)
+        .into_iter()
+        .filter(|l| l["type"] == "control_request")
+        .map(|l| l["request"].clone())
+        .collect()
+}
+
+/// The position of the first line `found` accepts.
+fn position(lines: &[(bool, Value)], found: impl Fn(&Value) -> bool) -> usize {
+    lines.iter().position(|(_, l)| found(l)).unwrap()
+}
+
+#[tokio::test]
+async fn live_send_now_moves_to_the_background() {
+    let lines = dialog("dialog_three_unread.jsonl");
+    let answer = position(&lines, |l| l["type"] == "control_response");
+    let mut player = Player::new();
+    assert_eq!(
+        player.play(&lines[..answer]).await,
+        ["turn_started", "tool_call"]
+    );
+    assert!(player.replies[0].try_recv().is_err(), "answered too early");
+
+    player.play(&lines[answer..=answer]).await;
+    assert_eq!(player.replies[0].try_recv(), Ok(Ok(())));
+    for (_, line) in &lines[answer + 1..] {
+        player.read(line);
+    }
+    let events = player.events().await;
+    assert_eq!(
+        prompt_marks(&events),
+        [
+            "tool_result:true",
+            "taken:p1:true",
+            "taken:p2:true",
+            "taken:p3:true",
+            "text",
+            "turn_ended:Done"
+        ]
+    );
+    let output = tool_outputs(&events).remove(0);
+    assert!(
+        output.starts_with("Command was manually backgrounded by user with ID: bjgs05v8a."),
+        "{output}"
+    );
+    let request = json!({"subtype": "background_tasks"});
+    assert_eq!(
+        requests_until(&player, &request).await,
+        std::slice::from_ref(&request)
+    );
+}
+
+/// The outputs of the tool results among `events`.
+fn tool_outputs(events: &[SessionEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::ToolResult { output, .. } => Some(output.clone().unwrap_or_default()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn live_send_now_stops_the_answer() {
+    let lines = dialog("dialog_send_now_answer.jsonl");
+    let read = position(&lines, |l| {
+        l["state"] == "started" && l["command_uuid"].as_str().unwrap().starts_with("8552")
+    });
+    let mut player = Player::new();
+    // The `result` of what was stopped is among these.
+    assert_eq!(player.play(&lines[..read]).await, ["turn_started", "text"]);
+    assert_eq!(player.replies[0].try_recv(), Ok(Ok(())));
+    assert_eq!(
+        player.play(&lines[read..]).await,
+        ["taken:p1:true", "text", "turn_ended:Done"]
+    );
+    let request = json!({"subtype": "interrupt", "send_now": true});
+    assert_eq!(
+        requests_until(&player, &request).await,
+        std::slice::from_ref(&request)
+    );
+}
+
+#[tokio::test]
+async fn live_send_now_stops_a_tool() {
+    let lines = dialog("dialog_send_now_tool.jsonl");
+    let mut player = Player::new();
+    for (by_hub, line) in &lines {
+        if *by_hub {
+            player.write(line).await;
+        } else {
+            player.read(line);
+        }
+    }
+    let events = player.events().await;
+    // `background_tasks` came first and moved nothing.
+    assert_eq!(
+        prompt_marks(&events),
+        [
+            "turn_started",
+            "tool_call",
+            "tool_result:true",
+            "tool_call",
+            "tool_result:false",
+            "taken:p1:true",
+            "text",
+            "turn_ended:Done"
+        ]
+    );
+    let outputs = tool_outputs(&events);
+    assert!(!outputs[0].contains("Stopped to read your message"));
+    let (before, last) = outputs[1].rsplit_once('\n').unwrap();
+    assert_eq!(last, "Stopped to read your message");
+    assert!(before.starts_with("The user doesn't want to proceed"));
+    // What the step had used is still told.
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, SessionEvent::Usage { .. }))
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn live_send_now_closes_the_request() {
+    let lines = dialog("dialog_question.jsonl");
+    let answered = position(&lines, |l| l["type"] == "control_response");
+    let mut player = Player::new();
+    player.play(&lines[..answered]).await;
+
+    player.send_now(false, "bg").await;
+    assert_eq!(player.marks().await, ["closed:Cancelled:None"]);
+    player.read(&json!({"type": "control_response", "response": {
+        "subtype": "success", "request_id": "bg", "response": {}}}));
+    assert_eq!(
+        player.play(&lines[answered + 1..]).await,
+        [
+            "tool_result:false",
+            "taken:p1:true",
+            "text",
+            "turn_ended:Done"
+        ]
+    );
+    // The recorded answer, before the request.
+    player
+        .wait_sent(|l| l["request"]["subtype"] == "background_tasks")
+        .await;
+    let written = sent(&player.cli);
+    assert_eq!(written.len(), 4);
+    assert_eq!(written[2], lines[answered].1);
+}
+
+#[tokio::test]
+async fn live_send_now_errors() {
+    let mut player = Player::new();
+    assert!(player.live.can_send_now());
+    player.live.prompt("go.").await.unwrap();
+    // Nothing unread: done, and nothing written.
+    for force in [false, true] {
+        let mut reply = player.live.send_now(force).await.unwrap();
+        assert_eq!(reply.try_recv(), Ok(Ok(())));
+    }
+    player.add("one", "A").await;
+    player.wait_sent(|l| l["message"]["content"] == "one").await;
+    assert_eq!(sent(&player.cli).len(), 2);
+
+    // Refused, both ways: the turn ends as it would have.
+    for force in [false, true] {
+        player.send_now(force, "now").await;
+        player.read(&json!({"type": "control_response", "response": {
+            "subtype": "error", "request_id": "now", "error": "cannot"}}));
+        player.ids.pop();
+        let mut reply = player.replies.pop().unwrap();
+        assert_eq!(
+            reply.try_recv(),
+            Ok(Err(DriverError::Rejected("cannot".to_string())))
+        );
+    }
+    player.read(&lifecycle("A", "queued"));
+    player.read(&done_result());
+    assert_eq!(player.marks().await, ["turn_started", "turn_ended:Done"]);
+
+    player.live.kill();
+    while player.live.next_event().await.is_some() {}
+    for force in [false, true] {
+        assert_eq!(
+            player.live.send_now(force).await.err(),
+            Some(DriverError::Exited)
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_send_now_with_nothing_left_to_read_ends_the_turn() {
+    let lines = dialog("dialog_send_now_answer.jsonl");
+    let result = position(&lines, |l| l["type"] == "result");
+    let dropped = "dropped:p1:Some(\"Claude Code dropped this message\")";
+    // The prompt is given up before the `result` of what was stopped, and after it.
+    for before in [true, false] {
+        let mut player = Player::new();
+        player.play(&lines[..result]).await;
+        let uuid = player.live.unread[0].uuid.clone();
+        if before {
+            player.read(&lifecycle(&uuid, "discarded"));
+            player.read(&lines[result].1);
+        } else {
+            player.read(&lines[result].1);
+            assert_eq!(player.marks().await, Vec::<String>::new());
+            player.read(&lifecycle(&uuid, "discarded"));
+        }
+        assert_eq!(player.marks().await, [dropped, "turn_ended:Interrupted"]);
+        assert!(!player.live.in_turn);
     }
 }

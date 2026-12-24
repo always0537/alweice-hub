@@ -15,11 +15,28 @@
 use serde_json::Value;
 
 use super::ClaudeLive;
-use crate::session::SessionEvent;
+use crate::session::{SessionEvent, TurnEnd};
 
 /// Why a prompt will not be read, when Claude Code gave it up without saying why (a hook that
 /// blocks it, for example).
 const DROPPED: &str = "Claude Code dropped this message";
+
+/// The last line of the output of a tool stopped so the agent reads.
+pub(super) const STOPPED_TO_READ: &str = "Stopped to read your message";
+
+/// How far a `send_now` that stops the agent's step has come. Claude Code ends what it stopped
+/// with a `result` of its own and starts the unread prompts as a new run; for the Hub it is all
+/// one turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StepStop {
+    No,
+    /// Sent, not answered yet.
+    Asked,
+    /// Claude Code stopped the step: the next `result` is the step's, not the turn's.
+    Stopped,
+    /// That `result` was read: the unread prompts are started next.
+    Resuming,
+}
 
 /// A prompt the agent has not read yet.
 #[derive(Debug)]
@@ -66,6 +83,9 @@ impl ClaudeLive {
         let Some(prompt) = self.take_unread(uuid) else {
             return;
         };
+        if self.step_stop == StepStop::Resuming {
+            self.step_stop = StepStop::No;
+        }
         let mid_turn = self.in_turn;
         if !self.in_turn {
             self.in_turn = true;
@@ -84,7 +104,41 @@ impl ClaudeLive {
                 prompt_id: prompt.prompt_id,
                 reason: Some(DROPPED.to_string()),
             });
+            self.end_if_nothing_left();
         }
+    }
+
+    /// The step was stopped for prompts that are all gone now: nothing starts next and no
+    /// `result` comes, so the turn ends here.
+    fn end_if_nothing_left(&mut self) {
+        if self.step_stop != StepStop::Resuming || !self.unread.is_empty() {
+            return;
+        }
+        self.step_stop = StepStop::No;
+        self.interrupted = false;
+        self.in_turn = false;
+        self.queue
+            .push_back(SessionEvent::TurnEnded(TurnEnd::Interrupted));
+    }
+
+    /// Claude Code's answer to the `interrupt` with `send_now` (`response` as in the line). Only
+    /// when it says it stopped the step and has prompts to go on with is there a `result` that
+    /// does not end the turn.
+    pub(super) fn step_stop_answered(&mut self, response: &Value) {
+        if self.step_stop != StepStop::Asked {
+            return;
+        }
+        let data = response.get("response").unwrap_or(&Value::Null);
+        let stopped = data.get("send_now").and_then(Value::as_str) == Some("stopped")
+            && data
+                .get("still_queued")
+                .and_then(Value::as_array)
+                .is_some_and(|queued| !queued.is_empty());
+        self.step_stop = if stopped {
+            StepStop::Stopped
+        } else {
+            StepStop::No
+        };
     }
 
     fn take_unread(&mut self, uuid: &str) -> Option<Unread> {
