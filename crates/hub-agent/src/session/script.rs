@@ -123,7 +123,7 @@
 //!   longer unread.
 //! - `send_now` follows `sendNow`, or `forceSendNow` when forced, and returns a
 //!   [`super::Reply`] at once. With nothing unread that is already `Ok`. `reject` and `hang`
-//!   answer as for `interrupt` and change nothing else. An `ok` cancels the open requests, waits
+//!   answer as for `interrupt` and change nothing else. An `ok` cancels the open requests (one just answered is closed as answered), waits
 //!   `delayMs`, hands out `prompt_taken` (`midTurn` true) for every unread prompt when `read`
 //!   (also the `turn` and `never` ones; the `steps` of their rules are not played), then answers.
 //!   After that come the steps the turn had left, without the `delayMs` being waited for when

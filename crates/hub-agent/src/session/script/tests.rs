@@ -2684,3 +2684,133 @@ async fn script_add_prompt_survives_being_cancelled() {
         ]
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn script_add_prompt_before_a_turn_of_the_agents_own() {
+    let script = |read: &str| {
+        json!({
+            "prompts": [{"steps": [
+                done_step(),
+                {"delayMs": 5000},
+                {"type": "turn_started", "data": {}},
+                text_step("own"),
+                done_step()
+            ]}],
+            "addPrompts": [{"read": read}]
+        })
+    };
+    for read in ["step", "turn", "never"] {
+        let mut p = Played::new(script(read)).await;
+        p.go().await;
+        p.expect(&[done()]).await;
+        let begin = tokio::time::Instant::now();
+        p.quiet().await;
+        p.add("p1").await;
+        if read == "never" {
+            p.quiet().await;
+            drop(p.live.send_now(false).await.unwrap());
+        }
+        p.expect(&[started(), taken("p1", false), done()]).await;
+        assert!(since(begin) <= 200);
+        p.expect(&[started(), text("m1", "own"), done()]).await;
+        assert_eq!(since(begin), 5000);
+        p.quiet().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_send_now_closes_a_request_once() {
+    let answered = SessionEvent::RequestClosed {
+        request_id: "q1".into(),
+        outcome: RequestOutcome::Answered,
+        label: Some("Allow once".into()),
+    };
+    async fn asked() -> Played {
+        let mut p = Played::new(json!({
+            "prompts": [{"steps": [request_step(&permission("q1"))]}],
+            "answers": [{"steps": [text_step("answered"), done_step()]}]
+        }))
+        .await;
+        p.go().await;
+        p.expect(&[SessionEvent::Request(permission("q1"))]).await;
+        p.add("p1").await;
+        p
+    }
+
+    // Answered just before.
+    for force in [false, true] {
+        let mut p = asked().await;
+        p.live.answer("q1", pick("allow")).await.unwrap();
+        drop(p.live.send_now(force).await.unwrap());
+        p.expect(&[answered.clone(), taken("p1", true)]).await;
+        if !force {
+            p.expect(&[text("m1", "answered")]).await;
+        }
+        p.expect(&[done()]).await;
+        p.quiet().await;
+    }
+
+    // Asked for twice; an answer then comes too late.
+    let mut p = asked().await;
+    drop(p.live.send_now(false).await.unwrap());
+    drop(p.live.send_now(false).await.unwrap());
+    assert!(matches!(
+        p.live.answer("q1", pick("allow")).await,
+        Err(DriverError::Protocol(_))
+    ));
+    p.expect(&[cancelled("q1"), taken("p1", true)]).await;
+    p.quiet().await;
+
+    // Interrupted just before.
+    let mut p = asked().await;
+    drop(p.live.interrupt().await.unwrap());
+    p.add("p2").await;
+    drop(p.live.send_now(false).await.unwrap());
+    p.expect(&[
+        cancelled("q1"),
+        taken("p2", true),
+        dropped("p1"),
+        SessionEvent::TurnEnded(TurnEnd::Interrupted),
+    ])
+    .await;
+    p.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_add_prompt_turn_ends_once_after_a_request() {
+    let mut p = Played::new(json!({
+        "prompts": working(),
+        "addPrompts": [
+            {"match": "p2", "read": "turn", "steps": [request_step(&permission("q1"))]},
+            {"match": "p3", "read": "turn", "steps": [text_step("three"), done_step()]},
+            {"read": "turn", "steps": [text_step("one")]}
+        ],
+        "answers": [{"steps": [text_step("answered"), done_step()]}]
+    }))
+    .await;
+    p.go().await;
+    for id in ["p1", "p2", "p3"] {
+        p.add(id).await;
+    }
+    p.expect(&[
+        text("m1", "late"),
+        done(),
+        started(),
+        taken("p1", false),
+        taken("p2", true),
+        SessionEvent::Request(permission("q1")),
+        text("m1", "one"),
+    ])
+    .await;
+    p.quiet().await;
+    p.live.answer("q1", pick("allow")).await.unwrap();
+    assert!(matches!(p.next().await, SessionEvent::RequestClosed { .. }));
+    p.expect(&[
+        taken("p3", true),
+        text("m1", "three"),
+        text("m1", "answered"),
+        done(),
+    ])
+    .await;
+    p.quiet().await;
+}

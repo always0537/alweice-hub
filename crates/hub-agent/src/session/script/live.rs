@@ -49,8 +49,12 @@ pub(super) enum Step {
     },
     /// Hands out `prompt_taken` for every deferred prompt.
     ReadDeferred,
-    /// Cancels a request for `send_now`.
-    CancelRequest(String),
+    /// Closes a request for `send_now`, if it is still open.
+    CloseRequest {
+        request_id: String,
+        outcome: RequestOutcome,
+        label: Option<String>,
+    },
 }
 
 impl Step {
@@ -60,6 +64,18 @@ impl Step {
 
     fn is_turn_start(&self) -> bool {
         matches!(self, Step::Event(SessionEvent::TurnStarted {}))
+    }
+
+    /// Comes right after the `turn_started` of a turn the Hub started, before anything the agent
+    /// does: the deferred prompts, or the start of a Hub command's compaction.
+    fn follows_turn_start(&self) -> bool {
+        matches!(
+            self,
+            Step::ReadDeferred
+                | Step::Event(SessionEvent::CompactStarted {
+                    trigger: Trigger::Manual
+                })
+        )
     }
 
     /// Kept when the steps not handed out yet are dropped, so the command it answers still gets
@@ -75,6 +91,9 @@ struct Unread {
     read: ReadAt,
     turn_delay: Duration,
     steps: Vec<Step>,
+    /// It was due in a turn another prompt started, whose steps end that turn: a `turn_ended`
+    /// in its own is left out.
+    joined: bool,
     /// An interrupt took it back; the event that says so is among the steps.
     leaving: bool,
 }
@@ -95,6 +114,9 @@ pub(super) struct ScriptLive {
     deferred: Vec<String>,
     /// The requests handed out and not closed yet, oldest first.
     open_requests: Vec<Request>,
+    /// The ids of the open requests whose `request_closed` an answer or an interrupt has put
+    /// among the steps.
+    closing: Vec<String>,
     /// Between a `turn_started` handed out and its `turn_ended`.
     turn_running: bool,
     /// Between a `compact_started` handed out and its `compact_ended`.
@@ -127,6 +149,7 @@ impl ScriptLive {
             unread: Vec::new(),
             deferred: Vec::new(),
             open_requests: Vec::new(),
+            closing: Vec::new(),
             turn_running: false,
             compacting: false,
             stopping: false,
@@ -164,9 +187,33 @@ impl ScriptLive {
         !self.open_requests.is_empty() || self.compacting
     }
 
+    /// Where the `turn_started` of the next turn the Hub started is, by a prompt or a command.
+    /// One that is a step of the script is a turn the agent starts by itself: until it starts
+    /// there is no turn.
+    fn turn_due(&self) -> Option<usize> {
+        (0..self.steps.len()).find(|&at| {
+            self.steps[at].is_turn_start()
+                && self.steps.get(at + 1).is_some_and(Step::follows_turn_start)
+        })
+    }
+
     /// Whether a turn runs, or is due to start.
     fn turn_ahead(&self) -> bool {
-        self.turn_running || self.steps.iter().any(Step::is_turn_start)
+        self.turn_running || self.turn_due().is_some()
+    }
+
+    /// Puts a new turn that reads the unread prompts: at once, so before anything waited for
+    /// and before a turn the agent starts by itself.
+    fn put_turn_for_unread(&mut self) {
+        let turn = self.turn_for_unread(Duration::ZERO);
+        let at = self
+            .steps
+            .iter()
+            .position(|step| step.is_wait() || step.is_turn_start())
+            .unwrap_or(self.steps.len());
+        let rest = self.steps.split_off(at);
+        self.steps.extend(turn);
+        self.steps.extend(rest);
     }
 
     fn has_read_all(&self) -> bool {
@@ -182,25 +229,14 @@ impl ScriptLive {
         let start = if self.turn_running {
             0
         } else {
-            self.steps
-                .iter()
-                .position(Step::is_turn_start)
-                .map_or(0, |at| at + 1)
+            self.turn_due().map_or(0, |at| at + 1)
         };
         start
             + self
                 .steps
                 .iter()
                 .skip(start)
-                .take_while(|step| {
-                    matches!(
-                        step,
-                        Step::ReadDeferred
-                            | Step::Event(SessionEvent::CompactStarted {
-                                trigger: Trigger::Manual
-                            })
-                    )
-                })
+                .take_while(|step| step.follows_turn_start())
                 .count()
     }
 
@@ -283,6 +319,38 @@ impl ScriptLive {
         steps
     }
 
+    /// The steps that close every open request for `send_now`: cancelled, or as the answer or
+    /// interrupt that is closing it already does, whose own `request_closed` they replace.
+    fn close_requests(&mut self) -> Vec<Step> {
+        let mut closed = Vec::new();
+        for request in &self.open_requests {
+            let request_id = &request.request_id;
+            let mut outcome = RequestOutcome::Cancelled;
+            let mut label = None;
+            if self.closing.contains(request_id) {
+                let put = self.steps.iter().rposition(|step| {
+                    matches!(step, Step::Event(SessionEvent::RequestClosed { request_id: id, .. }) if id == request_id)
+                });
+                if let Some(Step::Event(SessionEvent::RequestClosed {
+                    outcome: put_outcome,
+                    label: put_label,
+                    ..
+                })) = put.and_then(|at| self.steps.remove(at))
+                {
+                    outcome = put_outcome;
+                    label = put_label;
+                }
+            }
+            closed.push(Step::CloseRequest {
+                request_id: request_id.clone(),
+                outcome,
+                label,
+            });
+        }
+        self.closing.clear();
+        closed
+    }
+
     fn put_front(&mut self, steps: Vec<Step>) {
         for step in steps.into_iter().rev() {
             self.steps.push_front(step);
@@ -300,7 +368,12 @@ impl ScriptLive {
             .iter()
             .position(|unread| !unread.leaving && unread.read == ReadAt::Step)?;
         let unread = self.unread.remove(at);
-        self.put_front(unread.steps);
+        let steps = if unread.joined {
+            without_turn_end(unread.steps)
+        } else {
+            unread.steps
+        };
+        self.put_front(steps);
         Some(SessionEvent::PromptTaken {
             prompt_id: unread.prompt_id,
             mid_turn: true,
@@ -313,8 +386,9 @@ impl ScriptLive {
         if !now && !opens && self.blocked() {
             // A step of the prompt before asks something: the rest are read once it is closed.
             for unread in &mut self.unread {
-                if unread.read == ReadAt::Turn {
+                if unread.read != ReadAt::Never {
                     unread.read = ReadAt::Step;
+                    unread.joined = true;
                 }
             }
             return None;
@@ -326,13 +400,7 @@ impl ScriptLive {
         let unread = self.unread.remove(at);
         self.steps.push_front(Step::ReadAll { now, opens: false });
         if !now {
-            // The turn ends with the steps of the prompt that started it.
-            let steps = unread
-                .steps
-                .into_iter()
-                .filter(|step| !matches!(step, Step::Event(SessionEvent::TurnEnded(_))))
-                .collect();
-            self.put_front(steps);
+            self.put_front(without_turn_end(unread.steps));
         }
         Some(SessionEvent::PromptTaken {
             prompt_id: unread.prompt_id,
@@ -406,11 +474,13 @@ impl ScriptLive {
             SessionEvent::Request(request) => {
                 self.open_requests
                     .retain(|open| open.request_id != request.request_id);
+                self.closing.retain(|id| *id != request.request_id);
                 self.open_requests.push(request.clone());
             }
             SessionEvent::RequestClosed { request_id, .. } => {
                 self.open_requests
                     .retain(|open| open.request_id != *request_id);
+                self.closing.retain(|id| id != request_id);
                 if self.turn_running {
                     self.place_takes(false);
                 }
@@ -454,12 +524,18 @@ impl ScriptLive {
                 self.hung.clear();
                 self.hung_lists.clear();
                 self.open_requests.clear();
+                self.closing.clear();
                 self.turn_running = false;
             }
             _ => {}
         }
         event
     }
+}
+
+fn without_turn_end(mut steps: Vec<Step>) -> Vec<Step> {
+    steps.retain(|step| !matches!(step, Step::Event(SessionEvent::TurnEnded(_))));
+    steps
 }
 
 /// The label of an answer: the option's label; for questions, the labels picked for each
@@ -550,7 +626,11 @@ impl LiveSession for ScriptLive {
                             });
                         }
                     }
-                    Some(Step::CancelRequest(request_id)) => {
+                    Some(Step::CloseRequest {
+                        request_id,
+                        outcome,
+                        label,
+                    }) => {
                         // Not through `hand_out`: whether the unread prompts are read now is up
                         // to `send_now`, not to the request being closed.
                         let open = self
@@ -559,10 +639,11 @@ impl LiveSession for ScriptLive {
                             .position(|open| open.request_id == request_id);
                         if let Some(open) = open {
                             self.open_requests.remove(open);
+                            self.closing.retain(|id| *id != request_id);
                             return Some(SessionEvent::RequestClosed {
                                 request_id,
-                                outcome: RequestOutcome::Cancelled,
-                                label: None,
+                                outcome,
+                                label,
                             });
                         }
                     }
@@ -613,14 +694,14 @@ impl LiveSession for ScriptLive {
                 ReadAt::Step | ReadAt::Never => Duration::ZERO,
             },
             steps: rule.steps.into_iter().map(Step::from).collect(),
+            joined: false,
             leaving: false,
         });
         if rule.read == ReadAt::Never || self.ending() {
             return Ok(());
         }
         if !self.turn_ahead() {
-            let turn = self.turn_for_unread(Duration::ZERO);
-            self.steps.extend(turn);
+            self.put_turn_for_unread();
         } else if rule.read == ReadAt::Step {
             self.place_takes(true);
         }
@@ -659,11 +740,7 @@ impl LiveSession for ScriptLive {
             result: Ok(()),
             event: None,
         };
-        let mut front: Vec<Step> = self
-            .open_requests
-            .iter()
-            .map(|request| Step::CancelRequest(request.request_id.clone()))
-            .collect();
+        let mut front = self.close_requests();
         if script.delay_ms > 0 {
             front.push(Step::Delay(Duration::from_millis(script.delay_ms)));
         }
@@ -673,14 +750,12 @@ impl LiveSession for ScriptLive {
             return Ok(receiver);
         }
 
-        if self.steps.front().is_some_and(Step::is_wait) {
-            self.steps.pop_front();
-        }
         self.steps.retain(|step| !matches!(step, Step::Take));
         if !self.turn_ahead() {
             // Only prompts the script never has read are left after the turn.
-            let turn = self.turn_for_unread(Duration::ZERO);
-            self.put_front(turn);
+            self.put_turn_for_unread();
+        } else if self.steps.front().is_some_and(Step::is_wait) {
+            self.steps.pop_front();
         }
         let at = self.read_index();
         let opens = matches!(self.steps.get(at), Some(Step::ReadAll { opens: true, .. }));
@@ -772,7 +847,9 @@ impl LiveSession for ScriptLive {
         }
         self.queue_reply(script.reply, &script.message, script.delay_ms, sender, None);
         if script.reply == ReplyKind::Ok {
+            self.closing.clear();
             for request in &self.open_requests {
+                self.closing.push(request.request_id.clone());
                 self.steps
                     .push_back(Step::Event(SessionEvent::RequestClosed {
                         request_id: request.request_id.clone(),
@@ -833,10 +910,17 @@ impl LiveSession for ScriptLive {
             .open_requests
             .iter()
             .find(|open| open.request_id == request_id)
+            .filter(|_| {
+                // A `send_now` is closing it already.
+                !self.steps.iter().any(|step| {
+                    matches!(step, Step::CloseRequest { request_id: id, .. } if id == request_id)
+                })
+            })
         else {
             return Err(DriverError::Protocol(format!("no request {request_id}")));
         };
         let label = answer_label(request, &answer);
+        self.closing.push(request_id.to_string());
         self.steps
             .push_back(Step::Event(SessionEvent::RequestClosed {
                 request_id: request_id.to_string(),
