@@ -164,6 +164,14 @@ fn other_titles_stay_as_they_are() {
 }
 
 #[test]
+fn a_long_title_full_of_brackets_stays_as_it_is() {
+    for piece in ["[INFO] ready\n", "[ ", " [Picture] "] {
+        let title = piece.repeat(1_000_000 / piece.len());
+        assert!(title_without_pictures(&title) == title, "{piece:?}");
+    }
+}
+
+#[test]
 fn the_content_is_never_printed() {
     let picture = Picture {
         media_type: "image/png",

@@ -124,8 +124,12 @@ pub fn starts_with_picture(text: &str) -> bool {
 /// have put them on one line with the text, and may have cut the title in the middle of one.
 pub fn title_without_pictures(title: &str) -> String {
     let mut before = ' ';
+    // Looking at all that follows is only for a `[` that may start a line: a title can be a long
+    // log full of them.
+    let uncut = without_cut_mark(title);
+    let may_start = |at: usize| title[at..].starts_with(OPEN) || OPEN.starts_with(&uncut[at..]);
     for (at, c) in title.char_indices() {
-        if c == '[' && before.is_whitespace() && is_only_pictures(&title[at..]) {
+        if c == '[' && before.is_whitespace() && may_start(at) && is_only_pictures(&title[at..]) {
             let typed = title[..at].trim_end();
             return if typed.is_empty() {
                 PICTURE_TITLE.to_string()
@@ -160,15 +164,19 @@ fn is_only_pictures(mut rest: &str) -> bool {
     }
 }
 
+/// `text` without the mark at its end that says it was cut, and the white space before that.
+fn without_cut_mark(text: &str) -> &str {
+    text.strip_suffix('…')
+        .or_else(|| text.strip_suffix("..."))
+        .unwrap_or(text)
+        .trim_end()
+}
+
 /// Whether `text` is the start of a picture's line, cut off. `sure`: even when it is as short as
 /// something the user may have typed.
 fn is_cut_picture(text: &str, sure: bool) -> bool {
-    let start = text
-        .strip_suffix('…')
-        .or_else(|| text.strip_suffix("..."))
-        .unwrap_or(text);
-    let marked = start.len() < text.len();
-    let start = start.trim_end();
+    let start = without_cut_mark(text);
+    let marked = text.ends_with('…') || text.ends_with("...");
     if OPEN.starts_with(start) {
         // A lone `[` may as well be the user's.
         return sure || marked || start.len() > 1;
