@@ -236,7 +236,8 @@ test('a queued compaction can be cancelled and runs in order', async ({ page }) 
   await expect(inputOf(page)).toBeFocused()
   await expect(compactOf(page)).toBeEnabled()
 
-  // Queued again with a message after it: run in that order once the turn ends.
+  // Queued again with a message after it: the messages go to the agent at once, the compaction
+  // once the turn ends.
   await compactOf(page).click()
   await expect(compactRow).toHaveCount(1)
   await sendMessage(page, 'after')
@@ -246,9 +247,9 @@ test('a queued compaction can be cancelled and runs in order', async ({ page }) 
   await expect(bubbleOf(page, 'after')).toBeVisible({ timeout: 20_000 })
   await expect(workingOf(page)).toHaveCount(0, { timeout: 20_000 })
   const order = callsIn(log)
-    .filter((c) => c.call === 'command' || c.call === 'prompt')
+    .filter((c) => c.call === 'command' || c.call === 'prompt' || c.call === 'add_prompt')
     .map((c) => (c.call === 'command' ? 'command' : c.text))
-  expect(order).toEqual(['a long task', 'a note', 'command', 'after'])
+  expect(order).toEqual(['a long task', 'a note', 'after', 'command'])
 
   // Stop drops a queued compaction; a queued message is marked Not sent.
   writeScript({

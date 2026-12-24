@@ -404,7 +404,7 @@ impl Sessions {
         if text.trim().is_empty() {
             return Ok(view);
         }
-        // The first prompt goes through the queue as any other; its result is the actor's.
+        // The first prompt goes through the actor as any other; its result is the actor's.
         let (reply, answer) = oneshot::channel();
         let prompt = Command::Prompt {
             text: text.to_string(),
@@ -478,8 +478,8 @@ impl Sessions {
 }
 
 impl Sessions {
-    /// Queues a prompt in a running session; answers its queue id (`p<n>`). Sent to the agent
-    /// as typed, once the turn before it ended (decision 3, K21, K22).
+    /// Hands a prompt to a running session's agent, as typed, also while a turn runs; answers
+    /// its queue id (`p<n>`), without waiting for the agent to read it.
     pub async fn prompt(&self, id: &str, text: &str) -> Result<String, SessionError> {
         if text.trim().is_empty() {
             return Err(SessionError::EmptyPrompt);
@@ -488,8 +488,8 @@ impl Sessions {
         self.ask(id, |reply| Command::Prompt { text, reply }).await
     }
 
-    /// Queues a Hub command in a running session as a prompt is (PRD-21, ADR-21-1); answers its
-    /// queue id (`p<n>`). Run with the agent's `run_command` once the turn before it ended;
+    /// Queues a Hub command in a running session (PRD-21, ADR-21-1); answers its queue id
+    /// (`p<n>`). Run with the agent's `run_command` once no turn runs and no prompt is unread;
     /// an `exclusive` one already queued or running is `CommandPending`.
     pub async fn command(&self, id: &str, cmd: HubCommand) -> Result<String, SessionError> {
         self.ask(id, |reply| Command::Run { cmd, reply }).await
@@ -504,10 +504,16 @@ impl Sessions {
             .await
     }
 
-    /// Stops the running turn and drops the queued prompts; answers once the agent did
-    /// (decision 17, K128). Nothing to stop is `Ok` at once.
+    /// Stops the running turn, with the prompts the agent has not read and the queued commands;
+    /// answers once the agent did (decision 17, K128). Nothing to stop is `Ok` at once.
     pub async fn interrupt(&self, id: &str) -> Result<(), SessionError> {
         self.ask(id, |reply| Command::Interrupt { reply }).await
+    }
+
+    /// Makes the agent read every unread prompt at once (PRD-49); answers once it has, within 10
+    /// seconds. Nothing unread is `Ok` at once.
+    pub async fn send_now(&self, id: &str) -> Result<(), SessionError> {
+        self.ask(id, |reply| Command::SendNow { reply }).await
     }
 
     /// Stops one piece of background work by its id (PRD-20 I3): work no longer listed is `Ok`

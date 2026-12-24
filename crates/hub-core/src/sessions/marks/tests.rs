@@ -422,7 +422,7 @@ async fn last_sent_only_when_the_agent_got_it() {
     assert_eq!(view.updated_at, START + 5);
     assert_eq!(view.last_sent_at, Some(START + 10));
 
-    // Queued behind the running turn: not sent yet.
+    // Given to the agent while it works: not read yet.
     fx.clock.advance(5);
     sessions.prompt(&id, "queued").await.unwrap();
     let _ = sessions.items(&id).await.unwrap();
@@ -433,25 +433,21 @@ async fn last_sent_only_when_the_agent_got_it() {
     );
     assert!(patches(&events, "lastSentAt").is_empty(), "{events:?}");
 
-    // An answer is not a message; the queued prompt goes once the turn is over.
+    // An answer is not a message; the prompt is read after it, in the same turn.
     let answer = Answer::Option {
         option_id: "allow".to_string(),
     };
     sessions.answer(&id, "g1-q1", answer).await.unwrap();
     let events = until_kind(&mut sub, "session.turn_ended").await;
-    assert!(patches(&events, "lastSentAt").is_empty(), "{events:?}");
-    let events = until(&mut sub, "session.patch", |e| {
-        e["data"].get("lastSentAt").is_some()
-    })
-    .await;
-    let patch = events.last().unwrap();
+    let sent = patches(&events, "lastSentAt");
+    assert_eq!(sent.len(), 1, "{events:?}");
+    let patch = sent[0];
     check_patch(&fx, patch);
     assert_eq!(patch["data"], json!({"lastSentAt": START + 15}));
     assert!(
         events.iter().any(|e| e["type"] == "session.user_message"),
         "{events:?}"
     );
-    until_kind(&mut sub, "session.turn_ended").await;
     until_kind(&mut sub, "session.updated").await;
 
     // Refused by the agent: dropped, not sent.
@@ -470,6 +466,31 @@ async fn last_sent_only_when_the_agent_got_it() {
     assert!(patches(&events, "lastSentAt").is_empty(), "{events:?}");
     assert_eq!(stored(&fx, &id)["lastSentAt"], START + 15);
     fx.write_script(script(rules));
+}
+
+/// A prompt sent while the agent works counts from when the agent read it.
+#[tokio::test(start_paused = true)]
+async fn last_sent_is_when_it_was_read() {
+    let fx = Fixture::new();
+    fx.write_script(script(json!({
+        "prompts": [{"steps": [request("q1")]}],
+        "answers": [{"steps": [turn_done()]}],
+    })));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    until_kind(&mut sub, "session.request").await;
+
+    fx.clock.advance(5);
+    sessions.prompt(&id, "more").await.unwrap();
+    assert_eq!(stored(&fx, &id)["lastSentAt"], START);
+    fx.clock.advance(5);
+    let answer = Answer::Option {
+        option_id: "allow".to_string(),
+    };
+    sessions.answer(&id, "g1-q1", answer).await.unwrap();
+    let patch = patch_of(&fx, &mut sub, "lastSentAt").await;
+    assert_eq!(patch["data"], json!({"lastSentAt": START + 10}));
 }
 
 #[tokio::test(start_paused = true)]

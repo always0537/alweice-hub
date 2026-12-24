@@ -4,10 +4,14 @@
 //! handled one at a time, in the order they come; waiting for the agent's answer to one never
 //! stops the events.
 //!
-//! The Hub's own commands (PRD-21) share the prompts' queue and their turn: they differ only in
-//! how they are sent (`run_command`), in leaving no `Not sent` item when dropped, in never
-//! titling a session, and in the 409 of an `exclusive` one; all of it follows the command's
-//! `CommandSpec`, never its name.
+//! A prompt goes to the agent at once, also while a turn runs (PRD-49). What becomes of it then
+//! is the adapter's to say, prompt by prompt (`prompt_taken`, `prompt_dropped`,
+//! `prompt_deferred`): nothing is concluded here from a turn that ended or a Stop that worked.
+//!
+//! The Hub's own commands (PRD-21) are numbered with the prompts, but wait in a queue until no
+//! turn runs and no prompt is unread. They leave no `Not sent` item when dropped, never title a
+//! session, and an `exclusive` one can be a 409; all of it follows the command's `CommandSpec`,
+//! never its name.
 
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
@@ -30,7 +34,7 @@ use crate::agent_mcp::LaunchTicket;
 
 /// What a running session is asked to do.
 pub(super) enum Command {
-    /// Queues a prompt; answers its queue id.
+    /// Hands a prompt to the agent; answers its queue id.
     Prompt {
         text: String,
         reply: oneshot::Sender<Result<String, SessionError>>,
@@ -45,8 +49,12 @@ pub(super) enum Command {
         queue_id: String,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
-    /// Stops the turn and drops the queue; answers once the agent did (K128).
+    /// Stops the turn and drops the queued commands; answers once the agent did (K128).
     Interrupt {
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    /// Makes the agent read the unread prompts at once; answers once it has read them.
+    SendNow {
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
     /// Stops one piece of background work, by its id; answers once the agent took it (PRD-20
@@ -101,6 +109,14 @@ type ListSender = oneshot::Sender<Option<Vec<ExistingSession>>>;
 /// How long the agent has to answer an interrupt, a switch, a stop or a listing (K32).
 const REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// How long the agent has to read the unread prompts before `send_now` is forced: once the step
+/// it is in has moved to the background it reads them within a second, so after this the step is
+/// one that cannot be moved.
+const FORCE_AFTER: Duration = Duration::from_secs(2);
+
+/// How long the agent has to read the unread prompts, from the request on.
+const SEND_NOW_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// A command waiting for the agent's answer, for up to [`REPLY_TIMEOUT`].
 type Wait = Pin<Box<dyn Future<Output = Over> + Send>>;
 
@@ -127,6 +143,11 @@ async fn answer_of<T>(
 /// What a command waiting for a [`Reply`] answers once that is over.
 enum Then {
     Interrupt(oneshot::Sender<Result<(), SessionError>>),
+    /// The `send_now` of [`Sending::number`], forced or not.
+    SendNow {
+        number: u64,
+        force: bool,
+    },
     /// A stop of one piece of background work.
     StopTask(oneshot::Sender<Result<(), SessionError>>),
     /// What was asked for, and the switch it was (`set_model`, `set_mode`).
@@ -163,6 +184,20 @@ pub(super) struct Snapshot {
     pub models: Vec<Choice>,
     pub modes: Vec<Choice>,
     pub usage: Option<Usage>,
+    pub sending_now: bool,
+    pub can_send_now: bool,
+}
+
+/// The agent being made to read its unread prompts.
+struct Sending {
+    /// Tells it from the ones before, whose answers may still come.
+    number: u64,
+    /// The prompts unread when it was asked for and still unread, by queue id.
+    batch: Vec<String>,
+    replies: Vec<oneshot::Sender<Result<(), SessionError>>>,
+    /// When to force it; `None` once that was done or ruled out.
+    force_at: Option<Instant>,
+    give_up_at: Instant,
 }
 
 /// A request of the agent not closed yet.
@@ -194,8 +229,23 @@ pub(super) struct Actor {
     open: Vec<Open>,
     /// The agent's ids of the requests closed in this generation.
     closed: HashSet<String>,
+    /// The prompts handed to the agent that it has not read yet, oldest first.
+    unread: Vec<Queued>,
+    /// The prompts the agent could not take back: it reads them with the next `prompt`.
+    deferred: Vec<Queued>,
+    /// The prompt sent while some were `deferred`: the agent reads those first, so it shows as
+    /// the user's message only after them.
+    held: Option<Queued>,
+    /// The Hub commands not sent yet.
     queue: VecDeque<Queued>,
     turn_running: bool,
+    /// Between `compact_started` and `compact_ended`, whoever started the compaction.
+    compacting: bool,
+    sending: Option<Sending>,
+    /// The number of the last [`Sending`].
+    sendings: u64,
+    /// The Stops the agent has not answered yet.
+    stops: usize,
     /// The names of the `exclusive` commands handed to the agent in the turn running now
     /// (cleared when it ends).
     in_flight: HashSet<&'static str>,
@@ -253,8 +303,15 @@ impl Actor {
             folder: Folder::new(),
             open: Vec::new(),
             closed: HashSet::new(),
+            unread: Vec::new(),
+            deferred: Vec::new(),
+            held: None,
             queue: VecDeque::new(),
             turn_running: false,
+            compacting: false,
+            sending: None,
+            sendings: 0,
+            stops: 0,
             in_flight: HashSet::new(),
             background: Vec::new(),
             models: Vec::new(),
@@ -288,6 +345,7 @@ impl Actor {
             }
         }
         loop {
+            let send_now_due = self.send_now_due();
             tokio::select! {
                 event = self.live.next_event() => match event {
                     None => return self.finish(None).await,
@@ -307,6 +365,8 @@ impl Actor {
                     self.kill_at = None;
                     self.live.kill();
                 }
+                () = tokio::time::sleep_until(send_now_due.unwrap_or_else(Instant::now)),
+                    if send_now_due.is_some() => self.on_send_now_due().await,
             }
         }
     }
@@ -397,6 +457,10 @@ impl Actor {
     }
 
     async fn on_event(&mut self, event: SessionEvent) {
+        if let SessionEvent::TurnEnded(_) = event {
+            // Before the notice the end of the turn may add.
+            self.release_held().await;
+        }
         self.folder.push_event(&event);
         match &event {
             SessionEvent::History { items } => {
@@ -459,11 +523,20 @@ impl Actor {
                     TurnEnd::Interrupted => {}
                 }
                 self.set_turn_running(false);
+                self.compacting = false;
                 self.in_flight.clear();
                 self.sessions.quotas().turn_ended(&self.agent_id);
                 self.update_state();
                 self.touch().await;
                 self.send_next().await;
+            }
+            SessionEvent::CompactStarted { .. } => {
+                self.compacting = true;
+                self.forward(&event);
+            }
+            SessionEvent::CompactEnded { .. } => {
+                self.compacting = false;
+                self.forward(&event);
             }
             SessionEvent::ModelChanged { model } => {
                 self.model = Some(model.clone());
@@ -500,7 +573,63 @@ impl Actor {
                 self.forward(&event);
                 self.take_title(title.clone(), *by_user).await;
             }
+            SessionEvent::PromptTaken {
+                prompt_id,
+                mid_turn,
+            } => self.on_taken(prompt_id, *mid_turn).await,
+            SessionEvent::PromptDropped { prompt_id, reason } => {
+                self.on_dropped(prompt_id, reason.as_deref()).await;
+            }
+            SessionEvent::PromptDeferred { prompt_id } => self.on_deferred(prompt_id).await,
             _ => self.forward(&event),
+        }
+    }
+
+    /// The agent read a prompt.
+    async fn on_taken(&mut self, prompt_id: &str, mid_turn: bool) {
+        if let Some(prompt) = take(&mut self.deferred, prompt_id) {
+            self.show_sent(&prompt, mid_turn).await;
+            if self.deferred.is_empty() {
+                self.release_held().await;
+            }
+        } else if let Some(prompt) = take(&mut self.unread, prompt_id) {
+            // The one held was sent before it.
+            self.release_held().await;
+            self.show_sent(&prompt, mid_turn).await;
+            self.no_longer_unread(prompt_id);
+        }
+    }
+
+    /// The agent will never read a prompt. May come after the end of the turn it was given in.
+    async fn on_dropped(&mut self, prompt_id: &str, reason: Option<&str>) {
+        if let Some(prompt) = take(&mut self.unread, prompt_id) {
+            self.drop_queued(prompt, reason);
+            self.no_longer_unread(prompt_id);
+            self.send_next().await;
+        } else if let Some(prompt) = take(&mut self.deferred, prompt_id) {
+            self.drop_queued(prompt, reason);
+            if self.deferred.is_empty() {
+                self.release_held().await;
+            }
+        }
+    }
+
+    /// The agent reads a prompt only with the next one sent.
+    async fn on_deferred(&mut self, prompt_id: &str) {
+        let Some(mut prompt) = take(&mut self.unread, prompt_id) else {
+            return;
+        };
+        prompt.deferred = true;
+        self.deferred.push(prompt);
+        self.publish("session.prompt_deferred", json!({"queueId": prompt_id}));
+        self.no_longer_unread(prompt_id);
+        self.send_next().await;
+    }
+
+    /// Shows the prompt held back for the deferred ones, when there is one.
+    async fn release_held(&mut self) {
+        if let Some(prompt) = self.held.take() {
+            self.show_sent(&prompt, false).await;
         }
     }
 
@@ -609,6 +738,7 @@ impl Actor {
                 let _ = reply.send(self.cancel_queued(&queue_id));
             }
             Command::Interrupt { reply } => self.interrupt(reply).await,
+            Command::SendNow { reply } => self.send_now(reply).await,
             Command::StopTask { task_id, reply } => self.stop_task(task_id, reply).await,
             Command::Answer {
                 request_id,
@@ -752,27 +882,149 @@ impl Actor {
     fn is_empty(&self) -> bool {
         self.history.is_none()
             && !self.turn_running
-            && self.queue.is_empty()
+            && self.waiting().is_empty()
             && self.folder.items().is_empty()
     }
 
     /// Stops the turn (decision 17, K105, K128): nothing to stop answers at once; otherwise the
-    /// agent is asked, the queue is dropped, and the answer comes once the agent replied (or
-    /// did not within [`REPLY_TIMEOUT`]). Never kills the CLI.
+    /// agent is asked, the queued commands are dropped, and the answer comes once the agent
+    /// replied (or did not within [`REPLY_TIMEOUT`]). The unread prompts stay until the adapter
+    /// says what became of each. Never kills the CLI.
     async fn interrupt(&mut self, reply: oneshot::Sender<Result<(), SessionError>>) {
-        if !self.turn_running && self.queue.is_empty() {
+        if !self.turn_running && self.unread.is_empty() && self.queue.is_empty() {
             let _ = reply.send(Ok(()));
             return;
         }
         let sent = self.live.interrupt().await;
         while let Some(queued) = self.queue.pop_front() {
-            self.drop_prompt(queued);
+            self.drop_queued(queued, None);
         }
         match sent {
-            Ok(answer) => self.wait(answer, Then::Interrupt(reply)),
+            Ok(answer) => {
+                self.stops += 1;
+                self.wait(answer, Then::Interrupt(reply));
+            }
             Err(e) => {
                 let _ = reply.send(Err(interrupt_error(e)));
             }
+        }
+    }
+
+    /// Makes the agent read every unread prompt at once (PRD-49): asks it the way that disturbs
+    /// it least, then forces it when that was refused or did not work within [`FORCE_AFTER`].
+    /// Answers once none of the prompts unread now is unread any more, however that came: a
+    /// Stop meanwhile is no error. Asked again while it goes on, both get its one result.
+    async fn send_now(&mut self, reply: oneshot::Sender<Result<(), SessionError>>) {
+        if let Some(sending) = &mut self.sending {
+            sending.replies.push(reply);
+            return;
+        }
+        let refused = if self.unread.is_empty() {
+            Some(Ok(()))
+        } else if !self.live.can_send_now() {
+            Some(Err(SessionError::SendNowUnsupported))
+        } else if self.compacting {
+            Some(Err(SessionError::Compacting))
+        } else {
+            None
+        };
+        if let Some(answer) = refused {
+            let _ = reply.send(answer);
+            return;
+        }
+        let now = Instant::now();
+        self.sendings += 1;
+        self.sending = Some(Sending {
+            number: self.sendings,
+            batch: self.unread.iter().map(|p| p.queue_id.clone()).collect(),
+            replies: vec![reply],
+            force_at: Some(now + FORCE_AFTER),
+            give_up_at: now + SEND_NOW_TIMEOUT,
+        });
+        self.publish("session.send_now", json!({"sending": true}));
+        self.ask_send_now(false).await;
+    }
+
+    async fn ask_send_now(&mut self, force: bool) {
+        match self.live.send_now(force).await {
+            Ok(answer) => {
+                let number = self.sendings;
+                self.wait(answer, Then::SendNow { number, force });
+            }
+            Err(e) => self.send_now_failed(force, e),
+        }
+    }
+
+    /// The agent refused to read at once: the way that disturbs least is followed by the forced
+    /// one now, not after [`FORCE_AFTER`]; the forced one was the last.
+    fn send_now_failed(&mut self, force: bool, err: DriverError) {
+        // The end of the CLI answers it.
+        if matches!(err, DriverError::Exited) {
+            return;
+        }
+        if force {
+            self.end_send_now(Err(interrupt_error(err)));
+        } else if let Some(sending) = &mut self.sending
+            && let Some(force_at) = &mut sending.force_at
+        {
+            *force_at = Instant::now();
+        }
+    }
+
+    /// When a `send_now` going on needs something done next.
+    fn send_now_due(&self) -> Option<Instant> {
+        let sending = self.sending.as_ref()?;
+        // While a Stop is on its way it takes the prompts back; forcing would start the agent
+        // again.
+        let force_at = sending.force_at.filter(|_| self.stops == 0);
+        Some(force_at.map_or(sending.give_up_at, |at| at.min(sending.give_up_at)))
+    }
+
+    async fn on_send_now_due(&mut self) {
+        let Some(sending) = &mut self.sending else {
+            return;
+        };
+        let now = Instant::now();
+        if now >= sending.give_up_at {
+            let name = self.agent_name().await;
+            self.end_send_now(Err(SessionError::AgentError(format!(
+                "{name} didn't read it within 10 seconds"
+            ))));
+            return;
+        }
+        let due = sending.force_at.take_if(|at| *at <= now).is_some();
+        // Forcing would stop the compaction. The prompts may still be read after it, in time.
+        if due && !self.compacting && !self.ending {
+            self.ask_send_now(true).await;
+        }
+    }
+
+    /// A prompt was read, dropped or deferred: a `send_now` with none left is done.
+    fn no_longer_unread(&mut self, prompt_id: &str) {
+        let Some(sending) = &mut self.sending else {
+            return;
+        };
+        sending.batch.retain(|id| id != prompt_id);
+        if sending.batch.is_empty() {
+            self.end_send_now(Ok(()));
+        }
+    }
+
+    fn end_send_now(&mut self, result: Result<(), SessionError>) {
+        if let Some(sending) = self.sending.take() {
+            self.publish("session.send_now", json!({"sending": false}));
+            for reply in sending.replies {
+                let _ = reply.send(result.clone());
+            }
+        }
+    }
+
+    /// The name the user gave the agent, as it is now.
+    async fn agent_name(&mut self) -> String {
+        let id = self.id.clone();
+        match self.sessions.with_db(move |conn| db::find(conn, &id)).await {
+            Ok(Some(row)) => row.agent_name,
+            _ => "The agent".to_string(),
         }
     }
 
@@ -839,7 +1091,23 @@ impl Actor {
     /// The wait for a reply is over: answers its command.
     fn on_reply(&mut self, then: Then, result: Option<Result<(), DriverError>>) {
         match then {
+            Then::SendNow { number, force } => {
+                // Accepted is not read: only a refusal says something, and only of the one that
+                // still goes on.
+                if let Some(Err(e)) = result
+                    && self.sending.as_ref().is_some_and(|s| s.number == number)
+                {
+                    self.send_now_failed(force, e);
+                }
+            }
             Then::Interrupt(reply) => {
+                self.stops -= 1;
+                if matches!(result, Some(Ok(())))
+                    && let Some(sending) = &mut self.sending
+                {
+                    // The agent gives the prompts up: the events that say so come next.
+                    sending.force_at = None;
+                }
                 let result = match result {
                     None => Err(SessionError::AgentError(
                         "no reply to interrupt within 8s".to_string(),
@@ -887,7 +1155,8 @@ impl Actor {
         self.forward(&event);
     }
 
-    /// Queues a prompt, and sends it at once when no turn runs (decision 3, K22).
+    /// Hands a prompt to the agent: as a new turn, or while a turn runs or another prompt is
+    /// unread, with `add_prompt`, so the agent reads them in the order they were sent.
     async fn prompt(&mut self, text: String) -> Result<String, SessionError> {
         self.prompts += 1;
         let queue_id = format!("p{}", self.prompts);
@@ -896,17 +1165,31 @@ impl Actor {
             json!({"queueId": queue_id, "text": text}),
         );
         self.title_if_untitled(&text).await;
-        let queued = Queued {
+        let prompt = Queued {
             queue_id: queue_id.clone(),
             text,
             command: None,
+            deferred: false,
         };
-        self.queue_or_send(queued).await
+        if !self.turn_running && self.unread.is_empty() {
+            return self.send(prompt).await.map(|()| queue_id);
+        }
+        match self.live.add_prompt(&queue_id, &prompt.text).await {
+            // Once the CLI has ended, the end drops it.
+            Ok(()) | Err(DriverError::Exited) => {
+                self.unread.push(prompt);
+                Ok(queue_id)
+            }
+            Err(e) => {
+                self.drop_queued(prompt, None);
+                Err(self.command_error(e))
+            }
+        }
     }
 
-    /// Queues a Hub command as a prompt is (PRD-21): same numbering, same queue. An `exclusive`
-    /// one already queued or handed to the agent in this turn is refused, with nothing queued
-    /// or sent out. Never titles the session.
+    /// Queues a Hub command (PRD-21), numbered with the prompts, or sends it at once when no
+    /// turn runs and no prompt is unread. An `exclusive` one already queued or handed to the
+    /// agent in this turn is refused, with nothing queued or sent out. Never titles the session.
     async fn run_command(&mut self, cmd: HubCommand) -> Result<String, SessionError> {
         let spec = spec_of(&cmd);
         if spec.exclusive {
@@ -931,18 +1214,33 @@ impl Actor {
             queue_id: queue_id.clone(),
             text,
             command: Some(cmd),
+            deferred: false,
         };
-        self.queue_or_send(queued).await
+        if self.turn_running || !self.unread.is_empty() || !self.queue.is_empty() {
+            self.queue.push_back(queued);
+            return Ok(queue_id);
+        }
+        self.send(queued).await.map(|()| queue_id)
     }
 
     /// Takes a queued command off the queue (`session.prompt_dropped`, no item), when its spec
-    /// says it can be cancelled; a prompt cannot be.
+    /// says it can be cancelled; a prompt the agent has not read cannot be.
     fn cancel_queued(&mut self, queue_id: &str) -> Result<(), SessionError> {
-        let index = self
+        let Some(index) = self
             .queue
             .iter()
             .position(|queued| queued.queue_id == queue_id)
-            .ok_or(SessionError::NotQueued)?;
+        else {
+            let waits = self
+                .waiting()
+                .iter()
+                .any(|queued| queued.queue_id == queue_id);
+            return Err(if waits {
+                SessionError::NotCancellable
+            } else {
+                SessionError::NotQueued
+            });
+        };
         let cancellable = self.queue[index]
             .command
             .as_ref()
@@ -955,20 +1253,9 @@ impl Actor {
         Ok(())
     }
 
-    /// Queues a prompt or command behind the running turn (or what is queued already), or
-    /// sends it at once; answers its queue id.
-    async fn queue_or_send(&mut self, queued: Queued) -> Result<String, SessionError> {
-        let queue_id = queued.queue_id.clone();
-        if self.turn_running || !self.queue.is_empty() {
-            self.queue.push_back(queued);
-            return Ok(queue_id);
-        }
-        self.send(queued).await.map(|()| queue_id)
-    }
-
-    /// Sends the next queued prompt, when there is one.
+    /// Sends the next queued command once no turn runs and no prompt is unread.
     async fn send_next(&mut self) {
-        while !self.turn_running {
+        while !self.turn_running && self.unread.is_empty() && !self.ending {
             let Some(queued) = self.queue.pop_front() else {
                 return;
             };
@@ -978,10 +1265,9 @@ impl Actor {
         }
     }
 
-    /// Sends a prompt to the agent, as it was typed, or a Hub command with `run_command`; either
-    /// shows as the user's message once sent. When the CLI has ended it stays in the queue (the
-    /// end drops it); when the agent refuses it, it is dropped now (a command leaving no
-    /// `Not sent` item).
+    /// Starts a turn with a prompt, as it was typed, or with a Hub command (`run_command`); either
+    /// shows as the user's message once sent, a prompt only after the deferred ones. When the CLI
+    /// has ended it is kept (the end drops it); when the agent refuses it, it is dropped now.
     async fn send(&mut self, queued: Queued) -> Result<(), SessionError> {
         let sent = match &queued.command {
             Some(cmd) => self.live.run_command(cmd).await,
@@ -989,12 +1275,13 @@ impl Actor {
         };
         match sent {
             Ok(()) => {
-                self.publish(
-                    "session.user_message",
-                    json!({"queueId": queued.queue_id, "text": queued.text}),
-                );
-                self.sessions.sent(&self.id).await;
-                self.folder.push_user(&queued.text, true);
+                // A command does not make the agent read the deferred prompts.
+                if queued.command.is_none() && !self.deferred.is_empty() {
+                    self.held = Some(queued);
+                    self.set_turn_running(true);
+                    return Ok(());
+                }
+                self.show_sent(&queued, false).await;
                 self.set_turn_running(true);
                 if let Some(cmd) = &queued.command
                     && spec_of(cmd).exclusive
@@ -1004,26 +1291,60 @@ impl Actor {
                 Ok(())
             }
             Err(DriverError::Exited) => {
-                self.queue.push_front(queued);
+                if queued.command.is_some() {
+                    self.queue.push_front(queued);
+                } else {
+                    self.unread.push(queued);
+                }
                 Ok(())
             }
             Err(e) => {
-                self.drop_prompt(queued);
+                self.drop_queued(queued, None);
                 Err(self.command_error(e))
             }
         }
     }
 
-    /// Drops a prompt or command not sent: `session.prompt_dropped`, and for a prompt a
-    /// `Not sent` item. A dropped command just goes (PRD-21 decision 17).
-    fn drop_prompt(&mut self, queued: Queued) {
-        self.publish(
-            "session.prompt_dropped",
-            json!({"queueId": queued.queue_id}),
-        );
+    /// Shows a prompt or command that reached the agent as the user's message.
+    async fn show_sent(&mut self, queued: &Queued, mid_turn: bool) {
+        let mut data = json!({"queueId": queued.queue_id, "text": queued.text});
+        if mid_turn {
+            data["midTurn"] = json!(true);
+        }
+        self.publish("session.user_message", data);
+        self.sessions.sent(&self.id).await;
+        if mid_turn {
+            self.folder.push_mid_turn_user(&queued.text);
+        } else {
+            self.folder.push_user(&queued.text, true);
+        }
+    }
+
+    /// Drops a prompt or command the agent will not get: `session.prompt_dropped`, and for a
+    /// prompt a `Not sent` item. A dropped command just goes (PRD-21 decision 17).
+    fn drop_queued(&mut self, queued: Queued, reason: Option<&str>) {
+        let mut data = json!({"queueId": queued.queue_id});
+        if let Some(reason) = reason {
+            data["reason"] = json!(reason);
+        }
+        self.publish("session.prompt_dropped", data);
         if queued.command.is_none() {
             self.folder.push_user(&queued.text, false);
         }
+    }
+
+    /// Everything sent in the Hub that does not show as the user's message yet, in the order it
+    /// was sent.
+    fn waiting(&self) -> Vec<&Queued> {
+        let mut waiting: Vec<&Queued> = self
+            .unread
+            .iter()
+            .chain(&self.deferred)
+            .chain(&self.held)
+            .chain(&self.queue)
+            .collect();
+        waiting.sort_by_key(|queued| number_of(&queued.queue_id));
+        waiting
     }
 
     /// A driver error of a command after the start (K34).
@@ -1057,7 +1378,7 @@ impl Actor {
         Snapshot {
             items,
             pending,
-            queued: self.queue.iter().cloned().collect(),
+            queued: self.waiting().into_iter().cloned().collect(),
             turn_running: self.turn_running,
             seq: self.sessions.seq(),
             model: self.model.clone(),
@@ -1065,12 +1386,14 @@ impl Actor {
             models: self.models.clone(),
             modes: self.modes.clone(),
             usage: self.usage,
+            sending_now: self.sending.is_some(),
+            can_send_now: self.live.can_send_now(),
         }
     }
 
-    /// The end of the CLI, whatever ended it (K22): the prompts and commands not sent are
-    /// dropped (a command with `session.prompt_dropped` only), the requests still open are
-    /// cancelled, then the session is ended and `session.updated` says so. The launch ticket is
+    /// The end of the CLI, whatever ended it (K22): the unread prompts and the queued commands
+    /// are dropped (a command with `session.prompt_dropped` only; a deferred prompt is not: the
+    /// agent still reads it once resumed), the requests still open are cancelled, then the session is ended and `session.updated` says so. The launch ticket is
     /// dropped before anything else.
     async fn finish(mut self, reason: Option<String>) {
         // The agent ended: its key goes first, so whoever sees the end (`session.updated`, the
@@ -1080,8 +1403,17 @@ impl Actor {
         if self.turn_running {
             self.sessions.quotas().turn_ended(&self.agent_id);
         }
-        while let Some(queued) = self.queue.pop_front() {
-            self.drop_prompt(queued);
+        // Before the prompts are dropped: they were not read, so whoever waits gets
+        // `SessionEnded`, by the dropped senders.
+        if self.sending.take().is_some() {
+            self.publish("session.send_now", json!({"sending": false}));
+        }
+        self.release_held().await;
+        let mut left = std::mem::take(&mut self.unread);
+        left.extend(std::mem::take(&mut self.queue));
+        left.sort_by_key(|queued| number_of(&queued.queue_id));
+        for queued in left {
+            self.drop_queued(queued, None);
         }
         for open in std::mem::take(&mut self.open) {
             self.cancel(&open.request.request_id);
@@ -1181,6 +1513,19 @@ fn interrupt_error(err: DriverError) -> SessionError {
         }
         other => SessionError::AgentError(super::driver_reason(&other)),
     }
+}
+
+/// The prompt `queue_id`, taken out of `prompts`.
+fn take(prompts: &mut Vec<Queued>, queue_id: &str) -> Option<Queued> {
+    let at = prompts
+        .iter()
+        .position(|prompt| prompt.queue_id == queue_id)?;
+    Some(prompts.remove(at))
+}
+
+/// The `n` of a queue id `p<n>`.
+fn number_of(queue_id: &str) -> u64 {
+    queue_id.trim_start_matches('p').parse().unwrap_or(u64::MAX)
 }
 
 /// `g<n>-<the agent's id>` split into its generation and the agent's id; `None` when it is

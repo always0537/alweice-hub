@@ -100,8 +100,8 @@ pub struct SessionView {
     /// When the session was pinned (unix seconds); `None` when it is not. Changed only by
     /// `session.patch`.
     pub pinned_at: Option<i64>,
-    /// When a message typed in the Hub last reached the agent (unix seconds); answers to
-    /// requests and prompts dropped from the queue do not count. Changed only by
+    /// When the agent last read a message typed in the Hub (unix seconds); answers to requests
+    /// and prompts it never read do not count. Changed only by
     /// `session.patch`.
     pub last_sent_at: Option<i64>,
     /// What git says about the working folder (the last known). Changed only by
@@ -149,9 +149,10 @@ pub struct Resumable {
     pub reason: Option<String>,
 }
 
-/// A prompt, or a Hub command (PRD-21), waiting for the turn before it to end. JSON:
-/// `{"queueId":"p2","text":"…"}`; a command also names itself:
-/// `{"queueId":"p7","text":"/compact keep x","command":{"name":"compact"}}`.
+/// A prompt the agent has not read yet, or a Hub command (PRD-21) waiting for the turn before
+/// it to end. JSON: `{"queueId":"p2","text":"…"}`; a command also names itself:
+/// `{"queueId":"p7","text":"/compact keep x","command":{"name":"compact"}}`; a deferred prompt
+/// says so: `{"queueId":"p2","text":"…","deferred":true}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Queued {
@@ -164,6 +165,10 @@ pub struct Queued {
         serialize_with = "command_name"
     )]
     pub command: Option<HubCommand>,
+    /// The agent could not take the prompt back and reads it with the next one; no `deferred`
+    /// key when `false`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deferred: bool,
 }
 
 /// A queued command as the API shows it: its name only, `{"name":"compact"}`.
@@ -187,8 +192,8 @@ pub struct Usage {
 
 /// An opened session: its conversation, or `unavailable` when it cannot be read. A live
 /// session's is what the core holds; an ended one's is read from the agent's history, and its
-/// `pending`, `queued`, `turnRunning`, `model`, `mode`, `models`, `modes` and `usage` are
-/// empty.
+/// `pending`, `queued`, `turnRunning`, `model`, `mode`, `models`, `modes`, `usage`,
+/// `sendingNow` and `canSendNow` are empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemsView {
@@ -207,6 +212,10 @@ pub struct ItemsView {
     pub modes: Option<Vec<Choice>>,
     /// The usage the agent of a live session reported last; `null` until it reports one.
     pub usage: Option<Usage>,
+    /// The agent is being made to read its unread prompts now.
+    pub sending_now: bool,
+    /// Whether the agent can be made to.
+    pub can_send_now: bool,
 }
 
 /// A session the agent has in a folder, and whether it is already in the list.
@@ -255,8 +264,8 @@ pub enum SessionError {
     AgentStartFailed(String),
     /// The agent refused a command, or did not answer it in time; holds the reason.
     AgentRejected(String),
-    /// The agent answered an interrupt or a stop with an error, or did not answer it in time;
-    /// holds the reason (DESIGN-05 K128).
+    /// The agent answered an interrupt, a stop or a `send_now` with an error, or did not do it
+    /// in time; holds the reason (DESIGN-05 K128).
     AgentError(String),
     /// Resuming in a working folder that is gone; holds the stored folder.
     ResumeCwdNotFound(String),
@@ -269,10 +278,14 @@ pub enum SessionError {
     CommandPending(&'static str),
     /// Cancelling something not in the queue (sent, dropped, or never there).
     NotQueued,
-    /// Cancelling a queued prompt, or a command its spec says cannot be cancelled.
+    /// Cancelling a prompt the agent has not read yet, or a command its spec says cannot be cancelled.
     NotCancellable,
     /// The background work asked to stop is one the agent cannot stop (`stoppable` false).
     TaskNotStoppable,
+    /// The agent has no way to read its unread prompts at once.
+    SendNowUnsupported,
+    /// The agent cannot be made to read while it compacts.
+    Compacting,
     /// Logged, never shown to the user.
     Internal(String),
 }
@@ -306,6 +319,8 @@ impl SessionError {
             SessionError::NotQueued => "NOT_QUEUED",
             SessionError::NotCancellable => "NOT_CANCELLABLE",
             SessionError::TaskNotStoppable => "TASK_NOT_STOPPABLE",
+            SessionError::SendNowUnsupported => "SEND_NOW_UNSUPPORTED",
+            SessionError::Compacting => "COMPACTING",
             SessionError::Internal(_) => "INTERNAL",
         }
     }
@@ -325,7 +340,9 @@ impl SessionError {
             | SessionError::ResumeCwdNotFound(_)
             | SessionError::CommandPending(_)
             | SessionError::NotCancellable
-            | SessionError::TaskNotStoppable => StatusCode::CONFLICT,
+            | SessionError::TaskNotStoppable
+            | SessionError::SendNowUnsupported
+            | SessionError::Compacting => StatusCode::CONFLICT,
             SessionError::CwdNotAbsolute(_)
             | SessionError::CwdNotFound(_)
             | SessionError::BadSessionId
@@ -377,6 +394,10 @@ impl fmt::Display for SessionError {
                 write!(f, "A {noun} is already queued or running")
             }
             SessionError::TaskNotStoppable => f.write_str("This work can't be stopped."),
+            SessionError::SendNowUnsupported => {
+                f.write_str("This agent can't read messages at once.")
+            }
+            SessionError::Compacting => f.write_str("The conversation is being compacted."),
             SessionError::ListFailed(reason)
             | SessionError::AgentStartFailed(reason)
             | SessionError::AgentRejected(reason)
@@ -764,6 +785,8 @@ impl Sessions {
                 models: Some(snapshot.models),
                 modes: Some(snapshot.modes),
                 usage: snapshot.usage,
+                sending_now: snapshot.sending_now,
+                can_send_now: snapshot.can_send_now,
             });
         }
         let env = self.env()?;
@@ -796,6 +819,8 @@ impl Sessions {
             models: None,
             modes: None,
             usage: None,
+            sending_now: false,
+            can_send_now: false,
         };
         // A kind this version does not have: as if its history were gone.
         let Some(driver) = self.driver(&row.kind) else {

@@ -68,6 +68,9 @@ const live = {
     { match: 'slow', steps: [text('m3', 'Slowly…'), delay(60_000), done] },
     { steps: [text('m4', 'OK.'), done] },
   ],
+  // A message sent in a turn stays queued: sent at the very start of `slow`, it would else be read
+  // at once.
+  addPrompts: [{ read: 'never' }],
   answers: [
     // Only an answer to r1 asks again. When A and B answer r2 at once, the first answer closes
     // r2 and the second must find nothing open; if allowing r2 asked again (as `r2`, the same

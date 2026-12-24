@@ -295,6 +295,18 @@ fn errors_have_their_codes_and_messages() {
             "This can't be cancelled.",
         ),
         (
+            SessionError::SendNowUnsupported,
+            409,
+            "SEND_NOW_UNSUPPORTED",
+            "This agent can't read messages at once.",
+        ),
+        (
+            SessionError::Compacting,
+            409,
+            "COMPACTING",
+            "The conversation is being compacted.",
+        ),
+        (
             SessionError::Internal("disk I/O error".into()),
             500,
             "INTERNAL",
@@ -1327,6 +1339,8 @@ pub(super) fn ended_items(items: Vec<Item>, unavailable: bool, session: SessionV
         models: None,
         modes: None,
         usage: None,
+        sending_now: false,
+        can_send_now: false,
     }
 }
 

@@ -291,6 +291,119 @@ fn interrupt_a_session() {
     assert_error(&r, 409, "SESSION_ENDED", "This session has ended.");
 }
 
+/// A script whose turns run on and read no prompt given to them, unless made to; `rest` is
+/// merged into `live`.
+fn unread_script(can_send_now: bool, steps: Value, rest: Value) -> Value {
+    let mut script = live(
+        json!({"agentSessionId": null, "canSendNow": can_send_now}),
+        on_prompt(steps),
+    );
+    script["live"]["addPrompts"] = json!([{"read": "never"}]);
+    for (key, value) in rest.as_object().unwrap() {
+        script["live"][key] = value.clone();
+    }
+    script
+}
+
+/// A session of `script` in its turn, with one prompt unread.
+fn with_unread(c: &TestCore, agent: &str, script: Value) -> (String, Value) {
+    write_script(c, script);
+    let session = create(c, agent, "hi");
+    let id = id_of(&session);
+    wait_turn(c, &id, true);
+    let r = send(c, "POST", &path(&id, "prompts"), Some(r#"{"text":"more"}"#));
+    assert_eq!(r.status, 202, "{}", r.body);
+    (id, session["agentSessionId"].clone())
+}
+
+#[test]
+fn send_now_over_http() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    let post = |id: &str| send(&c, "POST", &path(id, "send-now"), Some("{}"));
+
+    let (id, as_id) = with_unread(&c, &agent, unread_script(true, json!([]), json!({})));
+    for body in [Some("[]"), None] {
+        let r = send(&c, "POST", &path(&id, "send-now"), body);
+        assert_error(&r, 400, "BAD_REQUEST", "The body must be a JSON object.");
+    }
+    assert_eq!(count(&c, "send_now", &as_id), 0);
+    let r = post(&id);
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(r.json(), json!({}));
+    assert_eq!(count(&c, "send_now", &as_id), 1);
+    assert_eq!(items(&c, &id)["queued"], json!([]));
+
+    let r = post(MISSING);
+    assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
+    let r = send(&c, "POST", &path(&id, "end"), Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    wait_ended(&c, &id);
+    assert_error(&post(&id), 409, "SESSION_ENDED", "This session has ended.");
+
+    let (id, _) = with_unread(&c, &agent, unread_script(false, json!([]), json!({})));
+    assert_error(
+        &post(&id),
+        409,
+        "SEND_NOW_UNSUPPORTED",
+        "This agent can't read messages at once.",
+    );
+
+    let steps = json!([{"type": "compact_started", "data": {"trigger": "auto"}}]);
+    let (id, _) = with_unread(&c, &agent, unread_script(true, steps, json!({})));
+    wait_until("the compaction", || {
+        items(&c, &id)["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["type"] == "compaction")
+    });
+    assert_error(
+        &post(&id),
+        409,
+        "COMPACTING",
+        "The conversation is being compacted.",
+    );
+
+    let refusing = json!({
+        "sendNow": {"reply": "reject", "message": "no"},
+        "forceSendNow": {"reply": "reject", "message": "not now"},
+    });
+    let (id, _) = with_unread(&c, &agent, unread_script(true, json!([]), refusing));
+    assert_error(&post(&id), 424, "AGENT_ERROR", "not now");
+}
+
+#[test]
+fn items_tell_about_send_now() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    let told = |id: &str| {
+        let view = items(&c, id);
+        (view["sendingNow"].clone(), view["canSendNow"].clone())
+    };
+    let (id, _) = with_unread(&c, &agent, unread_script(false, json!([]), json!({})));
+    assert_eq!(told(&id), (json!(false), json!(false)));
+
+    // Going on until the session ends.
+    let slow = json!({"sendNow": {"reply": "hang"}, "forceSendNow": {"reply": "hang"}});
+    let (id, _) = with_unread(&c, &agent, unread_script(true, json!([]), slow));
+    assert_eq!(told(&id), (json!(false), json!(true)));
+    std::thread::scope(|s| {
+        let pressed = s.spawn(|| send(&c, "POST", &path(&id, "send-now"), Some("{}")));
+        wait_until("sending", || told(&id) == (json!(true), json!(true)));
+        let r = send(&c, "POST", &path(&id, "end"), Some("{}"));
+        assert_eq!(r.status, 202, "{}", r.body);
+        assert_error(
+            &pressed.join().unwrap(),
+            409,
+            "SESSION_ENDED",
+            "This session has ended.",
+        );
+    });
+    wait_ended(&c, &id);
+    assert_eq!(told(&id), (json!(false), json!(false)));
+}
+
 /// A piece of background work with every field, as a script step writes it.
 fn background_item(id: &str, kind: &str, stoppable: bool) -> Value {
     json!({"id": id, "kind": kind, "description": format!("Run {id}"), "startedAt": 1,
@@ -727,6 +840,7 @@ fn chat_writes_need_sign_in_and_same_origin() {
         ("POST", "/api/sessions".to_string(), create.as_str()),
         ("POST", path(MISSING, "prompts"), r#"{"text":"hi"}"#),
         ("POST", path(MISSING, "interrupt"), "{}"),
+        ("POST", path(MISSING, "send-now"), "{}"),
         ("POST", path(MISSING, "background/t1/stop"), "{}"),
         (
             "POST",
@@ -762,7 +876,7 @@ fn chat_writes_need_sign_in_and_same_origin() {
     assert!(
         !names
             .iter()
-            .any(|n| n == "start" || n == "prompt" || n == "command"),
+            .any(|n| n == "start" || n == "prompt" || n == "command" || n == "send_now"),
         "{names:?}"
     );
     assert!(list(&c).is_empty());
