@@ -110,7 +110,6 @@ pub(crate) enum Refused {
     /// The plugin of this name that is installed is another marketplace's.
     SameName,
     CantInstall,
-    /// No agent can take the plugin.
     NoAgents,
     /// The agent would not load one of the plugin's MCP servers.
     CantUse,
@@ -717,7 +716,6 @@ impl Drop for Turn {
 /// What a job's work gets.
 pub(super) struct Run {
     pub inner: Arc<Inner>,
-    /// The job's id.
     id: String,
     /// A new empty folder, deleted after the job.
     pub work: PathBuf,
