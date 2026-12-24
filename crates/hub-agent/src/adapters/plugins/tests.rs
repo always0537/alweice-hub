@@ -12,7 +12,7 @@ fn servers_known_to_load() {
         json!({"command": "bunx"}),
         json!({"command": "docker", "args": ["run", "-i", "server"]}),
     ] {
-        assert!(known_to_load(&good), "{good}");
+        assert!(known_to_load(&good, None), "{good}");
     }
     for bad in [
         json!({"type": "sse", "url": "https://x.example/sse"}),
@@ -27,7 +27,23 @@ fn servers_known_to_load() {
         json!({}),
         json!("npx"),
     ] {
-        assert!(!known_to_load(&bad), "{bad}");
+        assert!(!known_to_load(&bad, None), "{bad}");
+    }
+}
+
+#[test]
+fn what_the_agent_fills_in_is_allowed() {
+    let root = Some("${CLAUDE_PLUGIN_ROOT}/");
+    let npx = |arg: &str| json!({"command": "npx", "args": ["a", arg]});
+    assert!(known_to_load(&npx("${CLAUDE_PLUGIN_ROOT}/x"), root));
+    for bad in [
+        npx("${CLAUDE_PLUGIN_ROOT}"),
+        npx("${CLAUDE_PLUGIN_ROOT}/${TOKEN}"),
+        npx("${TOKEN}"),
+        json!({"command": "${CLAUDE_PLUGIN_ROOT}/npx"}),
+        json!({"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/x"]}),
+    ] {
+        assert!(!known_to_load(&bad, root), "{bad}");
     }
 }
 

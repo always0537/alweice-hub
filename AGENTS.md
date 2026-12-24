@@ -8,7 +8,7 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 | :--- | :--- |
 | `crates/hub-core` | HTTP server, request checks, sign-in, database, web files, `core.json`, data folder lock |
 | `crates/hub-platform` | Everything that differs between operating systems |
-| `crates/hub-agent` | Agent kinds (one adapter each in `src/adapters/`), folder and name rules, status, scan, the agents registry |
+| `crates/hub-agent` | Agent kinds (one adapter each in `src/adapters/`), folder and name rules, status, scan, the agents registry, installing and switching plugins |
 | `crates/hub-client` | The CLI's way to the core: `core.json`, the token, the API, connection messages; version numbers, the latest version (`latest.json`), release downloads, `SHA256SUMS` and its signature, the web app archive, the install lock |
 | `crates/hub-http` | HTTPS requests to the outside: the TLS setup and the proxy rule, for `hub-client` and `hub-agent` |
 | `crates/hub-ssh` | SSH to other machines through the system OpenSSH client, run as child processes: targets, host keys, fixed remote commands, the hub's own key, port forwarding; the sshd container the tests use |

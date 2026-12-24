@@ -74,6 +74,11 @@ impl Ran {
 #[async_trait::async_trait]
 pub(super) trait PluginCli: Send + Sync {
     fn kind(&self) -> &'static dyn AgentKind;
+    /// Whether the agent goes by name alone, so that installing replaces someone else's plugin
+    /// of the same name. Installing over a plugin that is off leaves it off in such an agent.
+    fn one_per_name(&self) -> bool {
+        false
+    }
     /// Sets what the CLI must find in its environment for the account in `dir`.
     fn set_env(&self, cmd: &mut Command, dir: Option<&Path>);
     /// See [`PluginDriver::usable`].
@@ -170,8 +175,9 @@ const RUNNERS: [&str; 4] = ["npx", "uvx", "bunx", "docker"];
 
 /// Whether an agent other than Claude Code is known to load the MCP server with these settings:
 /// one at an address without headers, or one of [`RUNNERS`]. Neither may hold a `${`, which only
-/// Claude Code fills in. What has not been seen to work counts as not working.
-pub(super) fn known_to_load(server: &Value) -> bool {
+/// Claude Code fills in, apart from `filled_in`, which the agent does too. What has not been
+/// seen to work counts as not working.
+pub(super) fn known_to_load(server: &Value, filled_in: Option<&str>) -> bool {
     let kind = server.get("type").and_then(Value::as_str);
     let has = |key: &str| server.get(key).is_some();
     let shape = if kind == Some("http") || (has("url") && kind != Some("sse")) {
@@ -180,7 +186,11 @@ pub(super) fn known_to_load(server: &Value) -> bool {
         let command = server.get("command").and_then(Value::as_str);
         kind != Some("sse") && command.is_some_and(|c| RUNNERS.contains(&c))
     };
-    shape && !any_string(server, &|text| text.contains("${"))
+    let left = |text: &str| match filled_in {
+        Some(known) => text.replace(known, "").contains("${"),
+        None => text.contains("${"),
+    };
+    shape && !any_string(server, &left)
 }
 
 /// Whether `test` holds for any string in `value`, however deep.
@@ -228,18 +238,21 @@ async fn turn_on(
     if !reinstall && is_on(&found, name) {
         return Ok(());
     }
-    if reinstall || !installed {
+    if reinstall || !installed || cli.one_per_name() {
+        let again = reinstall && installed;
         let ran = cli.install(at, name).await?;
         // The list cannot show that the content is still the old one.
-        if installed && !ran.ok {
+        if again && !ran.ok {
             return Err(ran.error());
         }
-        let found = cli.list(at).await?;
-        if is_on(&found, name) {
-            return Ok(());
-        }
-        if ours(&found, name).is_none() {
-            return Err(ran.error());
+        if again || !ran.ok || !cli.one_per_name() {
+            let found = cli.list(at).await?;
+            if is_on(&found, name) {
+                return Ok(());
+            }
+            if ours(&found, name).is_none() {
+                return Err(ran.error());
+            }
         }
     }
     let ran = cli.enable(at, name).await?;
@@ -252,6 +265,9 @@ async fn turn_on(
 
 async fn turn_off(cli: &dyn PluginCli, at: At<'_>, name: &str) -> Result<(), PluginError> {
     let found = cli.list(at).await?;
+    if cli.one_per_name() {
+        refuse_other(&found, name)?;
+    }
     if !is_on(&found, name) {
         return Ok(());
     }
@@ -265,6 +281,9 @@ async fn turn_off(cli: &dyn PluginCli, at: At<'_>, name: &str) -> Result<(), Plu
 
 async fn remove(cli: &dyn PluginCli, at: At<'_>, name: &str) -> Result<(), PluginError> {
     let found = cli.list(at).await?;
+    if cli.one_per_name() {
+        refuse_other(&found, name)?;
+    }
     if ours(&found, name).is_none() {
         return Ok(());
     }

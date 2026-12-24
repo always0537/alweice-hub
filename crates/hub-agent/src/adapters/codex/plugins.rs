@@ -131,7 +131,7 @@ impl PluginCli for CodexPlugins {
     }
 
     fn usable(&self, mcp: &BTreeMap<String, Value>) -> bool {
-        mcp.values().all(known_to_load)
+        mcp.values().all(|server| known_to_load(server, None))
     }
 
     async fn list(&self, at: At<'_>) -> Result<Vec<Found>, PluginError> {
