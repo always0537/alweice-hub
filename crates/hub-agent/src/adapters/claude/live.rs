@@ -13,7 +13,8 @@
 //! - prompts given while a turn runs ([`LiveSession::add_prompt`], [`unread`]): the SDK
 //!   (0.2.205) does not tell whether one was read; from Claude Code 2.1.356;
 //! - reading them at once ([`LiveSession::send_now`]): the request `background_tasks` and the
-//!   `send_now` of `interrupt`, neither in the SDK (0.2.205); from Claude Code 2.1.356.
+//!   `send_now` of `interrupt`, neither in the SDK (0.2.205); from Claude Code 2.1.356;
+//! - taking them back on a Stop: the `cancel_queued` of `interrupt`, likewise.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
@@ -559,6 +560,7 @@ impl ClaudeLive {
         match pending {
             Pending::Interrupt(reply) => {
                 let _ = reply.send(result);
+                self.stop_answered(ok, response);
             }
             Pending::Model(reply, model) => {
                 let _ = reply.send(result);
@@ -910,6 +912,7 @@ impl LiveSession for ClaudeLive {
             uuid,
             prompt_id: prompt_id.to_string(),
             after_turn: !self.in_turn,
+            stopped: false,
         });
         Ok(())
     }
@@ -971,14 +974,19 @@ impl LiveSession for ClaudeLive {
     /// The requests still waiting are not refused by the Hub: the CLI cancels them
     /// (`control_cancel_request`), which closes them (K128).
     ///
-    /// ported from claude-agent-sdk 0.2.190 _internal/query.py Query.interrupt (the request;
-    /// the wait for its answer is the caller's)
+    /// ported from claude-agent-sdk 0.2.205 _internal/query.py Query.interrupt (the request;
+    /// the wait for its answer is the caller's). Where it differs: `cancel_queued`, which the
+    /// SDK does not send, makes Claude Code give up the prompts it has not read too, or it would
+    /// go on with them right after the Stop. It names each in a `cancelled` `command_lifecycle`
+    /// and in the answer's `cancelled` (Claude Code 2.1.356, recorded).
     async fn interrupt(&mut self) -> Result<Reply, DriverError> {
-        let reply = self
-            .send_pending(json!({"subtype": "interrupt"}), Pending::Interrupt)
-            .await?;
+        let request = json!({"subtype": "interrupt", "cancel_queued": true});
+        let reply = self.send_pending(request, Pending::Interrupt).await?;
         if self.in_turn {
             self.interrupted = true;
+        }
+        for prompt in &mut self.unread {
+            prompt.stopped = true;
         }
         Ok(reply)
     }

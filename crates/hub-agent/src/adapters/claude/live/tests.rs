@@ -1622,7 +1622,7 @@ async fn live_interrupt_replies_like_the_sdk() {
             json!({"subtype": "initialize",
                    "hooks": {"Stop": [{"matcher": null, "hookCallbackIds": ["hook_0"]}]}}),
             json!({"subtype": "get_context_usage"}),
-            json!({"subtype": "interrupt"})
+            json!({"subtype": "interrupt", "cancel_queued": true})
         ]
     );
 
@@ -4302,6 +4302,13 @@ impl Player {
         self.name_request(&before, recorded);
     }
 
+    /// `interrupt`, as [`Player::send_now`].
+    async fn stop(&mut self, recorded: &str) {
+        let before: Vec<String> = self.live.pending.keys().cloned().collect();
+        self.replies.push(self.live.interrupt().await.unwrap());
+        self.name_request(&before, recorded);
+    }
+
     fn name_request(&mut self, before: &[String], recorded: &str) {
         let id = self.live.pending.keys().find(|id| !before.contains(id));
         self.ids
@@ -4316,6 +4323,7 @@ impl Player {
                 Some("interrupt") if line["request"]["send_now"] == true => {
                     self.send_now(true, recorded).await;
                 }
+                Some("interrupt") => self.stop(recorded).await,
                 other => panic!("{other:?}"),
             }
             return;
@@ -4853,4 +4861,143 @@ async fn live_send_now_with_nothing_left_to_read_ends_the_turn() {
         assert_eq!(player.marks().await, [dropped, "turn_ended:Interrupted"]);
         assert!(!player.live.in_turn);
     }
+}
+
+/// Claude Code's answer to the interrupt `id`, which cancelled `cancelled`.
+fn stop_answer(id: &str, cancelled: &[&str]) -> Value {
+    json!({"type": "control_response", "response": {"subtype": "success", "request_id": id,
+        "response": {"still_queued": [], "cancelled": cancelled}}})
+}
+
+#[tokio::test]
+async fn live_stop_wins_over_send_now() {
+    let lines = dialog("dialog_send_now_answer.jsonl");
+    let result = position(&lines, |l| l["type"] == "result");
+    let mut player = Player::new();
+    player.play(&lines[..result]).await;
+    let uuid = player.live.unread[0].uuid.clone();
+
+    player.stop("stop").await;
+    player.read(&lines[result].1);
+    player.read(&lifecycle(&uuid, "cancelled"));
+    player.read(&stop_answer("stop", &[&uuid]));
+    assert_eq!(
+        player.marks().await,
+        ["turn_ended:Interrupted", "dropped:p1:None"]
+    );
+
+    // Pressed once the `result` of what was stopped is read: no other comes to end the turn.
+    let mut player = Player::new();
+    player.play(&lines[..=result]).await;
+    let uuid = player.live.unread[0].uuid.clone();
+    player.stop("stop").await;
+    player.read(&lifecycle(&uuid, "cancelled"));
+    player.read(&stop_answer("stop", &[&uuid]));
+    assert_eq!(
+        player.marks().await,
+        ["dropped:p1:None", "turn_ended:Interrupted"]
+    );
+    player.live.prompt("go.").await.unwrap();
+    player.read(&done_result());
+    assert_eq!(player.marks().await, ["turn_started", "turn_ended:Done"]);
+}
+
+#[tokio::test]
+async fn live_interrupt_cancels_unread() {
+    let lines = dialog("dialog_stop.jsonl");
+    let all = [
+        "turn_started",
+        "tool_call",
+        "dropped:p1:None",
+        "dropped:p2:None",
+        "dropped:p3:None",
+        "tool_result:false",
+        "turn_ended:Interrupted",
+    ];
+    // As recorded, and told only by the answer or only by the prompts' own lines.
+    let is_line = |l: &Value| l["state"] == "cancelled";
+    let is_answer = |l: &Value| l["type"] == "control_response";
+    let last = lines.len() - 1;
+    for left_out in [None, Some(true), Some(false)] {
+        let lines: Vec<(bool, Value)> = lines[..last]
+            .iter()
+            .cloned()
+            .map(|(by_hub, mut l)| {
+                if left_out == Some(false) && is_answer(&l) {
+                    l["response"]["response"] = json!({});
+                }
+                (by_hub, l)
+            })
+            .filter(|(_, l)| left_out != Some(true) || !is_line(l))
+            .collect();
+        let mut player = Player::new();
+        assert_eq!(player.play(&lines).await, all, "{left_out:?}");
+        assert_eq!(player.replies[0].try_recv(), Ok(Ok(())));
+    }
+
+    let mut player = Player::new();
+    player.play(&lines).await;
+    let request = json!({"subtype": "interrupt", "cancel_queued": true});
+    assert_eq!(
+        requests_until(&player, &request).await,
+        std::slice::from_ref(&request)
+    );
+}
+
+#[tokio::test]
+async fn live_interrupt_between_turns() {
+    // Unread, and the turn it was given in has ended.
+    let unread = async || {
+        let mut player = Player::new();
+        player.live.prompt("go.").await.unwrap();
+        player.add("one", "A").await;
+        player.read(&lifecycle("A", "queued"));
+        player.read(&done_result());
+        player.marks().await;
+        player.stop("stop").await;
+        player
+    };
+    // Taken back in time: no turn.
+    let mut player = unread().await;
+    player.read(&lifecycle("A", "cancelled"));
+    player.read(&stop_answer("stop", &["A"]));
+    assert_eq!(player.marks().await, ["dropped:p1:None"]);
+
+    // Read before Claude Code saw the Stop: that turn is the one stopped.
+    let mut player = unread().await;
+    player.read(&lifecycle("A", "started"));
+    player.read(&stop_answer("stop", &[]));
+    player.read(&json!({"type": "result", "subtype": "error_during_execution", "is_error": true}));
+    assert_eq!(
+        player.marks().await,
+        ["turn_started", "taken:p1:false", "turn_ended:Interrupted"]
+    );
+}
+
+#[tokio::test]
+async fn live_failed_interrupt_keeps_unread() {
+    let mut player = Player::new();
+    player.live.prompt("go.").await.unwrap();
+    player.add("one", "A").await;
+    player.add("two", "B").await;
+    player.read(&lifecycle("A", "queued"));
+    player.read(&lifecycle("B", "queued"));
+    player.stop("stop").await;
+    player.read(&json!({"type": "control_response", "response": {
+        "subtype": "error", "request_id": "stop", "error": "cannot"}}));
+    assert_eq!(
+        player.replies[0].try_recv(),
+        Ok(Err(DriverError::Rejected("cannot".to_string())))
+    );
+    assert_eq!(player.marks().await, ["turn_started"]);
+    player.read(&lifecycle("A", "started"));
+    // Given up later, but not by that Stop.
+    player.read(&lifecycle("B", "discarded"));
+    assert_eq!(
+        player.marks().await,
+        [
+            "taken:p1:true",
+            "dropped:p2:Some(\"Claude Code dropped this message\")"
+        ]
+    );
 }

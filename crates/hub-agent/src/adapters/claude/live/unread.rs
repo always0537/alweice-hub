@@ -14,7 +14,7 @@
 
 use serde_json::Value;
 
-use super::ClaudeLive;
+use super::{ClaudeLive, Pending};
 use crate::session::{SessionEvent, TurnEnd};
 
 /// Why a prompt will not be read, when Claude Code gave it up without saying why (a hook that
@@ -47,6 +47,8 @@ pub(super) struct Unread {
     pub prompt_id: String,
     /// It was given when no turn ran any more, so reading it starts one.
     pub after_turn: bool,
+    /// A Stop was sent since: being given up is what the user asked for, not a failure.
+    pub stopped: bool,
 }
 
 impl ClaudeLive {
@@ -89,6 +91,8 @@ impl ClaudeLive {
         let mid_turn = self.in_turn;
         if !self.in_turn {
             self.in_turn = true;
+            // It was started before Claude Code saw the Stop, which so stops this turn.
+            self.interrupted = prompt.stopped && self.stop_pending();
             self.queue.push_back(SessionEvent::TurnStarted {});
         }
         self.queue.push_back(SessionEvent::PromptTaken {
@@ -102,10 +106,42 @@ impl ClaudeLive {
         if let Some(prompt) = self.take_unread(uuid) {
             self.queue.push_back(SessionEvent::PromptDropped {
                 prompt_id: prompt.prompt_id,
-                reason: Some(DROPPED.to_string()),
+                reason: (!prompt.stopped).then(|| DROPPED.to_string()),
             });
             self.end_if_nothing_left();
         }
+    }
+
+    /// Claude Code's answer to a Stop (`response` as in the line): the prompts it `cancelled` are
+    /// gone, unless their own lines said so before. When it refused, those it was to give up are
+    /// still unread.
+    pub(super) fn stop_answered(&mut self, ok: bool, response: &Value) {
+        if !ok {
+            if !self.stop_pending() {
+                for prompt in &mut self.unread {
+                    prompt.stopped = false;
+                }
+            }
+            return;
+        }
+        let cancelled = response
+            .get("response")
+            .and_then(|data| data.get("cancelled"))
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        for uuid in cancelled.iter().filter_map(Value::as_str) {
+            if let Some(prompt) = self.unread.iter_mut().find(|p| p.uuid == uuid) {
+                prompt.stopped = true;
+            }
+            self.prompt_given_up(uuid);
+        }
+    }
+
+    /// Whether a Stop was sent that Claude Code has not answered yet.
+    fn stop_pending(&self) -> bool {
+        self.pending
+            .values()
+            .any(|p| matches!(p, Pending::Interrupt(_)))
     }
 
     /// The step was stopped for prompts that are all gone now: nothing starts next and no
