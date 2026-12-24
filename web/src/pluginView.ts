@@ -154,6 +154,9 @@ const OUT_OF_DATE = new Set([
   'NO_AGENTS',
 ])
 
+/** The agent is not as the list says: it is read again, and why is said all the same. */
+const AGENT_CHANGED = new Set(['CANT_USE', 'OUTSIDE', 'UNAVAILABLE'])
+
 /** One thing asked of the core at a time, and why the last one was refused. */
 export function usePluginRequest(context: () => PluginsContext, plugin = () => '') {
   const busy = ref(false)
@@ -172,8 +175,9 @@ export function usePluginRequest(context: () => PluginsContext, plugin = () => '
     } catch (e) {
       // Signed out, or the core gone: the whole app shows it.
       if (!session.signedIn || !(e instanceof ApiError)) return
-      if (OUT_OF_DATE.has(e.code)) await followed.read('all')
-      else refused.value = failureText(e, machineName, plugin())
+      const isStale = OUT_OF_DATE.has(e.code)
+      if (!isStale) refused.value = failureText(e, machineName, plugin())
+      if (isStale || AGENT_CHANGED.has(e.code)) await followed.read('all')
     } finally {
       busy.value = false
     }

@@ -200,6 +200,9 @@ export const texts = {
   marketplaceHasPlugins: (names: string) => `Remove these plugins first: ${names}`,
   removeMarketplaceConfirm: (name: string, machine: string) => `Remove "${name}" from ${machine}?`,
   gitNotInstalled: (machine: string) => `Git isn't installed on ${machine}.`,
+  pluginChangeFailed: (agent: string, why: string) => `Couldn't change ${agent}: ${why}`,
+  removePluginConfirm: (name: string, machine: string) =>
+    `Remove "${name}" from every agent on ${machine}?`,
   pluginTimedOut: 'It took longer than 5 minutes. Try again.',
 
   // The machines in the sidebar (PRD-33).

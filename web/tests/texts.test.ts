@@ -97,6 +97,9 @@ describe('texts', () => {
       'Remove the password or token from the address. Sign in to Git on box instead.',
     )
     expect(texts.removeMarketplaceConfirm('qa', 'box')).toBe('Remove "qa" from box?')
+    expect(texts.removePluginConfirm('jira', 'box')).toBe(
+      'Remove "jira" from every agent on box?',
+    )
     expect(texts.pluginJob).toEqual({
       waiting: 'Waiting…',
       downloading: 'Downloading…',

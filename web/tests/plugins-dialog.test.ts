@@ -493,3 +493,361 @@ describe('marketplaces', () => {
     expect(has('no-marketplaces')).toBe(true)
   })
 })
+
+const INSTALL = 'POST /api/plugins/installed'
+const switchKey = (name: string, id: string) =>
+  `PUT /api/plugins/installed/${name}/agents/${id}`
+const inside = async (name: string, test: string) => {
+  await row(name).get(`[data-test=${test}]`).trigger('click')
+  await settle()
+}
+const agentIn = (name: string, id: string) =>
+  row(name).get(`[data-test=plugin-agent][data-id=${id}]`)
+const switchOf = (name: string, id: string) =>
+  agentIn(name, id).get<HTMLButtonElement>('[role=switch]')
+const switchesIn = (name: string) => row(name).findAll('[role=switch]')
+const two = [agent('A1'), agent('A2')]
+const states = (a: Plugin['agents'][0]['state'], b: Plugin['agents'][0]['state']) => [
+  { id: 'A1', state: a },
+  { id: 'A2', state: b },
+]
+
+describe('changing plugins', () => {
+  it('installs a plugin', async () => {
+    await openPlugins({ plugins: [installed('docs'), plugin('jira'), plugin('linear')] })
+    const mine = { plugin: 'linear', marketplace: 'M1' }
+    const asked = later()
+    answer(INSTALL, asked.reply)
+    const button = install('linear').element as HTMLElement
+    button.focus()
+    await inside('linear', 'plugin-install')
+    // Nothing else is asked first.
+    expect(JSON.parse(sent(INSTALL)[0]!.body!)).toEqual({ marketplace: 'M1', plugin: 'linear' })
+    expect(install('linear').text()).toBe('Waiting…')
+    expect(install('jira').text()).toBe('Install')
+
+    hub.jobs = [job({ ...mine, state: 'waiting' })]
+    answerHub()
+    asked.give(accepted())
+    await settle()
+    expect(install('linear').text()).toBe('Waiting…')
+    await change(false, { jobs: [job({ ...mine, step: 'downloading' })] })
+    expect(install('linear').text()).toBe('Downloading…')
+    await change(false, { jobs: [job({ ...mine, step: 'installing' })] })
+    expect(install('linear').text()).toBe('Installing…')
+    expect(document.activeElement).toBe(button)
+    await inside('linear', 'plugin-install')
+    expect(sent(INSTALL)).toHaveLength(1)
+
+    const li = row('linear').element
+    await change(true, {
+      jobs: [],
+      plugins: [installed('docs'), plugin('jira'), installed('linear')],
+    })
+    expect(install('linear').exists()).toBe(false)
+    expect(switchOf('linear', 'A1').attributes('aria-checked')).toBe('true')
+    expect(rowNames()).toEqual(['docs', 'jira', 'linear'])
+    expect(row('linear').element).toBe(li)
+    expect(document.activeElement).toBe(li)
+
+    await dialog().get('button[aria-label=Close]').trigger('click')
+    await press('plugins')
+    expect(rowNames()).toEqual(['docs', 'linear', 'jira'])
+  })
+
+  it('no agent to install in: none is registered', async () => {
+    await openPlugins({ agents: [], plugins: [plugin('jira', { agents: [] })] })
+    expect(install('jira').attributes('disabled')).toBeDefined()
+    expect(inRow('jira', 'plugin-why')).toEqual(['Add an agent in Agent settings first.'])
+  })
+
+  it('no agent to install in: all have their own', async () => {
+    await openPlugins({
+      agents: [...two, agent('A3', { available: false, reason: 'CLI not found.' })],
+      plugins: [
+        plugin('jira', { agents: [...states('outside_on', 'outside_off'), { id: 'A3', state: 'off' }] }),
+      ],
+    })
+    expect(install('jira').exists()).toBe(false)
+    expect(inRow('jira', 'plugin-why')).toEqual([
+      'Already installed outside the Hub in every agent.',
+    ])
+  })
+
+  it('no agent to install in: each says why', async () => {
+    await openPlugins({
+      agents: [agent('A1', { available: false, reason: 'CLI not found.' }), agent('A2')],
+      plugins: [plugin('jira', { agents: states('off', 'cant_use') })],
+    })
+    expect(install('jira').attributes('disabled')).toBeDefined()
+    expect(inRow('jira', 'plugin-why')).toEqual([])
+    expect(inRow('jira', 'plugin-agent-note')).toEqual([
+      "agent-A1 isn't available: CLI not found.",
+      "agent-A2 can't use this plugin's MCP server.",
+    ])
+  })
+
+  it('no agent to install in: none of them is available', async () => {
+    await openPlugins({
+      agents: [agent('A1', { available: false, reason: 'CLI not found.' })],
+      plugins: [plugin('jira')],
+    })
+    expect(install('jira').attributes('disabled')).toBeDefined()
+    expect(inRow('jira', 'plugin-agent-note')).toEqual(["agent-A1 isn't available: CLI not found."])
+  })
+
+  it('no agent to install in: found out by the core', async () => {
+    await openPlugins({ plugins: [plugin('jira')] })
+    answer(INSTALL, error(409, 'NO_AGENTS', 'No agent can take this plugin.'))
+    hub.agents = [agent('A1', { available: false, reason: 'CLI not found.' })]
+    answerHub()
+    calls.length = 0
+    await inside('jira', 'plugin-install')
+    expect(sent(LIST)).toHaveLength(1)
+    expect(inRow('jira', 'plugin-agent-note')).toEqual(["agent-A1 isn't available: CLI not found."])
+    expect(dialog().text()).not.toContain('Add an agent')
+    expect(has('plugin-failure')).toBe(false)
+    // The same when a job found out: the row says why, there is nothing to try again.
+    await change(true, {
+      jobs: [failed('NO_AGENTS', 'core', { plugin: 'jira', marketplace: 'M1' })],
+    })
+    expect(has('plugin-failure')).toBe(false)
+  })
+
+  it('installed by another page meanwhile', async () => {
+    await openPlugins({ plugins: [plugin('jira')] })
+    answer(INSTALL, error(409, 'ALREADY_INSTALLED', 'This plugin is already installed.'))
+    hub.plugins = [installed('jira')]
+    answerHub()
+    await inside('jira', 'plugin-install')
+    expect(switchesIn('jira')).toHaveLength(1)
+    expect(has('plugin-failure')).toBe(false)
+  })
+
+  it('switches one agent', async () => {
+    await openPlugins({
+      agents: two,
+      plugins: [installed('jira', { agents: states('on', 'on') })],
+    })
+    expect(switchesIn('jira').map((s) => s.attributes('aria-label'))).toEqual([
+      'agent-A1',
+      'agent-A2',
+    ])
+    const OFF = switchKey('jira', 'A2')
+    answer(OFF, accepted())
+    const off = { kind: 'turn_off', plugin: 'jira', marketplace: 'M1', agent: 'A2' } as const
+    hub.jobs = [job({ ...off, step: 'changing' })]
+    answerHub()
+    await switchOf('jira', 'A2').trigger('click')
+    await settle()
+    expect(changes()).toHaveLength(1)
+    expect(JSON.parse(sent(OFF)[0]!.body!)).toEqual({ on: false })
+    // Still what it is, until the agent says otherwise.
+    expect(switchOf('jira', 'A2').attributes('aria-checked')).toBe('true')
+    expect(switchOf('jira', 'A2').attributes('aria-busy')).toBe('true')
+    expect(switchOf('jira', 'A1').attributes('aria-busy')).toBeUndefined()
+    await switchOf('jira', 'A2').trigger('click')
+    expect(changes()).toHaveLength(1)
+
+    await change(true, {
+      jobs: [
+        failed('AGENTS_FAILED', "Couldn't change agent-A2", {
+          ...off,
+          failures: [{ agent: 'A2', message: '<b>locked</b>' }],
+        }),
+      ],
+    })
+    expect(switchOf('jira', 'A2').attributes('aria-busy')).toBeUndefined()
+    expect(switchOf('jira', 'A2').attributes('aria-checked')).toBe('true')
+    const failure = agentIn('jira', 'A2').get('[data-test=plugin-failure]')
+    expect(failure.get('p').text()).toBe("Couldn't change agent-A2: <b>locked</b>")
+    expect(agentIn('jira', 'A1').find('[data-test=plugin-failure]').exists()).toBe(false)
+    hub.jobs = []
+    hub.plugins = [installed('jira', { agents: states('on', 'off') })]
+    answerHub()
+    await failure.get('button').trigger('click')
+    await settle()
+    expect(sent(OFF)).toHaveLength(2)
+    expect(JSON.parse(sent(OFF)[1]!.body!)).toEqual({ on: false })
+    expect(switchOf('jira', 'A2').attributes('aria-checked')).toBe('false')
+  })
+
+  it('says why a switch was refused', async () => {
+    await openPlugins({ plugins: [installed('jira')] })
+    answer(switchKey('jira', 'A1'), error(500, 'INTERNAL', 'the core said'))
+    await switchOf('jira', 'A1').trigger('click')
+    await settle()
+    expect(agentIn('jira', 'A1').get('[data-test=plugin-failure] p').text()).toBe(
+      "Couldn't change agent-A1: the core said",
+    )
+    expect(switchOf('jira', 'A1').attributes('aria-checked')).toBe('true')
+    await agentIn('jira', 'A1').get('[data-test=plugin-try-again]').trigger('click')
+    await settle()
+    expect(sent(switchKey('jira', 'A1')).map((c) => c.body)).toEqual([
+      '{"on":false}',
+      '{"on":false}',
+    ])
+  })
+
+  it('agents that cannot be switched', async () => {
+    const agents = [
+      agent('A1'),
+      agent('A2', { available: false, reason: 'CLI not found.' }),
+      agent('A3', { error: 'It timed out.' }),
+      agent('A4'),
+    ]
+    await openPlugins({
+      agents,
+      plugins: [
+        installed('jira', {
+          agents: [
+            { id: 'A1', state: 'cant_use' },
+            { id: 'A2', state: 'unavailable' },
+            { id: 'A3', state: 'unknown' },
+            { id: 'A4', state: 'outside_on' },
+          ],
+        }),
+        plugin('docs'),
+      ],
+    })
+    const noteOf = (id: string) => agentIn('jira', id).get('[data-test=plugin-agent-note]').text()
+    expect(noteOf('A1')).toBe("agent-A1 can't use this plugin's MCP server.")
+    expect(noteOf('A2')).toBe("agent-A2 isn't available: CLI not found.")
+    expect(noteOf('A3')).toBe("agent-A3 isn't available: It timed out.")
+    expect(noteOf('A4')).toBe('agent-A4 · Installed outside the Hub · On')
+    for (const id of ['A1', 'A2', 'A3']) expect(switchOf('jira', id).element.disabled).toBe(true)
+    expect(agentIn('jira', 'A4').find('[role=switch]').exists()).toBe(false)
+    expect(switchesIn('docs')).toHaveLength(0)
+  })
+
+  it('removes a plugin', async () => {
+    await openPlugins({
+      agents: two,
+      plugins: [installed('jira', { agents: states('on', 'on') }), plugin('docs')],
+    })
+    const REMOVE = 'DELETE /api/plugins/installed/jira'
+    await inside('jira', 'plugin-remove')
+    expect(row('jira').get('[data-test=plugin-remove-text]').text()).toBe(
+      'Remove "jira" from every agent on this computer?',
+    )
+    await inside('jira', 'plugin-cancel-remove')
+    expect(row('jira').find('[data-test=plugin-remove-text]').exists()).toBe(false)
+    expect(changes()).toEqual([])
+
+    answer(REMOVE, accepted())
+    const removing = { kind: 'remove', plugin: 'jira', marketplace: 'M1' } as const
+    hub.jobs = [job({ ...removing, step: 'removing' })]
+    answerHub()
+    await inside('jira', 'plugin-remove')
+    await inside('jira', 'plugin-confirm-remove')
+    expect(sent(REMOVE)).toHaveLength(1)
+    expect(row('jira').get('[data-test=plugin-remove]').text()).toBe('Removing…')
+    for (const one of switchesIn('jira')) expect(one.attributes('disabled')).toBeDefined()
+
+    await change(true, {
+      plugins: [installed('jira', { agents: states('off', 'on') }), plugin('docs')],
+      jobs: [
+        failed('AGENTS_FAILED', '', { ...removing, failures: [{ agent: 'A2', message: 'busy' }] }),
+      ],
+    })
+    expect(row('jira').get('[data-test=plugin-failure] p').text()).toBe(
+      "Couldn't change agent-A2: busy",
+    )
+    hub.jobs = []
+    hub.plugins = [plugin('jira', { agents: states('off', 'off') }), plugin('docs')]
+    answerHub()
+    await inside('jira', 'plugin-try-again')
+    expect(sent(REMOVE)).toHaveLength(2)
+    expect(rowNames()).toEqual(['jira', 'docs'])
+    expect(canInstall('jira')).toBe(true)
+  })
+
+  describe('tries the failed agents again', () => {
+    const mine = { plugin: 'jira', marketplace: 'M1' }
+
+    it('turning it on where that failed', async () => {
+      const failures = [
+        { agent: 'A1', message: 'first' },
+        { agent: 'A2', message: 'second' },
+      ]
+      await openPlugins({
+        agents: [...two, agent('A3')],
+        plugins: [
+          installed('jira', { agents: [...states('off', 'off'), { id: 'A3', state: 'on' }] }),
+        ],
+        jobs: [failed('AGENTS_FAILED', '', { ...mine, failures })],
+      })
+      expect(row('jira').get('[data-test=plugin-failure] p').text().split('\n')).toEqual([
+        "Couldn't change agent-A1: first",
+        "Couldn't change agent-A2: second",
+      ])
+      expect(row('jira').findAll('[data-test=plugin-try-again]')).toHaveLength(1)
+      answer(switchKey('jira', 'A1'), accepted('J2'))
+      answer(switchKey('jira', 'A2'), accepted('J3'))
+      hub.jobs = [
+        job({ ...mine, id: 'J2', kind: 'turn_on', agent: 'A1', step: 'changing' }),
+        job({ ...mine, id: 'J3', kind: 'turn_on', agent: 'A2', state: 'waiting' }),
+      ]
+      answerHub()
+      await inside('jira', 'plugin-try-again')
+      expect(changes().map((c) => [`${c.method} ${c.path}`, c.body])).toEqual([
+        [switchKey('jira', 'A1'), '{"on":true}'],
+        [switchKey('jira', 'A2'), '{"on":true}'],
+      ])
+      expect(has('plugin-failure')).toBe(false)
+      expect(switchesIn('jira').map((s) => s.attributes('aria-busy'))).toEqual([
+        'true',
+        'true',
+        undefined,
+      ])
+    })
+
+    it('installing again what was not installed', async () => {
+      await openPlugins({
+        plugins: [plugin('jira', { install: 'unchecked' })],
+        jobs: [failed('DOWNLOAD_FAILED', 'fatal: no', mine)],
+      })
+      expect(row('jira').get('[data-test=plugin-failure] p').text()).toBe(
+        texts.pluginDownloadFailed('this computer'),
+      )
+      expect(row('jira').get('[data-test=plugin-failure-detail]').text()).toBe('fatal: no')
+      answer(INSTALL, accepted())
+      hub.jobs = [job({ ...mine, step: 'downloading' })]
+      answerHub()
+      await inside('jira', 'plugin-try-again')
+      expect(sent(INSTALL)).toHaveLength(1)
+      expect(has('plugin-failure')).toBe(false)
+      expect(install('jira').text()).toBe('Downloading…')
+    })
+
+    it('not when it was installed and no agent failed', async () => {
+      await openPlugins({ plugins: [installed('jira')], jobs: [failed('TIMED_OUT', '', mine)] })
+      expect(row('jira').get('[data-test=plugin-failure]').text()).toBe(
+        'It took longer than 5 minutes. Try again.',
+      )
+      expect(has('plugin-try-again')).toBe(false)
+    })
+  })
+
+  it('opened while something goes on', async () => {
+    const mine = { plugin: 'JIRA', marketplace: 'M1' }
+    await openPlugins({
+      agents: two,
+      plugins: [plugin('jira'), installed('docs', { agents: states('on', 'off') })],
+      jobs: [
+        job({ ...mine, step: 'installing' }),
+        job({ id: 'J2', kind: 'turn_on', plugin: 'docs', marketplace: 'M1', agent: 'A2', state: 'waiting' }),
+      ],
+    })
+    expect(install('jira').text()).toBe('Installing…')
+    expect(switchOf('docs', 'A2').attributes('aria-busy')).toBe('true')
+    // The core started again: the jobs are gone.
+    hub.jobs = []
+    answerHub()
+    lastSocket().serverSend({ type: 'resync', seq: 1, session: null, data: {} })
+    await settle()
+    expect(install('jira').text()).toBe('Install')
+    expect(canInstall('jira')).toBe(true)
+    expect(switchOf('docs', 'A2').attributes('aria-busy')).toBeUndefined()
+  })
+})
