@@ -21,6 +21,7 @@ import {
   router,
   sessionOf,
   setScreenWidth,
+  setTouchPrimary,
   settle,
   state,
   unfold,
@@ -1244,6 +1245,17 @@ describe('a conversation of another machine (PRD-33)', () => {
     expect(byTest('items').text()).toContain('kept')
   })
 
+  it('no Send now while the machine is offline (PRD-49)', async () => {
+    await openRemote(
+      viewOf({ turnRunning: true, canSendNow: true, queued: [{ queueId: 'p2', text: 'plan B' }] }),
+    )
+    expect(byTest('send-now').text()).toBe('Send now')
+    lastSocket().serverSend(machineEvent(1, 'machine.state', { id: 'a', state: 'offline' }))
+    await settle()
+    expect(byTest('queued').text()).toBe('Queued')
+    expect(byTest('send-now').exists()).toBe(false)
+  })
+
   it('incompatible: read-only, saying why (V21)', async () => {
     await openRemote(viewOf({ items: [{ type: 'user', text: 'hi' }] }), {}, { compatible: false })
     expect(byTest('chat-input').exists()).toBe(false)
@@ -1450,5 +1462,273 @@ describe('drafts (PRD-37)', () => {
     expect(byTest('chat-input').exists()).toBe(true)
     expect(input().value).toBe('later')
     expect(document.activeElement).not.toBe(input())
+  })
+})
+
+describe('Send now (PRD-49)', () => {
+  const PATH = '/api/sessions/S1/send-now'
+  const P2 = { queueId: 'p2', text: 'plan B' }
+  const P3 = { queueId: 'p3', text: 'and C' }
+  const working = (over: Record<string, unknown> = {}) =>
+    viewOf({ turnRunning: true, canSendNow: true, sendingNow: false, queued: [P2, P3], ...over })
+  const buttons = () => wrapper.findAll('[data-test=send-now]')
+  const button = (i = 0) => buttons()[i]!
+  const el = (i = 0) => button(i).element as HTMLButtonElement
+  const labels = () => buttons().map((b) => b.text())
+  const disabled = () => buttons().map((b) => (b.element as HTMLButtonElement).disabled)
+  const rowTexts = () =>
+    wrapper.findAll('[data-item=queued]').map((r) => r.find('[data-test=item-text]').text())
+  const posts = () => calls.filter((c) => c.path === PATH)
+  const failure = () => byTest('send-now-error')
+  const input = () => byTest('chat-input').element
+  const read = (seq: number, q: { queueId: string; text: string }) =>
+    ev(seq, 'user_message', { ...q, midTurn: true })
+  const refused = error(424, 'AGENT_ERROR', "work didn't read it within 10 seconds")
+  const failedText = "Couldn't send now: work didn't read it within 10 seconds"
+
+  it('is on every queued message, not on a command or a deferred one', async () => {
+    await openS1(
+      working({
+        queued: [
+          { queueId: 'p1', text: 'old', deferred: true },
+          P2,
+          { queueId: 'p4', text: '/compact', command: { name: 'compact' } },
+          P3,
+        ],
+      }),
+    )
+    const rows = wrapper.findAll('[data-item=queued]')
+    expect(rows.map((r) => r.find('[data-test=send-now]').exists())).toEqual([
+      false,
+      true,
+      false,
+      true,
+    ])
+    expect(labels()).toEqual(['Send now', 'Send now'])
+    expect(rows[0]!.find('[data-test=deferred]').text()).toBe(
+      'work will read this with your next message',
+    )
+  })
+
+  it.each([false, undefined])('is not there when canSendNow is %s', async (canSendNow) => {
+    await openS1(working({ canSendNow }))
+    expect(rowTexts()).toEqual(['plan B', 'and C'])
+    expect(buttons()).toHaveLength(0)
+  })
+
+  it.each(['manual', 'auto'])('is not there while a compaction runs (%s)', async (trigger) => {
+    await openS1(working())
+    expect(buttons()).toHaveLength(2)
+    await send(ev(6, 'compact_started', { trigger }))
+    expect(buttons()).toHaveLength(0)
+    await send(ev(7, 'compact_ended', { ok: true }))
+    expect(buttons()).toHaveLength(2)
+  })
+
+  it('goes with the end of the conversation; the deferred message stays', async () => {
+    await openS1(working({ queued: [{ ...P2, deferred: true }, P3] }))
+    expect(buttons()).toHaveLength(1)
+    await send(
+      ev(6, 'prompt_dropped', { queueId: 'p3' }),
+      ev(7, 'updated', sessionOf('S1', { state: 'ended' })),
+    )
+    expect(buttons()).toHaveLength(0)
+    expect(rowTexts()).toEqual(['plan B'])
+    expect(byTest('deferred').exists()).toBe(true)
+  })
+
+  it('makes the agent read them all: every button waits, and one request goes out', async () => {
+    const sent = later()
+    answer(`POST ${PATH}`, sent.reply)
+    await openS1(working())
+    await button(1).trigger('click')
+    await settle()
+    // Before the core's event too.
+    expect(labels()).toEqual(['Sending…', 'Sending…'])
+    expect(disabled()).toEqual([true, true])
+    await button(0).trigger('click')
+    await send(ev(6, 'send_now', { sending: true }))
+    await button(1).trigger('click')
+    await settle()
+    expect(posts().map((c) => [c.method, c.body])).toEqual([['POST', '{}']])
+
+    await send(read(7, P2), read(8, P3), ev(9, 'send_now', { sending: false }))
+    sent.give({ status: 202, body: {} })
+    await settle()
+    expect(rowTexts()).toEqual([])
+    expect(failure().exists()).toBe(false)
+  })
+
+  it('waits along when another window pressed it', async () => {
+    await openS1(working())
+    await send(ev(6, 'send_now', { sending: true }))
+    expect(labels()).toEqual(['Sending…', 'Sending…'])
+    expect(disabled()).toEqual([true, true])
+    await send(ev(7, 'send_now', { sending: false }))
+    expect(labels()).toEqual(['Send now', 'Send now'])
+    expect(disabled()).toEqual([false, false])
+  })
+
+  it('waits from the start when it was pressed before the conversation opened', async () => {
+    await openS1(working({ sendingNow: true }))
+    expect(labels()).toEqual(['Sending…', 'Sending…'])
+    expect(disabled()).toEqual([true, true])
+  })
+
+  it.each(['event first', 'answer first'])('says why it failed (%s)', async (order) => {
+    const first = later()
+    const second = later()
+    answer(`POST ${PATH}`, first.reply, second.reply)
+    await openS1(working())
+    await button(1).trigger('click')
+    await send(ev(6, 'send_now', { sending: true }))
+    const ends = [
+      () => send(ev(7, 'send_now', { sending: false })),
+      async () => {
+        first.give(refused)
+        await settle()
+      },
+    ]
+    for (const end of order === 'event first' ? ends : ends.reverse()) await end()
+
+    const rows = wrapper.findAll('[data-item=queued]')
+    expect(rows[0]!.find('[data-test=send-now-error]').exists()).toBe(false)
+    const said = rows[1]!.get('[data-test=send-now-error]')
+    expect(said.text()).toBe(failedText)
+    expect(said.attributes('role')).toBe('alert')
+    expect(rows[1]!.find('[data-test=queued]').text()).toBe('Queued')
+    expect(disabled()).toEqual([false, false])
+
+    // Again: the text goes at once.
+    await button(1).trigger('click')
+    await settle()
+    expect(failure().exists()).toBe(false)
+    expect(posts()).toHaveLength(2)
+  })
+
+  it('the failure goes once the message is read', async () => {
+    answer(`POST ${PATH}`, refused)
+    await openS1(working())
+    await button().trigger('click')
+    await settle()
+    expect(failure().text()).toBe(failedText)
+    await send(read(6, P3))
+    expect(failure().exists()).toBe(true)
+    await send(read(7, P2))
+    expect(failure().exists()).toBe(false)
+    // Another message with the same id, as after a resume, starts clean.
+    await send(ev(8, 'prompt_queued', P2))
+    expect(button().text()).toBe('Send now')
+    expect(failure().exists()).toBe(false)
+  })
+
+  it('the failure never shows in another conversation, nor on coming back', async () => {
+    const second = later()
+    answer(`POST ${PATH}`, refused, second.reply)
+    await openS1(working())
+    sessionsState.sessions = [
+      sessionOf('S1', { state: 'running' }),
+      sessionOf('S2', { state: 'running' }),
+    ]
+    answer('GET /api/sessions/S2/items', {
+      status: 200,
+      body: { ...working(), session: sessionOf('S2', { state: 'running' }) },
+    })
+    const go = async (id: string) => {
+      await router.push(`/sessions/${id}`)
+      await settle()
+    }
+    await button().trigger('click')
+    await settle()
+    expect(failure().exists()).toBe(true)
+    await go('S2')
+    expect(labels()).toEqual(['Send now', 'Send now'])
+    expect(failure().exists()).toBe(false)
+    await go('S1')
+    expect(failure().exists()).toBe(false)
+
+    // Failing while the other one is shown: its buttons do not wait, and it says nothing.
+    await button().trigger('click')
+    await go('S2')
+    expect(labels()).toEqual(['Send now', 'Send now'])
+    second.give(refused)
+    await settle()
+    expect(posts()).toHaveLength(2)
+    expect(failure().exists()).toBe(false)
+  })
+
+  describe('the focus', () => {
+    /** Presses the first button with the focus on it; `meanwhile`, then its message is read. */
+    async function pressAndRead(meanwhile: () => void = () => {}) {
+      answer(`POST ${PATH}`, { status: 202, body: {} })
+      await openS1(working({ queued: [P2] }))
+      el().focus()
+      await button().trigger('click')
+      await send(ev(6, 'send_now', { sending: true }))
+      meanwhile()
+      await send(read(7, P2), ev(8, 'send_now', { sending: false }))
+      expect(buttons()).toHaveLength(0)
+    }
+
+    it('goes to the field when the button had it', async () => {
+      await pressAndRead()
+      expect(document.activeElement).toBe(input())
+    })
+
+    it('goes to the field when the disabled button lost it to the page', async () => {
+      await pressAndRead(() => {
+        el().blur()
+        expect(document.activeElement).toBe(document.body)
+      })
+      expect(document.activeElement).toBe(input())
+    })
+
+    it('stays where the user put it', async () => {
+      const more = () => byTest('more').element as HTMLElement
+      await pressAndRead(() => more().focus())
+      expect(document.activeElement).toBe(more())
+    })
+
+    it('stays when the button never had it', async () => {
+      await openS1(working({ queued: [P2] }))
+      ;(document.activeElement as HTMLElement).blur()
+      await send(read(6, P2))
+      expect(document.activeElement).toBe(document.body)
+    })
+
+    it('stays when the user had left the button', async () => {
+      await openS1(working({ queued: [P2] }))
+      el().focus()
+      el().blur()
+      await send(read(6, P2))
+      expect(document.activeElement).toBe(document.body)
+    })
+
+    it('does not go to the field on a touch device', async () => {
+      setTouchPrimary(true)
+      await pressAndRead()
+      expect(document.activeElement).not.toBe(input())
+    })
+  })
+
+  it('stays beside a question the agent waits on', async () => {
+    await openS1(
+      working({
+        pending: [
+          {
+            requestId: 'g1-r1',
+            kind: 'question',
+            title: 'Which plan?',
+            body: null,
+            options: [],
+            questions: [
+              { id: 'q1', text: 'Which plan?', options: [{ id: 'a', label: 'A' }], multi: false },
+            ],
+          },
+        ],
+      }),
+    )
+    expect(byTest('request').exists()).toBe(true)
+    expect(labels()).toEqual(['Send now', 'Send now'])
   })
 })

@@ -1050,6 +1050,14 @@ export async function cancelQueued(id: string, queueId: string, m: MachineId = '
   await request('DELETE', path, undefined, TIMEOUT_MS, { machine: m })
 }
 
+/**
+ * Makes the agent read every message it has not read yet at once (PRD-49); answered once it did, or
+ * could not (424 `AGENT_ERROR`), which takes the core up to 10 seconds.
+ */
+export async function sendNow(id: string, m: MachineId = 'local'): Promise<void> {
+  await request('POST', sessionPath(id, 'send-now'), {}, SLOW_TIMEOUT_MS, { machine: m })
+}
+
 /** Asks the agent to stop the turn; answered once it did. */
 export async function interruptSession(id: string, m: MachineId = 'local'): Promise<void> {
   await request('POST', sessionPath(id, 'interrupt'), {}, TIMEOUT_MS, { machine: m })

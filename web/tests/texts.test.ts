@@ -349,6 +349,8 @@ describe('texts', () => {
       stop: 'Stop',
       stopping: 'Stopping…',
       queued: 'Queued',
+      sendNow: 'Send now',
+      sendingNow: 'Sending…',
       notSent: 'Not sent',
       cancelled: 'Cancelled',
       modelLabel: 'Model',
