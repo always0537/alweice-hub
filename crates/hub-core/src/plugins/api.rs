@@ -27,6 +27,7 @@ pub(crate) const MARKETPLACES_PATH: &str = "/api/plugins/marketplaces";
 pub(crate) const MARKETPLACE_PATH: &str = "/api/plugins/marketplaces/{id}";
 pub(crate) const REFRESH_PATH: &str = "/api/plugins/marketplaces/{id}/refresh";
 pub(crate) const INSTALLED_PATH: &str = "/api/plugins/installed";
+pub(crate) const INSTALLED_ONE_PATH: &str = "/api/plugins/installed/{name}";
 pub(crate) const SWITCH_PATH: &str = "/api/plugins/installed/{name}/agents/{agent}";
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
@@ -37,6 +38,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(MARKETPLACE_PATH, delete(remove_marketplace))
         .route(REFRESH_PATH, post(refresh_marketplace))
         .route(INSTALLED_PATH, post(install))
+        .route(INSTALLED_ONE_PATH, delete(uninstall))
         .route(SWITCH_PATH, put(switch))
 }
 
@@ -187,6 +189,19 @@ async fn switch(
     };
     match read() {
         Ok(on) => started(&state, state.plugins.switch(name, agent, on).await),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// `DELETE /api/plugins/installed/{name}`: a job, as every agent is asked and changed.
+async fn uninstall(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    match allow_browser(auth.as_deref(), &headers) {
+        Ok(()) => started(&state, state.plugins.uninstall(name).await),
         Err(e) => e.into_response(),
     }
 }

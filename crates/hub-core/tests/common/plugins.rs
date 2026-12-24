@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use hub_agent::plugins::{Found, Hub, Marker, PluginDriver, PluginError};
 use hub_agent::quota::BoxFuture;
@@ -19,8 +20,8 @@ use hub_platform::testing::write_fake_cli;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
-use super::live::{PASSWORD, wait_until};
-use super::machines::{browser, with_token};
+use super::live::PASSWORD;
+use super::machines::{browser, eventually, with_token};
 use super::{Resp, Socket, TestCore, next, sign_in, try_connect};
 
 /// The machine's git (CI has one).
@@ -225,6 +226,11 @@ impl FakePlugins {
     /// From now on `method` of `kind` fails with `message`.
     pub fn fail(&self, kind: &str, method: &str, message: &str) {
         self.with(|f| f.failing.insert(format!("{kind} {method}"), message.into()));
+    }
+
+    /// `method` of `kind` works again.
+    pub fn mend(&self, kind: &str, method: &str) {
+        self.with(|f| f.failing.remove(&format!("{kind} {method}")));
     }
 
     /// From now on every call of `method` of `kind` waits for a permit of the semaphore.
@@ -441,7 +447,8 @@ pub fn started(r: &Resp) -> String {
 /// Waits until the job ended; how it failed, or `None` when it worked.
 pub fn ended(c: &TestCore, cookie: &str, id: &str) -> Option<Value> {
     let mut found = None;
-    wait_until("the job to end", || {
+    // Not `wait_until`: every look is a connection, and Windows runs out of them.
+    eventually(Duration::from_secs(20), "the job to end", || {
         found = job(c, cookie, id);
         found.as_ref().is_none_or(|job| job["state"] == "failed")
     });

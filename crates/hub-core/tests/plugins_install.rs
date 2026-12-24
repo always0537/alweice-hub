@@ -12,9 +12,9 @@ use std::time::Duration;
 use common::live::wait_until;
 use common::machines::browser;
 use common::plugins::{
-    FakePlugins, INSTALLED, Repo, SKILL, add, agent, assert_error, core_with, core_with_agents,
-    ended, file_url, found, gate, install as put_in_store, job, jobs, list, marketplaces, names_in,
-    open, plugins_dir, refresh, row, started, states, store, waiting_git,
+    FakePlugins, INSTALLED, MARKETPLACES, Repo, SKILL, add, agent, assert_error, core_with,
+    core_with_agents, ended, file_url, found, gate, install as put_in_store, job, jobs, list,
+    marketplaces, names_in, open, plugins_dir, refresh, row, started, states, store, waiting_git,
 };
 use common::{Resp, TestCore, sign_in};
 use hub_platform::testing::write_fake_cli;
@@ -50,6 +50,10 @@ fn switch(c: &TestCore, cookie: &str, plugin: &str, agent: &str, on: bool) -> Re
         &path,
         Some(&json!({ "on": on }).to_string()),
     )
+}
+
+fn uninstall(c: &TestCore, cookie: &str, plugin: &str) -> Resp {
+    browser(c, cookie, "DELETE", &format!("{INSTALLED}/{plugin}"), None)
 }
 
 /// Installs `jira` of the marketplace, which works.
@@ -844,4 +848,214 @@ fn a_new_agent_starts_off() {
     let id = started(&switch(&c, &cookie, "jira", &new, true));
     assert_eq!(ended(&c, &cookie, &id), None);
     assert_eq!(states(&list(&c, &cookie), "jira"), ["on", "on"]);
+}
+
+#[test]
+fn removes_from_every_agent() {
+    let (c, cookie, fake, ids) = core_with_agents(&["claude", "codex", "agy"]);
+    let market = add_jira(&c, &cookie, "qa");
+    install_jira(&c, &cookie, &market);
+    // Off counts too; one that has none is left alone.
+    let id = started(&switch(&c, &cookie, "jira", &ids[1], false));
+    assert_eq!(ended(&c, &cookie, &id), None);
+    fake.take("agy", "jira");
+    let before = changes(&fake).len();
+
+    let held = fake.hold("codex", "remove");
+    let id = started(&uninstall(&c, &cookie, "JIRA"));
+    wait_until("codex to be asked", || {
+        changes(&fake).last().unwrap() == "codex remove jira"
+    });
+    assert_eq!(started(&uninstall(&c, &cookie, "jira")), id);
+    assert_eq!(
+        jobs(&c, &cookie),
+        [json!({
+            "id": id, "kind": "remove", "plugin": "jira", "marketplace": market,
+            "agent": null, "url": null, "state": "running", "step": "removing",
+            "error": null, "failures": [],
+        })]
+    );
+    // The store is last.
+    assert_eq!(in_store(&c), ["jira"]);
+    held.add_permits(1);
+    assert_eq!(ended(&c, &cookie, &id), None);
+    assert_eq!(
+        changes(&fake)[before..],
+        ["claude remove jira", "codex remove jira"]
+    );
+    assert!(in_store(&c).is_empty());
+    let listed = list(&c, &cookie);
+    assert_eq!(row(&listed, "jira")["installed"], false);
+    assert_eq!(row(&listed, "jira")["install"], "yes");
+    assert_eq!(states(&listed, "jira"), ["off", "off", "off"]);
+    install_jira(&c, &cookie, &market);
+}
+
+#[test]
+fn removes_that_are_refused() {
+    let (c, cookie, fake, _) = core_with_agents(&["claude"]);
+    add_jira(&c, &cookie, "qa");
+    fake.put("claude", found("jira", false, true));
+    for name in ["jira", "none", "..%2Fstore"] {
+        assert_error(&uninstall(&c, &cookie, name), 404, "NOT_FOUND");
+    }
+    assert!(jobs(&c, &cookie).is_empty());
+    assert!(changes(&fake).is_empty());
+}
+
+#[test]
+fn a_remove_can_be_tried_again() {
+    let (c, cookie, fake, ids) = core_with_agents(&["claude", "codex"]);
+    let market = add_jira(&c, &cookie, "qa");
+    install_jira(&c, &cookie, &market);
+    fake.fail("claude", "remove", "claude said no");
+    let id = started(&uninstall(&c, &cookie, "jira"));
+    let failed = ended(&c, &cookie, &id).unwrap();
+    assert_eq!(
+        failed["error"],
+        json!({ "code": "AGENTS_FAILED", "message": "Couldn't change A" })
+    );
+    assert_eq!(
+        failed["failures"],
+        json!([{ "agent": ids[0], "message": "claude said no" }])
+    );
+    let listed = list(&c, &cookie);
+    assert_eq!(row(&listed, "jira")["installed"], true);
+    assert_eq!(states(&listed, "jira"), ["on", "off"]);
+
+    fake.mend("claude", "remove");
+    let id = started(&uninstall(&c, &cookie, "jira"));
+    assert_eq!(ended(&c, &cookie, &id), None);
+    assert!(jobs(&c, &cookie).is_empty());
+    assert!(in_store(&c).is_empty());
+    assert!(fake.plugins("claude").is_empty());
+}
+
+#[test]
+fn removes_only_what_the_hub_installed() {
+    let (c, cookie, fake, ids) = core_with_agents(&["claude", "codex", "agy"]);
+    put_in_store(&c, "01GONE", "jira", &[("skills/a/SKILL.md", SKILL)]);
+    let away = c.home().join(".claude-away");
+    fs::create_dir(&away).unwrap();
+    agent(&c, "claude", "D", Some(&away));
+    fs::remove_dir(&away).unwrap();
+    // Next to its own; without one of its own; and `D` is of the same kind as `A`.
+    fake.put("claude", found("jira", false, true));
+    fake.put("claude", found("jira", true, true));
+    fake.put("codex", found("jira", false, true));
+    // None of them needs a CLI to say what it has.
+    fs::remove_dir_all(c.bin()).unwrap();
+    fake.fail("agy", "list", "agy is not there");
+
+    let id = started(&uninstall(&c, &cookie, "jira"));
+    let failed = ended(&c, &cookie, &id).unwrap();
+    assert_eq!(failed["error"]["code"], "AGENTS_FAILED");
+    assert_eq!(
+        failed["failures"],
+        json!([{ "agent": ids[2], "message": "agy is not there" }])
+    );
+    assert_eq!(changes(&fake), ["claude remove jira"]);
+    assert_eq!(row(&list(&c, &cookie), "jira")["installed"], true);
+
+    fake.mend("agy", "list");
+    let id = started(&uninstall(&c, &cookie, "jira"));
+    assert_eq!(ended(&c, &cookie, &id), None);
+    assert_eq!(changes(&fake), ["claude remove jira"]);
+    assert!(in_store(&c).is_empty());
+    for kind in ["claude", "codex"] {
+        assert_eq!(fake.plugins(kind), [found("jira", false, true)]);
+    }
+}
+
+/// A newer Hub may have put it there, and this one cannot tell.
+#[test]
+fn a_kind_this_version_does_not_have_stops_a_remove() {
+    let (c, cookie, _, _) = core_with_agents(&["claude"]);
+    put_in_store(&c, "01GONE", "jira", &[("skills/a/SKILL.md", SKILL)]);
+    c.db()
+        .execute(
+            "INSERT INTO agents (id, kind, dir, dir_key, name, name_key)
+             VALUES ('01E', 'newer', NULL, '', 'E', 'e')",
+            [],
+        )
+        .unwrap();
+    let id = started(&uninstall(&c, &cookie, "jira"));
+    let failed = ended(&c, &cookie, &id).unwrap();
+    assert_eq!(failed["failures"][0]["agent"], "01E");
+    assert_ne!(failed["failures"][0]["message"], "");
+    assert_eq!(in_store(&c), ["jira"]);
+}
+
+#[test]
+fn what_waited_for_a_remove() {
+    let (c, cookie, fake, ids) = core_with_agents(&["claude"]);
+    let market = add_jira(&c, &cookie, "qa");
+    install_jira(&c, &cookie, &market);
+    let held = fake.hold("claude", "remove");
+    started(&uninstall(&c, &cookie, "jira"));
+    let off = started(&switch(&c, &cookie, "jira", &ids[0], false));
+    let again = started(&uninstall(&c, &cookie, "jira"));
+    let on = started(&switch(&c, &cookie, "jira", &ids[0], true));
+    // The first is still the last remove.
+    assert_eq!(jobs(&c, &cookie)[0]["id"], again.as_str());
+    held.add_permits(9);
+    let failed = ended(&c, &cookie, &on).unwrap();
+    assert_eq!(
+        failed["error"],
+        json!({ "code": "INTERNAL", "message": "jira is not installed any more." })
+    );
+    assert_eq!(job(&c, &cookie, &off), None);
+    assert_eq!(
+        changes(&fake),
+        ["claude turn_on jira reinstall", "claude remove jira"]
+    );
+}
+
+#[test]
+fn a_plugin_gone_from_its_marketplace() {
+    let (c, cookie, _, ids) = core_with_agents(&["claude"]);
+    let repo = Repo::market(&c, "qa", &offering("qa", &["jira"]), &[JIRA]);
+    let market = add(&c, &cookie, &repo.url());
+    install_jira(&c, &cookie, &market);
+    repo.offer(&offering("qa", &[]));
+    let id = started(&refresh(&c, &cookie, &market));
+    assert_eq!(ended(&c, &cookie, &id), None);
+
+    for (on, state) in [(false, "off"), (true, "on")] {
+        let id = started(&switch(&c, &cookie, "jira", &ids[0], on));
+        assert_eq!(ended(&c, &cookie, &id), None);
+        let listed = list(&c, &cookie);
+        assert_eq!(row(&listed, "jira")["installed"], true);
+        assert_eq!(states(&listed, "jira"), [state]);
+    }
+    let id = started(&uninstall(&c, &cookie, "jira"));
+    assert_eq!(ended(&c, &cookie, &id), None);
+    assert_eq!(list(&c, &cookie)["plugins"], json!([]));
+}
+
+#[test]
+fn a_marketplace_with_work_stays() {
+    let (c, cookie, fake, ids) = core_with_agents(&["claude"]);
+    let market = add_jira(&c, &cookie, "qa");
+    let other = add_jira(&c, &cookie, "other");
+    let path = format!("{MARKETPLACES}/{market}");
+    let remove_market = || browser(&c, &cookie, "DELETE", &path, None);
+    let actions: [(&str, &dyn Fn() -> Resp); 3] = [
+        ("turn_on", &|| install(&c, &cookie, &market, "jira")),
+        ("turn_off", &|| switch(&c, &cookie, "jira", &ids[0], false)),
+        ("remove", &|| uninstall(&c, &cookie, "jira")),
+    ];
+    for (method, act) in actions {
+        let held = fake.hold("claude", method);
+        let id = started(&act());
+        assert_error(&remove_market(), 409, "BUSY");
+        held.add_permits(9);
+        assert_eq!(ended(&c, &cookie, &id), None, "{method}");
+    }
+    // Another marketplace's work does not matter.
+    let held = fake.hold("claude", "turn_on");
+    let id = started(&install(&c, &cookie, &other, "jira"));
+    assert_eq!(remove_market().status, 204);
+    held.add_permits(9);
+    assert_eq!(ended(&c, &cookie, &id), None);
 }

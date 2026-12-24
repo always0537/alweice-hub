@@ -30,7 +30,8 @@ pub(super) struct AgentView {
 /// An agent, and what it said of its plugins.
 pub(super) struct Asked {
     pub view: AgentView,
-    /// `None` when it is not available.
+    /// `None` when it is not available; from [`ask_to_remove`], when this version does not have
+    /// its kind.
     pub driver: Option<Driver>,
     /// Empty when it was not asked, and when they could not be read.
     pub plugins: Vec<Found>,
@@ -100,6 +101,33 @@ pub(super) async fn ask_agents(
     only: Option<&str>,
 ) -> Result<Vec<Asked>, String> {
     let mut agents = agents(inner, only).await?;
+    ask(inner, &mut agents).await?;
+    Ok(agents)
+}
+
+/// Every agent the Hub's plugins could still be in, with its plugins, whether or not its CLI is
+/// there: some can say what they have without it. One whose folder is gone has none.
+pub(super) async fn ask_to_remove(inner: &Arc<Inner>) -> Result<Vec<Asked>, String> {
+    let mut agents = agents(inner, None).await?;
+    let finder = inner.clone();
+    let mut agents = tokio::task::spawn_blocking(move || {
+        agents.retain(|agent| {
+            let dir = agent.record.dir.as_deref();
+            dir.is_none_or(|dir| Path::new(dir).is_dir())
+        });
+        for agent in &mut agents {
+            let kind = adapters::find(&agent.record.kind);
+            agent.driver = kind.map(|kind| finder.driver(kind));
+        }
+        agents
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    ask(inner, &mut agents).await?;
+    Ok(agents)
+}
+
+async fn ask(inner: &Arc<Inner>, agents: &mut [Asked]) -> Result<(), String> {
     let mut asking = JoinSet::new();
     for (at, agent) in agents.iter().enumerate() {
         if let (Some(env), Some(driver)) = (&inner.settings.agent_env, &agent.driver) {
@@ -119,7 +147,7 @@ pub(super) async fn ask_agents(
             Err(e) => agents[at].view.error = Some(e.message),
         }
     }
-    Ok(agents)
+    Ok(())
 }
 
 /// What is done with a plugin in an agent.
@@ -129,6 +157,8 @@ pub(super) enum Change {
     Install,
     On,
     Off,
+    /// Not installed.
+    Remove,
 }
 
 /// Changes the store's plugin `name` in `agent`; why it could not be, masked. Poll this on a
@@ -149,6 +179,7 @@ pub(super) async fn change(
         Change::Install => driver.turn_on(ctx, hub, name, true).await,
         Change::On => driver.turn_on(ctx, hub, name, false).await,
         Change::Off => driver.turn_off(ctx, hub, name).await,
+        Change::Remove => driver.remove(ctx, hub, name).await,
     };
     changed.map_err(|e| e.message)
 }

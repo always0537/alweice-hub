@@ -102,7 +102,7 @@ pub(crate) enum Refused {
     AlreadyAdded,
     NoGit,
     NotFound,
-    /// A job of the marketplace is not finished.
+    /// A job of the marketplace, or of a plugin of it, is not finished.
     Busy,
     /// The plugins of the marketplace that are installed, by name.
     Installed(Vec<String>),
@@ -206,6 +206,11 @@ pub(super) enum Task {
         agent: String,
         on: bool,
     },
+    /// Removes an installed plugin from every agent and the store.
+    Remove {
+        marketplace: String,
+        plugin: String,
+    },
 }
 
 const DOWNLOADING: &str = "downloading";
@@ -219,6 +224,7 @@ impl Task {
             Task::Install { .. } => "install",
             Task::Switch { on: true, .. } => "turn_on",
             Task::Switch { on: false, .. } => "turn_off",
+            Task::Remove { .. } => "remove",
         }
     }
 
@@ -227,7 +233,8 @@ impl Task {
         match (self, other) {
             (Task::Add(a), Task::Add(b)) => a.key == b.key,
             (Task::Refresh(a), Task::Refresh(b)) => a == b,
-            (Task::Install { .. }, Task::Install { .. }) => self.has_plugin_of(other),
+            (Task::Install { .. }, Task::Install { .. })
+            | (Task::Remove { .. }, Task::Remove { .. }) => self.has_plugin_of(other),
             (Task::Switch { agent: a, .. }, Task::Switch { agent: b, .. }) => {
                 a == b && self.has_plugin_of(other)
             }
@@ -247,16 +254,18 @@ impl Task {
         match self {
             Task::Add(_) => None,
             Task::Refresh(id) => Some(id),
-            Task::Install { marketplace, .. } | Task::Switch { marketplace, .. } => {
-                Some(marketplace)
-            }
+            Task::Install { marketplace, .. }
+            | Task::Switch { marketplace, .. }
+            | Task::Remove { marketplace, .. } => Some(marketplace),
         }
     }
 
     fn plugin(&self) -> Option<&str> {
         match self {
             Task::Add(_) | Task::Refresh(_) => None,
-            Task::Install { plugin, .. } | Task::Switch { plugin, .. } => Some(plugin),
+            Task::Install { plugin, .. }
+            | Task::Switch { plugin, .. }
+            | Task::Remove { plugin, .. } => Some(plugin),
         }
     }
 
@@ -273,6 +282,7 @@ impl Task {
             Task::Add(_) | Task::Refresh(_) | Task::Install { is_far: true, .. } => DOWNLOADING,
             Task::Install { .. } => INSTALLING,
             Task::Switch { .. } => "changing",
+            Task::Remove { .. } => "removing",
         }
     }
 }
@@ -647,8 +657,7 @@ impl Removing {
         if held.stopping {
             return Err(Refused::Stopping);
         }
-        let has_job =
-            |job: &Job| matches!(&job.task, Task::Refresh(of) if *of == id) && !job.is_over();
+        let has_job = |job: &Job| job.task.marketplace() == Some(id.as_str()) && !job.is_over();
         if held.jobs.iter().any(has_job) || !held.removing.insert(id.clone()) {
             return Err(Refused::Busy);
         }
@@ -764,6 +773,10 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
                 agent,
                 on,
             } => installed::switch(&run, &marketplace, &plugin, &agent, on).await,
+            Task::Remove {
+                marketplace,
+                plugin,
+            } => installed::remove(&run, &marketplace, &plugin).await,
         }
     })
     .await;

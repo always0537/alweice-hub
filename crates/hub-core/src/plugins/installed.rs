@@ -1,5 +1,5 @@
-//! Installing a marketplace's plugin and switching it in one agent: whether a request is taken,
-//! and the job that does it.
+//! Installing a marketplace's plugin, switching it in one agent and removing it again: whether a
+//! request is taken, and the job that does it.
 //!
 //! A plugin is installed once it is in the store ([`package`]); an agent that then fails is a
 //! switch that is off, and does not undo it. Nothing here writes an agent's files: that is for
@@ -7,10 +7,11 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use hub_agent::plugins::Marker;
 
-use super::agents::{Asked, Change, agents, ask_agents, change};
+use super::agents::{Asked, Change, agents, ask_agents, ask_to_remove, change};
 use super::folder::same_name;
 use super::inspect::{Found, inspect};
 use super::list::{
@@ -112,6 +113,20 @@ impl Plugins {
             plugin: name,
             agent,
             on,
+        })
+    }
+
+    /// Starts removing the installed plugin `name` from every agent and the store; the id of the
+    /// job.
+    pub(crate) async fn uninstall(&self, name: String) -> Result<String, Refused> {
+        let Marker {
+            plugin,
+            marketplace,
+            ..
+        } = self.installed_plugin(name).await?.marker;
+        self.enqueue(Task::Remove {
+            marketplace,
+            plugin,
         })
     }
 
@@ -240,6 +255,41 @@ pub(super) async fn switch(
     let changed = change(inner, &agent, plugin, to).await;
     let failed = changed.err().map(|message| failure(&agent, message));
     Failure::in_agents(failed.into_iter().collect())
+}
+
+/// The job that removes the installed plugin `plugin`. It leaves the store last, once no agent
+/// has it: some read it there. After a failure the user can try again.
+pub(super) async fn remove(run: &Run, marketplace: &str, plugin: &str) -> Result<(), Failure> {
+    let inner = &run.inner;
+    if !is_installed(inner, marketplace, plugin).await? {
+        return Ok(());
+    }
+    if inner.settings.agent_env.is_none() {
+        return Err(because("The agents cannot be found without a home folder."));
+    }
+    let asked = ask_to_remove(inner).await;
+    let mut failures = Vec::new();
+    for agent in asked.map_err(|e| inner.internal(e))? {
+        let removed = match &agent.view.error {
+            Some(message) => Err(message.clone()),
+            // Nobody can ask one of a kind this version does not have.
+            None if agent.driver.is_some() && agent.plugin(plugin, true).is_none() => Ok(()),
+            None => change(inner, &agent, plugin, Change::Remove).await,
+        };
+        if let Err(message) = removed {
+            failures.push(failure(&agent, message));
+        }
+    }
+    Failure::in_agents(failures)?;
+
+    let shelf = inner.write_shelf().await;
+    let (store, market) = (inner.store(), inner.market.clone());
+    let (plugin, changed) = (plugin.to_string(), run.changed.clone());
+    let unpacked = inner.blocking(move || {
+        let _shelf = shelf;
+        package::unpackage(&store, &market, &plugin).map(|()| changed.store(true, Ordering::SeqCst))
+    });
+    unpacked.await?.map_err(|why| because(&why))
 }
 
 /// Whether the store has `plugin` from the marketplace with the id `marketplace`.

@@ -69,6 +69,7 @@ fn requests() -> Vec<(&'static str, &'static str, Option<&'static str>, u16)> {
             Some(r#"{"on":true}"#),
             404,
         ),
+        ("DELETE", "/api/plugins/installed/x", None, 404),
     ]
 }
 
@@ -124,6 +125,7 @@ fn only_an_unlocked_browser() {
         ),
         ("POST", INSTALLED, Some(good.as_str())),
         ("PUT", &switch, Some(r#"{"on":true}"#)),
+        ("DELETE", "/api/plugins/installed/there", None),
     ] {
         for auth in [vec![], vec![token], vec![("Cookie", locked.as_str())]] {
             let mut headers = auth;
