@@ -66,6 +66,8 @@ pub(super) struct CodexLive {
     turn: Option<String>,
     /// A Stop asked for before the running turn's `turn/started` came: done when it comes.
     interrupt_due: Option<ReplySender>,
+    /// How many `turn/interrupt` of the running turn were sent and not refused.
+    interrupts: u32,
     /// The turn the to-do cards are counted in, and how many it has had.
     plans: (String, u32),
     /// The reasoning item and summary part the last thinking text belonged to.
@@ -77,6 +79,8 @@ pub(super) struct CodexLive {
     compaction: Compaction,
     /// Codex's requests (of this thread or a child's) waiting for an answer, oldest first.
     requests: Vec<Asked>,
+    /// The messages of `add_prompt` Codex has not read yet, in the order they came.
+    unread: VecDeque<Unread>,
     /// The files of each file change still running, by item id, as a file change approval
     /// names them: the approval itself does not.
     file_changes: HashMap<String, Vec<String>>,
@@ -90,6 +94,36 @@ struct Compaction {
     sent: bool,
     turn: Option<String>,
     ended: bool,
+    /// Codex compacts by itself within a turn.
+    auto: bool,
+}
+
+impl Compaction {
+    fn is_running(&self) -> bool {
+        self.sent || self.turn.is_some() || self.auto
+    }
+}
+
+/// A message of `add_prompt` Codex has not read yet.
+struct Unread {
+    prompt_id: String,
+    text: String,
+    state: Handed,
+}
+
+/// How far an [`Unread`] message has got.
+#[derive(PartialEq, Eq)]
+enum Handed {
+    /// Not sent: Codex takes none at the moment.
+    Kept,
+    /// Sent with `turn/steer` to `turn`, which Codex has not answered.
+    Steered { turn: String },
+    /// Codex accepted the `turn/steer`: it reads the message in the running turn.
+    Accepted,
+    /// Codex said the turn is over before its `turn/completed` came: kept until that comes.
+    TurnOver,
+    /// Sent with the `turn/start` that opened the running turn.
+    Opens,
 }
 
 /// The item type of a compaction.
@@ -183,10 +217,17 @@ fn refusal(method: &str, params: &Value) -> Option<Value> {
 
 /// A request of the Hub's whose response is waited for.
 enum Waiting {
-    /// With the mode and model it carried, if any.
+    /// With the mode and model it carried, if any, and the message of `add_prompt` it opened
+    /// the turn with.
     TurnStart {
         mode: Option<String>,
         model: Option<String>,
+        prompt_id: Option<String>,
+    },
+    /// `turn/steer` of `turn` with the message `prompt_id`.
+    Steer {
+        prompt_id: String,
+        turn: String,
     },
     Compact,
     /// `turn/interrupt` of `thread`; once it is answered, the commands of that turn still
@@ -215,6 +256,13 @@ enum Waiting {
 
 /// The JSON-RPC error Codex answers `turn/interrupt` with when the turn has already ended.
 const INVALID_REQUEST: i64 = -32600;
+
+/// What Codex answers `turn/steer` with when the turn has ended; its code is the one of every
+/// other refusal, so only the text tells.
+const NO_TURN_TO_STEER: &str = "no active turn to steer";
+
+/// Why a message Codex accepted was dropped when the turn ended by itself.
+const NOT_READ: &str = "Codex ended the turn before reading this";
 
 /// What `stop_task` answers when Codex did not stop a command.
 const NOT_STOPPED: &str = "Codex didn't stop the command";
@@ -308,11 +356,13 @@ impl CodexLive {
             running: false,
             turn: None,
             interrupt_due: None,
+            interrupts: 0,
             plans: (String::new(), 0),
             thinking: None,
             title: None,
             compaction: Compaction::default(),
             requests: Vec::new(),
+            unread: VecDeque::new(),
             file_changes: HashMap::new(),
             exited: false,
         }
@@ -322,8 +372,9 @@ impl CodexLive {
     /// before its write, and a request is noted as waiting before it, because a `next_event`
     /// cancelled during a write cannot tell whether the line went out (on Windows the write
     /// goes on without it). When stdin is gone the rest is dropped and the exit is read next;
-    /// the [`Reply`] senders dropped with it tell their callers the same.
-    async fn flush(&mut self) {
+    /// the [`Reply`] senders dropped with it tell their callers the same, and this returns
+    /// `Exited`.
+    async fn flush(&mut self) -> Result<(), DriverError> {
         while let Some(out) = self.outbox.pop_front() {
             let sent = match out {
                 Out::Line(line) => self.client.process().send_line(&line).await,
@@ -336,11 +387,12 @@ impl CodexLive {
                     self.client.request(method, params).await.map(|_| ())
                 }
             };
-            if sent.is_err() {
+            if let Err(e) = sent {
                 self.outbox.clear();
-                return;
+                return Err(e);
             }
         }
+        Ok(())
     }
 
     fn send_later(&mut self, method: &'static str, params: Value, waiting: Waiting) {
@@ -349,6 +401,165 @@ impl CodexLive {
             params,
             waiting,
         });
+    }
+
+    /// The params of a `turn/start` with `text`, and the mode and model it carries. Those are
+    /// sent once: Codex keeps what it took for the turns after; what it refuses is put back
+    /// when the response says so.
+    fn turn_params(&mut self, text: &str) -> (Value, Option<String>, Option<String>) {
+        let mut params = json!({
+            "threadId": self.thread_id,
+            "input": text_input(text),
+        });
+        let mode = self.next_mode.take();
+        if let Some((approval, sandbox)) = mode
+            .as_deref()
+            .and_then(|mode| mode_policies(mode, &self.extra_dirs))
+        {
+            params["approvalPolicy"] = json!(approval);
+            params["sandboxPolicy"] = sandbox;
+        }
+        let model = self.next_model.take();
+        if let Some(model) = &model {
+            params["model"] = json!(model);
+        }
+        (params, mode, model)
+    }
+
+    /// Sends the messages kept, as far as Codex takes them now: into the running turn, or the
+    /// first one as a new turn when none runs. Never past one whose fate is still open, so
+    /// Codex reads them in the order they came. None while the turn is being stopped: the end of
+    /// the turn drops them, or they go out once Codex has refused to stop.
+    fn send_kept(&mut self) {
+        if self.is_stopping() {
+            return;
+        }
+        // Codex refuses to steer a compaction's turn.
+        if self.compaction.is_running() {
+            return;
+        }
+        if !self.running {
+            if let Some(first) = self.unread.front_mut()
+                && first.state == Handed::Kept
+            {
+                first.state = Handed::Opens;
+                let (prompt_id, text) = (first.prompt_id.clone(), first.text.clone());
+                let (mut params, mode, model) = self.turn_params(&text);
+                params["clientUserMessageId"] = json!(prompt_id);
+                self.send_later(
+                    "turn/start",
+                    params,
+                    Waiting::TurnStart {
+                        mode,
+                        model,
+                        prompt_id: Some(prompt_id),
+                    },
+                );
+                self.running = true;
+            }
+            return;
+        }
+        let Some(turn) = &self.turn else {
+            return;
+        };
+        for message in &mut self.unread {
+            match &message.state {
+                Handed::Kept => {}
+                Handed::Steered { turn: to } if to != turn => return,
+                Handed::TurnOver => return,
+                Handed::Steered { .. } | Handed::Accepted | Handed::Opens => continue,
+            }
+            message.state = Handed::Steered { turn: turn.clone() };
+            self.outbox.push_back(Out::Request {
+                method: "turn/steer",
+                params: json!({
+                    "threadId": self.thread_id,
+                    "expectedTurnId": turn,
+                    "clientUserMessageId": message.prompt_id,
+                    "input": text_input(&message.text),
+                }),
+                waiting: Waiting::Steer {
+                    prompt_id: message.prompt_id.clone(),
+                    turn: turn.clone(),
+                },
+            });
+        }
+    }
+
+    /// Codex's answer to the `turn/steer` of a message, which may have been read or dropped
+    /// before it.
+    fn steered(&mut self, prompt_id: &str, turn: &str, result: Result<Value, RpcError>) {
+        let ended = self.turn.as_deref() != Some(turn);
+        let Some(message) = self.unread.iter_mut().find(|m| m.prompt_id == prompt_id) else {
+            return;
+        };
+        match result {
+            Ok(_) if ended => self.drop_message(prompt_id, Some(NOT_READ.to_string())),
+            Ok(_) => message.state = Handed::Accepted,
+            Err(_) if ended => message.state = Handed::Kept,
+            Err(e) if e.message == NO_TURN_TO_STEER => message.state = Handed::TurnOver,
+            Err(e) => self.drop_message(prompt_id, Some(e.message)),
+        }
+        self.send_kept();
+    }
+
+    /// Hands out that Codex will never read `prompt_id`, unless its fate is known already.
+    fn drop_message(&mut self, prompt_id: &str, reason: Option<String>) {
+        if let Some(at) = self.unread.iter().position(|m| m.prompt_id == prompt_id) {
+            self.unread.remove(at);
+            self.queue.push_back(SessionEvent::PromptDropped {
+                prompt_id: prompt_id.to_string(),
+                reason,
+            });
+        }
+    }
+
+    /// A Stop dropped every message still unread. Codex does not read one it had accepted after
+    /// the turn was interrupted, and none is sent again.
+    fn drop_unread(&mut self) {
+        for message in std::mem::take(&mut self.unread) {
+            self.queue.push_back(SessionEvent::PromptDropped {
+                prompt_id: message.prompt_id,
+                reason: None,
+            });
+        }
+    }
+
+    /// Whether a Stop of the running turn is on its way.
+    fn is_stopping(&self) -> bool {
+        self.interrupts > 0 || self.interrupt_due.is_some()
+    }
+
+    /// Codex read a message: one of `add_prompt` when `client_id` is one still unread.
+    fn message_read(&mut self, client_id: &str) {
+        if let Some(at) = self.unread.iter().position(|m| m.prompt_id == client_id)
+            && let Some(message) = self.unread.remove(at)
+        {
+            self.queue.push_back(SessionEvent::PromptTaken {
+                prompt_id: message.prompt_id,
+                mid_turn: message.state != Handed::Opens,
+            });
+        }
+    }
+
+    /// The turn ended by itself: what Codex had taken for it is not read any more and is not
+    /// sent again, in case Codex did take it in. What it had not taken stays.
+    fn drop_accepted(&mut self) {
+        for message in std::mem::take(&mut self.unread) {
+            match message.state {
+                Handed::Accepted | Handed::Opens => {
+                    self.queue.push_back(SessionEvent::PromptDropped {
+                        prompt_id: message.prompt_id,
+                        reason: Some(NOT_READ.to_string()),
+                    });
+                }
+                Handed::TurnOver => self.unread.push_back(Unread {
+                    state: Handed::Kept,
+                    ..message
+                }),
+                Handed::Kept | Handed::Steered { .. } => self.unread.push_back(message),
+            }
+        }
     }
 
     /// Hands out the background work when it is not what was handed out last.
@@ -477,7 +688,11 @@ impl CodexLive {
 
     fn responded(&mut self, waiting: Waiting, result: Result<Value, RpcError>) {
         match waiting {
-            Waiting::TurnStart { mode, model } => {
+            Waiting::TurnStart {
+                mode,
+                model,
+                prompt_id,
+            } => {
                 let Err(e) = result else {
                     if let Some(mode) = mode {
                         self.mode = mode;
@@ -490,15 +705,23 @@ impl CodexLive {
                 self.switch_refused(mode, model);
                 // Codex sends no `turn/started` for a turn it refused; the caller waits for
                 // the turn `prompt` began, so it gets one with its end.
-                self.turn_refused();
+                let stopped = self.turn_refused();
                 self.queue.push_back(SessionEvent::TurnStarted {});
+                if let Some(prompt_id) = prompt_id {
+                    self.drop_message(&prompt_id, Some(e.message.clone()));
+                }
+                if stopped {
+                    self.drop_unread();
+                }
                 self.turn_ended(TurnEnd::Error { message: e.message });
+                self.send_kept();
             }
+            Waiting::Steer { prompt_id, turn } => self.steered(&prompt_id, &turn, result),
             // `run_command` returned `Ok` and the caller waits for its turn: a refusal is that
             // turn, a compaction that failed (DESIGN W6).
             Waiting::Compact => {
                 if let Err(e) = result {
-                    self.turn_refused();
+                    let stopped = self.turn_refused();
                     self.compaction.sent = false;
                     self.queue.extend([
                         SessionEvent::TurnStarted {},
@@ -507,7 +730,11 @@ impl CodexLive {
                         },
                         SessionEvent::CompactEnded { ok: false },
                     ]);
+                    if stopped {
+                        self.drop_unread();
+                    }
                     self.turn_ended(TurnEnd::Error { message: e.message });
+                    self.send_kept();
                 }
             }
             Waiting::Interrupt {
@@ -532,6 +759,10 @@ impl CodexLive {
                     }
                     self.background_changed();
                     answer_reply(reply, Err(DriverError::Rejected(e.message)));
+                    if thread == self.thread_id {
+                        self.interrupts = self.interrupts.saturating_sub(1);
+                        self.send_kept();
+                    }
                 }
             },
             Waiting::List {
@@ -660,6 +891,7 @@ impl CodexLive {
                 if let Some(reply) = self.interrupt_due.take() {
                     self.begin_interrupt(reply);
                 }
+                self.send_kept();
             }
             "turn/completed" => {
                 let turn = str_at(params, "/turn/id").unwrap_or_default();
@@ -667,6 +899,9 @@ impl CodexLive {
                 self.background_changed();
                 self.running = false;
                 self.turn = None;
+                self.compaction.auto = false;
+                let stopping = self.is_stopping();
+                self.interrupts = 0;
                 // Ended before Stop could be sent: what Stop asked for.
                 answer_reply(self.interrupt_due.take(), Ok(()));
                 let end = turn_end(params);
@@ -680,7 +915,14 @@ impl CodexLive {
                         });
                     }
                 }
+                // A turn may end by itself just before the Stop reaches it: still a Stop.
+                if stopping || end == TurnEnd::Interrupted {
+                    self.drop_unread();
+                } else {
+                    self.drop_accepted();
+                }
                 self.turn_ended(end);
+                self.send_kept();
             }
             "item/started" => {
                 self.item_started(&self.thread_id.clone(), params);
@@ -691,10 +933,15 @@ impl CodexLive {
                     let trigger = if self.in_compaction(params) {
                         Trigger::Manual
                     } else {
+                        self.compaction.auto = true;
                         Trigger::Auto
                     };
                     self.queue
                         .push_back(SessionEvent::CompactStarted { trigger });
+                } else if str_at(item, "/type") == Some("userMessage") {
+                    if let Some(client_id) = str_at(item, "/clientId") {
+                        self.message_read(client_id);
+                    }
                 } else if let Some(event) = items::tool_call(item, &self.cwd) {
                     self.queue.push_back(event);
                 }
@@ -708,8 +955,10 @@ impl CodexLive {
                     if self.in_compaction(params) {
                         self.compaction.ended = true;
                     }
+                    self.compaction.auto = false;
                     self.queue
                         .push_back(SessionEvent::CompactEnded { ok: true });
+                    self.send_kept();
                 } else if str_at(item, "/type") == Some("plan") {
                     // A plan written in plan mode is the turn's answer, shown as text.
                     if let (Some(id), Some(text)) = (str_at(item, "/id"), str_at(item, "/text")) {
@@ -814,10 +1063,13 @@ impl CodexLive {
     }
 
     /// The Hub's turn or compaction was refused: no turn runs, which is what a Stop waiting
-    /// for it asked for.
-    fn turn_refused(&mut self) {
+    /// for it asked for. Returns whether one was waiting.
+    fn turn_refused(&mut self) -> bool {
         self.running = false;
-        answer_reply(self.interrupt_due.take(), Ok(()));
+        let stop = self.interrupt_due.take();
+        let stopped = stop.is_some();
+        answer_reply(stop, Ok(()));
+        stopped
     }
 
     /// Stops the running turn (PRD decision 21), in this order: this thread's requests still
@@ -849,6 +1101,7 @@ impl CodexLive {
         }
         let turn = self.turn.clone().unwrap_or_default();
         let items = self.tracker.mark_stopping(&self.thread_id, &turn);
+        self.interrupts += 1;
         self.send_later(
             "turn/interrupt",
             json!({"threadId": self.thread_id, "turnId": turn}),
@@ -959,6 +1212,10 @@ fn thread_params(cwd: &Path, mcp: Option<&AgentMcpSpec>) -> Value {
             json!({"writable_roots": extra_dirs(Some(mcp))});
     }
     params
+}
+
+fn text_input(text: &str) -> Value {
+    json!([{"type": "text", "text": text, "text_elements": []}])
 }
 
 /// The Hub's extra folders as Codex takes them.
@@ -1132,7 +1389,7 @@ impl LiveSession for CodexLive {
 
     async fn next_event(&mut self) -> Option<SessionEvent> {
         loop {
-            self.flush().await;
+            let _ = self.flush().await;
             if let Some(event) = self.queue.pop_front() {
                 return Some(event);
             }
@@ -1147,6 +1404,7 @@ impl LiveSession for CodexLive {
                     self.pending.clear();
                     self.outbox.clear();
                     self.interrupt_due = None;
+                    self.unread.clear();
                     return Some(SessionEvent::Exited {
                         reason: info.reason(),
                     });
@@ -1157,29 +1415,40 @@ impl LiveSession for CodexLive {
 
     /// Sends `turn/start` and does not wait: `turn/started` starts the turn's events.
     async fn prompt(&mut self, text: &str) -> Result<(), DriverError> {
-        self.flush().await;
-        let mut params = json!({
-            "threadId": self.thread_id,
-            "input": [{"type": "text", "text": text, "text_elements": []}],
-        });
-        // Sent once: Codex keeps what it took for the turns after; what it refuses is put back
-        // when the response says so.
-        let mode = self.next_mode.take();
-        if let Some((approval, sandbox)) = mode
-            .as_deref()
-            .and_then(|mode| mode_policies(mode, &self.extra_dirs))
-        {
-            params["approvalPolicy"] = json!(approval);
-            params["sandboxPolicy"] = sandbox;
-        }
-        let model = self.next_model.take();
-        if let Some(model) = &model {
-            params["model"] = json!(model);
-        }
+        let _ = self.flush().await;
+        let (params, mode, model) = self.turn_params(text);
         let id = self.client.request("turn/start", params).await?;
-        self.pending.insert(id, Waiting::TurnStart { mode, model });
+        self.pending.insert(
+            id,
+            Waiting::TurnStart {
+                mode,
+                model,
+                prompt_id: None,
+            },
+        );
         self.running = true;
         Ok(())
+    }
+
+    /// `turn/steer` into the running turn. Codex takes none before `turn/started` or while it
+    /// compacts: the message is kept until then ([`CodexLive::send_kept`]).
+    async fn add_prompt(&mut self, prompt_id: &str, text: &str) -> Result<(), DriverError> {
+        // Once the exit is read stdin may still take a line.
+        if self.exited {
+            return Err(DriverError::Exited);
+        }
+        self.unread.push_back(Unread {
+            prompt_id: prompt_id.to_string(),
+            text: text.to_string(),
+            state: Handed::Kept,
+        });
+        self.send_kept();
+        let sent = self.flush().await;
+        if sent.is_err() {
+            // An `Err` promises no event for this message.
+            self.unread.retain(|m| m.prompt_id != prompt_id);
+        }
+        sent
     }
 
     /// Codex's own compaction (PRD decisions 8, 18): it takes no instruction, so the
@@ -1188,7 +1457,7 @@ impl LiveSession for CodexLive {
     async fn run_command(&mut self, cmd: &HubCommand) -> Result<(), DriverError> {
         match cmd {
             HubCommand::Compact { .. } => {
-                self.flush().await;
+                let _ = self.flush().await;
                 let params = json!({"threadId": self.thread_id});
                 let id = self.client.request("thread/compact/start", params).await?;
                 self.pending.insert(id, Waiting::Compact);
@@ -1233,19 +1502,21 @@ impl LiveSession for CodexLive {
         } else {
             return Err(DriverError::Rejected("no such background task".to_string()));
         }
-        self.flush().await;
+        let _ = self.flush().await;
         Ok(receiver)
     }
 
-    /// See [`CodexLive::begin_interrupt`]. With no turn running there is nothing to stop.
+    /// See [`CodexLive::begin_interrupt`]. With no turn running there is nothing to stop but
+    /// the messages that would open the next one.
     async fn interrupt(&mut self) -> Result<Reply, DriverError> {
         if !self.running {
+            self.drop_unread();
             return Ok(done());
         }
         let (reply, receiver) = tokio::sync::oneshot::channel();
         if self.turn.is_some() {
             self.begin_interrupt(reply);
-            self.flush().await;
+            let _ = self.flush().await;
         } else {
             // The turn's id comes with its `turn/started`; a Stop asked for twice is one.
             answer_reply(self.interrupt_due.take(), Ok(()));
@@ -1271,7 +1542,7 @@ impl LiveSession for CodexLive {
         let label = answer_label(&asked.request, &answer);
         let rpc_id = asked.rpc_id.clone();
         // Refusals read before this go first.
-        self.flush().await;
+        let _ = self.flush().await;
         self.client.respond(&rpc_id, result).await?;
         self.requests.remove(at);
         self.queue.push_back(SessionEvent::RequestClosed {
@@ -1310,7 +1581,7 @@ impl LiveSession for CodexLive {
         if self.exited {
             return Err(DriverError::Exited);
         }
-        self.flush().await;
+        let _ = self.flush().await;
         let params = json!({"threadId": self.thread_id, "name": title});
         let id = self.client.request("thread/name/set", params).await?;
         let (reply, receiver) = tokio::sync::oneshot::channel();
