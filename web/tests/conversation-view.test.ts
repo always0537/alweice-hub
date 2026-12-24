@@ -1616,7 +1616,7 @@ describe('Send now (PRD-49)', () => {
     expect(failure().exists()).toBe(true)
     await send(read(7, P2))
     expect(failure().exists()).toBe(false)
-    // Another message with the same id, as after a resume, starts clean.
+    // Another message with the same id, as after the core restarts, starts clean.
     await send(ev(8, 'prompt_queued', P2))
     expect(button().text()).toBe('Send now')
     expect(failure().exists()).toBe(false)

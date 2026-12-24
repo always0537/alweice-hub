@@ -322,7 +322,7 @@ function followSent(e: SessionEvent) {
     if (sentHere.delete(key)) showRefusal(conversation, reason)
     else if (sending.value && reason) refusedEarly.set(key, reason)
   } else if (e.type === 'session.updated' && e.data.state === 'ended') {
-    // Resumed, its queue ids start over.
+    // Nothing sent is still waiting; and after the core restarts, queue ids start over.
     for (const sent of sentHere) if (sent.startsWith(`${conversation}/`)) sentHere.delete(sent)
   }
 }
@@ -426,7 +426,7 @@ async function pressSendNow(queueId: string) {
 }
 
 // Read, dropped or deferred: the failure is over, also for a later message with the same queue id
-// (they start over once resumed).
+// (they start over when the core restarts).
 watch(
   () => {
     const failed = sendNowError.value?.queueId
