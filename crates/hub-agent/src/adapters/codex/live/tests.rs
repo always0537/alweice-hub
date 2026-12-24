@@ -2404,7 +2404,6 @@ fn on_message(method: &str, prompt_id: &str, out: Vec<String>) -> (String, Vec<S
     (rule, out)
 }
 
-/// Codex's answer to an accepted `turn/steer`.
 fn steer_accepted(turn: &str) -> String {
     reply(&json!({"turnId": turn}))
 }
@@ -2452,7 +2451,6 @@ fn command_item(method: &str, status: &str) -> String {
     )
 }
 
-/// `parts` in one list.
 fn lines(parts: Vec<Vec<String>>) -> Vec<String> {
     parts.concat()
 }
@@ -3238,6 +3236,7 @@ async fn live_interrupt_between_turns() {
                 vec![
                     turn_ends("t1", "completed"),
                     error_reply(-32600, "no active turn to steer"),
+                    marker(),
                 ],
             ),
             on("turn/start", turn_begins("t1")),
@@ -3262,15 +3261,11 @@ async fn live_interrupt_between_turns() {
     assert_eq!(live.next_event().await, Some(dropped("p1", None)));
     assert_eq!(live.next_event().await, Some(dropped("p2", None)));
     std::fs::write(&gate, "").unwrap();
-    let renamed = live.rename("mark").await.unwrap().unwrap();
-    drop(renamed);
-    wait_sent(&cli, |line| line["method"] == "thread/name/set").await;
-    // Reads the late refusal; nothing follows from it.
-    assert!(
-        tokio::time::timeout(Duration::from_millis(500), live.next_event())
-            .await
-            .is_err()
-    );
+    // The marker follows the late refusal: nothing else came of it.
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Quota { .. })
+    ));
     all_written(&mut live, &cli).await;
     assert_eq!(message_ids(&cli, "turn/steer"), vec!["p1"]);
     assert_eq!(turn_starts(&cli).len(), 1);

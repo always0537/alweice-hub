@@ -1214,7 +1214,6 @@ fn thread_params(cwd: &Path, mcp: Option<&AgentMcpSpec>) -> Value {
     params
 }
 
-/// `text` as the `input` of a turn.
 fn text_input(text: &str) -> Value {
     json!([{"type": "text", "text": text, "text_elements": []}])
 }
