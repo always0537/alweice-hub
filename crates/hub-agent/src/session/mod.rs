@@ -16,6 +16,7 @@ pub mod command;
 mod fold;
 mod live;
 mod process;
+mod prompt;
 mod request;
 mod tool;
 
@@ -23,6 +24,7 @@ pub use command::HubCommand;
 pub use fold::{Folder, fold};
 pub use live::{AgentMcpSpec, ListReply, LiveSession, Reply, StartSpec};
 pub use process::{ExitInfo, LineOrExit, StdioProcess};
+pub use prompt::picture_media_type;
 pub use request::{
     Answer, BadAnswer, Choice, Question, Request, RequestKind, RequestOption, RequestOutcome,
     TurnEnd,

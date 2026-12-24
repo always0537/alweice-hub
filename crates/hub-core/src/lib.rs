@@ -3,6 +3,7 @@
 
 pub mod agent_mcp;
 pub mod agents;
+mod attachments;
 pub mod auth;
 mod body;
 pub mod clock;

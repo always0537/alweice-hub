@@ -30,8 +30,15 @@ pub const UPDATE_PATH: &str = "/api/hub/update";
 /// added later goes on the end, so an older core is told apart by what it lacks rather than by
 /// its version number. `files`: reading files (PRD-37); `files-manage`: changing them (PRD-38);
 /// `files-transfer`: the endpoints of a transfer between machines, both ends (PRD-39);
-/// `files-edit`: reading a text file to edit it and saving the edits (PRD-40).
-pub const FEATURES: &[&str] = &["files", "files-manage", "files-transfer", "files-edit"];
+/// `files-edit`: reading a text file to edit it and saving the edits (PRD-40); `send-pictures`:
+/// pictures sent with a message to an agent (PRD-51).
+pub const FEATURES: &[&str] = &[
+    "files",
+    "files-manage",
+    "files-transfer",
+    "files-edit",
+    "send-pictures",
+];
 
 /// `{"api":1,"version":"0.3.0","pid":1234,"os":"linux","features":["files"]}`, with a sign-in
 /// cookie or the token.

@@ -511,6 +511,15 @@ impl ApiError {
         )
     }
 
+    /// An upload to `/api/attachments` of anything but a picture the agents take.
+    pub fn not_a_picture() -> ApiError {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "NOT_A_PICTURE",
+            "This is not a PNG, JPEG, GIF or WebP picture.",
+        )
+    }
+
     pub fn unsupported_media_type() -> ApiError {
         Self::new(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,

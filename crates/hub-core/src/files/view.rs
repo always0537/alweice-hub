@@ -466,24 +466,33 @@ async fn take_text(
         })
 }
 
-/// All of `data`, when it is UTF-8 and at most `max` bytes.
-pub(crate) async fn read_text(
+/// All of `data`, when it is at most `max` bytes.
+pub(crate) async fn read_body(
     mut data: impl Stream<Item = std::io::Result<Bytes>> + Unpin,
     max: usize,
 ) -> Result<Bytes, ApiError> {
-    let mut text = Vec::new();
+    let mut body = Vec::new();
     while let Some(chunk) = data.next().await {
         let chunk = chunk.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "FAILED", STOPPED))?;
-        if text.len() + chunk.len() > max {
+        if body.len() + chunk.len() > max {
             return Err(ApiError::payload_too_large());
         }
-        text.extend_from_slice(&chunk);
+        body.extend_from_slice(&chunk);
     }
+    // Boxed, so that no spare capacity, which the limits do not count, is kept with it.
+    Ok(Bytes::from(body.into_boxed_slice()))
+}
+
+/// [`read_body`], when it is UTF-8.
+pub(crate) async fn read_text(
+    data: impl Stream<Item = std::io::Result<Bytes>> + Unpin,
+    max: usize,
+) -> Result<Bytes, ApiError> {
+    let text = read_body(data, max).await?;
     if std::str::from_utf8(&text).is_err() {
         return Err(ApiError::bad_request("The text is not UTF-8."));
     }
-    // Boxed, so that no spare capacity, which the limits do not count, is kept with it.
-    Ok(Bytes::from(text.into_boxed_slice()))
+    Ok(text)
 }
 
 /// The policy of every `/files-view` answer, for a page framed by the web app at `host` (the

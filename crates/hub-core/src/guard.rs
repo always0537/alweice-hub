@@ -17,6 +17,7 @@ use axum::http::{HeaderMap, Method, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
+use crate::attachments::api::UPLOAD_PATH as PICTURE_UPLOAD_PATH;
 use crate::config::ProxyOrigin;
 use crate::error::ApiError;
 use crate::files::edit::EDIT_PATH;
@@ -72,8 +73,9 @@ pub fn is_json_content_type(value: Option<&str>) -> bool {
     })
 }
 
-/// A streamed upload (ADR-38-3): a `PUT` to `/api/files/upload` or `/api/files/edit` (a save, which
-/// may hold a whole file), or to either on another machine (`/api/machines/<id>/api/files/upload`),
+/// A streamed upload (ADR-38-3): a `PUT` to `/api/files/upload`, `/api/files/edit` (a save, which
+/// may hold a whole file) or `/api/attachments` (a picture for an agent), or to any of them on
+/// another machine (`/api/machines/<id>/api/files/upload`),
 /// or a transfer's `PUT` of file data (`/api/files/transfer/part`, `/api/files/transfer/file`;
 /// PRD-39 sends those straight to the machine over its data link, never forwarded), or the text of
 /// an html preview (`/api/files/view-text`, this core's only: so is the token it is for), with
@@ -86,12 +88,13 @@ pub fn is_upload_request(method: &Method, path: &str, headers: &HeaderMap) -> bo
         path.strip_prefix("/api/machines/")
             .and_then(|after| after.split_once('/'))
             .is_some_and(|(id, rest)| {
-                let paths = [UPLOAD_PATH, EDIT_PATH];
+                let paths = [UPLOAD_PATH, EDIT_PATH, PICTURE_UPLOAD_PATH];
                 !id.is_empty() && paths.iter().any(|p| p.strip_prefix('/') == Some(rest))
             })
     };
     let transfer = path == TRANSFER_PART_PATH || path == TRANSFER_FILE_PATH;
-    let own = [UPLOAD_PATH, EDIT_PATH, VIEW_TEXT_PATH].contains(&path) || transfer;
+    let paths = [UPLOAD_PATH, EDIT_PATH, PICTURE_UPLOAD_PATH, VIEW_TEXT_PATH];
+    let own = paths.contains(&path) || transfer;
     method == Method::PUT && marked && (own || forwarded())
 }
 
@@ -425,6 +428,25 @@ mod tests {
             (
                 Method::PUT,
                 "/api/machines/m1/api/files/edit/x",
+                Some("1"),
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+            (Method::PUT, "/api/attachments", Some("1"), None),
+            (
+                Method::PUT,
+                "/api/machines/m1/api/attachments",
+                Some("1"),
+                None,
+            ),
+            (
+                Method::PUT,
+                "/api/attachments",
+                None,
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+            (
+                Method::PUT,
+                "/api/attachments/x",
                 Some("1"),
                 Some("UNSUPPORTED_MEDIA_TYPE"),
             ),

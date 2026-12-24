@@ -1,5 +1,5 @@
-//! Drops what is older than 30 days: the pictures, and the files in the drafts folders. Runs
-//! when the core starts and every 6 hours after.
+//! Drops what is older than 30 days: the pictures, the files in the drafts folders, and the
+//! pictures the user sent to agents (`attachments`). Runs when the core starts and every 6 hours after.
 
 use std::collections::HashSet;
 use std::fs;
@@ -9,6 +9,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use super::{DRAFTS_DIR, KEEP_MS, oldest_kept};
 use crate::agent_mcp::AgentMcp;
+use crate::attachments;
 use crate::clock::Clock;
 use crate::log::Log;
 use crate::server::Db;
@@ -19,7 +20,8 @@ const EVERY: Duration = Duration::from_secs(6 * 3600);
 /// One cleanup at `clock.now()`: deletes the expired pictures, then in each
 /// `<data>/drafts/<session>/` every file and symbolic link not changed for 30 days (a link
 /// itself, never what it points to; folders below it stay). A drafts folder that is then empty,
-/// had not changed for 30 days before and whose session is not in `active` goes too.
+/// had not changed for 30 days before and whose session is not in `active` goes too. Then the
+/// files in `<data>/attachments/` not used for 30 days.
 pub(crate) async fn cleanup_once(
     db: &Db,
     clock: &dyn Clock,
@@ -32,11 +34,15 @@ pub(crate) async fn cleanup_once(
         .await
         .map_err(|e| format!("Could not delete the old pictures: {e}"))?;
     let drafts = data_dir.join(DRAFTS_DIR);
+    let sent = data_dir.join(attachments::DIR);
     let active = active.clone();
     let cutoff = now - KEEP_MS / 1000;
-    tokio::task::spawn_blocking(move || clean_drafts(&drafts, cutoff, &active))
-        .await
-        .map_err(|e| format!("Could not clean the drafts folders: {e}"))
+    tokio::task::spawn_blocking(move || {
+        clean_drafts(&drafts, cutoff, &active);
+        drop_old_files(&sent, cutoff);
+    })
+    .await
+    .map_err(|e| format!("Could not clean the drafts and attachments folders: {e}"))
 }
 
 /// Runs [`cleanup_once`] every 6 hours, the first time 6 hours from now, for the sessions not

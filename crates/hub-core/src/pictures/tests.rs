@@ -645,3 +645,31 @@ async fn cleanup_drops_old_drafts() {
         assert!(outside.join("keep.txt").is_file());
     }
 }
+
+#[tokio::test]
+async fn cleanup_drops_the_sent_pictures_not_used_for_30_days() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    let db = Db::new(store::open(&data).unwrap());
+    let clock = ManualClock::new(NOW);
+    let file = |name: &str, mtime: i64| {
+        let p = data.join("attachments").join(name);
+        write(&p, "x");
+        set_mtime(&p, mtime);
+        p
+    };
+    let old = file("old.png", NOW - 30 * DAY - 1);
+    let left_over = file("0123.part", NOW - 31 * DAY);
+    let kept = file("kept.png", NOW - 30 * DAY);
+    let new = file("new.png", NOW - DAY);
+
+    super::cleanup_once(&db, &clock, &data, &Default::default())
+        .await
+        .unwrap();
+
+    assert!(!old.exists());
+    assert!(!left_over.exists());
+    assert!(kept.is_file());
+    assert!(new.is_file());
+}
