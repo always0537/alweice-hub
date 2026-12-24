@@ -1622,7 +1622,7 @@ async fn live_interrupt_replies_like_the_sdk() {
             json!({"subtype": "initialize",
                    "hooks": {"Stop": [{"matcher": null, "hookCallbackIds": ["hook_0"]}]}}),
             json!({"subtype": "get_context_usage"}),
-            json!({"subtype": "interrupt", "cancel_queued": true})
+            json!({"subtype": "interrupt"})
         ]
     );
 
@@ -5143,4 +5143,24 @@ async fn live_stop_after_delivering() {
         player.marks().await,
         ["turn_ended:Interrupted", "dropped:p1:None"]
     );
+}
+
+#[tokio::test]
+async fn live_interrupt_cancels_only_with_unread() {
+    let plain = json!({"subtype": "interrupt"});
+    let cancels = json!({"subtype": "interrupt", "cancel_queued": true});
+
+    let mut player = Player::new();
+    player.live.prompt("go.").await.unwrap();
+    player.add("one", "A").await;
+    player.stop("stop").await;
+    assert_eq!(requests_until(&player, &cancels).await, [cancels]);
+
+    // Given, but read by then.
+    let mut player = Player::new();
+    player.live.prompt("go.").await.unwrap();
+    player.add("one", "A").await;
+    player.read(&lifecycle("A", "started"));
+    player.stop("stop").await;
+    assert_eq!(requests_until(&player, &plain).await, [plain]);
 }

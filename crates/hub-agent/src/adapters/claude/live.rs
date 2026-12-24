@@ -978,12 +978,20 @@ impl LiveSession for ClaudeLive {
     /// (`control_cancel_request`), which closes them (K128).
     ///
     /// ported from claude-agent-sdk 0.2.205 _internal/query.py Query.interrupt (the request;
-    /// the wait for its answer is the caller's). Where it differs: `cancel_queued`, which the
-    /// SDK does not send, makes Claude Code give up the prompts it has not read too, or it would
-    /// go on with them right after the Stop. It names each in a `cancelled` `command_lifecycle`
-    /// and in the answer's `cancelled` (Claude Code 2.1.356, recorded).
+    /// the wait for its answer is the caller's). Where it differs: with prompts unread it adds
+    /// `cancel_queued`, which the SDK does not send. It makes Claude Code give them up too, or it
+    /// would go on with them right after the Stop; it names each in a `cancelled`
+    /// `command_lifecycle` and in the answer's `cancelled` (Claude Code 2.1.356, recorded).
+    ///
+    /// Only then, because it also drops the notices of finished background work that Claude Code
+    /// has not read yet, and the agent never hears of that work. A plain interrupt keeps them.
+    /// With prompts unread they are lost: a known limit, from the protocol text inside Claude
+    /// Code 2.1.356, never recorded.
     async fn interrupt(&mut self) -> Result<Reply, DriverError> {
-        let request = json!({"subtype": "interrupt", "cancel_queued": true});
+        let mut request = json!({"subtype": "interrupt"});
+        if !self.unread.is_empty() {
+            request["cancel_queued"] = json!(true);
+        }
         let reply = self.send_pending(request, Pending::Interrupt).await?;
         if self.in_turn {
             self.interrupted = true;
