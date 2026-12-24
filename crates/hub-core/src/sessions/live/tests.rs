@@ -259,6 +259,7 @@ async fn create_starts_and_sends_the_first_prompt() {
             ScriptCall::Prompt {
                 agent_session_id: AS.into(),
                 text: text.into(),
+                pictures: Vec::new(),
             },
         ]
     );
@@ -287,8 +288,8 @@ async fn create_without_a_first_message() {
     };
     assert_eq!(prompts(fx.driver.calls()), 0, "only started, nothing sent");
     let id = fx.create(&sessions, "").await;
-    sessions.prompt(&id, "First real\nmore").await.unwrap();
-    sessions.prompt(&id, "Second").await.unwrap();
+    sessions.prompt(&id, "First real\nmore", &[]).await.unwrap();
+    sessions.prompt(&id, "Second", &[]).await.unwrap();
     let titles: Vec<String> = fx
         .rows()
         .into_iter()
@@ -444,7 +445,8 @@ async fn live_events_fold_into_items() {
             Item::User {
                 text: "Fix".into(),
                 sent: true,
-                mid_turn: false
+                mid_turn: false,
+                pictures: Vec::new(),
             },
             Item::Assistant {
                 text: "Hello".into(),
@@ -494,7 +496,10 @@ async fn agent_exit_drops_and_cancels_then_ends() {
     let mut sub = subscribe(&sessions).await;
     let id = fx.create(&sessions, "go").await;
     until_kind(&mut sub, "session.request").await;
-    assert_eq!(sessions.prompt(&id, "more").await, Ok("p2".to_string()));
+    assert_eq!(
+        sessions.prompt(&id, "more", &[]).await,
+        Ok("p2".to_string())
+    );
     let events = without_patches(until_ended(&mut sub, &id).await);
     let tail: Vec<&Value> = events
         .iter()
@@ -515,7 +520,7 @@ async fn agent_exit_drops_and_cancels_then_ends() {
     assert_eq!(views[0].state, SessionState::Ended);
     assert_eq!(views[0].exit_reason.as_deref(), Some("exit code 1: boom"));
     assert_eq!(
-        sessions.prompt(&id, "again").await,
+        sessions.prompt(&id, "again", &[]).await,
         Err(SessionError::SessionEnded)
     );
 
@@ -612,7 +617,10 @@ async fn prompts_queue_behind_the_running_turn() {
     let id = fx.create(&sessions, "one").await;
     until_kind(&mut sub, "session.turn_started").await;
 
-    assert_eq!(sessions.prompt(&id, "  two  ").await, Ok("p2".to_string()));
+    assert_eq!(
+        sessions.prompt(&id, "  two  ", &[]).await,
+        Ok("p2".to_string())
+    );
     let now = ready_now(&mut sub).await;
     assert_eq!(kinds(&now), ["session.prompt_queued"]);
     assert_eq!(now[0]["data"], json!({"queueId": "p2", "text": "  two  "}));
@@ -642,15 +650,15 @@ async fn prompts_queue_behind_the_running_turn() {
     assert_eq!(prompts_sent(&fx), ["one"]);
 
     assert_eq!(
-        sessions.prompt(&id, "   ").await,
+        sessions.prompt(&id, "   ", &[]).await,
         Err(SessionError::EmptyPrompt)
     );
     assert_eq!(
-        sessions.prompt("nope", "hi").await,
+        sessions.prompt("nope", "hi", &[]).await,
         Err(SessionError::SessionNotFound)
     );
     assert_eq!(
-        sessions.prompt("01A", "hi").await,
+        sessions.prompt("01A", "hi", &[]).await,
         Err(SessionError::SessionEnded)
     );
 }
@@ -674,9 +682,15 @@ async fn interrupt_drops_the_queue_and_keeps_the_session() {
     let interrupts = |fx: &Fixture| count_calls(fx, |c| matches!(c, ScriptCall::Interrupt { .. }));
     assert_eq!(interrupts(&fx), 0);
 
-    sessions.prompt(&id, "long").await.unwrap();
-    assert_eq!(sessions.prompt(&id, "three").await, Ok("p3".to_string()));
-    assert_eq!(sessions.prompt(&id, "four").await, Ok("p4".to_string()));
+    sessions.prompt(&id, "long", &[]).await.unwrap();
+    assert_eq!(
+        sessions.prompt(&id, "three", &[]).await,
+        Ok("p3".to_string())
+    );
+    assert_eq!(
+        sessions.prompt(&id, "four", &[]).await,
+        Ok("p4".to_string())
+    );
     until(&mut sub, "session.prompt_queued", |e| {
         e["data"]["queueId"] == "p4"
     })
@@ -711,12 +725,14 @@ async fn interrupt_drops_the_queue_and_keeps_the_session() {
             &Item::User {
                 text: "three".into(),
                 sent: false,
-                mid_turn: false
+                mid_turn: false,
+                pictures: Vec::new(),
             },
             &Item::User {
                 text: "four".into(),
                 sent: false,
-                mid_turn: false
+                mid_turn: false,
+                pictures: Vec::new(),
             }
         ]
     );
@@ -724,7 +740,10 @@ async fn interrupt_drops_the_queue_and_keeps_the_session() {
         text: "Interrupted.".into(),
     }));
     // The session goes on.
-    assert_eq!(sessions.prompt(&id, "again").await, Ok("p5".to_string()));
+    assert_eq!(
+        sessions.prompt(&id, "again", &[]).await,
+        Ok("p5".to_string())
+    );
     until_kind(&mut sub, "session.user_message").await;
 
     assert_eq!(
@@ -753,7 +772,7 @@ async fn interrupt_reports_agent_errors() {
     let sessions = fx.open();
     let mut sub = subscribe(&sessions).await;
     let id = fx.create(&sessions, "one").await;
-    sessions.prompt(&id, "two").await.unwrap();
+    sessions.prompt(&id, "two", &[]).await.unwrap();
     assert_eq!(
         sessions.interrupt(&id).await,
         Err(SessionError::AgentError("busy".into()))
@@ -777,7 +796,10 @@ async fn interrupt_reports_agent_errors() {
         tokio::spawn(async move { sessions.interrupt(&id).await })
     };
     tokio::task::yield_now().await;
-    assert_eq!(sessions.prompt(&id, "three").await, Ok("p3".to_string()));
+    assert_eq!(
+        sessions.prompt(&id, "three", &[]).await,
+        Ok("p3".to_string())
+    );
     until_kind(&mut sub, "session.prompt_queued").await;
     let view = sessions.items(&id).await.unwrap();
     assert_eq!(view.queued.len(), 2);
@@ -1026,7 +1048,7 @@ async fn check_switch(key: &str, unknown: SessionError, name: &str, event: &str,
     tokio::task::yield_now().await;
     let prompting = {
         let (sessions, id) = (sessions.clone(), id.clone());
-        tokio::spawn(async move { sessions.prompt(&id, "two").await })
+        tokio::spawn(async move { sessions.prompt(&id, "two", &[]).await })
     };
     assert_eq!(prompting.await.unwrap(), Ok("p2".to_string()));
     let events = until_kind(&mut sub, "session.prompt_queued").await;
@@ -1243,7 +1265,10 @@ async fn prompts_wait_for_the_start() {
     };
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(starts(&fx), 1);
-    assert_eq!(sessions.prompt("01A", "more").await, Ok("p1".to_string()));
+    assert_eq!(
+        sessions.prompt("01A", "more", &[]).await,
+        Ok("p1".to_string())
+    );
     assert_eq!(
         resuming.await.unwrap().unwrap().state,
         SessionState::Running
@@ -1966,7 +1991,8 @@ async fn thinking_is_forwarded_and_kept_live() {
             Item::User {
                 text: "Fix".into(),
                 sent: true,
-                mid_turn: false
+                mid_turn: false,
+                pictures: Vec::new(),
             },
             Item::Thinking {
                 text: "Let me \n\ncheck.".into(),
@@ -2019,7 +2045,7 @@ async fn usage_is_kept_and_forwarded() {
     assert_eq!(view.usage, None);
     assert_eq!(serde_json::to_value(&view).unwrap()["usage"], Value::Null);
 
-    sessions.prompt(&id, "one").await.unwrap();
+    sessions.prompt(&id, "one", &[]).await.unwrap();
     let events = until_kind(&mut sub, "session.usage").await;
     let forwarded = events.last().unwrap();
     assert_eq!(forwarded["session"], id.as_str());
@@ -2032,7 +2058,7 @@ async fn usage_is_kept_and_forwarded() {
     until_kind(&mut sub, "session.turn_ended").await;
 
     // A report of 0 is kept as it is.
-    sessions.prompt(&id, "two").await.unwrap();
+    sessions.prompt(&id, "two", &[]).await.unwrap();
     until_kind(&mut sub, "session.usage").await;
     let view = sessions.items(&id).await.unwrap();
     assert_eq!(
@@ -2075,7 +2101,7 @@ async fn quota_is_not_forwarded() {
     let id = fx.create(&sessions, "Fix").await;
     until_kind(&mut sub, "session.turn_ended").await;
 
-    sessions.prompt(&id, "one").await.unwrap();
+    sessions.prompt(&id, "one", &[]).await.unwrap();
     let events = until_kind(&mut sub, "session.turn_ended").await;
     let kinds = kinds(&events);
     assert!(!kinds.contains(&"session.quota"), "{kinds:?}");
@@ -2188,7 +2214,7 @@ async fn background_goes_out_as_session_state() {
     check_state_keys(&events);
 
     // In the order the agent gave, in `session.state` and in the list.
-    sessions.prompt(&id, "two").await.unwrap();
+    sessions.prompt(&id, "two", &[]).await.unwrap();
     let events = until(&mut sub, "session.state", |e| {
         e["data"]["background"]
             .as_array()
@@ -2340,7 +2366,7 @@ async fn reply_arrived_leaves_the_turn_and_the_queue() {
     })
     .await;
     // A turn still runs: a prompt goes into it, a command waits for its end.
-    sessions.prompt(&id, "later").await.unwrap();
+    sessions.prompt(&id, "later", &[]).await.unwrap();
     sessions.command(&id, compact(None)).await.unwrap();
     let during = until_kind(&mut sub, "session.turn_ended").await;
     assert_eq!(
@@ -2401,7 +2427,7 @@ async fn a_turn_the_agent_starts_takes_queue_and_stop() {
     );
 
     // A prompt goes into it, and is not read yet.
-    sessions.prompt(&id, "later").await.unwrap();
+    sessions.prompt(&id, "later", &[]).await.unwrap();
     let queued = until_kind(&mut sub, "session.prompt_queued").await;
     assert!(
         queued.iter().all(|e| e["type"] != "session.user_message"),
@@ -2582,7 +2608,10 @@ async fn commands_run_like_prompts() {
     let mut sub = subscribe(&sessions).await;
     let id = fx.create(&sessions, "slow").await;
     until_kind(&mut sub, "session.turn_started").await;
-    assert_eq!(sessions.prompt(&id, "before").await, Ok("p2".to_string()));
+    assert_eq!(
+        sessions.prompt(&id, "before", &[]).await,
+        Ok("p2".to_string())
+    );
     assert_eq!(
         sessions.command(&id, compact(None)).await,
         Ok("p3".to_string())
@@ -2596,7 +2625,10 @@ async fn commands_run_like_prompts() {
         now[1]["data"],
         json!({"queueId": "p3", "text": "/compact", "command": {"name": "compact"}})
     );
-    assert_eq!(sessions.prompt(&id, "after").await, Ok("p4".to_string()));
+    assert_eq!(
+        sessions.prompt(&id, "after", &[]).await,
+        Ok("p4".to_string())
+    );
     let view = sessions.items(&id).await.unwrap();
     assert_eq!(
         serde_json::to_value(&view.queued).unwrap(),
@@ -2660,7 +2692,7 @@ async fn one_compaction_at_a_time() {
     assert_eq!(sessions.command(&id, compact(Some("again"))).await, pending);
     assert!(ready_now(&mut sub).await.is_empty(), "nothing goes out");
     // The number was not taken.
-    assert_eq!(sessions.prompt(&id, "hi").await, Ok("p3".to_string()));
+    assert_eq!(sessions.prompt(&id, "hi", &[]).await, Ok("p3".to_string()));
     assert_eq!(sessions.command(&id, compact(None)).await, pending);
     // Once that turn ended (the prompt was read in it), it goes again.
     until(&mut sub, "session.user_message", |e| {
@@ -2675,7 +2707,10 @@ async fn one_compaction_at_a_time() {
     until_kind(&mut sub, "session.turn_ended").await;
 
     // Queued behind a turn.
-    assert_eq!(sessions.prompt(&id, "slow").await, Ok("p5".to_string()));
+    assert_eq!(
+        sessions.prompt(&id, "slow", &[]).await,
+        Ok("p5".to_string())
+    );
     assert_eq!(
         sessions.command(&id, compact(None)).await,
         Ok("p6".to_string())
@@ -2757,7 +2792,7 @@ async fn commands_do_not_title_a_session() {
     until_kind(&mut sub, "session.turn_ended").await;
     until_kind(&mut sub, "session.updated").await;
     assert_eq!(listed(sessions.list().await.unwrap().0, &id).title, "");
-    sessions.prompt(&id, "hello").await.unwrap();
+    sessions.prompt(&id, "hello", &[]).await.unwrap();
     assert_eq!(listed(sessions.list().await.unwrap().0, &id).title, "hello");
 }
 
@@ -2786,7 +2821,7 @@ async fn commands_count_as_sent() {
 
     // Queued: not yet.
     fx.clock.advance(60);
-    sessions.prompt(&id, "slow").await.unwrap();
+    sessions.prompt(&id, "slow", &[]).await.unwrap();
     fx.clock.advance(60);
     assert_eq!(
         sessions.command(&id, compact(None)).await,
@@ -2821,8 +2856,11 @@ async fn dropped_commands_leave_no_not_sent() {
     until_kind(&mut sub, "session.turn_ended").await;
 
     // Stopped.
-    sessions.prompt(&id, "long").await.unwrap();
-    assert_eq!(sessions.prompt(&id, "three").await, Ok("p3".to_string()));
+    sessions.prompt(&id, "long", &[]).await.unwrap();
+    assert_eq!(
+        sessions.prompt(&id, "three", &[]).await,
+        Ok("p3".to_string())
+    );
     assert_eq!(
         sessions.command(&id, compact(None)).await,
         Ok("p4".to_string())
@@ -2848,7 +2886,8 @@ async fn dropped_commands_leave_no_not_sent() {
     assert!(view.items.contains(&Item::User {
         text: "three".into(),
         sent: false,
-        mid_turn: false
+        mid_turn: false,
+        pictures: Vec::new(),
     }));
     assert!(
         view.items
@@ -3032,12 +3071,18 @@ async fn queued_commands_can_be_cancelled() {
     let mut sub = subscribe(&sessions).await;
     let id = fx.create(&sessions, "slow").await;
     until_kind(&mut sub, "session.turn_started").await;
-    assert_eq!(sessions.prompt(&id, "before").await, Ok("p2".to_string()));
+    assert_eq!(
+        sessions.prompt(&id, "before", &[]).await,
+        Ok("p2".to_string())
+    );
     assert_eq!(
         sessions.command(&id, compact(None)).await,
         Ok("p3".to_string())
     );
-    assert_eq!(sessions.prompt(&id, "after").await, Ok("p4".to_string()));
+    assert_eq!(
+        sessions.prompt(&id, "after", &[]).await,
+        Ok("p4".to_string())
+    );
     until(&mut sub, "session.prompt_queued", |e| {
         e["data"]["queueId"] == "p4"
     })
@@ -3267,7 +3312,7 @@ async fn stop_task_reports_agent_errors() {
         tokio::spawn(async move { sessions.stop_task(&id, "a").await })
     };
     tokio::task::yield_now().await;
-    assert_eq!(sessions.prompt(&id, "two").await, Ok("p2".to_string()));
+    assert_eq!(sessions.prompt(&id, "two", &[]).await, Ok("p2".to_string()));
     until(&mut sub, "session.turn_ended", |e| {
         e["session"] == id.as_str()
     })
@@ -3533,7 +3578,7 @@ async fn end_if_empty_ends_an_untouched_session() {
     assert!(is_ending(&sessions, &id));
     assert_eq!(closes(&fx), 1);
     assert_eq!(
-        sessions.prompt(&id, "late").await,
+        sessions.prompt(&id, "late", &[]).await,
         Err(SessionError::SessionEnded)
     );
     until_ended(&mut sub, &id).await;
@@ -3557,7 +3602,7 @@ async fn end_if_empty_leaves_the_others() {
     until_kind(&mut sub, "session.text").await;
     assert!(!end_if_empty(&sessions, &content).await);
     assert!(!is_ending(&sessions, &content));
-    assert_eq!(sessions.prompt(&content, "go").await, Ok("p1".into()));
+    assert_eq!(sessions.prompt(&content, "go", &[]).await, Ok("p1".into()));
 
     // Resumed, with a history and with an empty one (a record the agent could not read).
     fx.add_row("01A", &fx.ok, S1, "old", START);
@@ -3569,7 +3614,7 @@ async fn end_if_empty_leaves_the_others() {
         sessions.resume(id, None).await.unwrap();
         assert!(!end_if_empty(&sessions, id).await, "{id}");
         assert!(!is_ending(&sessions, id));
-        assert_eq!(sessions.prompt(id, "go").await, Ok("p1".into()));
+        assert_eq!(sessions.prompt(id, "go", &[]).await, Ok("p1".into()));
     }
 
     // A turn the agent started, with no content yet.
@@ -3587,7 +3632,7 @@ async fn end_if_empty_leaves_the_others() {
     script["live"]["addPrompts"] = json!([{"read": "never"}]);
     fx.write_script(script);
     let before = prompts_sent(&fx);
-    assert_eq!(sessions.prompt(&turn, "unread").await, Ok("p1".into()));
+    assert_eq!(sessions.prompt(&turn, "unread", &[]).await, Ok("p1".into()));
     assert_eq!(prompts_sent(&fx), before);
     assert!(!end_if_empty(&sessions, &turn).await);
     assert!(!is_ending(&sessions, &turn));
@@ -3912,6 +3957,7 @@ async fn user_items(sessions: &Sessions, id: &str) -> Vec<(String, bool, bool)> 
                 text,
                 sent,
                 mid_turn,
+                ..
             } => Some((text, sent, mid_turn)),
             _ => None,
         })
@@ -3943,7 +3989,10 @@ async fn prompts_go_to_the_agent_while_it_works() {
     let id = fx.create(&sessions, "go").await;
     let mut events = until_kind(&mut sub, "session.turn_started").await;
 
-    assert_eq!(sessions.prompt(&id, "Use plan B").await, Ok("p2".into()));
+    assert_eq!(
+        sessions.prompt(&id, "Use plan B", &[]).await,
+        Ok("p2".into())
+    );
     assert_eq!(prompts_added(&fx), pairs(&[("p2", "Use plan B")]));
     let now = ready_now(&mut sub).await;
     assert_eq!(kinds(&now), ["session.prompt_queued"]);
@@ -3987,7 +4036,7 @@ async fn prompts_keep_their_order() {
     let id = fx.create(&sessions, "go").await;
     until_kind(&mut sub, "session.turn_started").await;
     for text in ["a", "b", "c"] {
-        sessions.prompt(&id, text).await.unwrap();
+        sessions.prompt(&id, text, &[]).await.unwrap();
     }
     assert_eq!(
         prompts_added(&fx),
@@ -4014,11 +4063,11 @@ async fn a_prompt_between_turns_is_added() {
     let mut sub = subscribe(&sessions).await;
     let id = fx.create(&sessions, "go").await;
     until_kind(&mut sub, "session.turn_started").await;
-    sessions.prompt(&id, "two").await.unwrap();
+    sessions.prompt(&id, "two", &[]).await.unwrap();
     until_idle(&mut sub).await;
     assert!(!sessions.items(&id).await.unwrap().turn_running);
 
-    sessions.prompt(&id, "three").await.unwrap();
+    sessions.prompt(&id, "three", &[]).await.unwrap();
     assert_eq!(prompts_sent(&fx), ["go"]);
     assert_eq!(prompts_added(&fx), pairs(&[("p2", "two"), ("p3", "three")]));
     let events = without_state(until_idle(&mut sub).await);
@@ -4050,7 +4099,7 @@ async fn a_queued_command_waits_for_the_unread() {
     let id = fx.create(&sessions, "go").await;
     until_kind(&mut sub, "session.turn_started").await;
     sessions.command(&id, compact(None)).await.unwrap();
-    sessions.prompt(&id, "after").await.unwrap();
+    sessions.prompt(&id, "after", &[]).await.unwrap();
     assert_eq!(
         prompts_added(&fx),
         pairs(&[("p3", "after")]),
@@ -4094,7 +4143,7 @@ async fn a_queued_command_waits_for_the_unread() {
     fx.write_script(live(json!({"agentSessionId": null}), rest));
     let id = fx.create(&sessions, "go").await;
     until_kind(&mut sub, "session.turn_started").await;
-    sessions.prompt(&id, "lost").await.unwrap();
+    sessions.prompt(&id, "lost", &[]).await.unwrap();
     sessions.command(&id, compact(None)).await.unwrap();
     until_idle(&mut sub).await;
     assert_eq!(commands_run(&fx).len(), 1, "only the one before");
@@ -4137,7 +4186,7 @@ async fn refused_prompts_are_not_sent() {
     until_kind(&mut sub, "session.turn_started").await;
 
     assert_eq!(
-        sessions.prompt(&id, "now").await,
+        sessions.prompt(&id, "now", &[]).await,
         Err(SessionError::AgentRejected("no".into()))
     );
     let now = ready_now(&mut sub).await;
@@ -4148,7 +4197,7 @@ async fn refused_prompts_are_not_sent() {
     assert_eq!(now[1]["data"], json!({"queueId": "p2"}));
     assert_eq!(queued_json(&sessions, &id).await, json!([]));
 
-    assert_eq!(sessions.prompt(&id, "later").await, Ok("p3".into()));
+    assert_eq!(sessions.prompt(&id, "later", &[]).await, Ok("p3".into()));
     let events = without_state(until_idle(&mut sub).await);
     assert_eq!(
         kinds(&events),
@@ -4196,7 +4245,7 @@ async fn stop_and_the_unread() {
         fx.write_script(live(json!({"agentSessionId": null}), rest));
         let id = fx.create(&sessions, "go").await;
         until_kind(&mut sub, "session.turn_started").await;
-        sessions.prompt(&id, "more").await.unwrap();
+        sessions.prompt(&id, "more", &[]).await.unwrap();
         sessions.command(&id, compact(None)).await.unwrap();
         ready_now(&mut sub).await;
 
@@ -4258,7 +4307,7 @@ async fn a_prompt_sent_while_stopping() {
         let id = fx.create(&sessions, "go").await;
         until_kind(&mut sub, "session.turn_started").await;
         assert_eq!(sessions.interrupt(&id).await, Ok(()));
-        sessions.prompt(&id, "wait").await.unwrap();
+        sessions.prompt(&id, "wait", &[]).await.unwrap();
         let events = without_state(until_idle(&mut sub).await);
         if read {
             assert_eq!(
@@ -4301,13 +4350,13 @@ async fn stop_between_turns_takes_the_unread_back() {
     let mut sub = subscribe(&sessions).await;
     let id = fx.create(&sessions, "go").await;
     until_kind(&mut sub, "session.turn_started").await;
-    sessions.prompt(&id, "two").await.unwrap();
+    sessions.prompt(&id, "two", &[]).await.unwrap();
     until_idle(&mut sub).await;
     assert_eq!(sessions.interrupt(&id).await, Ok(()));
     let events = until_kind(&mut sub, "session.prompt_dropped").await;
     assert_eq!(kinds(&events), ["session.prompt_dropped"]);
     assert!(!sessions.items(&id).await.unwrap().turn_running);
-    sessions.prompt(&id, "three").await.unwrap();
+    sessions.prompt(&id, "three", &[]).await.unwrap();
     assert_eq!(prompts_sent(&fx), ["go", "three"]);
 }
 
@@ -4324,7 +4373,7 @@ async fn deferred_prompts_come_before_the_next() {
     let mut sub = subscribe(&sessions).await;
     let id = fx.create(&sessions, "go").await;
     until_kind(&mut sub, "session.turn_started").await;
-    sessions.prompt(&id, "more").await.unwrap();
+    sessions.prompt(&id, "more", &[]).await.unwrap();
     assert_eq!(sessions.interrupt(&id).await, Ok(()));
     let events = without_state(until_idle(&mut sub).await);
     assert_eq!(
@@ -4353,7 +4402,7 @@ async fn deferred_prompts_come_before_the_next() {
         [&json!({"queueId": "p3", "text": "/compact"})]
     );
 
-    sessions.prompt(&id, "next").await.unwrap();
+    sessions.prompt(&id, "next", &[]).await.unwrap();
     assert_eq!(prompts_sent(&fx), ["go", "next"]);
     let events = without_state(until_idle(&mut sub).await);
     assert_eq!(
@@ -4410,13 +4459,17 @@ impl LiveSession for Fed {
         self.events.recv().await
     }
 
-    async fn prompt(&mut self, text: &str) -> Result<(), DriverError> {
-        self.note(format!("prompt {text}"));
+    async fn prompt(&mut self, prompt: &hub_agent::session::Prompt) -> Result<(), DriverError> {
+        self.note(format!("prompt {}", prompt.text));
         Ok(())
     }
 
-    async fn add_prompt(&mut self, prompt_id: &str, text: &str) -> Result<(), DriverError> {
-        self.note(format!("add {prompt_id} {text}"));
+    async fn add_prompt(
+        &mut self,
+        prompt_id: &str,
+        prompt: &hub_agent::session::Prompt,
+    ) -> Result<(), DriverError> {
+        self.note(format!("add {prompt_id} {}", prompt.text));
         Ok(())
     }
 
@@ -4541,7 +4594,7 @@ async fn deferred_prompts_outlive_a_failed_turn() {
     let id = fx.create(&sessions, "go").await;
     feed.put("turn_started", json!({}));
     until_kind(&mut sub, "session.turn_started").await;
-    sessions.prompt(&id, "one").await.unwrap();
+    sessions.prompt(&id, "one", &[]).await.unwrap();
     let error = json!({"reason": "error", "message": "boom"});
     feed.put("turn_ended", error.clone());
     until_idle(&mut sub).await;
@@ -4559,7 +4612,7 @@ async fn deferred_prompts_outlive_a_failed_turn() {
     until_idle(&mut sub).await;
 
     // The next one: held back while the turn runs, in `queued` all the while.
-    sessions.prompt(&id, "two").await.unwrap();
+    sessions.prompt(&id, "two", &[]).await.unwrap();
     assert_eq!(feed.calls().last().unwrap(), "prompt two");
     feed.put("turn_started", json!({}));
     let events = until_kind(&mut sub, "session.turn_started").await;
@@ -4588,10 +4641,10 @@ async fn deferred_prompts_outlive_a_failed_turn() {
     );
 
     // Read at last, before the one that went with it and one added since.
-    sessions.prompt(&id, "three").await.unwrap();
+    sessions.prompt(&id, "three", &[]).await.unwrap();
     feed.put("turn_started", json!({}));
     until_kind(&mut sub, "session.turn_started").await;
-    sessions.prompt(&id, "four").await.unwrap();
+    sessions.prompt(&id, "four", &[]).await.unwrap();
     feed.put("prompt_taken", json!({"promptId": "p2", "midTurn": false}));
     feed.put("prompt_taken", json!({"promptId": "p6", "midTurn": true}));
     feed.put("turn_ended", json!({"reason": "done"}));
@@ -4617,17 +4670,17 @@ async fn the_end_drops_the_unread() {
         feed.put("turn_started", json!({}));
         until_kind(&mut sub, "session.turn_started").await;
         // One that the agent cannot take back at a Stop, one at the end, one it never got.
-        sessions.prompt(&id, "stopped").await.unwrap();
+        sessions.prompt(&id, "stopped", &[]).await.unwrap();
         sessions.interrupt(&id).await.unwrap();
         feed.put("prompt_deferred", json!({"promptId": "p2"}));
         feed.put("turn_ended", json!({"reason": "interrupted"}));
         until_idle(&mut sub).await;
-        sessions.prompt(&id, "next").await.unwrap();
+        sessions.prompt(&id, "next", &[]).await.unwrap();
         feed.put("turn_started", json!({}));
         until_kind(&mut sub, "session.turn_started").await;
-        sessions.prompt(&id, "ending").await.unwrap();
+        sessions.prompt(&id, "ending", &[]).await.unwrap();
         sessions.command(&id, compact(None)).await.unwrap();
-        sessions.prompt(&id, "unread").await.unwrap();
+        sessions.prompt(&id, "unread", &[]).await.unwrap();
         ready_now(&mut sub).await;
         if by_user {
             sessions.end(&id).await.unwrap();
@@ -4679,7 +4732,7 @@ async fn a_prompt_leaves_the_request_open() {
         e["data"]["state"] == "waiting"
     })
     .await;
-    sessions.prompt(&id, "by the way").await.unwrap();
+    sessions.prompt(&id, "by the way", &[]).await.unwrap();
     assert_eq!(prompts_added(&fx), pairs(&[("p2", "by the way")]));
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(kinds(&ready_now(&mut sub).await), ["session.prompt_queued"]);
@@ -4708,7 +4761,7 @@ async fn end_if_empty_counts_the_unread() {
     let id = fx.create(&sessions, "").await;
     feed.put("turn_started", json!({}));
     until_kind(&mut sub, "session.turn_started").await;
-    sessions.prompt(&id, "more").await.unwrap();
+    sessions.prompt(&id, "more", &[]).await.unwrap();
     feed.put("turn_ended", json!({"reason": "done"}));
     until_idle(&mut sub).await;
     assert!(!end_if_empty(&sessions, &id).await, "unread");
@@ -4752,7 +4805,7 @@ async fn with_unread(
     let id = fx.create(sessions, "go").await;
     until_kind(sub, "session.turn_started").await;
     for text in texts {
-        sessions.prompt(&id, text).await.unwrap();
+        sessions.prompt(&id, text, &[]).await.unwrap();
     }
     ready_now(sub).await;
     id
@@ -4960,7 +5013,7 @@ async fn send_now_with_nothing_unread() {
     let id = with_unread(&fx, &sessions, &mut sub, script, &[]).await;
     assert_eq!(sessions.send_now(&id).await, Ok(()));
     // A deferred prompt is not unread.
-    sessions.prompt(&id, "a").await.unwrap();
+    sessions.prompt(&id, "a", &[]).await.unwrap();
     sessions.interrupt(&id).await.unwrap();
     let mut events = until_idle(&mut sub).await;
     assert_eq!(data_of(&events, "session.prompt_deferred").len(), 1);
@@ -5013,7 +5066,7 @@ async fn fed_sending(
     let id = fx.create(&sessions, "go").await;
     feed.put("turn_started", json!({}));
     until_kind(&mut sub, "session.turn_started").await;
-    sessions.prompt(&id, "a").await.unwrap();
+    sessions.prompt(&id, "a", &[]).await.unwrap();
     let pressed = spawn_send_now(&sessions, &id);
     until_sending(&mut sub, true).await;
     (sessions, feed, sub, id, pressed)
@@ -5023,7 +5076,7 @@ async fn fed_sending(
 async fn send_now_does_not_wait_for_later_prompts() {
     let fx = Fixture::new();
     let (sessions, feed, mut sub, id, pressed) = fed_sending(&fx).await;
-    sessions.prompt(&id, "b").await.unwrap();
+    sessions.prompt(&id, "b", &[]).await.unwrap();
     feed.put("prompt_taken", json!({"promptId": "p2", "midTurn": true}));
     assert_eq!(pressed.await.unwrap(), Ok(()));
     until_sending(&mut sub, false).await;
@@ -5105,7 +5158,7 @@ async fn send_now_refusals() {
     until(&mut sub, "session.updated", |e| e["session"] == id.as_str()).await;
     sessions.command(&id, compact(None)).await.unwrap();
     until_kind(&mut sub, "session.compact_started").await;
-    sessions.prompt(&id, "a").await.unwrap();
+    sessions.prompt(&id, "a", &[]).await.unwrap();
     assert_eq!(sessions.send_now(&id).await, Err(SessionError::Compacting));
     assert!(send_nows(&fx).is_empty());
     assert!(data_of(&ready_now(&mut sub).await, "session.send_now").is_empty());
@@ -5128,7 +5181,7 @@ async fn send_now_after_a_compaction_cut_short() {
     feed.put("turn_started", json!({}));
     feed.put("compact_started", json!({"trigger": "auto"}));
     until_kind(&mut sub, "session.compact_started").await;
-    sessions.prompt(&id, "a").await.unwrap();
+    sessions.prompt(&id, "a", &[]).await.unwrap();
     assert_eq!(sessions.send_now(&id).await, Err(SessionError::Compacting));
     feed.put("turn_ended", json!({"reason": "done"}));
     until_idle(&mut sub).await;
@@ -5163,4 +5216,206 @@ async fn send_now_and_the_end() {
             Err(SessionError::SessionEnded)
         );
     }
+}
+
+/// Keeps a picture, as an upload does, whose id is `n` (two hex digits) 32 times.
+fn keep_picture(fx: &Fixture, n: &str) -> String {
+    let id = format!("{}.png", n.repeat(32));
+    let dir = fx.data.join("attachments");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(&id), "abc").unwrap();
+    id
+}
+
+/// What the agent gets of `typed` with the pictures `ids`.
+fn as_sent(fx: &Fixture, typed: &str, ids: &[&String]) -> String {
+    let paths: Vec<_> = ids
+        .iter()
+        .map(|id| fx.data.join("attachments").join(id))
+        .collect();
+    hub_agent::session::with_pictures(typed, &paths)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_prompt_with_pictures() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({}), json!({})));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "").await;
+    let (a, b) = (keep_picture(&fx, "0a"), keep_picture(&fx, "0b"));
+    let path = fx.data.join("attachments").join(&a);
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(20 * 86_400);
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(long_ago).unwrap();
+    drop(file);
+
+    // Only pictures: they give the title, and white space around them is nothing.
+    let sent = sessions.prompt(&id, " \n", std::slice::from_ref(&a)).await;
+    assert_eq!(sent, Ok("p1".into()));
+    let mut events = until_idle(&mut sub).await;
+    events.extend(until_idle(&mut sub).await);
+    assert_eq!(
+        data_of(&events, "session.prompt_queued"),
+        [&json!({"queueId": "p1", "text": "", "pictures": [a]})]
+    );
+    assert_eq!(
+        data_of(&events, "session.user_message"),
+        [&json!({"queueId": "p1", "text": "", "pictures": [a]})]
+    );
+    let view = sessions.items(&id).await.unwrap();
+    assert_eq!(view.session.title, "Picture");
+    let touched = std::fs::metadata(&path).unwrap().modified().unwrap();
+    assert!(touched > long_ago + Duration::from_secs(86_400));
+
+    let both = [b.clone(), a.clone()];
+    sessions.prompt(&id, "Compare\nthem", &both).await.unwrap();
+    let events = until_idle(&mut sub).await;
+    assert_eq!(
+        data_of(&events, "session.user_message"),
+        [&json!({"queueId": "p2", "text": "Compare\nthem", "pictures": both})]
+    );
+    let view = sessions.items(&id).await.unwrap();
+    assert_eq!(view.session.title, "Picture");
+    let users: Vec<Value> = items_json(&view)
+        .into_iter()
+        .filter(|item| item["type"] == "user")
+        .collect();
+    assert_eq!(
+        users,
+        [
+            json!({"type": "user", "text": "", "pictures": [a]}),
+            json!({"type": "user", "text": "Compare\nthem", "pictures": both}),
+        ]
+    );
+    let to_agent: Vec<Value> = fx
+        .driver
+        .calls()
+        .iter()
+        .map(|call| serde_json::to_value(call).unwrap())
+        .filter(|call| call["call"] == "prompt")
+        .map(|call| json!([call["text"], call["pictures"]]))
+        .collect();
+    let picture = json!({"mediaType": "image/png", "base64Len": 4});
+    assert_eq!(
+        to_agent,
+        [
+            json!([as_sent(&fx, "", &[&a]), [picture]]),
+            json!([as_sent(&fx, "Compare\nthem", &[&b, &a]), [picture, picture]]),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_prompt_with_wrong_pictures_is_refused() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({}), json!({})));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "").await;
+    ready_now(&mut sub).await;
+    let kept: Vec<String> = ["01", "02", "03", "04", "05", "06"]
+        .iter()
+        .map(|n| keep_picture(&fx, n))
+        .collect();
+    let gone = format!("{}.png", "0f".repeat(32));
+    let one = kept[0].clone();
+    for (pictures, error) in [
+        (kept.clone(), SessionError::BadPictures),
+        (vec![one.clone(), one.clone()], SessionError::BadPictures),
+        (
+            vec![one.clone(), "../hub.db".to_string()],
+            SessionError::BadPictures,
+        ),
+        (vec![String::new()], SessionError::BadPictures),
+        (vec![one, gone], SessionError::PictureGone),
+    ] {
+        let refused = sessions.prompt(&id, "hi", &pictures).await;
+        assert_eq!(refused, Err(error), "{pictures:?}");
+    }
+    assert_eq!(
+        sessions.prompt(&id, " ", &[]).await,
+        Err(SessionError::EmptyPrompt)
+    );
+    assert_eq!(kinds(&ready_now(&mut sub).await), Vec::<&str>::new());
+    assert!(prompts_sent(&fx).is_empty());
+    assert_eq!(queued_json(&sessions, &id).await, json!([]));
+    assert_eq!(
+        sessions.prompt(&id, "five", &kept[..5]).await,
+        Ok("p1".into())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn pictures_stay_with_a_prompt_the_agent_has_not_read() {
+    let fx = Fixture::new();
+    let mut script = live(json!({}), on_prompt(json!([delay(1000)])));
+    script["live"]["addPrompts"] = json!([{"match": "now", "steps": []}, {"read": "never"}]);
+    fx.write_script(script.clone());
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    until_kind(&mut sub, "session.turn_started").await;
+    let picture = keep_picture(&fx, "0a");
+    let pictures = std::slice::from_ref(&picture);
+
+    // Queued, then not sent.
+    sessions.prompt(&id, "later", pictures).await.unwrap();
+    assert_eq!(
+        prompts_added(&fx),
+        pairs(&[("p2", as_sent(&fx, "later", &[&picture]).as_str())])
+    );
+    assert_eq!(
+        queued_json(&sessions, &id).await,
+        json!([{"queueId": "p2", "text": "later", "pictures": pictures}])
+    );
+    sessions.interrupt(&id).await.unwrap();
+    until_idle(&mut sub).await;
+    let users = async || -> Vec<Value> {
+        items_json(&sessions.items(&id).await.unwrap())
+            .into_iter()
+            .filter(|item| item["type"] == "user")
+            .collect()
+    };
+    assert_eq!(
+        users().await[1..],
+        [json!({"type": "user", "text": "later", "sent": false, "pictures": pictures})]
+    );
+
+    // Read in the middle of a turn.
+    sessions.prompt(&id, "go on", &[]).await.unwrap();
+    until_kind(&mut sub, "session.turn_started").await;
+    sessions.prompt(&id, "now", pictures).await.unwrap();
+    let events = until_kind(&mut sub, "session.user_message").await;
+    assert_eq!(
+        events.last().unwrap()["data"],
+        json!({"queueId": "p4", "text": "now", "midTurn": true, "pictures": pictures})
+    );
+    assert_eq!(
+        users().await[3..],
+        [json!({"type": "user", "text": "now", "midTurn": true, "pictures": pictures})]
+    );
+
+    // Deferred, then read with the next one.
+    script["live"]["interrupt"] = json!({"unread": "defer"});
+    fx.write_script(script);
+    sessions.prompt(&id, "deferred", pictures).await.unwrap();
+    sessions.interrupt(&id).await.unwrap();
+    until_idle(&mut sub).await;
+    assert_eq!(
+        queued_json(&sessions, &id).await,
+        json!([{"queueId": "p5", "text": "deferred", "pictures": pictures, "deferred": true}])
+    );
+    sessions.prompt(&id, "next", &[]).await.unwrap();
+    let events = until(&mut sub, "session.user_message", |e| {
+        e["data"]["queueId"] == "p6"
+    })
+    .await;
+    assert_eq!(
+        data_of(&events, "session.user_message"),
+        [
+            &json!({"queueId": "p5", "text": "deferred", "pictures": pictures}),
+            &json!({"queueId": "p6", "text": "next"}),
+        ]
+    );
 }

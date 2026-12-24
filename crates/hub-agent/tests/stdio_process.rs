@@ -347,3 +347,59 @@ async fn next_line_or_exit_sees_the_exit_past_a_grandchild() {
         "grandchild {grandchild} still runs"
     );
 }
+
+/// A process that copies its stdin to its stdout as it comes: while nobody reads its output, it
+/// takes in no more input.
+#[cfg(windows)]
+fn copies_stdin() -> Command {
+    let script = "[Console]::OpenStandardInput().CopyTo([Console]::OpenStandardOutput())";
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+    cmd
+}
+
+#[cfg(unix)]
+fn copies_stdin() -> Command {
+    Command::new("cat")
+}
+
+/// A line as long as one with five pictures of the most bytes a picture may have.
+fn long_line() -> serde_json::Value {
+    json!({"pictures": "x".repeat(25_000_000)})
+}
+
+#[tokio::test]
+async fn a_long_line_gets_through_while_the_output_comes_back() {
+    let mut proc = StdioProcess::spawn(copies_stdin()).unwrap();
+    let long = long_line();
+    let both = async {
+        proc.send_line(&long).await.unwrap();
+        proc.send_line(&json!({"n": 2})).await.unwrap();
+        assert!(line(proc.next_line_or_exit().await) == long);
+        assert_eq!(line(proc.next_line_or_exit().await), json!({"n": 2}));
+    };
+    tokio::time::timeout(WAIT, both).await.expect("within WAIT");
+}
+
+#[tokio::test]
+async fn a_long_line_is_finished_after_its_send_was_cancelled() {
+    let long = long_line();
+    // By the next read, and by the next send.
+    for send_next in [false, true] {
+        let mut proc = StdioProcess::spawn(copies_stdin()).unwrap();
+        proc.send_line(&json!({"n": 1})).await.unwrap();
+        assert_eq!(line(proc.next_line_or_exit().await), json!({"n": 1}));
+        let cancelled = tokio::time::timeout(Duration::from_millis(1), proc.send_line(&long)).await;
+        assert!(cancelled.is_err(), "sent within a millisecond");
+        let rest = async {
+            if send_next {
+                proc.send_line(&json!({"n": 2})).await.unwrap();
+            }
+            assert!(line(proc.next_line_or_exit().await) == long);
+            if send_next {
+                assert_eq!(line(proc.next_line_or_exit().await), json!({"n": 2}));
+            }
+        };
+        tokio::time::timeout(WAIT, rest).await.expect("within WAIT");
+    }
+}

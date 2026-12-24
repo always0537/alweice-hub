@@ -15,8 +15,8 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use hub_agent::registry::{self, Record};
 use hub_agent::session::{
-    AgentCtx, BackgroundItem, Choice, DriverError, ExistingSession, HubCommand, Item, Request,
-    SessionDriver, UNSUPPORTED, valid_session_id,
+    AgentCtx, BackgroundItem, Choice, DriverError, ExistingSession, HubCommand, Item, MAX_PICTURES,
+    Request, SessionDriver, UNSUPPORTED, valid_session_id,
 };
 use hub_agent::{AgentEnv, AgentError, Status, adapters};
 use rusqlite::Connection;
@@ -152,13 +152,17 @@ pub struct Resumable {
 /// A prompt the agent has not read yet, or a Hub command (PRD-21) waiting for the turn before
 /// it to end. JSON: `{"queueId":"p2","text":"…"}`; a command also names itself:
 /// `{"queueId":"p7","text":"/compact keep x","command":{"name":"compact"}}`; a deferred prompt
-/// says so: `{"queueId":"p2","text":"…","deferred":true}`.
+/// says so: `{"queueId":"p2","text":"…","deferred":true}`; a prompt with pictures names them:
+/// `{"queueId":"p2","text":"…","pictures":["9f86….png"]}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Queued {
     pub queue_id: String,
     /// As typed; for a command, as the user would type it (`/compact keep x`).
     pub text: String,
+    /// The ids of its pictures; no `pictures` key when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<String>,
     /// The Hub command it is; `None` for a prompt, which has no `command` key.
     #[serde(
         skip_serializing_if = "Option::is_none",
@@ -259,6 +263,10 @@ pub enum SessionError {
     ShuttingDown,
     /// A prompt with nothing but white space.
     EmptyPrompt,
+    /// More pictures than a prompt may have, one twice, or an id that is none.
+    BadPictures,
+    /// A picture of a prompt is not kept any more.
+    PictureGone,
     /// The agent's CLI could not be started; holds the reason ([`driver_reason`], or
     /// [`TIMEOUT_REASON`]).
     AgentStartFailed(String),
@@ -310,6 +318,8 @@ impl SessionError {
             SessionError::UnknownMode => "UNKNOWN_MODE",
             SessionError::ShuttingDown => "SHUTTING_DOWN",
             SessionError::EmptyPrompt => "EMPTY_PROMPT",
+            SessionError::BadPictures => "BAD_REQUEST",
+            SessionError::PictureGone => "PICTURE_GONE",
             SessionError::AgentStartFailed(_) => "AGENT_START_FAILED",
             SessionError::AgentRejected(_) => "AGENT_REJECTED",
             SessionError::AgentError(_) => "AGENT_ERROR",
@@ -342,7 +352,8 @@ impl SessionError {
             | SessionError::NotCancellable
             | SessionError::TaskNotStoppable
             | SessionError::SendNowUnsupported
-            | SessionError::Compacting => StatusCode::CONFLICT,
+            | SessionError::Compacting
+            | SessionError::PictureGone => StatusCode::CONFLICT,
             SessionError::CwdNotAbsolute(_)
             | SessionError::CwdNotFound(_)
             | SessionError::BadSessionId
@@ -350,6 +361,7 @@ impl SessionError {
             | SessionError::UnknownModel
             | SessionError::UnknownMode
             | SessionError::EmptyPrompt
+            | SessionError::BadPictures
             | SessionError::UnknownCommand => StatusCode::BAD_REQUEST,
             SessionError::ListFailed(_)
             | SessionError::AgentStartFailed(_)
@@ -386,6 +398,13 @@ impl fmt::Display for SessionError {
             SessionError::UnknownMode => f.write_str("Unknown mode."),
             SessionError::ShuttingDown => f.write_str("Alweice Hub is shutting down."),
             SessionError::EmptyPrompt => f.write_str("Type a message first."),
+            SessionError::BadPictures => {
+                write!(
+                    f,
+                    "\"pictures\" must be at most {MAX_PICTURES} different picture ids."
+                )
+            }
+            SessionError::PictureGone => f.write_str("A picture is no longer there. Add it again."),
             SessionError::RequestNotFound => f.write_str("Request not found."),
             SessionError::UnknownCommand => f.write_str("Unknown command."),
             SessionError::NotQueued => f.write_str("Not in the queue."),
@@ -449,6 +468,8 @@ pub struct Sessions {
     agent_mcp: Option<Arc<AgentMcp>>,
     /// Where the notices go (`notices.rs`); `None` gives none.
     notices: Option<tokio::sync::mpsc::UnboundedSender<Notice>>,
+    /// Where the pictures of the prompts are.
+    attachments: PathBuf,
     /// The names being written back to the agents (`rename.rs`).
     write_backs: Arc<Mutex<rename::WriteBacks>>,
 }
@@ -461,6 +482,7 @@ impl Sessions {
         env: Option<AgentEnv>,
         driver_override: Option<Arc<dyn SessionDriver>>,
         git: Option<PathBuf>,
+        attachments: PathBuf,
     ) -> Sessions {
         let bus = Arc::new(Bus::new());
         let to = bus.clone();
@@ -487,6 +509,7 @@ impl Sessions {
             marks: Arc::default(),
             agent_mcp: None,
             notices: None,
+            attachments,
             write_backs: Arc::default(),
         }
     }

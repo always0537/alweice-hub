@@ -1102,3 +1102,59 @@ fn cancel_a_queued_command() {
     assert_error(&r, 409, "SESSION_ENDED", "This session has ended.");
     assert!(commands_logged(&c, as_id).is_empty());
 }
+
+#[test]
+fn prompt_with_a_picture() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    let session = create(&c, &agent, "hi");
+    let id = id_of(&session);
+    let prompts = path(&id, "prompts");
+    let bearer = c.bearer();
+    let r = c.req(
+        "PUT",
+        "/api/attachments",
+        &[("Authorization", &bearer), ("X-Alweice-Upload", "1")],
+        Some("GIF89a"),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    let picture = r.json()["id"].clone();
+
+    let body = json!({"text": "", "pictures": [picture]}).to_string();
+    let r = send(&c, "POST", &prompts, Some(&body));
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(r.json(), json!({"queueId": "p2"}));
+    wait_until("the picture in the conversation", || {
+        let items = get(&c, &path(&id, "items")).json()["items"].clone();
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| *item == json!({"type": "user", "text": "", "pictures": [picture]}))
+    });
+
+    for (pictures, status, code, message) in [
+        (
+            json!("x"),
+            400,
+            "BAD_REQUEST",
+            "\"pictures\" must be a list of strings.",
+        ),
+        (
+            json!(["x.png"]),
+            400,
+            "BAD_REQUEST",
+            "\"pictures\" must be at most 5 different picture ids.",
+        ),
+        (
+            json!([format!("{}.png", "0".repeat(64))]),
+            409,
+            "PICTURE_GONE",
+            "A picture is no longer there. Add it again.",
+        ),
+    ] {
+        let body = json!({"text": "hi", "pictures": pictures}).to_string();
+        let r = send(&c, "POST", &prompts, Some(&body));
+        assert_error(&r, status, code, message);
+    }
+}

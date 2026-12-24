@@ -60,7 +60,7 @@ async fn eventually(what: &str, check: impl Fn() -> bool) {
 /// tells the service of the turn's end last.
 async fn run_turn(sessions: &Sessions, id: &str) {
     let before = sessions.quotas().turn_ends().len();
-    sessions.prompt(id, "go").await.unwrap();
+    sessions.prompt(id, "go", &[]).await.unwrap();
     eventually("the turn's end", || {
         sessions.quotas().turn_ends().len() > before
     })
@@ -454,7 +454,7 @@ async fn reads_do_not_override_newer_turn_windows() {
 
     sessions.quotas().read_now(&ok, Trigger::Turn);
     eventually("the read to start", || double.calls().len() == 1).await;
-    sessions.prompt(&id, "one").await.unwrap();
+    sessions.prompt(&id, "one", &[]).await.unwrap();
     let sent = next_quota(&mut sub).await;
     assert_eq!(sent["quota"]["groups"][0]["windows"][0]["usedBp"], 4200);
     double.release();

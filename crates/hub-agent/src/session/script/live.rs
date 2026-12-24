@@ -9,13 +9,14 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::{
-    LiveScript, OnInterrupt, OptionalReply, ReadAt, Recorder, ReplyKind, ScriptCall, ScriptStep,
-    SwitchScript, add_prompt_rule, append_to_log, first_command_match, first_match, stop_task_rule,
+    LiveScript, OnInterrupt, OptionalReply, ReadAt, Recorder, ReplyKind, ScriptCall, ScriptPicture,
+    ScriptStep, SwitchScript, add_prompt_rule, append_to_log, first_command_match, first_match,
+    stop_task_rule,
 };
 use crate::session::command::text_of;
 use crate::session::{
-    Answer, DriverError, ExistingSession, HubCommand, ListReply, LiveSession, Reply, Request,
-    RequestOutcome, SessionEvent, Trigger, TurnEnd,
+    Answer, DriverError, ExistingSession, HubCommand, ListReply, LiveSession, Prompt, Reply,
+    Request, RequestOutcome, SessionEvent, Trigger, TurnEnd,
 };
 
 type ReplySender = oneshot::Sender<Result<(), DriverError>>;
@@ -653,18 +654,19 @@ impl LiveSession for ScriptLive {
         }
     }
 
-    async fn prompt(&mut self, text: &str) -> Result<(), DriverError> {
+    async fn prompt(&mut self, prompt: &Prompt) -> Result<(), DriverError> {
         if self.ended {
             return Err(DriverError::Exited);
         }
         let script = self.command(ScriptCall::Prompt {
             agent_session_id: self.id(),
-            text: text.to_string(),
+            text: prompt.text.clone(),
+            pictures: ScriptPicture::all_of(prompt),
         })?;
         self.steps
             .push_back(Step::Event(SessionEvent::TurnStarted {}));
         self.steps.push_back(Step::ReadDeferred);
-        match first_match(script.prompts, text) {
+        match first_match(script.prompts, &prompt.text) {
             Some(steps) => self.push_steps(steps),
             None => self
                 .steps
@@ -673,16 +675,17 @@ impl LiveSession for ScriptLive {
         Ok(())
     }
 
-    async fn add_prompt(&mut self, prompt_id: &str, text: &str) -> Result<(), DriverError> {
+    async fn add_prompt(&mut self, prompt_id: &str, prompt: &Prompt) -> Result<(), DriverError> {
         if self.ended {
             return Err(DriverError::Exited);
         }
         let script = self.command(ScriptCall::AddPrompt {
             agent_session_id: self.id(),
             prompt_id: prompt_id.to_string(),
-            text: text.to_string(),
+            text: prompt.text.clone(),
+            pictures: ScriptPicture::all_of(prompt),
         })?;
-        let rule = add_prompt_rule(script.add_prompts, text);
+        let rule = add_prompt_rule(script.add_prompts, &prompt.text);
         if let Some(error) = &rule.error {
             return Err(error.to_driver_error());
         }

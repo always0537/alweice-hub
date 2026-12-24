@@ -13,8 +13,8 @@
 //! of the sign-ins there.
 //!
 //! A request's body is read whole so it can be sent again with a new token, except an upload
-//! (`PUT files/upload`, ADR-38-3) and a save (`PUT files/edit`): they may be large, so they are
-//! passed on as they come, with their `Content-Length`, and sent once only ([`send_upload`]).
+//! (`PUT files/upload`, ADR-38-3), a save (`PUT files/edit`) and a picture for an agent
+//! (`PUT attachments`): they may be large, so they are passed on as they come, with their `Content-Length`, and sent once only ([`send_upload`]).
 //!
 //! Every answer that is not the remote's own comes with this core's error body and never as
 //! `502` or `504` (a proxy in front of this core replaces their body) or a bare 5xx (the web app
@@ -43,7 +43,7 @@ use crate::lock;
 use crate::server::{AppState, BODY_LIMIT};
 
 /// The `<rest>` of each request streamed when it is a `PUT` ([`send_upload`]).
-const STREAMED: [&str; 2] = ["files/upload", "files/edit"];
+const STREAMED: [&str; 3] = ["files/upload", "files/edit", "attachments"];
 
 #[cfg(test)]
 mod tests;

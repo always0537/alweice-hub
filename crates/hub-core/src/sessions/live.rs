@@ -3,7 +3,8 @@
 //! here only finds the actor, or starts one, and hands it commands. What runs is known only in
 //! memory: after a restart every session is ended.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 use std::time::Duration;
@@ -11,7 +12,7 @@ use std::time::Duration;
 use hub_agent::AgentEnv;
 use hub_agent::session::{
     AgentCtx, AgentMcpSpec, Answer, BackgroundItem, ExistingSession, HubCommand, LiveSession,
-    StartSpec, UNSUPPORTED,
+    MAX_PICTURES, Prompt, StartSpec, UNSUPPORTED, picture_media_type, with_pictures,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -19,9 +20,10 @@ use tokio::time::Instant;
 use super::actor::{self, Command, Snapshot};
 use super::{
     DRIVER_TIMEOUT, SessionError, SessionState, SessionView, Sessions, TIMEOUT_REASON, db,
-    driver_reason,
+    driver_reason, off_db,
 };
 use crate::agent_mcp::LaunchTicket;
+use crate::attachments;
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -408,6 +410,8 @@ impl Sessions {
         let (reply, answer) = oneshot::channel();
         let prompt = Command::Prompt {
             text: text.to_string(),
+            pictures: Vec::new(),
+            prompt: Prompt::from(text),
             reply,
         };
         // A refused prompt is dropped by the actor (`session.prompt_dropped`); the session itself
@@ -478,14 +482,63 @@ impl Sessions {
 }
 
 impl Sessions {
-    /// Hands a prompt to a running session's agent, as typed, also while a turn runs; answers
-    /// its queue id (`p<n>`), without waiting for the agent to read it.
-    pub async fn prompt(&self, id: &str, text: &str) -> Result<String, SessionError> {
-        if text.trim().is_empty() {
+    /// Hands a prompt to a running session's agent, as typed, with the `pictures` of these ids,
+    /// also while a turn runs; answers its queue id (`p<n>`), without waiting for the agent to
+    /// read it. With pictures the text may be empty.
+    pub async fn prompt(
+        &self,
+        id: &str,
+        text: &str,
+        pictures: &[String],
+    ) -> Result<String, SessionError> {
+        let is_blank = text.trim().is_empty();
+        if is_blank && pictures.is_empty() {
             return Err(SessionError::EmptyPrompt);
         }
-        let text = text.to_string();
-        self.ask(id, |reply| Command::Prompt { text, reply }).await
+        // Blank text beside pictures would show as an empty message.
+        let text = if is_blank { "" } else { text }.to_string();
+        let prompt = self.with_attachments(&text, pictures).await?;
+        let pictures = pictures.to_vec();
+        self.ask(id, |reply| Command::Prompt {
+            text,
+            pictures,
+            prompt,
+            reply,
+        })
+        .await
+    }
+
+    /// `text` as the agent gets it, with the `pictures` of these ids.
+    async fn with_attachments(
+        &self,
+        text: &str,
+        pictures: &[String],
+    ) -> Result<Prompt, SessionError> {
+        if pictures.is_empty() {
+            return Ok(Prompt::from(text));
+        }
+        let different: HashSet<&String> = pictures.iter().collect();
+        if pictures.len() > MAX_PICTURES
+            || different.len() < pictures.len()
+            || pictures.iter().any(|id| picture_media_type(id).is_none())
+        {
+            return Err(SessionError::BadPictures);
+        }
+        let (dir, ids) = (self.attachments.clone(), pictures.to_vec());
+        let read = move || {
+            ids.iter()
+                .map(|id| attachments::read(&dir, id))
+                .collect::<io::Result<Vec<_>>>()
+        };
+        let read = off_db(read).await?.map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => SessionError::PictureGone,
+            _ => SessionError::Internal(format!("reading a picture failed: {e}")),
+        })?;
+        let (paths, pictures): (Vec<PathBuf>, _) = read.into_iter().unzip();
+        Ok(Prompt {
+            text: with_pictures(text, &paths),
+            pictures,
+        })
     }
 
     /// Queues a Hub command in a running session (PRD-21, ADR-21-1); answers its queue id

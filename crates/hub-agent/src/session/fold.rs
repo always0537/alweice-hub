@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
-use super::{CompactionState, Item, RequestKind, SessionEvent, ToolPicture, TurnEnd};
+use super::{
+    CompactionState, Item, RequestKind, SessionEvent, ToolPicture, TurnEnd, split_pictures,
+};
 
 /// The items of a conversation, built one event at a time:
 /// - `text` is added to the last item when that is the assistant's with the same message id,
@@ -29,7 +31,8 @@ use super::{CompactionState, Item, RequestKind, SessionEvent, ToolPicture, TurnE
 /// - the other events (`ready`, `history`, `turn_started`, `model_changed`, `mode_changed`,
 ///   `usage`, `quota`, `background`, `reply_arrived`, `title`, `prompt_taken`, `prompt_dropped`,
 ///   `prompt_deferred`, `exited`) add nothing;
-/// - [`Folder::push_user`] and [`Folder::push_mid_turn_user`] add a user item.
+/// - [`Folder::push_user`], [`Folder::push_mid_turn_user`] and [`Folder::push_prompt`] add a user
+///   item.
 #[derive(Debug, Clone, Default)]
 pub struct Folder {
     items: Vec<Item>,
@@ -226,22 +229,28 @@ impl Folder {
     }
 
     /// Adds one user item for each call, never joined to the one before: joining the pieces of
-    /// one message is the caller's job. `sent` is `false` for a prompt that never reached the
-    /// agent.
+    /// one message is the caller's job. `text` is as the agent got it: the lines of its pictures
+    /// become the item's `pictures` ([`split_pictures`]). `sent` is `false` for a prompt that never
+    /// reached the agent.
     pub fn push_user(&mut self, text: &str, sent: bool) {
-        self.items.push(Item::User {
-            text: text.to_string(),
-            sent,
-            mid_turn: false,
-        });
+        let (typed, pictures) = split_pictures(text);
+        self.push_prompt(typed, pictures, sent, false);
     }
 
     /// As [`push_user`](Self::push_user), for a prompt the agent read while a turn ran.
     pub fn push_mid_turn_user(&mut self, text: &str) {
+        let (typed, pictures) = split_pictures(text);
+        self.push_prompt(typed, pictures, true, true);
+    }
+
+    /// As [`push_user`](Self::push_user), for a prompt whose text as `typed` and pictures (their
+    /// ids) are known.
+    pub fn push_prompt(&mut self, typed: &str, pictures: Vec<String>, sent: bool, mid_turn: bool) {
         self.items.push(Item::User {
-            text: text.to_string(),
-            sent: true,
-            mid_turn: true,
+            text: typed.to_string(),
+            sent,
+            mid_turn,
+            pictures,
         });
     }
 

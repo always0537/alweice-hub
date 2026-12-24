@@ -232,15 +232,20 @@ struct Asked {
     len: u64,
 }
 
-/// Exactly one `X-Alweice-Upload: 1` and `Content-Type: application/octet-stream`, or
-/// `400 BAD_REQUEST`.
-pub(crate) fn check_upload_headers(headers: &HeaderMap) -> Result<(), ApiError> {
+/// Exactly one `X-Alweice-Upload: 1`, or `400 BAD_REQUEST`.
+pub(crate) fn check_upload_mark(headers: &HeaderMap) -> Result<(), ApiError> {
     let mut marks = headers.get_all(UPLOAD_HEADER).iter();
     if !matches!((marks.next(), marks.next()), (Some(v), None) if v.as_bytes() == b"1") {
         return Err(ApiError::bad_request(
             "An upload needs X-Alweice-Upload: 1.",
         ));
     }
+    Ok(())
+}
+
+/// [`check_upload_mark`] and `Content-Type: application/octet-stream`, or `400 BAD_REQUEST`.
+pub(crate) fn check_upload_headers(headers: &HeaderMap) -> Result<(), ApiError> {
+    check_upload_mark(headers)?;
     let octets = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())

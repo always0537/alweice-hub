@@ -874,6 +874,12 @@ fn a_connected_machine_lists_the_features_of_its_core() {
     let m1 = listed(&a, "m1").unwrap();
     assert_eq!(
         m1["features"],
-        json!(["files", "files-manage", "files-transfer", "files-edit"])
+        json!([
+            "files",
+            "files-manage",
+            "files-transfer",
+            "files-edit",
+            "send-pictures"
+        ])
     );
 }

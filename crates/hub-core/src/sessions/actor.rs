@@ -22,7 +22,7 @@ use std::time::Duration;
 use hub_agent::session::command::{spec_of, text_of};
 use hub_agent::session::{
     Answer, BackgroundItem, Choice, DriverError, ExistingSession, Folder, HubCommand, Item,
-    LiveSession, Reply, Request, RequestOutcome, SessionEvent, TurnEnd,
+    LiveSession, PICTURE_TITLE, Prompt, Reply, Request, RequestOutcome, SessionEvent, TurnEnd,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -34,9 +34,12 @@ use crate::agent_mcp::LaunchTicket;
 
 /// What a running session is asked to do.
 pub(super) enum Command {
-    /// Hands a prompt to the agent; answers its queue id.
+    /// Hands a prompt to the agent; answers its queue id. `text` as typed and the ids of its
+    /// `pictures` are what the user sees, `prompt` is what the agent gets.
     Prompt {
         text: String,
+        pictures: Vec<String>,
+        prompt: Prompt,
         reply: oneshot::Sender<Result<String, SessionError>>,
     },
     /// Queues a Hub command (PRD-21); answers its queue id.
@@ -634,10 +637,15 @@ impl Actor {
     }
 
     /// A session started without a first message has no title: the first prompt gives it one,
-    /// as a first message would have, unless it was named meanwhile.
+    /// as a first message would have, unless it was named meanwhile. `text` is only empty when the
+    /// prompt is only pictures.
     async fn title_if_untitled(&mut self, text: &str) {
         let (id, now) = (self.id.clone(), self.sessions.clock.now());
-        let title = super::live::title_of(text);
+        let title = if text.is_empty() {
+            PICTURE_TITLE.to_string()
+        } else {
+            super::live::title_of(text)
+        };
         let stored = self
             .sessions
             .with_db(move |conn| db::title_if_untitled(conn, &id, &title, now))
@@ -728,8 +736,13 @@ impl Actor {
                 }
                 let _ = reply.send(empty);
             }
-            Command::Prompt { text, reply } => {
-                let _ = reply.send(self.prompt(text).await);
+            Command::Prompt {
+                text,
+                pictures,
+                prompt,
+                reply,
+            } => {
+                let _ = reply.send(self.prompt(text, pictures, prompt).await);
             }
             Command::Run { cmd, reply } => {
                 let _ = reply.send(self.run_command(cmd).await);
@@ -1157,31 +1170,37 @@ impl Actor {
 
     /// Hands a prompt to the agent: as a new turn, or while a turn runs or another prompt is
     /// unread, with `add_prompt`, so the agent reads them in the order they were sent.
-    async fn prompt(&mut self, text: String) -> Result<String, SessionError> {
+    async fn prompt(
+        &mut self,
+        text: String,
+        pictures: Vec<String>,
+        prompt: Prompt,
+    ) -> Result<String, SessionError> {
         self.prompts += 1;
         let queue_id = format!("p{}", self.prompts);
         self.publish(
             "session.prompt_queued",
-            json!({"queueId": queue_id, "text": text}),
+            with_ids(json!({"queueId": queue_id, "text": text}), &pictures),
         );
         self.title_if_untitled(&text).await;
-        let prompt = Queued {
+        let queued = Queued {
             queue_id: queue_id.clone(),
             text,
+            pictures,
             command: None,
             deferred: false,
         };
         if !self.turn_running && self.unread.is_empty() {
-            return self.send(prompt).await.map(|()| queue_id);
+            return self.send(queued, &prompt).await.map(|()| queue_id);
         }
-        match self.live.add_prompt(&queue_id, &prompt.text).await {
+        match self.live.add_prompt(&queue_id, &prompt).await {
             // Once the CLI has ended, the end drops it.
             Ok(()) | Err(DriverError::Exited) => {
-                self.unread.push(prompt);
+                self.unread.push(queued);
                 Ok(queue_id)
             }
             Err(e) => {
-                self.drop_queued(prompt, None);
+                self.drop_queued(queued, None);
                 Err(self.command_error(e))
             }
         }
@@ -1213,6 +1232,7 @@ impl Actor {
         let queued = Queued {
             queue_id: queue_id.clone(),
             text,
+            pictures: Vec::new(),
             command: Some(cmd),
             deferred: false,
         };
@@ -1220,7 +1240,9 @@ impl Actor {
             self.queue.push_back(queued);
             return Ok(queue_id);
         }
-        self.send(queued).await.map(|()| queue_id)
+        self.send(queued, &Prompt::default())
+            .await
+            .map(|()| queue_id)
     }
 
     /// Takes a queued command off the queue (`session.prompt_dropped`, no item), when its spec
@@ -1259,7 +1281,7 @@ impl Actor {
             let Some(queued) = self.queue.pop_front() else {
                 return;
             };
-            if self.send(queued).await.is_ok() {
+            if self.send(queued, &Prompt::default()).await.is_ok() {
                 return;
             }
         }
@@ -1268,10 +1290,11 @@ impl Actor {
     /// Starts a turn with a prompt, as it was typed, or with a Hub command (`run_command`); either
     /// shows as the user's message once sent, a prompt only after the deferred ones. When the CLI
     /// has ended it is kept (the end drops it); when the agent refuses it, it is dropped now.
-    async fn send(&mut self, queued: Queued) -> Result<(), SessionError> {
+    /// `prompt` is what the agent gets of a prompt; a command has none.
+    async fn send(&mut self, queued: Queued, prompt: &Prompt) -> Result<(), SessionError> {
         let sent = match &queued.command {
             Some(cmd) => self.live.run_command(cmd).await,
-            None => self.live.prompt(&queued.text).await,
+            None => self.live.prompt(prompt).await,
         };
         match sent {
             Ok(()) => {
@@ -1307,17 +1330,17 @@ impl Actor {
 
     /// Shows a prompt or command that reached the agent as the user's message.
     async fn show_sent(&mut self, queued: &Queued, mid_turn: bool) {
-        let mut data = json!({"queueId": queued.queue_id, "text": queued.text});
+        let mut data = with_ids(
+            json!({"queueId": queued.queue_id, "text": queued.text}),
+            &queued.pictures,
+        );
         if mid_turn {
             data["midTurn"] = json!(true);
         }
         self.publish("session.user_message", data);
         self.sessions.sent(&self.id).await;
-        if mid_turn {
-            self.folder.push_mid_turn_user(&queued.text);
-        } else {
-            self.folder.push_user(&queued.text, true);
-        }
+        self.folder
+            .push_prompt(&queued.text, queued.pictures.clone(), true, mid_turn);
     }
 
     /// Drops a prompt or command the agent will not get: `session.prompt_dropped`, and for a
@@ -1329,7 +1352,8 @@ impl Actor {
         }
         self.publish("session.prompt_dropped", data);
         if queued.command.is_none() {
-            self.folder.push_user(&queued.text, false);
+            self.folder
+                .push_prompt(&queued.text, queued.pictures, false, false);
         }
     }
 
@@ -1513,6 +1537,14 @@ fn interrupt_error(err: DriverError) -> SessionError {
         }
         other => SessionError::AgentError(super::driver_reason(&other)),
     }
+}
+
+/// `data` of a prompt's message with the ids of its pictures, when it has any.
+fn with_ids(mut data: Value, pictures: &[String]) -> Value {
+    if !pictures.is_empty() {
+        data["pictures"] = json!(pictures);
+    }
+    data
 }
 
 /// The prompt `queue_id`, taken out of `prompts`.

@@ -36,6 +36,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::agent_mcp::{self, AgentMcp, AgentTool};
 use crate::agents;
+use crate::attachments;
 use crate::auth::{self, LoginLimiter};
 use crate::clock::Clock;
 use crate::config::ProxyOrigin;
@@ -621,6 +622,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(quotas::api::routes())
         .merge(events::routes())
         .merge(pictures::api::routes())
+        .merge(attachments::api::routes())
         .merge(lock::routes())
         .merge(devices::routes())
         .merge(passkey::routes())
@@ -935,6 +937,7 @@ pub async fn serve(
         config.agent_env(),
         config.hooks.session_driver(),
         config.hooks.git(),
+        config.data_dir.join(attachments::DIR),
     )
     // Every start of an agent gets a launch ticket: its key for `/mcp`, and the guide.
     .with_agent_mcp(agent_mcp.clone())

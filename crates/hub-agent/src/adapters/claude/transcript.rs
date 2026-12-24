@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 
 use super::tool_details::{tool_call_event, tool_result_event};
-use crate::session::{Folder, Item, SessionEvent, Trigger};
+use crate::session::{Folder, Item, SessionEvent, Trigger, split_pictures};
 
 /// Whether `c` is whitespace to Python's `str.strip()` and `\s`: Unicode `White_Space` plus the
 /// four separators `\x1c`..`\x1f`, which Python counts and Rust does not.
@@ -684,7 +684,8 @@ fn is_visible_message(entry: &Value) -> bool {
 /// (`is_error` true: failed), with its tool's name from `names` (the calls seen so far) and the
 /// entry's structured result (`toolUseResult`) when it is the only `tool_result` (with more,
 /// whose it is cannot be told: ADR-11-1); the text blocks that are the user's words are one
-/// user item, joined with `\n`. Images and other blocks are not shown.
+/// user item, joined with `\n` (but see [`push_user_texts`]). Images are shown only when the text names them ([`Folder`]);
+/// other blocks are not shown.
 fn push_user_entry(folder: &mut Folder, names: &HashMap<String, String>, entry: &Value) {
     let content = entry.get("message").and_then(|m| m.get("content"));
     let mut texts: Vec<&str> = Vec::new();
@@ -726,8 +727,29 @@ fn push_user_entry(folder: &mut Folder, names: &HashMap<String, String>, entry: 
         .into_iter()
         .filter(|t| !is_skipped_user_text(t))
         .collect();
-    if !kept.is_empty() {
-        folder.push_user(&kept.join("\n"), true);
+    push_user_texts(folder, &kept);
+}
+
+/// Adds the user's words of one entry. Claude Code writes the messages still unread when a turn
+/// ends as one entry, a text block for each, all but the last with a `\n` added. With pictures
+/// they are the messages they were again, as live: the first starts the turn, the others were
+/// read in it. Without, they stay one item, joined with `\n`.
+fn push_user_texts(folder: &mut Folder, texts: &[&str]) {
+    let messages: Vec<&str> = texts
+        .iter()
+        .map(|text| text.strip_suffix('\n').unwrap_or(text))
+        .collect();
+    let has_pictures = |text: &&str| !split_pictures(text).1.is_empty();
+    if messages.iter().any(has_pictures) {
+        for (n, message) in messages.iter().enumerate() {
+            if n == 0 {
+                folder.push_user(message, true);
+            } else {
+                folder.push_mid_turn_user(message);
+            }
+        }
+    } else if !texts.is_empty() {
+        folder.push_user(&texts.join("\n"), true);
     }
 }
 

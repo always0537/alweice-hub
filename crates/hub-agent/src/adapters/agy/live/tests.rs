@@ -15,10 +15,11 @@ use super::super::tests::{
     early_exit_agy, init_rule, plain_items, recorded, slash_drive,
 };
 use super::super::tools::relative_to;
+use crate::adapters::testing::{picture_line, with_two_pictures};
 use crate::session::{
     AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, HubCommand, Item,
-    LiveSession, PictureCall, PictureShown, Request, RequestKind, RequestOption, RequestOutcome,
-    SessionDriver, SessionEvent, StartSpec, ToolDiff, ToolKind, Trigger, TurnEnd,
+    LiveSession, PictureCall, PictureShown, Prompt, Request, RequestKind, RequestOption,
+    RequestOutcome, SessionDriver, SessionEvent, StartSpec, ToolDiff, ToolKind, Trigger, TurnEnd,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -365,6 +366,7 @@ async fn live_resume_replays_history_first() {
                     .to_string(),
                 sent: true,
                 mid_turn: false,
+                pictures: Vec::new(),
             },
             Item::plain_tool(
                 "Get-ChildItem -Force | Select-Object Name, Mode, Length",
@@ -568,7 +570,7 @@ async fn live_unknown_requests_get_method_not_found_in_a_turn() {
     let cli = fake.agy(vec![on("session/prompt", turn_lines)]);
     let mut live = started(&fake).await;
 
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     assert_eq!(
         turn(&mut live).await,
         vec![
@@ -586,7 +588,7 @@ async fn live_prompt_sends_session_prompt() {
     let cli = fake.agy(vec![]);
     let mut live = started(&fake).await;
 
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     let sent = wait_sent(&cli, |line| line["method"] == "session/prompt").await;
     assert_eq!(sent["id"], json!(3));
     assert_eq!(
@@ -600,7 +602,10 @@ async fn live_prompt_sends_session_prompt() {
         live.next_event().await,
         Some(SessionEvent::Exited { .. })
     ));
-    assert_eq!(live.prompt("again").await, Err(DriverError::Exited));
+    assert_eq!(
+        live.prompt(&Prompt::from("again")).await,
+        Err(DriverError::Exited)
+    );
 }
 
 #[tokio::test]
@@ -640,7 +645,7 @@ async fn live_updates_map_to_events() {
     fake.agy(vec![on("session/prompt", turn_lines)]);
     let mut live = started(&fake).await;
 
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     assert_eq!(
         plain_events(turn(&mut live).await),
         vec![
@@ -693,7 +698,7 @@ async fn live_thoughts_map_to_thinking() {
     fake.agy(vec![on("session/prompt", turn_lines)]);
     let mut live = started(&fake).await;
 
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     assert_eq!(
         plain_events(turn(&mut live).await),
         vec![
@@ -746,6 +751,7 @@ async fn live_resume_goes_on_counting() {
                 text: "hi".to_string(),
                 sent: true,
                 mid_turn: false,
+                pictures: Vec::new(),
             },
             Item::Assistant {
                 text: "one".to_string(),
@@ -762,7 +768,7 @@ async fn live_resume_goes_on_counting() {
         Some(SessionEvent::Ready { .. })
     ));
 
-    live.prompt("next").await.unwrap();
+    live.prompt(&Prompt::from("next")).await.unwrap();
     assert_eq!(
         plain_events(turn(&mut live).await),
         vec![
@@ -799,7 +805,7 @@ async fn live_stop_reasons() {
         let fake = Fake::new();
         fake.agy(vec![on("session/prompt", vec![response])]);
         let mut live = started(&fake).await;
-        live.prompt("hi").await.unwrap();
+        live.prompt(&Prompt::from("hi")).await.unwrap();
         assert_eq!(
             turn(&mut live).await,
             vec![SessionEvent::TurnStarted {}, SessionEvent::TurnEnded(end)]
@@ -818,7 +824,7 @@ async fn live_exit_is_the_last_event() {
             ..CliScript::default()
         });
         let mut live = started(&fake).await;
-        live.prompt("hi").await.unwrap();
+        live.prompt(&Prompt::from("hi")).await.unwrap();
         let events = turn(&mut live).await;
         assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
 
@@ -841,7 +847,7 @@ async fn live_next_event_survives_being_cancelled() {
     turn_lines.push(prompt_response(json!({"stopReason": "end_turn"})));
     fake.agy(vec![on("session/prompt", turn_lines)]);
     let mut live = started(&fake).await;
-    live.prompt("go").await.unwrap();
+    live.prompt(&Prompt::from("go")).await.unwrap();
 
     let mut events = Vec::new();
     for _ in 0..20 {
@@ -929,7 +935,7 @@ async fn live_permission_requests() {
     fake.agy(vec![on("session/prompt", asks)]);
     let mut live = started(&fake).await;
 
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
     assert_eq!(live.next_event().await, Some(fixture_request("q1")));
     assert_eq!(live.next_event().await, Some(fixture_request("q2")));
@@ -954,7 +960,7 @@ async fn live_answers_permission_requests() {
         vec![permission_request(&fake, json!(0))],
     )]);
     let mut live = started(&fake).await;
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
     assert_eq!(live.next_event().await, Some(fixture_request("q1")));
 
@@ -995,7 +1001,7 @@ async fn live_answers_take_an_offered_option() {
         vec![permission_request(&fake, json!(0))],
     )]);
     let mut live = started(&fake).await;
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
     assert_eq!(live.next_event().await, Some(fixture_request("q1")));
 
@@ -1030,7 +1036,7 @@ async fn live_interrupt_cancels_requests() {
         on("session/cancel", fake.jsonl("turn_cancelled.jsonl")),
     ]);
     let mut live = started(&fake).await;
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
     assert_eq!(live.next_event().await, Some(fixture_request("q1")));
 
@@ -1214,7 +1220,7 @@ async fn live_lists_during_a_turn() {
 
     // The recording holds the answer to the listing (id 4), so it is asked before any event is
     // read.
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     let mut reply = live.list_existing().await.unwrap().expect("a reply");
     assert_eq!(
         turn(&mut live).await,
@@ -1284,7 +1290,7 @@ async fn live_rename_is_not_supported() {
     let sent_before = recorded(&cli).len();
 
     assert!(matches!(live.rename("New name").await, Ok(None)));
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     let events = turn(&mut live).await;
     assert_eq!(events.first(), Some(&SessionEvent::TurnStarted {}));
     assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
@@ -1349,7 +1355,7 @@ async fn live_agent_mode_and_title_updates() {
     fake.agy(vec![on("session/prompt", turn_lines)]);
     let mut live = started(&fake).await;
 
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     let tool = "call_18229806172836025430";
     assert_eq!(
         plain_events(turn(&mut live).await),
@@ -1432,7 +1438,7 @@ fn plain_events(events: Vec<SessionEvent>) -> Vec<SessionEvent> {
 async fn tool_events_of(fake: &Fake, fixture: &str) -> Vec<SessionEvent> {
     fake.agy(vec![on("session/prompt", fake.jsonl(fixture))]);
     let mut live = started(fake).await;
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     turn(&mut live)
         .await
         .into_iter()
@@ -1773,7 +1779,7 @@ async fn live_usage_updates() {
     fake.agy(vec![on("session/prompt", lines)]);
     let mut live = started(&fake).await;
 
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     assert_eq!(
         turn(&mut live).await,
         vec![
@@ -1957,7 +1963,7 @@ async fn live_daemon_command_is_background() {
     let mut live = started(&fake).await;
     let from = now_ms();
 
-    live.prompt("run a daemon").await.unwrap();
+    live.prompt(&Prompt::from("run a daemon")).await.unwrap();
     let mut events = turn(&mut live).await;
     events.extend(until_usages(&mut live, 1).await);
     let (marks, descriptions) = marks(&events, from, now_ms());
@@ -1996,7 +2002,7 @@ async fn live_schedule_is_background_until_deleted() {
     let from = now_ms();
     let schedule = "call_16896827671335451197";
 
-    live.prompt("make a schedule").await.unwrap();
+    live.prompt(&Prompt::from("make a schedule")).await.unwrap();
     let first = turn(&mut live).await;
     let (first_marks, descriptions) = marks(&first, from, now_ms());
     assert_eq!(
@@ -2015,7 +2021,7 @@ async fn live_schedule_is_background_until_deleted() {
         Vec::<&str>::new()
     );
 
-    live.prompt("delete it").await.unwrap();
+    live.prompt(&Prompt::from("delete it")).await.unwrap();
     let second = turn(&mut live).await;
     let (second_marks, _) = marks(&second, from, now_ms());
     assert_eq!(bg_marks(&second_marks), vec!["bg []"], "{second_marks:?}");
@@ -2031,7 +2037,7 @@ async fn live_timer_counts_within_the_turn() {
     let mut live = started(&fake).await;
     let from = now_ms();
 
-    live.prompt("set a timer").await.unwrap();
+    live.prompt(&Prompt::from("set a timer")).await.unwrap();
     let events = turn(&mut live).await;
     let (marks, descriptions) = marks(&events, from, now_ms());
     let timer = "call_15010989711241521466";
@@ -2059,7 +2065,7 @@ async fn live_timer_leaves_on_stop() {
     let from = now_ms();
     let timer = "call_4099927676238253630";
 
-    live.prompt("set a timer").await.unwrap();
+    live.prompt(&Prompt::from("set a timer")).await.unwrap();
     let mut before = Vec::new();
     loop {
         let event = live.next_event().await.unwrap();
@@ -2097,7 +2103,7 @@ async fn live_plain_commands_and_subagents_are_not_background() {
         let fake = Fake::new();
         fake.agy(vec![on("session/prompt", fake.jsonl(fixture))]);
         let mut live = started(&fake).await;
-        live.prompt("run it").await.unwrap();
+        live.prompt(&Prompt::from("run it")).await.unwrap();
         let events = turn(&mut live).await;
         assert!(
             !events
@@ -2137,7 +2143,7 @@ async fn live_replayed_calls_are_not_background() {
     assert_eq!(live.next_event().await, Some(fixture_ready()));
     no_event(&mut live).await;
 
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     let events = turn(&mut live).await;
     assert_eq!(events.first(), Some(&SessionEvent::TurnStarted {}));
     assert!(
@@ -2171,7 +2177,7 @@ async fn live_reply_after_a_daemon_command() {
     fake.agy(vec![on("session/prompt", fake.jsonl("turn_daemon.jsonl"))]);
     let mut live = started(&fake).await;
 
-    live.prompt("run a daemon").await.unwrap();
+    live.prompt(&Prompt::from("run a daemon")).await.unwrap();
     let mut events = turn(&mut live).await;
     events.extend(until_usages(&mut live, 1).await);
     events.push(next_soon(&mut live).await);
@@ -2208,7 +2214,7 @@ async fn live_reply_on_each_scheduled_tick() {
     ]);
     let mut live = started(&fake).await;
 
-    live.prompt("make a schedule").await.unwrap();
+    live.prompt(&Prompt::from("make a schedule")).await.unwrap();
     let first = turn(&mut live).await;
     assert!(!reply_marks(&first).contains(&"reply".to_string()));
     let mut ticks = until_usages(&mut live, 2).await;
@@ -2218,7 +2224,7 @@ async fn live_reply_on_each_scheduled_tick() {
         ["text \n\ntick", "reply", "text \n\ntick", "reply"],
     );
 
-    live.prompt("delete it").await.unwrap();
+    live.prompt(&Prompt::from("delete it")).await.unwrap();
     let second = turn(&mut live).await;
     assert!(!reply_marks(&second).contains(&"reply".to_string()));
     no_event(&mut live).await;
@@ -2235,7 +2241,7 @@ async fn live_reply_within_a_turn_is_not_flagged() {
         let fake = Fake::new();
         fake.agy(vec![on("session/prompt", fake.jsonl(fixture))]);
         let mut live = started(&fake).await;
-        live.prompt("hi").await.unwrap();
+        live.prompt(&Prompt::from("hi")).await.unwrap();
         let events = turn(&mut live).await;
         assert!(
             !events.contains(&SessionEvent::ReplyArrived {}),
@@ -2268,7 +2274,7 @@ async fn live_reply_racing_a_prompt_is_not_flagged() {
     ]);
     let mut live = started(&fake).await;
 
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     let mut events = turn(&mut live).await;
     loop {
         let event = live.next_event().await.unwrap();
@@ -2278,7 +2284,7 @@ async fn live_reply_racing_a_prompt_is_not_flagged() {
             break;
         }
     }
-    live.prompt("again").await.unwrap();
+    live.prompt(&Prompt::from("again")).await.unwrap();
     events.extend(turn(&mut live).await);
     assert!(events.contains(&usage(1, 100)), "{events:#?}");
     assert!(
@@ -2305,7 +2311,7 @@ async fn live_reply_needs_text_and_usage() {
         lines.extend(after.clone());
         fake.agy(vec![on("session/prompt", lines)]);
         let mut live = started(&fake).await;
-        live.prompt("hi").await.unwrap();
+        live.prompt(&Prompt::from("hi")).await.unwrap();
         assert_eq!(
             turn(&mut live).await,
             vec![
@@ -2512,7 +2518,7 @@ async fn live_compaction_ends_with_the_turn() {
     let mut live = started(&fake).await;
     live.run_command(&compact(None)).await.unwrap();
     assert!(has_compaction(&turn(&mut live).await));
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     assert_eq!(
         turn(&mut live).await,
         vec![
@@ -2527,7 +2533,7 @@ async fn live_compaction_ends_with_the_turn() {
         vec![result_of(&json!({"stopReason": "end_turn"}))],
     )]);
     let mut live = started(&fake).await;
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     assert!(!has_compaction(&turn(&mut live).await));
 
     let fake = Fake::new();
@@ -2536,7 +2542,7 @@ async fn live_compaction_ends_with_the_turn() {
         fake.jsonl("compact_turn.jsonl"),
     )]);
     let mut live = started(&fake).await;
-    live.prompt("/compact").await.unwrap();
+    live.prompt(&Prompt::from("/compact")).await.unwrap();
     let events = turn(&mut live).await;
     assert!(!has_compaction(&events), "{events:#?}");
     assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
@@ -2612,7 +2618,9 @@ async fn live_picture_calls() {
     let fake = Fake::new();
     fake.agy(vec![on("session/prompt", fake.jsonl("turn_picture.jsonl"))]);
     let mut live = started(&fake).await;
-    live.prompt("請畫一張使用者登入流程圖").await.unwrap();
+    live.prompt(&Prompt::from("請畫一張使用者登入流程圖"))
+        .await
+        .unwrap();
     let events = turn(&mut live).await;
 
     let failed = "call_1531491226780995126";
@@ -2709,7 +2717,7 @@ async fn live_other_mcp_tool_is_plain() {
             vec![call.to_string(), end.to_string(), turn_end.clone()],
         )]);
         let mut live = started(&fake).await;
-        live.prompt("hi").await.unwrap();
+        live.prompt(&Prompt::from("hi")).await.unwrap();
         let events: Vec<SessionEvent> = turn(&mut live)
             .await
             .into_iter()
@@ -2993,16 +3001,16 @@ async fn live_add_prompts_go_out_one_by_one() {
         at(C, vec![stopped(6, "end_turn"), stopped(8, "end_turn")]),
     ]);
     let mut live = started(&fake).await;
-    live.prompt(GO).await.unwrap();
+    live.prompt(&Prompt::from(GO)).await.unwrap();
     until_usages(&mut live, 2).await;
     assert!(matches!(
         next_soon(&mut live).await,
         SessionEvent::ToolCall { .. }
     ));
 
-    live.add_prompt("a", A).await.unwrap();
-    live.add_prompt("b", B).await.unwrap();
-    live.add_prompt("c", C).await.unwrap();
+    live.add_prompt("a", &Prompt::from(A)).await.unwrap();
+    live.add_prompt("b", &Prompt::from(B)).await.unwrap();
+    live.add_prompt("c", &Prompt::from(C)).await.unwrap();
     let _first = live.set_mode("first").await.unwrap();
     quiet_until_sent(&mut live, &cli, B).await;
     let _second = live.set_mode("second").await.unwrap();
@@ -3035,9 +3043,9 @@ async fn live_a_turn_ends_with_its_last_prompt() {
     let fake = Fake::new();
     fake.agy(three_while_running(&fake));
     let mut live = started(&fake).await;
-    live.prompt(GO).await.unwrap();
+    live.prompt(&Prompt::from(GO)).await.unwrap();
     for (id, text) in [("a", A), ("b", B), ("c", C)] {
-        live.add_prompt(id, text).await.unwrap();
+        live.add_prompt(id, &Prompt::from(text)).await.unwrap();
     }
     let events = turn(&mut live).await;
     let starts = events
@@ -3058,9 +3066,9 @@ async fn live_everything_is_read_when_the_turn_ends() {
         at(B, vec![stopped(4, "end_turn"), stopped(5, "end_turn")]),
     ]);
     let mut live = started(&fake).await;
-    live.prompt(GO).await.unwrap();
-    live.add_prompt("a", A).await.unwrap();
-    live.add_prompt("b", B).await.unwrap();
+    live.prompt(&Prompt::from(GO)).await.unwrap();
+    live.add_prompt("a", &Prompt::from(A)).await.unwrap();
+    live.add_prompt("b", &Prompt::from(B)).await.unwrap();
     assert_eq!(
         turn(&mut live).await,
         vec![
@@ -3080,12 +3088,12 @@ async fn live_add_prompt_after_the_turn() {
         at(B, vec![stopped(5, "end_turn")]),
     ]);
     let mut live = started(&fake).await;
-    live.prompt(GO).await.unwrap();
-    live.add_prompt("a", A).await.unwrap();
+    live.prompt(&Prompt::from(GO)).await.unwrap();
+    live.add_prompt("a", &Prompt::from(A)).await.unwrap();
     assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
     assert_eq!(live.next_event().await, Some(taken("a", true)));
     // The turn has ended, but its `TurnEnded` is still to be handed out.
-    live.add_prompt("b", B).await.unwrap();
+    live.add_prompt("b", &Prompt::from(B)).await.unwrap();
     assert_eq!(
         turn(&mut live).await,
         vec![SessionEvent::TurnEnded(TurnEnd::Done)]
@@ -3119,8 +3127,8 @@ async fn live_refused_add_prompt() {
         let fake = Fake::new();
         fake.agy(vec![at(A, lines)]);
         let mut live = started(&fake).await;
-        live.prompt(GO).await.unwrap();
-        live.add_prompt("a", A).await.unwrap();
+        live.prompt(&Prompt::from(GO)).await.unwrap();
+        live.add_prompt("a", &Prompt::from(A)).await.unwrap();
         assert_eq!(
             turn(&mut live).await,
             vec![
@@ -3139,7 +3147,10 @@ async fn live_refused_add_prompt() {
         live.next_event().await,
         Some(SessionEvent::Exited { .. })
     ));
-    assert_eq!(live.add_prompt("a", A).await, Err(DriverError::Exited));
+    assert_eq!(
+        live.add_prompt("a", &Prompt::from(A)).await,
+        Err(DriverError::Exited)
+    );
     assert_eq!(live.next_event().await, None);
 }
 
@@ -3156,9 +3167,9 @@ async fn live_a_refused_prompt_lets_the_next_go() {
             at(C, vec![stopped(6, "end_turn")]),
         ]);
         let mut live = started(&fake).await;
-        live.prompt(GO).await.unwrap();
+        live.prompt(&Prompt::from(GO)).await.unwrap();
         for (id, text) in [("a", A), ("b", B), ("c", C)] {
-            live.add_prompt(id, text).await.unwrap();
+            live.add_prompt(id, &Prompt::from(text)).await.unwrap();
         }
         assert_eq!(
             turn(&mut live).await,
@@ -3189,8 +3200,8 @@ async fn live_add_prompt_while_compacting() {
     live.run_command(&compact(None)).await.unwrap();
     assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
     assert_eq!(live.next_event().await, Some(compact_started()));
-    live.add_prompt("a", A).await.unwrap();
-    live.add_prompt("b", B).await.unwrap();
+    live.add_prompt("a", &Prompt::from(A)).await.unwrap();
+    live.add_prompt("b", &Prompt::from(B)).await.unwrap();
     no_event(&mut live).await;
     assert_eq!(sent_texts(&cli), ["/compact"]);
 
@@ -3216,8 +3227,8 @@ async fn live_add_prompt_while_compacting() {
     let cli = fake.agy(vec![at("first", vec![refused(3, "bad")])]);
     let mut live = started(&fake).await;
     live.run_command(&compact(None)).await.unwrap();
-    live.add_prompt("a", A).await.unwrap();
-    live.add_prompt("b", B).await.unwrap();
+    live.add_prompt("a", &Prompt::from(A)).await.unwrap();
+    live.add_prompt("b", &Prompt::from(B)).await.unwrap();
     let _first = live.set_mode("first").await.unwrap();
     assert_eq!(
         turn(&mut live).await,
@@ -3243,9 +3254,9 @@ async fn live_add_prompt_after_an_interrupt() {
         at(A, vec![stopped(4, "end_turn")]),
     ]);
     let mut live = started(&fake).await;
-    live.prompt(GO).await.unwrap();
+    live.prompt(&Prompt::from(GO)).await.unwrap();
     assert_eq!(live.interrupt().await.unwrap().await, Ok(Ok(())));
-    live.add_prompt("a", A).await.unwrap();
+    live.add_prompt("a", &Prompt::from(A)).await.unwrap();
     assert_eq!(
         turn(&mut live).await,
         vec![
@@ -3334,10 +3345,10 @@ async fn live_read_after_a_running_tool() {
     let fake = Fake::new();
     fake.agy(three_while_running(&fake));
     let mut live = started(&fake).await;
-    live.prompt(GO).await.unwrap();
+    live.prompt(&Prompt::from(GO)).await.unwrap();
     until_call(&mut live).await;
     for (id, text) in [("a", A), ("b", B), ("c", C)] {
-        live.add_prompt(id, text).await.unwrap();
+        live.add_prompt(id, &Prompt::from(text)).await.unwrap();
     }
     assert_eq!(
         step_marks(&turn(&mut live).await),
@@ -3374,9 +3385,9 @@ async fn live_read_after_the_step_being_written() {
     );
     fake.agy(vec![at(GO, fake.jsonl("add_writing.jsonl")), at(A, rest)]);
     let mut live = started(&fake).await;
-    live.prompt(GO).await.unwrap();
+    live.prompt(&Prompt::from(GO)).await.unwrap();
     while !matches!(next_soon(&mut live).await, SessionEvent::Text { .. }) {}
-    live.add_prompt("a", A).await.unwrap();
+    live.add_prompt("a", &Prompt::from(A)).await.unwrap();
     assert_eq!(
         step_marks(&turn(&mut live).await),
         [
@@ -3398,9 +3409,9 @@ async fn live_read_after_the_step_being_written() {
         at(A, fake.jsonl("add_early_read.jsonl")),
     ]);
     let mut live = started(&fake).await;
-    live.prompt(GO).await.unwrap();
+    live.prompt(&Prompt::from(GO)).await.unwrap();
     until_usages(&mut live, 1).await;
-    live.add_prompt("a", A).await.unwrap();
+    live.add_prompt("a", &Prompt::from(A)).await.unwrap();
     assert_eq!(
         step_marks(&turn(&mut live).await),
         [
@@ -3433,9 +3444,9 @@ async fn live_read_by_a_step_without_text() {
         ),
     ]);
     let mut live = started(&fake).await;
-    live.prompt(GO).await.unwrap();
+    live.prompt(&Prompt::from(GO)).await.unwrap();
     until_call(&mut live).await;
-    live.add_prompt("a", A).await.unwrap();
+    live.add_prompt("a", &Prompt::from(A)).await.unwrap();
     assert_eq!(
         step_marks(&turn(&mut live).await),
         ["result", "taken a", "usage 20", "call", "result", "end"]
@@ -3478,10 +3489,10 @@ async fn live_read_when_it_is_unclear() {
         let fake = Fake::new();
         fake.agy(vec![at(GO, vec![step_end(20), call]), at(A, two_steps(3))]);
         let mut live = started(&fake).await;
-        live.prompt(GO).await.unwrap();
+        live.prompt(&Prompt::from(GO)).await.unwrap();
         until_call(&mut live).await;
         tokio::time::sleep(Duration::from_millis(20)).await;
-        live.add_prompt("a", A).await.unwrap();
+        live.add_prompt("a", &Prompt::from(A)).await.unwrap();
         assert_eq!(step_marks(&turn(&mut live).await), READ_LATE);
     }
 
@@ -3494,11 +3505,11 @@ async fn live_read_when_it_is_unclear() {
         at(A, two_steps(4)),
     ]);
     let mut live = started(&fake).await;
-    live.prompt(GO).await.unwrap();
+    live.prompt(&Prompt::from(GO)).await.unwrap();
     turn(&mut live).await;
-    live.prompt("again").await.unwrap();
+    live.prompt(&Prompt::from("again")).await.unwrap();
     until_call(&mut live).await;
-    live.add_prompt("a", A).await.unwrap();
+    live.add_prompt("a", &Prompt::from(A)).await.unwrap();
     assert_eq!(step_marks(&turn(&mut live).await), READ_LATE);
 }
 
@@ -3519,11 +3530,11 @@ async fn live_prompts_are_read_in_order() {
         at(B, two_steps(4)),
     ]);
     let mut live = started(&fake).await;
-    live.prompt(GO).await.unwrap();
+    live.prompt(&Prompt::from(GO)).await.unwrap();
     until_usages(&mut live, 1).await;
-    live.add_prompt("a", A).await.unwrap();
+    live.add_prompt("a", &Prompt::from(A)).await.unwrap();
     until_call(&mut live).await;
-    live.add_prompt("b", B).await.unwrap();
+    live.add_prompt("b", &Prompt::from(B)).await.unwrap();
     assert_eq!(
         step_marks(&turn(&mut live).await),
         [
@@ -3557,10 +3568,10 @@ async fn live_add_prompt_waits_for_an_answer() {
         ),
     ]);
     let mut live = started(&fake).await;
-    live.prompt(GO).await.unwrap();
+    live.prompt(&Prompt::from(GO)).await.unwrap();
     until_call(&mut live).await;
     assert_eq!(live.next_event().await, Some(fixture_request("q1")));
-    live.add_prompt("a", A).await.unwrap();
+    live.add_prompt("a", &Prompt::from(A)).await.unwrap();
     wait_sent(&cli, |line| line["id"] == json!(4)).await;
     no_event(&mut live).await;
 
@@ -3591,10 +3602,10 @@ const SUM: &str = "What is 2 + 3?";
 /// A session where A (id 4) was written during the turn and B is still kept, `TurnStarted` read.
 async fn one_written_one_kept(fake: &Fake) -> Box<dyn LiveSession> {
     let mut live = started(fake).await;
-    live.prompt(GO).await.unwrap();
+    live.prompt(&Prompt::from(GO)).await.unwrap();
     assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
-    live.add_prompt("a", A).await.unwrap();
-    live.add_prompt("b", B).await.unwrap();
+    live.add_prompt("a", &Prompt::from(A)).await.unwrap();
+    live.add_prompt("b", &Prompt::from(B)).await.unwrap();
     live
 }
 
@@ -3605,8 +3616,8 @@ async fn one_deferred(rules: Vec<(String, Vec<String>)>) -> (Fake, PathBuf, Box<
     all.extend(rules);
     let cli = fake.agy(all);
     let mut live = started(&fake).await;
-    live.prompt(GO).await.unwrap();
-    live.add_prompt("a", A).await.unwrap();
+    live.prompt(&Prompt::from(GO)).await.unwrap();
+    live.add_prompt("a", &Prompt::from(A)).await.unwrap();
     assert_eq!(live.interrupt().await.unwrap().await, Ok(Ok(())));
     assert_eq!(
         turn(&mut live).await,
@@ -3634,10 +3645,10 @@ async fn three_deferred(next: Vec<String>, more: Vec<String>) -> (Fake, Box<dyn 
         at("more", more),
     ]);
     let mut live = started(&fake).await;
-    live.prompt(GO).await.unwrap();
+    live.prompt(&Prompt::from(GO)).await.unwrap();
     until_call(&mut live).await;
     for (id, text) in [("a", A), ("b", B), ("c", C), ("d", "New message D")] {
-        live.add_prompt(id, text).await.unwrap();
+        live.add_prompt(id, &Prompt::from(text)).await.unwrap();
     }
     quiet_until_sent(&mut live, &cli, C).await;
     assert_eq!(live.interrupt().await.unwrap().await, Ok(Ok(())));
@@ -3671,7 +3682,7 @@ async fn live_deferred_are_read_with_the_next_prompt() {
     let recorded = Fake::new().jsonl("add_after_stop.jsonl");
     let (others, rest) = recorded.split_at(2);
     let (_fake, mut live) = three_deferred(others.to_vec(), rest.to_vec()).await;
-    live.prompt(SUM).await.unwrap();
+    live.prompt(&Prompt::from(SUM)).await.unwrap();
     assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
     // agy has repeated B and C, not yet this prompt.
     no_event(&mut live).await;
@@ -3703,7 +3714,7 @@ async fn live_deferred_without_an_echo() {
         let start = update(json!({"sessionUpdate": "usage_update", "used": 0, "size": 100}));
         let answer = vec![start, line, stopped(5, "end_turn")];
         let (_fake, _cli, mut live) = one_deferred(vec![at(SUM, answer)]).await;
-        live.prompt(SUM).await.unwrap();
+        live.prompt(&Prompt::from(SUM)).await.unwrap();
         assert_eq!(
             turn(&mut live).await,
             vec![
@@ -3717,7 +3728,7 @@ async fn live_deferred_without_an_echo() {
     }
 
     let (_fake, _cli, mut live) = one_deferred(vec![at(SUM, vec![stopped(5, "end_turn")])]).await;
-    live.prompt(SUM).await.unwrap();
+    live.prompt(&Prompt::from(SUM)).await.unwrap();
     assert_eq!(
         turn(&mut live).await,
         vec![
@@ -3746,7 +3757,7 @@ async fn live_deferred_come_before_an_added_prompt() {
             SessionEvent::TurnEnded(TurnEnd::Done),
         ]
     );
-    live.add_prompt("b", B).await.unwrap();
+    live.add_prompt("b", &Prompt::from(B)).await.unwrap();
     assert_eq!(
         turn(&mut live).await,
         vec![
@@ -3777,12 +3788,12 @@ async fn live_a_prompt_agy_did_not_read_leaves_the_deferred() {
     ];
     for (answer, told, error, left) in ends {
         let (_fake, _cli, mut live) = one_deferred(vec![at(B, vec![answer]), read(6)]).await;
-        live.add_prompt("b", B).await.unwrap();
+        live.add_prompt("b", &Prompt::from(B)).await.unwrap();
         assert_eq!(
             turn(&mut live).await,
             vec![SessionEvent::TurnStarted {}, told, turn_error(error)]
         );
-        live.prompt(SUM).await.unwrap();
+        live.prompt(&Prompt::from(SUM)).await.unwrap();
         let mut events = vec![SessionEvent::TurnStarted {}];
         events.extend(left.into_iter().map(|id| taken(id, false)));
         events.push(SessionEvent::TurnEnded(TurnEnd::Done));
@@ -3823,7 +3834,7 @@ async fn live_a_failed_turn_defers_unread() {
             turn_error("stopped: max_tokens"),
         ]
     );
-    live.prompt(SUM).await.unwrap();
+    live.prompt(&Prompt::from(SUM)).await.unwrap();
     assert_eq!(
         turn(&mut live).await,
         vec![
@@ -3863,5 +3874,103 @@ async fn live_the_end_defers_unread() {
             ]
         );
         assert_eq!(live.next_event().await, None);
+    }
+}
+
+#[tokio::test]
+async fn live_pictures_go_before_the_text() {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![]);
+    let mut live = started(&fake).await;
+    // The second while the first turn runs, with nothing typed.
+    let prompts = [with_two_pictures("what is this"), with_two_pictures("")];
+    live.prompt(&prompts[0]).await.unwrap();
+    live.add_prompt("p2", &prompts[1]).await.unwrap();
+    for (id, prompt) in (3..).zip(&prompts) {
+        let sent = wait_sent(&cli, |line| line["id"] == id).await;
+        assert_eq!(sent["method"], "session/prompt");
+        assert_eq!(
+            sent["params"],
+            json!({"sessionId": ID, "prompt": [
+                {"type": "image", "data": "AAAA", "mimeType": "image/png"},
+                {"type": "image", "data": "BBBB", "mimeType": "image/jpeg"},
+                {"type": "text", "text": prompt.text},
+            ]})
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_a_prompt_kept_back_keeps_its_pictures() {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![at(GO, vec![]), at(B, vec![stopped(3, "end_turn")])]);
+    let mut live = started(&fake).await;
+    live.prompt(&Prompt::from(GO)).await.unwrap();
+    live.add_prompt("a", &Prompt::from(A)).await.unwrap();
+    // Two are unanswered: this one waits.
+    live.add_prompt("b", &with_two_pictures("later"))
+        .await
+        .unwrap();
+    let _go_on = live.set_mode(B).await.unwrap();
+    let sent = async {
+        loop {
+            live.next_event().await;
+        }
+    };
+    tokio::select! {
+        () = sent => {}
+        sent = wait_sent(&cli, |line| line["params"]["prompt"][2].is_object()) => {
+            assert_eq!(sent["params"]["prompt"][1]["data"], "BBBB");
+        }
+    }
+}
+
+#[tokio::test]
+async fn live_deferred_are_read_with_a_prompt_with_pictures() {
+    // agy repeats the text as it got it, the lines of the pictures included.
+    let prompt = with_two_pictures(SUM);
+    let echo = |text: &str| {
+        update(json!({"sessionUpdate": "user_message_chunk",
+                      "content": {"type": "text", "text": text}}))
+    };
+    for (lines, read) in [
+        (vec![echo(A), echo(SUM)], false),
+        (vec![echo(A), echo(&prompt.text)], true),
+    ] {
+        let (_fake, _cli, mut live) = one_deferred(vec![at(SUM, lines)]).await;
+        live.prompt(&prompt).await.unwrap();
+        assert_eq!(next_soon(&mut live).await, SessionEvent::TurnStarted {});
+        if read {
+            assert_eq!(next_soon(&mut live).await, taken("a", false));
+        } else {
+            no_event(&mut live).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn live_a_title_never_shows_the_line_of_a_picture() {
+    let fake = Fake::new();
+    let title = |t: &str| update(json!({"sessionUpdate": "session_info_update", "title": t}));
+    let line = picture_line("01");
+    fake.agy(vec![on(
+        "session/prompt",
+        vec![
+            title(&format!("What is this? {line}")),
+            title("What is this?"),
+            title(&line),
+        ],
+    )]);
+    let mut live = started(&fake).await;
+    live.prompt(&Prompt::from("hi")).await.unwrap();
+    assert_eq!(next_soon(&mut live).await, SessionEvent::TurnStarted {});
+    for want in ["What is this?", "Picture"] {
+        assert_eq!(
+            next_soon(&mut live).await,
+            SessionEvent::Title {
+                title: want.to_string(),
+                by_user: false,
+            }
+        );
     }
 }

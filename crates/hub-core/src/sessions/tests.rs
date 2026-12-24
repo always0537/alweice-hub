@@ -118,6 +118,7 @@ impl Fixture {
             env,
             Some(driver),
             None,
+            self.data.join("attachments"),
         )
     }
 
@@ -130,6 +131,7 @@ impl Fixture {
             Some(self.env()),
             Some(self.driver.clone()),
             Some(git),
+            self.data.join("attachments"),
         );
         sessions.start_folders(poll).await.unwrap();
         sessions

@@ -75,6 +75,7 @@ async fn script_answers_listing_and_history() {
                     text: "hi".into(),
                     sent: true,
                     mid_turn: false,
+                    pictures: Vec::new(),
                 },
                 Item::plain_tool("Read a.rs", Some(true), None),
             ],
@@ -523,6 +524,7 @@ async fn script_resumes_with_history_first() {
                 text: "hi".into(),
                 sent: true,
                 mid_turn: false,
+                pictures: Vec::new(),
             }],
         }
     );
@@ -642,7 +644,7 @@ async fn script_prompt_follows_the_first_matching_rule() {
     let driver = ScriptDriver::new(path);
     let env = env(dir.path());
     let mut live = ready(&driver, &env, dir.path()).await;
-    live.prompt("use a tool").await.unwrap();
+    live.prompt(&Prompt::from("use a tool")).await.unwrap();
     assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
     assert_eq!(
         next(&mut live).await,
@@ -656,7 +658,7 @@ async fn script_prompt_follows_the_first_matching_rule() {
     assert!(before.elapsed() >= Duration::from_millis(50));
     assert_eq!(next(&mut live).await, done());
 
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
     assert_eq!(next(&mut live).await, done());
     quiet(&mut live).await;
@@ -673,10 +675,12 @@ async fn script_prompt_follows_the_first_matching_rule() {
             ScriptCall::Prompt {
                 agent_session_id: id.clone(),
                 text: "use a tool".into(),
+                pictures: Vec::new(),
             },
             ScriptCall::Prompt {
                 agent_session_id: id,
                 text: "hi".into(),
+                pictures: Vec::new(),
             },
         ]
     );
@@ -724,7 +728,7 @@ async fn script_answer_closes_the_request_with_its_label() {
     let env = env(dir.path());
     let mut live = ready(&driver, &env, dir.path()).await;
 
-    live.prompt("ask").await.unwrap();
+    live.prompt(&Prompt::from("ask")).await.unwrap();
     assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
     assert_eq!(
         next(&mut live).await,
@@ -747,7 +751,7 @@ async fn script_answer_closes_the_request_with_its_label() {
             .map(|(q, ids)| (q.to_string(), ids.iter().map(|id| id.to_string()).collect()))
             .collect(),
     };
-    live.prompt("pick").await.unwrap();
+    live.prompt(&Prompt::from("pick")).await.unwrap();
     assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
     assert_eq!(next(&mut live).await, SessionEvent::Request(two_questions));
     live.answer("q2", answers(&[("0", &["1"]), ("1", &["2"])]))
@@ -764,7 +768,7 @@ async fn script_answer_closes_the_request_with_its_label() {
     // No answer rule matches: nothing else.
     quiet(&mut live).await;
 
-    live.prompt("multi").await.unwrap();
+    live.prompt(&Prompt::from("multi")).await.unwrap();
     assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
     assert_eq!(next(&mut live).await, SessionEvent::Request(multi));
     live.answer("q3", answers(&[("0", &["0", "2"])]))
@@ -815,7 +819,7 @@ async fn script_interrupt_replies_cancels_and_ends_the_turn() {
         }})
     };
     async fn asked(live: &mut Box<dyn LiveSession>) {
-        live.prompt("ask").await.unwrap();
+        live.prompt(&Prompt::from("ask")).await.unwrap();
         assert_eq!(next(live).await, SessionEvent::TurnStarted {});
         assert_eq!(next(live).await, SessionEvent::Request(permission("q1")));
     }
@@ -1045,7 +1049,7 @@ async fn script_live_rename_answers_as_told() {
     assert!(rx.try_recv().is_err(), "replied before next_event");
     quiet(&mut live).await;
     assert_eq!(rx.try_recv(), Ok(Ok(())));
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
     assert_eq!(
         next(&mut live).await,
@@ -1232,7 +1236,7 @@ async fn script_sessions_end_by_close_kill_or_themselves() {
         ]}]}}),
     );
     let mut live = ready(&driver, &env, dir.path()).await;
-    live.prompt("go").await.unwrap();
+    live.prompt(&Prompt::from("go")).await.unwrap();
     assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
     assert_eq!(next(&mut live).await, text("m1", "bye"));
     assert_eq!(
@@ -1242,7 +1246,10 @@ async fn script_sessions_end_by_close_kill_or_themselves() {
         }
     );
     assert_eq!(live.next_event().await, None);
-    assert_eq!(live.prompt("again").await, Err(DriverError::Exited));
+    assert_eq!(
+        live.prompt(&Prompt::from("again")).await,
+        Err(DriverError::Exited)
+    );
     assert_eq!(
         live.answer("q1", pick("allow")).await,
         Err(DriverError::Exited)
@@ -1264,6 +1271,7 @@ async fn script_sessions_end_by_close_kill_or_themselves() {
     assert!(!calls.contains(&ScriptCall::Prompt {
         agent_session_id: id,
         text: "again".into(),
+        pictures: Vec::new(),
     }));
 }
 
@@ -1317,18 +1325,18 @@ async fn script_is_read_again_on_each_command() {
     let driver = ScriptDriver::new(path.clone());
     let env = env(dir.path());
     let mut live = ready(&driver, &env, dir.path()).await;
-    live.prompt("x").await.unwrap();
+    live.prompt(&Prompt::from("x")).await.unwrap();
     assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
     assert_eq!(next(&mut live).await, text("m1", "one"));
     write(&path, &rule("two"));
-    live.prompt("x").await.unwrap();
+    live.prompt(&Prompt::from("x")).await.unwrap();
     assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
     assert_eq!(next(&mut live).await, text("m1", "two"));
 
     // A script that cannot be read fails the command, which is still recorded.
     std::fs::write(&path, "{not json").unwrap();
     assert!(matches!(
-        live.prompt("x").await,
+        live.prompt(&Prompt::from("x")).await,
         Err(DriverError::Protocol(m)) if m.starts_with("script: ")
     ));
     assert_eq!(
@@ -1360,7 +1368,7 @@ async fn script_appends_calls_to_the_log() {
     let cwd = dir.path().join("work");
     let mut live = start(&driver, &env, spec(&cwd, None)).await;
     let id = live.agent_session_id().to_string();
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     // kill reads no script: it logs to the path read before, even once the script is gone.
     std::fs::remove_file(&path).unwrap();
     live.kill();
@@ -1381,7 +1389,7 @@ async fn script_appends_calls_to_the_log() {
     std::fs::remove_file(&log).unwrap();
     let mut live = ready(&driver, &env, dir.path()).await;
     let id = live.agent_session_id().to_string();
-    live.prompt("ask").await.unwrap();
+    live.prompt(&Prompt::from("ask")).await.unwrap();
     next(&mut live).await;
     next(&mut live).await;
     live.answer("q1", pick("allow")).await.unwrap();
@@ -1411,7 +1419,7 @@ async fn script_appends_calls_to_the_log() {
     write(&quiet_script, &json!({}));
     let quiet_driver = ScriptDriver::new(quiet_script);
     let mut live = start(&quiet_driver, &env, spec(&cwd, None)).await;
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     live.kill();
     let files: Vec<_> = std::fs::read_dir(quiet_dir.path()).unwrap().collect();
     assert_eq!(files.len(), 1);
@@ -1420,7 +1428,7 @@ async fn script_appends_calls_to_the_log() {
     write(&path, &json!({"log": dir.path()}));
     let before = driver.calls().len();
     let mut live = start(&driver, &env, spec(&cwd, None)).await;
-    live.prompt("hi").await.unwrap();
+    live.prompt(&Prompt::from("hi")).await.unwrap();
     live.kill();
     assert!(matches!(next(&mut live).await, SessionEvent::Exited { .. }));
     assert_eq!(driver.calls().len(), before + 3);
@@ -1486,7 +1494,7 @@ async fn script_tool_events_carry_details() {
     let driver = ScriptDriver::new(path);
     let env = env(dir.path());
     let mut live = ready(&driver, &env, dir.path()).await;
-    live.prompt("go").await.unwrap();
+    live.prompt(&Prompt::from("go")).await.unwrap();
     assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
     assert_eq!(
         next(&mut live).await,
@@ -1554,7 +1562,7 @@ async fn script_steps_carry_todos() {
 
     // A live step sends its todos.
     let mut live = ready(&driver, &env, dir.path()).await;
-    live.prompt("go").await.unwrap();
+    live.prompt(&Prompt::from("go")).await.unwrap();
     assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
     assert!(matches!(
         next(&mut live).await,
@@ -1586,7 +1594,7 @@ async fn script_sends_background_and_reply_arrived() {
         next(&mut live).await,
         SessionEvent::Background { items: vec![] }
     );
-    live.prompt("go").await.unwrap();
+    live.prompt(&Prompt::from("go")).await.unwrap();
     assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
     let item = |id: &str, kind, description: &str, started_at| BackgroundItem {
         id: id.into(),
@@ -1900,7 +1908,7 @@ async fn script_stop_task_leaves_the_turn() {
     let driver = ScriptDriver::new(path);
     let env = env(dir.path());
     let mut live = ready(&driver, &env, dir.path()).await;
-    live.prompt("go").await.unwrap();
+    live.prompt(&Prompt::from("go")).await.unwrap();
     assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
     assert_eq!(next(&mut live).await, text("m1", "a"));
     let mut rx = live.stop_task("b1").await.unwrap();
@@ -1928,7 +1936,7 @@ async fn script_sends_picture_cards() {
     let driver = ScriptDriver::new(path);
     let env = env(dir.path());
     let mut live = ready(&driver, &env, dir.path()).await;
-    live.prompt("draw").await.unwrap();
+    live.prompt(&Prompt::from("draw")).await.unwrap();
     assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
     assert_eq!(
         next(&mut live).await,
@@ -2097,12 +2105,12 @@ impl Played {
     }
 
     async fn go(&mut self) {
-        self.live.prompt("go").await.unwrap();
+        self.live.prompt(&Prompt::from("go")).await.unwrap();
         assert_eq!(self.next().await, started());
     }
 
     async fn add(&mut self, id: &str) {
-        self.live.add_prompt(id, id).await.unwrap();
+        self.live.add_prompt(id, &Prompt::from(id)).await.unwrap();
     }
 
     async fn next(&mut self) -> SessionEvent {
@@ -2143,7 +2151,7 @@ async fn script_add_prompt_is_read_after_the_step() {
         "addPrompts": [{"match": "p2", "steps": [text_step("b")]}]
     }))
     .await;
-    p.live.prompt("go").await.unwrap();
+    p.live.prompt(&Prompt::from("go")).await.unwrap();
     p.add("p2").await;
     p.expect(&[
         started(),
@@ -2293,7 +2301,7 @@ async fn script_add_prompt_can_be_refused() {
     .await;
     p.go().await;
     assert_eq!(
-        p.live.add_prompt("p2", "p2").await,
+        p.live.add_prompt("p2", &Prompt::from("p2")).await,
         Err(DriverError::Rejected("no".into()))
     );
     p.expect(&[text("m1", "late"), done()]).await;
@@ -2317,7 +2325,7 @@ async fn script_send_now() {
         };
         async fn asked(live: serde_json::Value) -> Played {
             let mut p = Played::new(live).await;
-            p.live.prompt("ask").await.unwrap();
+            p.live.prompt(&Prompt::from("ask")).await.unwrap();
             p.expect(&[started(), SessionEvent::Request(permission("q1"))])
                 .await;
             for id in ["p1", "p2", "p3"] {
@@ -2330,7 +2338,7 @@ async fn script_send_now() {
         // Nothing unread: answered already, and the request stays open.
         let mut p = Played::new(asking(json!({"reply": "hang"}))).await;
         assert!(p.live.can_send_now());
-        p.live.prompt("ask").await.unwrap();
+        p.live.prompt(&Prompt::from("ask")).await.unwrap();
         p.expect(&[started(), SessionEvent::Request(permission("q1"))])
             .await;
         let mut rx = p.live.send_now(force).await.unwrap();
@@ -2605,7 +2613,7 @@ async fn script_logs_mid_turn_calls() {
     let mut p = Played::new(json!({})).await;
     assert!(!p.live.can_send_now());
     let id = p.live.agent_session_id().to_string();
-    p.live.add_prompt("p2", "hi").await.unwrap();
+    p.live.add_prompt("p2", &Prompt::from("hi")).await.unwrap();
     drop(p.live.send_now(false).await.unwrap());
     drop(p.live.send_now(true).await.unwrap());
     assert_eq!(
@@ -2623,6 +2631,7 @@ async fn script_logs_mid_turn_calls() {
                 agent_session_id: id.clone(),
                 prompt_id: "p2".into(),
                 text: "hi".into(),
+                pictures: Vec::new(),
             },
             ScriptCall::SendNow {
                 agent_session_id: id.clone(),
@@ -2639,7 +2648,7 @@ async fn script_logs_mid_turn_calls() {
     p.live.kill();
     while p.live.next_event().await.is_some() {}
     assert_eq!(
-        p.live.add_prompt("p3", "hi").await,
+        p.live.add_prompt("p3", &Prompt::from("hi")).await,
         Err(DriverError::Exited)
     );
     assert!(matches!(

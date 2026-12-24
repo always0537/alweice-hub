@@ -15,8 +15,8 @@ use crate::adapters::relative::relative_to;
 use crate::agent_mcp::SERVER_NAME;
 use crate::session::{
     AgentCtx, AgentMcpSpec, Answer, BackgroundItem, BackgroundKind, Choice, DriverError,
-    HubCommand, LiveSession, Reply, Request, RequestOutcome, SessionEvent, StartSpec, ToolKind,
-    Trigger, TurnEnd, valid_session_id,
+    HubCommand, LiveSession, Prompt, Reply, Request, RequestOutcome, SessionEvent, StartSpec,
+    ToolKind, Trigger, TurnEnd, valid_session_id,
 };
 
 #[cfg(test)]
@@ -107,7 +107,7 @@ impl Compaction {
 /// A message of `add_prompt` Codex has not read yet.
 struct Unread {
     prompt_id: String,
-    text: String,
+    prompt: Prompt,
     state: Handed,
 }
 
@@ -403,13 +403,13 @@ impl CodexLive {
         });
     }
 
-    /// The params of a `turn/start` with `text`, and the mode and model it carries. Those are
+    /// The params of a `turn/start` with `prompt`, and the mode and model it carries. Those are
     /// sent once: Codex keeps what it took for the turns after; what it refuses is put back
     /// when the response says so.
-    fn turn_params(&mut self, text: &str) -> (Value, Option<String>, Option<String>) {
+    fn turn_params(&mut self, prompt: &Prompt) -> (Value, Option<String>, Option<String>) {
         let mut params = json!({
             "threadId": self.thread_id,
-            "input": text_input(text),
+            "input": input_of(prompt),
         });
         let mode = self.next_mode.take();
         if let Some((approval, sandbox)) = mode
@@ -443,8 +443,8 @@ impl CodexLive {
                 && first.state == Handed::Kept
             {
                 first.state = Handed::Opens;
-                let (prompt_id, text) = (first.prompt_id.clone(), first.text.clone());
-                let (mut params, mode, model) = self.turn_params(&text);
+                let (prompt_id, prompt) = (first.prompt_id.clone(), first.prompt.clone());
+                let (mut params, mode, model) = self.turn_params(&prompt);
                 params["clientUserMessageId"] = json!(prompt_id);
                 self.send_later(
                     "turn/start",
@@ -476,7 +476,7 @@ impl CodexLive {
                     "threadId": self.thread_id,
                     "expectedTurnId": turn,
                     "clientUserMessageId": message.prompt_id,
-                    "input": text_input(&message.text),
+                    "input": input_of(&message.prompt),
                 }),
                 waiting: Waiting::Steer {
                     prompt_id: message.prompt_id.clone(),
@@ -1214,8 +1214,21 @@ fn thread_params(cwd: &Path, mcp: Option<&AgentMcpSpec>) -> Value {
     params
 }
 
-fn text_input(text: &str) -> Value {
-    json!([{"type": "text", "text": text, "text_elements": []}])
+/// The `input` of a turn: the pictures, then the text. A picture goes as its content, not as a
+/// `localImage`: Codex keeps only the path of that, and the file is not kept for good.
+fn input_of(prompt: &Prompt) -> Vec<Value> {
+    let mut input: Vec<Value> = prompt
+        .pictures
+        .iter()
+        .map(|picture| {
+            let url = format!("data:{};base64,{}", picture.media_type, picture.base64);
+            json!({"type": "image", "url": url})
+        })
+        .collect();
+    if input.is_empty() || !prompt.text.is_empty() {
+        input.push(json!({"type": "text", "text": prompt.text, "text_elements": []}));
+    }
+    input
 }
 
 /// The Hub's extra folders as Codex takes them.
@@ -1388,9 +1401,9 @@ impl LiveSession for CodexLive {
     }
 
     /// Sends `turn/start` and does not wait: `turn/started` starts the turn's events.
-    async fn prompt(&mut self, text: &str) -> Result<(), DriverError> {
+    async fn prompt(&mut self, prompt: &Prompt) -> Result<(), DriverError> {
         let _ = self.flush().await;
-        let (params, mode, model) = self.turn_params(text);
+        let (params, mode, model) = self.turn_params(prompt);
         let id = self.client.request("turn/start", params).await?;
         self.pending.insert(
             id,
@@ -1406,14 +1419,14 @@ impl LiveSession for CodexLive {
 
     /// `turn/steer` into the running turn. Codex takes none before `turn/started` or while it
     /// compacts: the message is kept until then ([`CodexLive::send_kept`]).
-    async fn add_prompt(&mut self, prompt_id: &str, text: &str) -> Result<(), DriverError> {
+    async fn add_prompt(&mut self, prompt_id: &str, prompt: &Prompt) -> Result<(), DriverError> {
         // Once the exit is read stdin may still take a line.
         if self.exited {
             return Err(DriverError::Exited);
         }
         self.unread.push_back(Unread {
             prompt_id: prompt_id.to_string(),
-            text: text.to_string(),
+            prompt: prompt.clone(),
             state: Handed::Kept,
         });
         self.send_kept();

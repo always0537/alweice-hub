@@ -1,9 +1,13 @@
 //! A Claude session's title, found like the SDK finds it: by searching the first and last
-//! 64 KiB of the file for a few keys, without parsing the whole file.
+//! 64 KiB of the file (a little more when [`read_head`] needs it) for a few keys, without parsing
+//! the whole file.
+
+use std::io::{self, BufRead, Read};
 
 use serde_json::Value;
 
 use super::transcript::{command_name, is_py_space, is_skipped_prompt, py_strip};
+use crate::session::title_without_pictures;
 
 /// How much of the start and of the end of a file is searched.
 ///
@@ -24,6 +28,25 @@ pub(super) fn head_and_tail(bytes: &[u8]) -> (String, String) {
         String::from_utf8_lossy(&bytes[tail_offset..]).into_owned()
     };
     (head, tail)
+}
+
+/// The start of a session file, as the SDK reads it (its first 64 KiB); when no `cwd` is in
+/// that, the line it cuts is read to its end.
+///
+/// Difference from claude-agent-sdk 0.2.190 _internal/sessions.py _read_session_lite, on purpose:
+/// a message that starts a conversation with pictures is one line of up to tens of MB, its text
+/// and `cwd` at the end. The SDK finds neither there: it takes the title from the tail and the
+/// folder from the project, but the Hub lists only a conversation whose own `cwd` it has read.
+pub(super) fn read_head(mut file: impl BufRead) -> io::Result<String> {
+    let mut head = Vec::new();
+    (&mut file)
+        .take(LITE_READ_BUF_SIZE as u64)
+        .read_to_end(&mut head)?;
+    let has_cwd = extract_json_string_field(&String::from_utf8_lossy(&head), "cwd").is_some();
+    if !has_cwd && !head.ends_with(b"\n") {
+        file.read_until(b'\n', &mut head)?;
+    }
+    Ok(String::from_utf8_lossy(&head).into_owned())
 }
 
 /// A JSON string's raw text with its escapes undone; the raw text when that fails.
@@ -173,7 +196,7 @@ fn non_empty(value: Option<String>) -> Option<String> {
 }
 
 /// The name the user gave a session (`/rename`, or a rename from outside: `customTitle`), from
-/// the first (`head`) and last (`tail`) 64 KiB of its file: the last one in the tail, else in
+/// the start (`head`) and the end (`tail`) of its file: the last one in the tail, else in
 /// the head. `None` when there is none; an empty value counts as none. The first step of
 /// [`agent_title_of`] and [`title_of`], so a title is the user's own exactly when this gives one.
 pub(super) fn custom_title_of(head: &str, tail: &str) -> Option<String> {
@@ -181,8 +204,8 @@ pub(super) fn custom_title_of(head: &str, tail: &str) -> Option<String> {
         .or_else(|| non_empty(extract_last_json_string_field(head, "customTitle")))
 }
 
-/// The title the user or Claude gave a session, from the first (`head`) and last (`tail`)
-/// 64 KiB of its file: the user's `/rename` (`customTitle`), else Claude's own title
+/// The title the user or Claude gave a session, from the start (`head`) and the end
+/// (`tail`) of its file: the user's `/rename` (`customTitle`), else Claude's own title
 /// (`aiTitle`), each the last one in the tail, else in the head. `None` when there is neither;
 /// an empty value counts as none. The first steps of [`title_of`], without its fallbacks.
 pub(super) fn agent_title_of(head: &str, tail: &str) -> Option<String> {
@@ -191,7 +214,7 @@ pub(super) fn agent_title_of(head: &str, tail: &str) -> Option<String> {
         .or_else(|| non_empty(extract_last_json_string_field(head, "aiTitle")))
 }
 
-/// A session's title from the first (`head`) and last (`tail`) 64 KiB of its file, in this
+/// A session's title from the start (`head`) and the end (`tail`) of its file, in this
 /// order: the user's `/rename` (`customTitle`), Claude's own title (`aiTitle`), each the last
 /// one in the tail, else in the head; the first prompt (from the head); the last `lastPrompt`,
 /// then the last `summary`, in the tail. `None` when there is none; an empty value counts as
@@ -202,10 +225,12 @@ pub(super) fn agent_title_of(head: &str, tail: &str) -> Option<String> {
 ///
 /// Difference, on purpose: the SDK takes `lastPrompt` and `summary` before the first prompt;
 /// here the first prompt comes before them, the same as Claude Code's own `/resume` list and
-/// the Hub's decision on titles.
+/// the Hub's decision on titles. And what comes of a prompt is without the lines of its pictures.
 pub(super) fn title_of(head: &str, tail: &str) -> Option<String> {
-    agent_title_of(head, tail)
-        .or_else(|| non_empty(Some(extract_first_prompt_from_head(head))))
-        .or_else(|| non_empty(extract_last_json_string_field(tail, "lastPrompt")))
-        .or_else(|| non_empty(extract_last_json_string_field(tail, "summary")))
+    agent_title_of(head, tail).or_else(|| {
+        non_empty(Some(extract_first_prompt_from_head(head)))
+            .or_else(|| non_empty(extract_last_json_string_field(tail, "lastPrompt")))
+            .or_else(|| non_empty(extract_last_json_string_field(tail, "summary")))
+            .map(|prompt| title_without_pictures(&prompt))
+    })
 }

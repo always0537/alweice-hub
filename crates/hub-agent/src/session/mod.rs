@@ -16,6 +16,7 @@ pub mod command;
 mod fold;
 mod live;
 mod process;
+mod prompt;
 mod request;
 mod tool;
 
@@ -23,6 +24,10 @@ pub use command::HubCommand;
 pub use fold::{Folder, fold};
 pub use live::{AgentMcpSpec, ListReply, LiveSession, Reply, StartSpec};
 pub use process::{ExitInfo, LineOrExit, StdioProcess};
+pub use prompt::{
+    MAX_PICTURES, PICTURE_TITLE, Picture, Prompt, picture_media_type, split_pictures,
+    starts_with_picture, title_without_pictures, with_pictures,
+};
 pub use request::{
     Answer, BadAnswer, Choice, Question, Request, RequestKind, RequestOption, RequestOutcome,
     TurnEnd,
@@ -151,7 +156,7 @@ pub enum SessionEvent {
     /// `{"type":"prompt_taken","data":{"promptId":"p3","midTurn":true}}`. Before the first output
     /// the agent makes after reading it. `mid_turn` is `false` when the prompt started a new
     /// turn; that turn's `turn_started` is then before this. Adds no item: the text is with the
-    /// caller, which adds it with [`Folder::push_mid_turn_user`] or [`Folder::push_user`].
+    /// caller, which adds it with [`Folder::push_prompt`].
     PromptTaken {
         prompt_id: String,
         mid_turn: bool,
@@ -359,6 +364,11 @@ pub enum Item {
         /// `false`.
         #[serde(default, skip_serializing_if = "is_false")]
         mid_turn: bool,
+        /// The ids of the pictures sent with it, in order:
+        /// `{"type":"user","text":"What is this?","pictures":["9f86….png"]}`. Left out of the
+        /// JSON when there are none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pictures: Vec<String>,
     },
     Assistant {
         text: String,

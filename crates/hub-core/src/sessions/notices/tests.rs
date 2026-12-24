@@ -95,7 +95,7 @@ async fn done_again_unseen_is_quiet() {
     attention_patch(&mut sub, &id).await;
 
     // A `done` not seen yet: the next turn's patch still goes out, no notice.
-    sessions.prompt(&id, "again").await.unwrap();
+    sessions.prompt(&id, "again", &[]).await.unwrap();
     assert_eq!(
         attention_patch(&mut sub, &id).await,
         json!({"attention": "done"})
@@ -105,7 +105,7 @@ async fn done_again_unseen_is_quiet() {
     // Seen: the next turn tells again.
     until_kind(&mut sub, "session.updated").await;
     sessions.mark_seen(&id).await.unwrap();
-    sessions.prompt(&id, "third").await.unwrap();
+    sessions.prompt(&id, "third", &[]).await.unwrap();
     assert_eq!(next(&mut rx).await, notice(&id, NoticeKind::Done));
 }
 
@@ -119,7 +119,7 @@ async fn failed_every_time() {
     assert_eq!(next(&mut rx).await, notice(&id, NoticeKind::Failed));
     attention_patch(&mut sub, &id).await;
     // Not seen yet: told again.
-    sessions.prompt(&id, "again").await.unwrap();
+    sessions.prompt(&id, "again", &[]).await.unwrap();
     assert_eq!(next(&mut rx).await, notice(&id, NoticeKind::Failed));
     assert_eq!(attention_of(&sessions, &id).await, Some(Attention::Failed));
 }
@@ -139,7 +139,7 @@ async fn done_after_failed_is_quiet() {
     attention_patch(&mut sub, &id).await;
 
     // A turn that ends well keeps the `failed`: the patch goes out, no notice.
-    sessions.prompt(&id, "fine").await.unwrap();
+    sessions.prompt(&id, "fine", &[]).await.unwrap();
     assert_eq!(
         attention_patch(&mut sub, &id).await,
         json!({"attention": "failed"})
@@ -168,7 +168,7 @@ async fn a_reply_between_turns_tells_done() {
     attention_patch(&mut sub, &id).await;
 
     // The interrupted turn tells nothing; the reply after it, `Done`.
-    sessions.prompt(&id, "two").await.unwrap();
+    sessions.prompt(&id, "two", &[]).await.unwrap();
     assert_eq!(next(&mut rx).await, notice(&id, NoticeKind::Done));
     assert_eq!(
         attention_patch(&mut sub, &id).await,

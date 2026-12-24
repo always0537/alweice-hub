@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use super::{Answer, DriverError, ExistingSession, HubCommand, SessionEvent};
+use super::{Answer, DriverError, ExistingSession, HubCommand, Prompt, SessionEvent};
 
 /// What [`super::SessionDriver::start`] starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +81,7 @@ pub trait LiveSession: Send {
     async fn next_event(&mut self) -> Option<SessionEvent>;
 
     /// Sends a prompt, when no turn runs. `Err(DriverError::Exited)` once the CLI has ended.
-    async fn prompt(&mut self, text: &str) -> Result<(), DriverError>;
+    async fn prompt(&mut self, prompt: &Prompt) -> Result<(), DriverError>;
 
     /// Gives the agent a prompt while a turn runs (also while it compacts or waits for an
     /// answer). Only sends. May be called again before the agent has read the last one; it reads
@@ -97,8 +97,8 @@ pub trait LiveSession: Send {
     /// soon as it can, and drops it on an interrupt like any other. On `Err` there is no event
     /// for it. The default: `Err(DriverError::Rejected("this agent cannot take a message while it
     /// works"))`.
-    async fn add_prompt(&mut self, prompt_id: &str, text: &str) -> Result<(), DriverError> {
-        let _ = (prompt_id, text);
+    async fn add_prompt(&mut self, prompt_id: &str, prompt: &Prompt) -> Result<(), DriverError> {
+        let _ = (prompt_id, prompt);
         Err(DriverError::Rejected(
             "this agent cannot take a message while it works".into(),
         ))

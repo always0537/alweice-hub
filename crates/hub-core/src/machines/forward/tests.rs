@@ -44,6 +44,8 @@ fn this_cores_own_routes_are_not_forwarded() {
         "agents",
         "dirs",
         "pictures/abc/view",
+        "attachments",
+        "attachments/abc.png",
         "machines",
         "eventsx",
         "lockers",
