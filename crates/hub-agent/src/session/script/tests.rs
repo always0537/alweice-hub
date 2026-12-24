@@ -74,6 +74,7 @@ async fn script_answers_listing_and_history() {
                 Item::User {
                     text: "hi".into(),
                     sent: true,
+                    mid_turn: false,
                 },
                 Item::plain_tool("Read a.rs", Some(true), None),
             ],
@@ -521,6 +522,7 @@ async fn script_resumes_with_history_first() {
             items: vec![Item::User {
                 text: "hi".into(),
                 sent: true,
+                mid_turn: false,
             }],
         }
     );
