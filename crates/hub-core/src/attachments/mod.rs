@@ -18,7 +18,6 @@ use crate::ids::new_hex_id;
 
 pub(crate) mod api;
 
-/// The folder under the data folder.
 pub(crate) const DIR: &str = "attachments";
 
 /// The most bytes one picture may have: as base64 it stays within the 5 MB an agent's API takes.

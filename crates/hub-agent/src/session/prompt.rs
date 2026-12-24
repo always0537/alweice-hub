@@ -6,7 +6,6 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// The most pictures one message may have.
 pub const MAX_PICTURES: usize = 5;
 
 /// The title of a conversation whose first message is only pictures.
