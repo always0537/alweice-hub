@@ -260,8 +260,8 @@ pub enum SessionError {
     AgentStartFailed(String),
     /// The agent refused a command, or did not answer it in time; holds the reason.
     AgentRejected(String),
-    /// The agent answered an interrupt or a stop with an error, or did not answer it in time;
-    /// holds the reason (DESIGN-05 K128).
+    /// The agent answered an interrupt, a stop or a `send_now` with an error, or did not do it
+    /// in time; holds the reason (DESIGN-05 K128).
     AgentError(String),
     /// Resuming in a working folder that is gone; holds the stored folder.
     ResumeCwdNotFound(String),
@@ -278,6 +278,10 @@ pub enum SessionError {
     NotCancellable,
     /// The background work asked to stop is one the agent cannot stop (`stoppable` false).
     TaskNotStoppable,
+    /// The agent has no way to read its unread prompts at once.
+    SendNowUnsupported,
+    /// The agent cannot be made to read while it compacts.
+    Compacting,
     /// Logged, never shown to the user.
     Internal(String),
 }
@@ -311,6 +315,8 @@ impl SessionError {
             SessionError::NotQueued => "NOT_QUEUED",
             SessionError::NotCancellable => "NOT_CANCELLABLE",
             SessionError::TaskNotStoppable => "TASK_NOT_STOPPABLE",
+            SessionError::SendNowUnsupported => "SEND_NOW_UNSUPPORTED",
+            SessionError::Compacting => "COMPACTING",
             SessionError::Internal(_) => "INTERNAL",
         }
     }
@@ -330,7 +336,9 @@ impl SessionError {
             | SessionError::ResumeCwdNotFound(_)
             | SessionError::CommandPending(_)
             | SessionError::NotCancellable
-            | SessionError::TaskNotStoppable => StatusCode::CONFLICT,
+            | SessionError::TaskNotStoppable
+            | SessionError::SendNowUnsupported
+            | SessionError::Compacting => StatusCode::CONFLICT,
             SessionError::CwdNotAbsolute(_)
             | SessionError::CwdNotFound(_)
             | SessionError::BadSessionId
@@ -382,6 +390,10 @@ impl fmt::Display for SessionError {
                 write!(f, "A {noun} is already queued or running")
             }
             SessionError::TaskNotStoppable => f.write_str("This work can't be stopped."),
+            SessionError::SendNowUnsupported => {
+                f.write_str("This agent can't read messages at once.")
+            }
+            SessionError::Compacting => f.write_str("The conversation is being compacted."),
             SessionError::ListFailed(reason)
             | SessionError::AgentStartFailed(reason)
             | SessionError::AgentRejected(reason)

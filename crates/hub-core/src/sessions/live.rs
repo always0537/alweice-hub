@@ -510,6 +510,12 @@ impl Sessions {
         self.ask(id, |reply| Command::Interrupt { reply }).await
     }
 
+    /// Makes the agent read every unread prompt at once (PRD-49); answers once it has, within 10
+    /// seconds. Nothing unread is `Ok` at once.
+    pub async fn send_now(&self, id: &str) -> Result<(), SessionError> {
+        self.ask(id, |reply| Command::SendNow { reply }).await
+    }
+
     /// Stops one piece of background work by its id (PRD-20 I3): work no longer listed is `Ok`
     /// at once, work that cannot be stopped is `TaskNotStoppable`; otherwise answers once the
     /// agent took it, within 8 seconds.

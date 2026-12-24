@@ -4420,6 +4420,15 @@ impl LiveSession for Fed {
         Ok(())
     }
 
+    async fn send_now(&mut self, force: bool) -> Result<Reply, DriverError> {
+        self.note(format!("send_now {force}"));
+        accepted()
+    }
+
+    fn can_send_now(&self) -> bool {
+        true
+    }
+
     async fn run_command(&mut self, cmd: &HubCommand) -> Result<(), DriverError> {
         self.note(format!("command {}", cmd.name()));
         Ok(())
@@ -4706,4 +4715,452 @@ async fn end_if_empty_counts_the_unread() {
     feed.put("prompt_deferred", json!({"promptId": "p1"}));
     until_kind(&mut sub, "session.prompt_deferred").await;
     assert!(!end_if_empty(&sessions, &id).await, "deferred");
+}
+
+// Send now: making the agent read the unread prompts at once (PRD-49).
+
+/// Whether each `send_now` the driver got was forced.
+fn send_nows(fx: &Fixture) -> Vec<bool> {
+    fx.driver
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            ScriptCall::SendNow { force, .. } => Some(force),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A script of an agent that can read at once and reads nothing given in its turn by itself;
+/// `steps` are the turn's, `rest` as in [`live`].
+fn unread_script(steps: Value, rest: Value) -> Value {
+    let mut script = live(json!({"agentSessionId": null, "canSendNow": true}), rest);
+    script["live"]["prompts"] = json!([{ "steps": steps }]);
+    script["live"]["addPrompts"] = json!([{"read": "never"}]);
+    script
+}
+
+/// A session of `script` in its turn, with `texts` unread, and the messages so far read.
+async fn with_unread(
+    fx: &Fixture,
+    sessions: &Sessions,
+    sub: &mut Subscription,
+    script: Value,
+    texts: &[&str],
+) -> String {
+    fx.write_script(script);
+    let id = fx.create(sessions, "go").await;
+    until_kind(sub, "session.turn_started").await;
+    for text in texts {
+        sessions.prompt(&id, text).await.unwrap();
+    }
+    ready_now(sub).await;
+    id
+}
+
+fn spawn_send_now(
+    sessions: &Sessions,
+    id: &str,
+) -> tokio::task::JoinHandle<Result<(), SessionError>> {
+    let (sessions, id) = (sessions.clone(), id.to_string());
+    tokio::spawn(async move { sessions.send_now(&id).await })
+}
+
+async fn until_sending(sub: &mut Subscription, sending: bool) -> Vec<Value> {
+    until(sub, "session.send_now", |e| {
+        e["data"] == json!({ "sending": sending })
+    })
+    .await
+}
+
+/// The result of a `send_now`, and how long it took.
+async fn timed(sessions: &Sessions, id: &str) -> (Result<(), SessionError>, Duration) {
+    let before = tokio::time::Instant::now();
+    let result = sessions.send_now(id).await;
+    (result, before.elapsed())
+}
+
+fn about(took: Duration, secs: u64) -> bool {
+    took >= Duration::from_secs(secs) && took < Duration::from_millis(secs * 1000 + 500)
+}
+
+#[tokio::test(start_paused = true)]
+async fn send_now_reads_every_unread_prompt() {
+    let fx = Fixture::new();
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let script = unread_script(
+        json!([delay(100_000), delay(1000), turn_done()]),
+        json!({"sendNow": {"delayMs": 500}}),
+    );
+    let id = with_unread(&fx, &sessions, &mut sub, script, &["a", "b"]).await;
+    let (result, took) = timed(&sessions, &id).await;
+    assert_eq!(result, Ok(()));
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    assert_eq!(send_nows(&fx), [false]);
+    let events = until_sending(&mut sub, false).await;
+    // Without `lastSentAt`: no turn ends, no state changes, and there is no result to see.
+    assert_eq!(
+        kinds(&without_patches(events.clone())),
+        [
+            "session.send_now",
+            "session.user_message",
+            "session.user_message",
+            "session.send_now",
+        ]
+    );
+    assert!(
+        events.iter().all(|e| e["data"].get("attention").is_none()),
+        "{events:?}"
+    );
+    assert_eq!(events[0]["data"], json!({"sending": true}));
+    assert_eq!(
+        data_of(&events, "session.user_message"),
+        [
+            &json!({"queueId": "p2", "text": "a", "midTurn": true}),
+            &json!({"queueId": "p3", "text": "b", "midTurn": true}),
+        ]
+    );
+    assert!(sessions.items(&id).await.unwrap().turn_running);
+    // Nothing of it is left to act later.
+    until_idle(&mut sub).await;
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(send_nows(&fx), [false]);
+    assert!(data_of(&ready_now(&mut sub).await, "session.send_now").is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn send_now_is_forced() {
+    // Not read after 2 seconds.
+    let fx = Fixture::new();
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let script = unread_script(json!([]), json!({"sendNow": {"read": false}}));
+    let id = with_unread(&fx, &sessions, &mut sub, script, &["a"]).await;
+    let (result, took) = timed(&sessions, &id).await;
+    assert_eq!(result, Ok(()));
+    assert!(about(took, 2), "{took:?}");
+    assert_eq!(send_nows(&fx), [false, true]);
+
+    // Refused: at once.
+    let fx = Fixture::new();
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let script = unread_script(
+        json!([]),
+        json!({"sendNow": {"reply": "reject", "message": "no"}}),
+    );
+    let id = with_unread(&fx, &sessions, &mut sub, script, &["a"]).await;
+    let (result, took) = timed(&sessions, &id).await;
+    assert_eq!(result, Ok(()));
+    assert!(about(took, 0), "{took:?}");
+    assert_eq!(send_nows(&fx), [false, true]);
+
+    // Compacting at 2 seconds: never forced, whether it is read after that or not.
+    for read in [true, false] {
+        let fx = Fixture::new();
+        let sessions = fx.open();
+        let mut sub = subscribe(&sessions).await;
+        let mut steps = vec![
+            delay(1000),
+            ev("compact_started", json!({"trigger": "auto"})),
+            delay(4000),
+            ev("compact_ended", json!({"ok": true})),
+        ];
+        if read {
+            steps.push(ev(
+                "prompt_taken",
+                json!({"promptId": "p2", "midTurn": true}),
+            ));
+        }
+        let script = unread_script(json!(steps), json!({"sendNow": {"read": false}}));
+        let id = with_unread(&fx, &sessions, &mut sub, script, &["a"]).await;
+        let (result, took) = timed(&sessions, &id).await;
+        if read {
+            assert_eq!(result, Ok(()));
+            assert!(about(took, 5), "{took:?}");
+        } else {
+            assert!(matches!(result, Err(SessionError::AgentError(_))));
+            assert!(about(took, 10), "{took:?}");
+        }
+        assert_eq!(send_nows(&fx), [false]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn send_now_gives_up_after_ten_seconds() {
+    let fx = Fixture::new();
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let deaf = json!({"sendNow": {"read": false}, "forceSendNow": {"read": false}});
+    let id = with_unread(
+        &fx,
+        &sessions,
+        &mut sub,
+        unread_script(json!([]), deaf),
+        &["a"],
+    )
+    .await;
+    let (result, took) = timed(&sessions, &id).await;
+    assert_eq!(
+        result,
+        Err(SessionError::AgentError(
+            "work didn't read it within 10 seconds".into()
+        ))
+    );
+    assert!(about(took, 10), "{took:?}");
+    assert_eq!(send_nows(&fx), [false, true]);
+    let events = until_sending(&mut sub, false).await;
+    assert_eq!(kinds(&events), ["session.send_now", "session.send_now"]);
+    assert_eq!(
+        queued_json(&sessions, &id).await,
+        json!([{"queueId": "p2", "text": "a"}])
+    );
+
+    // Pressed again: from the start.
+    fx.write_script(unread_script(
+        json!([]),
+        json!({"sendNow": {"read": false}}),
+    ));
+    let (result, took) = timed(&sessions, &id).await;
+    assert_eq!(result, Ok(()));
+    assert!(about(took, 2), "{took:?}");
+    assert_eq!(send_nows(&fx), [false, true, false, true]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn send_now_reports_the_refusal() {
+    let fx = Fixture::new();
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let script = unread_script(
+        json!([]),
+        json!({
+            "sendNow": {"read": false},
+            "forceSendNow": {"reply": "reject", "message": "not now"},
+        }),
+    );
+    let id = with_unread(&fx, &sessions, &mut sub, script, &["a"]).await;
+    let (result, took) = timed(&sessions, &id).await;
+    assert_eq!(result, Err(SessionError::AgentError("not now".into())));
+    assert!(about(took, 2), "{took:?}");
+    until_sending(&mut sub, false).await;
+    assert_eq!(
+        queued_json(&sessions, &id).await,
+        json!([{"queueId": "p2", "text": "a"}])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn send_now_with_nothing_unread() {
+    let fx = Fixture::new();
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let script = unread_script(json!([]), json!({"interrupt": {"unread": "defer"}}));
+    let id = with_unread(&fx, &sessions, &mut sub, script, &[]).await;
+    assert_eq!(sessions.send_now(&id).await, Ok(()));
+    // A deferred prompt is not unread.
+    sessions.prompt(&id, "a").await.unwrap();
+    sessions.interrupt(&id).await.unwrap();
+    let mut events = until_idle(&mut sub).await;
+    assert_eq!(data_of(&events, "session.prompt_deferred").len(), 1);
+    assert_eq!(sessions.send_now(&id).await, Ok(()));
+    events.extend(ready_now(&mut sub).await);
+    assert!(data_of(&events, "session.send_now").is_empty());
+    assert!(send_nows(&fx).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn send_now_twice_is_one() {
+    let fx = Fixture::new();
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let script = unread_script(json!([]), json!({"sendNow": {"delayMs": 500}}));
+    let id = with_unread(&fx, &sessions, &mut sub, script, &["a"]).await;
+    let (first, second) = tokio::join!(sessions.send_now(&id), sessions.send_now(&id));
+    assert_eq!((first, second), (Ok(()), Ok(())));
+    assert_eq!(send_nows(&fx), [false]);
+    let events = ready_now(&mut sub).await;
+    assert_eq!(data_of(&events, "session.send_now").len(), 2, "{events:?}");
+
+    // The same failure too.
+    let script = unread_script(
+        json!([]),
+        json!({
+            "sendNow": {"read": false},
+            "forceSendNow": {"reply": "reject", "message": "not now"},
+        }),
+    );
+    let id = with_unread(&fx, &sessions, &mut sub, script, &["a"]).await;
+    let (first, second) = tokio::join!(sessions.send_now(&id), sessions.send_now(&id));
+    assert_eq!(first, Err(SessionError::AgentError("not now".into())));
+    assert_eq!(second, first);
+    assert_eq!(send_nows(&fx), [false, false, true]);
+}
+
+/// A fed session in its turn with p2 unread, being made to read it.
+async fn fed_sending(
+    fx: &Fixture,
+) -> (
+    Sessions,
+    Feed,
+    Subscription,
+    String,
+    tokio::task::JoinHandle<Result<(), SessionError>>,
+) {
+    let (sessions, feed) = Feed::open(fx);
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    feed.put("turn_started", json!({}));
+    until_kind(&mut sub, "session.turn_started").await;
+    sessions.prompt(&id, "a").await.unwrap();
+    let pressed = spawn_send_now(&sessions, &id);
+    until_sending(&mut sub, true).await;
+    (sessions, feed, sub, id, pressed)
+}
+
+#[tokio::test(start_paused = true)]
+async fn send_now_does_not_wait_for_later_prompts() {
+    let fx = Fixture::new();
+    let (sessions, feed, mut sub, id, pressed) = fed_sending(&fx).await;
+    sessions.prompt(&id, "b").await.unwrap();
+    feed.put("prompt_taken", json!({"promptId": "p2", "midTurn": true}));
+    assert_eq!(pressed.await.unwrap(), Ok(()));
+    until_sending(&mut sub, false).await;
+    assert_eq!(
+        queued_json(&sessions, &id).await,
+        json!([{"queueId": "p3", "text": "b"}])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_wins_over_send_now() {
+    let fx = Fixture::new();
+    let (sessions, feed, mut sub, id, pressed) = fed_sending(&fx).await;
+    tokio::time::sleep(Duration::from_millis(1900)).await;
+    assert_eq!(sessions.interrupt(&id).await, Ok(()));
+    // The agent says late what became of the prompt: it is not forced meanwhile.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!pressed.is_finished());
+    feed.put("prompt_dropped", json!({"promptId": "p2", "reason": null}));
+    assert_eq!(pressed.await.unwrap(), Ok(()));
+    let events = until_sending(&mut sub, false).await;
+    assert_eq!(
+        kinds(&events),
+        ["session.prompt_dropped", "session.send_now"]
+    );
+    assert_eq!(
+        feed.calls(),
+        ["prompt go", "add p2 a", "send_now false", "interrupt"]
+    );
+
+    // A Stop the agent refuses changes nothing.
+    let fx = Fixture::new();
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let script = unread_script(
+        json!([]),
+        json!({
+            "sendNow": {"read": false},
+            "interrupt": {"reply": "reject", "message": "busy"},
+        }),
+    );
+    let id = with_unread(&fx, &sessions, &mut sub, script, &["a"]).await;
+    let pressed = spawn_send_now(&sessions, &id);
+    until_sending(&mut sub, true).await;
+    assert!(sessions.interrupt(&id).await.is_err());
+    assert_eq!(pressed.await.unwrap(), Ok(()));
+    assert_eq!(send_nows(&fx), [false, true]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn send_now_refusals() {
+    let fx = Fixture::new();
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+
+    let mut script = unread_script(json!([]), json!({}));
+    script["live"]["start"]["canSendNow"] = json!(false);
+    let id = with_unread(&fx, &sessions, &mut sub, script, &["a"]).await;
+    assert_eq!(
+        sessions.send_now(&id).await,
+        Err(SessionError::SendNowUnsupported)
+    );
+
+    // Compacting: by itself, then by the Hub's command.
+    let auto = json!([ev("compact_started", json!({"trigger": "auto"}))]);
+    let id = with_unread(
+        &fx,
+        &sessions,
+        &mut sub,
+        unread_script(auto, json!({})),
+        &["a"],
+    )
+    .await;
+    sessions.items(&id).await.unwrap();
+    assert_eq!(sessions.send_now(&id).await, Err(SessionError::Compacting));
+    let script = unread_script(json!([turn_done()]), json!({"commands": [{"steps": []}]}));
+    fx.write_script(script);
+    let id = fx.create(&sessions, "go").await;
+    until(&mut sub, "session.updated", |e| e["session"] == id.as_str()).await;
+    sessions.command(&id, compact(None)).await.unwrap();
+    until_kind(&mut sub, "session.compact_started").await;
+    sessions.prompt(&id, "a").await.unwrap();
+    assert_eq!(sessions.send_now(&id).await, Err(SessionError::Compacting));
+    assert!(send_nows(&fx).is_empty());
+    assert!(data_of(&ready_now(&mut sub).await, "session.send_now").is_empty());
+
+    // Only queued: it goes on.
+    let script = unread_script(json!([]), json!({}));
+    let id = with_unread(&fx, &sessions, &mut sub, script, &["a"]).await;
+    sessions.command(&id, compact(None)).await.unwrap();
+    assert_eq!(sessions.send_now(&id).await, Ok(()));
+    assert_eq!(send_nows(&fx), [false]);
+}
+
+/// A compaction is over with its turn, also when the agent never said it ended.
+#[tokio::test(start_paused = true)]
+async fn send_now_after_a_compaction_cut_short() {
+    let fx = Fixture::new();
+    let (sessions, feed) = Feed::open(&fx);
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    feed.put("turn_started", json!({}));
+    feed.put("compact_started", json!({"trigger": "auto"}));
+    until_kind(&mut sub, "session.compact_started").await;
+    sessions.prompt(&id, "a").await.unwrap();
+    assert_eq!(sessions.send_now(&id).await, Err(SessionError::Compacting));
+    feed.put("turn_ended", json!({"reason": "done"}));
+    until_idle(&mut sub).await;
+    let pressed = spawn_send_now(&sessions, &id);
+    until_sending(&mut sub, true).await;
+    feed.put("turn_started", json!({}));
+    feed.put("prompt_taken", json!({"promptId": "p2", "midTurn": false}));
+    assert_eq!(pressed.await.unwrap(), Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn send_now_and_the_end() {
+    for by_user in [false, true] {
+        let fx = Fixture::new();
+        let (sessions, feed, mut sub, id, pressed) = fed_sending(&fx).await;
+        if by_user {
+            sessions.end(&id).await.unwrap();
+            // Past the 2 seconds: an agent told to end is not started on anything.
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        feed.put("exited", json!({"reason": null}));
+        assert_eq!(pressed.await.unwrap(), Err(SessionError::SessionEnded));
+        let events = without_state(until_ended_raw(&mut sub, &id).await);
+        assert_eq!(
+            kinds(&events),
+            ["session.send_now", "session.prompt_dropped"]
+        );
+        assert_eq!(events[0]["data"], json!({"sending": false}));
+        assert!(!feed.calls().contains(&"send_now true".to_string()));
+        assert_eq!(
+            sessions.send_now(&id).await,
+            Err(SessionError::SessionEnded)
+        );
+    }
 }
