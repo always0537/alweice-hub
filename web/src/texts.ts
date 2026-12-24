@@ -273,6 +273,10 @@ export const texts = {
   // list, ADR-21-1), and the list's accessible name.
   slashCommand: (name: string, args: string) => (args ? `/${name} ${args}` : `/${name}`),
   slashCommands: 'Commands',
+  // The list `/resume` opens (PRD-48), besides the texts New conversation says the same with.
+  earlierConversations: 'Earlier conversations',
+  noMatchingEarlier: 'No matching conversations.',
+  inSidebar: 'In sidebar',
   // A queued Hub command (PRD-21 decision 22). `label` and `noun` come from the core's command
   // list (ADR-21-1: English data defined once, in the core), so only how they are put together is
   // here.

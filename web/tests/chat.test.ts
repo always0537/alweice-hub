@@ -4,10 +4,13 @@ import { sessionsState } from '../src/sessions'
 import {
   answer,
   calls,
+  COMPACT,
   error,
   lastSocket,
   later,
   open,
+  RESUME,
+  router,
   sessionOf,
   settle,
   state,
@@ -785,5 +788,305 @@ describe('Hub commands', () => {
     )
     expect(shown()).toEqual(['queued:/compact keep x:Queued'])
     expect(wrapper.find('[data-test=cancel-queued]').exists()).toBe(false)
+  })
+})
+
+describe('/resume', () => {
+  const LIST = 'GET /api/agents/A1/existing-sessions?cwd=%2Fw&session=S1'
+  const LIST_S2 = 'GET /api/agents/A1/existing-sessions?cwd=%2Fw&session=S2'
+  const IMPORT = 'POST /api/sessions/import'
+  const row = (agentSessionId: string, title: string, updatedAt: number | null = 1765000000) => ({
+    agentSessionId,
+    title,
+    updatedAt,
+    added: false,
+  })
+  const found = (...sessions: unknown[]) => ({ status: 200, body: { sessions } })
+  // As the core gives them: S1 is the one shown, S2 on the list under another name.
+  const FOUND = found(
+    row('x1', 'Login page'),
+    row('agent-S1', 'This one'),
+    row('agent-S2', 'Title S2 before'),
+    row('x2', '', null),
+    row('x3', 'Fix <b>login</b>'),
+  )
+  const talked = { items: [{ type: 'user', text: 'hi' }] }
+
+  const byTest = (name: string) => wrapper.find(`[data-test=${name}]`)
+  const menu = () => byTest('earlier-menu')
+  const options = () => wrapper.findAll('[data-test=earlier-option]')
+  const ids = () => options().map((o) => o.attributes('data-id'))
+  const selected = () =>
+    options()
+      .filter((o) => o.attributes('aria-selected') === 'true')
+      .map((o) => o.attributes('data-id'))
+  const input = () => byTest('chat-input')
+  const typed = () => (input().element as HTMLTextAreaElement).value
+  const reads = () => calls.filter((c) => c.path.includes('/existing-sessions'))
+  const posts = () =>
+    calls
+      .filter((c) => c.method === 'POST' && /\/(prompts|commands|interrupt|import|resume)$/.test(c.path))
+      .map((c) => c.path.slice('/api/sessions/'.length))
+
+  beforeEach(() => {
+    answer('GET /api/commands', { status: 200, body: { commands: [COMPACT, RESUME] } })
+    answer(LIST, FOUND)
+  })
+
+  async function type(text: string) {
+    await input().setValue(text)
+    await settle()
+  }
+  async function press(key: string) {
+    await input().trigger('keydown', { key })
+    await settle()
+  }
+  /** What picking a conversation not on the list yet asks for; it goes on being resumed. */
+  function added(id = 'S9', agentSessionId = 'x1') {
+    answer(IMPORT, { status: 201, body: sessionOf(id, { agentSessionId }) })
+    answer(`POST /api/sessions/${id}/resume`, 'pending')
+  }
+
+  it('typed, or picked from the command list: opens and reads once', async () => {
+    await openLive()
+    ;(input().element as HTMLElement).focus()
+    await type('/')
+    expect(byTest('slash-menu').exists()).toBe(true)
+    await press('ArrowUp')
+    await press('Enter')
+    expect(typed()).toBe('/resume ')
+    expect(menu().exists()).toBe(true)
+    expect(byTest('slash-menu').exists()).toBe(false)
+    expect(document.activeElement).toBe(input().element)
+    await type('/resume')
+    expect(menu().exists()).toBe(true)
+    expect(byTest('slash-menu').exists()).toBe(false)
+    expect(reads()).toHaveLength(1)
+
+    // Closed and opened again: read again.
+    await type('')
+    expect(menu().exists()).toBe(false)
+    await type('/resume')
+    expect(reads()).toHaveLength(2)
+  })
+
+  it('lists them as the core does, without the one shown', async () => {
+    await openLive()
+    await type('/resume')
+    const shows = options().map((o) => [
+      o.find('[data-test=earlier-title]').text(),
+      o.find('[data-test=earlier-time]').text(),
+      o.find('[data-test=earlier-in-sidebar]').exists(),
+    ])
+    const time = new Date(1765000000 * 1000).toLocaleString()
+    expect(shows).toEqual([
+      ['Login page', time, false],
+      ['Title S2', time, true],
+      ['New conversation', '', false],
+      ['Fix <b>login</b>', time, false],
+    ])
+    expect(byTest('earlier-in-sidebar').text()).toBe('In sidebar')
+    expect(selected()).toEqual(['x1'])
+  })
+
+  it("another agent's conversation with the same id is not this one's", async () => {
+    signedInWith(sessionOf('S1', { state: 'running' }), sessionOf('S2', { agentId: 'A2' }))
+    answer('GET /api/sessions/S1/items', { status: 200, body: liveView() })
+    await open('/sessions/S1')
+    await type('/resume before')
+    expect(ids()).toEqual(['agent-S2'])
+    expect(byTest('earlier-in-sidebar').exists()).toBe(false)
+  })
+
+  it('typing on filters what was read, by the names shown', async () => {
+    await openLive()
+    await type('/resume LOGIN')
+    expect(ids()).toEqual(['x1', 'x3'])
+    expect(selected()).toEqual(['x1'])
+    await press('ArrowDown')
+    expect(selected()).toEqual(['x3'])
+    await type('/resume title s2')
+    expect(ids()).toEqual(['agent-S2'])
+    expect(selected()).toEqual(['agent-S2'])
+    await type('/resume before')
+    expect(ids()).toEqual([])
+    await type('/resume new conv')
+    expect(ids()).toEqual(['x2'])
+    expect(selected()).toEqual(['x2'])
+    expect(reads()).toHaveLength(1)
+  })
+
+  it.each([
+    ['reading', 'pending' as const, '/resume', 'Looking for earlier conversations…', false],
+    ['none', found(), '/resume', 'No earlier conversations for work in /w.', false],
+    ['only this one', found(row('agent-S1', '')), '/resume', 'No earlier conversations for work in /w.', false],
+    ['no match', FOUND, '/resume zzz', 'No matching conversations.', false],
+    ['failed', error(424, 'LIST_FAILED', 'boom'), '/resume', "Couldn't list work's conversations: boom", true],
+  ])('says so: %s', async (_, reply, text, says, isError) => {
+    answer(LIST, reply)
+    await openLive()
+    await type(text)
+    expect(byTest('earlier-status').text()).toBe(says)
+    expect(byTest('earlier-status').attributes('role') === 'alert').toBe(isError)
+    expect(options()).toHaveLength(0)
+    // Nothing to pick: Enter does nothing either.
+    await press('Enter')
+    expect(posts()).toEqual([])
+    expect(typed()).toBe(text)
+  })
+
+  it('Escape closes it until the text changes; neither Enter nor Send sends it', async () => {
+    await openLive()
+    await type('/resume log')
+    await byTest('send').trigger('click')
+    await settle()
+    await press('Escape')
+    expect(menu().exists()).toBe(false)
+    expect(byTest('slash-menu').exists()).toBe(false)
+    await press('Enter')
+    await byTest('send').trigger('click')
+    await settle()
+    expect(menu().exists()).toBe(false)
+    expect(typed()).toBe('/resume log')
+    expect(posts()).toEqual([])
+    await type('/resume lo')
+    expect(menu().exists()).toBe(true)
+    expect(reads()).toHaveLength(2)
+  })
+
+  it('Enter before the command list is read: not sent, and it opens once that is there', async () => {
+    const list = later()
+    answer('GET /api/commands', list.reply)
+    await openLive()
+    await type('/resume')
+    await press('Enter')
+    expect(menu().exists()).toBe(false)
+    list.give({ status: 200, body: { commands: [COMPACT, RESUME] } })
+    await settle()
+    expect(menu().exists()).toBe(true)
+    expect(posts()).toEqual([])
+    expect(typed()).toBe('/resume')
+  })
+
+  it.each(['/resumex', ' /resume', '/Resume'])('%s is a message', async (text) => {
+    answer('POST /api/sessions/S1/prompts', { status: 202, body: { queueId: 'p1' } })
+    await openLive()
+    await type(text)
+    expect(menu().exists()).toBe(false)
+    await press('Enter')
+    expect(posts()).toEqual(['S1/prompts'])
+    expect(JSON.parse(calls.at(-1)!.body!)).toEqual({ text })
+  })
+
+  it('picked from one with content: opened beside it, whose field is empty on coming back', async () => {
+    added()
+    await openLive(liveView(talked))
+    await type('/resume login')
+    await press('Enter')
+    expect(posts()).toEqual(['import', 'S9/resume'])
+    expect(router.currentRoute.value.path).toBe('/sessions/S9')
+    await router.push('/sessions/S1')
+    await settle()
+    expect(typed()).toBe('')
+    expect(menu().exists()).toBe(false)
+    expect(reads()).toHaveLength(1)
+  })
+
+  it('while a turn runs: picked all the same, and the turn is left alone', async () => {
+    added()
+    await openLive(liveView({ ...talked, turnRunning: true }))
+    await type('/resume')
+    await options()[0]!.trigger('mousedown')
+    await settle()
+    expect(posts()).toEqual(['import', 'S9/resume'])
+    expect(router.currentRoute.value.path).toBe('/sessions/S9')
+  })
+
+  it('could not be added: the reason under the field, gone once another is picked', async () => {
+    const again = later()
+    answer(IMPORT, error(404, 'SESSION_NOT_IN_FOLDER', 'Not in this folder.'), again.reply)
+    await openLive()
+    await type('/resume')
+    await press('Enter')
+    expect(byTest('send-error').text()).toBe('Not in this folder.')
+    expect(router.currentRoute.value.path).toBe('/sessions/S1')
+    expect(typed()).toBe('/resume')
+    expect(ids()).toHaveLength(4)
+    await press('ArrowDown')
+    await press('ArrowDown')
+    await press('Enter')
+    expect(byTest('send-error').exists()).toBe(false)
+    expect(JSON.parse(calls.at(-1)!.body!)).toMatchObject({ agentSessionId: 'x2' })
+  })
+
+  it('picked twice: added once', async () => {
+    answer(IMPORT, 'pending')
+    await openLive()
+    await type('/resume')
+    const first = options()[0]!
+    await Promise.all([first.trigger('mousedown'), first.trigger('mousedown')])
+    await settle()
+    await options()[1]!.trigger('mousedown')
+    await press('Enter')
+    expect(posts()).toEqual(['import'])
+    expect(menu().attributes('aria-busy')).toBe('true')
+    expect(ids()).toHaveLength(4)
+  })
+
+  it('another conversation shown while it is read: the answer is not for that one', async () => {
+    const slow = later()
+    answer(LIST, slow.reply)
+    const other = later()
+    answer(LIST_S2, other.reply)
+    signedInWith(sessionOf('S1', { state: 'running' }), sessionOf('S2', { state: 'running' }))
+    answer('GET /api/sessions/S1/items', { status: 200, body: liveView() })
+    answer('GET /api/sessions/S2/items', {
+      status: 200,
+      body: { ...liveView(), session: sessionOf('S2', { state: 'running' }) },
+    })
+    localStorage.setItem('alweice-draft-v2', JSON.stringify({ 'local/S2': '/resume' }))
+    await open('/sessions/S1')
+    await type('/resume')
+    await router.push('/sessions/S2')
+    await settle()
+    // Its own draft opens its own list.
+    expect(reads()).toHaveLength(2)
+    slow.give(FOUND)
+    await settle()
+    expect(options()).toHaveLength(0)
+    other.give(found(row('y1', 'Other')))
+    await settle()
+    expect(ids()).toEqual(['y1'])
+  })
+
+  it('the core not reached: read again once it is back', async () => {
+    answer(LIST, 'network-error', FOUND)
+    await openLive()
+    await type('/resume')
+    expect(byTest('unreachable').exists()).toBe(true)
+    await byTest('unreachable').find('button').trigger('click')
+    await settle()
+    expect(typed()).toBe('/resume')
+    expect(ids()).toHaveLength(4)
+  })
+
+  it("on another machine: read through it", async () => {
+    const at = '/api/machines/a/api'
+    const box = { id: 'a', name: 'box', state: 'connected', compatible: true, actions: [], warnings: [] }
+    signedInWith()
+    answer('GET /api/machines', { status: 200, body: { machines: [box], configHosts: [] } })
+    answer(`GET ${at}/sessions`, {
+      status: 200,
+      body: { sessions: [sessionOf('S1', { state: 'running' })], seq: 0, run: 'A' },
+    })
+    answer(`GET ${at}/agents`, { status: 200, body: { agents: [] } })
+    answer(`GET ${at}/quotas`, { status: 200, body: { seq: 0, quotas: [] } })
+    answer(`GET ${at}/commands`, { status: 200, body: { commands: [COMPACT, RESUME] } })
+    answer(`GET ${at}/sessions/S1/items`, { status: 200, body: liveView() })
+    answer(`GET ${at}/agents/A1/existing-sessions?cwd=%2Fw&session=S1`, FOUND)
+    await open('/m/a/sessions/S1')
+    await type('/')
+    await type('/resume')
+    expect(ids()).toHaveLength(4)
   })
 })

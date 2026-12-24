@@ -838,6 +838,8 @@ export interface CommandSpec {
   label: string
   noun: string
   cancellable: boolean
+  /** Who carries it out: the session's agent, or this web app, which then never sends it. */
+  runs: 'agent' | 'web'
 }
 
 /** The context a live session uses, as its agent last reported it: tokens used of `size`. */

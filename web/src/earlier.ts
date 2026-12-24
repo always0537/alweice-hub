@@ -11,6 +11,30 @@ import { resumeState, startResume } from './resume'
 import { addSession, reloadSessions, sessionsOf } from './sessions'
 import { openSession, replaceSessionTab } from './workspace/tabs'
 
+/** An earlier conversation as the list offers it. */
+export interface EarlierRow {
+  /** The agent's own id of it. */
+  id: string
+  title: string
+  /** When it was last used; empty when that is not known. */
+  time: string
+  /** On Hub's list already. */
+  inSidebar: boolean
+}
+
+export interface EarlierStatus {
+  text: string
+  error: boolean
+}
+
+/** What the open list shows: rows, or why there are none. */
+export interface EarlierList {
+  rows: EarlierRow[]
+  status: EarlierStatus | null
+  /** One is being opened: none can be picked. */
+  busy: boolean
+}
+
 /** The conversation on machine `m`'s list that is agent `agentId`'s own `agentSessionId`. */
 export function listedAs(m: MachineId, agentId: string, agentSessionId: string): Session | null {
   const same = (s: Session) => s.agentId === agentId && s.agentSessionId === agentSessionId

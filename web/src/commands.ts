@@ -1,6 +1,8 @@
 // The Hub's own commands (PRD-21). The list comes from the core (`GET /api/commands`; ADR-21-1:
 // it is defined once, in the core), so nothing here knows any command by name: what a command is
-// called, its arguments and the words that show it are the list's.
+// called, its arguments, the words that show it and who carries it out are the list's. Those the
+// agent runs are sent to the core; for those the web app runs (`runs: 'web'`), what they do is
+// written here in the web app: the list of earlier conversations (`useEarlier.ts`).
 //
 // Text typed into the conversation's field is a command when it starts with `/` and the name of a
 // command on the list, in the same case and with nothing before the `/`, and the name is followed
@@ -120,4 +122,12 @@ export function parseCommand(
     return args === '' ? { name: spec.name } : { name: spec.name, args }
   }
   return null
+}
+
+/** As `parseCommand`, for the commands the web app carries out only. */
+export function parseWebCommand(
+  text: string,
+  list: readonly CommandSpec[] | null,
+): { name: string; args?: string } | null {
+  return parseCommand(text, list?.filter((spec) => spec.runs === 'web') ?? null)
 }
