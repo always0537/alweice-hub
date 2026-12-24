@@ -66,6 +66,8 @@ pub(super) struct CodexLive {
     turn: Option<String>,
     /// A Stop asked for before the running turn's `turn/started` came: done when it comes.
     interrupt_due: Option<ReplySender>,
+    /// How many `turn/interrupt` of the running turn were sent and not refused.
+    interrupts: u32,
     /// The turn the to-do cards are counted in, and how many it has had.
     plans: (String, u32),
     /// The reasoning item and summary part the last thinking text belonged to.
@@ -354,6 +356,7 @@ impl CodexLive {
             running: false,
             turn: None,
             interrupt_due: None,
+            interrupts: 0,
             plans: (String::new(), 0),
             thinking: None,
             title: None,
@@ -425,8 +428,12 @@ impl CodexLive {
 
     /// Sends the messages kept, as far as Codex takes them now: into the running turn, or the
     /// first one as a new turn when none runs. Never past one whose fate is still open, so
-    /// Codex reads them in the order they came.
+    /// Codex reads them in the order they came. None while the turn is being stopped: the end of
+    /// the turn drops them, or they go out once Codex has refused to stop.
     fn send_kept(&mut self) {
+        if self.is_stopping() {
+            return;
+        }
         // Codex refuses to steer a compaction's turn.
         if self.compaction.is_running() {
             return;
@@ -505,6 +512,22 @@ impl CodexLive {
                 reason,
             });
         }
+    }
+
+    /// A Stop dropped every message still unread. Codex does not read one it had accepted after
+    /// the turn was interrupted, and none is sent again.
+    fn drop_unread(&mut self) {
+        for message in std::mem::take(&mut self.unread) {
+            self.queue.push_back(SessionEvent::PromptDropped {
+                prompt_id: message.prompt_id,
+                reason: None,
+            });
+        }
+    }
+
+    /// Whether a Stop of the running turn is on its way.
+    fn is_stopping(&self) -> bool {
+        self.interrupts > 0 || self.interrupt_due.is_some()
     }
 
     /// Codex read a message: one of `add_prompt` when `client_id` is one still unread.
@@ -682,10 +705,13 @@ impl CodexLive {
                 self.switch_refused(mode, model);
                 // Codex sends no `turn/started` for a turn it refused; the caller waits for
                 // the turn `prompt` began, so it gets one with its end.
-                self.turn_refused();
+                let stopped = self.turn_refused();
                 self.queue.push_back(SessionEvent::TurnStarted {});
                 if let Some(prompt_id) = prompt_id {
                     self.drop_message(&prompt_id, Some(e.message.clone()));
+                }
+                if stopped {
+                    self.drop_unread();
                 }
                 self.turn_ended(TurnEnd::Error { message: e.message });
                 self.send_kept();
@@ -695,7 +721,7 @@ impl CodexLive {
             // turn, a compaction that failed (DESIGN W6).
             Waiting::Compact => {
                 if let Err(e) = result {
-                    self.turn_refused();
+                    let stopped = self.turn_refused();
                     self.compaction.sent = false;
                     self.queue.extend([
                         SessionEvent::TurnStarted {},
@@ -704,6 +730,9 @@ impl CodexLive {
                         },
                         SessionEvent::CompactEnded { ok: false },
                     ]);
+                    if stopped {
+                        self.drop_unread();
+                    }
                     self.turn_ended(TurnEnd::Error { message: e.message });
                     self.send_kept();
                 }
@@ -730,6 +759,10 @@ impl CodexLive {
                     }
                     self.background_changed();
                     answer_reply(reply, Err(DriverError::Rejected(e.message)));
+                    if thread == self.thread_id {
+                        self.interrupts = self.interrupts.saturating_sub(1);
+                        self.send_kept();
+                    }
                 }
             },
             Waiting::List {
@@ -867,6 +900,8 @@ impl CodexLive {
                 self.running = false;
                 self.turn = None;
                 self.compaction.auto = false;
+                let stopping = self.is_stopping();
+                self.interrupts = 0;
                 // Ended before Stop could be sent: what Stop asked for.
                 answer_reply(self.interrupt_due.take(), Ok(()));
                 let end = turn_end(params);
@@ -880,13 +915,14 @@ impl CodexLive {
                         });
                     }
                 }
-                if end == TurnEnd::Interrupted {
-                    self.turn_ended(end);
+                // A turn may end by itself just before the Stop reaches it: still a Stop.
+                if stopping || end == TurnEnd::Interrupted {
+                    self.drop_unread();
                 } else {
                     self.drop_accepted();
-                    self.turn_ended(end);
-                    self.send_kept();
                 }
+                self.turn_ended(end);
+                self.send_kept();
             }
             "item/started" => {
                 self.item_started(&self.thread_id.clone(), params);
@@ -1027,10 +1063,13 @@ impl CodexLive {
     }
 
     /// The Hub's turn or compaction was refused: no turn runs, which is what a Stop waiting
-    /// for it asked for.
-    fn turn_refused(&mut self) {
+    /// for it asked for. Returns whether one was waiting.
+    fn turn_refused(&mut self) -> bool {
         self.running = false;
-        answer_reply(self.interrupt_due.take(), Ok(()));
+        let stop = self.interrupt_due.take();
+        let stopped = stop.is_some();
+        answer_reply(stop, Ok(()));
+        stopped
     }
 
     /// Stops the running turn (PRD decision 21), in this order: this thread's requests still
@@ -1062,6 +1101,7 @@ impl CodexLive {
         }
         let turn = self.turn.clone().unwrap_or_default();
         let items = self.tracker.mark_stopping(&self.thread_id, &turn);
+        self.interrupts += 1;
         self.send_later(
             "turn/interrupt",
             json!({"threadId": self.thread_id, "turnId": turn}),
@@ -1467,9 +1507,11 @@ impl LiveSession for CodexLive {
         Ok(receiver)
     }
 
-    /// See [`CodexLive::begin_interrupt`]. With no turn running there is nothing to stop.
+    /// See [`CodexLive::begin_interrupt`]. With no turn running there is nothing to stop but
+    /// the messages that would open the next one.
     async fn interrupt(&mut self) -> Result<Reply, DriverError> {
         if !self.running {
+            self.drop_unread();
             return Ok(done());
         }
         let (reply, receiver) = tokio::sync::oneshot::channel();

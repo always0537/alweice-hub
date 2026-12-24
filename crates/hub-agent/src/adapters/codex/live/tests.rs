@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::super::{Codex, items, rollout};
+use super::COMPACTION;
 use crate::session::{
     AgentCtx, AgentMcpSpec, Answer, BackgroundItem, BackgroundKind, Choice, DriverError,
     HubCommand, LiveSession, Reply, Request, RequestOutcome, SessionEvent, StartSpec, TodoOp,
@@ -3025,4 +3026,252 @@ async fn live_accepted_but_never_read() {
         assert_eq!(message_ids(&cli, "turn/steer"), vec!["p1"]);
         assert_eq!(turn_starts(&cli).len(), 1);
     }
+}
+
+/// Codex starting to compact by itself in turn `t1`: it takes no message from here on.
+fn auto_compaction_begins() -> String {
+    note(
+        "item/started",
+        json!({"threadId": ID, "turnId": "t1", "item": {"type": COMPACTION, "id": "k1"}}),
+    )
+}
+
+/// A conversation in turn `t1` with `m1` accepted but unread and `m2` kept by the adapter;
+/// Codex answers a Stop with `stopped`.
+async fn unread_two(
+    fake: &Fake,
+    stopped: Vec<String>,
+    more: Vec<(String, Vec<String>)>,
+) -> (Box<dyn LiveSession>, PathBuf) {
+    let mut rules = vec![
+        on_message(
+            "turn/steer",
+            "m1",
+            vec![steer_accepted("t1"), auto_compaction_begins()],
+        ),
+        on("turn/interrupt", stopped),
+    ];
+    rules.extend(more);
+    rules.push(on("turn/start", turn_begins("t1")));
+    let (mut live, cli) = started(fake, rules).await;
+    live.prompt("go").await.unwrap();
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+    live.add_prompt("m1", "one").await.unwrap();
+    until(&mut live, |e| {
+        matches!(e, SessionEvent::CompactStarted { .. })
+    })
+    .await;
+    live.add_prompt("m2", "two").await.unwrap();
+    (live, cli)
+}
+
+#[tokio::test]
+async fn live_interrupt_drops_unread() {
+    // Also when the turn ends by itself just before the Stop reaches it.
+    for (stopped, end) in [
+        (
+            vec![reply(&json!({})), turn_ends("t1", "interrupted")],
+            TurnEnd::Interrupted,
+        ),
+        (
+            vec![
+                turn_ends("t1", "completed"),
+                error_reply(-32600, "no active turn to interrupt"),
+            ],
+            TurnEnd::Done,
+        ),
+    ] {
+        let fake = Fake::new();
+        let (mut live, cli) = unread_two(&fake, stopped, vec![]).await;
+        let stopping = live.interrupt().await.unwrap();
+        let (answer, events) = reply_of(&mut live, stopping).await;
+        assert_eq!(answer, Ok(()));
+        assert_eq!(
+            to_turn_end(&mut live, events).await,
+            vec![
+                dropped("m1", None),
+                dropped("m2", None),
+                SessionEvent::TurnEnded(end),
+            ]
+        );
+        all_written(&mut live, &cli).await;
+        assert_eq!(message_ids(&cli, "turn/steer"), vec!["m1"]);
+        assert_eq!(turn_starts(&cli).len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn live_read_just_before_the_stop() {
+    let fake = Fake::new();
+    let stopped = lines(vec![
+        vec![reply(&json!({}))],
+        message_read("t1", "m1"),
+        vec![turn_ends("t1", "interrupted")],
+    ]);
+    let (mut live, _cli) = unread_two(&fake, stopped, vec![]).await;
+    let _stopping = live.interrupt().await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            taken("m1", true),
+            dropped("m2", None),
+            SessionEvent::TurnEnded(TurnEnd::Interrupted),
+        ]
+    );
+}
+
+/// A conversation whose `turn/started` waits for the returned file, Stop asked for before it
+/// with `p1` kept; Codex answers the Stop with `stopped`.
+async fn stopped_before_the_turn(
+    fake: &Fake,
+    stopped: Vec<String>,
+) -> (Box<dyn LiveSession>, PathBuf, PathBuf, Reply) {
+    let gate = fake.root.join("turn-started");
+    let mut script = fake.rules(
+        vec![
+            on("turn/interrupt", stopped),
+            on_message(
+                "turn/steer",
+                "p1",
+                lines(vec![
+                    vec![steer_accepted("t1")],
+                    message_read("t1", "p1"),
+                    vec![turn_ends("t1", "completed")],
+                ]),
+            ),
+            on("turn/start", turn_begins("t1")),
+        ],
+        "linux",
+    );
+    script.waits = vec![(r#""turn/started""#.to_string(), gate.clone())];
+    let cli = fake.codex_with(script);
+    let mut live = fake.start(None).await.unwrap();
+    assert_eq!(live.next_event().await, Some(ready()));
+    live.prompt("go").await.unwrap();
+    live.add_prompt("p1", "one").await.unwrap();
+    let stopping = live.interrupt().await.unwrap();
+    (live, cli, gate, stopping)
+}
+
+#[tokio::test]
+async fn live_interrupt_before_the_turn_starts() {
+    let fake = Fake::new();
+    let stopped = vec![reply(&json!({})), turn_ends("t1", "interrupted")];
+    let (mut live, cli, gate, stopping) = stopped_before_the_turn(&fake, stopped).await;
+    std::fs::write(&gate, "").unwrap();
+    let (answer, events) = reply_of(&mut live, stopping).await;
+    assert_eq!(answer, Ok(()));
+    assert_eq!(
+        to_turn_end(&mut live, events).await,
+        started_and(vec![
+            dropped("p1", None),
+            SessionEvent::TurnEnded(TurnEnd::Interrupted),
+        ])
+    );
+    all_written(&mut live, &cli).await;
+    assert!(requests_of(&cli, "turn/steer").is_empty());
+    assert_eq!(turn_starts(&cli).len(), 1);
+}
+
+#[tokio::test]
+async fn live_failed_interrupt_keeps_unread() {
+    let refused = || error_reply(-32603, "boom");
+    let boom = Err(DriverError::Rejected("boom".to_string()));
+    let done = SessionEvent::TurnEnded(TurnEnd::Done);
+
+    // One Codex had accepted is read as if there had been no Stop, one kept goes out as soon as
+    // Codex takes it.
+    let fake = Fake::new();
+    let stopped = lines(vec![
+        vec![refused()],
+        message_read("t1", "m1"),
+        vec![note(
+            "item/completed",
+            json!({"threadId": ID, "turnId": "t1", "item": {"type": COMPACTION, "id": "k1"}}),
+        )],
+    ]);
+    let read = on_message(
+        "turn/steer",
+        "m2",
+        lines(vec![
+            vec![steer_accepted("t1")],
+            message_read("t1", "m2"),
+            vec![turn_ends("t1", "completed")],
+        ]),
+    );
+    let (mut live, _cli) = unread_two(&fake, stopped, vec![read]).await;
+    let stopping = live.interrupt().await.unwrap();
+    let (answer, events) = reply_of(&mut live, stopping).await;
+    assert_eq!(answer, boom);
+    assert_eq!(
+        to_turn_end(&mut live, events).await,
+        vec![
+            taken("m1", true),
+            SessionEvent::CompactEnded { ok: true },
+            taken("m2", true),
+            done.clone(),
+        ]
+    );
+
+    // One held back only by the Stop goes out when the Stop fails.
+    let fake = Fake::new();
+    let (mut live, _cli, gate, stopping) = stopped_before_the_turn(&fake, vec![refused()]).await;
+    std::fs::write(&gate, "").unwrap();
+    let (answer, events) = reply_of(&mut live, stopping).await;
+    assert_eq!(answer, boom);
+    assert_eq!(
+        to_turn_end(&mut live, events).await,
+        started_and(vec![taken("p1", true), done])
+    );
+}
+
+#[tokio::test]
+async fn live_interrupt_between_turns() {
+    let fake = Fake::new();
+    let gate = fake.root.join("steer-answered");
+    // Codex ends the turn first and refuses the steer only once the Stop is done.
+    let mut script = fake.rules(
+        vec![
+            on_message(
+                "turn/steer",
+                "p1",
+                vec![
+                    turn_ends("t1", "completed"),
+                    error_reply(-32600, "no active turn to steer"),
+                ],
+            ),
+            on("turn/start", turn_begins("t1")),
+        ],
+        "linux",
+    );
+    script.waits = vec![("no active turn to steer".to_string(), gate.clone())];
+    let cli = fake.codex_with(script);
+    let mut live = fake.start(None).await.unwrap();
+    assert_eq!(live.next_event().await, Some(ready()));
+    live.prompt("go").await.unwrap();
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+    live.add_prompt("p1", "one").await.unwrap();
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::TurnEnded(TurnEnd::Done))
+    );
+    live.add_prompt("p2", "two").await.unwrap();
+
+    let mut stopping = live.interrupt().await.unwrap();
+    assert_eq!(stopping.try_recv(), Ok(Ok(())));
+    assert_eq!(live.next_event().await, Some(dropped("p1", None)));
+    assert_eq!(live.next_event().await, Some(dropped("p2", None)));
+    std::fs::write(&gate, "").unwrap();
+    let renamed = live.rename("mark").await.unwrap().unwrap();
+    drop(renamed);
+    wait_sent(&cli, |line| line["method"] == "thread/name/set").await;
+    // Reads the late refusal; nothing follows from it.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), live.next_event())
+            .await
+            .is_err()
+    );
+    all_written(&mut live, &cli).await;
+    assert_eq!(message_ids(&cli, "turn/steer"), vec!["p1"]);
+    assert_eq!(turn_starts(&cli).len(), 1);
 }
