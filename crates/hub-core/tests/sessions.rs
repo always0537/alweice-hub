@@ -435,6 +435,125 @@ fn existing_sessions_errors() {
     assert_error(&r, 424, "LIST_FAILED", "Unexpected reply from the CLI: x");
 }
 
+fn log_path(c: &TestCore) -> PathBuf {
+    c.dir.path().join("script.log")
+}
+
+/// How many times the script's log has the call `name`.
+fn logged(c: &TestCore, name: &str) -> usize {
+    fs::read_to_string(log_path(c))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|call| call["call"] == name)
+        .count()
+}
+
+/// Starts a session in the work folder whose running CLI lists S1 and S2 with titles of its own,
+/// and logs the calls from then on. Returns its id.
+fn running(c: &TestCore, agent_id: &str) -> String {
+    let mut script = script();
+    script["log"] = json!(log_path(c));
+    script["live"] = json!({"listExisting": {"reply": "ok", "existing": [
+        {"agentSessionId": S1, "title": "Live first", "updatedAt": START + 1},
+        {"agentSessionId": S2, "title": "Live second", "updatedAt": START + 2},
+    ]}});
+    write_script(c, &script);
+    let body = json!({"agentId": agent_id, "cwd": work_text(c), "text": ""}).to_string();
+    let r = send(c, "POST", "/api/sessions", Some(&body));
+    assert_eq!(r.status, 201, "{}", r.body);
+    r.json()["id"].as_str().unwrap().to_string()
+}
+
+/// [`import_body`] with `session`.
+fn import_body_with(agent_id: &str, agent_session_id: &str, cwd: &str, session: Value) -> String {
+    let body = import_body(agent_id, agent_session_id, cwd);
+    let mut body: Value = serde_json::from_str(&body).unwrap();
+    body["session"] = session;
+    body.to_string()
+}
+
+#[test]
+fn existing_sessions_take_a_session() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    let id = running(&c, &agent);
+    let path = existing_path(&agent, &work_text(&c));
+
+    let r = get(&c, &format!("{path}&session={id}"));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        r.json(),
+        json!({"sessions": [
+            {"agentSessionId": S2, "title": "Live second", "updatedAt": START + 2, "added": false},
+            {"agentSessionId": S1, "title": "Live first", "updatedAt": START + 1, "added": false},
+        ]})
+    );
+    assert_eq!(logged(&c, "live_list_existing"), 1);
+    assert_eq!(logged(&c, "list_existing"), 0);
+
+    // Without one, or with one that says nothing, the driver lists; the folder is still read.
+    for (n, extra) in ["", "&session=", "&session=nope", "&session=a&session=b"]
+        .into_iter()
+        .enumerate()
+    {
+        let r = get(&c, &format!("{path}{extra}"));
+        assert_eq!(r.status, 200, "{extra}: {}", r.body);
+        assert_eq!(session_ids(&r), [S2, S4, S1, S3], "{extra}");
+        assert_eq!(logged(&c, "list_existing"), n + 1, "{extra}");
+    }
+    assert_eq!(logged(&c, "live_list_existing"), 1);
+
+    // It does not stand in for a folder that cannot be read.
+    let r = get(
+        &c,
+        &format!("/api/agents/{agent}/existing-sessions?session={id}"),
+    );
+    assert_error(&r, 400, "CWD_NOT_ABSOLUTE", "\"\" isn't an absolute path.");
+}
+
+#[test]
+fn import_takes_a_session() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    let id = running(&c, &agent);
+    let work = work_text(&c);
+    let post = |body: String| send(&c, "POST", "/api/sessions/import", Some(&body));
+
+    let r = post(import_body_with(&agent, S1, &work, json!(id)));
+    assert_eq!(r.status, 201, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["agentSessionId"], S1);
+    assert_eq!(v["title"], "Live first");
+    assert_eq!(v["updatedAt"], START + 1);
+    assert_eq!(logged(&c, "live_list_existing"), 1);
+    assert_eq!(logged(&c, "list_existing"), 0);
+
+    // Without one the driver is asked, and the answer has the same shape.
+    let r = post(import_body(&agent, S2, &work));
+    assert_eq!(r.status, 201, "{}", r.body);
+    assert_eq!(keys(&r.json()), keys(&v));
+    assert_eq!(r.json()["title"], "Second");
+    assert_eq!(logged(&c, "live_list_existing"), 1);
+    assert_eq!(logged(&c, "list_existing"), 1);
+}
+
+#[test]
+fn import_ignores_a_session_that_is_no_string() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    running(&c, &agent);
+    let work = work_text(&c);
+    for (id, title, session) in [(S1, "First", json!(5)), (S2, "Second", Value::Null)] {
+        let body = import_body_with(&agent, id, &work, session);
+        let r = send(&c, "POST", "/api/sessions/import", Some(&body));
+        assert_eq!(r.status, 201, "{body}: {}", r.body);
+        assert_eq!(r.json()["title"], title);
+    }
+    assert_eq!(logged(&c, "live_list_existing"), 0);
+    assert_eq!(logged(&c, "list_existing"), 2);
+}
+
 #[test]
 fn import_a_session() {
     let c = core();
@@ -589,7 +708,9 @@ fn session_writes_need_sign_in_and_same_origin() {
     let c = core();
     let agent = add_agent(&c, None, "Work");
     let session = imported(&c, &agent, S1);
-    let body = import_body(&agent, S2, &work_text(&c));
+    let id = running(&c, &agent);
+    let before = without_folder(list(&c));
+    let body = import_body_with(&agent, S2, &work_text(&c), json!(id));
     let writes = [
         ("POST", "/api/sessions/import".to_string()),
         (
@@ -617,7 +738,8 @@ fn session_writes_need_sign_in_and_same_origin() {
         assert_eq!(r.status, 415, "{method} {path}: {}", r.body);
     }
     // Nothing got through.
-    assert_eq!(without_folder(list(&c)), without_folder(vec![session]));
+    assert_eq!(without_folder(list(&c)), before);
+    assert_eq!(logged(&c, "live_list_existing"), 0);
 }
 
 #[test]
@@ -629,11 +751,19 @@ fn session_reads_need_sign_in_and_the_right_host() {
         "/api/sessions".to_string(),
         format!("/api/sessions/{}/items", session["id"].as_str().unwrap()),
         existing_path(&agent, &work_text(&c)),
+        format!(
+            "{}&session={}",
+            existing_path(&agent, &work_text(&c)),
+            running(&c, &agent)
+        ),
     ];
     for path in &reads {
         let r = c.req("GET", path, &[], None);
         assert_eq!(r.status, 401, "{path}: {}", r.body);
         assert_eq!(r.code(), "UNAUTHORIZED");
+        for title in ["First", "Second", "Live first", "Live second"] {
+            assert!(!r.body.contains(title), "{path}: {}", r.body);
+        }
 
         let r = c.req(
             "GET",
@@ -644,4 +774,5 @@ fn session_reads_need_sign_in_and_the_right_host() {
         assert_eq!(r.status, 421, "{path}: {}", r.body);
         assert_eq!(r.code(), "BAD_HOST");
     }
+    assert_eq!(logged(&c, "live_list_existing"), 0);
 }
