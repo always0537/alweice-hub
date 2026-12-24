@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::Agy;
 use super::background::OpenCalls;
-use super::reading::Reading;
+use super::reading::{Reading, ends_step};
 use super::sessions::{
     Replay, Updates, check_initialized, entries_of, in_folder, initialize_params, spawn_acp,
     text_of,
@@ -60,6 +60,12 @@ pub(super) struct AgyLive {
     /// The prompts written to agy while the turn runs that it has not read yet, as far as can
     /// be told from its output. Fed only after the replay of a `session/load`.
     reading: Reading,
+    /// The prompts handed out as `PromptDeferred`: agy keeps them and reads them with the next
+    /// prompt that starts a turn, in order. A `/compact` does not make it read them.
+    deferred: Vec<String>,
+    /// The turn's first prompt, until there is a sign that agy has read it, and so `deferred`.
+    /// Only while there are any.
+    starting: Option<Starting>,
     /// The tool calls still open that are background work, and the list last handed out
     /// (DESIGN-19 D13, D14). Fed only after the replay of a `session/load`.
     open: OpenCalls,
@@ -95,7 +101,17 @@ struct Added {
 struct Sent {
     /// Its JSON-RPC id.
     id: u64,
-    /// The Hub's id of the prompt when it came through `add_prompt` during the turn.
+    /// The Hub's id of the prompt when it came through `add_prompt` and is not yet told as read
+    /// when written.
+    prompt_id: Option<String>,
+}
+
+/// See `AgyLive::starting`.
+struct Starting {
+    /// agy repeats it as a `user_message_chunk` when it reads it, after those of the deferred
+    /// ones (it leaves some out).
+    text: String,
+    /// The Hub's id of it when it came through `add_prompt`.
     prompt_id: Option<String>,
 }
 
@@ -225,6 +241,8 @@ impl AgyLive {
             stopping: false,
             waiting: VecDeque::new(),
             reading: Reading::default(),
+            deferred: Vec::new(),
+            starting: None,
             open: OpenCalls::default(),
             reply_pending: false,
             requests: Vec::new(),
@@ -320,21 +338,33 @@ impl AgyLive {
         sent.map(|_| ())
     }
 
-    /// Sends the `session/prompt` that starts a turn. Puts no event; no turn runs when the send
-    /// fails.
-    async fn start_turn(&mut self, text: &str, compact: bool) -> Result<(), DriverError> {
+    /// Sends the `session/prompt` that starts a turn, with its `prompt_id` when its
+    /// `PromptTaken` is still to come. Puts no event; no turn runs when the send fails.
+    async fn start_turn(
+        &mut self,
+        text: &str,
+        prompt_id: Option<String>,
+        compact: bool,
+    ) -> Result<(), DriverError> {
         self.unanswered.clear();
         self.running = true;
         self.compacting = compact;
+        if !compact && !self.deferred.is_empty() {
+            self.starting = Some(Starting {
+                text: text.to_string(),
+                prompt_id: prompt_id.clone(),
+            });
+        }
         // Reply text whose `usage_update` has not come yet belongs to this turn now: its end
         // tells the reply is in.
         self.reply_pending = false;
         // The turn's text is a new message, also when it follows the last one's at once.
         self.updates.end_message();
-        let sent = self.send_prompt(text, None).await;
+        let sent = self.send_prompt(text, prompt_id).await;
         if sent.is_err() {
             self.running = false;
             self.compacting = false;
+            self.starting = None;
         }
         sent
     }
@@ -360,11 +390,13 @@ impl AgyLive {
         // Before the write, as `send_prompt` keeps the id.
         let before = self.queue.len();
         self.queue.push_back(SessionEvent::TurnStarted {});
-        self.queue.push_back(SessionEvent::PromptTaken {
-            prompt_id: id.clone(),
-            mid_turn: false,
-        });
-        let sent = self.start_turn(&added.text, false).await;
+        let mut to_come = None;
+        if self.deferred.is_empty() {
+            self.read(vec![id.clone()], false);
+        } else {
+            to_come = Some(id.clone());
+        }
+        let sent = self.start_turn(&added.text, to_come, false).await;
         if sent.is_err() {
             self.queue.truncate(before);
         }
@@ -389,7 +421,7 @@ impl AgyLive {
     fn prompt_answered(&mut self, sent: Sent, last: bool, result: Result<Value, RpcError>) {
         if let Err(e) = &result
             && let Some(id) = sent.prompt_id
-            && self.reading.remove(&id)
+            && (self.reading.remove(&id) || self.forget_start(&id))
         {
             self.queue.push_back(SessionEvent::PromptDropped {
                 prompt_id: id,
@@ -420,9 +452,12 @@ impl AgyLive {
                 ok: end == TurnEnd::Done,
             });
         }
-        let unread = self.reading.end_turn();
         if end == TurnEnd::Done {
-            self.read(unread);
+            self.read_deferred();
+            let unread = self.reading.end_turn();
+            self.read(unread, true);
+        } else {
+            self.defer_unread();
         }
         let go_on = match end {
             TurnEnd::Done => true,
@@ -435,13 +470,43 @@ impl AgyLive {
         self.queue.push_back(SessionEvent::TurnEnded(end));
     }
 
-    /// Queues that agy read the prompts `ids` in the turn that runs.
-    fn read(&mut self, ids: Vec<String>) {
+    /// Queues that agy read the prompts `ids`.
+    fn read(&mut self, ids: Vec<String>, mid_turn: bool) {
         self.queue
             .extend(ids.into_iter().map(|prompt_id| SessionEvent::PromptTaken {
                 prompt_id,
-                mid_turn: true,
+                mid_turn,
             }));
+    }
+
+    /// agy has read the turn's first prompt, and with it the deferred ones, which come first.
+    fn read_deferred(&mut self) {
+        if let Some(starting) = self.starting.take() {
+            let mut ids = std::mem::take(&mut self.deferred);
+            ids.extend(starting.prompt_id);
+            self.read(ids, false);
+        }
+    }
+
+    /// agy refused the prompt that started the turn; whether `PromptTaken` was still to come for
+    /// it. The deferred ones stay.
+    fn forget_start(&mut self, prompt_id: &str) -> bool {
+        self.starting.as_mut().is_some_and(|starting| {
+            starting
+                .prompt_id
+                .take_if(|id| id.as_str() == prompt_id)
+                .is_some()
+        })
+    }
+
+    /// Defers what was written to agy and is unread: it cannot be taken back.
+    fn defer_unread(&mut self) {
+        let start = self.starting.take().and_then(|starting| starting.prompt_id);
+        for prompt_id in start.into_iter().chain(self.reading.end_turn()) {
+            self.deferred.push(prompt_id.clone());
+            self.queue
+                .push_back(SessionEvent::PromptDeferred { prompt_id });
+        }
     }
 
     /// Drops the prompts not written to agy: it will never read them.
@@ -542,9 +607,20 @@ impl AgyLive {
     /// runs, then a `usage_update`, queues `ReplyArrived` after that update's `Usage`. An update
     /// that shows agy has read a prompt queues `PromptTaken` before its own events.
     fn take_update(&mut self, update: &Value) {
-        let read = self.reading.take(update);
-        self.read(read);
         let field = |key: &str| update.get(key).and_then(Value::as_str);
+        if let Some(starting) = &self.starting {
+            let read = match field("sessionUpdate") {
+                Some("user_message_chunk") => text_of(update) == Some(starting.text.as_str()),
+                Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call") => true,
+                Some("usage_update") => ends_step(update),
+                _ => false,
+            };
+            if read {
+                self.read_deferred();
+            }
+        }
+        let read = self.reading.take(update);
+        self.read(read, true);
         match field("sessionUpdate") {
             // agy switched modes by itself (or confirms a switch): only a change is reported.
             Some("current_mode_update") => {
@@ -836,6 +912,8 @@ impl LiveSession for AgyLive {
                 MessageOrExit::Message(message) => self.take(message),
                 MessageOrExit::Exited(info) => {
                     self.exited = true;
+                    self.defer_unread();
+                    self.drop_waiting();
                     // The waiting `Reply`s see their sender dropped: exited.
                     self.pending.clear();
                     self.listings.clear();
@@ -843,7 +921,7 @@ impl LiveSession for AgyLive {
                     self.compacting = false;
                     self.stopping = false;
                     self.unanswered.clear();
-                    return Some(SessionEvent::Exited {
+                    self.queue.push_back(SessionEvent::Exited {
                         reason: info.reason(),
                     });
                 }
@@ -854,7 +932,7 @@ impl LiveSession for AgyLive {
     /// Sends `session/prompt` and does not wait: its response, which comes after the turn's
     /// updates, ends the turn. `turn_started` follows the write (DESIGN-05 K118).
     async fn prompt(&mut self, text: &str) -> Result<(), DriverError> {
-        self.start_turn(text, false).await?;
+        self.start_turn(text, None, false).await?;
         self.queue.push_back(SessionEvent::TurnStarted {});
         Ok(())
     }
@@ -881,7 +959,7 @@ impl LiveSession for AgyLive {
     async fn run_command(&mut self, cmd: &HubCommand) -> Result<(), DriverError> {
         match cmd {
             HubCommand::Compact { .. } => {
-                self.start_turn(&command::text_of(cmd), true).await?;
+                self.start_turn(&command::text_of(cmd), None, true).await?;
                 self.queue.push_back(SessionEvent::TurnStarted {});
                 self.queue.push_back(SessionEvent::CompactStarted {
                     trigger: Trigger::Manual,
@@ -894,6 +972,8 @@ impl LiveSession for AgyLive {
     /// As ACP has it: each permission request still waiting is answered `cancelled` (and
     /// closed), then the notification `session/cancel` is sent. It has no response, so the
     /// [`Reply`] is `Ok` at once (K128); agy then ends the turn with `stopReason: cancelled`.
+    /// The prompts not written yet are dropped here; what becomes of those agy has is told when
+    /// the turn ends, as it may have finished by itself just before.
     async fn interrupt(&mut self) -> Result<Reply, DriverError> {
         // Answers to agy's other requests go first, as they were read first.
         self.flush().await;
@@ -910,6 +990,7 @@ impl LiveSession for AgyLive {
         let params = json!({"sessionId": self.session_id});
         self.client.notify("session/cancel", params).await?;
         self.stopping = self.running;
+        self.drop_waiting();
         let (reply, receiver) = tokio::sync::oneshot::channel();
         // The receiver is held here, so the send cannot fail.
         let _ = reply.send(Ok(()));

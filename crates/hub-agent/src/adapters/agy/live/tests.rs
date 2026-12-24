@@ -3573,3 +3573,295 @@ async fn live_add_prompt_waits_for_an_answer() {
         ["closed", "result", "taken a", "step-3", "usage 21", "end"]
     );
 }
+
+fn deferred(prompt_id: &str) -> SessionEvent {
+    SessionEvent::PromptDeferred {
+        prompt_id: prompt_id.to_string(),
+    }
+}
+
+fn echo(text: &str) -> String {
+    update(
+        json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text}}),
+    )
+}
+
+const SUM: &str = "What is 2 + 3?";
+
+/// A session where A (id 4) was written during the turn and B is still kept, `TurnStarted` read.
+async fn one_written_one_kept(fake: &Fake) -> Box<dyn LiveSession> {
+    let mut live = started(fake).await;
+    live.prompt(GO).await.unwrap();
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+    live.add_prompt("a", A).await.unwrap();
+    live.add_prompt("b", B).await.unwrap();
+    live
+}
+
+/// A session where A was deferred by an interrupt; the next request has the id 5.
+async fn one_deferred(rules: Vec<(String, Vec<String>)>) -> (Fake, PathBuf, Box<dyn LiveSession>) {
+    let fake = Fake::new();
+    let mut all = vec![on("session/cancel", vec![stopped(4, "cancelled")])];
+    all.extend(rules);
+    let cli = fake.agy(all);
+    let mut live = started(&fake).await;
+    live.prompt(GO).await.unwrap();
+    live.add_prompt("a", A).await.unwrap();
+    assert_eq!(live.interrupt().await.unwrap().await, Ok(Ok(())));
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            deferred("a"),
+            SessionEvent::TurnEnded(TurnEnd::Interrupted),
+        ]
+    );
+    (fake, cli, live)
+}
+
+/// The recording where three prompts are given while a command runs, then the turn is stopped,
+/// with a fourth still kept; `SUM` is answered with `next`.
+async fn three_deferred(next: Vec<String>, more: Vec<String>) -> (Fake, Box<dyn LiveSession>) {
+    let fake = Fake::new();
+    let mut cancelled = vec![stopped(5, "end_turn")];
+    cancelled.extend(fake.jsonl("add_stopped.jsonl"));
+    let cli = fake.agy(vec![
+        at(GO, fake.jsonl("add_running.jsonl")),
+        at(A, vec![stopped(3, "end_turn")]),
+        at(B, vec![stopped(4, "end_turn")]),
+        on("session/cancel", cancelled),
+        at(SUM, next),
+        at("more", more),
+    ]);
+    let mut live = started(&fake).await;
+    live.prompt(GO).await.unwrap();
+    until_call(&mut live).await;
+    for (id, text) in [("a", A), ("b", B), ("c", C), ("d", "New message D")] {
+        live.add_prompt(id, text).await.unwrap();
+    }
+    quiet_until_sent(&mut live, &cli, C).await;
+    assert_eq!(live.interrupt().await.unwrap().await, Ok(Ok(())));
+    let events: Vec<SessionEvent> = turn(&mut live)
+        .await
+        .into_iter()
+        .filter(|event| !matches!(event, SessionEvent::ToolResult { .. }))
+        .collect();
+    assert_eq!(
+        events,
+        vec![
+            dropped("d", None),
+            deferred("a"),
+            deferred("b"),
+            deferred("c"),
+            SessionEvent::TurnEnded(TurnEnd::Interrupted),
+        ]
+    );
+    no_event(&mut live).await;
+    assert!(!sent_texts(&cli).contains(&"New message D".to_string()));
+    (fake, live)
+}
+
+#[tokio::test]
+async fn live_interrupt_defers_unread() {
+    three_deferred(vec![], vec![]).await;
+}
+
+#[tokio::test]
+async fn live_deferred_are_read_with_the_next_prompt() {
+    let recorded = Fake::new().jsonl("add_after_stop.jsonl");
+    let (others, rest) = recorded.split_at(2);
+    let (_fake, mut live) = three_deferred(others.to_vec(), rest.to_vec()).await;
+    live.prompt(SUM).await.unwrap();
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+    // agy has repeated B and C, not yet this prompt.
+    no_event(&mut live).await;
+    let _more = live.set_mode("more").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            taken("a", false),
+            taken("b", false),
+            taken("c", false),
+            text(
+                "step-7",
+                "2 + 3 等於 5。已停止執行後續指令。\n\nAPPLE、BANANA、CHERRY"
+            ),
+            usage(15649, 1048576),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_deferred_without_an_echo() {
+    let outputs = [
+        (update(chunk("5", Some("step-7"))), text("step-7", "5")),
+        (step_end(30), usage(30, 100)),
+    ];
+    for (line, event) in outputs {
+        // The usage at the start of a turn is no output.
+        let start = update(json!({"sessionUpdate": "usage_update", "used": 0, "size": 100}));
+        let answer = vec![start, line, stopped(5, "end_turn")];
+        let (_fake, _cli, mut live) = one_deferred(vec![at(SUM, answer)]).await;
+        live.prompt(SUM).await.unwrap();
+        assert_eq!(
+            turn(&mut live).await,
+            vec![
+                SessionEvent::TurnStarted {},
+                usage(0, 100),
+                taken("a", false),
+                event,
+                SessionEvent::TurnEnded(TurnEnd::Done),
+            ]
+        );
+    }
+
+    let (_fake, _cli, mut live) = one_deferred(vec![at(SUM, vec![stopped(5, "end_turn")])]).await;
+    live.prompt(SUM).await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            taken("a", false),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_deferred_come_before_an_added_prompt() {
+    // `/compact` does not read the deferred one.
+    let (_fake, _cli, mut live) = one_deferred(vec![
+        at("/compact", vec![stopped(5, "end_turn")]),
+        at(B, vec![echo(B), stopped(6, "end_turn")]),
+    ])
+    .await;
+    live.run_command(&compact(None)).await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            compact_started(),
+            compact_ended(true),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+    live.add_prompt("b", B).await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            taken("a", false),
+            taken("b", false),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_a_prompt_agy_did_not_read_leaves_the_deferred() {
+    let read = |id| at(SUM, vec![echo(SUM), stopped(id, "end_turn")]);
+    let ends = [
+        (
+            refused(5, "busy"),
+            dropped("b", Some("busy")),
+            "busy",
+            vec!["a"],
+        ),
+        (
+            stopped(5, "max_tokens"),
+            deferred("b"),
+            "stopped: max_tokens",
+            vec!["a", "b"],
+        ),
+    ];
+    for (answer, told, error, left) in ends {
+        let (_fake, _cli, mut live) = one_deferred(vec![at(B, vec![answer]), read(6)]).await;
+        live.add_prompt("b", B).await.unwrap();
+        assert_eq!(
+            turn(&mut live).await,
+            vec![SessionEvent::TurnStarted {}, told, turn_error(error)]
+        );
+        live.prompt(SUM).await.unwrap();
+        let mut events = vec![SessionEvent::TurnStarted {}];
+        events.extend(left.into_iter().map(|id| taken(id, false)));
+        events.push(SessionEvent::TurnEnded(TurnEnd::Done));
+        assert_eq!(turn(&mut live).await, events);
+    }
+}
+
+#[tokio::test]
+async fn live_interrupt_racing_the_end() {
+    let fake = Fake::new();
+    fake.agy(vec![on("session/cancel", vec![stopped(4, "end_turn")])]);
+    let mut live = one_written_one_kept(&fake).await;
+    assert_eq!(live.interrupt().await.unwrap().await, Ok(Ok(())));
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            dropped("b", None),
+            taken("a", true),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_a_failed_turn_defers_unread() {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![
+        at("fail", vec![stopped(4, "max_tokens")]),
+        at(SUM, vec![echo(SUM), stopped(6, "end_turn")]),
+    ]);
+    let mut live = one_written_one_kept(&fake).await;
+    let _fail = live.set_mode("fail").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            deferred("a"),
+            dropped("b", None),
+            turn_error("stopped: max_tokens"),
+        ]
+    );
+    live.prompt(SUM).await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            taken("a", false),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+    assert_eq!(sent_texts(&cli), [GO, A, "fail", SUM]);
+}
+
+#[tokio::test]
+async fn live_the_end_defers_unread() {
+    for closed in [true, false] {
+        let fake = Fake::new();
+        fake.agy_with(CliScript {
+            replies: fake.rules(vec![]),
+            exits: vec![("die".to_string(), 0)],
+            ..CliScript::default()
+        });
+        let mut live = one_written_one_kept(&fake).await;
+        if closed {
+            live.close().await;
+        } else {
+            let _die = live.set_mode("die").await.unwrap();
+        }
+        let mut events = Vec::new();
+        while let Some(event) = live.next_event().await {
+            events.push(event);
+        }
+        assert_eq!(
+            events,
+            vec![
+                deferred("a"),
+                dropped("b", None),
+                SessionEvent::Exited { reason: None },
+            ]
+        );
+        assert_eq!(live.next_event().await, None);
+    }
+}

@@ -131,7 +131,7 @@ impl Reading {
 }
 
 /// Whether a `usage_update` ends a step: the one at the start of a turn has no `turnUsage`.
-fn ends_step(update: &Value) -> bool {
+pub(super) fn ends_step(update: &Value) -> bool {
     update
         .pointer("/_meta/antigravity/turnUsage")
         .is_some_and(|usage| !usage.is_null())
