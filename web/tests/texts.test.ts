@@ -141,8 +141,6 @@ describe('texts', () => {
       needsYou: 'Needs you',
       newConversation: 'New conversation',
       startConversation: 'Start conversation',
-      addConversation: 'Add conversation',
-      conversationField: 'Conversation',
       lookingForEarlier: 'Looking for earlier conversations…',
       earlierConversations: 'Earlier conversations',
       noMatchingEarlier: 'No matching conversations.',
@@ -362,7 +360,6 @@ describe('texts', () => {
       fieldWorkingFolder: 'Working folder',
       workingFolderPlaceholder: 'Absolute path',
       recentFolders: 'Recent folders',
-      added: 'Added',
       close: 'Close',
     }
     for (const [key, value] of Object.entries(plain)) {
@@ -381,10 +378,10 @@ describe('texts', () => {
     expect(texts.exited('work', 'x')).toBe('work exited: x')
     expect(texts.turnError('x')).toBe('This turn failed: x')
     expect(texts.removeLiveSessionConfirm('T', 'work')).toBe(
-      'End and remove "T" from Alweice Hub? The agent will be stopped. The conversation stays in work\'s own history; you can add it back later.',
+      'End and remove "T" from Alweice Hub? The agent will be stopped. The conversation stays in work\'s own history; you can bring it back later with /resume.',
     )
     expect(texts.removeSessionConfirm('T', 'work')).toBe(
-      'Remove "T" from Alweice Hub? The conversation stays in work\'s own history; you can add it back later.',
+      'Remove "T" from Alweice Hub? The conversation stays in work\'s own history; you can bring it back later with /resume.',
     )
   })
 

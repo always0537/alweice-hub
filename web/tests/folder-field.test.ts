@@ -152,7 +152,7 @@ describe('FolderField', () => {
     expect(activeId()).toBeUndefined()
   })
 
-  it('Enter picks the selected one or asks to list', async () => {
+  it('Enter picks the selected one, or only closes the list', async () => {
     mountField()
     await input().trigger('focus')
     await press('ArrowDown')
@@ -161,7 +161,6 @@ describe('FolderField', () => {
     expect(pickKey.defaultPrevented).toBe(true)
     expect(emitted('update:modelValue')).toEqual([['D:\\work\\alweice-hub']])
     expect(emitted('pick')).toEqual([['D:\\work\\alweice-hub']])
-    expect(emitted('enter')).toHaveLength(0)
     expect(expanded()).toBe('false')
     expect((input().element as HTMLInputElement).value).toBe('D:\\work\\alweice-hub')
 
@@ -170,30 +169,26 @@ describe('FolderField', () => {
     expect(expanded()).toBe('true')
     const plain = await press('Enter')
     expect(plain.defaultPrevented).toBe(true)
-    expect(emitted('enter')).toHaveLength(1)
     expect(emitted('pick')).toHaveLength(1)
     expect(expanded()).toBe('false')
 
     // Closed.
     const closed = await press('Enter')
     expect(closed.defaultPrevented).toBe(true)
-    expect(emitted('enter')).toHaveLength(2)
 
     // Composing: nothing at all.
     await input().trigger('click')
     await press('ArrowDown')
     const composing = await press('Enter', { isComposing: true })
     expect(composing.defaultPrevented).toBe(false)
-    expect(emitted('enter')).toHaveLength(2)
     expect(emitted('pick')).toHaveLength(1)
     expect(expanded()).toBe('true')
     w!.unmount()
 
-    // Read-only: no list, Enter still asks to list.
+    // Read-only: no list, and Enter still does not reach the form.
     mountField({ readonly: true, modelValue: 'D:\\work\\repo' })
     const readOnly = await press('Enter')
     expect(readOnly.defaultPrevented).toBe(true)
-    expect(emitted('enter')).toHaveLength(1)
   })
 
   it('Escape closes only the list', async () => {
@@ -208,7 +203,6 @@ describe('FolderField', () => {
       expect(expanded()).toBe('false')
       expect(emitted('update:modelValue')).toHaveLength(0)
       expect(emitted('pick')).toHaveLength(0)
-      expect(emitted('enter')).toHaveLength(0)
 
       const closed = await press('Escape')
       expect(closed.defaultPrevented).toBe(false)

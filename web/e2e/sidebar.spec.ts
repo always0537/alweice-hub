@@ -132,18 +132,13 @@ test('folders, order, search and delete', async ({ page }) => {
   await expect(search).toHaveValue('')
   await expect(titlesOf(page)).toHaveCount(3)
 
-  // 5. A folder's + has the folder filled in, not to be changed, and lists what is there.
+  // 5. A folder's + has the folder filled in, not to be changed.
   const subRow = sidebarOf(page).getByTestId('project').filter({ hasText: 'side-e2e' })
   await subRow.getByRole('button', { name: 'New conversation in side-e2e' }).click()
   const dialog = page.getByRole('dialog', { name: 'New conversation' })
   await expect(dialog.getByLabel('Working folder')).toHaveValue(sub)
   await expect(dialog.getByLabel('Working folder')).toHaveAttribute('readonly', '')
   await expect(dialog.getByLabel('Working folder')).not.toBeEditable()
-  await page.locator('#new-conversation-pick').click()
-  const options = page.locator('#new-conversation-pick-list [role=option]')
-  await expect(options).toHaveCount(4)
-  await expect(options.first()).toHaveText('New conversation')
-  await page.keyboard.press('Escape')
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toBeHidden()
 
@@ -153,7 +148,7 @@ test('folders, order, search and delete', async ({ page }) => {
   await cardOf(page, 'Beta').locator('..').getByRole('button', { name: 'Delete “Beta”' }).click()
   const confirm = page.getByRole('dialog', { name: 'Delete “Beta”' })
   await expect(confirm.getByTestId('remove-session-text')).toHaveText(
-    `Remove "Beta" from Alweice Hub? The conversation stays in ${AGENT}'s own history; you can add it back later.`,
+    `Remove "Beta" from Alweice Hub? The conversation stays in ${AGENT}'s own history; you can bring it back later with /resume.`,
   )
   expect(page.url()).toBe(url)
   await confirm.getByRole('button', { name: 'Cancel' }).click()

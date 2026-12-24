@@ -4,8 +4,7 @@
 // list the listbox it controls), which is why this does not use `anchoredPopover.ts` or `Select`:
 // both move the focus into what they open. The list opens on focus, on a click or on ↓, never
 // empty and never read-only; nothing is selected when it opens, so Enter alone does not pick the
-// first one: ↓ and ↑ select, Enter picks the selected one or, with none, asks to list
-// (`enter`).
+// first one: ↓ and ↑ select, Enter picks the selected one or, with none, only closes the list.
 // While what is typed is what changed the field last, only the folders containing it (any case)
 // are shown; filled in from outside or picked, all are. The list is a popover, so the dialog
 // can't clip it; whether it is open is kept here, not read from :popover-open.
@@ -32,10 +31,6 @@ const emit = defineEmits<{
   input: []
   /** A folder picked from the list; after `update:modelValue`. */
   pick: [path: string]
-  /** The field's own `change`. */
-  change: []
-  /** Enter with no folder of the list selected. */
-  enter: []
 }>()
 
 const inputEl = useTemplateRef<HTMLInputElement>('input')
@@ -152,12 +147,8 @@ function onKey(e: KeyboardEvent) {
       // The field is in a form: Enter would also send it, starting the conversation.
       e.preventDefault()
       const path = open.value ? shown.value[active.value] : undefined
-      if (path !== undefined) {
-        pick(path)
-      } else {
-        hide()
-        emit('enter')
-      }
+      if (path !== undefined) pick(path)
+      else hide()
       break
     }
     case 'Escape':
@@ -220,7 +211,6 @@ onBeforeUnmount(() => {
       :aria-controls="listId"
       :aria-activedescendant="activeId"
       @input="onInput"
-      @change="emit('change')"
       @focus="show"
       @click="show"
       @blur="hide"

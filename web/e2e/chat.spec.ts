@@ -521,7 +521,7 @@ test('removing a running session or its agent says it ends', async ({ page }) =>
   // 11. PRD-07 (decision 14): removing is on the sidebar card's ×.
   await rowsOf(page).first().locator('..').getByTestId('delete-session').click()
   await expect(page.getByTestId('remove-session-text')).toHaveText(
-    `End and remove "${title}" from Alweice Hub? The agent will be stopped. The conversation stays in ${AGENT}'s own history; you can add it back later.`,
+    `End and remove "${title}" from Alweice Hub? The agent will be stopped. The conversation stays in ${AGENT}'s own history; you can bring it back later with /resume.`,
   )
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
 

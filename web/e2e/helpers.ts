@@ -161,42 +161,38 @@ export async function openNewConversation(page: Page, opener = sidebarOf(page).g
 }
 
 /**
- * Fills in New conversation's working folder and leaves it with Enter, which lists the earlier
- * conversations of the selected agent there; waits until they are listed.
- */
-export async function listIn(page: Page, folder: string) {
-  const dialog = page.getByRole('dialog', { name: 'New conversation' })
-  await dialog.getByLabel('Working folder').fill(folder)
-  const listed = page.waitForResponse((r) => r.url().includes('/existing-sessions?'))
-  await dialog.getByLabel('Working folder').press('Enter')
-  await listed
-  await expect(dialog.getByText('Looking for earlier conversations…')).toHaveCount(0)
-}
-
-/**
- * The options of New conversation's Conversation menu after the first (New conversation), that
- * is the earlier conversations; the menu must be open.
- */
-export const earlierOptions = (page: Page) =>
-  page.locator('#new-conversation-pick-list [role=option]:not(:first-child)')
-
-/** Picks the earlier conversation titled `title` (shown as typed, or "New conversation"). */
-export async function pickEarlier(page: Page, title: string) {
-  await page.locator('#new-conversation-pick').click()
-  await earlierOptions(page).filter({ hasText: title }).first().click()
-  await expect(page.locator('#new-conversation-pick')).toContainText(title)
-}
-
-/**
- * Adds the earlier conversation titled `title` that the selected agent (the first ready one) has
- * in `folder`; it is then shown.
+ * Puts the earlier conversation titled `title` ("New conversation": one without a title) that the
+ * default agent (or the first ready one) has in `folder` on Hub's list, and opens it. It is ended:
+ * `/resume` would go back to it at once, so this asks the core directly.
  */
 export async function addExisting(page: Page, title: string, folder = work) {
-  const dialog = await openNewConversation(page)
-  await listIn(page, folder)
-  await pickEarlier(page, title)
-  await dialog.getByTestId('add-conversation').click()
-  await expect(dialog).toBeHidden()
+  const list = await page.request.get('/api/agents')
+  await expectOk(list, 'GET /api/agents')
+  const { agents, defaultAgentId } = (await list.json()) as {
+    agents: { id: string; status: string }[]
+    defaultAgentId: string | null
+  }
+  const usable = agents.filter((a) => a.status === 'ok')
+  const agent = usable.find((a) => a.id === defaultAgentId) ?? usable[0]
+  if (!agent) throw new Error('no agent is ready')
+
+  const path = `/api/agents/${agent.id}/existing-sessions`
+  const existing = await page.request.get(path, { params: { cwd: folder } })
+  await expectOk(existing, `GET ${path}`)
+  const { sessions } = (await existing.json()) as {
+    sessions: { agentSessionId: string; title: string; added: boolean }[]
+  }
+  const found = sessions.find((s) => !s.added && (s.title || 'New conversation') === title)
+  if (!found) throw new Error(`no conversation titled ${title} to add in ${folder}`)
+
+  const imported = await page.request.post('/api/sessions/import', {
+    data: { agentId: agent.id, agentSessionId: found.agentSessionId, cwd: folder },
+  })
+  await expectOk(imported, 'POST /api/sessions/import')
+  const { id } = (await imported.json()) as { id: string }
+  // By address: two rows can have the same title.
+  await sidebarOf(page).locator(`a[href="/sessions/${id}"]`).click()
+  await expect(page).toHaveURL(`/sessions/${id}`)
 }
 
 /**

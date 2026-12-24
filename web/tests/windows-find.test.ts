@@ -610,7 +610,6 @@ describe('everything that opens a tab, in the app', () => {
       S(9),
       undefined,
       async () => {
-        answer('GET /api/agents/A1/existing-sessions?cwd=%2Fw', { status: 200, body: { sessions: [] } })
         answer('POST /api/sessions', { status: 200, body: sessionOf('S9') })
         openNewConversation({ cwd: '/w' })
         await settle()

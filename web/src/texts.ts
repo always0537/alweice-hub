@@ -273,7 +273,7 @@ export const texts = {
   // list, ADR-21-1), and the list's accessible name.
   slashCommand: (name: string, args: string) => (args ? `/${name} ${args}` : `/${name}`),
   slashCommands: 'Commands',
-  // The list `/resume` opens (PRD-48), besides the texts New conversation says the same with.
+  // The list `/resume` opens (PRD-48); its other texts are after `newConversation` below.
   earlierConversations: 'Earlier conversations',
   noMatchingEarlier: 'No matching conversations.',
   inSidebar: 'In sidebar',
@@ -294,9 +294,9 @@ export const texts = {
   // The line at the end of a conversation after it was resumed, until the next message (PRD-13).
   resumedNotice: 'Resumed this conversation.',
   removeLiveSessionConfirm: (title: string, agentName: string) =>
-    `End and remove "${title}" from Alweice Hub? The agent will be stopped. The conversation stays in ${agentName}'s own history; you can add it back later.`,
+    `End and remove "${title}" from Alweice Hub? The agent will be stopped. The conversation stays in ${agentName}'s own history; you can bring it back later with /resume.`,
   removeSessionConfirm: (title: string, agentName: string) =>
-    `Remove "${title}" from Alweice Hub? The conversation stays in ${agentName}'s own history; you can add it back later.`,
+    `Remove "${title}" from Alweice Hub? The conversation stays in ${agentName}'s own history; you can bring it back later with /resume.`,
 
   // Starting a new conversation.
   starting: 'Starting…',
@@ -308,7 +308,6 @@ export const texts = {
   workingFolderPlaceholder: 'Absolute path',
   // The list of the agent's folders used last, under the working folder (PRD-36).
   recentFolders: 'Recent folders',
-  added: 'Added',
   close: 'Close',
 
   // Folder picker.
@@ -373,8 +372,6 @@ export const texts = {
   newConversation: 'New conversation',
   newConversationIn: (folder: string) => `New conversation in ${folder}`,
   startConversation: 'Start conversation',
-  addConversation: 'Add conversation',
-  conversationField: 'Conversation',
   lookingForEarlier: 'Looking for earlier conversations…',
   noEarlier: (agentName: string, folder: string) =>
     `No earlier conversations for ${agentName} in ${folder}.`,
