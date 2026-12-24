@@ -2042,3 +2042,645 @@ fn agent_mcp_spec_debug_hides_the_key() {
     assert!(!shown.contains("secret-key-9f2c"), "{shown}");
     assert!(shown.contains("<redacted>"), "{shown}");
 }
+
+fn taken(id: &str, mid_turn: bool) -> SessionEvent {
+    SessionEvent::PromptTaken {
+        prompt_id: id.into(),
+        mid_turn,
+    }
+}
+
+fn dropped(id: &str) -> SessionEvent {
+    SessionEvent::PromptDropped {
+        prompt_id: id.into(),
+        reason: None,
+    }
+}
+
+fn deferred(id: &str) -> SessionEvent {
+    SessionEvent::PromptDeferred {
+        prompt_id: id.into(),
+    }
+}
+
+fn started() -> SessionEvent {
+    SessionEvent::TurnStarted {}
+}
+
+fn done_step() -> serde_json::Value {
+    json!({"type": "turn_ended", "data": {"reason": "done"}})
+}
+
+/// A turn that works for a second, says `late` and ends.
+fn working() -> serde_json::Value {
+    json!([{"match": "go", "steps": [{"delayMs": 1000}, text_step("late"), done_step()]}])
+}
+
+/// A session of a script with `live`, in the folder it keeps.
+struct Played {
+    dir: tempfile::TempDir,
+    driver: ScriptDriver,
+    live: Box<dyn LiveSession>,
+}
+
+impl Played {
+    async fn new(live: serde_json::Value) -> Played {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("script.json");
+        write(
+            &path,
+            &json!({"log": dir.path().join("calls.jsonl"), "live": live}),
+        );
+        let driver = ScriptDriver::new(path);
+        let live = ready(&driver, &env(dir.path()), dir.path()).await;
+        Played { dir, driver, live }
+    }
+
+    async fn go(&mut self) {
+        self.live.prompt("go").await.unwrap();
+        assert_eq!(self.next().await, started());
+    }
+
+    async fn add(&mut self, id: &str) {
+        self.live.add_prompt(id, id).await.unwrap();
+    }
+
+    async fn next(&mut self) -> SessionEvent {
+        next(&mut self.live).await
+    }
+
+    async fn expect(&mut self, events: &[SessionEvent]) {
+        for event in events {
+            assert_eq!(self.next().await, *event);
+        }
+    }
+
+    async fn quiet(&mut self) {
+        quiet(&mut self.live).await;
+    }
+}
+
+fn since(begin: tokio::time::Instant) -> u128 {
+    begin.elapsed().as_millis()
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_add_prompt_is_read_after_the_step() {
+    let mut p = Played::new(json!({"prompts": working()})).await;
+    p.go().await;
+    let begin = tokio::time::Instant::now();
+    p.quiet().await;
+    p.add("p2").await;
+    p.expect(&[taken("p2", true)]).await;
+    assert_eq!(since(begin), 1000);
+    p.expect(&[text("m1", "late"), done()]).await;
+    p.quiet().await;
+
+    // Before `turn_started` is handed out the prompt is already in the turn; with nothing being
+    // waited for it is read at once, and its steps come before the rest of the turn.
+    let mut p = Played::new(json!({
+        "prompts": [{"steps": [text_step("a"), done_step()]}],
+        "addPrompts": [{"match": "p2", "steps": [text_step("b")]}]
+    }))
+    .await;
+    p.live.prompt("go").await.unwrap();
+    p.add("p2").await;
+    p.expect(&[
+        started(),
+        taken("p2", true),
+        text("m1", "b"),
+        text("m1", "a"),
+        done(),
+    ])
+    .await;
+    p.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_add_prompt_keeps_the_order() {
+    let mut p = Played::new(json!({
+        "prompts": working(),
+        "addPrompts": [{"match": "p1", "steps": [text_step("one"), {"delayMs": 500}]}]
+    }))
+    .await;
+    p.go().await;
+    p.quiet().await;
+    for id in ["p1", "p2", "p3"] {
+        p.add(id).await;
+    }
+    p.expect(&[
+        taken("p1", true),
+        text("m1", "one"),
+        taken("p2", true),
+        taken("p3", true),
+        text("m1", "late"),
+        done(),
+    ])
+    .await;
+    p.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_add_prompt_waits_for_an_answer() {
+    let mut p = Played::new(json!({
+        "prompts": [{"steps": [request_step(&permission("q1"))]}],
+        "answers": [{"steps": [done_step()]}]
+    }))
+    .await;
+    p.go().await;
+    p.expect(&[SessionEvent::Request(permission("q1"))]).await;
+    p.add("p2").await;
+    p.quiet().await;
+    p.live.answer("q1", pick("allow")).await.unwrap();
+    assert!(matches!(
+        p.next().await,
+        SessionEvent::RequestClosed {
+            outcome: RequestOutcome::Answered,
+            ..
+        }
+    ));
+    p.expect(&[taken("p2", true), done()]).await;
+    p.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_add_prompt_waits_for_a_compaction() {
+    let mut p = Played::new(json!({"commands": [{"steps": [
+        {"delayMs": 1000},
+        {"type": "compact_ended", "data": {"ok": true}},
+        done_step()
+    ]}]}))
+    .await;
+    p.live.run_command(&compact(None)).await.unwrap();
+    p.add("p1").await;
+    p.expect(&[started(), compact_started()]).await;
+    p.quiet().await;
+    p.add("p2").await;
+    p.expect(&[
+        compact_ended(true),
+        taken("p1", true),
+        taken("p2", true),
+        done(),
+    ])
+    .await;
+    p.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_add_prompt_read_modes() {
+    for delay in [0, 1000] {
+        let mut p = Played::new(json!({
+            "prompts": working(),
+            "addPrompts": [{"read": "turn", "turnDelayMs": delay}]
+        }))
+        .await;
+        p.go().await;
+        p.add("p2").await;
+        p.expect(&[text("m1", "late"), done()]).await;
+        let begin = tokio::time::Instant::now();
+        p.expect(&[started()]).await;
+        assert_eq!(since(begin), u128::from(delay as u32));
+        p.expect(&[taken("p2", false), done()]).await;
+        p.quiet().await;
+    }
+
+    let mut p = Played::new(json!({
+        "prompts": working(),
+        "addPrompts": [{"read": "never"}]
+    }))
+    .await;
+    p.go().await;
+    p.add("p2").await;
+    p.expect(&[text("m1", "late"), done()]).await;
+    p.quiet().await;
+
+    // No turn: a new one, played by the rule.
+    let mut p = Played::new(json!({
+        "addPrompts": [{"match": "p2", "steps": [text_step("b"), done_step()]}]
+    }))
+    .await;
+    p.add("p1").await;
+    p.expect(&[started(), taken("p1", false), done()]).await;
+    p.quiet().await;
+    p.add("p2").await;
+    p.expect(&[started(), taken("p2", false), text("m1", "b"), done()])
+        .await;
+    p.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_add_prompt_unread_at_the_end_starts_a_turn() {
+    let mut p = Played::new(json!({"prompts": [{"steps": [
+        request_step(&permission("q1")),
+        {"delayMs": 1000},
+        done_step()
+    ]}]}))
+    .await;
+    p.go().await;
+    p.expect(&[SessionEvent::Request(permission("q1"))]).await;
+    p.add("p2").await;
+    p.expect(&[done(), started(), taken("p2", false), done()])
+        .await;
+    p.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_add_prompt_can_be_refused() {
+    let mut p = Played::new(json!({
+        "prompts": working(),
+        "addPrompts": [{"match": "p2", "error": {"kind": "rejected", "message": "no"}}]
+    }))
+    .await;
+    p.go().await;
+    assert_eq!(
+        p.live.add_prompt("p2", "p2").await,
+        Err(DriverError::Rejected("no".into()))
+    );
+    p.expect(&[text("m1", "late"), done()]).await;
+    p.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_send_now() {
+    for force in [false, true] {
+        let key = if force { "forceSendNow" } else { "sendNow" };
+        let asking = |send_now: serde_json::Value| {
+            json!({
+                "start": {"canSendNow": true},
+                "prompts": [
+                    {"match": "ask", "steps": [request_step(&permission("q1"))]},
+                    {"steps": [{"delayMs": 5000}, text_step("late"), done_step()]}
+                ],
+                "addPrompts": [{"match": "p2", "read": "turn"}, {"match": "p3", "read": "never"}],
+                key: send_now
+            })
+        };
+        async fn asked(live: serde_json::Value) -> Played {
+            let mut p = Played::new(live).await;
+            p.live.prompt("ask").await.unwrap();
+            p.expect(&[started(), SessionEvent::Request(permission("q1"))])
+                .await;
+            for id in ["p1", "p2", "p3"] {
+                p.add(id).await;
+            }
+            p.quiet().await;
+            p
+        }
+
+        // Nothing unread: answered already, and the request stays open.
+        let mut p = Played::new(asking(json!({"reply": "hang"}))).await;
+        assert!(p.live.can_send_now());
+        p.live.prompt("ask").await.unwrap();
+        p.expect(&[started(), SessionEvent::Request(permission("q1"))])
+            .await;
+        let mut rx = p.live.send_now(force).await.unwrap();
+        assert_eq!(rx.try_recv(), Ok(Ok(())));
+        p.quiet().await;
+
+        // ok: the request is cancelled, then the wait, then everything is read, then the answer.
+        let mut p = asked(asking(json!({"delayMs": 1500}))).await;
+        let begin = tokio::time::Instant::now();
+        let mut rx = p.live.send_now(force).await.unwrap();
+        p.expect(&[cancelled("q1")]).await;
+        assert_eq!(since(begin), 0);
+        p.expect(&[taken("p1", true)]).await;
+        assert_eq!(since(begin), 1500);
+        p.expect(&[taken("p2", true), taken("p3", true)]).await;
+        assert!(rx.try_recv().is_err());
+        if force {
+            p.expect(&[done()]).await;
+        }
+        p.quiet().await;
+        assert_eq!(rx.try_recv(), Ok(Ok(())));
+
+        // ok without reading: the request is cancelled all the same.
+        let mut p = asked(asking(json!({"delayMs": 1500, "read": false}))).await;
+        let mut rx = p.live.send_now(force).await.unwrap();
+        p.expect(&[cancelled("q1")]).await;
+        let got = tokio::time::timeout(Duration::from_millis(1400), p.live.next_event()).await;
+        assert!(got.is_err(), "unexpected {got:?}");
+        assert!(rx.try_recv().is_err());
+        p.quiet().await;
+        assert_eq!(rx.try_recv(), Ok(Ok(())));
+        p.quiet().await;
+
+        // reject and hang change nothing.
+        for reply in ["reject", "hang"] {
+            let mut p = asked(asking(
+                json!({"reply": reply, "message": "busy", "delayMs": 1500}),
+            ))
+            .await;
+            let mut rx = p.live.send_now(force).await.unwrap();
+            let got = tokio::time::timeout(Duration::from_millis(1400), p.live.next_event()).await;
+            assert!(got.is_err(), "unexpected {got:?}");
+            assert!(rx.try_recv().is_err());
+            p.quiet().await;
+            if reply == "reject" {
+                assert_eq!(rx.try_recv(), Ok(Err(DriverError::Rejected("busy".into()))));
+            } else {
+                assert!(matches!(
+                    rx.try_recv(),
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+                ));
+            }
+            p.live.answer("q1", pick("allow")).await.unwrap();
+            assert!(matches!(
+                p.next().await,
+                SessionEvent::RequestClosed {
+                    outcome: RequestOutcome::Answered,
+                    ..
+                }
+            ));
+            p.expect(&[taken("p1", true)]).await;
+            p.quiet().await;
+        }
+
+        // While a step is waited for: that wait is over when the prompts are read, and goes on
+        // when they are not.
+        for read in [true, false] {
+            let mut p = Played::new(asking(json!({
+                "delayMs": 1500, "read": read, "steps": [text_step("forced"), done_step()]
+            })))
+            .await;
+            p.go().await;
+            let begin = tokio::time::Instant::now();
+            p.quiet().await;
+            p.add("p1").await;
+            let mut rx = p.live.send_now(force).await.unwrap();
+            p.expect(&[taken("p1", true)]).await;
+            assert_eq!(since(begin), if read { 1600 } else { 5000 });
+            let last = if force && read { "forced" } else { "late" };
+            p.expect(&[text("m1", last), done()]).await;
+            assert_eq!(rx.try_recv(), Ok(Ok(())));
+            p.quiet().await;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_add_prompt_between_turns() {
+    let script = json!({
+        "prompts": working(),
+        "addPrompts": [
+            {"match": "p2", "read": "turn", "turnDelayMs": 1000,
+             "steps": [text_step("two"), done_step()]},
+            {"match": "p4", "read": "turn", "steps": [text_step("four"), done_step()]}
+        ]
+    });
+    let mut p = Played::new(script.clone()).await;
+    p.go().await;
+    p.add("p2").await;
+    p.expect(&[text("m1", "late"), done()]).await;
+    let begin = tokio::time::Instant::now();
+    p.quiet().await;
+    p.add("p3").await;
+    p.add("p4").await;
+    p.expect(&[started()]).await;
+    assert_eq!(since(begin), 1000);
+    // One turn, ended by the steps of the prompt that started it.
+    p.expect(&[
+        taken("p2", false),
+        taken("p3", true),
+        taken("p4", true),
+        text("m1", "four"),
+        text("m1", "two"),
+        done(),
+    ])
+    .await;
+    p.quiet().await;
+
+    // send_now does not wait for the rest of the time between the turns.
+    let mut p = Played::new(script).await;
+    p.go().await;
+    p.add("p2").await;
+    p.expect(&[text("m1", "late"), done()]).await;
+    let begin = tokio::time::Instant::now();
+    p.quiet().await;
+    p.add("p3").await;
+    let mut rx = p.live.send_now(false).await.unwrap();
+    p.expect(&[started(), taken("p2", false), taken("p3", true)])
+        .await;
+    assert_eq!(since(begin), 100);
+    p.expect(&[text("m1", "two"), done()]).await;
+    assert_eq!(rx.try_recv(), Ok(Ok(())));
+    p.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_send_now_forced_while_waiting() {
+    let mut p = Played::new(json!({
+        "prompts": working(),
+        "sendNow": {"delayMs": 3000},
+        "forceSendNow": {"delayMs": 500}
+    }))
+    .await;
+    p.go().await;
+    p.quiet().await;
+    p.add("p1").await;
+    p.add("p2").await;
+    let mut first = p.live.send_now(false).await.unwrap();
+    p.quiet().await;
+    assert!(first.try_recv().is_err());
+    let begin = tokio::time::Instant::now();
+    let mut second = p.live.send_now(true).await.unwrap();
+    p.quiet().await;
+    assert_eq!(first.try_recv(), Ok(Ok(())));
+    p.expect(&[taken("p1", true), taken("p2", true), done()])
+        .await;
+    assert_eq!(since(begin), 500);
+    assert_eq!(second.try_recv(), Ok(Ok(())));
+    p.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_interrupt_and_unread() {
+    let script = |interrupt: serde_json::Value| {
+        json!({
+            "prompts": working(),
+            "addPrompts": [{"match": "p2", "read": "turn"}, {"match": "p3", "read": "never"}],
+            "interrupt": interrupt
+        })
+    };
+    async fn waiting(live: serde_json::Value) -> Played {
+        let mut p = Played::new(live).await;
+        p.go().await;
+        p.quiet().await;
+        for id in ["p1", "p2", "p3"] {
+            p.add(id).await;
+        }
+        p
+    }
+    let interrupted = SessionEvent::TurnEnded(TurnEnd::Interrupted);
+
+    // drop, before the steps of the interrupt. A prompt added after the stop is for a new turn.
+    let mut p = waiting(script(json!({"steps": [text_step("stopped")]}))).await;
+    let rx = p.live.interrupt().await.unwrap();
+    p.add("p4").await;
+    p.expect(&[
+        dropped("p1"),
+        dropped("p2"),
+        dropped("p3"),
+        text("m1", "stopped"),
+        interrupted.clone(),
+        started(),
+        taken("p4", false),
+        done(),
+    ])
+    .await;
+    p.quiet().await;
+    assert_eq!(rx.await, Ok(Ok(())));
+
+    // A prompt due to be read already, with its event not handed out, is dropped as well.
+    let mut p = waiting(script(json!({}))).await;
+    p.expect(&[taken("p1", true)]).await;
+    p.add("p4").await;
+    drop(p.live.interrupt().await.unwrap());
+    p.expect(&[
+        dropped("p2"),
+        dropped("p3"),
+        dropped("p4"),
+        interrupted.clone(),
+    ])
+    .await;
+    p.quiet().await;
+
+    // defer: read with the next prompt, not with a compaction.
+    let mut p = waiting(script(json!({"unread": "defer"}))).await;
+    drop(p.live.interrupt().await.unwrap());
+    p.expect(&[
+        deferred("p1"),
+        deferred("p2"),
+        deferred("p3"),
+        interrupted.clone(),
+    ])
+    .await;
+    p.quiet().await;
+    p.live.run_command(&compact(None)).await.unwrap();
+    p.expect(&[started(), compact_started(), compact_ended(true), done()])
+        .await;
+    p.go().await;
+    p.expect(&[taken("p1", false), taken("p2", false), taken("p3", false)])
+        .await;
+    p.expect(&[text("m1", "late"), done()]).await;
+    p.go().await;
+    p.expect(&[text("m1", "late"), done()]).await;
+
+    // Refused: they stay unread.
+    let mut p = waiting(script(json!({"reply": "reject", "message": "busy"}))).await;
+    let rx = p.live.interrupt().await.unwrap();
+    p.expect(&[
+        taken("p1", true),
+        text("m1", "late"),
+        done(),
+        started(),
+        taken("p2", false),
+        done(),
+    ])
+    .await;
+    p.quiet().await;
+    assert_eq!(rx.await, Ok(Err(DriverError::Rejected("busy".into()))));
+
+    // A prompt a step of the script dropped is no longer unread.
+    let mut p = Played::new(json!({"prompts": [{"steps": [
+        {"delayMs": 1000},
+        {"type": "prompt_dropped", "data": {"promptId": "p2", "reason": "no"}},
+        done_step()
+    ]}], "addPrompts": [{"read": "turn"}]}))
+    .await;
+    p.go().await;
+    p.add("p2").await;
+    p.expect(&[
+        SessionEvent::PromptDropped {
+            prompt_id: "p2".into(),
+            reason: Some("no".into()),
+        },
+        done(),
+    ])
+    .await;
+    p.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_logs_mid_turn_calls() {
+    let mut p = Played::new(json!({})).await;
+    assert!(!p.live.can_send_now());
+    let id = p.live.agent_session_id().to_string();
+    p.live.add_prompt("p2", "hi").await.unwrap();
+    drop(p.live.send_now(false).await.unwrap());
+    drop(p.live.send_now(true).await.unwrap());
+    assert_eq!(
+        log_lines(&p.dir.path().join("calls.jsonl"))[1..],
+        [
+            json!({"call": "add_prompt", "agentSessionId": id, "promptId": "p2", "text": "hi"}),
+            json!({"call": "send_now", "agentSessionId": id, "force": false}),
+            json!({"call": "send_now", "agentSessionId": id, "force": true}),
+        ]
+    );
+    assert_eq!(
+        p.driver.calls()[1..],
+        [
+            ScriptCall::AddPrompt {
+                agent_session_id: id.clone(),
+                prompt_id: "p2".into(),
+                text: "hi".into(),
+            },
+            ScriptCall::SendNow {
+                agent_session_id: id.clone(),
+                force: false,
+            },
+            ScriptCall::SendNow {
+                agent_session_id: id,
+                force: true,
+            },
+        ]
+    );
+
+    // Once the session has ended there is nothing to give a prompt to.
+    p.live.kill();
+    while p.live.next_event().await.is_some() {}
+    assert_eq!(
+        p.live.add_prompt("p3", "hi").await,
+        Err(DriverError::Exited)
+    );
+    assert!(matches!(
+        p.live.send_now(false).await,
+        Err(DriverError::Exited)
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_add_prompt_survives_being_cancelled() {
+    let mut p = Played::new(json!({
+        "prompts": working(),
+        "addPrompts": [
+            {"match": "p2", "steps": [{"delayMs": 100}, text_step("two")]},
+            {"match": "p3", "read": "turn", "turnDelayMs": 100}
+        ]
+    }))
+    .await;
+    p.go().await;
+    for id in ["p1", "p2", "p3"] {
+        p.add(id).await;
+    }
+    let mut got = Vec::new();
+    for _ in 0..200 {
+        tokio::select! {
+            biased;
+            () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            event = p.live.next_event() => got.push(event.unwrap()),
+        }
+    }
+    assert_eq!(
+        got,
+        [
+            taken("p1", true),
+            taken("p2", true),
+            text("m1", "two"),
+            text("m1", "late"),
+            done(),
+            started(),
+            taken("p3", false),
+            done(),
+        ]
+    );
+}

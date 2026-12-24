@@ -9,8 +9,8 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::{
-    LiveScript, OptionalReply, Recorder, ReplyKind, ScriptCall, ScriptStep, SwitchScript,
-    append_to_log, first_command_match, first_match, stop_task_rule,
+    LiveScript, OnInterrupt, OptionalReply, ReadAt, Recorder, ReplyKind, ScriptCall, ScriptStep,
+    SwitchScript, add_prompt_rule, append_to_log, first_command_match, first_match, stop_task_rule,
 };
 use crate::session::command::text_of;
 use crate::session::{
@@ -24,8 +24,9 @@ type ListSender = oneshot::Sender<Result<Vec<ExistingSession>, DriverError>>;
 /// One thing waiting to be handed out by [`ScriptLive::next_event`].
 pub(super) enum Step {
     Event(SessionEvent),
-    /// The next step comes this long after this one is reached.
+    /// The next step comes this long after this one is reached; once reached it is an `Until`.
     Delay(Duration),
+    Until(Instant),
     /// Sends `result` to a [`Reply`], then hands out `event` when there is one.
     Reply {
         sender: ReplySender,
@@ -36,6 +37,46 @@ pub(super) enum Step {
         sender: ListSender,
         result: Result<Vec<ExistingSession>, DriverError>,
     },
+    /// Hands out `prompt_taken` for the oldest unread `ReadAt::Step` prompt, whichever that is by
+    /// then, so prompts are read in the order they were added wherever these stand.
+    Take,
+    /// Hands out `prompt_taken` for every unread prompt in turn. With `now` (`send_now`) also the
+    /// `ReadAt::Never` ones, and without the steps of their rules. With `opens` the first one
+    /// started the turn.
+    ReadAll {
+        now: bool,
+        opens: bool,
+    },
+    /// Hands out `prompt_taken` for every deferred prompt.
+    ReadDeferred,
+    /// Cancels a request for `send_now`.
+    CancelRequest(String),
+}
+
+impl Step {
+    fn is_wait(&self) -> bool {
+        matches!(self, Step::Delay(_) | Step::Until(_))
+    }
+
+    fn is_turn_start(&self) -> bool {
+        matches!(self, Step::Event(SessionEvent::TurnStarted {}))
+    }
+
+    /// Kept when the steps not handed out yet are dropped, so the command it answers still gets
+    /// its answer (now without its delay).
+    fn is_answer(&self) -> bool {
+        matches!(self, Step::Reply { .. } | Step::List { .. })
+    }
+}
+
+/// A prompt given with `add_prompt` that was not read yet.
+struct Unread {
+    prompt_id: String,
+    read: ReadAt,
+    turn_delay: Duration,
+    steps: Vec<Step>,
+    /// An interrupt took it back; the event that says so is among the steps.
+    leaving: bool,
 }
 
 /// A live session played from a script. Everything `next_event` works on is in its fields, so
@@ -46,13 +87,20 @@ pub(super) struct ScriptLive {
     /// The `log` of the script as last read, for `kill`, which reads no script.
     log: Option<PathBuf>,
     agent_session_id: String,
+    can_send_now: bool,
     steps: VecDeque<Step>,
-    /// When the delay at the front of `steps` is over, once `next_event` has reached it.
-    delay_until: Option<Instant>,
+    /// The prompts not read yet, oldest first.
+    unread: Vec<Unread>,
+    /// The ids of the prompts an interrupt deferred, for the next turn a prompt starts.
+    deferred: Vec<String>,
     /// The requests handed out and not closed yet, oldest first.
     open_requests: Vec<Request>,
     /// Between a `turn_started` handed out and its `turn_ended`.
     turn_running: bool,
+    /// Between a `compact_started` handed out and its `compact_ended`.
+    compacting: bool,
+    /// An interrupt put a `turn_ended` that is not handed out yet: this turn reads nothing more.
+    stopping: bool,
     /// The senders of replies the script never gives (`hang`); dropped when the session ends.
     hung: Vec<ReplySender>,
     hung_lists: Vec<ListSender>,
@@ -66,6 +114,7 @@ impl ScriptLive {
         recorder: Recorder,
         log: Option<PathBuf>,
         agent_session_id: String,
+        can_send_now: bool,
         steps: VecDeque<Step>,
     ) -> ScriptLive {
         ScriptLive {
@@ -73,10 +122,14 @@ impl ScriptLive {
             recorder,
             log,
             agent_session_id,
+            can_send_now,
             steps,
-            delay_until: None,
+            unread: Vec::new(),
+            deferred: Vec::new(),
             open_requests: Vec::new(),
             turn_running: false,
+            compacting: false,
+            stopping: false,
             hung: Vec::new(),
             hung_lists: Vec::new(),
             ended: false,
@@ -98,15 +151,198 @@ impl ScriptLive {
         self.steps.extend(steps.into_iter().map(Step::from));
     }
 
-    /// Drops the steps not handed out yet, and with them their reply senders.
-    fn clear_steps(&mut self) {
-        self.steps.clear();
-        self.delay_until = None;
+    /// `close` or `kill` was called: nothing comes any more but `exited`.
+    fn ending(&self) -> bool {
+        matches!(
+            self.steps.front(),
+            Some(Step::Event(SessionEvent::Exited { .. }))
+        )
+    }
+
+    /// Whether the agent cannot read a prompt now, though a turn runs.
+    fn blocked(&self) -> bool {
+        !self.open_requests.is_empty() || self.compacting
+    }
+
+    /// Whether a turn runs, or is due to start.
+    fn turn_ahead(&self) -> bool {
+        self.turn_running || self.steps.iter().any(Step::is_turn_start)
+    }
+
+    fn has_read_all(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|step| matches!(step, Step::ReadAll { .. }))
+    }
+
+    /// Where in `steps` the turn that runs, or is due to start, can first read a prompt: after
+    /// its `turn_started`, the deferred prompts, and the start of a Hub command's compaction
+    /// (which must directly follow `turn_started`).
+    fn read_index(&self) -> usize {
+        let start = if self.turn_running {
+            0
+        } else {
+            self.steps
+                .iter()
+                .position(Step::is_turn_start)
+                .map_or(0, |at| at + 1)
+        };
+        start
+            + self
+                .steps
+                .iter()
+                .skip(start)
+                .take_while(|step| {
+                    matches!(
+                        step,
+                        Step::ReadDeferred
+                            | Step::Event(SessionEvent::CompactStarted {
+                                trigger: Trigger::Manual
+                            })
+                    )
+                })
+                .count()
+    }
+
+    fn takes(&self) -> usize {
+        self.steps
+            .iter()
+            .filter(|step| matches!(step, Step::Take))
+            .count()
+    }
+
+    fn unread_at_a_step(&self) -> usize {
+        self.unread
+            .iter()
+            .filter(|unread| !unread.leaving && unread.read == ReadAt::Step)
+            .count()
+    }
+
+    /// Puts a `Take` for each unread `ReadAt::Step` prompt that has none, unless the agent
+    /// cannot read now. `after_wait`: not before the wait running now is over.
+    fn place_takes(&mut self, after_wait: bool) {
+        if self.stopping || self.has_read_all() {
+            return;
+        }
+        let missing = self.unread_at_a_step().saturating_sub(self.takes());
+        let last = self
+            .steps
+            .iter()
+            .rposition(|step| matches!(step, Step::Take));
+        let at = match last {
+            Some(last) => last + 1,
+            None if self.turn_running && self.blocked() => return,
+            None => {
+                let at = self.read_index();
+                let waiting = at == 0 && self.steps.front().is_some_and(Step::is_wait);
+                at + usize::from(after_wait && waiting)
+            }
+        };
+        for _ in 0..missing {
+            self.steps.insert(at, Step::Take);
+        }
+    }
+
+    /// The prompt is no longer unread, nor deferred.
+    fn forget(&mut self, prompt_id: &str) {
+        self.unread.retain(|unread| unread.prompt_id != prompt_id);
+        self.deferred.retain(|deferred| deferred != prompt_id);
+        while self.takes() > self.unread_at_a_step() {
+            let last = self
+                .steps
+                .iter()
+                .rposition(|step| matches!(step, Step::Take));
+            if let Some(last) = last {
+                self.steps.remove(last);
+            }
+        }
+    }
+
+    /// The steps of a new turn that reads the unread prompts, after `delay`. The rule of the
+    /// first one plays the turn.
+    fn turn_for_unread(&mut self, delay: Duration) -> Vec<Step> {
+        let mut steps = Vec::new();
+        if !delay.is_zero() {
+            steps.push(Step::Delay(delay));
+        }
+        steps.push(Step::Event(SessionEvent::TurnStarted {}));
+        steps.push(Step::ReadDeferred);
+        steps.push(Step::ReadAll {
+            now: false,
+            opens: true,
+        });
+        let first = self
+            .unread
+            .iter_mut()
+            .find(|unread| !unread.leaving && unread.read != ReadAt::Never);
+        let body = first.map_or_else(Vec::new, |first| std::mem::take(&mut first.steps));
+        if body.is_empty() {
+            steps.push(Step::Event(SessionEvent::TurnEnded(TurnEnd::Done)));
+        }
+        steps.extend(body);
+        steps
+    }
+
+    fn put_front(&mut self, steps: Vec<Step>) {
+        for step in steps.into_iter().rev() {
+            self.steps.push_front(step);
+        }
+    }
+
+    /// Hands out what a `Take` at the front stands for; `None` when there is nothing to read
+    /// now (`place_takes` puts it again when there is).
+    fn take_one(&mut self) -> Option<SessionEvent> {
+        if self.blocked() || !self.turn_running {
+            return None;
+        }
+        let at = self
+            .unread
+            .iter()
+            .position(|unread| !unread.leaving && unread.read == ReadAt::Step)?;
+        let unread = self.unread.remove(at);
+        self.put_front(unread.steps);
+        Some(SessionEvent::PromptTaken {
+            prompt_id: unread.prompt_id,
+            mid_turn: true,
+        })
+    }
+
+    /// Hands out the next `prompt_taken` of a `ReadAll`, which goes back to the front for the
+    /// one after it; `None` when it is done.
+    fn read_next(&mut self, now: bool, opens: bool) -> Option<SessionEvent> {
+        if !now && !opens && self.blocked() {
+            // A step of the prompt before asks something: the rest are read once it is closed.
+            for unread in &mut self.unread {
+                if unread.read == ReadAt::Turn {
+                    unread.read = ReadAt::Step;
+                }
+            }
+            return None;
+        }
+        let at = self
+            .unread
+            .iter()
+            .position(|unread| !unread.leaving && (now || unread.read != ReadAt::Never))?;
+        let unread = self.unread.remove(at);
+        self.steps.push_front(Step::ReadAll { now, opens: false });
+        if !now {
+            // The turn ends with the steps of the prompt that started it.
+            let steps = unread
+                .steps
+                .into_iter()
+                .filter(|step| !matches!(step, Step::Event(SessionEvent::TurnEnded(_))))
+                .collect();
+            self.put_front(steps);
+        }
+        Some(SessionEvent::PromptTaken {
+            prompt_id: unread.prompt_id,
+            mid_turn: !opens,
+        })
     }
 
     /// Ends the session at once with `exited`, dropping every reply still due.
     fn end_with(&mut self, reason: Option<String>) {
-        self.clear_steps();
+        self.steps.clear();
         self.hung.clear();
         self.hung_lists.clear();
         self.steps
@@ -175,12 +411,46 @@ impl ScriptLive {
             SessionEvent::RequestClosed { request_id, .. } => {
                 self.open_requests
                     .retain(|open| open.request_id != *request_id);
+                if self.turn_running {
+                    self.place_takes(false);
+                }
+            }
+            SessionEvent::CompactStarted { .. } => self.compacting = true,
+            SessionEvent::CompactEnded { .. } => {
+                self.compacting = false;
+                if self.turn_running {
+                    self.place_takes(false);
+                }
+            }
+            SessionEvent::PromptTaken { prompt_id, .. }
+            | SessionEvent::PromptDropped { prompt_id, .. } => self.forget(prompt_id),
+            SessionEvent::PromptDeferred { prompt_id } => {
+                self.forget(prompt_id);
+                self.deferred.push(prompt_id.clone());
             }
             SessionEvent::TurnStarted {} => self.turn_running = true,
-            SessionEvent::TurnEnded(_) => self.turn_running = false,
+            SessionEvent::TurnEnded(_) => {
+                self.turn_running = false;
+                self.compacting = false;
+                self.stopping = false;
+                self.steps.retain(|step| !matches!(step, Step::Take));
+                let delay = self
+                    .unread
+                    .iter()
+                    .find(|unread| !unread.leaving && unread.read != ReadAt::Never)
+                    .map(|unread| unread.turn_delay);
+                if let Some(delay) = delay
+                    && !self.has_read_all()
+                {
+                    let turn = self.turn_for_unread(delay);
+                    self.put_front(turn);
+                }
+            }
             SessionEvent::Exited { .. } => {
                 self.ended = true;
-                self.clear_steps();
+                self.steps.clear();
+                self.unread.clear();
+                self.deferred.clear();
                 self.hung.clear();
                 self.hung_lists.clear();
                 self.open_requests.clear();
@@ -237,12 +507,11 @@ impl LiveSession for ScriptLive {
                 // New steps only come with a command, never while this runs.
                 None => std::future::pending::<()>().await,
                 Some(Step::Delay(delay)) => {
-                    let delay = *delay;
-                    let until = *self
-                        .delay_until
-                        .get_or_insert_with(|| Instant::now() + delay);
-                    tokio::time::sleep_until(until).await;
-                    self.delay_until = None;
+                    let until = Instant::now() + *delay;
+                    self.steps[0] = Step::Until(until);
+                }
+                Some(Step::Until(until)) => {
+                    tokio::time::sleep_until(*until).await;
                     self.steps.pop_front();
                 }
                 Some(_) => match self.steps.pop_front() {
@@ -261,7 +530,43 @@ impl LiveSession for ScriptLive {
                     Some(Step::List { sender, result }) => {
                         let _ = sender.send(result);
                     }
-                    Some(Step::Delay(_)) | None => {}
+                    Some(Step::Take) => {
+                        if let Some(event) = self.take_one() {
+                            return Some(event);
+                        }
+                    }
+                    Some(Step::ReadAll { now, opens }) => {
+                        if let Some(event) = self.read_next(now, opens) {
+                            return Some(event);
+                        }
+                    }
+                    Some(Step::ReadDeferred) => {
+                        if !self.deferred.is_empty() {
+                            let prompt_id = self.deferred.remove(0);
+                            self.steps.push_front(Step::ReadDeferred);
+                            return Some(SessionEvent::PromptTaken {
+                                prompt_id,
+                                mid_turn: false,
+                            });
+                        }
+                    }
+                    Some(Step::CancelRequest(request_id)) => {
+                        // Not through `hand_out`: whether the unread prompts are read now is up
+                        // to `send_now`, not to the request being closed.
+                        let open = self
+                            .open_requests
+                            .iter()
+                            .position(|open| open.request_id == request_id);
+                        if let Some(open) = open {
+                            self.open_requests.remove(open);
+                            return Some(SessionEvent::RequestClosed {
+                                request_id,
+                                outcome: RequestOutcome::Cancelled,
+                                label: None,
+                            });
+                        }
+                    }
+                    Some(Step::Delay(_) | Step::Until(_)) | None => {}
                 },
             }
         }
@@ -277,6 +582,7 @@ impl LiveSession for ScriptLive {
         })?;
         self.steps
             .push_back(Step::Event(SessionEvent::TurnStarted {}));
+        self.steps.push_back(Step::ReadDeferred);
         match first_match(script.prompts, text) {
             Some(steps) => self.push_steps(steps),
             None => self
@@ -284,6 +590,133 @@ impl LiveSession for ScriptLive {
                 .push_back(Step::Event(SessionEvent::TurnEnded(TurnEnd::Done))),
         }
         Ok(())
+    }
+
+    async fn add_prompt(&mut self, prompt_id: &str, text: &str) -> Result<(), DriverError> {
+        if self.ended {
+            return Err(DriverError::Exited);
+        }
+        let script = self.command(ScriptCall::AddPrompt {
+            agent_session_id: self.id(),
+            prompt_id: prompt_id.to_string(),
+            text: text.to_string(),
+        })?;
+        let rule = add_prompt_rule(script.add_prompts, text);
+        if let Some(error) = &rule.error {
+            return Err(error.to_driver_error());
+        }
+        self.unread.push(Unread {
+            prompt_id: prompt_id.to_string(),
+            read: rule.read,
+            turn_delay: match rule.read {
+                ReadAt::Turn => Duration::from_millis(rule.turn_delay_ms),
+                ReadAt::Step | ReadAt::Never => Duration::ZERO,
+            },
+            steps: rule.steps.into_iter().map(Step::from).collect(),
+            leaving: false,
+        });
+        if rule.read == ReadAt::Never || self.ending() {
+            return Ok(());
+        }
+        if !self.turn_ahead() {
+            let turn = self.turn_for_unread(Duration::ZERO);
+            self.steps.extend(turn);
+        } else if rule.read == ReadAt::Step {
+            self.place_takes(true);
+        }
+        Ok(())
+    }
+
+    async fn send_now(&mut self, force: bool) -> Result<Reply, DriverError> {
+        if self.ended {
+            return Err(DriverError::Exited);
+        }
+        let script = self.command(ScriptCall::SendNow {
+            agent_session_id: self.id(),
+            force,
+        })?;
+        let script = if force {
+            script.force_send_now
+        } else {
+            script.send_now
+        };
+        let (sender, receiver) = oneshot::channel();
+        if self.unread.iter().all(|unread| unread.leaving) {
+            let _ = sender.send(Ok(()));
+            return Ok(receiver);
+        }
+        if self.ending() {
+            // Dropped with the session.
+            self.hung.push(sender);
+            return Ok(receiver);
+        }
+        if script.reply != ReplyKind::Ok {
+            self.queue_reply(script.reply, &script.message, script.delay_ms, sender, None);
+            return Ok(receiver);
+        }
+        let reply = Step::Reply {
+            sender,
+            result: Ok(()),
+            event: None,
+        };
+        let mut front: Vec<Step> = self
+            .open_requests
+            .iter()
+            .map(|request| Step::CancelRequest(request.request_id.clone()))
+            .collect();
+        if script.delay_ms > 0 {
+            front.push(Step::Delay(Duration::from_millis(script.delay_ms)));
+        }
+        if !script.read {
+            front.push(reply);
+            self.put_front(front);
+            return Ok(receiver);
+        }
+
+        if self.steps.front().is_some_and(Step::is_wait) {
+            self.steps.pop_front();
+        }
+        self.steps.retain(|step| !matches!(step, Step::Take));
+        if !self.turn_ahead() {
+            // Only prompts the script never has read are left after the turn.
+            let turn = self.turn_for_unread(Duration::ZERO);
+            self.put_front(turn);
+        }
+        let at = self.read_index();
+        let opens = matches!(self.steps.get(at), Some(Step::ReadAll { opens: true, .. }));
+        let mut rest = self.steps.split_off(at);
+        if force {
+            let leaving = |step: &Step| match step {
+                Step::Event(
+                    SessionEvent::PromptDropped { prompt_id, .. }
+                    | SessionEvent::PromptDeferred { prompt_id },
+                ) => self
+                    .unread
+                    .iter()
+                    .any(|unread| unread.leaving && unread.prompt_id == *prompt_id),
+                _ => false,
+            };
+            rest.retain(|step| step.is_answer() || leaving(step));
+            // The replies still due come at once, before the delay of this one.
+            for step in std::mem::take(&mut rest).into_iter().rev() {
+                front.insert(0, step);
+            }
+            let steps = script.steps.map_or_else(
+                || vec![Step::Event(SessionEvent::TurnEnded(TurnEnd::Done))],
+                |steps| steps.into_iter().map(Step::from).collect(),
+            );
+            rest.extend(steps);
+            self.stopping = false;
+        }
+        self.steps.push_back(Step::ReadAll { now: true, opens });
+        self.steps.push_back(reply);
+        self.steps.append(&mut rest);
+        self.put_front(front);
+        Ok(receiver)
+    }
+
+    fn can_send_now(&self) -> bool {
+        self.can_send_now
     }
 
     async fn run_command(&mut self, cmd: &HubCommand) -> Result<(), DriverError> {
@@ -332,18 +765,10 @@ impl LiveSession for ScriptLive {
             .interrupt;
         let (sender, receiver) = oneshot::channel();
         if script.reply == ReplyKind::Ok {
-            // The steps not handed out yet are dropped; replies still due to other commands
-            // are kept (without their delays), so those commands still get their answer, and so
-            // is an `exited` that `close` or `kill` put, so the session still ends.
+            // An `exited` that `close` or `kill` put stays too, so the session still ends.
             self.steps.retain(|step| {
-                matches!(
-                    step,
-                    Step::Reply { .. }
-                        | Step::List { .. }
-                        | Step::Event(SessionEvent::Exited { .. })
-                )
+                step.is_answer() || matches!(step, Step::Event(SessionEvent::Exited { .. }))
             });
-            self.delay_until = None;
         }
         self.queue_reply(script.reply, &script.message, script.delay_ms, sender, None);
         if script.reply == ReplyKind::Ok {
@@ -355,8 +780,20 @@ impl LiveSession for ScriptLive {
                         label: None,
                     }));
             }
+            for unread in &mut self.unread {
+                unread.leaving = true;
+                let prompt_id = unread.prompt_id.clone();
+                self.steps.push_back(Step::Event(match script.unread {
+                    OnInterrupt::Drop => SessionEvent::PromptDropped {
+                        prompt_id,
+                        reason: None,
+                    },
+                    OnInterrupt::Defer => SessionEvent::PromptDeferred { prompt_id },
+                }));
+            }
             self.push_steps(script.steps);
-            if script.end_turn && self.turn_running {
+            self.stopping = script.end_turn && self.turn_running;
+            if self.stopping {
                 self.steps
                     .push_back(Step::Event(SessionEvent::TurnEnded(TurnEnd::Interrupted)));
             }
