@@ -38,6 +38,10 @@ const summaryWords: [SummaryKind, string, string][] = [
   ['tools', 'tool', 'tools'],
 ]
 
+/** `agents`, `agents and hooks`, `agents, hooks and commands`. */
+const inWords = (words: string[]) =>
+  words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`
+
 export const texts = {
   appName: 'Alweice Hub',
   loading: 'Loading…',
@@ -135,6 +139,78 @@ export const texts = {
     install: 'Install Alweice Hub',
     hub: 'Connect to Alweice Hub',
   },
+  // The plugins dialog (PRD-53). `machine` is a machine's name; this one's is `thisComputer`.
+  plugins: 'Plugins',
+  thisComputer: 'this computer',
+  loadingPlugins: 'Loading plugins…',
+  noMarketplaces: 'No marketplaces yet. Add one to see its plugins.',
+  pluginsOffline: (machine: string) => `${machine} is offline. Reconnect it in Machines.`,
+  pluginsOutdated: (machine: string, version: string) =>
+    `${machine} runs Hub ${version}. Update it in Machines to manage its plugins.`,
+  searchPlugins: 'Search plugins',
+  noPluginsMatch: (query: string) => `No plugins match "${query}".`,
+  addMarketplace: 'Add a marketplace',
+  marketplacePlaceholder: 'owner/repo or Git address',
+  pluginsTrust: 'Only install plugins you trust. They can run programs on this machine.',
+  pluginsWhen:
+    'Changes apply to conversations you start or resume after this. Running ones may lose a plugin you turn off.',
+  pluginSkills: (n: number) => counted(n, 'skill', 'skills'),
+  pluginMcpServers: (n: number) => counted(n, 'MCP server', 'MCP servers'),
+  pluginClaudeOnly: 'Some skills use Claude-only text and may not fully work in other agents.',
+  pluginMcpSignIn: 'Its MCP server may ask you to sign in inside the agent.',
+  installPlugin: 'Install',
+  /** Under a long description. */
+  showMore: 'Show more',
+  showLess: 'Show less',
+  // Why a plugin cannot be installed.
+  pluginNotChecked: 'Not checked yet',
+  /** `extras`: what else is in it, in the core's words. */
+  pluginExtras: (extras: string[]) => {
+    const others = extras.filter((extra) => extra !== 'shared files')
+    return others.length === 0
+      ? "Can't install: its skills share files outside their folders."
+      : `Can't install: it also has ${inWords(others)}.`
+  },
+  pluginNeedsSettings: "Can't install: it needs settings.",
+  pluginNeedsPlugins: "Can't install: it needs other plugins.",
+  pluginEmpty: "Can't install: it has no skills or MCP servers.",
+  pluginSource: "Can't install: this source type isn't supported.",
+  pluginUnreadable: "Can't install: couldn't read this plugin.",
+  pluginSameName: (name: string) => `Another plugin named "${name}" is installed.`,
+  pluginsNeedAgent: 'Add an agent in Agent settings first.',
+  pluginOutsideEverywhere: 'Already installed outside the Hub in every agent.',
+  // A plugin in one agent.
+  pluginOutside: 'Installed outside the Hub',
+  pluginOn: 'On',
+  pluginOff: 'Off',
+  pluginCantUse: (agent: string) => `${agent} can't use this plugin's MCP server.`,
+  pluginAgentUnavailable: (agent: string, why: string | null) =>
+    why ? `${agent} isn't available: ${why}` : `${agent} isn't available.`,
+  // What goes on with a plugin or a marketplace, and why it failed.
+  pluginJob: {
+    waiting: 'Waiting…',
+    downloading: 'Downloading…',
+    installing: 'Installing…',
+    removing: 'Removing…',
+  },
+  pluginDownloadFailed: (machine: string) =>
+    `Couldn't download it. Check the address, and that Git on ${machine} can read this repository.`,
+  notAMarketplace: 'This repository has no .claude-plugin/marketplace.json.',
+  badMarketplace: (why: string) => `Couldn't read its marketplace.json. ${why}`,
+  marketplaceAlreadyAdded: 'This marketplace is already added.',
+  marketplaceHasSecret: (machine: string) =>
+    `Remove the password or token from the address. Sign in to Git on ${machine} instead.`,
+  marketplaceBadUrl: 'Enter a Git address or a GitHub owner/repo.',
+  marketplaceAddFailed: (url: string, why: string) => `${url}: ${why}`,
+  marketplaceBusy: 'This marketplace is busy. Try again in a moment.',
+  marketplaceHasPlugins: (names: string) => `Remove these plugins first: ${names}`,
+  removeMarketplaceConfirm: (name: string, machine: string) => `Remove "${name}" from ${machine}?`,
+  gitNotInstalled: (machine: string) => `Git isn't installed on ${machine}.`,
+  pluginChangeFailed: (agent: string, why: string) => `Couldn't change ${agent}: ${why}`,
+  removePluginConfirm: (name: string, machine: string) =>
+    `Remove "${name}" from every agent on ${machine}?`,
+  pluginTimedOut: 'It took longer than 5 minutes. Try again.',
+
   // The machines in the sidebar (PRD-33).
   localMachine: 'This computer',
   machineIncompatible: (local: string, remote: string) =>

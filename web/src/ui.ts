@@ -13,6 +13,7 @@ export type UiDialog =
   | 'passkeyPrompt'
   | 'devices'
   | 'machines'
+  | 'plugins'
 
 /** Where the machines dialog opens (PRD-33): at a machine's fix, or at adding one. */
 export interface MachinesOpts {
@@ -28,7 +29,7 @@ export const ui = reactive({
   dialog: 'none' as UiDialog,
   /** What New conversation starts with: a working folder already filled in. */
   preset: null as { cwd: string } | null,
-  /** The machine Agent settings and New conversation are about (PRD-33). */
+  /** The machine Agent settings, New conversation (PRD-33) and the plugins dialog are about. */
   machine: 'local' as MachineId,
   /** Where the machines dialog opens; `null` at its list. */
   machinesOpts: null as MachinesOpts | null,
@@ -74,6 +75,14 @@ export function openMachines(opts?: MachinesOpts): void {
   ui.preset = null
   // A new object each time: a dialog already open goes to it again.
   ui.machinesOpts = opts ? { ...opts } : null
+}
+
+/** Opens the plugins of machine `m` (PRD-53). */
+export function openPlugins(m: MachineId = 'local'): void {
+  ui.drawer = false
+  ui.dialog = 'plugins'
+  ui.preset = null
+  ui.machine = m
 }
 
 /** Closes whichever dialog is open. */

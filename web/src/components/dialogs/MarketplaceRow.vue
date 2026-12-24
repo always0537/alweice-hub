@@ -1,0 +1,141 @@
+<script setup lang="ts">
+// A marketplace: Refresh downloads it again, Remove asks first, in the row.
+import { computed, ref, useTemplateRef } from 'vue'
+import { useKeptFocus } from '../../keptFocus'
+import {
+  failureText,
+  isUnfinished,
+  jobText,
+  type PluginsContext,
+  usePluginRequest,
+  waitingButton,
+} from '../../pluginView'
+import { type Marketplace, refreshMarketplace, removeMarketplace } from '../../plugins'
+import { texts } from '../../texts'
+import Btn from '../ui/Btn.vue'
+import PluginFailure from './PluginFailure.vue'
+
+const { marketplace, context } = defineProps<{
+  marketplace: Marketplace
+  context: PluginsContext
+}>()
+
+const rowEl = useTemplateRef<HTMLElement>('row')
+useKeptFocus(rowEl)
+
+const job = computed(() =>
+  context.followed.state.jobs
+    .filter((job) => job.kind === 'refresh' && job.marketplace === marketplace.id)
+    .at(-1),
+)
+const { busy: refreshBusy, refused: refreshRefused, run: runRefresh } = usePluginRequest(
+  () => context,
+)
+const refreshing = computed(() => {
+  if (job.value && isUnfinished(job.value)) return jobText(job.value)
+  return refreshBusy.value ? texts.pluginJob.waiting : null
+})
+/** A refused request is later than the job that failed. */
+const refreshFailure = computed(
+  () =>
+    refreshRefused.value ??
+    (job.value?.error ? failureText(job.value.error, context.machineName) : null),
+)
+
+function refresh() {
+  if (refreshing.value !== null) return
+  removeRefused.value = null
+  void runRefresh(() => refreshMarketplace(context.machine, marketplace.id))
+}
+
+const asking = ref(false)
+const { busy: removeBusy, refused: removeRefused, run: runRemove } = usePluginRequest(() => context)
+
+function ask() {
+  removeRefused.value = null
+  asking.value = true
+}
+
+async function remove() {
+  await runRemove(() => removeMarketplace(context.machine, marketplace.id))
+  asking.value = false
+}
+</script>
+
+<template>
+  <li
+    ref="row"
+    tabindex="-1"
+    class="flex flex-col gap-2 px-3.5 py-2.5 outline-none"
+    :aria-label="marketplace.name"
+    data-test="marketplace"
+    :data-id="marketplace.id"
+  >
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+      <div class="min-w-32 flex-1">
+        <p class="text-[14px] font-medium break-words" data-test="marketplace-name">
+          {{ marketplace.name }}
+        </p>
+        <p class="text-xs break-all text-muted" data-test="marketplace-address">
+          {{ marketplace.url }}
+        </p>
+      </div>
+      <div v-if="!asking" class="flex flex-wrap gap-1.5">
+        <Btn
+          size="sm"
+          :class="waitingButton"
+          :aria-disabled="refreshing !== null || undefined"
+          data-test="marketplace-refresh"
+          @click="refresh"
+        >
+          {{ refreshing ?? texts.refresh }}
+        </Btn>
+        <Btn size="sm" variant="quiet" data-test="marketplace-remove" @click="ask">
+          {{ texts.remove }}
+        </Btn>
+      </div>
+    </div>
+    <p
+      v-if="marketplace.error"
+      class="text-xs break-words whitespace-pre-line text-error"
+      data-test="marketplace-error"
+    >
+      {{ marketplace.error }}
+    </p>
+    <PluginFailure
+      v-if="refreshFailure"
+      :text="refreshFailure.text"
+      :detail="refreshFailure.detail"
+      :busy="refreshing !== null"
+      :retry="refresh"
+    />
+    <PluginFailure v-if="removeRefused" :text="removeRefused.text" :detail="removeRefused.detail" />
+    <div
+      v-if="asking"
+      class="flex flex-col gap-2 rounded-lg border border-error-border bg-error-tint px-3 py-2.5"
+    >
+      <p class="text-[13px] break-words" data-test="marketplace-remove-text">
+        {{ texts.removeMarketplaceConfirm(marketplace.name, context.machineName) }}
+      </p>
+      <div class="flex justify-end gap-2">
+        <Btn
+          size="sm"
+          variant="quiet"
+          data-test="marketplace-cancel-remove"
+          @click="asking = false"
+        >
+          {{ texts.cancel }}
+        </Btn>
+        <Btn
+          size="sm"
+          :class="waitingButton"
+          :aria-disabled="removeBusy || undefined"
+          data-test="marketplace-confirm-remove"
+          @click="remove"
+        >
+          {{ texts.remove }}
+        </Btn>
+      </div>
+    </div>
+  </li>
+</template>

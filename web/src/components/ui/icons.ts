@@ -47,6 +47,8 @@ export const iconPaths = {
   layers: '<path d="M8 2.5L14 5.5L8 8.5L2 5.5z"/><path d="M2 8.5l6 3 6-3"/><path d="M2 11.5l6 3 6-3"/>',
   // A screen and a phone: the signed-in devices (PRD-27).
   devices: '<path d="M9 11H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8.5a1 1 0 0 1 1 1v1.5"/><path d="M4.5 13.5H9"/><rect x="11" y="7" width="3.5" height="6.5" rx=".8"/>',
+  // A plug: two prongs, its body and the cord.
+  plug: '<path d="M6 1.8v3.4M10 1.8v3.4"/><path d="M3.8 5.2h8.4v2.6a4.2 4.2 0 0 1-8.4 0z"/><path d="M8 12v2.2"/>',
 } as const
 
 export type IconName = keyof typeof iconPaths

@@ -5,9 +5,9 @@
 // them all. A project with a single workspace has no workspace layer. The order, the grouping,
 // the counts and the status lights all come from the tree `buildTree` (model.ts) works out; the
 // sidebar does not sort or count anything itself. Search with the view options sits above the
-// list; Agent settings, Devices, the theme, Lock now and Sign out below, and the agents' quota
-// (`UsagePanel`) sits above the footer, outside the list's scrolling. The address is the only
-// "selected": the sidebar never keeps its own.
+// list; Agent settings, Devices, Machines, Plugins, the theme, Lock now and Sign out below, and the
+// agents' quota (`UsagePanel`) sits above the footer, outside the list's scrolling. The address is
+// the only "selected": the sidebar never keeps its own.
 //
 // With other machines (PRD-33) the machines come first: this one, then the others in the order
 // they were added, each with its title row and its own tree (`buildMachines`) under it. Without
@@ -22,7 +22,13 @@ import { sessionsOf, sessionsState, shownSessions } from '../../sessions'
 import { signOut } from '../../signOut'
 import { texts } from '../../texts'
 import { useTheme } from '../../theme'
-import { openAgentSettings, openDevices, openMachines, openNewConversation } from '../../ui'
+import {
+  openAgentSettings,
+  openDevices,
+  openMachines,
+  openNewConversation,
+  openPlugins,
+} from '../../ui'
 import { clampWidth, SIDEBAR_WIDTH } from '../../useSidebarLayout'
 import markColor from '../../assets/alweice-mark-small.svg'
 import markWhite from '../../assets/alweice-mark-white.svg'
@@ -365,6 +371,16 @@ const footBtn =
         @click="openMachines()"
       >
         <Icon name="server" />
+      </button>
+      <button
+        type="button"
+        :class="footBtn"
+        :aria-label="texts.plugins"
+        :data-tip="texts.plugins"
+        data-test="plugins"
+        @click="openPlugins()"
+      >
+        <Icon name="plug" />
       </button>
       <button
         type="button"
