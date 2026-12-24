@@ -189,8 +189,13 @@ pub(super) enum Task {
         /// Its marketplace's id.
         marketplace: String,
         plugin: String,
+        /// Whether it is kept in another repository.
+        is_far: bool,
     },
 }
+
+const DOWNLOADING: &str = "downloading";
+const INSTALLING: &str = "installing";
 
 impl Task {
     fn kind(&self) -> &'static str {
@@ -234,17 +239,18 @@ impl Task {
         }
     }
 
-    fn step(&self) -> &'static str {
+    /// What a job does first.
+    fn first_step(&self) -> &'static str {
         match self {
-            Task::Add(_) | Task::Refresh(_) => "downloading",
-            Task::Install { .. } => "installing",
+            Task::Add(_) | Task::Refresh(_) | Task::Install { is_far: true, .. } => DOWNLOADING,
+            Task::Install { .. } => INSTALLING,
         }
     }
 }
 
 enum State {
     Waiting,
-    Running,
+    Running { step: &'static str },
     Failed { why: Failure, at: Instant },
 }
 
@@ -258,7 +264,7 @@ impl Job {
     fn view(&self) -> Value {
         let (state, step, error) = match &self.state {
             State::Waiting => ("waiting", None, None),
-            State::Running => ("running", Some(self.task.step()), None),
+            State::Running { step } => ("running", Some(*step), None),
             State::Failed { why, .. } => ("failed", None, Some(why)),
         };
         let url = match &self.task {
@@ -299,7 +305,7 @@ impl Held {
     fn drop_old(&mut self, keep: Duration) {
         self.jobs.retain(|job| match job.state {
             State::Failed { at, .. } => at.elapsed() < keep,
-            State::Waiting | State::Running => true,
+            State::Waiting | State::Running { .. } => true,
         });
     }
 
@@ -503,7 +509,7 @@ impl Inner {
 
     /// Whether a job started. Only one runs at a time.
     fn start_next(self: &Arc<Self>, held: &mut Held) -> bool {
-        let is_running = |job: &Job| matches!(job.state, State::Running);
+        let is_running = |job: &Job| matches!(job.state, State::Running { .. });
         if held.stopping || held.jobs.iter().any(is_running) {
             return false;
         }
@@ -511,7 +517,9 @@ impl Inner {
         let Some(job) = held.jobs.iter_mut().find(is_waiting) else {
             return false;
         };
-        job.state = State::Running;
+        job.state = State::Running {
+            step: job.task.first_step(),
+        };
         let (id, task) = (job.id.clone(), job.task.clone());
         // Those that failed while this one waited, too.
         held.forget_failures(&task);
@@ -657,6 +665,8 @@ impl Drop for Turn {
 /// What a job's work gets.
 pub(super) struct Run {
     pub inner: Arc<Inner>,
+    /// The job's id.
+    id: String,
     /// A new empty folder, deleted after the job.
     pub work: PathBuf,
     /// Set in the blocking work that makes the job's change, once it is made: a job whose time
@@ -664,15 +674,31 @@ pub(super) struct Run {
     pub changed: Arc<AtomicBool>,
 }
 
+impl Run {
+    /// The job has downloaded what it needs and goes on to change the agents.
+    pub fn installing(&self) {
+        {
+            let mut held = self.inner.lock();
+            let mut jobs = held.jobs.iter_mut();
+            let Some(job) = jobs.find(|job| job.id == self.id) else {
+                return;
+            };
+            job.state = State::Running { step: INSTALLING };
+        }
+        self.inner.publish(false);
+    }
+}
+
 async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
     let work = inner.work().join(&id);
     let mut turn = Turn {
         inner: inner.clone(),
-        id,
+        id: id.clone(),
         result: Err(Failure::internal()),
     };
     let run = Run {
         inner: inner.clone(),
+        id,
         work: work.clone(),
         changed: Arc::default(),
     };
@@ -687,6 +713,7 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
             Task::Install {
                 marketplace,
                 plugin,
+                ..
             } => installed::install(&run, &marketplace, &plugin).await,
         }
     })

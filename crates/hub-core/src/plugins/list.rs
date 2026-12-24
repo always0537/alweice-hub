@@ -320,7 +320,7 @@ impl From<&inspect::Found> for Content {
 }
 
 /// `plugin_checks.result`.
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Checked {
     extras: Vec<String>,
@@ -328,6 +328,19 @@ pub(super) struct Checked {
     skills: usize,
     mcp: BTreeMap<String, Value>,
     claude_only_text: bool,
+}
+
+impl From<&inspect::Found> for Checked {
+    fn from(found: &inspect::Found) -> Checked {
+        let content = Content::from(found);
+        Checked {
+            extras: content.extras,
+            version: content.version,
+            skills: content.skills,
+            mcp: content.mcp,
+            claude_only_text: content.claude_only_text,
+        }
+    }
 }
 
 impl From<Checked> for Content {

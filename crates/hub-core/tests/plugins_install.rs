@@ -13,10 +13,10 @@ use common::live::wait_until;
 use common::machines::browser;
 use common::plugins::{
     FakePlugins, INSTALLED, Repo, SKILL, add, agent, assert_error, core_with, core_with_agents,
-    ended, found, install as put_in_store, job, jobs, list, marketplaces, names_in, plugins_dir,
-    row, started, states, store,
+    ended, file_url, found, gate, install as put_in_store, job, jobs, list, marketplaces, names_in,
+    open, plugins_dir, refresh, row, started, states, store, waiting_git,
 };
-use common::{Resp, TestCore};
+use common::{Resp, TestCore, sign_in};
 use hub_platform::testing::write_fake_cli;
 use serde_json::{Value, json};
 
@@ -334,4 +334,251 @@ fn an_install_that_takes_too_long() {
     let listed = list(&c, &cookie);
     assert_eq!(row(&listed, "jira")["installed"], true);
     assert_eq!(states(&listed, "jira"), ["on", "off"]);
+}
+
+/// A marketplace `qa` that offers each of these plugins from the repository its source names.
+fn far(plugins: &[(&str, Value)]) -> Value {
+    let plugin = |(name, source): &(&str, Value)| json!({ "name": name, "source": source, "description": "Far" });
+    let plugins: Vec<Value> = plugins.iter().map(plugin).collect();
+    json!({ "name": "qa", "plugins": plugins })
+}
+
+/// The commit in the marker file of the installed plugin `name`.
+fn commit_of(c: &TestCore, name: &str) -> String {
+    let marker = store(c)
+        .join("plugins")
+        .join(name)
+        .join(".alweice-hub.json");
+    let marker: Value = serde_json::from_slice(&fs::read(marker).unwrap()).unwrap();
+    marker["commit"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn installs_from_another_repo() {
+    let (mut c, _, fake, _) = core_with_agents(&["claude"]);
+    let repo = Repo::new(
+        &c,
+        "far",
+        &[
+            ("skills/one/SKILL.md", SKILL),
+            ("sub/dir/skills/deep/SKILL.md", SKILL),
+        ],
+    );
+    let first = common::plugins::sh(&repo.dir, &["rev-parse", "HEAD"]);
+    common::plugins::sh(&repo.dir, &["tag", "v1"]);
+    let last = repo.commit(&[("skills/two/SKILL.md", SKILL)]);
+    let url = repo.url();
+    let source = |more: Value| {
+        let mut source = json!({ "source": "url", "url": url });
+        source
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        source
+    };
+    let market = far(&[
+        ("newest", source(json!({}))),
+        ("tagged", source(json!({ "ref": "v1" }))),
+        ("fixed", source(json!({ "sha": first }))),
+        (
+            "deep",
+            source(json!({ "source": "git-subdir", "path": "sub/dir" })),
+        ),
+    ]);
+    c.git = Some(waiting_git(&c, &gate(&c)));
+    open(&c);
+    c.restart();
+    let cookie = sign_in(&c);
+    let market = add(&c, &cookie, &Repo::market(&c, "qa", &market, &[]).url());
+    assert_eq!(row(&list(&c, &cookie), "newest")["install"], "unchecked");
+
+    fs::remove_file(gate(&c)).unwrap();
+    let held = fake.hold("claude", "turn_on");
+    let id = started(&install(&c, &cookie, &market, "newest"));
+    let step = || job(&c, &cookie, &id).map(|job| job["step"].clone());
+    assert_eq!(step(), Some(json!("downloading")));
+    open(&c);
+    wait_until("claude to be asked", || !changes(&fake).is_empty());
+    assert_eq!(step(), Some(json!("installing")));
+    held.add_permits(9);
+    assert_eq!(ended(&c, &cookie, &id), None);
+    for name in ["tagged", "fixed", "deep"] {
+        let id = started(&install(&c, &cookie, &market, name));
+        assert_eq!(ended(&c, &cookie, &id), None, "{name}");
+    }
+
+    let listed = list(&c, &cookie);
+    for (name, commit, skills) in [
+        ("newest", &last, vec!["one", "two"]),
+        ("tagged", &first, vec!["one"]),
+        ("fixed", &first, vec!["one"]),
+        ("deep", &last, vec!["deep"]),
+    ] {
+        assert_eq!(commit_of(&c, name), *commit, "{name}");
+        let folder = store(&c).join("plugins").join(name);
+        assert_eq!(names_in(&folder.join("skills")), skills, "{name}");
+        let row = row(&listed, name);
+        assert_eq!(row["installed"], true, "{name}");
+        assert_eq!(row["install"], "yes", "{name}");
+        assert_eq!(row["skills"], skills.len(), "{name}");
+        assert_eq!(states(&listed, name), ["on"], "{name}");
+    }
+    assert!(names_in(&plugins_dir(&c, "work")).is_empty());
+}
+
+/// A core with one agent and the marketplace `qa` with `far`, whose files are `files` in a
+/// repository of its own; the marketplace's id and both repositories.
+fn core_with_far(files: &[(&str, &str)]) -> (TestCore, String, FakePlugins, String, [Repo; 2]) {
+    let (c, cookie, fake, _) = core_with_agents(&["claude"]);
+    let repo = Repo::new(&c, "far", files);
+    let source = json!({ "source": "url", "url": repo.url() });
+    let market = Repo::market(&c, "qa", &far(&[("far", source)]), &[]);
+    let id = add(&c, &cookie, &market.url());
+    (c, cookie, fake, id, [market, repo])
+}
+
+#[test]
+fn what_was_found_is_kept() {
+    let files = [
+        ("skills/a/SKILL.md", SKILL),
+        ("skills/b/SKILL.md", SKILL),
+        ("agents/x.md", "x"),
+    ];
+    let (c, cookie, fake, market, [_, repo]) = core_with_far(&files);
+    let id = started(&install(&c, &cookie, &market, "far"));
+    let failed = ended(&c, &cookie, &id).unwrap();
+    assert_eq!(
+        failed["error"],
+        json!({ "code": "CANT_INSTALL", "message": "This plugin can't be installed." })
+    );
+    let now = row(&list(&c, &cookie), "far");
+    assert_eq!(now["install"], "extras");
+    assert_eq!(now["extras"], json!(["agents"]));
+    assert_eq!(now["skills"], 2);
+    assert_eq!(now["mcpServers"], 0);
+    assert_eq!(now["claudeOnlyText"], false);
+    assert_eq!(now["description"], "Far");
+    assert_eq!(now["installed"], false);
+
+    // Known now: nothing is downloaded again.
+    fs::rename(&repo.dir, repo.dir.with_extension("away")).unwrap();
+    assert_error(&install(&c, &cookie, &market, "far"), 409, "CANT_INSTALL");
+    assert_eq!(jobs(&c, &cookie), [failed]);
+    assert!(changes(&fake).is_empty());
+    assert!(in_store(&c).is_empty());
+    assert!(names_in(&plugins_dir(&c, "work")).is_empty());
+}
+
+#[test]
+fn another_repo_that_cannot_be_read() {
+    let (mut c, cookie, fake, _) = core_with_agents(&["claude"]);
+    let files = [
+        ("good/skills/a/SKILL.md", SKILL),
+        ("broken/skills/a/SKILL.md", SKILL),
+        ("broken/.claude-plugin/plugin.json", "{"),
+    ];
+    let repo = Repo::new(&c, "far", &files);
+    let at = |url: String, path: &str| json!({ "source": "git-subdir", "url": url, "path": path });
+    let missing = file_url(&c.dir.path().join("none"));
+    let market = far(&[
+        ("good", at(repo.url(), "good")),
+        ("gone", at(missing, "good")),
+        ("no-folder", at(repo.url(), "no/such")),
+        ("broken", at(repo.url(), "broken")),
+    ]);
+    let market = add(&c, &cookie, &Repo::market(&c, "qa", &market, &[]).url());
+    let fails = |c: &TestCore, cookie: &str, name: &str| {
+        let id = started(&install(c, cookie, &market, name));
+        let failed = ended(c, cookie, &id).unwrap_or_else(|| panic!("{name} was installed"));
+        assert_eq!(
+            row(&list(c, cookie), name)["install"],
+            "unchecked",
+            "{name}"
+        );
+        assert!(names_in(&plugins_dir(c, "work")).is_empty(), "{name}");
+        failed["error"].clone()
+    };
+    let gone = fails(&c, &cookie, "gone");
+    assert_eq!(gone["code"], "DOWNLOAD_FAILED");
+    assert_ne!(gone["message"], "");
+    assert_eq!(
+        fails(&c, &cookie, "no-folder"),
+        json!({ "code": "INTERNAL", "message": "the plugin's folder does not exist" })
+    );
+    let broken = fails(&c, &cookie, "broken");
+    assert_eq!(broken["code"], "INTERNAL");
+    let message = broken["message"].as_str().unwrap();
+    assert!(
+        message.contains("plugin.json is not valid JSON"),
+        "{message}"
+    );
+
+    c.git = Some(std::path::PathBuf::new());
+    c.restart();
+    let cookie = sign_in(&c);
+    assert_eq!(
+        fails(&c, &cookie, "good"),
+        json!({ "code": "DOWNLOAD_FAILED", "message": "git not found" })
+    );
+    let checks = "SELECT COUNT(*) FROM plugin_checks";
+    let checks: i64 = c.db().query_row(checks, [], |r| r.get(0)).unwrap();
+    assert_eq!(checks, 0);
+    assert!(changes(&fake).is_empty());
+    assert!(in_store(&c).is_empty());
+}
+
+#[test]
+fn a_download_that_takes_too_long_leaves_nothing() {
+    let (mut c, _, _, market, _repos) = core_with_far(&[("skills/a/SKILL.md", SKILL)]);
+    c.git = Some(waiting_git(&c, &gate(&c)));
+    c.plugin_job_limit = Some(Duration::from_secs(1));
+    c.restart();
+    let cookie = sign_in(&c);
+    let id = started(&install(&c, &cookie, &market, "far"));
+    let failed = ended(&c, &cookie, &id).unwrap();
+    assert_eq!(failed["error"]["code"], "TIMED_OUT");
+    assert!(names_in(&plugins_dir(&c, "work")).is_empty());
+    assert!(in_store(&c).is_empty());
+}
+
+#[test]
+fn a_refresh_forgets_what_was_found() {
+    let files = [("skills/a/SKILL.md", SKILL), ("agents/x.md", "x")];
+    let (c, cookie, _, market, [repo, _]) = core_with_far(&files);
+    let id = started(&install(&c, &cookie, &market, "far"));
+    assert!(ended(&c, &cookie, &id).is_some());
+    let state = || row(&list(&c, &cookie), "far")["install"].clone();
+    assert_eq!(state(), "extras");
+    // The same commit again, and then a new one.
+    for (change, expected) in [(false, "extras"), (true, "unchecked")] {
+        if change {
+            repo.commit(&[("README.md", "x")]);
+        }
+        let id = started(&refresh(&c, &cookie, &market));
+        assert_eq!(ended(&c, &cookie, &id), None);
+        assert_eq!(state(), expected);
+    }
+}
+
+#[test]
+fn no_agent_after_the_download() {
+    let files = [("skills/a/SKILL.md", SKILL), (".mcp.json", MCP)];
+    let (c, cookie, fake, market, _repos) = core_with_far(&files);
+    fake.cannot_use("claude", "odd");
+    assert_eq!(states(&list(&c, &cookie), "far"), ["off"]);
+    let id = started(&install(&c, &cookie, &market, "far"));
+    let failed = ended(&c, &cookie, &id).unwrap();
+    assert_eq!(
+        failed["error"],
+        json!({ "code": "NO_AGENTS", "message": "No agent can take this plugin." })
+    );
+    assert_eq!(failed["failures"], json!([]));
+    assert!(in_store(&c).is_empty());
+    assert!(changes(&fake).is_empty());
+    let listed = list(&c, &cookie);
+    assert_eq!(row(&listed, "far")["install"], "yes");
+    assert_eq!(row(&listed, "far")["mcpServers"], 1);
+    assert_eq!(states(&listed, "far"), ["cant_use"]);
+    // Now it is known before.
+    assert_error(&install(&c, &cookie, &market, "far"), 409, "NO_AGENTS");
 }

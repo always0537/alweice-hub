@@ -11,8 +11,8 @@ use hub_agent::plugins::Marker;
 
 use super::agents::{self, Asked, ask_agents};
 use super::folder::same_name;
-use super::inspect::Found;
-use super::list::{Install, content_of, folder_of, in_store, installable, look, rfc3339};
+use super::inspect::{Found, inspect};
+use super::list::{Checked, Install, content_of, folder_of, in_store, installable, look, rfc3339};
 use super::market::{Entry, Source, read_marketplace};
 use super::marketplaces::{self, Row};
 use super::package;
@@ -52,6 +52,7 @@ impl Plugins {
         let task = Task::Install {
             marketplace,
             plugin: entry.name.clone(),
+            is_far: matches!(entry.source, Source::Git { .. }),
         };
         if let Some(job) = self.unfinished(&task) {
             return Ok(job);
@@ -60,7 +61,8 @@ impl Plugins {
             return Err(Refused::AlreadyInstalled);
         }
         match installable(&content, holder.is_some()) {
-            Install::Yes => {}
+            // What cannot be known before it is downloaded is for the job to say.
+            Install::Yes | Install::Unchecked => {}
             Install::SameName => return Err(Refused::SameName),
             _ => return Err(Refused::CantInstall),
         }
@@ -95,8 +97,6 @@ fn find_entry(
 
 /// A plugin whose files are on this machine.
 struct Ready {
-    row: Row,
-    entry: Entry,
     dir: PathBuf,
     found: Arc<Found>,
     /// Of the repository the files are in.
@@ -109,14 +109,18 @@ pub(super) async fn install(run: &Run, marketplace: &str, plugin: &str) -> Resul
     let shelf = inner.read_shelf().await;
     let reader = inner.clone();
     let (marketplace, plugin) = (marketplace.to_string(), plugin.to_string());
-    let ready = inner.blocking(move || {
+    let wanted = inner.blocking(move || {
         let _shelf = shelf;
-        prepare(&reader, &marketplace, &plugin)
+        look_up(&reader, &marketplace, &plugin)
     });
-    let Some(ready) = ready.await?? else {
+    let Some((row, entry, ready)) = wanted.await?? else {
         return Ok(());
     };
-    let name = ready.entry.name.clone();
+    let ready = match ready {
+        Some(ready) => ready,
+        None => download(run, &row, &entry).await?,
+    };
+    let name = entry.name.clone();
     if !ready.found.can_install() {
         return Err(ApiError::cant_install_plugin().into());
     }
@@ -134,7 +138,7 @@ pub(super) async fn install(run: &Run, marketplace: &str, plugin: &str) -> Resul
     let packer = inner.clone();
     let packed = inner.blocking(move || {
         let _shelf = shelf;
-        pack(&packer, ready)
+        pack(&packer, row, &entry, ready)
     });
     packed.await?.map_err(|why| because(&why))?;
 
@@ -157,8 +161,12 @@ fn because(why: &str) -> Failure {
     Failure::new("INTERNAL", why)
 }
 
-/// `None` when the plugin has been installed since the job was asked for. Blocks.
-fn prepare(inner: &Inner, marketplace: &str, plugin: &str) -> Result<Option<Ready>, Failure> {
+/// What a job is to install, with its files unless they have to be downloaded first; `None` when
+/// it has been installed since the job was asked for.
+type Wanted = Option<(Row, Entry, Option<Ready>)>;
+
+/// Blocks.
+fn look_up(inner: &Inner, marketplace: &str, plugin: &str) -> Result<Wanted, Failure> {
     let found = find_entry(inner, marketplace, plugin).map_err(|e| inner.internal(e))?;
     let Some((row, entry)) = found else {
         return Err(because(&format!("{plugin} is not in its marketplace.")));
@@ -168,33 +176,66 @@ fn prepare(inner: &Inner, marketplace: &str, plugin: &str) -> Result<Option<Read
         Some(_) => return Err(ApiError::plugin_same_name().into()),
         None => {}
     }
-    let Source::Path(path) = &entry.source else {
+    let ready = match &entry.source {
+        Source::Unsupported => return Err(ApiError::cant_install_plugin().into()),
+        Source::Git { .. } => None,
+        Source::Path(path) => {
+            let dir = folder_of(&inner.marketplaces().join(&row.id), path);
+            let found = look(inner, &row, &dir, &entry).map_err(|why| because(&why))?;
+            let commit = row.commit.clone();
+            Some(Ready { dir, found, commit })
+        }
+    };
+    Ok(Some((row, entry, ready)))
+}
+
+/// Downloads the plugin `entry` from the repository it is in, and keeps what was found in it for
+/// the list, also when it cannot be installed.
+async fn download(run: &Run, row: &Row, entry: &Entry) -> Result<Ready, Failure> {
+    let inner = &run.inner;
+    let Source::Git { url, path, rev } = &entry.source else {
         return Err(ApiError::cant_install_plugin().into());
     };
-    let dir = folder_of(&inner.marketplaces().join(&row.id), path);
-    let found = look(inner, &row, &dir, &entry).map_err(|why| because(&why))?;
-    Ok(Some(Ready {
-        commit: row.commit.clone(),
-        row,
-        entry,
-        dir,
-        found,
-    }))
+    let repo = run.work.join("repo");
+    let commit = marketplaces::download(run, url, rev.as_ref(), &repo).await?;
+    let dir = folder_of(&repo, path.as_deref().unwrap_or_default());
+
+    let (db, id, at) = (
+        inner.settings.db.clone(),
+        row.id.clone(),
+        row.commit.clone(),
+    );
+    let (there, entry) = (dir.clone(), entry.clone());
+    let looked = inner.blocking(move || {
+        let found = match inspect(&there, &entry) {
+            Ok(found) => found,
+            Err(why) => return Ok(Err(why)),
+        };
+        let check = Checked::from(&found);
+        db.call_blocking(|c| marketplaces::keep_check(c, &id, &entry.name, &at, &check))?;
+        Ok::<_, String>(Ok(found))
+    });
+    let found = looked.await?.map_err(|e| inner.internal(e))?;
+    let found = Arc::new(found.map_err(|why| because(&why))?);
+    if found.can_install() {
+        run.installing();
+    }
+    Ok(Ready { dir, found, commit })
 }
 
 /// Blocks.
-fn pack(inner: &Inner, ready: Ready) -> Result<(), String> {
+fn pack(inner: &Inner, row: Row, entry: &Entry, ready: Ready) -> Result<(), String> {
     let origin = Marker {
-        plugin: ready.entry.name.clone(),
-        marketplace: ready.row.id,
-        marketplace_name: ready.row.name,
+        plugin: entry.name.clone(),
+        marketplace: row.id,
+        marketplace_name: row.name,
         commit: ready.commit,
         packed_at: rfc3339(inner.settings.clock.now()),
         hub: inner.hub_id.clone(),
     };
     package::package(
         &ready.dir,
-        &ready.entry,
+        entry,
         &ready.found,
         &inner.store(),
         &inner.market,
