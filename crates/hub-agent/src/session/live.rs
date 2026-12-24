@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use super::{Answer, DriverError, HubCommand, SessionEvent};
+use super::{Answer, DriverError, ExistingSession, HubCommand, SessionEvent};
 
 /// What [`super::SessionDriver::start`] starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +54,10 @@ impl std::fmt::Debug for AgentMcpSpec {
 /// dropped when the CLI ends first (the caller takes that as exited).
 pub type Reply = tokio::sync::oneshot::Receiver<Result<(), DriverError>>;
 
+/// The answer of the agent to [`LiveSession::list_existing`]. As with [`Reply`], the sender is
+/// dropped when the CLI ends first.
+pub type ListReply = tokio::sync::oneshot::Receiver<Result<Vec<ExistingSession>, DriverError>>;
+
 /// A session whose agent CLI is running.
 ///
 /// The caller keeps no lock while it waits: it runs [`next_event`](Self::next_event) and its
@@ -64,8 +68,8 @@ pub type Reply = tokio::sync::oneshot::Receiver<Result<(), DriverError>>;
 /// `next_event` still gets whole events after another branch of a `select!` won.
 ///
 /// No method keeps a timer: the caller bounds the waits (the 8 seconds of `set_*`,
-/// `interrupt`, `stop_task` and `rename` are the caller's). `prompt`, `run_command` and
-/// `answer` only send.
+/// `interrupt`, `stop_task`, `rename` and `list_existing` are the caller's). `prompt`,
+/// `run_command` and `answer` only send.
 #[async_trait::async_trait]
 pub trait LiveSession: Send {
     /// The agent's id for this session.
@@ -126,6 +130,15 @@ pub trait LiveSession: Send {
     /// `Ok(None)` when the agent has no public way to do it; the default.
     async fn rename(&mut self, title: &str) -> Result<Option<Reply>, DriverError> {
         let _ = title;
+        Ok(None)
+    }
+
+    /// Asks the running agent for the sessions it has in this session's folder, as
+    /// [`super::SessionDriver::list_existing`] gives them. Like `set_model`: only sends and
+    /// returns a [`ListReply`] at once; the answer comes back through `next_event`, with no
+    /// event of its own, also while a turn runs. `Ok(None)` when this agent's sessions are not
+    /// listed through its running CLI; the default.
+    async fn list_existing(&mut self) -> Result<Option<ListReply>, DriverError> {
         Ok(None)
     }
 

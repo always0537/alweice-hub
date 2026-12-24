@@ -1,23 +1,26 @@
 //! A live agy session: one `agy acp` running in the working folder, talked with over ACP
 //! (ADR-04-2, ADR-04-4). `session/new` or `session/load` starts it; `session/prompt`,
-//! `session/request_permission`, `session/cancel`, `session/set_mode`, `session/set_model` and
-//! `session/close` drive it.
+//! `session/request_permission`, `session/cancel`, `session/set_mode`, `session/set_model`,
+//! `session/list` and `session/close` drive it.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
 use super::Agy;
 use super::background::OpenCalls;
-use super::sessions::{Replay, Updates, check_initialized, initialize_params, spawn_acp, text_of};
+use super::sessions::{
+    Replay, Updates, check_initialized, entries_of, in_folder, initialize_params, spawn_acp,
+    text_of,
+};
 use crate::adapters::jsonrpc::{METHOD_NOT_FOUND, MessageOrExit, RpcClient, RpcError, RpcMessage};
 use crate::agent_mcp::SERVER_NAME;
 use crate::session::{
-    AgentMcpSpec, Answer, Choice, DriverError, HubCommand, LiveSession, Reply, Request,
-    RequestKind, RequestOption, RequestOutcome, SessionEvent, StartSpec, Trigger, TurnEnd, command,
-    valid_session_id,
+    AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, HubCommand, ListReply, LiveSession,
+    Reply, Request, RequestKind, RequestOption, RequestOutcome, SessionEvent, StartSpec, Trigger,
+    TurnEnd, command, valid_session_id,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -30,6 +33,10 @@ mod tests;
 pub(super) struct AgyLive {
     client: RpcClient,
     session_id: String,
+    /// The session's working folder.
+    cwd: PathBuf,
+    /// The home folder, which comparing folders needs.
+    home: PathBuf,
     /// Events read but not handed out yet.
     queue: VecDeque<SessionEvent>,
     /// Lines to write on stdin before reading on (answers to agy's requests). Kept here so a
@@ -55,6 +62,8 @@ pub(super) struct AgyLive {
     /// The Hub's `session/set_mode` and `session/set_model` waiting for agy's answer, by
     /// JSON-RPC id.
     pending: HashMap<u64, (ReplySender, Switch)>,
+    /// The Hub's `session/list` waiting for agy's answer, by JSON-RPC id.
+    listings: HashMap<u64, ListSender>,
     /// Whether `session/new` or `session/load` listed models to switch to.
     has_models: bool,
     /// The mode in use, as last known.
@@ -67,6 +76,9 @@ pub(super) struct AgyLive {
 
 /// What a [`Reply`] is answered through.
 type ReplySender = tokio::sync::oneshot::Sender<Result<(), DriverError>>;
+
+/// What a [`ListReply`] is answered through.
+type ListSender = tokio::sync::oneshot::Sender<Result<Vec<ExistingSession>, DriverError>>;
 
 /// A switch the Hub asked for.
 enum Switch {
@@ -174,10 +186,12 @@ impl Lists {
 }
 
 impl AgyLive {
-    fn new(client: RpcClient, cwd: &Path) -> AgyLive {
+    fn new(client: RpcClient, cwd: &Path, home: &Path) -> AgyLive {
         AgyLive {
             client,
             session_id: String::new(),
+            cwd: cwd.to_path_buf(),
+            home: home.to_path_buf(),
             queue: VecDeque::new(),
             outbox: VecDeque::new(),
             updates: Updates::new(cwd),
@@ -188,6 +202,7 @@ impl AgyLive {
             requests: Vec::new(),
             asked: 0,
             pending: HashMap::new(),
+            listings: HashMap::new(),
             has_models: false,
             mode: None,
             title: None,
@@ -291,6 +306,13 @@ impl AgyLive {
                     self.queue.push_back(SessionEvent::TurnEnded(end));
                 } else if let Some((reply, switch)) = self.pending.remove(&id) {
                     self.switched(reply, switch, result);
+                } else if let Some(reply) = self.listings.remove(&id) {
+                    let listed = result
+                        .map_err(|e| DriverError::Protocol(e.message))
+                        .and_then(entries_of)
+                        .map(|entries| in_folder(&entries, &self.cwd, &self.home));
+                    // The caller may have stopped waiting: then nobody reads it.
+                    let _ = reply.send(listed);
                 }
                 // Any other response (`session/close`) is not waited for.
             }
@@ -470,7 +492,7 @@ pub(super) async fn start(
         return Err(DriverError::HistoryMissing);
     }
     // The working folder, unlike the short-lived processes: agy works in it.
-    let mut live = AgyLive::new(spawn_acp(env, &spec.cwd)?, &spec.cwd);
+    let mut live = AgyLive::new(spawn_acp(env, &spec.cwd)?, &spec.cwd, &env.home);
     let result = live
         .call("initialize", initialize_params(), &mut |_| {})
         .await?
@@ -653,6 +675,7 @@ impl LiveSession for AgyLive {
                     self.exited = true;
                     // The waiting `Reply`s see their sender dropped: exited.
                     self.pending.clear();
+                    self.listings.clear();
                     return Some(SessionEvent::Exited {
                         reason: info.reason(),
                     });
@@ -771,6 +794,15 @@ impl LiveSession for AgyLive {
         let params = json!({"sessionId": self.session_id, "modeId": mode});
         self.send_switch("session/set_mode", params, Switch::Mode(mode.to_string()))
             .await
+    }
+
+    /// Sends `session/list` for the session's folder; agy answers it during a turn too.
+    async fn list_existing(&mut self) -> Result<Option<ListReply>, DriverError> {
+        let params = json!({"cwd": self.cwd.to_string_lossy()});
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        let id = self.client.request("session/list", params).await?;
+        self.listings.insert(id, reply);
+        Ok(Some(receiver))
     }
 
     /// Sends `session/close` (its response is not waited for), then closes stdin.

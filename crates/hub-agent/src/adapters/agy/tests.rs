@@ -453,7 +453,7 @@ fn ids(sessions: &[ExistingSession]) -> Vec<&str> {
 }
 
 /// `path` as agy writes some folders on Windows: `/C:/Users/...`.
-fn slash_drive(path: &Path) -> String {
+pub(super) fn slash_drive(path: &Path) -> String {
     format!("/{}", path.to_string_lossy().replace('\\', "/"))
 }
 

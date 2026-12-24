@@ -63,6 +63,7 @@
 //!     "setModel": {"reply": "ok", "message": "", "delayMs": 0},
 //!     "setMode": {"reply": "ok", "message": "", "delayMs": 0},
 //!     "rename": {"reply": "ok", "message": "", "delayMs": 0},
+//!     "listExisting": {"reply": "ok", "message": "", "delayMs": 0, "existing": []},
 //!     "close": {"exit": true}
 //!   }
 //! }
@@ -71,7 +72,7 @@
 //! A step is the JSON of a [`super::SessionEvent`], or `{"delayMs": N}` (the next step comes N
 //! milliseconds later, on Tokio's clock). Missing keys take the values shown above, except
 //! that `start` has no models or modes (`[]`, `null`), `prompts`, `answers`, `commands` and
-//! `stopTask` are `[]`, and `rename` is `{"reply": "not_supported"}`.
+//! `stopTask` are `[]`, and `rename` and `listExisting` are `{"reply": "not_supported"}`.
 //! For example, a step can be `{"type":"background","data":{"items":[…]}}` or
 //! `{"type":"reply_arrived","data":{}}`; and a `turn_ended` followed by `{"delayMs": N}` and
 //! `{"type":"turn_started","data":{}}` is a turn the agent starts by itself.
@@ -104,6 +105,9 @@
 //!   running. A switch that is `ok` hands out `model_changed`/`mode_changed`; a `rename` that is
 //!   `ok` hands out nothing. Unlike the others, `rename` defaults to `not_supported`: no
 //!   [`super::Reply`] (`Ok(None)`).
+//! - `listExisting` answers a live session's `list_existing` as `rename` is answered (also
+//!   `not_supported` by default), an `ok` with its own `existing`. That list is apart from the
+//!   top-level one, so a test can tell where a list came from.
 //! - `stop_task` takes the first rule of `stopTask` with no `match` or whose `match` is in the
 //!   task id (no rule: `{"reply": "ok", "steps": []}`), and returns a [`super::Reply`] at once:
 //!   `ok` gets `Ok` (after `delayMs`), then the rule's `steps` follow (for example a
@@ -117,7 +121,8 @@
 //! JSON to that file: `{"call":"prompt","agentSessionId":"8f1c...","text":"hi"}` (the
 //! [`ScriptCall`], its fields in camelCase). A rename is
 //! `{"call":"rename","agentSessionId":"8f1c...","title":"My name"}`, and in a live session
-//! `{"call":"live_rename",…}` with the same fields. `kill` reads no script: it uses the path the
+//! `{"call":"live_rename",…}` with the same fields; a listing asked of a live session is
+//! `{"call":"live_list_existing","agentSessionId":"8f1c..."}`. `kill` reads no script: it uses the path the
 //! session read last. It lets a test in another process (the core run by the browser tests)
 //! see which calls were made.
 //! A `start` given the Hub's MCP endpoint ([`super::AgentMcpSpec`]) logs it under `agentMcp`:
@@ -211,6 +216,10 @@ pub enum ScriptCall {
     LiveRename {
         agent_session_id: String,
         title: String,
+    },
+    /// A listing asked of a live session: `{"call":"live_list_existing","agentSessionId":"8f1c..."}`.
+    LiveListExisting {
+        agent_session_id: String,
     },
     Close {
         agent_session_id: String,
@@ -354,6 +363,7 @@ struct LiveScript {
     set_model: SwitchScript,
     set_mode: SwitchScript,
     rename: LiveRenameScript,
+    list_existing: LiveListScript,
     close: CloseScript,
 }
 
@@ -473,14 +483,25 @@ enum RenameResult {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct LiveRenameScript {
-    reply: LiveRenameReply,
+    reply: OptionalReply,
     message: String,
     delay_ms: u64,
 }
 
+/// What a live session's `list_existing` gets.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct LiveListScript {
+    reply: OptionalReply,
+    message: String,
+    delay_ms: u64,
+    existing: Vec<ExistingSession>,
+}
+
+/// As [`ReplyKind`], for what an agent may have no way to do.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum LiveRenameReply {
+enum OptionalReply {
     Ok,
     Reject,
     Hang,

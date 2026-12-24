@@ -1688,6 +1688,14 @@ async fn run_command_is_not_supported_by_default() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn list_existing_is_none_by_default() {
+    let mut live = Bare;
+    assert!(matches!(live.list_existing().await, Ok(None)));
+    let next = tokio::time::timeout(std::time::Duration::from_millis(20), live.next_event()).await;
+    assert!(next.is_err(), "an event came: {next:?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn rename_defaults_to_not_supported() {
     let home = tempfile::tempdir().unwrap();
     let env = crate::AgentEnv {
