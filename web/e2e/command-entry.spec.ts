@@ -168,7 +168,7 @@ test('slash compact runs a compaction and other slashes go as text', async ({ pa
   await input.fill('/')
   await expect(menuOf(page)).toBeVisible()
   await input.press('ArrowDown')
-  const option = menuOf(page).getByTestId('slash-option')
+  const option = menuOf(page).getByTestId('slash-option').first()
   await expect(option).toHaveAttribute('data-name', 'compact')
   await expect(option).toHaveAttribute('aria-selected', 'true')
   await input.press('Enter')
