@@ -339,7 +339,7 @@ let skipInHistory: ((tab: Tab) => boolean) | null = null
 
 /**
  * `fn` is asked before a tab this window does not have opens, and the tab waits for the answer.
- * `click`: by `openSession` or `openFile`; `address`: by an address (the page loaded, one typed, a
+ * `click`: by `openSession`, `openFile` or `replaceSessionTab`; `address`: by an address (the page loaded, one typed, a
  * notification), but not by going back or forward. `true`: it was seen to (another window has it, or
  * it was put in here meanwhile), and nothing opens. The address of the page loaded is asked about
  * only when this is called before `startTabs`.
@@ -625,6 +625,43 @@ export function openSession(m: MachineId, id: string): void {
   if (!router) return
   if (ui.rightDrawer) setRightDrawer(false)
   open(sessionTab(m, id))
+}
+
+/**
+ * Conversation `toId` of machine `m` takes the place of `fromId`, which is about to be removed: in
+ * its tab, or, when `toId` is open already (here or in another window), there, and the tab of
+ * `fromId` closes. The address of `fromId` is replaced, so going back never leads to it. A `fromId`
+ * whose tab is gone by the time another window answered leaves `toId` to open as `openSession`
+ * would. Resolves once that is done, or once it is known that nothing is to be.
+ */
+export async function replaceSessionTab(m: MachineId, fromId: string, toId: string): Promise<void> {
+  if (!router) return
+  if (ui.rightDrawer) setRightDrawer(false)
+  const mine = ++pick
+  const to = sessionTab(m, toId)
+  const fromKey = tabKey(sessionTab(m, fromId))
+  if (elsewhere !== null && !openTabOf(to)) {
+    const isTaken = await isElsewhere(elsewhere, to, 'click')
+    if (mine !== pick || lockState.locked) return
+    if (isTaken) {
+      takeTab(fromKey)
+      return
+    }
+  }
+  const l = state.value
+  const part = partOf(l, l.current)!
+  const isOpen = openTabOf(to) !== null
+  let next: Layout
+  // One change for both: closing `fromId` first would show its neighbour in between.
+  if (isOpen) next = withoutTab(l, fromKey, latest)
+  else if (partWith(l.root, fromKey)) next = withTabChanged(l, fromKey, to)
+  else next = withTab(l, to, part.id, besideCurrent(part))
+  const active = activeTab.value
+  show(withCurrent(next, tabKey(to)), {
+    how: active !== null && tabKey(active) === fromKey ? 'replace' : undefined,
+    picked: true,
+    focus: true,
+  })
 }
 
 /**

@@ -22,6 +22,7 @@ import {
   openFile,
   openSession,
   parts,
+  replaceSessionTab,
   resizeSplit,
   restoreLayout,
   setCloseGuard,
@@ -796,6 +797,100 @@ describe('a tab picked that another window may have (V26)', () => {
     setElsewhere(null)
     openSession('local', 'S5')
     expect(active()).toBe('S5')
+  })
+})
+
+describe("a conversation taking the place of another's tab (PRD-48)", () => {
+  async function replace(from: string, to: string) {
+    await replaceSessionTab('local', from, to)
+    await settle()
+  }
+
+  it('not open: in the same place, and back does not lead to the one replaced', async () => {
+    await opened('S1', 'S2', 'S3', 'S4')
+    await split('S4')
+    showTab(key('S1'))
+    await settle()
+    showTab(key('S2'))
+    await settle()
+    expect(shown()).toEqual(['[S1 S2* S3]', 'S4*'])
+    const { push } = spies()
+    await replace('S2', 'S5')
+    expect(shown()).toEqual(['[S1 S5* S3]', 'S4*'])
+    expect(address()).toBe('/sessions/S5')
+    expect(push).not.toHaveBeenCalled()
+    router.back()
+    await settle()
+    expect(address()).toBe('/sessions/S1')
+  })
+
+  it('open in another part: goes there, and the tab replaced closes with its empty part', async () => {
+    await two()
+    const { push, replace: replaced } = spies()
+    await replace('S3', 'S1')
+    expect(shown()).toEqual(['[S1* S2]'])
+    expect(address()).toBe('/sessions/S1')
+    // At once, not by way of S2.
+    expect(push).not.toHaveBeenCalled()
+    expect(replaced).toHaveBeenCalledOnce()
+  })
+
+  it('open in another part: a part with other tabs stays', async () => {
+    await two()
+    showTab(key('S2'))
+    await settle()
+    await replace('S2', 'S3')
+    expect(shown()).toEqual(['S1*', '[S3*]'])
+    expect(address()).toBe('/sessions/S3')
+  })
+
+  it('open in another window: only the tab replaced closes', async () => {
+    await two()
+    const { asked, say } = otherWindow()
+    void replaceSessionTab('local', 'S3', 'S4')
+    await settle()
+    expect(asked).toEqual([['S4', undefined, 'click']])
+    // What is shown stays until the answer.
+    expect(shown()).toEqual(['S1 S2*', '[S3*]'])
+    await say(true)
+    expect(shown()).toEqual(['[S1 S2*]'])
+    expect(address()).toBe('/sessions/S2')
+  })
+
+  it('no other window has it: in the same place', async () => {
+    await two()
+    const { say } = otherWindow()
+    void replaceSessionTab('local', 'S3', 'S4')
+    await say(false)
+    expect(shown()).toEqual(['S1 S2*', '[S4*]'])
+  })
+
+  it('removed before the answer: opens where a tab picked would', async () => {
+    await opened('S1', 'S2', 'S3')
+    showTab(key('S2'))
+    await settle()
+    const { say } = otherWindow()
+    void replaceSessionTab('local', 'S2', 'S4')
+    removeSessions(['S2'])
+    await settle()
+    expect(shown()).toEqual(['[S1 S3*]'])
+    await say(false)
+    expect(shown()).toEqual(['[S1 S3 S4*]'])
+    expect(address()).toBe('/sessions/S4')
+  })
+
+  it('another tab picked before the answer, or locked: nothing changes', async () => {
+    await opened('S1', 'S2')
+    const { say } = otherWindow()
+    void replaceSessionTab('local', 'S2', 'S4')
+    showTab(key('S1'))
+    await say(false)
+    expect(shown()).toEqual(['[S1* S2]'])
+
+    void replaceSessionTab('local', 'S1', 'S4')
+    lockNow()
+    await say(false)
+    expect(shown()).toEqual(['[S1* S2]'])
   })
 })
 
