@@ -21,7 +21,7 @@ mod tool;
 
 pub use command::HubCommand;
 pub use fold::{Folder, fold};
-pub use live::{AgentMcpSpec, LiveSession, Reply, StartSpec};
+pub use live::{AgentMcpSpec, ListReply, LiveSession, Reply, StartSpec};
 pub use process::{ExitInfo, LineOrExit, StdioProcess};
 pub use request::{
     Answer, BadAnswer, Choice, Question, Request, RequestKind, RequestOption, RequestOutcome,

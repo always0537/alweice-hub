@@ -9,16 +9,17 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::{
-    LiveRenameReply, LiveScript, Recorder, ReplyKind, ScriptCall, ScriptStep, SwitchScript,
+    LiveScript, OptionalReply, Recorder, ReplyKind, ScriptCall, ScriptStep, SwitchScript,
     append_to_log, first_command_match, first_match, stop_task_rule,
 };
 use crate::session::command::text_of;
 use crate::session::{
-    Answer, DriverError, HubCommand, LiveSession, Reply, Request, RequestOutcome, SessionEvent,
-    Trigger, TurnEnd,
+    Answer, DriverError, ExistingSession, HubCommand, ListReply, LiveSession, Reply, Request,
+    RequestOutcome, SessionEvent, Trigger, TurnEnd,
 };
 
 type ReplySender = oneshot::Sender<Result<(), DriverError>>;
+type ListSender = oneshot::Sender<Result<Vec<ExistingSession>, DriverError>>;
 
 /// One thing waiting to be handed out by [`ScriptLive::next_event`].
 pub(super) enum Step {
@@ -30,6 +31,10 @@ pub(super) enum Step {
         sender: ReplySender,
         result: Result<(), DriverError>,
         event: Option<SessionEvent>,
+    },
+    List {
+        sender: ListSender,
+        result: Result<Vec<ExistingSession>, DriverError>,
     },
 }
 
@@ -50,6 +55,7 @@ pub(super) struct ScriptLive {
     turn_running: bool,
     /// The senders of replies the script never gives (`hang`); dropped when the session ends.
     hung: Vec<ReplySender>,
+    hung_lists: Vec<ListSender>,
     /// `exited` was handed out.
     ended: bool,
 }
@@ -72,6 +78,7 @@ impl ScriptLive {
             open_requests: Vec::new(),
             turn_running: false,
             hung: Vec::new(),
+            hung_lists: Vec::new(),
             ended: false,
         }
     }
@@ -101,6 +108,7 @@ impl ScriptLive {
     fn end_with(&mut self, reason: Option<String>) {
         self.clear_steps();
         self.hung.clear();
+        self.hung_lists.clear();
         self.steps
             .push_back(Step::Event(SessionEvent::Exited { reason }));
     }
@@ -174,6 +182,7 @@ impl ScriptLive {
                 self.ended = true;
                 self.clear_steps();
                 self.hung.clear();
+                self.hung_lists.clear();
                 self.open_requests.clear();
                 self.turn_running = false;
             }
@@ -248,6 +257,9 @@ impl LiveSession for ScriptLive {
                         if let Some(event) = event {
                             return Some(self.hand_out(event));
                         }
+                    }
+                    Some(Step::List { sender, result }) => {
+                        let _ = sender.send(result);
                     }
                     Some(Step::Delay(_)) | None => {}
                 },
@@ -326,7 +338,9 @@ impl LiveSession for ScriptLive {
             self.steps.retain(|step| {
                 matches!(
                     step,
-                    Step::Reply { .. } | Step::Event(SessionEvent::Exited { .. })
+                    Step::Reply { .. }
+                        | Step::List { .. }
+                        | Step::Event(SessionEvent::Exited { .. })
                 )
             });
             self.delay_until = None;
@@ -432,14 +446,41 @@ impl LiveSession for ScriptLive {
             })?
             .rename;
         let reply = match script.reply {
-            LiveRenameReply::NotSupported => return Ok(None),
-            LiveRenameReply::Ok => ReplyKind::Ok,
-            LiveRenameReply::Reject => ReplyKind::Reject,
-            LiveRenameReply::Hang => ReplyKind::Hang,
+            OptionalReply::NotSupported => return Ok(None),
+            OptionalReply::Ok => ReplyKind::Ok,
+            OptionalReply::Reject => ReplyKind::Reject,
+            OptionalReply::Hang => ReplyKind::Hang,
         };
         let (sender, receiver) = oneshot::channel();
         // As with the agents, a rename that is `ok` hands out no event.
         self.queue_reply(reply, &script.message, script.delay_ms, sender, None);
+        Ok(Some(receiver))
+    }
+
+    async fn list_existing(&mut self) -> Result<Option<ListReply>, DriverError> {
+        if self.ended {
+            return Err(DriverError::Exited);
+        }
+        let script = self
+            .command(ScriptCall::LiveListExisting {
+                agent_session_id: self.id(),
+            })?
+            .list_existing;
+        let (sender, receiver) = oneshot::channel();
+        let result = match script.reply {
+            OptionalReply::NotSupported => return Ok(None),
+            OptionalReply::Ok => Ok(script.existing),
+            OptionalReply::Reject => Err(DriverError::Rejected(script.message)),
+            OptionalReply::Hang => {
+                self.hung_lists.push(sender);
+                return Ok(Some(receiver));
+            }
+        };
+        if script.delay_ms > 0 {
+            self.steps
+                .push_back(Step::Delay(Duration::from_millis(script.delay_ms)));
+        }
+        self.steps.push_back(Step::List { sender, result });
         Ok(Some(receiver))
     }
 

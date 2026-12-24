@@ -86,6 +86,13 @@ struct CwdQuery {
     cwd: Option<String>,
 }
 
+/// `&session=<id>` of the same route. Read apart from `cwd`: a `session` that cannot be read (given
+/// twice) must not make the folder unreadable too.
+#[derive(Deserialize)]
+struct SessionQuery {
+    session: Option<String>,
+}
+
 /// `GET /api/sessions`: running sessions first, then newest change first, with the `seq` of the
 /// last event the list includes and this run's id (ADR-04-3).
 async fn list(State(state): State<Arc<AppState>>) -> Response {
@@ -138,15 +145,18 @@ async fn remove(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> R
     }
 }
 
-/// `GET /api/agents/{id}/existing-sessions?cwd=<folder>`. A query that cannot be read, or has no
-/// `cwd`, is asked as the empty folder, which `Sessions` refuses as not absolute.
+/// `GET /api/agents/{id}/existing-sessions?cwd=<folder>&session=<id>`. A query that cannot be
+/// read, or has no `cwd`, is asked as the empty folder, which `Sessions` refuses as not absolute.
+/// `session` (optional) is a running session to ask first; one that does not fit is ignored.
 async fn existing(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     query: Result<Query<CwdQuery>, QueryRejection>,
+    hint: Result<Query<SessionQuery>, QueryRejection>,
 ) -> Response {
     let cwd = query.ok().and_then(|Query(q)| q.cwd).unwrap_or_default();
-    match state.sessions.existing(&id, &cwd).await {
+    let session = hint.ok().and_then(|Query(q)| q.session);
+    match state.sessions.existing(&id, &cwd, session.as_deref()).await {
         Ok(sessions) => Json(json!({ "sessions": sessions })).into_response(),
         Err(e) => state.session_error("existing sessions", e),
     }
@@ -178,7 +188,8 @@ async fn recent_folders(State(state): State<Arc<AppState>>, Path(id): Path<Strin
     }
 }
 
-/// `POST /api/sessions/import` with `{"agentId": "...", "agentSessionId": "...", "cwd": "..."}`.
+/// `POST /api/sessions/import` with `{"agentId": "...", "agentSessionId": "...", "cwd": "...",
+/// "session": "..."}`. `session` is as for [`existing`]; one that is not a string counts as none.
 async fn import(
     State(state): State<Arc<AppState>>,
     body: Result<Bytes, BytesRejection>,
@@ -187,15 +198,19 @@ async fn import(
         let agent_id = string_field(&body, "agentId")?.to_string();
         let agent_session_id = string_field(&body, "agentSessionId")?.to_string();
         let cwd = string_field(&body, "cwd")?.to_string();
-        Ok((agent_id, agent_session_id, cwd))
+        let session = body
+            .get("session")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        Ok((agent_id, agent_session_id, cwd, session))
     });
-    let (agent_id, agent_session_id, cwd) = match fields {
+    let (agent_id, agent_session_id, cwd, session) = match fields {
         Ok(f) => f,
         Err(e) => return e.into_response(),
     };
     match state
         .sessions
-        .import(&agent_id, &agent_session_id, &cwd)
+        .import(&agent_id, &agent_session_id, &cwd, session.as_deref())
         .await
     {
         Ok(session) => (StatusCode::CREATED, Json(session)).into_response(),

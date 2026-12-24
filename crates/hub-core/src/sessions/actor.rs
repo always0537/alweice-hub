@@ -17,12 +17,12 @@ use std::time::Duration;
 
 use hub_agent::session::command::{spec_of, text_of};
 use hub_agent::session::{
-    Answer, BackgroundItem, Choice, DriverError, Folder, HubCommand, Item, LiveSession, Reply,
-    Request, RequestOutcome, SessionEvent, TurnEnd,
+    Answer, BackgroundItem, Choice, DriverError, ExistingSession, Folder, HubCommand, Item,
+    LiveSession, Reply, Request, RequestOutcome, SessionEvent, TurnEnd,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::{Instant, Sleep};
+use tokio::time::Instant;
 
 use super::live::{Counters, EndedBy, EndedInfo, Entry};
 use super::{NoticeKind, Queued, SessionError, SessionState, Sessions, Usage, db};
@@ -72,27 +72,54 @@ pub(super) enum Command {
         reply: oneshot::Sender<Result<String, SessionError>>,
     },
     /// Ends the session: asks the CLI to end, and kills it after `grace` (decision 15).
-    End { grace: Duration },
+    End {
+        grace: Duration,
+    },
     /// Asks the agent to take a new name of the session (PRD-30); answers once the agent did.
     Rename {
         title: String,
         reply: oneshot::Sender<Result<LiveRename, SessionError>>,
     },
+    ListExisting {
+        reply: ListSender,
+    },
     /// The content as it is now.
-    Items { reply: oneshot::Sender<Snapshot> },
+    Items {
+        reply: oneshot::Sender<Snapshot>,
+    },
 }
 
-/// How long the agent has to answer an interrupt, a switch or a stop (K32).
+/// What a listing asked of the agent is answered through: `None` when the agent gave no list,
+/// whatever the reason, and its driver must be asked instead.
+type ListSender = oneshot::Sender<Option<Vec<ExistingSession>>>;
+
+/// How long the agent has to answer an interrupt, a switch, a stop or a listing (K32).
 const REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// A command waiting for the agent's [`Reply`], with its deadline.
-struct Wait {
-    reply: Reply,
-    deadline: Pin<Box<Sleep>>,
-    then: Then,
+/// A command waiting for the agent's answer, for up to [`REPLY_TIMEOUT`].
+type Wait = Pin<Box<dyn Future<Output = Over> + Send>>;
+
+/// A [`Wait`] that is over: whom to answer, and the agent's answer (see [`answer_of`]).
+enum Over {
+    Reply(Then, Option<Result<(), DriverError>>),
+    List(
+        ListSender,
+        Option<Result<Vec<ExistingSession>, DriverError>>,
+    ),
 }
 
-/// What a [`Wait`] answers once it is over.
+/// The agent's answer: `None` when it did not come within [`REPLY_TIMEOUT`]; a sender that was
+/// dropped is `Exited`.
+async fn answer_of<T>(
+    answer: oneshot::Receiver<Result<T, DriverError>>,
+) -> Option<Result<T, DriverError>> {
+    tokio::time::timeout(REPLY_TIMEOUT, answer)
+        .await
+        .ok()
+        .map(|answer| answer.unwrap_or(Err(DriverError::Exited)))
+}
+
+/// What a command waiting for a [`Reply`] answers once that is over.
 enum Then {
     Interrupt(oneshot::Sender<Result<(), SessionError>>),
     /// A stop of one piece of background work.
@@ -106,18 +133,13 @@ enum Then {
     Rename(oneshot::Sender<Result<LiveRename, SessionError>>),
 }
 
-/// The first wait that is over: its index, and the reply (`None` when its deadline passed; a
-/// reply whose sender was dropped is `Exited`).
-fn wait_any(
-    waits: &mut [Wait],
-) -> impl Future<Output = (usize, Option<Result<(), DriverError>>)> + '_ {
+/// The first wait that is over, taken out of `waits`.
+fn wait_any(waits: &mut Vec<Wait>) -> impl Future<Output = Over> + '_ {
     std::future::poll_fn(move |cx| {
-        for (index, wait) in waits.iter_mut().enumerate() {
-            if let Poll::Ready(result) = Pin::new(&mut wait.reply).poll(cx) {
-                return Poll::Ready((index, Some(result.unwrap_or(Err(DriverError::Exited)))));
-            }
-            if wait.deadline.as_mut().poll(cx).is_ready() {
-                return Poll::Ready((index, None));
+        for index in 0..waits.len() {
+            if let Poll::Ready(over) = waits[index].as_mut().poll(cx) {
+                drop(waits.remove(index));
+                return Poll::Ready(over);
             }
         }
         Poll::Pending
@@ -268,9 +290,12 @@ impl Actor {
                     Some(event) => self.on_event(event).await,
                 },
                 Some(command) = self.commands.recv() => self.on_command(command).await,
-                (index, result) = wait_any(&mut self.waits), if !self.waits.is_empty() => {
-                    self.on_reply(index, result);
-                }
+                over = wait_any(&mut self.waits), if !self.waits.is_empty() => match over {
+                    Over::Reply(then, result) => self.on_reply(then, result),
+                    Over::List(reply, result) => {
+                        let _ = reply.send(self.listed(result));
+                    }
+                },
                 () = tokio::time::sleep_until(self.kill_at.unwrap_or_else(Instant::now)),
                     if self.kill_at.is_some() =>
                 {
@@ -548,7 +573,7 @@ impl Actor {
                 Command::Items { reply } => {
                     let _ = reply.send(self.snapshot());
                 }
-                // Dropping the reply answers `SessionEnded`.
+                // Dropping the reply answers `SessionEnded` (a listing: its driver is asked instead).
                 _ => {}
             };
         }
@@ -575,6 +600,7 @@ impl Actor {
             Command::SetModel { model, reply } => self.set_model(model, reply).await,
             Command::SetMode { mode, reply } => self.set_mode(mode, reply).await,
             Command::Rename { title, reply } => self.rename(title, reply).await,
+            Command::ListExisting { reply } => self.list_existing(reply).await,
             Command::Items { reply } => {
                 let _ = reply.send(self.snapshot());
             }
@@ -618,15 +644,53 @@ impl Actor {
             Ok(None) => {
                 let _ = reply.send(Ok(LiveRename::NotSupported));
             }
-            Ok(Some(answer)) => self.waits.push(Wait {
-                reply: answer,
-                deadline: Box::pin(tokio::time::sleep(REPLY_TIMEOUT)),
-                then: Then::Rename(reply),
-            }),
+            Ok(Some(answer)) => self.wait(answer, Then::Rename(reply)),
             Err(e) => {
                 let _ = reply.send(live_rename_outcome(Some(Err(e))));
             }
         }
+    }
+
+    /// Waits for the agent's answer to a command, in the `select!`.
+    fn wait(&mut self, answer: Reply, then: Then) {
+        self.waits.push(Box::pin(async move {
+            Over::Reply(then, answer_of(answer).await)
+        }));
+    }
+
+    /// Asks the agent for the sessions in this session's folder; the answer comes once the agent
+    /// replied (or did not within [`REPLY_TIMEOUT`]). A turn running goes on.
+    async fn list_existing(&mut self, reply: ListSender) {
+        match self.live.list_existing().await {
+            Ok(None) => {
+                let _ = reply.send(None);
+            }
+            Ok(Some(answer)) => self.waits.push(Box::pin(async move {
+                Over::List(reply, answer_of(answer).await)
+            })),
+            Err(e) => {
+                let _ = reply.send(self.listed(Some(Err(e))));
+            }
+        }
+    }
+
+    /// The list out of the agent's answer. Why there is none is only logged: the driver is asked
+    /// next, so all the user could see is that it took longer.
+    fn listed(
+        &self,
+        result: Option<Result<Vec<ExistingSession>, DriverError>>,
+    ) -> Option<Vec<ExistingSession>> {
+        let reason = match result {
+            Some(Ok(sessions)) => return Some(sessions),
+            Some(Err(DriverError::Exited)) => return None,
+            Some(Err(e)) => super::driver_reason(&e),
+            None => "no reply to the listing within 8s".to_string(),
+        };
+        self.sessions.log.error(&format!(
+            "Couldn't list sessions through session {}: {reason}",
+            self.id
+        ));
+        None
     }
 
     /// Waits for the agent's answer to a switch, in the `select!`; the `model_changed` or
@@ -639,11 +703,7 @@ impl Actor {
         reply: oneshot::Sender<Result<String, SessionError>>,
     ) {
         match sent {
-            Ok(answer) => self.waits.push(Wait {
-                reply: answer,
-                deadline: Box::pin(tokio::time::sleep(REPLY_TIMEOUT)),
-                then: Then::Switch(value, what, reply),
-            }),
+            Ok(answer) => self.wait(answer, Then::Switch(value, what, reply)),
             Err(e) => {
                 let _ = reply.send(Err(self.command_error(e)));
             }
@@ -680,11 +740,7 @@ impl Actor {
             self.drop_prompt(queued);
         }
         match sent {
-            Ok(answer) => self.waits.push(Wait {
-                reply: answer,
-                deadline: Box::pin(tokio::time::sleep(REPLY_TIMEOUT)),
-                then: Then::Interrupt(reply),
-            }),
+            Ok(answer) => self.wait(answer, Then::Interrupt(reply)),
             Err(e) => {
                 let _ = reply.send(Err(interrupt_error(e)));
             }
@@ -709,11 +765,7 @@ impl Actor {
             return;
         }
         match self.live.stop_task(&task_id).await {
-            Ok(answer) => self.waits.push(Wait {
-                reply: answer,
-                deadline: Box::pin(tokio::time::sleep(REPLY_TIMEOUT)),
-                then: Then::StopTask(reply),
-            }),
+            Ok(answer) => self.wait(answer, Then::StopTask(reply)),
             Err(e) => {
                 let _ = reply.send(Err(interrupt_error(e)));
             }
@@ -755,10 +807,9 @@ impl Actor {
         }
     }
 
-    /// A wait is over: answers its command.
-    fn on_reply(&mut self, index: usize, result: Option<Result<(), DriverError>>) {
-        let wait = self.waits.remove(index);
-        match wait.then {
+    /// The wait for a reply is over: answers its command.
+    fn on_reply(&mut self, then: Then, result: Option<Result<(), DriverError>>) {
+        match then {
             Then::Interrupt(reply) => {
                 let result = match result {
                     None => Err(SessionError::AgentError(
@@ -1006,8 +1057,8 @@ impl Actor {
         for open in std::mem::take(&mut self.open) {
             self.cancel(&open.request.request_id);
         }
-        // Whatever still waits gets `SessionEnded`: these by their dropped senders, the commands
-        // not taken yet with the receiver.
+        // Whatever still waits gets `SessionEnded` (a listing: its driver is asked instead): these
+        // by their dropped senders, the commands not taken yet with the receiver.
         self.waits.clear();
         self.commands.close();
         let exit_reason = match self.ended_by {

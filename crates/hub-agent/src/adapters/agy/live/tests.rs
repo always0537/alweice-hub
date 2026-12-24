@@ -12,13 +12,13 @@ use super::super::Agy;
 use super::super::sessions::Updates;
 use super::super::tests::{
     INIT_RESULT, PICTURE_ID, PICTURE_PATH, PICTURE_REFUSED, PICTURE_TITLE, agy_picture_items,
-    early_exit_agy, init_rule, plain_items, recorded,
+    early_exit_agy, init_rule, plain_items, recorded, slash_drive,
 };
 use super::super::tools::relative_to;
 use crate::session::{
-    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, HubCommand, Item, LiveSession,
-    PictureCall, PictureShown, Request, RequestKind, RequestOption, RequestOutcome, SessionDriver,
-    SessionEvent, StartSpec, ToolDiff, ToolKind, Trigger, TurnEnd,
+    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, HubCommand, Item,
+    LiveSession, PictureCall, PictureShown, Request, RequestKind, RequestOption, RequestOutcome,
+    SessionDriver, SessionEvent, StartSpec, ToolDiff, ToolKind, Trigger, TurnEnd,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -1063,11 +1063,11 @@ async fn live_interrupt_cancels_requests() {
     );
 }
 
-/// Waits for the `Reply` while `next_event` runs; any event meanwhile fails the test.
-async fn reply_without_events(
+/// Waits for the reply while `next_event` runs; any event meanwhile fails the test.
+async fn reply_without_events<T>(
     live: &mut Box<dyn LiveSession>,
-    mut reply: crate::session::Reply,
-) -> Result<Result<(), DriverError>, tokio::sync::oneshot::error::RecvError> {
+    mut reply: tokio::sync::oneshot::Receiver<T>,
+) -> Result<T, tokio::sync::oneshot::error::RecvError> {
     tokio::select! {
         biased;
         result = &mut reply => result,
@@ -1131,6 +1131,144 @@ async fn live_switches_reply_through_next_event() {
         ));
         assert!(reply.await.is_err());
     }
+}
+
+/// The sessions of `list_in_folder.json`.
+fn fixture_sessions() -> Vec<ExistingSession> {
+    let session = |id: &str, title: &str, updated_at| ExistingSession {
+        agent_session_id: id.to_string(),
+        title: title.to_string(),
+        updated_at,
+    };
+    vec![
+        session(ID, "Sixty Lines Of Numbers", Some(1_798_081_445)),
+        session(
+            "6e1a4d3b-9c2f-4a7b-8d8e-3f5c7b9d1a24",
+            "",
+            Some(1_797_995_045),
+        ),
+        session(
+            "7f2b5e4c-0d3a-4b8c-9e9f-4a6d8c0e2b35",
+            "Notes Without A Time",
+            None,
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn live_lists_existing_sessions() {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![on("session/list", fake.jsonl("list_in_folder.json"))]);
+    let mut live = started(&fake).await;
+
+    let mut reply = live.list_existing().await.unwrap().expect("a reply");
+    let sent = wait_sent(&cli, |line| line["method"] == "session/list").await;
+    assert_eq!(sent["params"], json!({"cwd": fake.cwd()}));
+    assert!(reply.try_recv().is_err(), "replied before next_event");
+    assert_eq!(
+        reply_without_events(&mut live, reply).await,
+        Ok(Ok(fixture_sessions()))
+    );
+}
+
+#[tokio::test]
+async fn live_list_keeps_only_this_folder() {
+    let fake = Fake::new();
+    let entry = |id: &str, cwd: String| json!({"sessionId": id, "cwd": cwd, "title": "x", "updatedAt": "0001-01-01T00:00:00Z"});
+    let mut sessions = vec![
+        entry("here", fake.cwd()),
+        entry("other", fake.home.to_string_lossy().into_owned()),
+        entry("sub", fake.work.join("sub").to_string_lossy().into_owned()),
+    ];
+    let mut kept = vec!["here"];
+    if cfg!(windows) {
+        sessions.push(entry("slash", slash_drive(&fake.work)));
+        kept.push("slash");
+    }
+    fake.agy(vec![on(
+        "session/list",
+        vec![result_of(&json!({ "sessions": sessions }))],
+    )]);
+    let mut live = started(&fake).await;
+
+    let reply = live.list_existing().await.unwrap().expect("a reply");
+    let listed = reply_without_events(&mut live, reply)
+        .await
+        .unwrap()
+        .unwrap();
+    let ids: Vec<&str> = listed.iter().map(|s| s.agent_session_id.as_str()).collect();
+    assert_eq!(ids, kept);
+    assert!(listed.iter().all(|s| s.updated_at.is_none()), "{listed:?}");
+}
+
+#[tokio::test]
+async fn live_lists_during_a_turn() {
+    let fake = Fake::new();
+    fake.agy(vec![on(
+        "session/prompt",
+        fake.jsonl("turn_with_list.jsonl"),
+    )]);
+    let mut live = started(&fake).await;
+
+    // The recording holds the answer to the listing (id 4), so it is asked before any event is
+    // read.
+    live.prompt("hi").await.unwrap();
+    let mut reply = live.list_existing().await.unwrap().expect("a reply");
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            usage(0, 1048576),
+            SessionEvent::Title {
+                title: "Sixty Lines Of Numbers".to_string(),
+                by_user: false,
+            },
+            text("step-1", "1\n2\n3\n4\n5\n"),
+            text("step-1", "6\n7\n8\n9\n10\n11\n12\n13\n14\n1"),
+            text("step-1", "5\n16\n17\n18\n19\n20\n21\n22\n2"),
+            text("step-1", "3\n24\n25\n26\n27\n28\n29\n30\n31\n32\n33"),
+            text("step-1", "\n34\n35\n36\n37\n38\n39\n40\n41"),
+            text("step-1", "\n42\n43\n44\n45\n46\n47\n48\n49\n50\n51\n"),
+            text("step-1", "52\n53\n54\n55\n56\n57\n58\n59\n60"),
+            usage(14215, 1048576),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+    assert_eq!(reply.try_recv(), Ok(Ok(fixture_sessions())));
+}
+
+#[tokio::test]
+async fn live_list_errors() {
+    for (answer, why) in [
+        (error_of("no list"), "no list"),
+        (
+            result_of(&json!({})),
+            "session/list result has no sessions list",
+        ),
+    ] {
+        let fake = Fake::new();
+        fake.agy(vec![on("session/list", vec![answer])]);
+        let mut live = started(&fake).await;
+        let reply = live.list_existing().await.unwrap().expect("a reply");
+        assert_eq!(
+            reply_without_events(&mut live, reply).await,
+            Ok(Err(DriverError::Protocol(why.to_string())))
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_list_ends_with_the_process() {
+    let fake = Fake::new();
+    fake.agy(vec![]);
+    let mut live = started(&fake).await;
+    let reply = live.list_existing().await.unwrap().expect("a reply");
+    live.close().await;
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Exited { .. })
+    ));
+    assert!(reply.await.is_err());
 }
 
 #[tokio::test]

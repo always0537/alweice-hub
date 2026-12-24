@@ -1067,6 +1067,55 @@ async fn switching_waits_for_the_agent_while_events_flow() {
     .await;
 }
 
+/// A listing asked during a turn: the events that come meanwhile go out before it is answered,
+/// and the turn goes on to its own end.
+#[tokio::test(start_paused = true)]
+async fn listing_waits_for_the_agent_while_events_flow() {
+    let fx = Fixture::new();
+    let mut rest = on_prompt(json!([
+        ev("text", json!({"messageId": "m1", "delta": "one"})),
+        delay(2_000),
+        ev("text", json!({"messageId": "m1", "delta": "two"})),
+        request("r1"),
+    ]));
+    rest["answers"] = json!([{"steps": [
+        ev("text", json!({"messageId": "m2", "delta": "three"})),
+        turn_done(),
+    ]}]);
+    rest["listExisting"] = json!({"reply": "ok", "delayMs": 1_000, "existing": [
+        {"agentSessionId": S1, "title": "T", "updatedAt": 1},
+    ]});
+    fx.write_script(live(json!({}), rest));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "Go").await;
+    until_kind(&mut sub, "session.text").await;
+
+    let work = fx.work_str();
+    let listing = sessions.existing(&fx.ok.id, &work, Some(&id));
+    tokio::pin!(listing);
+    let meanwhile = tokio::select! {
+        biased;
+        found = &mut listing => panic!("listed before the events: {found:?}"),
+        events = until_kind(&mut sub, "session.request") => events,
+    };
+    assert_eq!(meanwhile[0]["type"], "session.text");
+    assert_eq!(meanwhile[0]["data"]["delta"], "two");
+    let found = listing.await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].agent_session_id, S1);
+    assert_eq!(
+        count_calls(&fx, |c| matches!(c, ScriptCall::ListExisting { .. })),
+        0
+    );
+    assert!(listed(sessions.list().await.unwrap().0, &id).turn_running);
+
+    sessions.answer(&id, "g1-r1", allow("allow")).await.unwrap();
+    let rest = until_kind(&mut sub, "session.turn_ended").await;
+    assert_eq!(rest.last().unwrap()["data"], json!({"reason": "done"}));
+    assert!(rest.iter().any(|e| e["data"]["delta"] == "three"));
+}
+
 fn history_items() -> Value {
     json!([{"type": "user", "text": "hi"}, {"type": "assistant", "text": "hello"}])
 }
@@ -1464,12 +1513,15 @@ async fn delete_and_remove_agent_end_live_sessions_first() {
     // An import says so.
     fx.write_script(json!({"existing": [{"agentSessionId": S1, "title": "T", "updatedAt": 1}]}));
     let view = sessions
-        .import(&fx.off.id, S1, &fx.work_str())
+        .import(&fx.off.id, S1, &fx.work_str(), None)
         .await
         .unwrap_err();
     assert!(matches!(view, SessionError::AgentUnavailable(_)));
     let alt = fx.add_agent(".claude-alt", "alt", true);
-    let view = sessions.import(&alt.id, S1, &fx.work_str()).await.unwrap();
+    let view = sessions
+        .import(&alt.id, S1, &fx.work_str(), None)
+        .await
+        .unwrap();
     let events = until_kind(&mut sub, "session.added").await;
     let added = events.last().unwrap();
     assert_eq!(added["session"], view.id.as_str());

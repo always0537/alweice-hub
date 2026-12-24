@@ -1099,6 +1099,86 @@ async fn script_live_rename_answers_as_told() {
     );
 }
 
+/// The outcome of one `listExisting` script, asked of a new live session, and that session.
+async fn live_list(
+    list_existing: serde_json::Value,
+) -> (
+    Box<dyn LiveSession>,
+    Result<Option<crate::session::ListReply>, DriverError>,
+    ScriptDriver,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    // The top-level list is another one: it must never be what a live session answers.
+    let mut script = designed_script();
+    script["live"] = json!({ "listExisting": list_existing });
+    write(&path, &script);
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    let mut live = ready(&driver, &env, dir.path()).await;
+    let asked = live.list_existing().await;
+    (live, asked, driver)
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_live_list_ok() {
+    let (mut live, asked, driver) = live_list(json!({
+        "reply": "ok",
+        "delayMs": 300,
+        "existing": [{"agentSessionId": ID3, "title": "Live", "updatedAt": 5}],
+    }))
+    .await;
+    let mut rx = asked.unwrap().expect("a reply");
+    quiet(&mut live).await;
+    assert!(rx.try_recv().is_err(), "replied before its delay");
+    let rest = tokio::time::timeout(Duration::from_millis(400), live.next_event()).await;
+    assert!(rest.is_err(), "unexpected {rest:?}");
+    assert_eq!(
+        rx.try_recv(),
+        Ok(Ok(vec![ExistingSession {
+            agent_session_id: ID3.into(),
+            title: "Live".into(),
+            updated_at: Some(5),
+        }]))
+    );
+
+    let call = driver.calls().pop().unwrap();
+    let id = live.agent_session_id();
+    assert_eq!(
+        serde_json::to_value(&call).unwrap(),
+        json!({"call": "live_list_existing", "agentSessionId": id})
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_live_list_reject() {
+    let (mut live, asked, _driver) = live_list(json!({"reply": "reject", "message": "no"})).await;
+    let rx = asked.unwrap().expect("a reply");
+    quiet(&mut live).await;
+    assert_eq!(rx.await, Ok(Err(DriverError::Rejected("no".into()))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_live_list_hang() {
+    let (mut live, asked, _driver) = live_list(json!({"reply": "hang"})).await;
+    let mut rx = asked.unwrap().expect("a reply");
+    quiet(&mut live).await;
+    assert!(tokio::time::timeout(QUIET, &mut rx).await.is_err());
+    live.kill();
+    assert!(matches!(next(&mut live).await, SessionEvent::Exited { .. }));
+    assert!(rx.await.is_err(), "the sender was dropped");
+    assert_eq!(live.list_existing().await.err(), Some(DriverError::Exited));
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_live_list_not_supported() {
+    for list_existing in [json!({"reply": "not_supported"}), json!({})] {
+        let (mut live, asked, _driver) = live_list(list_existing).await;
+        assert!(matches!(asked, Ok(None)));
+        quiet(&mut live).await;
+    }
+}
+
 #[tokio::test]
 async fn script_sessions_end_by_close_kill_or_themselves() {
     let dir = tempfile::tempdir().unwrap();
