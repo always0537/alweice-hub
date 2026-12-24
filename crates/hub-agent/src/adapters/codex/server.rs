@@ -39,6 +39,19 @@ pub(super) fn spawn(ctx: AgentCtx<'_>, cwd: &Path) -> Result<RpcClient, DriverEr
     Ok(RpcClient::new(process, Header::Optional))
 }
 
+/// Sends a request and waits for its response; notifications meanwhile are dropped. A JSON-RPC
+/// error is `Rejected`, the process ending first `Spawn`.
+pub(super) async fn call(
+    client: &mut RpcClient,
+    method: &str,
+    params: Value,
+) -> Result<Value, DriverError> {
+    client
+        .call(method, params, |_, _| {})
+        .await?
+        .map_err(|e| DriverError::Rejected(e.message))
+}
+
 /// Sends `initialize`, waits for its response and sends `initialized`. Returns the result of
 /// `initialize`.
 pub(super) async fn handshake(client: &mut RpcClient) -> Result<Value, DriverError> {
@@ -46,10 +59,7 @@ pub(super) async fn handshake(client: &mut RpcClient) -> Result<Value, DriverErr
         "clientInfo": {"name": CLIENT_NAME, "version": env!("CARGO_PKG_VERSION")},
         "capabilities": {"experimentalApi": true},
     });
-    let result = client
-        .call("initialize", params, |_, _| {})
-        .await?
-        .map_err(|e| DriverError::Rejected(e.message))?;
+    let result = call(client, "initialize", params).await?;
     if result.get("userAgent").is_none() {
         return Err(DriverError::Protocol(
             "initialize response has no userAgent".to_string(),
@@ -81,13 +91,14 @@ impl ShortLived {
         Ok(ShortLived { client })
     }
 
-    /// Sends a request and waits for its response; notifications meanwhile are dropped. A
-    /// JSON-RPC error is `Rejected`, the process ending first `Spawn`.
+    /// [`call`] on this process.
     pub async fn call(&mut self, method: &str, params: Value) -> Result<Value, DriverError> {
-        self.client
-            .call(method, params, |_, _| {})
-            .await?
-            .map_err(|e| DriverError::Rejected(e.message))
+        call(&mut self.client, method, params).await
+    }
+
+    /// The connection itself, for a reader that a live conversation uses too.
+    pub fn client(&mut self) -> &mut RpcClient {
+        &mut self.client
     }
 
     /// Closes stdin, gives the process 3 seconds to end, then kills it.

@@ -1,15 +1,15 @@
 //! Codex's existing conversations, through short-lived `codex app-server`s (ADR-31-3): the list
-//! comes from `thread/list`, a conversation's content from Codex's own record of it, whose path
-//! `thread/read` gives (ADR-31-2: `thread/read`'s turns have no commands and no reasoning).
+//! comes from `thread/list`, a conversation's title from `thread/read` and its content from the
+//! items Codex saved of it (ADR-50-1, see [`history`](super::history)).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Value, json};
 
 use super::server::ShortLived;
-use super::{Codex, live, rename, rollout};
+use super::{history, live, rename};
 use crate::session::{
-    AgentCtx, DriverError, ExistingSession, LiveSession, Renamed, SessionDriver, StartSpec,
+    AgentCtx, DriverError, ExistingSession, Item, LiveSession, Renamed, SessionDriver, StartSpec,
     Transcript, valid_session_id,
 };
 
@@ -18,10 +18,6 @@ use crate::session::{
 const SOURCE_KINDS: [&str; 5] = ["cli", "vscode", "exec", "appServer", "unknown"];
 /// How many conversations one `thread/list` asks for.
 const PAGE_SIZE: u64 = 100;
-/// What Codex puts before the path of a conversation it has not loaded.
-const VERBATIM_PREFIX: &str = r"\\?\";
-/// The folder of an account's folder that holds the records.
-const SESSIONS_DIR: &str = "sessions";
 
 /// What a folder is compared by: its normalized spelling's key. `None` when it is not an
 /// absolute path.
@@ -112,64 +108,47 @@ async fn list_existing(ctx: AgentCtx<'_>, cwd: &Path) -> Result<Vec<ExistingSess
         .collect())
 }
 
-/// `thread.path` as Codex gave it → the record to read: without a leading `\\?\`, and only
-/// when it lies under `<account folder>/sessions/`. Anything else is HistoryMissing.
-pub(super) fn record_path(ctx: AgentCtx<'_>, raw: &str) -> Result<PathBuf, DriverError> {
-    let home = &ctx.env.home;
-    let raw = raw.strip_prefix(VERBATIM_PREFIX).unwrap_or(raw);
-    let path = hub_platform::normalize_dir(raw, home).map_err(|_| DriverError::HistoryMissing)?;
-    let sessions = crate::dir_path(&Codex, home, ctx.dir).join(SESSIONS_DIR);
-    let sessions =
-        dir_key_of(&sessions.to_string_lossy(), home).ok_or(DriverError::HistoryMissing)?;
-    let inside = hub_platform::dir_key(&path)
-        .strip_prefix(&sessions)
-        .is_some_and(|rest| rest.starts_with(['\\', '/']));
-    if inside {
-        Ok(path)
-    } else {
-        Err(DriverError::HistoryMissing)
-    }
-}
-
-/// A conversation's content, title and last change: `thread/read` for its record's path, then
-/// the record itself.
-async fn history(ctx: AgentCtx<'_>, id: &str, cwd: &Path) -> Result<Transcript, DriverError> {
-    if !valid_session_id(id) {
-        return Err(DriverError::HistoryMissing);
-    }
-    let mut codex = ShortLived::start(ctx).await?;
+/// `thread/read` for the conversation `id`, then its content.
+async fn read_thread(
+    codex: &mut ShortLived,
+    id: &str,
+    cwd: &Path,
+) -> Result<(Value, Vec<Item>), DriverError> {
     let read = codex
         .call(
             "thread/read",
             json!({"threadId": id, "includeTurns": false}),
         )
         .await;
-    codex.end().await;
-    let result = match read {
+    let mut result = match read {
         Ok(result) => result,
         // Codex refuses a conversation it does not know.
         Err(DriverError::Rejected(_)) => return Err(DriverError::HistoryMissing),
         Err(e) => return Err(e),
     };
-    let thread = result.get("thread").ok_or(DriverError::HistoryMissing)?;
-    let raw = thread
-        .get("path")
-        .and_then(Value::as_str)
+    let thread = result
+        .get_mut("thread")
+        .map(Value::take)
         .ok_or(DriverError::HistoryMissing)?;
-    let record = record_path(ctx, raw)?;
-    let cwd = cwd.to_path_buf();
-    // The record may be several MB.
-    let items = tokio::task::spawn_blocking(move || rollout::read(&record, &cwd))
-        .await
-        .map_err(|e| {
-            DriverError::Protocol(format!("reading the conversation's record failed: {e}"))
-        })??;
-    let title = title_of(thread);
+    let items = history::read(codex.client(), &thread, cwd).await?;
+    Ok((thread, items))
+}
+
+/// A conversation's content, title and last change.
+async fn transcript(ctx: AgentCtx<'_>, id: &str, cwd: &Path) -> Result<Transcript, DriverError> {
+    if !valid_session_id(id) {
+        return Err(DriverError::HistoryMissing);
+    }
+    let mut codex = ShortLived::start(ctx).await?;
+    let read = read_thread(&mut codex, id, cwd).await;
+    codex.end().await;
+    let (thread, items) = read?;
+    let title = title_of(&thread);
     Ok(Transcript {
         items,
         title_by_user: title.as_ref().is_some_and(|(_, by_user)| *by_user),
         title: title.map(|(title, _)| title),
-        updated_at: updated_at_of(thread),
+        updated_at: updated_at_of(&thread),
     })
 }
 
@@ -186,7 +165,7 @@ impl SessionDriver for CodexSessions {
         agent_session_id: &str,
         cwd: &Path,
     ) -> Result<Transcript, DriverError> {
-        history(ctx, agent_session_id, cwd).await
+        transcript(ctx, agent_session_id, cwd).await
     }
 
     async fn list_existing(

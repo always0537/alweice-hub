@@ -1,5 +1,5 @@
 //! The running Codex conversation against a fake `codex` (`write_recording_cli`), its answers
-//! cut from what Codex 0.149.1 printed (`tests/fixtures/codex/live/`).
+//! cut from what Codex 0.149.1 and 0.180.0 printed (`tests/fixtures/codex/live/`).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -8,12 +8,13 @@ use hub_platform::testing::{CliScript, read_recording, write_failing_cli, write_
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::super::{Codex, items, rollout};
+use super::super::tests::saved_conversation;
+use super::super::{Codex, items};
 use super::COMPACTION;
 use crate::session::{
     AgentCtx, AgentMcpSpec, Answer, BackgroundItem, BackgroundKind, Choice, DriverError,
-    HubCommand, LiveSession, Reply, Request, RequestOutcome, SessionEvent, StartSpec, TodoOp,
-    ToolKind, TurnEnd,
+    HubCommand, Item, LiveSession, Reply, Request, RequestOutcome, SessionEvent, StartSpec, TodoOp,
+    ToolKind, TurnEnd, fold,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -65,23 +66,8 @@ impl Fake {
         self.root.join("outside").join("note.txt")
     }
 
-    /// Where `__ROLLOUT__` points: a record in the default account's `sessions` folder.
-    fn rollout(&self) -> PathBuf {
-        self.home
-            .join(".codex")
-            .join("sessions")
-            .join("2026")
-            .join("12")
-            .join("14")
-            .join("rollout-x.jsonl")
-    }
-
     /// A fixture of `tests/fixtures/codex/live/` with its placeholders filled in.
     fn fixture(&self, name: &str) -> String {
-        self.fixture_with(name, &self.rollout())
-    }
-
-    fn fixture_with(&self, name: &str, rollout: &Path) -> String {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/codex/live")
             .join(name);
@@ -92,7 +78,6 @@ impl Fake {
         };
         text.replace("__OUTSIDE_FILE__", &in_json(&self.outside_file()))
             .replace("__CWD__", &in_json(&self.work))
-            .replace("__ROLLOUT__", &in_json(rollout))
     }
 
     fn json(&self, name: &str) -> Value {
@@ -117,6 +102,7 @@ impl Fake {
                 "thread/resume",
                 vec![reply(&self.json("thread_resume.json"))],
             ),
+            on("thread/items/list", vec![reply(&saved_conversation().0)]),
             on("model/list", vec![reply(&self.json("model_list.json"))]),
             on(
                 "windowsSandbox/readiness",
@@ -397,28 +383,26 @@ async fn live_start_refuses_an_unset_sandbox() {
 #[tokio::test]
 async fn live_resume_sends_history_first() {
     let fake = Fake::new();
-    let record = fake.rollout();
-    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/codex/rollouts/turn_command.jsonl"),
-        &record,
-    )
-    .unwrap();
     let cli = fake.codex(vec![]);
     let mut live = fake.start(Some(ID)).await.unwrap();
 
-    let items = rollout::read(&record, &fake.work).unwrap();
-    assert!(!items.is_empty());
     assert_eq!(
         live.next_event().await,
-        Some(SessionEvent::History { items })
+        Some(SessionEvent::History {
+            items: saved_conversation().1
+        })
     );
     assert_eq!(live.next_event().await, Some(ready()));
     let sent = sent(&cli);
     assert_eq!(
         methods(&sent),
-        vec!["initialize", "initialized", "thread/resume", "model/list"]
+        vec![
+            "initialize",
+            "initialized",
+            "thread/resume",
+            "thread/items/list",
+            "model/list"
+        ]
     );
     let mut expected = plain_thread_params(&fake);
     expected["threadId"] = json!(ID);
@@ -426,26 +410,35 @@ async fn live_resume_sends_history_first() {
 }
 
 #[tokio::test]
-async fn live_resume_without_a_readable_record() {
-    let fake = Fake::new();
-    let outside = fake.root.join("elsewhere").join("rollout-x.jsonl");
-    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
-    std::fs::write(&outside, "").unwrap();
-    // Not under `sessions`, then under it but missing.
-    for record in [outside, fake.rollout()] {
-        let resume = fake.fixture_with("thread_resume.json", &record);
-        let resume = resume.trim();
-        let rules = vec![on(
-            "thread/resume",
-            vec![format!(r#"{{"id":{{{{id}}}},"result":{resume}}}"#)],
-        )];
-        fake.codex(rules);
-        let mut live = fake.start(Some(ID)).await.unwrap();
-        assert_eq!(
-            live.next_event().await,
-            Some(SessionEvent::History { items: vec![] })
-        );
-        assert_eq!(live.next_event().await, Some(ready()));
+async fn live_resume_without_history_fails() {
+    let empty = json!({"data": [], "nextCursor": null});
+    let cases = [
+        ("legacy", None, DriverError::HistoryMissing),
+        (
+            "paginated",
+            Some(error_reply(-32603, "no items")),
+            DriverError::Rejected("no items".to_string()),
+        ),
+        (
+            "paginated",
+            Some(reply(&empty)),
+            DriverError::HistoryMissing,
+        ),
+    ];
+    for (mode, listed, expected) in cases {
+        let fake = Fake::new();
+        // Changed by hand: the history mode.
+        let mut resumed = fake.json("thread_resume.json");
+        resumed["thread"]["historyMode"] = json!(mode);
+        let mut rules = vec![on("thread/resume", vec![reply(&resumed)])];
+        rules.extend(listed.map(|line| on("thread/items/list", vec![line])));
+        let cli = fake.codex(rules);
+
+        assert_eq!(fake.start(Some(ID)).await.err(), Some(expected), "{mode}");
+        assert_gone(read_recording(&cli).unwrap().pid);
+        let sent = sent(&cli);
+        assert!(methods(&sent).contains(&"thread/resume"), "{sent:?}");
+        assert!(!methods(&sent).contains(&"model/list"), "{sent:?}");
     }
 }
 
@@ -884,6 +877,68 @@ async fn live_ignores_other_threads() {
         "{calls:?}"
     );
     assert!(calls[1].ends_with("Wait for subagents"), "{calls:?}");
+}
+
+#[tokio::test]
+async fn live_finished_subagent_has_no_card() {
+    let fake = Fake::new();
+    let lines = fake.jsonl("turn_subagent_completed.jsonl");
+    let (mut live, _cli) = started(&fake, vec![on("turn/start", lines)]).await;
+    live.prompt("x").await.unwrap();
+    let events = turn(&mut live).await;
+
+    let cards: Vec<(String, Option<bool>)> = fold(&events)
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Tool { title, ok, .. } => Some((title, ok)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        cards,
+        vec![
+            ("Start subagent /root/pong".to_string(), Some(true)),
+            ("Wait for subagents".to_string(), Some(true)),
+        ]
+    );
+    // A result without its card folds to nothing, so the events are looked at too.
+    let briefs = briefs(&events);
+    assert!(
+        !briefs.iter().any(|b| b.contains("subagent-completed-")),
+        "{briefs:?}"
+    );
+    let left = background_of(&events);
+    assert!(left.last().is_none_or(|items| items.is_empty()), "{left:?}");
+}
+
+#[tokio::test]
+async fn live_search_gets_its_title() {
+    let fake = Fake::new();
+    let lines = fake.jsonl("turn_search.jsonl");
+    let (mut live, _cli) = started(&fake, vec![on("turn/start", lines)]).await;
+    live.prompt("x").await.unwrap();
+    let events = turn(&mut live).await;
+
+    let query = "rust serde_json preserve_order feature";
+    let cards: Vec<Item> = fold(&events)
+        .into_iter()
+        .filter(|item| matches!(item, Item::Tool { .. }))
+        .collect();
+    let [
+        Item::Tool {
+            title,
+            target,
+            kind,
+            ok,
+            ..
+        },
+    ] = cards.as_slice()
+    else {
+        panic!("{cards:?}");
+    };
+    assert_eq!(title, &format!("Search {query}"));
+    assert_eq!(target.as_deref(), Some(query));
+    assert_eq!((*kind, *ok), (Some(ToolKind::WebSearch), Some(true)));
 }
 
 #[tokio::test]

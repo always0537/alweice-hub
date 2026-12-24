@@ -4,13 +4,48 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+
 use super::Codex;
-use crate::session::{AgentCtx, not_supported};
+use crate::session::{AgentCtx, Item, Trigger, not_supported};
 use crate::{AgentEnv, AgentKind, Status};
 
 fn write(path: &Path, content: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, content).unwrap();
+}
+
+/// A saved conversation: the result of `thread/items/list`, and its content as the Hub shows it.
+pub(super) fn saved_conversation() -> (Value, Vec<Item>) {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex/history/compact.json");
+    let saved = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let user = |text: &str| Item::User {
+        text: text.to_string(),
+        sent: true,
+        mid_turn: false,
+    };
+    let assistant = |id: &str, text: &str| Item::Assistant {
+        text: text.to_string(),
+        message_id: Some(id.to_string()),
+    };
+    let items = vec![
+        user("Say ONE."),
+        assistant(
+            "msg_0cb5a9bd3886cc9e016b2cc2e9d99887d0b4770f84f2764538",
+            "ONE",
+        ),
+        Item::Compaction {
+            trigger: Trigger::Manual,
+            state: None,
+        },
+        user("Say TWO."),
+        assistant(
+            "msg_0cb5a9bd3886cc9e016b2cc2f1ad2487d0ba1ed6a70dee9dd8",
+            "TWO",
+        ),
+    ];
+    (saved, items)
 }
 
 fn env_at(home: &Path) -> AgentEnv {

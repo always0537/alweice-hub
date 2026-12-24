@@ -18,13 +18,13 @@ use crate::{
 
 mod account;
 mod background;
+mod history;
 mod items;
 mod limits;
 mod live;
 mod quota;
 mod rename;
 mod requests;
-mod rollout;
 mod server;
 mod sessions;
 mod sign_in;

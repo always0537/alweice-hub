@@ -1,5 +1,5 @@
-//! Listing and reading Codex's conversations, against fake `codex` CLIs and records Codex
-//! 0.149.1 wrote.
+//! Listing and reading Codex's conversations, against fake `codex` CLIs: the list as Codex
+//! 0.149.1 gave it, a conversation's saved items as 0.180.0 did.
 
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::CODEX_SESSIONS;
-use crate::adapters::codex::{Codex, rollout};
+use crate::adapters::codex::Codex;
+use crate::adapters::codex::tests::saved_conversation;
 use crate::session::{
     AgentCtx, DriverError, ExistingSession, SessionDriver, StartSpec, Transcript,
 };
@@ -35,7 +36,7 @@ fn error_reply(code: i64, message: &str) -> String {
 /// A temporary home folder with a working folder in it, and an empty `bin/` that is the whole
 /// PATH.
 struct Fake {
-    dir: TempDir,
+    _dir: TempDir,
     home: PathBuf,
     bin: PathBuf,
 }
@@ -47,7 +48,11 @@ impl Fake {
         let bin = dir.path().join("bin");
         std::fs::create_dir_all(home.join("work")).unwrap();
         std::fs::create_dir_all(&bin).unwrap();
-        Fake { dir, home, bin }
+        Fake {
+            _dir: dir,
+            home,
+            bin,
+        }
     }
 
     fn env(&self) -> AgentEnv {
@@ -59,11 +64,6 @@ impl Fake {
 
     fn cwd(&self) -> PathBuf {
         self.home.join("work")
-    }
-
-    /// The default account's folder.
-    fn account(&self) -> PathBuf {
-        self.home.join(".codex")
     }
 
     /// Puts a fake `codex` in `bin/` that answers `initialize` as Codex does, then by
@@ -89,12 +89,6 @@ impl Fake {
         let text = std::fs::read_to_string(fixture_path("thread_list.json")).unwrap();
         let cwd = serde_json::to_string(&self.cwd()).unwrap();
         serde_json::from_str(&text.replace("__CWD__", &cwd[1..cwd.len() - 1])).unwrap()
-    }
-
-    /// Puts the record `rollouts/<name>` at `path`.
-    fn record(&self, path: &Path, name: &str) {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::copy(fixture_path("rollouts").join(name), path).unwrap();
     }
 }
 
@@ -287,11 +281,11 @@ async fn list_errors() {
     );
 }
 
-/// The `thread/read` result of a conversation whose record is at `path`.
-fn read_result(path: &str, name: Value, preview: Value) -> Value {
+/// The `thread/read` result of a conversation in Codex's new format.
+fn read_result(name: Value, preview: Value) -> Value {
     json!({"thread": {
         "id": ID,
-        "path": path,
+        "historyMode": "paginated",
         "name": name,
         "preview": preview,
         "updatedAt": 1797214219,
@@ -299,52 +293,28 @@ fn read_result(path: &str, name: Value, preview: Value) -> Value {
     }})
 }
 
-/// `path` as Codex gives it for a conversation it has not loaded: with `\\?\` on Windows.
-fn codex_spelling(path: &Path) -> String {
-    let path = path.to_string_lossy().into_owned();
-    #[cfg(windows)]
-    let path = format!(r"\\?\{path}");
-    path
-}
-
-/// The record's path in the account folder `account`.
-fn record_in(account: &Path) -> PathBuf {
-    account
-        .join("sessions")
-        .join("2026")
-        .join("12")
-        .join("14")
-        .join("rollout-x.jsonl")
-}
-
 fn proj() -> &'static Path {
     Path::new("C:\\work\\proj")
 }
 
-/// The items of `rollouts/turn_command.jsonl`.
-fn turn_command_items() -> Vec<crate::session::Item> {
-    rollout::read(&fixture_path("rollouts").join("turn_command.jsonl"), proj()).unwrap()
+/// The rules of a `codex` that knows [`saved_conversation`] by `name` and `preview`.
+fn reopening(name: Value, preview: Value) -> Vec<(&'static str, String)> {
+    vec![
+        ("\"thread/read\"", reply(&read_result(name, preview))),
+        ("\"thread/items/list\"", reply(&saved_conversation().0)),
+    ]
 }
 
 #[tokio::test]
-async fn history_reads_the_rollout() {
+async fn history_reads_saved_items() {
     let fake = Fake::new();
-    let record = record_in(&fake.account());
-    fake.record(&record, "turn_command.jsonl");
-    let cli = fake.codex(vec![(
-        "\"thread/read\"",
-        reply(&read_result(
-            &codex_spelling(&record),
-            json!(null),
-            json!("p"),
-        )),
-    )]);
+    let cli = fake.codex(reopening(json!(null), json!("p")));
     let env = fake.env();
 
     assert_eq!(
         CODEX_SESSIONS.history(ctx(&env), ID, proj()).await,
         Ok(Transcript {
-            items: turn_command_items(),
+            items: saved_conversation().1,
             title: Some("p".to_string()),
             title_by_user: false,
             updated_at: Some(1797214219),
@@ -353,6 +323,10 @@ async fn history_reads_the_rollout() {
     assert_eq!(
         sent(&cli, "thread/read"),
         vec![json!({"threadId": ID, "includeTurns": false})]
+    );
+    assert_eq!(
+        sent(&cli, "thread/items/list"),
+        vec![json!({"threadId": ID, "limit": 100})]
     );
 }
 
@@ -368,47 +342,12 @@ async fn history_prefers_the_name() {
         (json!(null), json!(null), None, false),
     ] {
         let fake = Fake::new();
-        let record = record_in(&fake.account());
-        fake.record(&record, "turn_command.jsonl");
-        fake.codex(vec![(
-            "\"thread/read\"",
-            reply(&read_result(&codex_spelling(&record), name, preview)),
-        )]);
+        fake.codex(reopening(name, preview));
         let env = fake.env();
 
         let transcript = CODEX_SESSIONS.history(ctx(&env), ID, proj()).await.unwrap();
         assert_eq!(transcript.title.as_deref(), title);
         assert_eq!(transcript.title_by_user, by_user);
-    }
-}
-
-#[tokio::test]
-async fn history_reads_only_under_sessions() {
-    let fake = Fake::new();
-    let elsewhere = fake.dir.path().join("elsewhere").join("rollout.jsonl");
-    fake.record(&elsewhere, "turn_command.jsonl");
-    let sessions = fake.account().join("sessions");
-    std::fs::create_dir_all(&sessions).unwrap();
-    let secret = fake.account().join("secret.jsonl");
-    fake.record(&secret, "turn_command.jsonl");
-    let climbing = sessions.join("..").join("secret.jsonl");
-
-    for path in [elsewhere, climbing] {
-        fake.codex(vec![(
-            "\"thread/read\"",
-            reply(&read_result(
-                &codex_spelling(&path),
-                json!(null),
-                json!("p"),
-            )),
-        )]);
-        let env = fake.env();
-        assert_eq!(
-            CODEX_SESSIONS.history(ctx(&env), ID, proj()).await,
-            Err(DriverError::HistoryMissing),
-            "{}",
-            path.display()
-        );
     }
 }
 
@@ -436,22 +375,27 @@ async fn history_errors() {
         CODEX_SESSIONS.history(ctx(&env), ID, proj()).await,
         Err(DriverError::HistoryMissing)
     );
+
+    let fake = Fake::new();
+    fake.codex(vec![
+        (
+            "\"thread/read\"",
+            reply(&read_result(json!(null), json!("p"))),
+        ),
+        ("\"thread/items/list\"", error_reply(-32603, "no items")),
+    ]);
+    let env = fake.env();
+    assert_eq!(
+        CODEX_SESSIONS.history(ctx(&env), ID, proj()).await,
+        Err(DriverError::Rejected("no items".to_string()))
+    );
 }
 
 #[tokio::test]
 async fn history_in_another_account() {
     let fake = Fake::new();
     let account = fake.home.join(".codex-work");
-    let record = record_in(&account);
-    fake.record(&record, "turn_command.jsonl");
-    let cli = fake.codex(vec![(
-        "\"thread/read\"",
-        reply(&read_result(
-            &codex_spelling(&record),
-            json!(null),
-            json!("p"),
-        )),
-    )]);
+    let cli = fake.codex(reopening(json!(null), json!("p")));
     let env = fake.env();
     let ctx = AgentCtx {
         env: &env,
@@ -459,7 +403,7 @@ async fn history_in_another_account() {
     };
 
     let transcript = CODEX_SESSIONS.history(ctx, ID, proj()).await.unwrap();
-    assert_eq!(transcript.items, turn_command_items());
+    assert_eq!(transcript.items, saved_conversation().1);
     assert_eq!(
         read_recording(&cli)
             .unwrap()
@@ -467,22 +411,6 @@ async fn history_in_another_account() {
             .get("CODEX_HOME")
             .map(String::as_str),
         Some(account.to_string_lossy().as_ref())
-    );
-
-    // The default account's sessions are another account's here.
-    let default_record = record_in(&fake.account());
-    fake.record(&default_record, "turn_command.jsonl");
-    fake.codex(vec![(
-        "\"thread/read\"",
-        reply(&read_result(
-            &codex_spelling(&default_record),
-            json!(null),
-            json!("p"),
-        )),
-    )]);
-    assert_eq!(
-        CODEX_SESSIONS.history(ctx, ID, proj()).await,
-        Err(DriverError::HistoryMissing)
     );
 }
 
