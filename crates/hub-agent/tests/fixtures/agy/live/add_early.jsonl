@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"5d0f3c2a-8b1e-4f6a-9c7d-2e4b6a8c0f13","update":{"sessionUpdate":"usage_update","used":0,"size":1048576}}}

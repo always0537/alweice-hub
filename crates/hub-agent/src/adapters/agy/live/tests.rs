@@ -3277,3 +3277,299 @@ async fn live_send_now_is_not_supported() {
         ));
     }
 }
+
+/// A `usage_update` that ends a step.
+fn step_end(used: u64) -> String {
+    update(json!({
+        "sessionUpdate": "usage_update", "used": used, "size": 100,
+        "_meta": {"antigravity": {"turnUsage": {"totalTokens": used}}},
+    }))
+}
+
+fn call_line(id: &str, name: &str, status: &str, input: Value) -> String {
+    update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": id, "name": name, "status": status,
+        "kind": "execute", "title": id, "rawInput": input,
+    }))
+}
+
+fn call_end(id: &str, status: &str) -> String {
+    update(json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": status}))
+}
+
+/// Text, usage, tool calls and prompts read, one short mark each, in order.
+fn step_marks(events: &[SessionEvent]) -> Vec<String> {
+    let mut marks: Vec<String> = Vec::new();
+    for event in events {
+        let mark = match event {
+            SessionEvent::Text { message_id, .. } => message_id.clone(),
+            SessionEvent::Thinking { .. } => "thinking".to_string(),
+            SessionEvent::Usage { used, .. } => format!("usage {used}"),
+            SessionEvent::ToolCall { .. } => "call".to_string(),
+            SessionEvent::ToolResult { .. } => "result".to_string(),
+            SessionEvent::PromptTaken {
+                prompt_id,
+                mid_turn: true,
+            } => format!("taken {prompt_id}"),
+            SessionEvent::Background { .. } => continue,
+            SessionEvent::RequestClosed { .. } => "closed".to_string(),
+            SessionEvent::TurnEnded(TurnEnd::Done) => "end".to_string(),
+            other => format!("{other:?}"),
+        };
+        // The chunks of one message are one mark.
+        if marks.last() != Some(&mark) {
+            marks.push(mark);
+        }
+    }
+    marks
+}
+
+/// Reads events up to the first tool call.
+async fn until_call(live: &mut Box<dyn LiveSession>) {
+    while !matches!(next_soon(live).await, SessionEvent::ToolCall { .. }) {}
+}
+
+#[tokio::test]
+async fn live_read_after_a_running_tool() {
+    let fake = Fake::new();
+    fake.agy(three_while_running(&fake));
+    let mut live = started(&fake).await;
+    live.prompt(GO).await.unwrap();
+    until_call(&mut live).await;
+    for (id, text) in [("a", A), ("b", B), ("c", C)] {
+        live.add_prompt(id, text).await.unwrap();
+    }
+    assert_eq!(
+        step_marks(&turn(&mut live).await),
+        [
+            "taken a",
+            "taken b",
+            "taken c",
+            "step-6",
+            "usage 15680",
+            "result",
+            "step-8",
+            "usage 16334",
+            "end",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_read_after_the_step_being_written() {
+    // While agy writes text. The recorded step runs no tool, so one is put after its usage: it
+    // belongs to that step.
+    let fake = Fake::new();
+    let mut rest = fake.jsonl("add_writing_read.jsonl");
+    let usage_at = rest
+        .iter()
+        .position(|l| l.contains("usage_update"))
+        .unwrap();
+    rest.splice(
+        usage_at + 1..usage_at + 1,
+        [
+            call_line("c1", "list_dir", "in_progress", json!({})),
+            call_end("c1", "completed"),
+        ],
+    );
+    fake.agy(vec![at(GO, fake.jsonl("add_writing.jsonl")), at(A, rest)]);
+    let mut live = started(&fake).await;
+    live.prompt(GO).await.unwrap();
+    while !matches!(next_soon(&mut live).await, SessionEvent::Text { .. }) {}
+    live.add_prompt("a", A).await.unwrap();
+    assert_eq!(
+        step_marks(&turn(&mut live).await),
+        [
+            "step-1",
+            "usage 23703",
+            "call",
+            "result",
+            "taken a",
+            "step-3",
+            "usage 23879",
+            "end",
+        ]
+    );
+
+    // Before agy has put out anything.
+    let fake = Fake::new();
+    fake.agy(vec![
+        at(GO, fake.jsonl("add_early.jsonl")),
+        at(A, fake.jsonl("add_early_read.jsonl")),
+    ]);
+    let mut live = started(&fake).await;
+    live.prompt(GO).await.unwrap();
+    until_usages(&mut live, 1).await;
+    live.add_prompt("a", A).await.unwrap();
+    assert_eq!(
+        step_marks(&turn(&mut live).await),
+        [
+            "thinking",
+            "step-1",
+            "usage 17052",
+            "taken a",
+            "step-3",
+            "usage 17244",
+            "end",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_read_by_a_step_without_text() {
+    let fake = Fake::new();
+    fake.agy(vec![
+        at(GO, fake.jsonl("add_running.jsonl")),
+        at(
+            A,
+            vec![
+                stopped(3, "end_turn"),
+                call_end("call_16540000305283648267", "completed"),
+                step_end(20),
+                call_line("c2", "list_dir", "in_progress", json!({})),
+                call_end("c2", "completed"),
+                stopped(4, "end_turn"),
+            ],
+        ),
+    ]);
+    let mut live = started(&fake).await;
+    live.prompt(GO).await.unwrap();
+    until_call(&mut live).await;
+    live.add_prompt("a", A).await.unwrap();
+    assert_eq!(
+        step_marks(&turn(&mut live).await),
+        ["result", "taken a", "usage 20", "call", "result", "end"]
+    );
+}
+
+/// What agy puts out after the prompt A when two steps follow, without the answer that ends the
+/// turn.
+fn two_steps(first_id: u64) -> Vec<String> {
+    vec![
+        stopped(first_id, "end_turn"),
+        update(chunk("one", Some("step-91"))),
+        step_end(21),
+        update(chunk("two", Some("step-92"))),
+        step_end(22),
+        stopped(first_id + 1, "end_turn"),
+    ]
+}
+
+const READ_LATE: [&str; 6] = [
+    "step-91", "usage 21", "taken a", "step-92", "usage 22", "end",
+];
+
+#[tokio::test]
+async fn live_read_when_it_is_unclear() {
+    let calls = [
+        // agy waited 1 ms for it, then moved it to the background and went on.
+        call_line(
+            "c1",
+            "run_command",
+            "in_progress",
+            json!({"CommandLine": "sleep 40", "WaitMsBeforeAsync": 1}),
+        ),
+        // agy never waits for a timer.
+        call_line("c1", "schedule", "in_progress", json!({"Prompt": "tick"})),
+        // A subagent's.
+        call_line(&format!("{ID}:c1"), "list_dir", "in_progress", json!({})),
+    ];
+    for call in calls {
+        let fake = Fake::new();
+        fake.agy(vec![at(GO, vec![step_end(20), call]), at(A, two_steps(3))]);
+        let mut live = started(&fake).await;
+        live.prompt(GO).await.unwrap();
+        until_call(&mut live).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        live.add_prompt("a", A).await.unwrap();
+        assert_eq!(step_marks(&turn(&mut live).await), READ_LATE);
+    }
+
+    // The call was left open by the turn before.
+    let fake = Fake::new();
+    let left = || call_line("c1", "list_dir", "in_progress", json!({}));
+    fake.agy(vec![
+        at(GO, vec![step_end(20), left(), stopped(3, "end_turn")]),
+        at("again", vec![left()]),
+        at(A, two_steps(4)),
+    ]);
+    let mut live = started(&fake).await;
+    live.prompt(GO).await.unwrap();
+    turn(&mut live).await;
+    live.prompt("again").await.unwrap();
+    until_call(&mut live).await;
+    live.add_prompt("a", A).await.unwrap();
+    assert_eq!(step_marks(&turn(&mut live).await), READ_LATE);
+}
+
+#[tokio::test]
+async fn live_prompts_are_read_in_order() {
+    // The first comes between a step's usage and its tool call, so it is unclear which step sees
+    // it; the second comes while the tool runs. The second is not told before the first.
+    let fake = Fake::new();
+    fake.agy(vec![
+        at(GO, vec![step_end(20)]),
+        at(
+            A,
+            vec![
+                stopped(3, "end_turn"),
+                call_line("c1", "list_dir", "in_progress", json!({})),
+            ],
+        ),
+        at(B, two_steps(4)),
+    ]);
+    let mut live = started(&fake).await;
+    live.prompt(GO).await.unwrap();
+    until_usages(&mut live, 1).await;
+    live.add_prompt("a", A).await.unwrap();
+    until_call(&mut live).await;
+    live.add_prompt("b", B).await.unwrap();
+    assert_eq!(
+        step_marks(&turn(&mut live).await),
+        [
+            "step-91", "usage 21", "taken a", "taken b", "step-92", "usage 22", "end",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_add_prompt_waits_for_an_answer() {
+    // Hand-written: agy 1.6.4 ran every command tried in its default mode without asking.
+    let fake = Fake::new();
+    let cli = fake.agy(vec![
+        at(
+            GO,
+            vec![
+                step_end(20),
+                call_line("c1", "run_command", "pending", json!({"CommandLine": "x"})),
+                permission_request(&fake, json!("p1")),
+            ],
+        ),
+        at(A, vec![stopped(3, "end_turn")]),
+        at(
+            "reject-once",
+            vec![
+                call_end("c1", "failed"),
+                update(chunk("ok", Some("step-3"))),
+                step_end(21),
+                stopped(4, "end_turn"),
+            ],
+        ),
+    ]);
+    let mut live = started(&fake).await;
+    live.prompt(GO).await.unwrap();
+    until_call(&mut live).await;
+    assert_eq!(live.next_event().await, Some(fixture_request("q1")));
+    live.add_prompt("a", A).await.unwrap();
+    wait_sent(&cli, |line| line["id"] == json!(4)).await;
+    no_event(&mut live).await;
+
+    let reject = Answer::Option {
+        option_id: "reject-once".to_string(),
+    };
+    live.answer("q1", reject).await.unwrap();
+    assert_eq!(
+        step_marks(&turn(&mut live).await),
+        ["closed", "result", "taken a", "step-3", "usage 21", "end"]
+    );
+}

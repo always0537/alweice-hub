@@ -1,0 +1,3 @@
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"5d0f3c2a-8b1e-4f6a-9c7d-2e4b6a8c0f13","update":{"sessionUpdate":"usage_update","used":0,"size":1048576}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"5d0f3c2a-8b1e-4f6a-9c7d-2e4b6a8c0f13","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"白岬燈塔矗立在東岸"},"messageId":"step-1"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"5d0f3c2a-8b1e-4f6a-9c7d-2e4b6a8c0f13","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"險峻的玄武岩岬角上，像一根被海風削直的白骨。守塔人陳"},"messageId":"step-1"}}}

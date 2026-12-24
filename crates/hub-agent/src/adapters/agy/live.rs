@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::Agy;
 use super::background::OpenCalls;
+use super::reading::Reading;
 use super::sessions::{
     Replay, Updates, check_initialized, entries_of, in_folder, initialize_params, spawn_acp,
     text_of,
@@ -56,9 +57,9 @@ pub(super) struct AgyLive {
     stopping: bool,
     /// Prompts of `add_prompt` not written to agy yet, in order.
     waiting: VecDeque<Added>,
-    /// The ids of the prompts written to agy while the turn runs that it has not read yet, as
-    /// far as is known, in order.
-    unread: Vec<String>,
+    /// The prompts written to agy while the turn runs that it has not read yet, as far as can
+    /// be told from its output. Fed only after the replay of a `session/load`.
+    reading: Reading,
     /// The tool calls still open that are background work, and the list last handed out
     /// (DESIGN-19 D13, D14). Fed only after the replay of a `session/load`.
     open: OpenCalls,
@@ -223,7 +224,7 @@ impl AgyLive {
             compacting: false,
             stopping: false,
             waiting: VecDeque::new(),
-            unread: Vec::new(),
+            reading: Reading::default(),
             open: OpenCalls::default(),
             reply_pending: false,
             requests: Vec::new(),
@@ -349,10 +350,10 @@ impl AgyLive {
     async fn send_added(&mut self, added: &Added) -> Result<(), DriverError> {
         let id = &added.prompt_id;
         if self.running {
-            self.unread.push(id.clone());
+            self.reading.sent(id);
             let sent = self.send_prompt(&added.text, Some(id.clone())).await;
             if sent.is_err() {
-                self.unread.retain(|unread| unread != id);
+                self.reading.remove(id);
             }
             return sent;
         }
@@ -388,9 +389,8 @@ impl AgyLive {
     fn prompt_answered(&mut self, sent: Sent, last: bool, result: Result<Value, RpcError>) {
         if let Err(e) = &result
             && let Some(id) = sent.prompt_id
-            && let Some(at) = self.unread.iter().position(|unread| *unread == id)
+            && self.reading.remove(&id)
         {
-            self.unread.remove(at);
             self.queue.push_back(SessionEvent::PromptDropped {
                 prompt_id: id,
                 reason: Some(e.message.clone()),
@@ -420,16 +420,9 @@ impl AgyLive {
                 ok: end == TurnEnd::Done,
             });
         }
-        let unread = std::mem::take(&mut self.unread);
+        let unread = self.reading.end_turn();
         if end == TurnEnd::Done {
-            self.queue.extend(
-                unread
-                    .into_iter()
-                    .map(|prompt_id| SessionEvent::PromptTaken {
-                        prompt_id,
-                        mid_turn: true,
-                    }),
-            );
+            self.read(unread);
         }
         let go_on = match end {
             TurnEnd::Done => true,
@@ -440,6 +433,15 @@ impl AgyLive {
             self.drop_waiting();
         }
         self.queue.push_back(SessionEvent::TurnEnded(end));
+    }
+
+    /// Queues that agy read the prompts `ids` in the turn that runs.
+    fn read(&mut self, ids: Vec<String>) {
+        self.queue
+            .extend(ids.into_iter().map(|prompt_id| SessionEvent::PromptTaken {
+                prompt_id,
+                mid_turn: true,
+            }));
     }
 
     /// Drops the prompts not written to agy: it will never read them.
@@ -537,8 +539,11 @@ impl AgyLive {
     /// Queues the events of one of this session's updates. `user_message_chunk` makes none (the
     /// caller already has the prompt, K19), nor do plans and commands. A tool call that changes
     /// the background work queues `Background` after its own events. Reply text while no turn
-    /// runs, then a `usage_update`, queues `ReplyArrived` after that update's `Usage`.
+    /// runs, then a `usage_update`, queues `ReplyArrived` after that update's `Usage`. An update
+    /// that shows agy has read a prompt queues `PromptTaken` before its own events.
     fn take_update(&mut self, update: &Value) {
+        let read = self.reading.take(update);
+        self.read(read);
         let field = |key: &str| update.get(key).and_then(Value::as_str);
         match field("sessionUpdate") {
             // agy switched modes by itself (or confirms a switch): only a change is reported.

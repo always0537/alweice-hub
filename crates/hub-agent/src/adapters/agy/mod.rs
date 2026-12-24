@@ -21,6 +21,7 @@ mod background;
 mod live;
 mod login_status;
 mod quota;
+mod reading;
 mod sessions;
 mod sign_in;
 mod tools;
