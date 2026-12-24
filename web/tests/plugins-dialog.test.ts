@@ -1,7 +1,8 @@
 // The plugins dialog (PRD-53): marketplaces, and the plugins they offer to the agents.
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MachineView } from '../src/api'
 import type { Marketplace, OutsidePlugin, Plugin, PluginAgent, PluginJob } from '../src/plugins'
+import { textLines } from '../src/textLines'
 import { texts } from '../src/texts'
 import { ui } from '../src/ui'
 import {
@@ -286,6 +287,101 @@ describe('the plugins dialog', () => {
     await search.setValue(' ')
     expect(rowNames()).toEqual(['Jira', 'docs', 'other'])
     expect(has('no-plugins-match')).toBe(false)
+  })
+
+  describe('a long description', () => {
+    /** How many characters fit on a line: jsdom has no layout. */
+    let perLine: number
+    let resized: (() => void)[]
+    beforeEach(() => {
+      perLine = 100
+      resized = []
+      vi.spyOn(textLines, 'isOver').mockImplementation(
+        (el, lines) => el.textContent!.trim().length > lines * perLine,
+      )
+      const observer = class {
+        constructor(report: () => void) {
+          resized.push(report)
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+      vi.stubGlobal('ResizeObserver', observer)
+    })
+    afterEach(() => void vi.restoreAllMocks())
+
+    async function fit(characters: number) {
+      perLine = characters
+      for (const report of resized) report()
+      await settle()
+    }
+    const long = `${'word '.repeat(339)}last.`
+    const more = (name: string) => row(name).find<HTMLElement>('[data-test=plugin-more]')
+    const isCut = (name: string) =>
+      row(name).get('[data-test=plugin-description]').classes('line-clamp-2')
+
+    it('shows two lines of it, and the rest on request', async () => {
+      expect(long).toHaveLength(1700)
+      await openPlugins({
+        plugins: [
+          plugin('jira', { description: long }),
+          plugin('two', { description: 'x'.repeat(200) }),
+          plugin('one', { description: 'short' }),
+          plugin('none'),
+        ],
+      })
+      for (const name of ['two', 'one', 'none']) expect(more(name).exists()).toBe(false)
+      expect(more('jira').text()).toBe('Show more')
+      expect(more('jira').attributes('aria-expanded')).toBe('false')
+      expect(isCut('jira')).toBe(true)
+
+      const button = more('jira').element
+      button.focus()
+      await more('jira').trigger('click')
+      expect(more('jira').text()).toBe('Show less')
+      expect(more('jira').attributes('aria-expanded')).toBe('true')
+      expect(isCut('jira')).toBe(false)
+      expect(document.activeElement).toBe(button)
+      await more('jira').trigger('click')
+      expect(more('jira').text()).toBe('Show more')
+      expect(isCut('jira')).toBe(true)
+      expect(document.activeElement).toBe(button)
+    })
+
+    it('is searched whole', async () => {
+      await openPlugins({ plugins: [plugin('jira', { description: long }), plugin('docs')] })
+      await dialog().get('[data-test=plugin-search]').setValue('LAST.')
+      expect(rowNames()).toEqual(['jira'])
+    })
+
+    it('stays open or closed when the list is read again', async () => {
+      const plugins = [
+        plugin('jira', { description: long }),
+        plugin('docs', { description: long }),
+      ]
+      await openPlugins({ plugins })
+      await more('jira').trigger('click')
+      await change(true, { plugins: plugins.map((p) => ({ ...p, description: `${long} New.` })) })
+      expect([isCut('jira'), isCut('docs')]).toEqual([false, true])
+      await change(true, { plugins: plugins.map((p) => ({ ...p, description: 'short' })) })
+      expect([more('jira').exists(), more('docs').exists()]).toEqual([false, false])
+    })
+
+    it('is measured again when the width changes', async () => {
+      await openPlugins({ plugins: [plugin('jira', { description: 'x'.repeat(150) })] })
+      expect(more('jira').exists()).toBe(false)
+      await fit(50)
+      expect(more('jira').text()).toBe('Show more')
+      await more('jira').trigger('click')
+      await fit(40)
+      expect(more('jira').text()).toBe('Show less')
+      expect(isCut('jira')).toBe(false)
+      await fit(100)
+      expect(more('jira').exists()).toBe(false)
+      await fit(50)
+      expect(more('jira').text()).toBe('Show less')
+    })
   })
 
   it('installed outside the Hub', async () => {

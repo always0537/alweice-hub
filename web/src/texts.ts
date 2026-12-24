@@ -159,6 +159,9 @@ export const texts = {
   pluginClaudeOnly: 'Some skills use Claude-only text and may not fully work in other agents.',
   pluginMcpSignIn: 'Its MCP server may ask you to sign in inside the agent.',
   installPlugin: 'Install',
+  /** Under a long description. */
+  showMore: 'Show more',
+  showLess: 'Show less',
   // Why a plugin cannot be installed.
   pluginNotChecked: 'Not checked yet',
   /** `extras`: what else is in it, in the core's words. */

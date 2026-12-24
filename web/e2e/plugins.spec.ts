@@ -13,10 +13,12 @@ const agents = ['A1', 'A2', 'A3'].map((id) => ({
   reason: null,
   error: null,
 }))
-const plugin = (name: string, installed: boolean) => ({
+/** 1,700 characters, some of them a word wider than the screen. */
+const longText = `${long('unbroken')} ${'Reads tickets and writes them. '.repeat(60)}`.slice(0, 1700)
+const plugin = (name: string, installed: boolean, description: string) => ({
   marketplace: 'M1',
   name,
-  description: `${'Reads tickets and writes them. '.repeat(8)}${long('unbroken')}`,
+  description,
   version: '1.12.1',
   skills: 5,
   mcpServers: 1,
@@ -38,7 +40,10 @@ const list = {
       error: `${long('path')}/marketplace.json cannot be read`,
     },
   ],
-  plugins: [plugin(long('installed'), true), plugin(long('offered'), false)],
+  plugins: [
+    plugin(long('installed'), true, longText),
+    plugin(long('offered'), false, 'First line.\nSecond line.'),
+  ],
   outside: [
     { agent: 'A3', name: long('outside'), marketplace: null, version: '1.9.3', enabled: true },
   ],
@@ -69,12 +74,32 @@ test('everything fits a narrow screen and can be pressed', async ({ page }) => {
   const dialog = page.getByRole('dialog', { name: 'Plugins' })
   await expect(dialog.getByTestId('plugin')).toHaveCount(2)
 
-  const widths = await dialog.getByTestId('plugin-manager').evaluate((el) => {
-    let box = el.parentElement!
-    while (getComputedStyle(box).overflowY !== 'auto') box = box.parentElement!
-    return [box, document.documentElement].map((e) => [e.scrollWidth, e.clientWidth] as const)
-  })
-  for (const [content, shown] of widths) expect(content).toBeLessThanOrEqual(shown)
+  const expectToFit = async () => {
+    const widths = await dialog.getByTestId('plugin-manager').evaluate((el) => {
+      let box = el.parentElement!
+      while (getComputedStyle(box).overflowY !== 'auto') box = box.parentElement!
+      return [box, document.documentElement].map((e) => [e.scrollWidth, e.clientWidth] as const)
+    })
+    for (const [content, shown] of widths) expect(content).toBeLessThanOrEqual(shown)
+  }
+  await expectToFit()
+
+  // Only the description longer than two lines is cut.
+  const more = dialog.getByTestId('plugin-more')
+  await expect(more).toHaveCount(1)
+  const heights = () =>
+    dialog.getByTestId('plugin-description').evaluateAll((all) => all.map((e) => e.clientHeight))
+  const [cut, whole] = await heights()
+  expect(cut).toBe(whole)
+  await more.click()
+  await expect(more).toHaveText('Show less')
+  await expect(more).toBeFocused()
+  expect((await heights())[0]).toBeGreaterThan(10 * cut!)
+  await expectToFit()
+  await more.click()
+  await expect(more).toHaveText('Show more')
+  await expect(more).toBeInViewport({ ratio: 1 })
+  expect((await heights())[0]).toBe(cut)
 
   const switches = dialog.getByRole('switch')
   await expect(switches).toHaveCount(3)

@@ -82,6 +82,7 @@ describe('texts', () => {
   it('plugin texts say what PRD-53 says', () => {
     expect(texts.plugins).toBe('Plugins')
     expect(texts.installPlugin).toBe('Install')
+    expect([texts.showMore, texts.showLess]).toEqual(['Show more', 'Show less'])
     expect(texts.addMarketplace).toBe('Add a marketplace')
     expect(texts.marketplacePlaceholder).toBe('owner/repo or Git address')
     expect(texts.pluginsTrust).toBe(

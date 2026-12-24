@@ -19,6 +19,7 @@ import { installPlugin, type Plugin, removePlugin } from '../../plugins'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 import AgentSwitch from './AgentSwitch.vue'
+import PluginDescription from './PluginDescription.vue'
 import PluginFailure from './PluginFailure.vue'
 
 const { plugin, context } = defineProps<{ plugin: Plugin; context: PluginsContext }>()
@@ -194,13 +195,7 @@ const failure = computed(() =>
         <Btn size="sm" data-test="plugin-confirm-remove" @click="remove">{{ texts.remove }}</Btn>
       </div>
     </div>
-    <p
-      v-if="plugin.description"
-      class="text-[13px] break-words whitespace-pre-line text-fg-2"
-      data-test="plugin-description"
-    >
-      {{ plugin.description }}
-    </p>
+    <PluginDescription v-if="plugin.description" :text="plugin.description" />
     <p v-if="plugin.claudeOnlyText" class="text-xs text-muted" data-test="plugin-note">
       {{ texts.pluginClaudeOnly }}
     </p>
