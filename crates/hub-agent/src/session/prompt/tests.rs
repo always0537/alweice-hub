@@ -41,17 +41,24 @@ fn a_text_with_pictures() {
     assert_eq!(with_pictures("hi", &[]), "hi");
     assert_eq!(
         with_pictures("hi", &paths),
-        format!("hi\n\n[Picture: /data/attachments/{a}]\n[Picture: /data/attachments/{b}]")
+        format!(
+            "hi\n\n[Picture above, saved at: /data/attachments/{a}]\n[Picture above, saved at: /data/attachments/{b}]"
+        )
     );
     assert_eq!(
         with_pictures("", &paths),
-        format!("[Picture: /data/attachments/{a}]\n[Picture: /data/attachments/{b}]")
+        format!(
+            "[Picture above, saved at: /data/attachments/{a}]\n[Picture above, saved at: /data/attachments/{b}]"
+        )
     );
 }
 
 #[test]
 fn a_text_and_its_pictures_come_back_the_same() {
-    let look_alike = format!("[Picture: /data/attachments/{}]", id(9, "png"));
+    let look_alike = format!(
+        "[Picture above, saved at: /data/attachments/{}]",
+        id(9, "png")
+    );
     let five: Vec<String> = (1..=5).map(|n| id(n, "webp")).collect();
     for typed in [
         "",
@@ -83,22 +90,25 @@ fn lines_that_are_not_of_a_picture_stay() {
     for text in [
         "hi".to_string(),
         String::new(),
-        format!("[Picture: /data/attachments/{good}]\nmore"),
-        format!("[Picture: /data/attachments/{good}] more"),
-        format!("see [Picture: /data/attachments/{good}]"),
-        format!("[Picture: /data/pictures/{good}]"),
-        format!("[Picture: {good}]"),
-        "[Picture: /data/attachments/cat.png]".to_string(),
-        format!("[Picture: /data/attachments/{good}/x]"),
-        format!("[picture: /data/attachments/{good}]"),
-        format!("[Picture: /data/attachments/{good}"),
+        format!("[Picture above, saved at: /data/attachments/{good}]\nmore"),
+        format!("[Picture above, saved at: /data/attachments/{good}] more"),
+        format!("see [Picture above, saved at: /data/attachments/{good}]"),
+        format!("[Picture above, saved at: /data/pictures/{good}]"),
+        format!("[Picture above, saved at: {good}]"),
+        "[Picture above, saved at: /data/attachments/cat.png]".to_string(),
+        format!("[Picture above, saved at: /data/attachments/{good}/x]"),
+        format!("[picture above, saved at: /data/attachments/{good}]"),
+        format!("[Picture above, saved at: /data/attachments/{good}"),
     ] {
         assert_eq!(split_pictures(&text), (text.as_str(), vec![]), "{text}");
     }
     let six: Vec<String> = (1..=6).map(|n| id(n, "png")).collect();
     let text = with_pictures("", &paths("/d", '/', &six));
     let (typed, ids) = split_pictures(&text);
-    assert_eq!(typed, format!("[Picture: /d/attachments/{}]", six[0]));
+    assert_eq!(
+        typed,
+        format!("[Picture above, saved at: /d/attachments/{}]", six[0])
+    );
     assert_eq!(ids, six[1..]);
 }
 
@@ -144,10 +154,10 @@ fn other_titles_stay_as_they_are() {
         "Fix the list [",
         "array[0]…",
         "[WIP] Picture: tidy up",
-        "[Picture: the cat] is cute",
-        "Why does [Picture: x] show?",
-        "[Picture: /home/wc/cat.png] what is it",
-        "[Picture: /home/wc/cat.png]",
+        "[Picture above, saved at: the cat] is cute",
+        "Why does [Picture above, saved at: x] show?",
+        "[Picture above, saved at: /home/wc/cat.png] what is it",
+        "[Picture above, saved at: /home/wc/cat.png]",
     ] {
         assert_eq!(title_without_pictures(title), title);
     }

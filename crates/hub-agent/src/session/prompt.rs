@@ -67,7 +67,7 @@ impl fmt::Debug for Picture {
 }
 
 /// How a picture's line starts; `]` ends it.
-const OPEN: &str = "[Picture: ";
+const OPEN: &str = "[Picture above, saved at: ";
 /// The folder every picture is in.
 const FOLDER: &str = "attachments";
 
