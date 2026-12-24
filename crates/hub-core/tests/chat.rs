@@ -137,7 +137,7 @@ fn create_errors() {
         ),
     );
     let r = post(&create_body(&agent, &work, "hi"));
-    assert_error(&r, 502, "AGENT_START_FAILED", "Couldn't start the CLI: x");
+    assert_error(&r, 424, "AGENT_START_FAILED", "Couldn't start the CLI: x");
     assert!(list(&c).is_empty());
 }
 
@@ -264,7 +264,7 @@ fn interrupt_a_session() {
     assert_eq!(r.status, 202, "{}", r.body);
     wait_turn(&c, &id, true);
     let r = send(&c, "POST", &interrupt, Some("{}"));
-    assert_error(&r, 502, "AGENT_ERROR", "busy");
+    assert_error(&r, 424, "AGENT_ERROR", "busy");
     assert_eq!(count(&c, "interrupt", as_id), 2);
 
     // Nothing to stop: not passed on to the agent.
@@ -351,7 +351,7 @@ fn stop_a_background_task() {
     script["live"]["stopTask"] = json!([{"reply": "reject", "message": "busy"}]);
     write_script(&c, script);
     let r = send(&c, "POST", &stop("a"), Some("{}"));
-    assert_error(&r, 502, "AGENT_ERROR", "busy");
+    assert_error(&r, 424, "AGENT_ERROR", "busy");
     assert_eq!(stopped(&c, as_id), ["a", "a b", "a"]);
 
     let r = send(&c, "POST", &stop("a"), Some("[]"));
@@ -486,7 +486,7 @@ fn switch_model_and_mode() {
             &url,
             Some(&json!({ key: "default" }).to_string()),
         );
-        assert_error(&r, 502, "AGENT_REJECTED", "no");
+        assert_error(&r, 424, "AGENT_REJECTED", "no");
         assert_eq!(items(&c, &id)[key], other);
         write_script(&c, live(json!({}), json!({})));
 
@@ -595,7 +595,7 @@ fn end_and_resume() {
     let r = send(&c, "POST", &path(&id, "resume"), Some("{}"));
     assert_error(
         &r,
-        502,
+        424,
         "AGENT_START_FAILED",
         "This session's history is no longer available.",
     );

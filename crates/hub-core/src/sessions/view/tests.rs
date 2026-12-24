@@ -57,19 +57,19 @@ fn live_errors_have_their_codes_and_messages() {
         ),
         (
             SessionError::AgentStartFailed("No reply within 30 seconds.".into()),
-            502,
+            424,
             "AGENT_START_FAILED",
             "No reply within 30 seconds.",
         ),
         (
             SessionError::AgentRejected("no reply to set_model within 8s".into()),
-            502,
+            424,
             "AGENT_REJECTED",
             "no reply to set_model within 8s",
         ),
         (
             SessionError::AgentError("no reply to interrupt within 8s".into()),
-            502,
+            424,
             "AGENT_ERROR",
             "no reply to interrupt within 8s",
         ),

@@ -293,7 +293,7 @@ fn a_failed_test_keeps_the_subscription() {
         let r = subscribe(&c, &cookie, &sub_body(&endpoint, &browser, Some(true)));
         assert_error(
             &r,
-            502,
+            424,
             "PUSH_SEND_FAILED",
             "Couldn't reach the push service.",
         );

@@ -131,7 +131,7 @@ fn a_start_that_fails_says_why() {
     c.updater
         .set_start(Some(StartFailure::Other("boom".into())));
     let r = post(&c);
-    assert_eq!(r.status, 502);
+    assert_eq!(r.status, 424);
     assert_eq!(r.code(), "UPDATE_START_FAILED");
     assert_eq!(r.json()["error"]["message"], "boom");
     assert_eq!(get(&c), Value::Null);

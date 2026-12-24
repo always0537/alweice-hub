@@ -733,7 +733,7 @@ fn a_refused_upload_is_not_sent_again() {
     a.machines()
         .set_token_for_test(&"m1".to_string(), "new-token");
     let r = put(&a, &cookie, &remote_url("/x", "conflict=fail"), b"abc");
-    assert_error(&r, 502, "MACHINE_UNREACHABLE");
+    assert_error(&r, 424, "MACHINE_UNREACHABLE");
     assert_eq!(remote.seen_at("/api/files/upload").len(), 1);
     assert_eq!(
         a.machines().get(&"m1".to_string()).unwrap().state,

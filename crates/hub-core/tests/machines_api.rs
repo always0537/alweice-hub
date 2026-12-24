@@ -695,7 +695,7 @@ fn checking_the_host_key_of_a_machine_nobody_answers_for_is_unreachable() {
     assert!(
         matches!(
             (r.status, r.code().as_str()),
-            (502, "UNREACHABLE") | (409, "SSH_MISSING")
+            (424, "UNREACHABLE") | (409, "SSH_MISSING")
         ),
         "{} {}",
         r.status,

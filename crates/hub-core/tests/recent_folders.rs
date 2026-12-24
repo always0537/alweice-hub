@@ -185,7 +185,7 @@ fn failed_starts_leave_the_list_alone() {
         "/api/sessions",
         Some(&create_body(&agent, &c_dir, "")),
     );
-    assert_eq!(r.status, 502, "{}", r.body);
+    assert_eq!(r.status, 424, "{}", r.body);
     assert_eq!(r.code(), "AGENT_START_FAILED");
     assert_eq!(folders(&c, &agent), before);
 

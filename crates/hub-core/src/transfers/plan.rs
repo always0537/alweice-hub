@@ -310,7 +310,7 @@ fn usable(env: &Env<'_>, m: &MachineId) -> Result<(), ApiError> {
 }
 
 /// The code of a machine's answer, with the status this core gives it. A code this core does
-/// not know is a failure out there: 502, as the forwarding answers one.
+/// not know is a failure out there: 424, as the forwarding answers one.
 fn item_error(code: &str, message: String) -> ApiError {
     const CODES: &[(&str, StatusCode)] = &[
         ("BAD_REQUEST", StatusCode::BAD_REQUEST),
@@ -327,7 +327,7 @@ fn item_error(code: &str, message: String) -> ApiError {
     ];
     match CODES.iter().find(|(known, _)| *known == code) {
         Some((known, status)) => ApiError::new(*status, known, message),
-        None => ApiError::new(StatusCode::BAD_GATEWAY, "FAILED", message),
+        None => ApiError::new(StatusCode::FAILED_DEPENDENCY, "FAILED", message),
     }
 }
 

@@ -452,7 +452,7 @@ fn an_update_here_that_cannot_start_keeps_the_batch_before() {
     h.a.updater
         .set_start(Some(StartFailure::Other("boom".to_string())));
     let r = post(&h.a, &h.cookie, r#"{"local":true}"#);
-    assert_error(&r, 502, "UPDATE_START_FAILED");
+    assert_error(&r, 424, "UPDATE_START_FAILED");
     assert_eq!(r.json()["error"]["message"], "boom");
     assert!(!plan_file(&h.a).exists());
     assert_eq!(machines(&h.a)["batch"], before);
@@ -464,7 +464,7 @@ fn an_update_here_that_cannot_start_leaves_no_batch() {
     h.a.updater
         .set_start(Some(StartFailure::Other("boom".to_string())));
     let r = post(&h.a, &h.cookie, r#"{"local":true}"#);
-    assert_error(&r, 502, "UPDATE_START_FAILED");
+    assert_error(&r, 424, "UPDATE_START_FAILED");
     assert!(!plan_file(&h.a).exists());
     assert_eq!(machines(&h.a)["batch"], Value::Null);
 }
