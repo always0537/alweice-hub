@@ -1,0 +1,3 @@
+  [ok]    demo
+          ✔ skills      : 1 installed (hello)
+          Installed to <家目錄>\.gemini\config\plugins\demo

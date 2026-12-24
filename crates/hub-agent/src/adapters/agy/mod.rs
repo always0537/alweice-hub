@@ -20,6 +20,7 @@ use crate::{
 mod background;
 mod live;
 mod login_status;
+mod plugins;
 mod quota;
 mod reading;
 mod sessions;
@@ -86,6 +87,10 @@ impl AgentKind for Agy {
 
     fn sessions(&self) -> &dyn SessionDriver {
         &sessions::AGY_SESSIONS
+    }
+
+    fn plugins(&self) -> &dyn crate::plugins::PluginDriver {
+        &plugins::AGY_PLUGINS
     }
 
     fn quota(&self) -> Option<&dyn crate::quota::QuotaReader> {

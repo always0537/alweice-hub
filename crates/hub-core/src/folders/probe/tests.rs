@@ -278,6 +278,21 @@ async fn probe_is_safe_with_odd_names() {
 }
 
 #[test]
+fn a_silent_failure_gives_the_exit_code() {
+    let silent = |code| Finished {
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        code,
+        timed_out: false,
+    };
+    assert_eq!(
+        first_error_line(&silent(Some(3))),
+        "git failed (exit code 3)"
+    );
+    assert_eq!(first_error_line(&silent(None)), "git failed");
+}
+
+#[test]
 fn git_command_is_fixed() {
     let cwd = Path::new("/some/where");
     let cmd = git_command(Path::new("git"), cwd, &["rev-parse", "--git-dir"]);

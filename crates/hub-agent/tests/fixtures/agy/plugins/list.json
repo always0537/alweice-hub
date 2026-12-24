@@ -1,0 +1,12 @@
+[
+  {
+    "name": "demo",
+    "enabled": true,
+    "version": "1.0.0",
+    "source": "claude-code",
+    "path": "<家目錄>\\.gemini\\config\\plugins\\demo",
+    "skills": [
+      "hello"
+    ]
+  }
+]

@@ -8,8 +8,8 @@ publish = false
 [features]
 # FakePlatform and the `testing` helpers (fake CLIs), for tests of this and other crates.
 fake = []
-# spawn_grouped, for the agent CLIs hub-agent runs.
-process = ["tokio/process"]
+# spawn_grouped and run_once, for the CLIs other crates run.
+process = ["tokio/process", "tokio/io-util", "tokio/time"]
 
 [dependencies]
 tokio = { workspace = true, features = ["signal", "sync", "macros"] }
@@ -17,14 +17,23 @@ tokio = { workspace = true, features = ["signal", "sync", "macros"] }
 [dev-dependencies]
 serde_json.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt", "macros", "time", "io-util"] }
+# test-util: the paused clock of the run_once tests.
+tokio = { workspace = true, features = ["rt", "macros", "time", "io-util", "test-util"] }
 
 [[test]]
 name = "spawn_grouped"
 required-features = ["process"]
 
 [[test]]
+name = "run_once"
+required-features = ["process"]
+
+[[test]]
 name = "recording_cli"
+required-features = ["fake"]
+
+[[test]]
+name = "state_cli"
 required-features = ["fake"]
 
 [target.'cfg(windows)'.dependencies]

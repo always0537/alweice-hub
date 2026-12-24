@@ -936,6 +936,12 @@ pub(crate) mod check {
         }
         ps.push_str(&format!("exit {}\r\n", script.exit_code));
 
+        write_ps_cli(dir, name, &ps)
+    }
+
+    /// Writes `name.ps1` holding `ps`, and `name.cmd`, which runs it; returns the latter's path.
+    fn write_ps_cli(dir: &Path, name: &str, ps: &str) -> io::Result<PathBuf> {
+        let cli = dir.join(format!("{name}.cmd"));
         // Windows PowerShell 5.1 reads a .ps1 without a BOM in the ANSI code page.
         let mut bytes = vec![0xEF, 0xBB, 0xBF];
         bytes.extend_from_slice(ps.as_bytes());
@@ -949,6 +955,115 @@ pub(crate) mod check {
             ),
         )?;
         Ok(cli)
+    }
+
+    /// See `crate::testing::write_state_cli`: `name.cmd` runs `name.ps1`.
+    pub(crate) fn write_state_cli(
+        dir: &Path,
+        name: &str,
+        rules: &[crate::testing::StateRule],
+    ) -> io::Result<PathBuf> {
+        use crate::testing::{NO_RULE, When, script_path};
+        let rec = crate::testing::recording_path(&dir.join(format!("{name}.cmd")));
+        let mut ps = String::from(PS_PRELUDE);
+        ps.push_str(&format!(
+            "$base = {}\r\n$n = 1\r\nwhile (Test-Path -LiteralPath \"$base.$n\") {{ $n++ }}\r\n\
+             $rec = \"$base.$n\"\r\n",
+            ps_quote(script_path(&rec)?)
+        ));
+        ps.push_str(PS_RECORD);
+        ps.push_str("$given = [string]::Join(\"`0\", $argv, $first, $argv.Length - $first)\r\n");
+        ps.push_str("$count = $argv.Length - $first\r\n");
+        let mut on_args = String::new();
+        let mut on_line = String::new();
+        for rule in rules {
+            let mut tests = Vec::new();
+            for path in &rule.exists {
+                tests.push(format!(
+                    "(Test-Path -LiteralPath {})",
+                    ps_quote(script_path(path)?)
+                ));
+            }
+            for path in &rule.missing {
+                tests.push(format!(
+                    "-not (Test-Path -LiteralPath {})",
+                    ps_quote(script_path(path)?)
+                ));
+            }
+            match &rule.when {
+                When::Args(args) => {
+                    tests.push(format!("$count -eq {}", args.len()));
+                    let args: Vec<String> = args.iter().map(|a| ps_quote(a)).collect();
+                    tests.push(format!("$given -ceq (@({}) -join \"`0\")", args.join(", ")));
+                    on_args.push_str(&format!(
+                        "if ({}) {{\r\n{}",
+                        tests.join(" -and "),
+                        ps_changes(&rule.changes)?
+                    ));
+                    for (text, writer) in [(&rule.stdout, "$out"), (&rule.stderr, "$err")] {
+                        on_args.push_str(&format!("{writer}.Write({})\r\n", ps_quote(text)));
+                    }
+                    if rule.reads_stdin {
+                        on_args.push_str("Read-Lines\r\n");
+                    }
+                    if rule.hangs {
+                        on_args.push_str("Start-Sleep -Seconds 60\r\n");
+                    }
+                    on_args.push_str(&format!("exit {}\r\n}}\r\n", rule.exit_code));
+                }
+                When::Line(parts) => {
+                    for part in parts {
+                        tests.push(format!("$line.Contains({})", ps_quote(part)));
+                    }
+                    tests.push("$true".to_string());
+                    on_line.push_str(&format!(
+                        "if ({}) {{\r\n{}",
+                        tests.join(" -and "),
+                        ps_changes(&rule.changes)?
+                    ));
+                    for (text, writer) in [(&rule.stdout, "$out"), (&rule.stderr, "$err")] {
+                        on_line.push_str(&format!("{writer}.Write({})\r\n", ps_reply(text)));
+                    }
+                    if rule.hangs {
+                        on_line.push_str("Start-Sleep -Seconds 60\r\n");
+                    }
+                    on_line.push_str("continue\r\n}\r\n");
+                }
+            }
+        }
+        ps.push_str(&format!(
+            "function Read-Lines {{\r\nwhile ($null -ne ($line = $in.ReadLine())) {{\r\n\
+             [IO.File]::AppendAllText($rec, \"stdin`0$line`0\", $utf8)\r\n{on_line}}}\r\n}}\r\n\
+             {on_args}$err.WriteLine('no rule for these arguments')\r\nexit {NO_RULE}\r\n"
+        ));
+        write_ps_cli(dir, name, &ps)
+    }
+
+    fn ps_changes(changes: &[crate::testing::Change]) -> io::Result<String> {
+        use crate::testing::{Change, script_path};
+        let mut ps = String::new();
+        for change in changes {
+            let (Change::Write(at, _) | Change::Remove(at) | Change::Copy { to: at, .. }) = change;
+            let at = ps_quote(script_path(at)?);
+            let make_parent =
+                format!("[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName({at}))");
+            let remove = format!(
+                "if (Test-Path -LiteralPath {at}) {{ Remove-Item -LiteralPath {at} -Recurse -Force }}"
+            );
+            ps.push_str(&match change {
+                Change::Write(_, text) => format!(
+                    "{make_parent}\r\n[IO.File]::WriteAllText({at}, {}, $utf8)\r\n",
+                    ps_quote(text)
+                ),
+                Change::Remove(_) => format!("{remove}\r\n"),
+                Change::Copy { from, .. } => format!(
+                    "{remove}\r\n{make_parent}\r\n\
+                     Copy-Item -LiteralPath {} -Destination {at} -Recurse -Force\r\n",
+                    ps_quote(script_path(from)?)
+                ),
+            });
+        }
+        Ok(ps)
     }
 
     /// UTF-8 in and out, whatever the console's code pages are; every line flushed.

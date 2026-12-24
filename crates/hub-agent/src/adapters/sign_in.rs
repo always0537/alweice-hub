@@ -9,11 +9,11 @@
 use std::process::Stdio;
 use std::time::Duration;
 
+use hub_platform::KillOnDrop;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStdin, Command};
 use tokio::time::Instant;
 
-use super::kill_on_drop::KillOnDrop;
 use crate::quota::strip_controls;
 use crate::sign_in::{SignInError, SignInIo, SignInStep};
 

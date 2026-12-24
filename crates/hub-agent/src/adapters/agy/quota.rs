@@ -10,14 +10,11 @@
 //! text, and a structured error beats the signed-out phrases.
 
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{Map, Value};
-use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::{Agy, token_files};
-use crate::adapters::kill_on_drop::KillOnDrop;
 use crate::quota::{BoxFuture, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow, mask};
 use crate::{AgentEnv, AgentKind, cli_not_found_hint};
 
@@ -40,8 +37,7 @@ const USAGE_ARGS: [&str; 6] = [
 /// The whole run, including agy's own `--print-timeout`.
 const RUN_LIMIT: Duration = Duration::from_secs(30);
 
-/// Bytes kept of stdout and of stderr each; the rest is read and thrown away, so agy never
-/// blocks on a full pipe.
+/// Bytes kept of stdout and of stderr each.
 const KEEP_BYTES: usize = 512 * 1024;
 
 /// Reset times before this (1971-01-01) are agy's way of saying there is none.
@@ -117,62 +113,16 @@ async fn run_probe(env: &AgentEnv, probe: &Path, limit: Duration) -> Result<Quot
     let mut cmd = tokio::process::Command::new(&agy);
     cmd.args(USAGE_ARGS)
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
-        .current_dir(probe)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let couldnt_run = |e: std::io::Error| fail(&format!("couldn't run agy: {e}"));
-    let (mut child, group) = hub_platform::spawn_grouped(cmd).map_err(couldnt_run)?;
-    let group = KillOnDrop(group);
-
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    // The buffers live out here so that what was read before a timeout is still there after
-    // the reading future is dropped.
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let finished = tokio::time::timeout(limit, async {
-        let (status, (), ()) = tokio::join!(
-            child.wait(),
-            drain_optional(stdout_pipe, &mut stdout),
-            drain_optional(stderr_pipe, &mut stderr),
-        );
-        status
-    })
-    .await;
-    drop(group);
-
-    let (exit_code, timed_out) = match finished {
-        Ok(Ok(status)) => (status.code(), false),
-        Ok(Err(e)) => return Err(couldnt_run(e)),
-        Err(_) => (None, true),
-    };
+        .current_dir(probe);
+    let run = hub_platform::run_once(cmd, limit, KEEP_BYTES)
+        .await
+        .map_err(|e| fail(&format!("couldn't run agy: {e}")))?;
     judge_run(
-        &String::from_utf8_lossy(&stdout),
-        &String::from_utf8_lossy(&stderr),
-        exit_code,
-        timed_out,
+        &String::from_utf8_lossy(&run.stdout),
+        &String::from_utf8_lossy(&run.stderr),
+        run.code,
+        run.timed_out,
     )
-}
-
-async fn drain_optional(pipe: Option<impl AsyncRead + Unpin>, kept: &mut Vec<u8>) {
-    if let Some(pipe) = pipe {
-        drain_capped(pipe, kept).await;
-    }
-}
-
-/// Reads `reader` to its end, appending to `kept` until it holds [`KEEP_BYTES`].
-async fn drain_capped(mut reader: impl AsyncRead + Unpin, kept: &mut Vec<u8>) {
-    let mut chunk = [0u8; 8192];
-    loop {
-        match reader.read(&mut chunk).await {
-            Ok(0) | Err(_) => return,
-            Ok(n) => {
-                let room = KEEP_BYTES.saturating_sub(kept.len());
-                kept.extend_from_slice(&chunk[..n.min(room)]);
-            }
-        }
-    }
 }
 
 /// The objects among stdout's lines; any other line is noise agy or its updater printed.

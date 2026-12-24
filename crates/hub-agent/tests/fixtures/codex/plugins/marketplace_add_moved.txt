@@ -1,0 +1,1 @@
+Error: marketplace 'alweice-hub-a1b2c3' is already added from a different source; remove it before adding this source

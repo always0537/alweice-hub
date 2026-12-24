@@ -18,17 +18,21 @@ pub(super) const CLIENT_NAME: &str = "alweice-hub";
 /// killed.
 pub(super) const END_WAIT: Duration = Duration::from_secs(3);
 
-/// `codex app-server` in `cwd`: no shell, the one fixed argument. The account's folder goes
-/// in `CODEX_HOME`; for the default folder it is removed, so a value in the environment Hub
-/// was started from cannot point the process at another account.
+/// `codex app-server` in `cwd`: no shell, the one fixed argument.
 fn command(exe: &Path, cwd: &Path, dir: Option<&Path>) -> Command {
     let mut cmd = Command::new(exe);
     cmd.arg("app-server").current_dir(cwd);
+    set_account(&mut cmd, dir);
+    cmd
+}
+
+/// The account's folder goes in `CODEX_HOME`; for the default folder it is removed, so a value
+/// in the environment Hub was started from cannot point the process at another account.
+pub(super) fn set_account(cmd: &mut Command, dir: Option<&Path>) {
     match dir {
         Some(dir) => cmd.env("CODEX_HOME", dir),
         None => cmd.env_remove("CODEX_HOME"),
     };
-    cmd
 }
 
 /// Finds `codex` on PATH and starts `codex app-server` in `cwd` for the account in `ctx`.

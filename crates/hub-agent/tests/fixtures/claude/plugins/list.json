@@ -1,0 +1,25 @@
+[
+  {
+    "id": "demo@alweice-hub-a1b2c3",
+    "version": "1.0.0",
+    "scope": "user",
+    "enabled": true,
+    "installPath": "<…>\\plugins\\cache\\alweice-hub-a1b2c3\\demo\\1.0.0",
+    "readFromFolder": "<store>\\plugins\\demo",
+    "folderVersion": "1.0.0",
+    "installedAt": "2026-12-24T16:18:28.046Z",
+    "lastUpdated": "2026-12-24T16:18:28.046Z",
+    "projectEnabled": false
+  },
+  {
+    "id": "cc-plugin-agents-md@builtin",
+    "version": "unknown",
+    "scope": "user",
+    "enabled": true,
+    "hasUserConfig": true,
+    "displayName": "AGENTS.md",
+    "summary": "AGENTS.md as project instructions",
+    "category": "model-input",
+    "defaultEnabled": true
+  }
+]

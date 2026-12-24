@@ -17,6 +17,8 @@ mod paths;
 mod process;
 #[cfg(any(unix, test))]
 mod profile;
+#[cfg(feature = "process")]
+mod run_once;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -49,6 +51,8 @@ compile_error!("hub-platform supports Windows and Linux");
 pub use fake::{FAKE_STARTED_AT, FakePlatform, FakeState, Spawned};
 pub use paths::NotAbsolute;
 pub use process::first_line;
+#[cfg(feature = "process")]
+pub use run_once::{Finished, KillOnDrop, run_once};
 
 /// How long an agent CLI's `--version` may take.
 pub const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -979,6 +983,112 @@ pub mod testing {
     /// `NotFound` when it has never run. Can be read while it still runs.
     pub fn read_recording(cli: &Path) -> io::Result<Recording> {
         parse_recording(&std::fs::read(recording_path(cli))?)
+    }
+
+    /// When a [`StateRule`] is looked at.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum When {
+        /// At the start, when the arguments are exactly these.
+        Args(Vec<String>),
+        /// For each line read from stdin ([`StateRule::reads_stdin`]) that contains every one of
+        /// these.
+        Line(Vec<String>),
+    }
+
+    /// Something a [`StateRule`] does to the disk. Folders above the target are made.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Change {
+        Write(PathBuf, String),
+        /// A file, or a folder with all in it; one that is not there is fine.
+        Remove(PathBuf),
+        /// A file, or a folder with all in it, in place of what is at `to`.
+        Copy {
+            from: PathBuf,
+            to: PathBuf,
+        },
+    }
+
+    /// One thing a fake CLI made by [`write_state_cli`] can be asked, and what it does then.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct StateRule {
+        pub when: When,
+        /// The rule is only for when all of these are there...
+        pub exists: Vec<PathBuf>,
+        /// ...and none of these.
+        pub missing: Vec<PathBuf>,
+        /// Done first, in order.
+        pub changes: Vec<Change>,
+        /// Printed as it is, without a line end of its own. For a [`When::Line`] rule every
+        /// `{{key}}` is filled in from the line, as [`write_recording_cli`] does.
+        pub stdout: String,
+        /// As `stdout`.
+        pub stderr: String,
+        /// Sleeps 60 seconds after printing.
+        pub hangs: bool,
+        /// [`When::Args`] only: then answers the lines of stdin with the [`When::Line`] rules
+        /// until stdin ends.
+        pub reads_stdin: bool,
+        /// [`When::Args`] only: the exit code at the end.
+        pub exit_code: i32,
+    }
+
+    impl StateRule {
+        /// A rule for these arguments that does nothing and exits with 0.
+        pub fn args(args: &[&str]) -> StateRule {
+            StateRule::new(When::Args(args.iter().map(|a| a.to_string()).collect()))
+        }
+
+        /// A rule for a line that contains all of `parts`, which does nothing.
+        pub fn line(parts: &[&str]) -> StateRule {
+            StateRule::new(When::Line(parts.iter().map(|p| p.to_string()).collect()))
+        }
+
+        fn new(when: When) -> StateRule {
+            StateRule {
+                when,
+                exists: Vec::new(),
+                missing: Vec::new(),
+                changes: Vec::new(),
+                stdout: String::new(),
+                stderr: String::new(),
+                hangs: false,
+                reads_stdin: false,
+                exit_code: 0,
+            }
+        }
+    }
+
+    /// The exit code of a fake CLI run with arguments no [`StateRule`] is for; it prints
+    /// `no rule for these arguments` to stderr.
+    pub const NO_RULE: i32 = 96;
+
+    /// Puts into `dir` a fake CLI called `name` whose answers depend on what is on the disk, and
+    /// returns the path to run (as [`write_recording_cli`]). What one run changes, the next one
+    /// sees. The first of `rules` that fits is followed; a line of stdin none fits is skipped.
+    /// Every run is recorded: see [`read_runs`]. Writing the CLI again keeps the recordings.
+    pub fn write_state_cli(dir: &Path, name: &str, rules: &[StateRule]) -> io::Result<PathBuf> {
+        crate::os::check::write_state_cli(dir, name, rules)
+    }
+
+    /// Every run of `cli` (a path [`write_state_cli`] returned) so far, in order; empty when it
+    /// has never run.
+    pub fn read_runs(cli: &Path) -> io::Result<Vec<Recording>> {
+        let mut runs = Vec::new();
+        loop {
+            let mut file = recording_path(cli).into_os_string();
+            file.push(format!(".{}", runs.len() + 1));
+            match std::fs::read(PathBuf::from(file)) {
+                Ok(bytes) => runs.push(parse_recording(&bytes)?),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(runs),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// `path` as text for a script.
+    pub(crate) fn script_path(path: &Path) -> io::Result<&str> {
+        path.to_str()
+            .ok_or_else(|| io::Error::other(format!("{} is not valid Unicode", path.display())))
     }
 
     /// Where the fake CLI at `cli` keeps its recording: next to it, its name plus `.rec`.

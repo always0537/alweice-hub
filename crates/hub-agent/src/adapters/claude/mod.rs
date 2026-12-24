@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
+use tokio::process::Command;
 
 use crate::account::clean_email;
 use crate::quota::BoxFuture;
@@ -27,6 +28,7 @@ use crate::{
 
 mod live;
 mod paths;
+mod plugins;
 mod quota;
 mod rename;
 mod sessions;
@@ -103,6 +105,17 @@ fn email_in(file: &Path) -> Option<String> {
     clean_email(&state.account?.email?)
 }
 
+/// Points a `claude` command that is not a conversation at the account in `dir`.
+fn set_account(cmd: &mut Command, dir: Option<&Path>) {
+    // So the CLI does not take itself to run inside another Claude Code.
+    cmd.env_remove("CLAUDECODE");
+    match dir {
+        Some(dir) => cmd.env("CLAUDE_CONFIG_DIR", dir),
+        // One from the environment the Hub was started in would be another account's.
+        None => cmd.env_remove("CLAUDE_CONFIG_DIR"),
+    };
+}
+
 impl AgentKind for Claude {
     fn kind(&self) -> &'static str {
         "claude"
@@ -160,6 +173,10 @@ impl AgentKind for Claude {
 
     fn sessions(&self) -> &dyn SessionDriver {
         &sessions::CLAUDE_SESSIONS
+    }
+
+    fn plugins(&self) -> &dyn crate::plugins::PluginDriver {
+        &plugins::CLAUDE_PLUGINS
     }
 
     fn quota(&self) -> Option<&dyn crate::quota::QuotaReader> {

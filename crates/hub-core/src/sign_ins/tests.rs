@@ -69,6 +69,9 @@ impl AgentKind for FakeKind {
     fn sessions(&self) -> &dyn SessionDriver {
         &UNSUPPORTED
     }
+    fn plugins(&self) -> &dyn hub_agent::plugins::PluginDriver {
+        &hub_agent::plugins::UNSUPPORTED
+    }
     fn quota(&self) -> Option<&dyn QuotaReader> {
         None
     }

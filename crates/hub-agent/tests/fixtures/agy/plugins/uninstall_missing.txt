@@ -1,0 +1,1 @@
+Error: error uninstalling plugin: plugin "demo" is not installed

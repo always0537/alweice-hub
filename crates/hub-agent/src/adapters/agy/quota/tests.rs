@@ -8,7 +8,7 @@ use hub_platform::testing::{CliScript, Recording, read_recording, write_recordin
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::{AGY_QUOTA, KEEP_BYTES, drain_capped, judge_run, parse_usage, run_probe};
+use super::{AGY_QUOTA, judge_run, parse_usage, run_probe};
 use crate::quota::{Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow};
 use crate::{AgentEnv, AgentKind};
 
@@ -475,19 +475,6 @@ async fn dropping_the_read_kills_the_group() {
         recording = recording_with_grandchild(&cli) => recording,
     };
     assert_gone(&recording).await;
-}
-
-#[tokio::test]
-async fn output_is_capped() {
-    let output = format!("{}\n{}\n", "x".repeat(600 * 1024), fixture());
-    let mut kept = Vec::new();
-    drain_capped(output.as_bytes(), &mut kept).await;
-    assert_eq!(kept.len(), KEEP_BYTES);
-    let stdout = String::from_utf8_lossy(&kept);
-    assert!(matches!(
-        judge_run(&stdout, "", Some(0), false),
-        Err(QuotaError::Unavailable { .. })
-    ));
 }
 
 #[test]

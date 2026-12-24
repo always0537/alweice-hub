@@ -22,6 +22,7 @@ mod history;
 mod items;
 mod limits;
 mod live;
+mod plugins;
 mod quota;
 mod rename;
 mod requests;
@@ -110,6 +111,10 @@ impl AgentKind for Codex {
 
     fn sessions(&self) -> &dyn SessionDriver {
         &sessions::CODEX_SESSIONS
+    }
+
+    fn plugins(&self) -> &dyn crate::plugins::PluginDriver {
+        &plugins::CODEX_PLUGINS
     }
 
     fn quota(&self) -> Option<&dyn crate::quota::QuotaReader> {
