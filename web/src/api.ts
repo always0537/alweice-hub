@@ -299,7 +299,7 @@ export class Aborted extends Error {}
 export function putByXhr(
   m: MachineId,
   path: string,
-  body: File | string | null,
+  body: Blob | string | null,
   {
     onProgress,
     idleMs,
@@ -770,9 +770,10 @@ export interface ToolItem {
 export type Item =
   /**
    * `sent: false` when the prompt never reached the agent; `midTurn: true` when the agent read it
-   * while it worked, in the turn already running (PRD-49).
+   * while it worked, in the turn already running (PRD-49). `pictures`: the ids of those sent with
+   * it (PRD-51); missing when there are none.
    */
-  | { type: 'user'; text: string; sent?: boolean; midTurn?: boolean }
+  | { type: 'user'; text: string; sent?: boolean; midTurn?: boolean; pictures?: string[] }
   | { type: 'assistant'; text: string; messageId?: string }
   /** The agent's thinking, the pieces in a row joined; only a live conversation has it. */
   | { type: 'thinking'; text: string; messageId?: string }
@@ -827,6 +828,8 @@ export interface QueuedPrompt {
   command?: { name: string }
   /** The agent reads it only with the next message (PRD-49); missing otherwise. */
   deferred?: boolean
+  /** The ids of its pictures (PRD-51); missing when there are none. */
+  pictures?: string[]
 }
 
 /**
@@ -1006,9 +1009,19 @@ export async function createSession(
   return (await res.json()) as Session
 }
 
-/** Sends a prompt (while a turn runs the agent reads it after its step); answers its queue id. */
-export async function sendPrompt(id: string, text: string, m: MachineId = 'local'): Promise<string> {
-  const res = await request('POST', sessionPath(id, 'prompts'), { text }, TIMEOUT_MS, { machine: m })
+/**
+ * Sends a prompt (while a turn runs the agent reads it after its step); answers its queue id. With
+ * `pictures`, the ids of uploaded ones (PRD-51), `text` may be empty; one the core no longer has is
+ * a 409 `PICTURE_GONE`.
+ */
+export async function sendPrompt(
+  id: string,
+  text: string,
+  m: MachineId = 'local',
+  pictures: string[] = [],
+): Promise<string> {
+  const body = pictures.length > 0 ? { text, pictures } : { text }
+  const res = await request('POST', sessionPath(id, 'prompts'), body, TIMEOUT_MS, { machine: m })
   return ((await res.json()) as { queueId: string }).queueId
 }
 
@@ -1214,11 +1227,23 @@ export async function importSession(
  * cannot be reached throws `Unreachable` without the app's "Can't reach" (`quiet`).
  */
 export async function getPicture(id: string, m: MachineId = 'local'): Promise<'present' | 'expired'> {
+  return isKept(`/api/pictures/${encodeURIComponent(id)}`, m)
+}
+
+/** The path of a picture the user sent (PRD-51), for `machinePath`. */
+export const sentPicturePath = (id: string) => `/api/attachments/${encodeURIComponent(id)}`
+
+/** As `getPicture`, for a picture the user sent. */
+export async function getSentPicture(
+  id: string,
+  m: MachineId = 'local',
+): Promise<'present' | 'expired'> {
+  return isKept(sentPicturePath(id), m)
+}
+
+async function isKept(path: string, m: MachineId): Promise<'present' | 'expired'> {
   try {
-    await request('GET', `/api/pictures/${encodeURIComponent(id)}`, undefined, TIMEOUT_MS, {
-      quiet: true,
-      machine: m,
-    })
+    await request('GET', path, undefined, TIMEOUT_MS, { quiet: true, machine: m })
     return 'present'
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) return 'expired'

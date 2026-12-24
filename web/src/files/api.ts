@@ -188,10 +188,14 @@ export const noAnswer = (m: MachineId) =>
     ? new Unreachable()
     : new ApiError(0, 'MACHINE_UNREACHABLE', texts.machineUnreachable)
 
-/** PUTs `text`, too large for `fetch`, to `path` of machine `m`; fails as a quiet `request`. */
-export async function putLarge(m: MachineId, path: string, text: string): Promise<unknown> {
+/** PUTs `body`, too large for `fetch`, to `path` of machine `m`; fails as a quiet `request`. */
+export async function putLarge(
+  m: MachineId,
+  path: string,
+  body: Blob | string,
+): Promise<unknown> {
   try {
-    return await putByXhr(m, path, text, { idleMs: IDLE_MS, proxied: true }).done
+    return await putByXhr(m, path, body, { idleMs: IDLE_MS, proxied: true }).done
   } catch (e) {
     if (e instanceof NoAnswer) throw noAnswer(m)
     // An answer without the core's words: cut on its way, or not the core's.

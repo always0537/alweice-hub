@@ -63,6 +63,7 @@ import {
 import { lockState } from './lock'
 import { machineReady, machinesState, resetMachines, setUpdateInfo } from './machines'
 import { sessionPath } from './paths'
+import { clearPendingPictures } from './pendingPictures'
 import { resetResumes } from './resume'
 import { session } from './session'
 import { showToast } from './toast'
@@ -356,6 +357,7 @@ export function resetSessions(): void {
   resetMachines()
   resetConversationCache()
   resetResumes()
+  clearPendingPictures()
   resetCommands()
   resetUsage()
   resetWatches()

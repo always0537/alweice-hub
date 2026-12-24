@@ -32,6 +32,10 @@
 // What is typed is kept per conversation (`draft.ts`, PRD-37): as it is typed, on leaving the
 // conversation and as the page goes away; it comes back when the conversation opens again, taking
 // the focus on a wide screen only.
+// The pictures of the message being written (PRD-51) are kept per conversation too, in memory only
+// (`pendingPictures.ts`). They are sent with the text, or alone; not with a command, and not while
+// one is still uploaded or could not be: a message never goes without a picture it shows. Files can
+// be dropped anywhere on the conversation.
 // A conversation of another machine (PRD-33, `/m/<machine>/sessions/<id>`) is read from and
 // acted on through that machine. While the core cannot reach the machine, or its Hub's API
 // differs from this one's, the conversation is read-only: what the cache holds stays, a line
@@ -87,6 +91,15 @@ import {
 } from '../../events'
 import { conversationPathsKey } from '../../files/pathLinks'
 import { machineOf, machinesState } from '../../machines'
+import {
+  addPictures,
+  MAX_PICTURES,
+  pendingPictures,
+  picturesGone,
+  removePictures,
+  retryPicture,
+  takesPictures,
+} from '../../pendingPictures'
 import { resumeState, startResume } from '../../resume'
 import { isRunning } from '../../update'
 import { session } from '../../session'
@@ -193,6 +206,7 @@ const stopMachineResync = onMachineResync((m) => {
 function resetPage() {
   text.value = ''
   sendError.value = ''
+  leftOut.value = false
   switchError.value = ''
   endError.value = ''
   sendNowError.value = null
@@ -303,7 +317,58 @@ const { commands, load } = useCommands(() => machine.value)
 // While a turn runs a message is still sent, and the agent reads it after the step it is at: on a
 // computer with Enter (there is no Send button then), on a phone or tablet with the Send button
 // beside Stop.
-const canSend = computed(() => !sending.value && text.value.trim() !== '')
+const canSend = computed(
+  () =>
+    !sending.value &&
+    (text.value.trim() !== '' || pictures.value.length > 0) &&
+    pictures.value.every((p) => p.state === 'ready'),
+)
+
+const pictures = computed(() => pendingPictures(shownKey.value))
+const picturesTaken = computed(
+  () => view.value !== null && live.value && !readOnly.value && takesPictures(machine.value),
+)
+/** Some were left out as they were added last. */
+const leftOut = ref(false)
+
+function addFiles(files: File[]) {
+  leftOut.value = addPictures(shownKey.value, machine.value, files)
+}
+
+watch(
+  () => pictures.value.length,
+  (count) => {
+    if (count < MAX_PICTURES) leftOut.value = false
+    if (count === 0 && sendError.value === texts.removePicturesFirst) sendError.value = ''
+  },
+)
+
+/** Files are dragged over the conversation, which takes them. */
+const dropping = ref(false)
+
+// A tab and a row of the file lists carry no files, so they go on to what takes those.
+const takesDrag = (e: DragEvent) =>
+  picturesTaken.value && (e.dataTransfer?.types.includes('Files') ?? false)
+
+function onDragOver(e: DragEvent) {
+  if (!takesDrag(e)) return
+  e.preventDefault()
+  e.dataTransfer!.dropEffect = 'copy'
+  dropping.value = true
+}
+
+function onDragLeave(e: DragEvent) {
+  const to = e.relatedTarget
+  if (!(to instanceof Node && root.value?.contains(to))) dropping.value = false
+}
+
+function onDrop(e: DragEvent) {
+  dropping.value = false
+  if (!takesDrag(e)) return
+  e.preventDefault()
+  addFiles([...e.dataTransfer!.files])
+  if (!touchPrimary()) composer.value?.focus()
+}
 
 // The messages this window sent that are not read yet, as `<conversation>/<queue id>`: only here
 // does it show why the agent refused one later.
@@ -333,7 +398,9 @@ function showRefusal(conversation: string, reason: string | undefined) {
 
 async function send() {
   // One the web app runs is never sent: the list it opens is what carries it out.
-  if (!canSend.value || parseWebCommand(text.value, commands.value)) return
+  if (!canSend.value) return
+  const added = [...pictures.value]
+  if (added.length === 0 && parseWebCommand(text.value, commands.value)) return
   resumedNotice.value = null
   const sessionId = id.value
   const m = machine.value
@@ -341,25 +408,35 @@ async function send() {
   sending.value = true
   sendError.value = ''
   const typed = text.value
+  let sent = added
   try {
     // Only text starting with `/` can be a command: anything else goes at once, list or not.
     // Without the list (not read yet, or the read failed) it is read first; failing, nothing is
     // sent, so a command is never sent as a message.
     const list = typed.startsWith('/') ? (commands.value ?? (await load())) : null
-    if (parseWebCommand(typed, list)) return
     const command = parseCommand(typed, list)
+    if (command && added.length > 0) {
+      if (at === shownKey.value) sendError.value = texts.removePicturesFirst
+      return
+    }
+    if (parseWebCommand(typed, list)) return
     // A message is sent as it was typed.
     if (command) {
       await sendCommand(sessionId, command, m)
     } else {
-      const key = `${at}/${await sendPrompt(sessionId, typed, m)}`
+      // Without those taken off while the list was read; the core refuses the same one twice.
+      sent = added.filter((p) => pendingPictures(at).includes(p))
+      const ids = [...new Set(sent.map((p) => p.id!))]
+      const key = `${at}/${await sendPrompt(sessionId, typed, m, ids)}`
       if (refusedEarly.has(key)) showRefusal(at, refusedEarly.get(key))
       else sentHere.add(key)
     }
     clearDraft(at)
+    removePictures(at, sent)
     if (at === shownKey.value) text.value = ''
   } catch (e) {
-    // What was typed stays.
+    // What was typed stays, and so do the pictures.
+    if (e instanceof ApiError && e.code === 'PICTURE_GONE') picturesGone(sent)
     if (e instanceof ApiError && at === shownKey.value) sendError.value = e.message
   } finally {
     sending.value = false
@@ -377,6 +454,11 @@ const earlier = useEarlier({
   writable: computed(() => view.value !== null && live.value && !readOnly.value),
   error: sendError,
 })
+
+function pickEarlier(id: string) {
+  if (pictures.value.length > 0) sendError.value = texts.removePicturesFirst
+  else void earlier.pick(id)
+}
 
 /** The command list's entry of a queued command; `null` for a prompt or a command it lacks. */
 function specOf(q: QueuedPrompt): CommandSpec | null {
@@ -1064,9 +1146,20 @@ const notice = 'self-center text-center text-[13px] text-faint'
   <section
     v-if="current"
     ref="root"
-    class="flex min-h-0 min-w-0 flex-1 flex-col"
+    class="relative flex min-h-0 min-w-0 flex-1 flex-col"
     data-test="conversation"
+    @dragover="onDragOver"
+    @dragleave="onDragLeave"
+    @drop="onDrop"
   >
+    <!-- Over the whole conversation: a frame in it would keep the drag to itself. -->
+    <div
+      v-if="dropping"
+      class="absolute inset-2 z-20 grid place-items-center rounded-xl border-2 border-dashed border-accent bg-accent-tint text-[15px] font-medium text-fg"
+      data-test="drop-pictures"
+    >
+      {{ texts.dropPictures }}
+    </div>
     <div class="relative flex min-h-0 flex-1">
       <div
         ref="scroller"
@@ -1116,6 +1209,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
                 v-for="q in view.queued"
                 :key="q.queueId"
                 :text="q.text"
+                :pictures="q.pictures"
                 :spec="specOf(q)"
                 :agent-name="current.agentName"
                 :deferred="q.deferred"
@@ -1216,11 +1310,17 @@ const notice = 'self-center text-center text-[13px] text-faint'
           :sending="sending"
           :commands="commands"
           :earlier="earlier.list.value"
+          :takes-pictures="picturesTaken"
+          :pictures="pictures"
+          :too-many-pictures="leftOut"
           @send="send"
-          @pick-earlier="earlier.pick($event.id)"
+          @pick-earlier="pickEarlier($event.id)"
           @close-earlier="earlier.close()"
           @load-commands="load().catch(() => {})"
           @compact="compact"
+          @add-pictures="addFiles"
+          @remove-picture="removePictures(shownKey, [$event])"
+          @retry-picture="retryPicture(machine, $event)"
           @stop="stop"
           @pick-model="pickModel"
           @pick-mode="pickMode"

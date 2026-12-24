@@ -240,6 +240,27 @@ describe('conversation', () => {
   })
 })
 
+describe('messages with pictures (PRD-51)', () => {
+  const pictures = [`${'a'.repeat(64)}.png`]
+
+  it('keep them when queued, read and dropped', () => {
+    const view = viewOf()
+    for (const queueId of ['p2', 'p3', 'p4']) {
+      applyEvent(view, ev('prompt_queued', { queueId, text: '', pictures }))
+    }
+    expect(view.queued[0]).toEqual({ queueId: 'p2', text: '', pictures })
+    applyEvent(view, ev('user_message', { queueId: 'p2', text: '', pictures }))
+    applyEvent(view, ev('user_message', { queueId: 'p3', text: '', midTurn: true, pictures }))
+    applyEvent(view, ev('prompt_dropped', { queueId: 'p4' }))
+    expect(view.queued).toEqual([])
+    expect(view.items).toEqual([
+      { type: 'user', text: '', pictures },
+      { type: 'user', text: '', midTurn: true, pictures },
+      { type: 'user', text: '', sent: false, pictures },
+    ])
+  })
+})
+
 describe('messages sent while the agent works (PRD-49)', () => {
   it('a message read mid-turn says so', () => {
     const view = viewOf()

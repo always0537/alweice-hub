@@ -20,14 +20,19 @@
 // it. Tab and Shift+Enter are the field's own. While the picked one is being opened the list stays
 // and the field cannot be typed in: it is emptied once that is done, and words typed meanwhile
 // would be lost.
+// Pictures (PRD-51) are pasted into the field or chosen with the button; the view keeps them and
+// takes those dropped. Pasting something with text in it (a part of a Word document comes with a
+// picture of it) pastes the text, as always.
 import { computed, nextTick, ref, useId, useTemplateRef, watch } from 'vue'
 import type { Choice, CommandSpec, ContextUsage } from '../../api'
 import { parseWebCommand } from '../../commands'
 import type { EarlierList, EarlierRow } from '../../earlier'
+import type { PendingPicture } from '../../pendingPictures'
 import { texts } from '../../texts'
 import { touchPrimary } from '../../touch'
 import Icon from '../ui/Icon.vue'
 import Select from '../ui/Select.vue'
+import ComposerPictures from './ComposerPictures.vue'
 import ContextMeter from './ContextMeter.vue'
 import EarlierMenu from './EarlierMenu.vue'
 import SlashMenu from './SlashMenu.vue'
@@ -53,6 +58,12 @@ const props = defineProps<{
   commands: CommandSpec[] | null
   // The list of earlier conversations; missing or `null` while closed.
   earlier?: EarlierList | null
+  // Whether pictures can be added.
+  takesPictures?: boolean
+  // Those added and not sent yet.
+  pictures?: readonly PendingPicture[]
+  // More were added than a message can have.
+  tooManyPictures?: boolean
 }>()
 const text = defineModel<string>({ required: true })
 const emit = defineEmits<{
@@ -65,6 +76,9 @@ const emit = defineEmits<{
   loadCommands: []
   pickEarlier: [row: EarlierRow]
   closeEarlier: []
+  addPictures: [files: File[]]
+  removePicture: [picture: PendingPicture]
+  retryPicture: [picture: PendingPicture]
 }>()
 
 // A chip only shows once the agent has said what is in use: a guess would show the wrong
@@ -230,6 +244,28 @@ function onKey(e: KeyboardEvent) {
   emit('send')
 }
 
+function onPaste(e: ClipboardEvent) {
+  const data = e.clipboardData
+  if (!props.takesPictures || !data || data.getData('text/plain') !== '') return
+  const pictures = [...data.files].filter((f) => f.type.startsWith('image/'))
+  if (pictures.length === 0) return
+  e.preventDefault()
+  emit('addPictures', pictures)
+}
+
+const pictureInput = useTemplateRef<HTMLInputElement>('pictureInput')
+const pictureButton = useTemplateRef<HTMLButtonElement>('pictureButton')
+
+function onChosen() {
+  const input = pictureInput.value!
+  const files = [...(input.files ?? [])]
+  // Emptied so choosing the same files again is a change too.
+  input.value = ''
+  if (files.length === 0) return
+  emit('addPictures', files)
+  if (!onTouch) field.value?.focus()
+}
+
 const round =
   'inline-grid size-8 shrink-0 place-items-center rounded-full bg-fg text-bg transition-colors duration-100 enabled:hover:opacity-85 disabled:opacity-40'
 const errorText = 'text-[13px] text-error'
@@ -261,6 +297,12 @@ const plain =
         :option-id="earlierOptionId"
         @pick="pickEarlier"
       />
+      <ComposerPictures
+        :pictures="pictures ?? []"
+        @remove="emit('removePicture', $event)"
+        @retry="emit('retryPicture', $event)"
+        @emptied="pictureButton?.focus()"
+      />
       <textarea
         ref="field"
         v-model="text"
@@ -276,36 +318,64 @@ const plain =
         class="scroll-thin block max-h-[220px] min-h-14 w-full resize-none overflow-y-auto rounded-t-xl bg-transparent px-4 pt-3 pb-1 text-[14px] leading-[1.6] text-fg outline-none placeholder:text-faint"
         data-test="chat-input"
         @keydown="onKey"
+        @paste="onPaste"
         @input="readCaret"
         @keyup="readCaret"
         @click="readCaret"
         @select="readCaret"
       />
-      <div class="flex min-w-0 items-center gap-1 px-2 pt-1 pb-2">
-        <span :id="`${modelId}-label`" class="sr-only">{{ texts.modelLabel }}</span>
-        <span :id="`${modeId}-label`" class="sr-only">{{ texts.permissionMode }}</span>
-        <span v-if="modelOptions.length > 0" class="min-w-0" data-test="model-menu">
-          <Select
-            :id="modelId"
-            variant="chip"
-            :model-value="model ?? ''"
-            :options="modelOptions"
-            :labelledby="`${modelId}-label`"
-            @update:model-value="emit('pickModel', $event)"
-          />
-        </span>
-        <span v-if="modeOptions.length > 0" class="min-w-0" data-test="mode-menu">
-          <Select
-            :id="modeId"
-            variant="chip"
-            icon="shield"
-            :model-value="mode ?? ''"
-            :options="modeOptions"
-            :labelledby="`${modeId}-label`"
-            @update:model-value="emit('pickMode', $event)"
-          />
-        </span>
-        <slot name="more" />
+      <!-- Too narrow for both, the buttons on the right go on a line of their own. -->
+      <div class="flex min-w-0 flex-wrap items-center gap-1 px-2 pt-1 pb-2">
+        <div class="flex min-w-0 flex-[1_1_150px] items-center gap-1">
+          <template v-if="takesPictures">
+            <input
+              ref="pictureInput"
+              type="file"
+              accept="image/*"
+              multiple
+              class="hidden"
+              tabindex="-1"
+              aria-hidden="true"
+              data-test="picture-input"
+              @change="onChosen"
+            />
+            <button
+              ref="pictureButton"
+              type="button"
+              :class="plain"
+              :aria-label="texts.addPictures"
+              :data-tip="texts.addPictures"
+              data-test="add-pictures"
+              @click="pictureInput?.click()"
+            >
+              <Icon name="picture" :size="15" />
+            </button>
+          </template>
+          <span :id="`${modelId}-label`" class="sr-only">{{ texts.modelLabel }}</span>
+          <span :id="`${modeId}-label`" class="sr-only">{{ texts.permissionMode }}</span>
+          <span v-if="modelOptions.length > 0" class="min-w-0" data-test="model-menu">
+            <Select
+              :id="modelId"
+              variant="chip"
+              :model-value="model ?? ''"
+              :options="modelOptions"
+              :labelledby="`${modelId}-label`"
+              @update:model-value="emit('pickModel', $event)"
+            />
+          </span>
+          <span v-if="modeOptions.length > 0" class="min-w-0" data-test="mode-menu">
+            <Select
+              :id="modeId"
+              variant="chip"
+              icon="shield"
+              :model-value="mode ?? ''"
+              :options="modeOptions"
+              :labelledby="`${modeId}-label`"
+              @update:model-value="emit('pickMode', $event)"
+            />
+          </span>
+          <slot name="more" />
+        </div>
         <div class="ml-auto flex shrink-0 items-center gap-2">
           <ContextMeter v-if="usage" :usage="usage" />
           <button
@@ -352,6 +422,14 @@ const plain =
     </div>
     <p v-if="switchError" :class="[errorText, 'mt-1.5']" role="alert" data-test="switch-error">
       {{ switchError }}
+    </p>
+    <p
+      v-if="tooManyPictures"
+      :class="[errorText, 'mt-1.5']"
+      role="alert"
+      data-test="too-many-pictures"
+    >
+      {{ texts.tooManyPictures }}
     </p>
     <p v-if="sendError" :class="[errorText, 'mt-1.5']" role="alert" data-test="send-error">
       {{ sendError }}

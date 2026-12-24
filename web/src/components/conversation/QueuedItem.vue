@@ -14,9 +14,12 @@ import { computed } from 'vue'
 import type { CommandSpec } from '../../api'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
+import SentPictures from './SentPictures.vue'
 
 const props = defineProps<{
   text: string
+  /** The ids of the pictures sent with it (PRD-51). */
+  pictures?: string[]
   spec: CommandSpec | null
   agentName: string
   deferred?: boolean
@@ -49,7 +52,8 @@ const cancelLabel = computed(() => (props.spec ? texts.cancelQueued(props.spec.n
 <template>
   <li data-item="queued" data-test="item" class="flex min-w-0 flex-col">
     <div class="my-1 flex max-w-[80%] flex-col items-end gap-1 self-end part-narrow:max-w-[92%]">
-      <div class="flex min-w-0 items-center gap-1.5">
+      <SentPictures v-if="pictures?.length" :ids="pictures" />
+      <div v-if="shown !== '' || !pictures?.length" class="flex min-w-0 items-center gap-1.5">
         <!-- No whitespace around the text: pre-wrap would show it -->
         <p
           class="min-w-0 rounded-xl border border-dashed border-line-strong bg-surface px-3.5 py-2.5 text-[14px] leading-[1.6] break-words whitespace-pre-wrap text-fg-2"

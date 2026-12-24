@@ -128,7 +128,7 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
         view.queued.push(
           d.command
             ? { queueId: d.queueId, text: d.text, command: { name: d.command.name } }
-            : { queueId: d.queueId, text: d.text },
+            : { queueId: d.queueId, text: d.text, ...picturesOf(d) },
         )
       }
       break
@@ -136,8 +136,8 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
       view.queued = view.queued.filter((q) => q.queueId !== d.queueId)
       items.push(
         d.midTurn
-          ? { type: 'user', text: d.text, midTurn: true }
-          : { type: 'user', text: d.text },
+          ? { type: 'user', text: d.text, midTurn: true, ...picturesOf(d) }
+          : { type: 'user', text: d.text, ...picturesOf(d) },
       )
       break
     case 'session.prompt_deferred': {
@@ -154,7 +154,7 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
       view.queued = view.queued.filter((q) => q !== queued)
       // A dropped command just goes away (PRD-21); only a message is marked "Not sent".
       if (queued.command) break
-      items.push({ type: 'user', text: queued.text, sent: false })
+      items.push({ type: 'user', text: queued.text, sent: false, ...picturesOf(queued) })
       break
     }
     case 'session.model_changed':
@@ -208,6 +208,11 @@ export function compactionBusy(view: ItemsView): boolean {
     view.queued.some((q) => q.command?.name === 'compact') ||
     view.items.some((i) => i.type === 'compaction' && i.trigger === 'manual' && i.state === 'pending')
   )
+}
+
+/** The `pictures` of a prompt, for the entry made of it: no such key when it has none (PRD-51). */
+function picturesOf(prompt: { pictures?: string[] }): { pictures?: string[] } {
+  return prompt.pictures?.length ? { pictures: prompt.pictures } : {}
 }
 
 /** Marks every compaction still pending as failed. */
