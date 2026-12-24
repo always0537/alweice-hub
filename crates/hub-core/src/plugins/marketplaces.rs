@@ -241,13 +241,18 @@ pub(super) async fn refresh(run: &Run, id: &str) -> Result<(), Failure> {
         let _shelf = shelf;
         swap(&new, &current, &old, || {
             db.call_blocking(|c| {
-                c.execute(
+                let tx = c.transaction()?;
+                tx.execute(
                     "UPDATE plugin_marketplaces SET commit_id = ?2, refreshed_at = ?3
                      WHERE id = ?1",
                     params![id, commit, now],
-                )
+                )?;
+                // Also at the same commit: the repositories its plugins are kept in can have
+                // changed.
+                tx.execute("DELETE FROM plugin_checks WHERE marketplace_id = ?1", [&id])?;
+                tx.commit()
             })
-            .map(|_| changed.store(true, Ordering::SeqCst))
+            .map(|()| changed.store(true, Ordering::SeqCst))
         })
     });
     swapped.await?.map_err(|e| inner.internal(e))

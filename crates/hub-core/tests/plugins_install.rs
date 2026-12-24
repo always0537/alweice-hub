@@ -571,20 +571,52 @@ fn a_download_that_takes_too_long_leaves_nothing() {
 #[test]
 fn a_refresh_forgets_what_was_found() {
     let files = [("skills/a/SKILL.md", SKILL), ("agents/x.md", "x")];
-    let (c, cookie, _, market, [repo, _]) = core_with_far(&files);
-    let id = started(&install(&c, &cookie, &market, "far"));
-    assert!(ended(&c, &cookie, &id).is_some());
+    let (c, cookie, _, market, [repo, far]) = core_with_far(&files);
     let state = || row(&list(&c, &cookie), "far")["install"].clone();
-    assert_eq!(state(), "extras");
-    // The same commit again, and then a new one.
-    for (change, expected) in [(false, "extras"), (true, "unchecked")] {
-        if change {
-            repo.commit(&[("README.md", "x")]);
-        }
+    let install_far = || {
+        let id = started(&install(&c, &cookie, &market, "far"));
+        ended(&c, &cookie, &id)
+    };
+    let refresh = || {
         let id = started(&refresh(&c, &cookie, &market));
-        assert_eq!(ended(&c, &cookie, &id), None);
-        assert_eq!(state(), expected);
+        ended(&c, &cookie, &id)
+    };
+    assert_eq!(install_far().unwrap()["error"]["code"], "CANT_INSTALL");
+    assert_eq!(state(), "extras");
+    // A new commit of the marketplace.
+    repo.commit(&[("README.md", "x")]);
+    assert_eq!(refresh(), None);
+    assert_eq!(state(), "unchecked");
+    assert_eq!(install_far().unwrap()["error"]["code"], "CANT_INSTALL");
+
+    // The plugin is put right where it is kept; the marketplace has nothing new.
+    fs::remove_dir_all(far.dir.join("agents")).unwrap();
+    far.commit(&[]);
+    let away = repo.dir.with_extension("away");
+    fs::rename(&repo.dir, &away).unwrap();
+    assert_eq!(refresh().unwrap()["error"]["code"], "DOWNLOAD_FAILED");
+    assert_eq!(state(), "extras");
+    let r = install(&c, &cookie, &market, "far");
+    assert_error(&r, 409, "CANT_INSTALL");
+    fs::rename(&away, &repo.dir).unwrap();
+    let commit = marketplaces(&c)[0]["commit"].clone();
+    assert_eq!(refresh(), None);
+    assert_eq!(marketplaces(&c)[0]["commit"], commit);
+    assert_eq!(state(), "unchecked");
+    assert_eq!(install_far(), None);
+    let installed = row(&list(&c, &cookie), "far");
+    assert_eq!(installed["installed"], true);
+    assert_eq!(installed["install"], "yes");
+
+    // What is installed stays as it is.
+    assert_eq!(refresh(), None);
+    let listed = list(&c, &cookie);
+    let now = row(&listed, "far");
+    assert_eq!(now["install"], "unchecked");
+    for field in ["installed", "version", "skills", "mcpServers", "agents"] {
+        assert_eq!(now[field], installed[field], "{field}");
     }
+    assert_eq!(states(&listed, "far"), ["on"]);
 }
 
 #[test]
