@@ -879,7 +879,8 @@ fn a_connected_machine_lists_the_features_of_its_core() {
             "files-manage",
             "files-transfer",
             "files-edit",
-            "send-pictures"
+            "send-pictures",
+            "plugins"
         ])
     );
 }

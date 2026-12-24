@@ -585,7 +585,7 @@ pub struct AppState {
     pub(crate) files: Files,
     /// The sign-ins to the agents' accounts (PRD-45).
     pub(crate) sign_ins: SignIns,
-    /// The plugin marketplaces and the jobs that change them (PRD-53).
+    /// The plugin marketplaces, the installed plugins and the jobs that change them (PRD-53).
     pub(crate) plugins: Plugins,
 }
 

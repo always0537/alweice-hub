@@ -166,6 +166,9 @@ fn another_machines_plugins() {
         ("POST", "/api/plugins/marketplaces", Some("{}")),
         ("POST", "/api/plugins/marketplaces/x/refresh", Some("{}")),
         ("DELETE", "/api/plugins/marketplaces/x", None),
+        ("POST", INSTALLED, Some("{}")),
+        ("PUT", "/api/plugins/installed/x/agents/x", Some("{}")),
+        ("DELETE", "/api/plugins/installed/x", None),
     ] {
         let send = |auth: &[(&str, &str)]| {
             let mut headers = auth.to_vec();
@@ -201,7 +204,7 @@ fn another_machines_plugins() {
         .iter()
         .filter(|s| s.path.contains("lugins"))
         .count();
-    assert_eq!(asked, 5);
+    assert_eq!(asked, 8);
 }
 
 #[test]

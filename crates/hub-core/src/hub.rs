@@ -31,13 +31,15 @@ pub const UPDATE_PATH: &str = "/api/hub/update";
 /// its version number. `files`: reading files (PRD-37); `files-manage`: changing them (PRD-38);
 /// `files-transfer`: the endpoints of a transfer between machines, both ends (PRD-39);
 /// `files-edit`: reading a text file to edit it and saving the edits (PRD-40); `send-pictures`:
-/// pictures sent with a message to an agent (PRD-51).
+/// pictures sent with a message to an agent (PRD-51); `plugins`: plugin marketplaces, and
+/// installing their plugins in the agents (PRD-53).
 pub const FEATURES: &[&str] = &[
     "files",
     "files-manage",
     "files-transfer",
     "files-edit",
     "send-pictures",
+    "plugins",
 ];
 
 /// `{"api":1,"version":"0.3.0","pid":1234,"os":"linux","features":["files"]}`, with a sign-in
