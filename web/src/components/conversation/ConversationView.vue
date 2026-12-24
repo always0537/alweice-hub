@@ -25,6 +25,9 @@
 // the Hub's commands (by the core's list, `commands.ts`) goes to the core as that command, unless the
 // web app runs it itself (`/resume`, which offers the earlier conversations, PRD-48), anything
 // else as a message; a queued command shows as the list says, with a button that cancels it.
+// A message sent while the agent works shows as queued until the agent reads it, then stays in the
+// turn running (PRD-49). Why the agent refused one afterwards shows under the field, only in the
+// window that sent it.
 // What is typed is kept per conversation (`draft.ts`, PRD-37): as it is typed, on leaving the
 // conversation and as the page goes away; it comes back when the conversation opens again, taking
 // the focus on a wide screen only.
@@ -73,7 +76,13 @@ import {
 } from '../../conversations'
 import { compactionBusy } from '../../conversation'
 import { clearDraft, DRAFT_SAVE_MS, loadDraft, saveDraft } from '../../draft'
-import { eventsState, onMachineResync, onResync, onSessionEvent } from '../../events'
+import {
+  eventsState,
+  onMachineResync,
+  onResync,
+  onSessionEvent,
+  type SessionEvent,
+} from '../../events'
 import { conversationPathsKey } from '../../files/pathLinks'
 import { machineOf, machinesState } from '../../machines'
 import { resumeState, startResume } from '../../resume'
@@ -168,6 +177,7 @@ const stopEvents = onSessionEvent((e) => {
   if (e.machine === machine.value && e.session === id.value && e.type === 'session.turn_ended') {
     stopDone()
   }
+  followSent(e)
 })
 const stopResync = onResync(() => {
   if (machine.value === 'local') resumedNotice.value = null
@@ -285,9 +295,36 @@ const sending = ref(false)
 const sendError = ref('')
 // The Hub's commands, as the core lists them (PRD-21).
 const { commands, load } = useCommands(() => machine.value)
-// While a turn runs a message is still sent, and the core queues it: on a computer with Enter
-// (there is no Send button then), on a phone or tablet with the Send button beside Stop.
+// While a turn runs a message is still sent, and the agent reads it after the step it is at: on a
+// computer with Enter (there is no Send button then), on a phone or tablet with the Send button
+// beside Stop.
 const canSend = computed(() => !sending.value && text.value.trim() !== '')
+
+// The messages this window sent that are not read yet, as `<conversation>/<queue id>`: only here
+// does it show why the agent refused one later.
+const sentHere = new Set<string>()
+// The refusals of messages not known as this window's, kept while one is being sent: the event can
+// come before the answer that gives the message's queue id.
+const refusedEarly = new Map<string, string>()
+
+function followSent(e: SessionEvent) {
+  const conversation = `${e.machine}/${e.session}`
+  const key = `${conversation}/${e.data?.queueId}`
+  if (e.type === 'session.user_message') {
+    sentHere.delete(key)
+  } else if (e.type === 'session.prompt_dropped') {
+    const reason: string | undefined = e.data.reason
+    if (sentHere.delete(key)) showRefusal(conversation, reason)
+    else if (sending.value && reason) refusedEarly.set(key, reason)
+  } else if (e.type === 'session.updated' && e.data.state === 'ended') {
+    // Resumed, its queue ids start over.
+    for (const sent of sentHere) if (sent.startsWith(`${conversation}/`)) sentHere.delete(sent)
+  }
+}
+
+function showRefusal(conversation: string, reason: string | undefined) {
+  if (reason && conversation === shownKey.value) sendError.value = reason
+}
 
 async function send() {
   // One the web app runs is never sent: the list it opens is what carries it out.
@@ -307,8 +344,13 @@ async function send() {
     if (parseWebCommand(typed, list)) return
     const command = parseCommand(typed, list)
     // A message is sent as it was typed.
-    if (command) await sendCommand(sessionId, command, m)
-    else await sendPrompt(sessionId, typed, m)
+    if (command) {
+      await sendCommand(sessionId, command, m)
+    } else {
+      const key = `${at}/${await sendPrompt(sessionId, typed, m)}`
+      if (refusedEarly.has(key)) showRefusal(at, refusedEarly.get(key))
+      else sentHere.add(key)
+    }
     clearDraft(at)
     if (at === shownKey.value) text.value = ''
   } catch (e) {
@@ -316,6 +358,7 @@ async function send() {
     if (e instanceof ApiError && at === shownKey.value) sendError.value = e.message
   } finally {
     sending.value = false
+    refusedEarly.clear()
   }
 }
 
@@ -1001,6 +1044,8 @@ const notice = 'self-center text-center text-[13px] text-faint'
                 :key="q.queueId"
                 :text="q.text"
                 :spec="specOf(q)"
+                :agent-name="current.agentName"
+                :deferred="q.deferred"
                 @cancel="cancel(q)"
               />
               <li

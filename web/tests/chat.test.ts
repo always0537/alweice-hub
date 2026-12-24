@@ -263,6 +263,79 @@ describe('a live session', () => {
     expect(shown()).toEqual(['user:lost:Not sent', 'user:fine', 'user:later', 'user:more:Not sent'])
   })
 
+  describe('a message the agent refuses after it was sent (PRD-49)', () => {
+    const sendError = () => wrapper.find('[data-test=send-error]')
+    async function enter(text: string) {
+      const input = wrapper.find('[data-test=chat-input]')
+      await input.setValue(text)
+      await input.trigger('keydown', { key: 'Enter' })
+      await settle()
+    }
+
+    it('says why under the field: after the answer', async () => {
+      answer('POST /api/sessions/S1/prompts', { status: 202, body: { queueId: 'p3' } })
+      await openLive(liveView({ turnRunning: true }))
+      await enter('plan B')
+      await send(ev(6, 'prompt_queued', { queueId: 'p3', text: 'plan B' }))
+      expect(sendError().exists()).toBe(false)
+      await send(ev(7, 'prompt_dropped', { queueId: 'p3', reason: 'Too long' }))
+      expect(shown()).toEqual(['user:plan B:Not sent'])
+      expect(sendError().text()).toBe('Too long')
+    })
+
+    it('says why under the field: before the answer', async () => {
+      const sent = later()
+      answer('POST /api/sessions/S1/prompts', sent.reply)
+      await openLive(liveView({ turnRunning: true }))
+      await enter('plan B')
+      await send(
+        ev(6, 'prompt_queued', { queueId: 'p3', text: 'plan B' }),
+        ev(7, 'prompt_dropped', { queueId: 'p3', reason: 'Too long' }),
+      )
+      expect(sendError().exists()).toBe(false)
+      sent.give({ status: 202, body: { queueId: 'p3' } })
+      await settle()
+      expect(shown()).toEqual(['user:plan B:Not sent'])
+      expect(sendError().text()).toBe('Too long')
+    })
+
+    it("says nothing for another window's, or without a reason", async () => {
+      const sent = later()
+      answer('POST /api/sessions/S1/prompts', sent.reply)
+      await openLive(
+        liveView({ turnRunning: true, queued: [{ queueId: 'p2', text: 'theirs' }] }),
+      )
+      // Theirs is refused while this window sends its own.
+      await enter('mine')
+      await send(
+        ev(6, 'prompt_queued', { queueId: 'p3', text: 'mine' }),
+        ev(7, 'prompt_dropped', { queueId: 'p2', reason: 'Too long' }),
+      )
+      sent.give({ status: 202, body: { queueId: 'p3' } })
+      await settle()
+      expect(sendError().exists()).toBe(false)
+      await send(ev(8, 'prompt_dropped', { queueId: 'p3' }))
+      expect(shown()).toEqual(['user:theirs:Not sent', 'user:mine:Not sent'])
+      expect(sendError().exists()).toBe(false)
+    })
+
+    it('is not shown in another conversation', async () => {
+      answer('POST /api/sessions/S1/prompts', { status: 202, body: { queueId: 'p3' } })
+      await openLive(liveView({ turnRunning: true }))
+      await enter('plan B')
+      answer('GET /api/sessions/S2/items', {
+        status: 200,
+        body: { ...liveView(), session: sessionOf('S2', { state: 'running' }) },
+      })
+      await send(ev(6, 'updated', sessionOf('S2', { state: 'running' }), 'S2'))
+      await router.push('/sessions/S2')
+      await settle()
+      expect(wrapper.find('[data-test=chat-input]').exists()).toBe(true)
+      await send(ev(7, 'prompt_dropped', { queueId: 'p3', reason: 'Too long' }))
+      expect(sendError().exists()).toBe(false)
+    })
+  })
+
   describe('with fake timers', () => {
     afterEach(() => {
       vi.useRealTimers()

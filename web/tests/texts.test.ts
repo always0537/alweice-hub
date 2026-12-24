@@ -164,7 +164,7 @@ describe('texts', () => {
       noContent: 'This conversation has no content.',
       conversationUnavailable: "This conversation's history is no longer available.",
       messagePlaceholder: 'Type a message',
-      messagePlaceholderBusy: 'The agent is still working; a message sent now is queued',
+      messagePlaceholderBusy: 'The agent is still working; it reads your message after this step',
       messageHint: 'Enter to send, Shift + Enter for a new line',
       searchConversations: 'Search title, folder, agent',
       clearSearch: 'Clear search',

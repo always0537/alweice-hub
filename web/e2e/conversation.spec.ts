@@ -176,14 +176,14 @@ test('one Send or Stop, and queued while the agent works', async ({ page }) => {
   await expect(page.getByTestId('send')).toHaveCount(0)
   await expect(input).toHaveAttribute(
     'placeholder',
-    'The agent is still working; a message sent now is queued',
+    'The agent is still working; it reads your message after this step',
   )
   await expect(page.getByTestId('working')).toHaveText('Working…')
   await expect(page.getByTestId('chat-hint')).toHaveText(
     'Enter to send, Shift + Enter for a new line',
   )
 
-  // Enter sends; the core queues it.
+  // Enter sends all the same.
   await say(page, 'And then this')
   const queued = contentOf(page).locator('[data-item=queued]')
   await expect(queued.getByTestId('item-text')).toHaveText('And then this')

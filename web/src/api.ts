@@ -768,8 +768,11 @@ export interface ToolItem {
 
 /** One entry of a conversation. */
 export type Item =
-  /** `sent: false` when the prompt never reached the agent. */
-  | { type: 'user'; text: string; sent?: boolean }
+  /**
+   * `sent: false` when the prompt never reached the agent; `midTurn: true` when the agent read it
+   * while it worked, in the turn already running (PRD-49).
+   */
+  | { type: 'user'; text: string; sent?: boolean; midTurn?: boolean }
   | { type: 'assistant'; text: string; messageId?: string }
   /** The agent's thinking, the pieces in a row joined; only a live conversation has it. */
   | { type: 'thinking'; text: string; messageId?: string }
@@ -816,12 +819,14 @@ export interface Request {
 /** The answer to a request: one option, or the options picked per question id. */
 export type Answer = { optionId: string } | { answers: Record<string, string[]> }
 
-/** A prompt waiting for the turn before it to end. */
+/** A prompt the agent has not read yet, or a Hub command waiting for the turn before it to end. */
 export interface QueuedPrompt {
   queueId: string
   text: string
   /** Only for a Hub command (PRD-21): which one. */
   command?: { name: string }
+  /** The agent reads it only with the next message (PRD-49); missing otherwise. */
+  deferred?: boolean
 }
 
 /**
@@ -852,6 +857,8 @@ export interface ContextUsage {
  * An opened session: its conversation (empty and `unavailable` when it cannot be read), and for
  * a live one what waits and what can be switched. `seq` is the last event the view includes.
  * An ended session has no `pending` or `queued`, and `null` models and modes.
+ * `canSendNow`: the agent can be made to read the queued prompts at once (PRD-49); `sendingNow`:
+ * it is being asked to. Missing is the same as `false`.
  */
 export interface ItemsView {
   items: Item[]
@@ -870,6 +877,8 @@ export interface ItemsView {
    * older core) when it has not reported any yet and for an ended session.
    */
   usage?: ContextUsage | null
+  sendingNow?: boolean
+  canSendNow?: boolean
 }
 
 /** Hub's list, with the `seq` of the last event it includes and the id of the core's run. */
@@ -997,7 +1006,7 @@ export async function createSession(
   return (await res.json()) as Session
 }
 
-/** Sends a prompt (queued while a turn runs); answers its queue id. */
+/** Sends a prompt (while a turn runs the agent reads it after its step); answers its queue id. */
 export async function sendPrompt(id: string, text: string, m: MachineId = 'local'): Promise<string> {
   const res = await request('POST', sessionPath(id, 'prompts'), { text }, TIMEOUT_MS, { machine: m })
   return ((await res.json()) as { queueId: string }).queueId
@@ -1017,7 +1026,7 @@ export async function getCommands(
 }
 
 /**
- * Sends one of the Hub's commands (queued like a prompt while a turn runs); answers its queue id.
+ * Sends one of the Hub's commands (queued while a turn runs, until it ends); answers its queue id.
  * Without `args` the body has no `args` key. A command of the same name already queued or
  * running is refused (409 `COMMAND_PENDING`).
  */

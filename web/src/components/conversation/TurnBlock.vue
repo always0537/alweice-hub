@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // One turn of a conversation, as `layoutTurns` laid it out: the user's message, then everything
-// else in the order it came (text, requests, unsent messages, tool calls alone, groups of tool
-// calls, notices, the answer), then the turn's end slot. Nothing folds when the turn ends
+// else in the order it came (text, requests, mid-turn and unsent messages, tool calls alone, groups
+// of tool calls, notices, the answer), then the turn's end slot. Nothing folds when the turn ends
 // (PRD-18 decision 1); only consecutive tool calls fold, into a group.
 //
 // Which groups are open is the conversation view's, which keeps it across re-reads and switches:

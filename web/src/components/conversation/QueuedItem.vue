@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// A prompt waiting for the turn before it to end: the user's words as typed, marked Queued. A
-// queued Hub command (PRD-21) shows as its command list entry says: its label, followed by its
+// A prompt the agent has not read yet: the user's words as typed, marked Queued, or, when the agent
+// reads it only with the next message (`deferred`, PRD-49), with a line saying so. A
+// queued Hub command, which waits for the turn before it to end (PRD-21) shows as its command list entry says: its label, followed by its
 // arguments when it has any (`Compact`, `Compact: keep x`), with a button that takes it off the
 // queue when it can be cancelled. `spec` is that entry; `null` (a prompt, or a command the list
 // does not have) shows the text as typed. The label and the noun are the core's English data, not
@@ -10,7 +11,12 @@ import type { CommandSpec } from '../../api'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
 
-const props = defineProps<{ text: string; spec: CommandSpec | null }>()
+const props = defineProps<{
+  text: string
+  spec: CommandSpec | null
+  agentName: string
+  deferred?: boolean
+}>()
 const emit = defineEmits<{ cancel: [] }>()
 
 const shown = computed(() => {
@@ -44,7 +50,10 @@ const cancelLabel = computed(() => (props.spec ? texts.cancelQueued(props.spec.n
           <Icon name="close" :size="14" />
         </button>
       </div>
-      <span class="text-[12px] text-faint" data-test="queued">{{ texts.queued }}</span>
+      <span v-if="deferred" class="text-[12px] text-faint" data-test="deferred">{{
+        texts.readWithNext(agentName)
+      }}</span>
+      <span v-else class="text-[12px] text-faint" data-test="queued">{{ texts.queued }}</span>
     </div>
   </li>
 </template>

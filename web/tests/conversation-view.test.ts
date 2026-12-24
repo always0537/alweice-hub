@@ -154,10 +154,12 @@ describe('the conversation area', () => {
     await send(ev(6, 'turn_started'))
     expect(sendBtn().exists()).toBe(false)
     expect(stopBtn().attributes('aria-label')).toBe('Stop')
-    expect(input().attributes('placeholder')).toBe(
-      'The agent is still working; a message sent now is queued',
-    )
-    // Enter sends, and the core queues it.
+    for (const name of ['placeholder', 'aria-label']) {
+      expect(input().attributes(name)).toBe(
+        'The agent is still working; it reads your message after this step',
+      )
+    }
+    // Enter sends all the same.
     await input().setValue('next')
     await input().trigger('keydown', { key: 'Enter' })
     await settle()

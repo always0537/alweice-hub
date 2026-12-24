@@ -1,10 +1,10 @@
 <script setup lang="ts">
 // The field to write in, as in V1: the model and permission mode chips and the details button on
 // the toolbar under it, and on the right one round button in one place, Send while no turn runs
-// and Stop while one does. On a computer Enter sends (while a turn runs the core queues it) and
+// and Stop while one does. On a computer Enter sends (also while a turn runs) and
 // Shift+Enter goes to the next line. On a phone or tablet (`touchPrimary`), whose keyboard has no
 // Shift+Enter, Enter goes to the next line and only Send sends, so while a turn runs Send shows
-// right of Stop to queue; the hint under the field, which speaks of Enter, is not shown there. On both, Enter while an input method is composing goes to
+// right of Stop; the hint under the field, which speaks of Enter, is not shown there. On both, Enter while an input method is composing goes to
 // the next line. The view holds what is typed and does the sending; this only shows it. Left of
 // Send or Stop, the context the agent last said it uses, once it has said, and the compact button
 // (PRD-21): it compacts the conversation, also with nothing typed, and cannot be pressed while a
@@ -334,7 +334,7 @@ const plain =
           >
             <Icon name="stop" :size="14" />
           </button>
-          <!-- On a phone or tablet Enter does not send, so Send stays beside Stop to queue. -->
+          <!-- On a phone or tablet Enter does not send, so Send stays beside Stop. -->
           <button
             v-if="!turnRunning || onTouch"
             type="button"
