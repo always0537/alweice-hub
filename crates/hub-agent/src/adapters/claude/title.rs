@@ -1,6 +1,8 @@
 //! A Claude session's title, found like the SDK finds it: by searching the first and last
 //! 64 KiB of the file for a few keys, without parsing the whole file.
 
+use std::io::{self, BufRead, Read};
+
 use serde_json::Value;
 
 use super::transcript::{command_name, is_py_space, is_skipped_prompt, py_strip};
@@ -25,6 +27,24 @@ pub(super) fn head_and_tail(bytes: &[u8]) -> (String, String) {
         String::from_utf8_lossy(&bytes[tail_offset..]).into_owned()
     };
     (head, tail)
+}
+
+/// The start of a session file, as the SDK reads it (its first 64 KiB); when no `cwd` is in
+/// that, the line it cuts is read to its end.
+///
+/// Difference from claude-agent-sdk 0.2.190 _internal/sessions.py _read_session_lite, on purpose:
+/// a message that starts a conversation with pictures is one line of up to tens of MB, its text
+/// and `cwd` at the end. The SDK finds neither, and leaves the conversation out.
+pub(super) fn read_head(mut file: impl BufRead) -> io::Result<String> {
+    let mut head = Vec::new();
+    (&mut file)
+        .take(LITE_READ_BUF_SIZE as u64)
+        .read_to_end(&mut head)?;
+    let has_cwd = extract_json_string_field(&String::from_utf8_lossy(&head), "cwd").is_some();
+    if !has_cwd && !head.ends_with(b"\n") {
+        file.read_until(b'\n', &mut head)?;
+    }
+    Ok(String::from_utf8_lossy(&head).into_owned())
 }
 
 /// A JSON string's raw text with its escapes undone; the raw text when that fails.

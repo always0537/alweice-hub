@@ -3,14 +3,15 @@
 //! with no `claude` run and no sign-in needed; and live sessions (see `live.rs`).
 
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use super::Claude;
 use super::paths::{canonicalize_path, find_project_dir, modified_secs, read_session_file};
 use super::rename::rename_session;
 use super::title::{
-    LITE_READ_BUF_SIZE, custom_title_of, extract_json_string_field, head_and_tail, title_of,
+    LITE_READ_BUF_SIZE, custom_title_of, extract_json_string_field, head_and_tail, read_head,
+    title_of,
 };
 use super::transcript::transcript_items;
 use crate::session::{
@@ -45,7 +46,8 @@ struct Lite {
 /// `None` for an empty or unreadable file.
 ///
 /// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _read_session_lite (the last
-/// change in unix seconds, the Hub's unit, instead of milliseconds)
+/// change in unix seconds, the Hub's unit, instead of milliseconds; the head as [`read_head`]
+/// has it)
 fn read_session_lite(path: &Path) -> Option<Lite> {
     let mut file = fs::File::open(path).ok()?;
     let meta = file.metadata().ok()?;
@@ -53,28 +55,18 @@ fn read_session_lite(path: &Path) -> Option<Lite> {
         return None;
     }
     let size = meta.len();
-    let mut head_bytes = Vec::new();
-    (&mut file)
-        .take(LITE_READ_BUF_SIZE as u64)
-        .read_to_end(&mut head_bytes)
-        .ok()?;
-    if head_bytes.is_empty() {
+    let head = read_head(BufReader::new(&mut file)).ok()?;
+    if head.is_empty() {
         return None;
     }
+    // A file of 64 KiB or less is its own tail.
     let tail_offset = size.saturating_sub(LITE_READ_BUF_SIZE as u64);
-    let (head, tail) = if tail_offset == 0 {
-        head_and_tail(&head_bytes)
-    } else {
-        file.seek(SeekFrom::Start(tail_offset)).ok()?;
-        let mut tail_bytes = Vec::new();
-        file.take(LITE_READ_BUF_SIZE as u64)
-            .read_to_end(&mut tail_bytes)
-            .ok()?;
-        (
-            head_and_tail(&head_bytes).0,
-            String::from_utf8_lossy(&tail_bytes).into_owned(),
-        )
-    };
+    file.seek(SeekFrom::Start(tail_offset)).ok()?;
+    let mut tail_bytes = Vec::new();
+    file.take(LITE_READ_BUF_SIZE as u64)
+        .read_to_end(&mut tail_bytes)
+        .ok()?;
+    let tail = String::from_utf8_lossy(&tail_bytes).into_owned();
     Some(Lite {
         head,
         tail,
@@ -170,7 +162,9 @@ pub(super) fn read_history(
     id: &str,
 ) -> Result<Transcript, DriverError> {
     let file = read_session_file(account, cwd, id).ok_or(DriverError::HistoryMissing)?;
-    let (head, tail) = head_and_tail(file.content.as_bytes());
+    let (_, tail) = head_and_tail(file.content.as_bytes());
+    // Reading from memory does not fail.
+    let head = read_head(file.content.as_bytes()).unwrap_or_default();
     Ok(Transcript {
         items: transcript_items(&file.content),
         title: title_of(&head, &tail),

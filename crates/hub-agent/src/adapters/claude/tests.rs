@@ -2739,3 +2739,39 @@ fn a_title_never_shows_the_line_of_a_picture() {
     let cut = title_of(&row(&format!("{long}\n\n{line}")), "");
     assert_eq!(cut.as_deref(), Some(long.trim_end()));
 }
+
+#[tokio::test]
+async fn a_session_that_starts_with_a_large_picture_is_listed() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    // As Claude Code 2.1.356 writes the row: the picture first, `cwd` last.
+    let row = |text: &str| {
+        let data = "A".repeat(3 * LITE_READ_BUF_SIZE);
+        let content = json!([
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}},
+            {"type": "text", "text": text},
+        ]);
+        format!(
+            r#"{{"parentUuid":null,"type":"user","message":{{"role":"user","content":{content}}},"uuid":"00000000-0000-4000-8000-000000000001","cwd":{}}}"#,
+            json!(work)
+        ) + "\n"
+    };
+    let line = picture_line("01");
+    session_file(
+        &home.join(".claude"),
+        &work,
+        ID,
+        &row(&format!("What is this?\n\n{line}")),
+    );
+    let env = env(&home);
+    let ctx = AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    let listed = driver().list_existing(ctx, &work).await.unwrap();
+    let titles: Vec<&str> = listed.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(titles, ["What is this?"]);
+    let read = driver().history(ctx, ID, &work).await.unwrap();
+    assert_eq!(read.title.as_deref(), Some("What is this?"));
+    assert_eq!(read.items.len(), 1);
+}
