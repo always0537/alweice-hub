@@ -1,0 +1,479 @@
+//! The store: the Hub's own marketplace, which every agent installs from (ADR-53-1). A plugin is
+//! packed again for it, so that every agent gets the same content and none of them reads a
+//! manifest made for that agent alone.
+//!
+//! What is installed is what has a marker file in the store; the index the agents read follows
+//! from that.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+
+use hub_agent::plugins::{MARKER_FILE, Marker};
+use serde_json::{Map, Value, json};
+
+use super::folder::{Folder, is_name, same_name};
+use super::inspect::{self, Found, MANIFEST, MCP_FILE, SKILL_FILE, SkillDir};
+use super::market::{Entry, text_field};
+use crate::files::manage::place::{
+    EntryKind, PlaceError, children, place_no_replace, walk_no_follow,
+};
+use crate::files::trash::remove_item;
+use crate::ids::new_hex_id;
+
+const PLUGINS: &str = "plugins";
+const INDEX: &str = ".claude-plugin/marketplace.json";
+const TMP: &str = ".tmp-";
+
+/// What is left out of the plugin's own folder: git's files, and what tells an agent how to load
+/// the plugin, which is written again.
+const LEFT_OUT: [&str; 11] = [
+    ".git",
+    ".claude-plugin",
+    ".codex-plugin",
+    ".antigravity-plugin",
+    ".gemini-plugin",
+    "plugin.json",
+    MCP_FILE,
+    "mcp.json",
+    "mcp_config.json",
+    "hooks.json",
+    MARKER_FILE,
+];
+
+struct Limits {
+    /// Files, and links followed: a link to a folder above it never ends otherwise.
+    files: usize,
+    bytes: u64,
+}
+
+const LIMITS: Limits = Limits {
+    files: 5_000,
+    bytes: 200 * 1024 * 1024,
+};
+
+/// A plugin in the store.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Installed {
+    pub marker: Marker,
+    /// `None` when the plugin has none of its own.
+    pub version: Option<String>,
+    pub description: Option<String>,
+    /// How many skills it has.
+    pub skills: usize,
+    /// Each MCP server's settings by its name.
+    pub mcp: BTreeMap<String, Value>,
+    pub claude_only_text: bool,
+}
+
+/// Packs the plugin `entry` in `dir`, where [`inspect::inspect`] found `found`, into
+/// `store/plugins/<name>`, with `origin` as its marker, and puts it in the index. An error says
+/// why it was not; nothing of the plugin is in the store then.
+pub fn package(
+    dir: &Path,
+    entry: &Entry,
+    found: &Found,
+    store: &Path,
+    market_name: &str,
+    origin: &Marker,
+) -> Result<(), String> {
+    package_within(dir, entry, found, store, market_name, origin, &LIMITS)
+}
+
+fn package_within(
+    dir: &Path,
+    entry: &Entry,
+    found: &Found,
+    store: &Path,
+    market_name: &str,
+    origin: &Marker,
+    limits: &Limits,
+) -> Result<(), String> {
+    let name = &entry.name;
+    if !is_name(name) {
+        return Err(format!("{name} cannot be a plugin's name"));
+    }
+    if !found.can_install() {
+        return Err(format!("{name} cannot be installed"));
+    }
+    let folder = inspect::open(dir, entry)?;
+    let files = plan(&folder, found, name, limits)?;
+
+    let plugins = store.join(PLUGINS);
+    fs::create_dir_all(&plugins).map_err(|e| format!("cannot make the store: {e}"))?;
+    for there in folders_named(store, name)? {
+        if Marker::read(&there).is_some() {
+            return Err(format!("{name} is already installed"));
+        }
+        remove_item(&there).map_err(|e| format!("cannot remove what was left of {name}: {e}"))?;
+    }
+
+    let tmp = Tmp::new(store);
+    let failed = |rel: &str, e: io::Error| format!("cannot write {rel}: {e}");
+    for (rel, from) in &files {
+        copy(from, &tmp.0.join(rel)).map_err(|e| failed(rel, e))?;
+    }
+    let version = found
+        .version
+        .clone()
+        .unwrap_or_else(|| no_version(&origin.commit));
+    let mut manifest = json!({"name": name, "version": version});
+    if let Some(description) = &found.description {
+        manifest["description"] = json!(description);
+    }
+    let marker = Marker {
+        plugin: name.clone(),
+        ..origin.clone()
+    };
+    let mut made = vec![(MANIFEST, manifest), (MARKER_FILE, json!(marker))];
+    if !found.mcp.is_empty() {
+        made.push((MCP_FILE, json!({"mcpServers": found.mcp})));
+    }
+    for (rel, json) in made {
+        write_json(&tmp.0.join(rel), &json).map_err(|e| failed(rel, e))?;
+    }
+
+    let to = plugins.join(name);
+    place_no_replace(&tmp.0, &to).map_err(|e| match e {
+        PlaceError::Exists => format!("{name} is already installed"),
+        PlaceError::Io(e) => format!("cannot put {name} in the store: {e}"),
+    })?;
+    rebuild_index(store, market_name).inspect_err(|_| {
+        let _ = fs::remove_file(to.join(MARKER_FILE));
+        let _ = remove_item(&to);
+    })
+}
+
+/// The version a plugin without one is packed with: agents want one, and a new commit has to
+/// look like a new version.
+fn no_version(commit: &str) -> String {
+    format!("0.0.0-{}", commit.chars().take(7).collect::<String>())
+}
+
+/// The files to pack: each one's place in the packed plugin and where it is now.
+fn plan(
+    folder: &Folder,
+    found: &Found,
+    plugin: &str,
+    limits: &Limits,
+) -> Result<BTreeMap<String, PathBuf>, String> {
+    let mut names: Vec<&str> = Vec::new();
+    for skill in &found.skills {
+        if names.iter().any(|name| same_name(name, &skill.name)) {
+            return Err(format!("two skills are called {}", skill.name));
+        }
+        names.push(&skill.name);
+    }
+
+    let skills = folder.on_disk("skills")?;
+    let layout = Layout {
+        skills: &found.skills,
+        plugin,
+        all: folder
+            .folders_in(&skills)?
+            .into_iter()
+            .map(|name| format!("{skills}/{name}"))
+            .filter(|path| {
+                folder
+                    .find(&format!("{path}/{SKILL_FILE}"))
+                    .is_ok_and(|there| there.is_some())
+            })
+            .collect(),
+    };
+    let mut files = BTreeMap::new();
+    let (mut count, mut bytes) = (0, 0);
+    let mut pending = vec![(folder.real().to_path_buf(), String::new())];
+    while let Some((root, under)) = pending.pop() {
+        for item in walk_no_follow(&root) {
+            let item = item.map_err(|e| format!("cannot read the plugin's files: {e}"))?;
+            let rel = match (under.as_str(), item.rel.as_str()) {
+                ("", rel) => rel.to_string(),
+                (under, "") => under.to_string(),
+                (under, rel) => format!("{under}/{rel}"),
+            };
+            if item.kind == EntryKind::Dir || !layout.wants(&rel) {
+                continue;
+            }
+            let below = item.path.strip_prefix(&root).unwrap_or(&item.path);
+            if below.to_str().is_none() {
+                return Err(format!("the name of {rel} is not UTF-8"));
+            }
+            count += 1;
+            if count > limits.files {
+                return Err(format!("more than {} files", limits.files));
+            }
+            match item.kind {
+                EntryKind::Link => {
+                    let real = fs::canonicalize(&item.path)
+                        .map_err(|e| format!("cannot follow the link {rel}: {e}"))?;
+                    if !real.starts_with(folder.real()) {
+                        return Err(format!("{rel} is a link to outside the plugin's folder"));
+                    }
+                    pending.push((real, rel));
+                }
+                EntryKind::File => {
+                    bytes += item.len;
+                    if bytes > limits.bytes {
+                        return Err(format!("more than {} MB", limits.bytes / 1024 / 1024));
+                    }
+                    if let Some(to) = layout.place(&rel) {
+                        files.insert(to, item.path);
+                    }
+                }
+                EntryKind::Dir | EntryKind::Other => {
+                    return Err(format!("{rel} is not a file"));
+                }
+            }
+        }
+    }
+    for name in names {
+        let text = format!("skills/{name}/{SKILL_FILE}");
+        if !files.keys().any(|to| same_name(to, &text)) {
+            return Err(format!("the skill {name} cannot be packed"));
+        }
+    }
+    Ok(files)
+}
+
+/// Where each file of a plugin goes. Agents look for skills one level under `skills/` only.
+struct Layout<'a> {
+    skills: &'a [SkillDir],
+    plugin: &'a str,
+    /// Every skill in `skills/`, those the plugin's entry does not list too.
+    all: Vec<String>,
+}
+
+impl Layout<'_> {
+    /// Whether the file `rel` is packed or, for a link, something in it could be.
+    fn wants(&self, rel: &str) -> bool {
+        self.place(rel).is_some()
+            || (!in_git(rel) && self.skills.iter().any(|skill| is_under(&skill.path, rel)))
+    }
+
+    /// The place of the file `rel` in the packed plugin; `None` when it is left out.
+    fn place(&self, rel: &str) -> Option<String> {
+        if in_git(rel) {
+            return None;
+        }
+        let skill = self
+            .skills
+            .iter()
+            .filter(|skill| !skill.path.is_empty() && is_under(rel, &skill.path))
+            .max_by_key(|skill| skill.path.len());
+        if let Some(skill) = skill {
+            return Some(format!("skills/{}{}", skill.name, &rel[skill.path.len()..]));
+        }
+        let top = rel.split('/').next().unwrap_or(rel);
+        if LEFT_OUT.iter().any(|name| same_name(name, top)) {
+            return None;
+        }
+        let whole = self.skills.iter().any(|skill| skill.path.is_empty());
+        if whole && !self.all.iter().any(|skill| is_under(rel, skill)) {
+            return Some(format!("skills/{}/{rel}", self.plugin));
+        }
+        (!whole && !same_name(top, "skills")).then(|| rel.to_string())
+    }
+}
+
+/// Whether `rel` is `folder` or in it.
+fn is_under(rel: &str, folder: &str) -> bool {
+    rel.strip_prefix(folder)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// A repository in a repository has git's files too, or a `.git` file.
+fn in_git(rel: &str) -> bool {
+    rel.split('/').any(|part| same_name(part, ".git"))
+}
+
+/// Copies the content of a file and, on Linux, whether it can be run. Not `fs::copy`: it keeps
+/// the read-only attribute git gives files on Windows, and those cannot be deleted.
+fn copy(from: &Path, to: &Path) -> io::Result<()> {
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut from = fs::File::open(from)?;
+    io::copy(&mut from, &mut fs::File::create_new(to)?)?;
+    match hub_platform::unix_mode(&from.metadata()?) {
+        Some(mode) => hub_platform::set_unix_mode(to, 0o644 | (mode & 0o111)),
+        None => Ok(()),
+    }
+}
+
+fn write_json(to: &Path, json: &Value) -> io::Result<()> {
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(to, format!("{json:#}\n"))
+}
+
+/// A new name in the store for something not finished; deleted when dropped, if it is still
+/// there. [`sweep`] deletes what a stopped Hub leaves.
+struct Tmp(PathBuf);
+
+impl Tmp {
+    fn new(store: &Path) -> Tmp {
+        Tmp(store.join(format!("{TMP}{}", new_hex_id())))
+    }
+}
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = remove_item(&self.0);
+    }
+}
+
+/// The folders of the store's plugins; none when there is no store yet.
+fn plugin_folders(store: &Path) -> io::Result<Vec<PathBuf>> {
+    let plugins = store.join(PLUGINS);
+    let mut names = match children(&plugins) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        names => names?,
+    };
+    names.sort();
+    Ok(names.into_iter().map(|name| plugins.join(name)).collect())
+}
+
+/// Those that are the plugin `name`'s; on Linux there can be several, in different cases.
+fn folders_named(store: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
+    let is_named = |path: &PathBuf| {
+        path.file_name()
+            .and_then(|there| there.to_str())
+            .is_some_and(|there| same_name(there, name))
+    };
+    let folders = plugin_folders(store).map_err(|e| format!("cannot read the store: {e}"))?;
+    Ok(folders.into_iter().filter(is_named).collect())
+}
+
+/// The plugins in the store, by name. This, not the database, says what is installed.
+pub fn installed(store: &Path) -> Vec<Installed> {
+    scan(store).unwrap_or_default()
+}
+
+fn scan(store: &Path) -> io::Result<Vec<Installed>> {
+    Ok(plugin_folders(store)?
+        .iter()
+        .filter_map(|dir| read_installed(dir))
+        .collect())
+}
+
+fn read_installed(dir: &Path) -> Option<Installed> {
+    let marker = Marker::read(dir)
+        .filter(|marker| is_name(&marker.plugin) && dir.ends_with(&marker.plugin))?;
+    let json = |rel: &str| -> Value {
+        fs::read(dir.join(rel))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    };
+    let manifest = json(MANIFEST);
+    let mcp = match json(MCP_FILE)["mcpServers"].take() {
+        Value::Object(servers) => servers.into_iter().collect(),
+        _ => BTreeMap::new(),
+    };
+    let texts: Vec<Vec<u8>> = children(&dir.join("skills"))
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| fs::read(dir.join("skills").join(name).join(SKILL_FILE)).ok())
+        .collect();
+    Some(Installed {
+        version: text_field(&manifest, "version")
+            .filter(|version| *version != no_version(&marker.commit)),
+        description: text_field(&manifest, "description"),
+        skills: texts.len(),
+        mcp,
+        claude_only_text: texts
+            .iter()
+            .any(|text| inspect::is_claude_only(&String::from_utf8_lossy(text))),
+        marker,
+    })
+}
+
+/// Writes the store's `marketplace.json` again from [`installed`]. Call it before an agent reads
+/// the store: whatever stopped half way, the index is right again.
+pub fn rebuild_index(store: &Path, market_name: &str) -> Result<(), String> {
+    let failed = |e: io::Error| format!("cannot write the store's index: {e}");
+    let plugins: Vec<Value> = scan(store)
+        .map_err(failed)?
+        .into_iter()
+        .map(|plugin| {
+            let name = &plugin.marker.plugin;
+            let mut entry = Map::new();
+            entry.insert("name".into(), json!(name));
+            entry.insert("source".into(), json!(format!("./{PLUGINS}/{name}")));
+            let version = plugin
+                .version
+                .unwrap_or_else(|| no_version(&plugin.marker.commit));
+            entry.insert("version".into(), json!(version));
+            if let Some(description) = plugin.description {
+                entry.insert("description".into(), json!(description));
+            }
+            Value::Object(entry)
+        })
+        .collect();
+    let index = json!({
+        "name": market_name,
+        "owner": {"name": "Alweice Hub"},
+        "plugins": plugins,
+    });
+    let to = store.join(INDEX);
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(failed)?;
+    }
+    let tmp = Tmp::new(store);
+    write_json(&tmp.0, &index).map_err(failed)?;
+    fs::rename(&tmp.0, &to).map_err(failed)
+}
+
+/// Takes the plugin `name` out of the store. Without its marker file it is gone; files still in
+/// use are left for [`sweep`].
+pub fn unpackage(store: &Path, market_name: &str, name: &str) -> Result<(), String> {
+    unpackage_with(store, market_name, name, &remove_item)
+}
+
+fn unpackage_with(
+    store: &Path,
+    market_name: &str,
+    name: &str,
+    remove: &dyn Fn(&Path) -> io::Result<()>,
+) -> Result<(), String> {
+    let folders = folders_named(store, name)?;
+    for dir in &folders {
+        match fs::remove_file(dir.join(MARKER_FILE)) {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                return Err(format!("cannot remove {name}: {e}"));
+            }
+            _ => {}
+        }
+    }
+    rebuild_index(store, market_name)?;
+    for dir in &folders {
+        let _ = remove(dir);
+    }
+    Ok(())
+}
+
+/// Deletes what a Hub that stopped half way left in the store: unfinished files, and plugins
+/// without a marker file. What cannot be deleted stays. Call it before anything else uses the
+/// store.
+pub fn sweep(store: &Path) {
+    let unfinished = children(store)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|name| name.to_string_lossy().starts_with(TMP))
+        .map(|name| store.join(name));
+    let is_missing = |marker: PathBuf| {
+        fs::symlink_metadata(marker).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    };
+    let unmarked = plugin_folders(store)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|dir| dir.is_dir() && is_missing(dir.join(MARKER_FILE)));
+    for left in unfinished.chain(unmarked) {
+        let _ = remove_item(&left);
+    }
+}
+
+#[cfg(test)]
+mod tests;
