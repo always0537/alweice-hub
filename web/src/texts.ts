@@ -273,7 +273,7 @@ export const texts = {
   // list, ADR-21-1), and the list's accessible name.
   slashCommand: (name: string, args: string) => (args ? `/${name} ${args}` : `/${name}`),
   slashCommands: 'Commands',
-  // The list `/resume` opens (PRD-48), besides the texts New conversation says the same with.
+  // The list `/resume` opens (PRD-48); its other texts are after `newConversation` below.
   earlierConversations: 'Earlier conversations',
   noMatchingEarlier: 'No matching conversations.',
   inSidebar: 'In sidebar',
