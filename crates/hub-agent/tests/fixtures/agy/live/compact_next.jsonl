@@ -1,0 +1,3 @@
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"5d0f3c2a-8b1e-4f6a-9c7d-2e4b6a8c0f13","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"5"},"messageId":"step-7"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"5d0f3c2a-8b1e-4f6a-9c7d-2e4b6a8c0f13","update":{"sessionUpdate":"usage_update","used":14851,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":14792,"outputTokens":59,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":57,"totalTokens":14851}}}}}}
+{"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":{"inputTokens":14792,"outputTokens":59,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":57,"totalTokens":14851}},"id":4}

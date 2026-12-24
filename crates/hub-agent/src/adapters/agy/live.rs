@@ -43,11 +43,22 @@ pub(super) struct AgyLive {
     outbox: VecDeque<Value>,
     /// The mapping of updates to events, carried on from the replay when resumed.
     updates: Updates,
-    /// The JSON-RPC id of the `session/prompt` whose response has not come yet.
-    prompt_id: Option<u64>,
-    /// The `session/prompt` of `prompt_id` is a `/compact` the Hub ran (`run_command`): its
-    /// response also ends the compaction. Set and cleared with `prompt_id`.
-    compact_prompt: bool,
+    /// A turn runs.
+    running: bool,
+    /// The turn's `session/prompt`s whose response has not come yet, oldest first. agy answers
+    /// one with `end_turn` as soon as it gets the next, while its work goes on, so only the
+    /// response to the last one sent ends the turn.
+    unanswered: Vec<Sent>,
+    /// The turn is a `/compact` the Hub ran (`run_command`): its response also ends the
+    /// compaction.
+    compacting: bool,
+    /// `session/cancel` was sent and the turn's last response has not come yet.
+    stopping: bool,
+    /// Prompts of `add_prompt` not written to agy yet, in order.
+    waiting: VecDeque<Added>,
+    /// The ids of the prompts written to agy while the turn runs that it has not read yet, as
+    /// far as is known, in order.
+    unread: Vec<String>,
     /// The tool calls still open that are background work, and the list last handed out
     /// (DESIGN-19 D13, D14). Fed only after the replay of a `session/load`.
     open: OpenCalls,
@@ -71,6 +82,20 @@ pub(super) struct AgyLive {
     title: Option<String>,
     /// `Exited` has been handed out.
     exited: bool,
+}
+
+/// A prompt given with `add_prompt`.
+struct Added {
+    prompt_id: String,
+    text: String,
+}
+
+/// A `session/prompt` written to agy.
+struct Sent {
+    /// Its JSON-RPC id.
+    id: u64,
+    /// The Hub's id of the prompt when it came through `add_prompt` during the turn.
+    prompt_id: Option<String>,
 }
 
 /// What a [`Reply`] is answered through.
@@ -193,8 +218,12 @@ impl AgyLive {
             queue: VecDeque::new(),
             outbox: VecDeque::new(),
             updates: Updates::new(cwd),
-            prompt_id: None,
-            compact_prompt: false,
+            running: false,
+            unanswered: Vec::new(),
+            compacting: false,
+            stopping: false,
+            waiting: VecDeque::new(),
+            unread: Vec::new(),
             open: OpenCalls::default(),
             reply_pending: false,
             requests: Vec::new(),
@@ -269,39 +298,169 @@ impl AgyLive {
         }
     }
 
-    /// Sends `session/prompt` with `text` (serialized as it is) and keeps its id, as the
-    /// compaction's when `compact`. Puts no event; nothing is kept when the send fails.
-    async fn send_prompt(&mut self, text: &str, compact: bool) -> Result<(), DriverError> {
+    /// Sends `session/prompt` with `text` (serialized as it is) and keeps its id. Kept before the
+    /// write, because a `next_event` cancelled during it cannot tell whether the line went out.
+    /// Puts no event; nothing is kept when the send fails.
+    async fn send_prompt(
+        &mut self,
+        text: &str,
+        prompt_id: Option<String>,
+    ) -> Result<(), DriverError> {
         let params = json!({
             "sessionId": self.session_id,
             "prompt": [{"type": "text", "text": text}],
         });
-        let id = self.client.request("session/prompt", params).await?;
-        self.prompt_id = Some(id);
-        self.compact_prompt = compact;
+        let id = self.client.next_id();
+        self.unanswered.push(Sent { id, prompt_id });
+        let sent = self.client.request("session/prompt", params).await;
+        if sent.is_err() {
+            self.unanswered.retain(|sent| sent.id != id);
+        }
+        sent.map(|_| ())
+    }
+
+    /// Sends the `session/prompt` that starts a turn. Puts no event; no turn runs when the send
+    /// fails.
+    async fn start_turn(&mut self, text: &str, compact: bool) -> Result<(), DriverError> {
+        self.unanswered.clear();
+        self.running = true;
+        self.compacting = compact;
         // Reply text whose `usage_update` has not come yet belongs to this turn now: its end
         // tells the reply is in.
         self.reply_pending = false;
         // The turn's text is a new message, also when it follows the last one's at once.
         self.updates.end_message();
-        Ok(())
+        let sent = self.send_prompt(text, None).await;
+        if sent.is_err() {
+            self.running = false;
+            self.compacting = false;
+        }
+        sent
+    }
+
+    /// Whether a prompt of `add_prompt` may be written now. agy reads prompts sent close together
+    /// out of order unless each waits for the response to the one before the last.
+    fn takes_prompt(&self) -> bool {
+        !self.compacting && !self.stopping && self.unanswered.len() < 2
+    }
+
+    /// Writes a prompt of `add_prompt`: into the running turn, or as a new turn. When the send
+    /// fails nothing of it is kept and it puts no event.
+    async fn send_added(&mut self, added: &Added) -> Result<(), DriverError> {
+        let id = &added.prompt_id;
+        if self.running {
+            self.unread.push(id.clone());
+            let sent = self.send_prompt(&added.text, Some(id.clone())).await;
+            if sent.is_err() {
+                self.unread.retain(|unread| unread != id);
+            }
+            return sent;
+        }
+        // Before the write, as `send_prompt` keeps the id.
+        let before = self.queue.len();
+        self.queue.push_back(SessionEvent::TurnStarted {});
+        self.queue.push_back(SessionEvent::PromptTaken {
+            prompt_id: id.clone(),
+            mid_turn: false,
+        });
+        let sent = self.start_turn(&added.text, false).await;
+        if sent.is_err() {
+            self.queue.truncate(before);
+        }
+        sent
+    }
+
+    /// Writes the waiting prompts agy may have now.
+    async fn send_waiting(&mut self) {
+        while self.takes_prompt()
+            && let Some(added) = self.waiting.pop_front()
+        {
+            if self.send_added(&added).await.is_err() {
+                // The exit is read next, which tells it was never sent.
+                self.waiting.push_front(added);
+                return;
+            }
+        }
+    }
+
+    /// Takes in the response to the turn's `session/prompt` `sent`; `last` when none was sent
+    /// after it.
+    fn prompt_answered(&mut self, sent: Sent, last: bool, result: Result<Value, RpcError>) {
+        if let Err(e) = &result
+            && let Some(id) = sent.prompt_id
+            && let Some(at) = self.unread.iter().position(|unread| *unread == id)
+        {
+            self.unread.remove(at);
+            self.queue.push_back(SessionEvent::PromptDropped {
+                prompt_id: id,
+                reason: Some(e.message.clone()),
+            });
+            // The turn goes on with the prompt before it, or with the next one.
+            if !self.unanswered.is_empty() || (!self.waiting.is_empty() && !self.stopping) {
+                return;
+            }
+        }
+        if last {
+            self.end_turn(turn_end(result));
+        }
+    }
+
+    /// Ends the turn, with the events of what ends with it before `TurnEnded`. The prompts still
+    /// waiting then are those given while agy compacted or after a stop: `send_waiting` starts a
+    /// new turn with them unless they are dropped here.
+    fn end_turn(&mut self, end: TurnEnd) {
+        self.running = false;
+        self.stopping = false;
+        self.unanswered.clear();
+        let compacted = std::mem::take(&mut self.compacting);
+        if compacted {
+            // agy tells nothing of the compaction itself: it went well when its turn did, and
+            // only `end_turn` is `Done` (PRD-21 decision 19).
+            self.queue.push_back(SessionEvent::CompactEnded {
+                ok: end == TurnEnd::Done,
+            });
+        }
+        let unread = std::mem::take(&mut self.unread);
+        if end == TurnEnd::Done {
+            self.queue.extend(
+                unread
+                    .into_iter()
+                    .map(|prompt_id| SessionEvent::PromptTaken {
+                        prompt_id,
+                        mid_turn: true,
+                    }),
+            );
+        }
+        let go_on = match end {
+            TurnEnd::Done => true,
+            TurnEnd::Interrupted => !compacted,
+            TurnEnd::Error { .. } => false,
+        };
+        if !go_on {
+            self.drop_waiting();
+        }
+        self.queue.push_back(SessionEvent::TurnEnded(end));
+    }
+
+    /// Drops the prompts not written to agy: it will never read them.
+    fn drop_waiting(&mut self) {
+        let dropped = self
+            .waiting
+            .drain(..)
+            .map(|added| SessionEvent::PromptDropped {
+                prompt_id: added.prompt_id,
+                reason: None,
+            });
+        self.queue.extend(dropped);
     }
 
     /// Takes in one message read while the session runs.
     fn take(&mut self, message: RpcMessage) {
         match message {
             RpcMessage::Response { id, result } => {
-                if self.prompt_id == Some(id) {
-                    self.prompt_id = None;
-                    let end = turn_end(result);
-                    if std::mem::take(&mut self.compact_prompt) {
-                        // agy tells nothing of the compaction itself: it went well when its
-                        // turn did, and only `end_turn` is `Done` (PRD-21 decision 19).
-                        self.queue.push_back(SessionEvent::CompactEnded {
-                            ok: end == TurnEnd::Done,
-                        });
-                    }
-                    self.queue.push_back(SessionEvent::TurnEnded(end));
+                if let Some(at) = self.unanswered.iter().position(|sent| sent.id == id) {
+                    let sent = self.unanswered.remove(at);
+                    self.prompt_answered(sent, at == self.unanswered.len(), result);
                 } else if let Some((reply, switch)) = self.pending.remove(&id) {
                     self.switched(reply, switch, result);
                 } else if let Some(reply) = self.listings.remove(&id) {
@@ -418,7 +577,7 @@ impl AgyLive {
         }
         match field("sessionUpdate") {
             Some("agent_message_chunk")
-                if self.prompt_id.is_none() && text_of(update).is_some_and(|t| !t.is_empty()) =>
+                if !self.running && text_of(update).is_some_and(|t| !t.is_empty()) =>
             {
                 self.reply_pending = true;
             }
@@ -661,6 +820,7 @@ impl LiveSession for AgyLive {
     async fn next_event(&mut self) -> Option<SessionEvent> {
         loop {
             self.flush().await;
+            self.send_waiting().await;
             if let Some(event) = self.queue.pop_front() {
                 return Some(event);
             }
@@ -674,6 +834,10 @@ impl LiveSession for AgyLive {
                     // The waiting `Reply`s see their sender dropped: exited.
                     self.pending.clear();
                     self.listings.clear();
+                    self.running = false;
+                    self.compacting = false;
+                    self.stopping = false;
+                    self.unanswered.clear();
                     return Some(SessionEvent::Exited {
                         reason: info.reason(),
                     });
@@ -685,8 +849,22 @@ impl LiveSession for AgyLive {
     /// Sends `session/prompt` and does not wait: its response, which comes after the turn's
     /// updates, ends the turn. `turn_started` follows the write (DESIGN-05 K118).
     async fn prompt(&mut self, text: &str) -> Result<(), DriverError> {
-        self.send_prompt(text, false).await?;
+        self.start_turn(text, false).await?;
         self.queue.push_back(SessionEvent::TurnStarted {});
+        Ok(())
+    }
+
+    /// Sends another `session/prompt`, which agy takes while it works, or keeps the prompt until
+    /// it may be sent: one at a time (see `takes_prompt`), and none while agy compacts or stops.
+    async fn add_prompt(&mut self, prompt_id: &str, text: &str) -> Result<(), DriverError> {
+        let added = Added {
+            prompt_id: prompt_id.to_string(),
+            text: text.to_string(),
+        };
+        if self.waiting.is_empty() && self.takes_prompt() {
+            return self.send_added(&added).await;
+        }
+        self.waiting.push_back(added);
         Ok(())
     }
 
@@ -698,7 +876,7 @@ impl LiveSession for AgyLive {
     async fn run_command(&mut self, cmd: &HubCommand) -> Result<(), DriverError> {
         match cmd {
             HubCommand::Compact { .. } => {
-                self.send_prompt(&command::text_of(cmd), true).await?;
+                self.start_turn(&command::text_of(cmd), true).await?;
                 self.queue.push_back(SessionEvent::TurnStarted {});
                 self.queue.push_back(SessionEvent::CompactStarted {
                     trigger: Trigger::Manual,
@@ -726,6 +904,7 @@ impl LiveSession for AgyLive {
         }
         let params = json!({"sessionId": self.session_id});
         self.client.notify("session/cancel", params).await?;
+        self.stopping = self.running;
         let (reply, receiver) = tokio::sync::oneshot::channel();
         // The receiver is held here, so the send cannot fail.
         let _ = reply.send(Ok(()));
