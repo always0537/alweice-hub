@@ -7,7 +7,7 @@
 //! The events say only that something changed ([`EVENT`]): the CLI's token hears them too, and
 //! only a browser may know which plugins there are.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -15,14 +15,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use hub_agent::plugins::PluginDriver;
 use hub_agent::quota::mask;
+use hub_agent::{AgentEnv, AgentKind};
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::address::Address;
+use super::list::Inspected;
 use super::{marketplaces, package};
 use crate::clock::Clock;
 use crate::files::manage::place::children;
@@ -43,8 +46,41 @@ pub(crate) const EVENT: &str = "plugins.changed";
 /// Sends an event of a kind with its data. Must not block.
 pub(crate) type Publish = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
+/// Gives a kind of agent (its id) the driver to use instead of its own.
+type DriverOf = dyn Fn(&str) -> Arc<dyn PluginDriver> + Send + Sync;
+
+/// [`DriverOf`], for tests.
+#[derive(Clone)]
+pub struct PluginDrivers(pub Arc<DriverOf>);
+
+impl std::fmt::Debug for PluginDrivers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PluginDrivers")
+    }
+}
+
+/// How the plugins of one kind of agent are managed.
+#[derive(Clone)]
+pub(super) enum Driver {
+    OfKind(&'static dyn AgentKind),
+    Given(Arc<dyn PluginDriver>),
+}
+
+impl Driver {
+    pub fn get(&self) -> &dyn PluginDriver {
+        match self {
+            Driver::OfKind(kind) => kind.plugins(),
+            Driver::Given(driver) => &**driver,
+        }
+    }
+}
+
 pub(crate) struct Settings {
     pub data_dir: PathBuf,
+    /// `None` when the home folder is unknown.
+    pub agent_env: Option<AgentEnv>,
+    /// `None` but in tests.
+    pub drivers: Option<PluginDrivers>,
     pub db: Db,
     pub clock: Arc<dyn Clock>,
     pub log: Log,
@@ -190,7 +226,12 @@ pub(crate) struct Plugins(pub(super) Arc<Inner>);
 
 pub(super) struct Inner {
     pub settings: Settings,
+    /// This Hub's, and what the agents know its store as.
+    pub hub_id: String,
+    pub market: String,
     held: Mutex<Held>,
+    /// By the id of the marketplace.
+    inspected: Mutex<HashMap<String, Inspected>>,
     /// Held by a job's work on files, in the blocking thread that does it: such work goes on
     /// when its job is dropped, and nothing else may start before it has ended.
     busy: Arc<tokio::sync::Mutex<()>>,
@@ -201,10 +242,15 @@ pub(super) struct Inner {
 
 impl Plugins {
     /// Cleans up what a core that stopped half way left, too. Before anything uses the folders.
-    pub(crate) async fn start(settings: Settings) -> Plugins {
+    pub(crate) async fn start(settings: Settings) -> Result<Plugins, String> {
+        let hub_id = settings.db.call(|c| store::hub_id(c)).await?;
+        let hub_id = hub_id.ok_or("this Hub has no id")?;
         let plugins = Plugins(Arc::new(Inner {
             settings,
+            market: market_name(&hub_id),
+            hub_id,
             held: Mutex::default(),
+            inspected: Mutex::default(),
             busy: Arc::default(),
             shelf: Arc::default(),
         }));
@@ -214,7 +260,7 @@ impl Plugins {
             let log = &plugins.0.settings.log;
             log.error(&format!("Couldn't clean up the plugins' folders: {e}"));
         }
-        plugins
+        Ok(plugins)
     }
 
     /// Every job not finished, and the ones that failed not long ago.
@@ -388,6 +434,23 @@ impl Inner {
         self.shelf.clone().write_owned().await
     }
 
+    /// For reading the folders of the marketplaces and the store; taken along like
+    /// [`Inner::write_shelf`].
+    pub async fn read_shelf(&self) -> OwnedRwLockReadGuard<()> {
+        self.shelf.clone().read_owned().await
+    }
+
+    pub fn inspected(&self) -> MutexGuard<'_, HashMap<String, Inspected>> {
+        self.inspected.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn driver(&self, kind: &'static dyn AgentKind) -> Driver {
+        match &self.settings.drivers {
+            Some(drivers) => Driver::Given((drivers.0)(kind.kind())),
+            None => Driver::OfKind(kind),
+        }
+    }
+
     /// Logs what went wrong, for the user to find there.
     pub fn internal(&self, e: impl std::fmt::Display) -> Failure {
         self.settings.log.error(&format!("plugins: {e}"));
@@ -396,25 +459,20 @@ impl Inner {
 
     /// Blocks.
     fn clean_up(&self) -> Result<(), String> {
-        let (ids, hub_id) = self.settings.db.call_blocking(|c| {
-            let ids = marketplaces::ids(c)?;
-            Ok((ids, store::hub_id(c)?))
-        })?;
+        let rows = self.settings.db.call_blocking(|c| marketplaces::rows(c))?;
         for left in children(&self.work()).unwrap_or_default() {
             let _ = remove_item(&self.work().join(left));
         }
         for folder in children(&self.marketplaces()).unwrap_or_default() {
-            if !ids.iter().any(|id| folder == id.as_str()) {
+            if !rows.iter().any(|row| folder == row.id.as_str()) {
                 let _ = remove_item(&self.marketplaces().join(folder));
             }
         }
-        let hub_id = hub_id.ok_or("this Hub has no id")?;
         package::sweep(&self.store());
-        package::rebuild_index(&self.store(), &market_name(&hub_id))
+        package::rebuild_index(&self.store(), &self.market)
     }
 }
 
-/// What the agents know the store as.
 fn market_name(hub_id: &str) -> String {
     let end = &hub_id[hub_id.len().saturating_sub(6)..];
     format!("alweice-hub-{}", end.to_lowercase())

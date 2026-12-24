@@ -10,6 +10,7 @@ pub(crate) mod api;
 mod folder;
 pub mod git;
 pub mod inspect;
+mod list;
 pub mod market;
 mod marketplaces;
 pub mod package;

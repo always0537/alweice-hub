@@ -56,6 +56,8 @@ use crate::machines::relay::Relay;
 use crate::machines::{self, Machines};
 use crate::passkey::{self, Challenges};
 use crate::pictures::{self, RenderHtml};
+#[cfg(feature = "test-hooks")]
+pub use crate::plugins::service::PluginDrivers;
 use crate::plugins::{self, service::Plugins};
 use crate::push::{self, Push};
 use crate::quotas::{self, QuotaSettings, ReadOverride};
@@ -203,6 +205,10 @@ pub struct TestHooks {
     /// in-process.
     #[cfg(feature = "test-hooks")]
     pub plugin_job_keep: Option<Duration>,
+    /// Manages the plugins of every kind of agent instead of the kind's own driver. Only for
+    /// tests that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub plugin_drivers: Option<PluginDrivers>,
     /// `HUB_TEST_PICTURE_SAVE_FAIL=1`: `render_html` fails every time it saves a copy.
     #[cfg(feature = "test-hooks")]
     pub picture_save_fail: bool,
@@ -393,6 +399,14 @@ impl TestHooks {
             return keep;
         }
         plugins::service::KEEP
+    }
+
+    /// What manages the agents' plugins instead of each kind's own driver, when a test set it.
+    fn plugin_drivers(&self) -> Option<plugins::service::PluginDrivers> {
+        #[cfg(feature = "test-hooks")]
+        return self.plugin_drivers.clone();
+        #[cfg(not(feature = "test-hooks"))]
+        None
     }
 
     /// What every quota read goes through instead of the agent's reader
@@ -1120,6 +1134,8 @@ pub async fn serve(
         let bus = Arc::downgrade(&sessions);
         Plugins::start(plugins::service::Settings {
             data_dir: config.data_dir.clone(),
+            agent_env: config.agent_env(),
+            drivers: config.hooks.plugin_drivers(),
             db: db.clone(),
             clock: config.clock.clone(),
             log: log.clone(),
@@ -1133,6 +1149,7 @@ pub async fn serve(
             }),
         })
         .await
+        .map_err(io::Error::other)?
     };
     // The engine reaches this machine through the state it is part of, so it is made with it.
     let state = Arc::new_cyclic(|weak: &Weak<AppState>| {

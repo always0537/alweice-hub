@@ -21,6 +21,7 @@ use crate::error::ApiError;
 use crate::server::AppState;
 use crate::sessions::SessionError;
 
+pub(crate) const LIST_PATH: &str = "/api/plugins";
 pub(crate) const JOBS_PATH: &str = "/api/plugins/jobs";
 pub(crate) const MARKETPLACES_PATH: &str = "/api/plugins/marketplaces";
 pub(crate) const MARKETPLACE_PATH: &str = "/api/plugins/marketplaces/{id}";
@@ -28,6 +29,7 @@ pub(crate) const REFRESH_PATH: &str = "/api/plugins/marketplaces/{id}/refresh";
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
+        .route(LIST_PATH, get(list))
         .route(JOBS_PATH, get(jobs))
         .route(MARKETPLACES_PATH, post(add_marketplace))
         .route(MARKETPLACE_PATH, delete(remove_marketplace))
@@ -53,6 +55,21 @@ fn refusal(state: &AppState, refused: Refused) -> Response {
         Refused::Internal(e) => state.internal("plugins", e),
     }
     .into_response()
+}
+
+/// `GET /api/plugins`: see [`super::list`]. Runs a CLI of every agent.
+async fn list(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = allow_browser(auth.as_deref(), &headers) {
+        return e.into_response();
+    }
+    match state.plugins.list().await {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => state.internal("list plugins", e).into_response(),
+    }
 }
 
 /// `GET /api/plugins/jobs`: `{"jobs":[…]}`. Asks no agent and reads no marketplace, so the web

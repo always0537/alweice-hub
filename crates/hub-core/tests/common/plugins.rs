@@ -1,15 +1,21 @@
 //! For the tests of the plugins (PRD-53): marketplaces as Git repositories on this machine, and
-//! a git that waits.
+//! a git that waits; and agents whose plugins are in memory only ([`FakePlugins`]).
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
-use hub_agent::plugins::Marker;
+use hub_agent::plugins::{Found, Hub, Marker, PluginDriver, PluginError};
+use hub_agent::quota::BoxFuture;
+use hub_agent::session::AgentCtx;
 use hub_core::plugins::inspect::inspect;
 use hub_core::plugins::market::{Entry, Source};
 use hub_core::plugins::package;
+use hub_core::server::PluginDrivers;
 use serde_json::Value;
+use tokio::sync::Semaphore;
 
 use super::TestCore;
 
@@ -157,4 +163,202 @@ pub fn install(c: &TestCore, marketplace: &str, name: &str, files: &[(&str, &str
         hub: "01JHUB".to_string(),
     };
     package::package(&dir, &entry, &found, &store(c), "alweice-hub-test", &marker).unwrap();
+}
+
+/// The plugins of every kind of agent, in memory, in place of the agents' own drivers
+/// (`TestHooks::plugin_drivers`). Agents of one kind share theirs. Clones are the same one.
+#[derive(Clone, Default)]
+pub struct FakePlugins(Arc<Mutex<Fakes>>);
+
+#[derive(Default)]
+struct Fakes {
+    /// By kind.
+    plugins: HashMap<String, Vec<Found>>,
+    calls: Vec<String>,
+    /// By call, as `calls` has it but for the name of a plugin: `claude list`.
+    failing: HashMap<String, String>,
+    held: HashMap<String, Arc<Semaphore>>,
+    /// The kind, and the MCP server it does not load.
+    unusable: HashSet<(String, String)>,
+}
+
+impl FakePlugins {
+    pub fn drivers(&self) -> PluginDrivers {
+        let fakes = self.clone();
+        PluginDrivers(Arc::new(move |kind: &str| {
+            Arc::new(FakeDriver {
+                kind: kind.to_string(),
+                fakes: fakes.clone(),
+            })
+        }))
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut Fakes) -> T) -> T {
+        f(&mut self.0.lock().unwrap())
+    }
+
+    /// Installs a plugin in `kind`, as if it had been there before.
+    pub fn put(&self, kind: &str, plugin: Found) {
+        self.with(|f| f.plugins.entry(kind.into()).or_default().push(plugin));
+    }
+
+    /// The plugins `kind` has now.
+    pub fn plugins(&self, kind: &str) -> Vec<Found> {
+        self.with(|f| f.plugins.get(kind).cloned().unwrap_or_default())
+    }
+
+    /// Every call so far, in order: `claude list`, `codex turn_on jira`.
+    pub fn calls(&self) -> Vec<String> {
+        self.with(|f| f.calls.clone())
+    }
+
+    /// From now on `method` of `kind` fails with `message`.
+    pub fn fail(&self, kind: &str, method: &str, message: &str) {
+        self.with(|f| f.failing.insert(format!("{kind} {method}"), message.into()));
+    }
+
+    /// From now on every call of `method` of `kind` waits for a permit of the semaphore.
+    pub fn hold(&self, kind: &str, method: &str) -> Arc<Semaphore> {
+        let permits = Arc::new(Semaphore::new(0));
+        self.with(|f| f.held.insert(format!("{kind} {method}"), permits.clone()));
+        permits
+    }
+
+    /// `kind` does not load the MCP server `server`.
+    pub fn cannot_use(&self, kind: &str, server: &str) {
+        self.with(|f| f.unusable.insert((kind.into(), server.into())));
+    }
+}
+
+struct FakeDriver {
+    kind: String,
+    fakes: FakePlugins,
+}
+
+impl FakeDriver {
+    /// Notes the call, waits when it is held, and fails when it is to.
+    async fn call(&self, method: &str, name: &str) -> Result<(), PluginError> {
+        let call = format!("{} {method}", self.kind);
+        let held = self.fakes.with(|f| {
+            f.calls
+                .push(format!("{call} {name}").trim_end().to_string());
+            f.held.get(&call).cloned()
+        });
+        if let Some(held) = held {
+            held.acquire().await.unwrap().forget();
+        }
+        match self.fakes.with(|f| f.failing.get(&call).cloned()) {
+            Some(message) => Err(PluginError::new(&message)),
+            None => Ok(()),
+        }
+    }
+
+    fn change<T>(&self, f: impl FnOnce(&mut Vec<Found>) -> T) -> T {
+        let kind = self.kind.clone();
+        self.fakes
+            .with(|fakes| f(fakes.plugins.entry(kind).or_default()))
+    }
+}
+
+impl PluginDriver for FakeDriver {
+    fn usable(&self, mcp: &BTreeMap<String, Value>) -> bool {
+        self.fakes.with(|f| {
+            let unusable = |server: &String| (self.kind.clone(), server.clone());
+            !mcp.keys()
+                .any(|server| f.unusable.contains(&unusable(server)))
+        })
+    }
+
+    fn list<'a>(
+        &'a self,
+        _ctx: AgentCtx<'a>,
+        _hub: Hub<'a>,
+    ) -> BoxFuture<'a, Result<Vec<Found>, PluginError>> {
+        Box::pin(async {
+            self.call("list", "").await?;
+            Ok(self.change(|plugins| plugins.clone()))
+        })
+    }
+
+    fn turn_on<'a>(
+        &'a self,
+        _ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+        reinstall: bool,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async move {
+            self.call("turn_on", name).await?;
+            let in_store = package::installed(hub.store)
+                .into_iter()
+                .find(|plugin| plugin.marker.plugin == name);
+            let in_store = in_store.ok_or_else(|| PluginError::new("not in the store"))?;
+            self.change(|plugins| {
+                if plugins.iter().any(|p| p.name == name && !p.ours) {
+                    return Err(PluginError::new("installed from another marketplace"));
+                }
+                match plugins.iter_mut().find(|p| p.name == name) {
+                    Some(plugin) => {
+                        plugin.enabled = true;
+                        if reinstall {
+                            plugin.version = in_store.version;
+                        }
+                    }
+                    None => plugins.push(Found {
+                        marketplace: Some(hub.market.to_string()),
+                        version: in_store.version,
+                        ..found(name, true, true)
+                    }),
+                }
+                Ok(())
+            })
+        })
+    }
+
+    fn turn_off<'a>(
+        &'a self,
+        _ctx: AgentCtx<'a>,
+        _hub: Hub<'a>,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async move {
+            self.call("turn_off", name).await?;
+            self.change(|plugins| {
+                let own = plugins.iter_mut().filter(|p| p.name == name && p.ours);
+                own.for_each(|plugin| plugin.enabled = false);
+            });
+            Ok(())
+        })
+    }
+
+    fn remove<'a>(
+        &'a self,
+        _ctx: AgentCtx<'a>,
+        _hub: Hub<'a>,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async move {
+            self.call("remove", name).await?;
+            self.change(|plugins| plugins.retain(|p| p.name != name || !p.ours));
+            Ok(())
+        })
+    }
+}
+
+/// A plugin in an agent, version `1.0.0`; one that is not `ours` is from the marketplace
+/// `elsewhere`.
+pub fn found(name: &str, ours: bool, enabled: bool) -> Found {
+    let marketplace = if ours {
+        "alweice-hub-test"
+    } else {
+        "elsewhere"
+    };
+    Found {
+        name: name.to_string(),
+        marketplace: Some(marketplace.to_string()),
+        version: Some("1.0.0".to_string()),
+        enabled,
+        ours,
+        error: None,
+    }
 }

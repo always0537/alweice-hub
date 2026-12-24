@@ -1,6 +1,7 @@
 //! The marketplaces the user added: their rows in `plugin_marketplaces`, and the jobs that
 //! change them (see [`super::service`]).
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -10,16 +11,62 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 
 use super::address::Address;
 use super::git;
+use super::list::Checked;
 use super::market::{MarketError, Marketplace, read_marketplace};
 use super::package;
 use super::service::{Failure, Inner, Refused, Run, move_folder, remove_folder};
 use crate::folders::probe::GIT_NOT_FOUND;
 use crate::ids::new_hex_id;
 
-pub(super) fn ids(c: &Connection) -> rusqlite::Result<Vec<String>> {
-    c.prepare("SELECT id FROM plugin_marketplaces")?
-        .query_map([], |r| r.get(0))?
-        .collect()
+pub(super) struct Row {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub commit: String,
+    /// Unix seconds.
+    pub refreshed_at: i64,
+}
+
+/// Every marketplace, in the order they were added.
+pub(super) fn rows(c: &Connection) -> rusqlite::Result<Vec<Row>> {
+    c.prepare(
+        "SELECT id, name, url, commit_id, refreshed_at FROM plugin_marketplaces
+         ORDER BY added_at, rowid",
+    )?
+    .query_map([], |r| {
+        Ok(Row {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            url: r.get(2)?,
+            commit: r.get(3)?,
+            refreshed_at: r.get(4)?,
+        })
+    })?
+    .collect()
+}
+
+/// What was found in the plugins kept outside their marketplace's repository, by the id of the
+/// marketplace and the plugin's name; only where the marketplace is still at the same commit.
+pub(super) fn checks(
+    c: &Connection,
+) -> rusqlite::Result<HashMap<String, HashMap<String, Checked>>> {
+    let mut rows = c.prepare(
+        "SELECT c.marketplace_id, c.plugin, c.result
+         FROM plugin_checks c
+         JOIN plugin_marketplaces m ON m.id = c.marketplace_id AND m.commit_id = c.commit_id",
+    )?;
+    let mut rows = rows.query([])?;
+    let mut found: HashMap<_, HashMap<_, _>> = HashMap::new();
+    while let Some(row) = rows.next()? {
+        // One that makes no sense is as good as none: installing looks again.
+        if let Ok(checked) = serde_json::from_str(&row.get::<_, String>(2)?) {
+            found
+                .entry(row.get(0)?)
+                .or_default()
+                .insert(row.get(1)?, checked);
+        }
+    }
+    Ok(found)
 }
 
 /// Whether the marketplace is there, by the `key` of its address.
@@ -87,14 +134,21 @@ async fn fetch(run: &Run, url: &str, dir: &Path) -> Result<(String, Marketplace)
         .map_err(failed)?;
     let dir = dir.to_path_buf();
     let read = run.inner.blocking(move || read_marketplace(&dir)).await?;
-    let marketplace = read.map_err(|e| match e {
-        MarketError::Missing => Failure::new(
-            "NOT_A_MARKETPLACE",
-            "This repository has no .claude-plugin/marketplace.json.",
-        ),
-        MarketError::Invalid(why) => Failure::new("BAD_MARKETPLACE", &why),
+    let marketplace = read.map_err(|e| {
+        let code = match e {
+            MarketError::Missing => "NOT_A_MARKETPLACE",
+            MarketError::Invalid(_) => "BAD_MARKETPLACE",
+        };
+        Failure::new(code, &why_not_read(e))
     })?;
     Ok((commit, marketplace))
+}
+
+pub(super) fn why_not_read(e: MarketError) -> String {
+    match e {
+        MarketError::Missing => "There is no .claude-plugin/marketplace.json.".to_string(),
+        MarketError::Invalid(why) => why,
+    }
 }
 
 /// The job that adds the marketplace at `address`.

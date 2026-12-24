@@ -211,6 +211,9 @@ pub struct TestCore {
     /// `TestHooks::sign_in_keep` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub sign_in_keep: Option<Duration>,
+    /// `TestHooks::plugin_drivers`. Takes effect on `restart()`.
+    #[cfg(feature = "test-hooks")]
+    pub plugin_drivers: Option<hub_core::server::PluginDrivers>,
     /// `TestHooks::plugin_job_limit` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub plugin_job_limit: Option<Duration>,
@@ -301,6 +304,8 @@ impl TestCore {
             quota_starts: None,
             sign_in_limit: None,
             sign_in_keep: None,
+            #[cfg(feature = "test-hooks")]
+            plugin_drivers: None,
             plugin_job_limit: None,
             plugin_job_keep: None,
             picture_save_fail: false,
@@ -379,6 +384,7 @@ impl TestCore {
             quota_starts: self.quota_starts.clone(),
             sign_in_limit: self.sign_in_limit,
             sign_in_keep: self.sign_in_keep,
+            plugin_drivers: self.plugin_drivers.clone(),
             plugin_job_limit: self.plugin_job_limit,
             plugin_job_keep: self.plugin_job_keep,
             picture_save_fail: self.picture_save_fail,

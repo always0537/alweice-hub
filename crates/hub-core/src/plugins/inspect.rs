@@ -22,6 +22,8 @@ const HOOKS: Extra = "hooks";
 const LSP: Extra = "LSP servers";
 const BUNDLES: Extra = "MCP bundles";
 const SHARED: Extra = "shared files";
+pub(super) const SETTINGS: Extra = "settings";
+pub(super) const DEPENDENCIES: Extra = "dependencies";
 
 /// Every extra in the order they are shown, with the folder and the field that mean it. The ones
 /// with neither, and what else means the others, are in [`inspect`].
@@ -37,8 +39,8 @@ const EXTRAS: [(Extra, Option<&str>, Option<&str>); 14] = [
     ("programs", Some("bin"), None),
     ("channels", None, Some("channels")),
     (BUNDLES, None, None),
-    ("settings", None, Some("userConfig")),
-    ("dependencies", None, Some("dependencies")),
+    (SETTINGS, None, Some("userConfig")),
+    (DEPENDENCIES, None, Some("dependencies")),
     (SHARED, None, None),
 ];
 
