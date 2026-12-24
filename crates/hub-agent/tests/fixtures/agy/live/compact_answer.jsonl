@@ -1,0 +1,2 @@
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"5d0f3c2a-8b1e-4f6a-9c7d-2e4b6a8c0f13","update":{"sessionUpdate":"usage_update","used":21315,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":4865,"outputTokens":1138,"cachedReadTokens":15312,"cachedWriteTokens":0,"thoughtTokens":406,"totalTokens":21315}}}}}}
+{"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":{"inputTokens":4865,"outputTokens":1138,"cachedReadTokens":15312,"cachedWriteTokens":0,"thoughtTokens":406,"totalTokens":21315}},"id":3}

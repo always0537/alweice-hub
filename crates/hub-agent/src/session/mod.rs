@@ -163,8 +163,8 @@ pub enum SessionEvent {
         prompt_id: String,
         reason: Option<String>,
     },
-    /// An interrupt could not take this prompt back; the agent reads it with the next `prompt`,
-    /// and its `prompt_taken` comes then:
+    /// The turn or the process ended before the agent read this prompt, and it cannot be taken
+    /// back; the agent reads it with the next `prompt`, and its `prompt_taken` comes then:
     /// `{"type":"prompt_deferred","data":{"promptId":"p3"}}`. Adds no item.
     PromptDeferred {
         prompt_id: String,

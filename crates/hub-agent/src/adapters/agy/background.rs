@@ -103,7 +103,7 @@ impl OpenCalls {
 }
 
 /// Whether `id` is `<uuid>:<id>`: a subagent's tool call.
-fn forwarded(id: &str) -> bool {
+pub(super) fn forwarded(id: &str) -> bool {
     id.split_once(':')
         .is_some_and(|(before, _)| valid_session_id(before))
 }
