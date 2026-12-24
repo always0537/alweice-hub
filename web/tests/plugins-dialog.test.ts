@@ -841,6 +841,24 @@ describe('changing plugins', () => {
       expect(sent(INSTALL)).toHaveLength(2)
     })
 
+    it('removing again when that was refused, whatever failed before', async () => {
+      const failures = [{ agent: 'A1', message: 'first' }]
+      await openPlugins({
+        plugins: [installed('jira', { agents: [{ id: 'A1', state: 'off' }] })],
+        jobs: [failed('AGENTS_FAILED', '', { ...mine, failures })],
+      })
+      const REMOVE = 'DELETE /api/plugins/installed/jira'
+      answer(REMOVE, error(424, 'MACHINE_UNREACHABLE', 'the core said'), accepted())
+      await inside('jira', 'plugin-remove')
+      await inside('jira', 'plugin-confirm-remove')
+      expect(row('jira').get('[data-test=plugin-failure] p').text()).toBe('the core said')
+      hub.jobs = [job({ ...mine, kind: 'remove', step: 'removing' })]
+      answerHub()
+      await inside('jira', 'plugin-try-again')
+      expect(changes().map((c) => `${c.method} ${c.path}`)).toEqual([REMOVE, REMOVE])
+      expect(has('plugin-failure')).toBe(false)
+    })
+
     it('not when it was installed and no agent failed', async () => {
       await openPlugins({ plugins: [installed('jira')], jobs: [failed('TIMED_OUT', '', mine)] })
       expect(row('jira').get('[data-test=plugin-failure]').text()).toBe(

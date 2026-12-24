@@ -68,8 +68,12 @@ const doing = computed(() => {
   return busy.value ? texts.pluginJob.waiting : null
 })
 
+/** What was asked for last: a refused one is tried again as it was. */
+let asked = install
+
 function install() {
   if (doing.value !== null) return
+  asked = install
   void run(() => installPlugin(context.machine, plugin.marketplace, plugin.name))
 }
 
@@ -86,6 +90,7 @@ watch(
 function remove() {
   asking.value = false
   if (doing.value !== null) return
+  asked = remove
   void run(() => removePlugin(context.machine, plugin.name))
 }
 
@@ -119,9 +124,9 @@ const jobFailure = computed(() => {
   }
   return { ...said, retry: failures.length > 0 ? turnOn : undefined }
 })
-/** A refused request is later than the job that failed, which it was to try again. */
+/** A refused request is later than the job that failed. */
 const failure = computed(() =>
-  refused.value ? { ...refused.value, retry: jobFailure.value?.retry } : jobFailure.value,
+  refused.value ? { ...refused.value, retry: asked } : jobFailure.value,
 )
 </script>
 

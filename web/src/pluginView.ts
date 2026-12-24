@@ -23,7 +23,7 @@ export const isSameName = (a: string, b: string) => a.toLowerCase() === b.toLowe
 /** The Install button of a plugin, and what is said about it. */
 export type InstallChoice =
   | { button: 'ready'; why: null }
-  /** `why` is `null` when the reason is each agent's own (`agentNotes`). */
+  /** `why` is `null` when the reason is each agent's own (`agentNote`). */
   | { button: 'disabled'; why: string | null }
   | { button: 'none'; why: string }
 
