@@ -2,12 +2,12 @@
 //! comes from `thread/list`, a conversation's title from `thread/read` and its content from the
 //! items Codex saved of it (ADR-50-1, see [`history`](super::history)).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Value, json};
 
 use super::server::ShortLived;
-use super::{Codex, history, live, rename};
+use super::{history, live, rename};
 use crate::session::{
     AgentCtx, DriverError, ExistingSession, Item, LiveSession, Renamed, SessionDriver, StartSpec,
     Transcript, valid_session_id,
@@ -18,10 +18,6 @@ use crate::session::{
 const SOURCE_KINDS: [&str; 5] = ["cli", "vscode", "exec", "appServer", "unknown"];
 /// How many conversations one `thread/list` asks for.
 const PAGE_SIZE: u64 = 100;
-/// What Codex puts before the path of a conversation it has not loaded.
-const VERBATIM_PREFIX: &str = r"\\?\";
-/// The folder of an account's folder that holds the records.
-const SESSIONS_DIR: &str = "sessions";
 
 /// What a folder is compared by: its normalized spelling's key. `None` when it is not an
 /// absolute path.
@@ -110,25 +106,6 @@ async fn list_existing(ctx: AgentCtx<'_>, cwd: &Path) -> Result<Vec<ExistingSess
             })
         })
         .collect())
-}
-
-/// `thread.path` as Codex gave it → the record to read: without a leading `\\?\`, and only
-/// when it lies under `<account folder>/sessions/`. Anything else is HistoryMissing.
-pub(super) fn record_path(ctx: AgentCtx<'_>, raw: &str) -> Result<PathBuf, DriverError> {
-    let home = &ctx.env.home;
-    let raw = raw.strip_prefix(VERBATIM_PREFIX).unwrap_or(raw);
-    let path = hub_platform::normalize_dir(raw, home).map_err(|_| DriverError::HistoryMissing)?;
-    let sessions = crate::dir_path(&Codex, home, ctx.dir).join(SESSIONS_DIR);
-    let sessions =
-        dir_key_of(&sessions.to_string_lossy(), home).ok_or(DriverError::HistoryMissing)?;
-    let inside = hub_platform::dir_key(&path)
-        .strip_prefix(&sessions)
-        .is_some_and(|rest| rest.starts_with(['\\', '/']));
-    if inside {
-        Ok(path)
-    } else {
-        Err(DriverError::HistoryMissing)
-    }
 }
 
 /// `thread/read` for the conversation `id`, then its content.

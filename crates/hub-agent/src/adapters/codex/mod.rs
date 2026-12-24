@@ -25,7 +25,6 @@ mod live;
 mod quota;
 mod rename;
 mod requests;
-mod rollout;
 mod server;
 mod sessions;
 mod sign_in;

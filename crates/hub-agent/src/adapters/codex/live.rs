@@ -9,14 +9,14 @@ use serde_json::{Value, json};
 
 use super::background::Tracker;
 use super::server::{call, handshake, spawn};
-use super::{items, limits, requests, rollout, sessions};
+use super::{history, items, limits, requests};
 use crate::adapters::jsonrpc::{METHOD_NOT_FOUND, MessageOrExit, RpcClient, RpcError, RpcMessage};
 use crate::adapters::relative::relative_to;
 use crate::agent_mcp::SERVER_NAME;
 use crate::session::{
     AgentCtx, AgentMcpSpec, Answer, BackgroundItem, BackgroundKind, Choice, DriverError,
-    HubCommand, Item, LiveSession, Reply, Request, RequestOutcome, SessionEvent, StartSpec,
-    ToolKind, Trigger, TurnEnd, valid_session_id,
+    HubCommand, LiveSession, Reply, Request, RequestOutcome, SessionEvent, StartSpec, ToolKind,
+    Trigger, TurnEnd, valid_session_id,
 };
 
 #[cfg(test)]
@@ -1252,20 +1252,6 @@ async fn check_sandbox(client: &mut RpcClient, initialize: &Value) -> Result<(),
     )))
 }
 
-/// The conversation's content so far, from Codex's record at `raw` (ADR-31-2). The thread is
-/// already open, so a record that cannot be read leaves it empty rather than failing the start.
-async fn history(ctx: AgentCtx<'_>, raw: Option<&str>, cwd: &Path) -> Vec<Item> {
-    let Some(Ok(record)) = raw.map(|raw| sessions::record_path(ctx, raw)) else {
-        return Vec::new();
-    };
-    let cwd = cwd.to_path_buf();
-    // The record may be several MB.
-    match tokio::task::spawn_blocking(move || rollout::read(&record, &cwd)).await {
-        Ok(Ok(items)) => items,
-        _ => Vec::new(),
-    }
-}
-
 /// The models to pick from: the visible ones of `model/list` (its first page), and the current
 /// one last when it is not among them (a model set in the user's config may not be listed).
 fn models(list: Option<&Value>, current: Option<&str>) -> Vec<Choice> {
@@ -1335,9 +1321,9 @@ pub(super) async fn start(
         }
     };
     let result = call(&mut client, method, params).await?;
-    let thread = result.get("thread");
+    let thread = &result["thread"];
     let Some(thread_id) = thread
-        .and_then(|thread| thread.get("id"))
+        .get("id")
         .and_then(Value::as_str)
         .filter(|id| valid_session_id(id))
     else {
@@ -1355,10 +1341,7 @@ pub(super) async fn start(
         model.map(str::to_string),
     );
     if spec.resume.is_some() {
-        let raw = thread
-            .and_then(|thread| thread.get("path"))
-            .and_then(Value::as_str);
-        let items = history(ctx, raw, &spec.cwd).await;
+        let items = history::read(&mut live.client, thread, &spec.cwd).await?;
         live.queue.push_back(SessionEvent::History { items });
     }
     let list = call(&mut live.client, "model/list", json!({})).await.ok();
