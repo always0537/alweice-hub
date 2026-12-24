@@ -13,8 +13,9 @@ use common::live::wait_until;
 use common::machines::{browser, connect_to};
 use common::plugins::{
     FakePlugins, INSTALLED, MARKETPLACES, Repo, SKILL, add, agent, assert_error, core_with,
-    core_with_agents, ended, file_url, found, gate, install as put_in_store, job, jobs, list,
-    marketplaces, names_in, open, plugins_dir, refresh, row, started, states, store, waiting_git,
+    core_with_agents, default_dir, ended, file_url, found, gate, install as put_in_store, job,
+    jobs, list, marketplaces, names_in, open, plugins_dir, refresh, row, started, states, store,
+    waiting_git,
 };
 use common::{Resp, TestCore, next, sign_in, try_connect};
 use hub_platform::testing::write_fake_cli;
@@ -1117,4 +1118,43 @@ fn on_another_machine() {
     assert!(on_a.calls().is_empty());
     assert!(in_store(&a).is_empty());
     assert!(jobs(&a, &cookie).is_empty());
+}
+
+#[test]
+fn a_failure_outlives_what_waited_for_another_agent() {
+    let (c, cookie, fake, ids) = core_with_agents(&["claude", "codex"]);
+    put_in_store(&c, "01GONE", "jira", &[("skills/a/SKILL.md", SKILL)]);
+    fake.fail("claude", "turn_on", "claude said no");
+    let held = fake.hold("claude", "turn_on");
+    let press = |agent: usize, on: bool| started(&switch(&c, &cookie, "jira", &ids[agent], on));
+    let failing = press(0, true);
+    let other = press(1, true);
+    held.add_permits(1);
+    let failed = ended(&c, &cookie, &failing).unwrap();
+    assert_eq!(failed["failures"][0]["message"], "claude said no");
+    assert_eq!(ended(&c, &cookie, &other), None);
+    assert_eq!(jobs(&c, &cookie), [failed]);
+
+    // One that waited for the same agent does make it old.
+    press(0, true);
+    let off = press(0, false);
+    held.add_permits(1);
+    assert_eq!(ended(&c, &cookie, &off), None);
+    assert!(jobs(&c, &cookie).is_empty());
+}
+
+#[test]
+fn an_agent_whose_default_folder_is_gone_does_not_stop_a_remove() {
+    let (c, cookie, fake, _) = core_with_agents(&["claude", "codex"]);
+    put_in_store(&c, "01GONE", "jira", &[("skills/a/SKILL.md", SKILL)]);
+    fake.put("codex", found("jira", true, true));
+    fake.fail("claude", "list", "claude not found");
+    fs::remove_dir_all(c.bin()).unwrap();
+    let id = started(&uninstall(&c, &cookie, "jira"));
+    assert!(ended(&c, &cookie, &id).is_some());
+    fs::remove_dir(default_dir(&c, "claude")).unwrap();
+    let id = started(&uninstall(&c, &cookie, "jira"));
+    assert_eq!(ended(&c, &cookie, &id), None);
+    assert_eq!(changes(&fake), ["codex remove jira"]);
+    assert!(in_store(&c).is_empty());
 }

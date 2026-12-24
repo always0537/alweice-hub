@@ -8,7 +8,7 @@ use std::sync::Arc;
 use hub_agent::plugins::{Found, Hub};
 use hub_agent::registry::{self, Record};
 use hub_agent::session::AgentCtx;
-use hub_agent::{AgentEnv, Status, adapters};
+use hub_agent::{AgentEnv, Status, adapters, dir_path};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::task::JoinSet;
@@ -109,11 +109,16 @@ pub(super) async fn ask_agents(
 /// there: some can say what they have without it. One whose folder is gone has none.
 pub(super) async fn ask_to_remove(inner: &Arc<Inner>) -> Result<Vec<Asked>, String> {
     let mut agents = agents(inner, None).await?;
+    let Some(env) = inner.settings.agent_env.clone() else {
+        return Ok(agents);
+    };
     let finder = inner.clone();
     let mut agents = tokio::task::spawn_blocking(move || {
         agents.retain(|agent| {
-            let dir = agent.record.dir.as_deref();
-            dir.is_none_or(|dir| Path::new(dir).is_dir())
+            let dir = agent.record.dir.as_deref().map(Path::new);
+            // Nobody knows the default folder of a kind this version does not have.
+            adapters::find(&agent.record.kind)
+                .is_none_or(|kind| dir_path(kind, &env.home, dir).is_dir())
         });
         for agent in &mut agents {
             let kind = adapters::find(&agent.record.kind);

@@ -566,14 +566,22 @@ pub fn agent(c: &TestCore, kind: &str, name: &str, dir: Option<&Path>) -> String
     r.json()["id"].as_str().unwrap().to_string()
 }
 
+/// The folder an agent of `kind` uses when none was chosen.
+pub fn default_dir(c: &TestCore, kind: &str) -> PathBuf {
+    let kind = hub_agent::adapters::find(kind).unwrap();
+    kind.default_dir(&c.home())
+}
+
 /// A core whose agents have their plugins in memory, with a CLI for each of `kinds` and an agent
-/// of each, called `A`, `B`, …; their ids.
+/// of each in its default folder, called `A`, `B`, …; their ids.
 pub fn core_with_agents(kinds: &[&str]) -> (TestCore, String, FakePlugins, Vec<String>) {
     let fake = FakePlugins::default();
     let (c, cookie) = core_with(|c| c.plugin_drivers = Some(fake.drivers()));
     let add = |(kind, name): (&&str, char)| {
         write_fake_cli(&c.bin(), kind, "1.0.0").unwrap();
-        agent(&c, kind, &name.to_string(), None)
+        let id = agent(&c, kind, &name.to_string(), None);
+        fs::create_dir_all(default_dir(&c, kind)).unwrap();
+        id
     };
     let ids = kinds.iter().zip('A'..).map(add).collect();
     (c, cookie, fake, ids)

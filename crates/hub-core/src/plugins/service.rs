@@ -565,8 +565,10 @@ impl Inner {
             step: job.task.first_step(),
         };
         let (id, task) = (job.id.clone(), job.task.clone());
-        // Those that failed while this one waited, too.
-        held.forget_failures(&task);
+        // One about the same can have failed while this one waited. What failed in another agent
+        // stays: nobody may have seen it yet.
+        held.jobs
+            .retain(|job| !(job.is_over() && job.task.has_target_of(&task)));
         while held.tasks.try_join_next().is_some() {}
         held.tasks.spawn(run_one(self.clone(), id, task));
         true
