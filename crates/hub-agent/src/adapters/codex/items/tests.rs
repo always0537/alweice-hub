@@ -1,4 +1,5 @@
-//! Codex items as tool cards, from items Codex 0.149.1 sent (`tests/fixtures/codex/items/`).
+//! Codex items as tool cards, from items Codex 0.149.1 sent (`tests/fixtures/codex/items/`) and
+//! ones written here in the shapes 0.180.0 sends.
 
 use std::path::Path;
 
@@ -49,7 +50,8 @@ fn call(item: &Value) -> Call {
     }
 }
 
-/// What a result event says: ok, output, picture; the call's details are never repeated.
+/// What a result event says: ok, output, picture; panics when it repeats the call's details,
+/// which only a web search's does.
 fn result(item: &Value) -> (bool, Option<String>, Option<PictureShown>) {
     match tool_result(item, cwd()) {
         Some(SessionEvent::ToolResult {
@@ -304,7 +306,7 @@ fn agent_and_search_cards() {
         )
     );
     assert_eq!(result(&fixture("wait_completed.json")), (true, None, None));
-    // Written by hand: no web search was recorded.
+    // Written by hand.
     let search = json!({"type": "webSearch", "id": "ws1", "query": "rust tokio select"});
     assert_eq!(
         call(&search),
@@ -317,7 +319,60 @@ fn agent_and_search_cards() {
             None
         )
     );
-    assert_eq!(result(&search), (true, None, None));
+}
+
+#[test]
+fn finished_subagent_has_no_card() {
+    let activity = |kind: &str| {
+        let mut item = fixture("subagent_completed.json");
+        item["kind"] = json!(kind);
+        item
+    };
+    // Changed by hand: the kind.
+    let completed = activity("completed");
+    assert_eq!(tool_call(&completed, cwd()), None);
+    assert_eq!(tool_result(&completed, cwd()), None);
+
+    let started = activity("started");
+    assert_eq!(call(&started).1, "Start subagent /root/compute_sum");
+    assert_eq!(result(&started), (true, None, None));
+    // Changed by hand: the kind. Neither was recorded.
+    for kind in ["interacted", "interrupted"] {
+        let other = activity(kind);
+        let (tool, title, ..) = call(&other);
+        assert_eq!(
+            (tool, title.as_str()),
+            (Some(ToolKind::Other), "subAgentActivity"),
+            "{kind}"
+        );
+        assert_eq!(result(&other), (true, None, None), "{kind}");
+    }
+}
+
+#[test]
+fn finished_search_names_its_card() {
+    // Written by hand.
+    let search = |query: &str| json!({"type": "webSearch", "id": "ws1", "query": query});
+    let names = |item: &Value| match tool_result(item, cwd()) {
+        Some(SessionEvent::ToolResult {
+            ok: true,
+            title,
+            target,
+            kind: None,
+            output: None,
+            ..
+        }) => (title, target),
+        other => panic!("{other:?}"),
+    };
+    let named = search("rust tokio select");
+    let (_, title, target, ..) = call(&named);
+    assert_eq!(title, "Search rust tokio select");
+    assert_eq!(names(&named), (Some(title), target));
+
+    let unnamed = search("");
+    let (_, title, target, ..) = call(&unnamed);
+    assert_eq!((title.as_str(), target), ("Search ", None));
+    assert_eq!(names(&unnamed), (None, None));
 }
 
 #[test]

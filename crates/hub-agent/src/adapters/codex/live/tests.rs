@@ -12,8 +12,8 @@ use super::super::{Codex, items, rollout};
 use super::COMPACTION;
 use crate::session::{
     AgentCtx, AgentMcpSpec, Answer, BackgroundItem, BackgroundKind, Choice, DriverError,
-    HubCommand, LiveSession, Reply, Request, RequestOutcome, SessionEvent, StartSpec, TodoOp,
-    ToolKind, TurnEnd,
+    HubCommand, Item, LiveSession, Reply, Request, RequestOutcome, SessionEvent, StartSpec, TodoOp,
+    ToolKind, TurnEnd, fold,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -884,6 +884,68 @@ async fn live_ignores_other_threads() {
         "{calls:?}"
     );
     assert!(calls[1].ends_with("Wait for subagents"), "{calls:?}");
+}
+
+#[tokio::test]
+async fn live_finished_subagent_has_no_card() {
+    let fake = Fake::new();
+    let lines = fake.jsonl("turn_subagent_completed.jsonl");
+    let (mut live, _cli) = started(&fake, vec![on("turn/start", lines)]).await;
+    live.prompt("x").await.unwrap();
+    let events = turn(&mut live).await;
+
+    let cards: Vec<(String, Option<bool>)> = fold(&events)
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Tool { title, ok, .. } => Some((title, ok)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        cards,
+        vec![
+            ("Start subagent /root/pong".to_string(), Some(true)),
+            ("Wait for subagents".to_string(), Some(true)),
+        ]
+    );
+    // A result without its card folds to nothing, so the events are looked at too.
+    let briefs = briefs(&events);
+    assert!(
+        !briefs.iter().any(|b| b.contains("subagent-completed-")),
+        "{briefs:?}"
+    );
+    let left = background_of(&events);
+    assert!(left.last().is_none_or(|items| items.is_empty()), "{left:?}");
+}
+
+#[tokio::test]
+async fn live_search_gets_its_title() {
+    let fake = Fake::new();
+    let lines = fake.jsonl("turn_search.jsonl");
+    let (mut live, _cli) = started(&fake, vec![on("turn/start", lines)]).await;
+    live.prompt("x").await.unwrap();
+    let events = turn(&mut live).await;
+
+    let query = "rust serde_json preserve_order feature";
+    let cards: Vec<Item> = fold(&events)
+        .into_iter()
+        .filter(|item| matches!(item, Item::Tool { .. }))
+        .collect();
+    let [
+        Item::Tool {
+            title,
+            target,
+            kind,
+            ok,
+            ..
+        },
+    ] = cards.as_slice()
+    else {
+        panic!("{cards:?}");
+    };
+    assert_eq!(title, &format!("Search {query}"));
+    assert_eq!(target.as_deref(), Some(query));
+    assert_eq!((*kind, *ok), (Some(ToolKind::WebSearch), Some(true)));
 }
 
 #[tokio::test]

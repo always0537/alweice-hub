@@ -1,6 +1,7 @@
 //! Codex's items (`item/started`, `item/completed`) as tool cards. Messages, reasoning, plans
-//! and compaction are not cards; the conversation readers show them their own way. A kind of
-//! item this does not know is still a card, named by its type, with the item as its input.
+//! and compaction are not cards; the conversation readers show them their own way. Neither is
+//! the end of a subagent. A kind of item this does not know is still a card, named by its type,
+//! with the item as its input.
 
 use std::path::Path;
 
@@ -29,7 +30,13 @@ fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 
 /// The item's type, when it is a card.
 fn card_type(item: &Value) -> Option<&str> {
-    str_field(item, "type").filter(|t| !NOT_CARDS.contains(t))
+    str_field(item, "type").filter(|t| !NOT_CARDS.contains(t) && !is_subagent_end(item, t))
+}
+
+/// Whether the item says that a subagent has ended. It has an id of its own, so it would be a
+/// second card beside the one that started the subagent.
+fn is_subagent_end(item: &Value, item_type: &str) -> bool {
+    item_type == "subAgentActivity" && str_field(item, "kind") == Some("completed")
 }
 
 /// `path` relative to `cwd`; the path as it is when it is not inside `cwd`.
@@ -200,6 +207,14 @@ fn other_card(item: &Value, item_type: &str) -> Card {
     card
 }
 
+fn search_card(query: &str) -> Card {
+    Card::new(
+        ToolKind::WebSearch,
+        format!("Search {query}"),
+        target_text(query),
+    )
+}
+
 fn card_of(item: &Value, item_type: &str, cwd: &str) -> Card {
     match item_type {
         "commandExecution" => {
@@ -230,14 +245,7 @@ fn card_of(item: &Value, item_type: &str, cwd: &str) -> Card {
             card.input = item.get("arguments").and_then(input_json);
             card
         }
-        "webSearch" => {
-            let query = str_field(item, "query").unwrap_or_default();
-            Card::new(
-                ToolKind::WebSearch,
-                format!("Search {query}"),
-                target_text(query),
-            )
-        }
+        "webSearch" => search_card(str_field(item, "query").unwrap_or_default()),
         "subAgentActivity" if str_field(item, "kind") == Some("started") => {
             let path = str_field(item, "agentPath").unwrap_or_default();
             Card::new(
@@ -300,7 +308,8 @@ fn output_of(item: &Value, item_type: &str) -> Option<String> {
 }
 
 /// The result of the card a finished Codex item ends; `None` for an item that is not a card.
-/// Only the outcome, output and picture: the call already carried the rest.
+/// Only the outcome, output and picture: the call already carried the rest. A web search is the
+/// exception: Codex gives its `query` only once it ends, so the result names the card.
 pub(super) fn tool_result(item: &Value, _cwd: &Path) -> Option<SessionEvent> {
     let item_type = card_type(item)?;
     let id = str_field(item, "id").unwrap_or_default();
@@ -318,15 +327,22 @@ pub(super) fn tool_result(item: &Value, _cwd: &Path) -> Option<SessionEvent> {
     } else {
         None
     };
+    let (title, target) = match str_field(item, "query") {
+        Some(query) if item_type == "webSearch" && !query.is_empty() => {
+            let card = search_card(query);
+            (Some(card.title), card.target)
+        }
+        _ => (None, None),
+    };
     let mut cutter = Cutter::new();
     Some(SessionEvent::ToolResult {
         tool_call_id: id.to_string(),
         ok,
         output: cutter.output(output),
         diff: None,
-        title: None,
+        title,
         kind: None,
-        target: None,
+        target,
         todos: None,
         picture,
         truncated: cutter.truncated(),
