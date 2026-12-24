@@ -47,7 +47,9 @@ onMounted(() => {
 onUpdated(fit)
 onBeforeUnmount(() => resizes.disconnect())
 
-watch([() => props.active, () => props.rows], async () => {
+// By what is in it: the rows are made anew whenever any conversation changes, and a reader who
+// scrolled the list would be taken back.
+watch([() => props.active, () => props.rows.map((row) => row.id).join('\n')], async () => {
   await nextTick()
   root.value?.querySelector('[aria-selected=true]')?.scrollIntoView?.({ block: 'nearest' })
 })

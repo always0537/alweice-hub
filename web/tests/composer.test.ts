@@ -1,6 +1,6 @@
 // The composer, mounted on its own: when its model and mode menus show, and what they offer.
 import { COMPACT, RESUME, setTouchPrimary } from './harness'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import Composer from '../src/components/conversation/Composer.vue'
 import type { EarlierList } from '../src/earlier'
@@ -544,6 +544,20 @@ describe('composer earlier conversations', () => {
     renamed.rows[0]!.title = 'New'
     await composer!.setProps({ earlier: renamed })
     expect(selected()).toEqual(['c'])
+  })
+
+  it('the selected one is scrolled to when that changes, not when the rows are only made anew', async () => {
+    const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView')
+    mountOpen(listOf(['a', 'b', 'c']))
+    await press('ArrowDown')
+    expect(scrolled.mock.contexts).toEqual([options()[1]!.element])
+    await composer!.setProps({ earlier: listOf(['a', 'b', 'c']) })
+    await flushPromises()
+    expect(scrolled).toHaveBeenCalledOnce()
+    await composer!.setProps({ earlier: listOf(['b', 'c']) })
+    await flushPromises()
+    expect(scrolled).toHaveBeenCalledTimes(2)
+    scrolled.mockRestore()
   })
 
   it('while one is opened, none can be picked', async () => {

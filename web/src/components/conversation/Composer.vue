@@ -117,7 +117,6 @@ const matches = computed(() => {
   return props.commands.filter((c) => c.name.startsWith(name))
 })
 const menuOpen = computed(() => dismissed.value !== text.value && matches.value.length > 0)
-// The selected earlier conversation.
 const earlierActive = ref(0)
 const earlierRows = computed(() => props.earlier?.rows ?? [])
 
