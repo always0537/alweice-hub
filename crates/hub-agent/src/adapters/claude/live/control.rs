@@ -141,7 +141,7 @@ pub(super) const KEEP_PLANNING_MESSAGE: &str = "The user wants to keep planning.
 
 /// The `response` of the answer to a request the person passed over for a new message.
 ///
-/// ported from claude-agent-sdk 0.2.205 _internal/query.py _handle_control_request (the
+/// ported from claude-agent-sdk 0.2.205 _internal/permissions.py answer_permission_request (the
 /// `PermissionResultDeny` shape); the text is the Hub's own.
 pub(super) fn not_answered() -> Value {
     json!({

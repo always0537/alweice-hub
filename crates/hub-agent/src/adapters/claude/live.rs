@@ -940,7 +940,10 @@ impl LiveSession for ClaudeLive {
         }
         let request = json!({"subtype": "interrupt", "send_now": true});
         let reply = self.send_pending(request, Pending::StopStep).await?;
-        self.step_stop = unread::StepStop::Asked;
+        // Asked again, what the first one stopped is still not the turn's end.
+        if self.step_stop == unread::StepStop::No {
+            self.step_stop = unread::StepStop::Asked;
+        }
         Ok(reply)
     }
 

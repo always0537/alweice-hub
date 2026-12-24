@@ -161,20 +161,17 @@ impl ClaudeLive {
     /// when it says it stopped the step and has prompts to go on with is there a `result` that
     /// does not end the turn.
     pub(super) fn step_stop_answered(&mut self, response: &Value) {
-        if self.step_stop != StepStop::Asked {
-            return;
-        }
         let data = response.get("response").unwrap_or(&Value::Null);
         let stopped = data.get("send_now").and_then(Value::as_str) == Some("stopped")
             && data
                 .get("still_queued")
                 .and_then(Value::as_array)
                 .is_some_and(|queued| !queued.is_empty());
-        self.step_stop = if stopped {
-            StepStop::Stopped
-        } else {
-            StepStop::No
-        };
+        if stopped {
+            self.step_stop = StepStop::Stopped;
+        } else if self.step_stop == StepStop::Asked {
+            self.step_stop = StepStop::No;
+        }
     }
 
     fn take_unread(&mut self, uuid: &str) -> Option<Unread> {

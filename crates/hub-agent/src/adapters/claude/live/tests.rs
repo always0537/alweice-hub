@@ -5001,3 +5001,28 @@ async fn live_failed_interrupt_keeps_unread() {
         ]
     );
 }
+
+#[tokio::test]
+async fn live_send_now_twice_stays_in_the_turn() {
+    let lines = dialog("dialog_send_now_answer.jsonl");
+    let result = position(&lines, |l| l["type"] == "result");
+    // Asked again before the `result` of what the first one stopped, and after it.
+    for before in [true, false] {
+        let mut player = Player::new();
+        player.play(&lines[..result]).await;
+        if before {
+            player.send_now(true, "again").await;
+        }
+        player.read(&lines[result].1);
+        if !before {
+            player.send_now(true, "again").await;
+        }
+        // Nothing runs any more by then.
+        player.read(&json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": "again", "response": {"still_queued": []}}}));
+        assert_eq!(
+            player.play(&lines[result + 1..]).await,
+            ["taken:p1:true", "text", "turn_ended:Done"]
+        );
+    }
+}
