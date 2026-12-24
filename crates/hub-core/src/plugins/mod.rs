@@ -6,4 +6,5 @@
 
 pub mod address;
 mod folder;
+pub mod inspect;
 pub mod market;

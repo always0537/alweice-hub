@@ -7,11 +7,21 @@ pub(crate) fn write(root: &Path, rel: &str, text: impl AsRef<[u8]>) {
     fs::write(path, text).unwrap();
 }
 
-/// A link at `at` to `target`; `false`, and says so, where this Windows user may not make one.
+/// A link at `at` to `target`. Where this Windows user may not make one, a folder gets a
+/// junction, which needs no right; for a file it is `false`, and says so.
 pub(crate) fn link(target: &Path, at: &Path) -> bool {
     fs::create_dir_all(at.parent().unwrap()).unwrap();
     match hub_platform::make_link(&target.to_string_lossy(), at) {
         Ok(()) => true,
+        Err(e) if e.kind() == ErrorKind::Unsupported && target.is_dir() => {
+            let made = std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .args([at, target].map(|path| path.to_string_lossy().replace('/', "\\")))
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+            true
+        }
         Err(e) if e.kind() == ErrorKind::Unsupported => {
             eprintln!("skipped: cannot make links here: {e}");
             false
@@ -46,6 +56,15 @@ fn a_path_stays_in_its_folder() {
     ] {
         assert_eq!(relative(raw), None, "{raw:?}");
     }
+}
+
+#[test]
+fn a_path_is_spelled_as_on_the_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "Skills/Foo/SKILL.md", "");
+    let folder = Folder::open(dir.path()).unwrap();
+    assert_eq!(folder.on_disk("skills/foo").unwrap(), "Skills/Foo");
+    assert_eq!(folder.on_disk("").unwrap(), "");
 }
 
 #[test]

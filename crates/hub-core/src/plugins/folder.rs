@@ -93,6 +93,52 @@ impl Folder {
         }
         Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
     }
+
+    /// The folders in `rel`, links to folders too, in name order; none when `rel` is no folder.
+    pub(super) fn folders_in(&self, rel: &str) -> Result<Vec<String>, String> {
+        let Some(real) = self.find(rel)? else {
+            return Ok(Vec::new());
+        };
+        if !real.is_dir() {
+            return Ok(Vec::new());
+        }
+        let failed = |e: io::Error| format!("cannot read {rel}: {e}");
+        let mut found = Vec::new();
+        for entry in fs::read_dir(&real).map_err(failed)? {
+            let entry = entry.map_err(failed)?;
+            if entry.path().is_dir()
+                && let Some(name) = entry.file_name().to_str()
+            {
+                found.push(name.to_string());
+            }
+        }
+        found.sort();
+        Ok(found)
+    }
+
+    /// `rel`, which is there, spelled as it is on the disk: Windows finds it in any case.
+    pub(super) fn on_disk(&self, rel: &str) -> Result<String, String> {
+        let mut found: Vec<String> = Vec::new();
+        for part in rel.split('/').filter(|part| !part.is_empty()) {
+            let above = found.join("/");
+            let names = self.folders_in(&above)?;
+            let name = names
+                .iter()
+                .find(|name| *name == part)
+                .or_else(|| names.iter().find(|name| same_name(name, part)));
+            found.push(name.map_or(part, String::as_str).to_string());
+        }
+        Ok(found.join("/"))
+    }
+
+    pub(super) fn real(&self) -> &Path {
+        &self.real
+    }
+}
+
+/// Whether two names are one on a file system that ignores case.
+pub(super) fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 /// A file in the middle of a path is `NotADirectory`.
