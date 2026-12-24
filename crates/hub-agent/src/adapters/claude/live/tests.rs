@@ -4653,7 +4653,6 @@ async fn requests_until(player: &Player, last: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// The position of the first line `found` accepts.
 fn position(lines: &[(bool, Value)], found: impl Fn(&Value) -> bool) -> usize {
     lines.iter().position(|(_, l)| found(l)).unwrap()
 }
@@ -4698,7 +4697,6 @@ async fn live_send_now_moves_to_the_background() {
     );
 }
 
-/// The outputs of the tool results among `events`.
 fn tool_outputs(events: &[SessionEvent]) -> Vec<String> {
     events
         .iter()
