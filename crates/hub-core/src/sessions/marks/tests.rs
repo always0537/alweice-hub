@@ -253,7 +253,7 @@ impl LiveSession for ExitsFirst {
         self.events.pop()
     }
 
-    async fn prompt(&mut self, _text: &str) -> Result<(), DriverError> {
+    async fn prompt(&mut self, _prompt: &hub_agent::session::Prompt) -> Result<(), DriverError> {
         Err(DriverError::Exited)
     }
 

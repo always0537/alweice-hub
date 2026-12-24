@@ -32,7 +32,7 @@ use crate::AgentKind;
 use crate::agent_mcp::SERVER_NAME;
 use crate::session::{
     AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, HubCommand, LineOrExit, LiveSession,
-    Reply, RequestOutcome, SessionEvent, StartSpec, StdioProcess, Trigger, command,
+    Prompt, Reply, RequestOutcome, SessionEvent, StartSpec, StdioProcess, Trigger, command,
     valid_session_id,
 };
 
@@ -384,20 +384,21 @@ impl ClaudeLive {
         format!("req_{}_{}", self.sent, &random[..8])
     }
 
-    /// Writes the user message `text` (a prompt, or a Hub command as the user would type it),
+    /// Writes the user message `prompt` (a prompt, or a Hub command as the user would type it),
     /// with `uuid` as the client's id for it when given. The text is a JSON string value, as it
-    /// is.
+    /// is; with pictures the content is a list of blocks, the pictures first.
     ///
     /// ported from claude-agent-sdk 0.2.190 client.py ClaudeSDKClient.query (the user
     /// message it writes for a string prompt, with its default `session_id`). Checked against
     /// 0.2.205: it passes the message through _internal/query.py stamp_user_message, which
     /// changes nothing unless the `verbatim_prompts` option is set; the Hub does not set it. Then
     /// through Query.track_prompt, which gives it a `uuid` only when `read_until_idle` is on;
-    /// the Hub gives one only to the prompts it has to tell apart.
-    async fn send_user(&mut self, text: &str, uuid: Option<&str>) -> Result<(), DriverError> {
+    /// the Hub gives one only to the prompts it has to tell apart. A message with blocks is one
+    /// the SDK's caller writes as a dict, which query passes on as it is.
+    async fn send_user(&mut self, prompt: &Prompt, uuid: Option<&str>) -> Result<(), DriverError> {
         let mut message = json!({
             "type": "user",
-            "message": {"role": "user", "content": text},
+            "message": {"role": "user", "content": content_of(prompt)},
             "parent_tool_use_id": null,
             "session_id": "default",
         });
@@ -740,6 +741,28 @@ impl ClaudeLive {
     }
 }
 
+/// The `content` of a user message.
+fn content_of(prompt: &Prompt) -> Value {
+    if prompt.pictures.is_empty() {
+        return json!(prompt.text);
+    }
+    let mut blocks: Vec<Value> = prompt
+        .pictures
+        .iter()
+        .map(|picture| {
+            json!({"type": "image", "source": {
+                "type": "base64",
+                "media_type": picture.media_type,
+                "data": &*picture.base64,
+            }})
+        })
+        .collect();
+    if !prompt.text.is_empty() {
+        blocks.push(json!({"type": "text", "text": prompt.text}));
+    }
+    json!(blocks)
+}
+
 /// The context in use of a `get_context_usage` answer, `(used, size)`: `totalTokens` of
 /// `rawMaxTokens`. Read the same way at the start and after a compaction. `None` when either is missing or not a non-negative integer, or the size
 /// is 0. Not `maxTokens`: the SDK documents it as the maximum less the autocompact buffer,
@@ -892,8 +915,8 @@ impl LiveSession for ClaudeLive {
 
     /// ported from claude-agent-sdk 0.2.190 client.py ClaudeSDKClient.query (see
     /// [`ClaudeLive::send_user`])
-    async fn prompt(&mut self, text: &str) -> Result<(), DriverError> {
-        self.send_user(text, None).await?;
+    async fn prompt(&mut self, prompt: &Prompt) -> Result<(), DriverError> {
+        self.send_user(prompt, None).await?;
         self.in_turn = true;
         self.queue.push_back(SessionEvent::TurnStarted {});
         Ok(())
@@ -905,9 +928,9 @@ impl LiveSession for ClaudeLive {
     /// Without a turn running this starts none: whether the message is read, and so opens one,
     /// is the CLI's to say ([`unread`]). A turn started here would never end if the message is
     /// taken back first.
-    async fn add_prompt(&mut self, prompt_id: &str, text: &str) -> Result<(), DriverError> {
+    async fn add_prompt(&mut self, prompt_id: &str, prompt: &Prompt) -> Result<(), DriverError> {
         let uuid = uuid::Uuid::new_v4().to_string();
-        self.send_user(text, Some(&uuid)).await?;
+        self.send_user(prompt, Some(&uuid)).await?;
         self.unread.push_back(unread::Unread {
             uuid,
             prompt_id: prompt_id.to_string(),
@@ -962,7 +985,8 @@ impl LiveSession for ClaudeLive {
     async fn run_command(&mut self, cmd: &HubCommand) -> Result<(), DriverError> {
         match cmd {
             HubCommand::Compact { .. } => {
-                self.send_user(&command::text_of(cmd), None).await?;
+                let command = Prompt::from(command::text_of(cmd).as_str());
+                self.send_user(&command, None).await?;
                 self.in_turn = true;
                 self.manual = Some(Manual::default());
                 self.queue.push_back(SessionEvent::TurnStarted {});

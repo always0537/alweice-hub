@@ -684,7 +684,8 @@ fn is_visible_message(entry: &Value) -> bool {
 /// (`is_error` true: failed), with its tool's name from `names` (the calls seen so far) and the
 /// entry's structured result (`toolUseResult`) when it is the only `tool_result` (with more,
 /// whose it is cannot be told: ADR-11-1); the text blocks that are the user's words are one
-/// user item, joined with `\n`. Images and other blocks are not shown.
+/// user item, joined with `\n`. Images are shown only when the text names them ([`Folder`]);
+/// other blocks are not shown.
 fn push_user_entry(folder: &mut Folder, names: &HashMap<String, String>, entry: &Value) {
     let content = entry.get("message").and_then(|m| m.get("content"));
     let mut texts: Vec<&str> = Vec::new();

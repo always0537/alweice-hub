@@ -30,6 +30,7 @@ fn items_serialize_as_designed() {
                 text: "hi".into(),
                 sent: true,
                 mid_turn: false,
+                pictures: Vec::new(),
             },
             json!({"type": "user", "text": "hi"}),
         ),
@@ -169,6 +170,7 @@ fn user(text: &str) -> Item {
         text: text.into(),
         sent: true,
         mid_turn: false,
+        pictures: Vec::new(),
     }
 }
 
@@ -569,6 +571,7 @@ fn live_items_serialize_as_designed() {
                 text: "hi".into(),
                 sent: false,
                 mid_turn: false,
+                pictures: Vec::new(),
             },
             json!({"type": "user", "text": "hi", "sent": false}),
         ),
@@ -596,6 +599,7 @@ fn live_items_serialize_as_designed() {
             text: "hi".into(),
             sent: true,
             mid_turn: false,
+            pictures: Vec::new(),
         }
     );
 }
@@ -827,11 +831,13 @@ fn folder_push_user_keeps_sent() {
                 text: "a".into(),
                 sent: true,
                 mid_turn: false,
+                pictures: Vec::new(),
             },
             Item::User {
                 text: "b".into(),
                 sent: false,
                 mid_turn: false,
+                pictures: Vec::new(),
             },
         ]
     );
@@ -1681,7 +1687,7 @@ impl LiveSession for Bare {
     async fn next_event(&mut self) -> Option<SessionEvent> {
         std::future::pending().await
     }
-    async fn prompt(&mut self, _text: &str) -> Result<(), DriverError> {
+    async fn prompt(&mut self, _prompt: &Prompt) -> Result<(), DriverError> {
         Ok(())
     }
     async fn interrupt(&mut self) -> Result<Reply, DriverError> {
@@ -2169,6 +2175,7 @@ fn user_item_mid_turn_json() {
         text: "Use plan B".into(),
         sent: true,
         mid_turn,
+        pictures: Vec::new(),
     };
     let cases = [
         (
@@ -2209,6 +2216,7 @@ fn folder_mid_turn_user() {
             text: "Use plan B".into(),
             sent: true,
             mid_turn: true,
+            pictures: Vec::new(),
         }]
     );
 }
@@ -2217,7 +2225,7 @@ fn folder_mid_turn_user() {
 async fn mid_turn_methods_are_refused_by_default() {
     let mut live = Bare;
     assert_eq!(
-        live.add_prompt("p1", "hi").await,
+        live.add_prompt("p1", &Prompt::from("hi")).await,
         Err(DriverError::Rejected(
             "this agent cannot take a message while it works".into()
         ))

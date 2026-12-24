@@ -10,6 +10,7 @@ use tempfile::TempDir;
 use super::{content, page, read};
 use crate::adapters::codex::Codex;
 use crate::adapters::codex::server::ShortLived;
+use crate::adapters::testing::picture_line;
 use crate::session::{AgentCtx, DriverError, Item, ToolDiff, ToolKind};
 use crate::{AgentEnv, AgentKind};
 
@@ -40,7 +41,12 @@ fn brief(item: &Item) -> String {
             text,
             sent: true,
             mid_turn,
-        } => format!("user{}: {text}", if *mid_turn { " mid-turn" } else { "" }),
+            pictures,
+        } => {
+            let mid_turn = if *mid_turn { " mid-turn" } else { "" };
+            let pictures = pictures.iter().map(|id| format!(" +{}", &id[..2]));
+            format!("user{mid_turn}: {text}{}", pictures.collect::<String>())
+        }
         Item::Assistant { text, .. } => format!("assistant: {text}"),
         Item::Tool {
             title, ok, output, ..
@@ -331,6 +337,7 @@ fn history_messages() {
         text: text.to_string(),
         sent: true,
         mid_turn,
+        pictures: Vec::new(),
     };
     assert_eq!(
         items,
@@ -535,4 +542,25 @@ async fn history_empty() {
     ] {
         assert_eq!(fake.read(&thread).await, Ok(vec![]), "{thread}");
     }
+}
+
+#[test]
+fn history_shows_the_pictures_the_text_names() {
+    let (one, two) = (picture_line("01"), picture_line("02"));
+    let entries = vec![
+        entry(
+            "t1",
+            user(
+                "u1",
+                json!([picture(), picture(), text(&format!("look\n\n{one}\n{two}"))]),
+            ),
+            Some(1),
+        ),
+        entry("t1", user("u2", json!([picture(), text(&two)])), Some(2)),
+        entry("t2", user("u3", json!([picture(), text(&one)])), Some(3)),
+    ];
+    assert_eq!(
+        briefs_of(result_of(entries)),
+        ["user: look +01 +02", "user mid-turn:  +02", "user:  +01"]
+    );
 }

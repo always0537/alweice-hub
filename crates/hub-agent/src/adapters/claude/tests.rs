@@ -13,6 +13,7 @@ use super::tool_details::{tool_call_event, tool_result_event};
 use super::tool_title::tool_title;
 use super::transcript::transcript_items;
 use crate::AgentEnv;
+use crate::adapters::testing::{picture_id, picture_line};
 use crate::session::{
     AgentCtx, DriverError, ExistingSession, Item, MAX_INPUT_BYTES, MAX_NEW_TEXT_BYTES,
     MAX_OUTPUT_BYTES, PictureCall, PictureShown, Renamed, SessionDriver, SessionEvent, TodoEntry,
@@ -357,6 +358,7 @@ fn user(text: &str) -> Item {
         text: text.to_string(),
         sent: true,
         mid_turn: false,
+        pictures: Vec::new(),
     }
 }
 
@@ -2672,4 +2674,68 @@ fn history_ends_with_a_mid_turn_message() {
         labels(&transcript_items(&rows.join("\n"))),
         ["user:one", "mid_turn:two", "mid_turn:three"]
     );
+}
+
+#[test]
+fn history_shows_the_pictures_the_text_names() {
+    let image = json!({"type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}});
+    let text = |text: &str| json!({"type": "text", "text": text});
+    let say = |content: serde_json::Value| json!({"type": "user", "message": {"role": "user", "content": content}});
+    let (one, two) = (picture_line("01"), picture_line("02"));
+    let rows = [
+        say(json!([
+            image,
+            image,
+            text(&format!("look\n\n{one}\n{two}"))
+        ])),
+        say(json!([image, text(&one)])),
+        // Pasted in a terminal: nothing names it.
+        say(json!([image, text("from a terminal")])),
+        say(json!([image])),
+        json!({"type": "attachment", "attachment": {
+            "type": "queued_command", "commandMode": "prompt",
+            "prompt": [image, text(&format!("while it works\n\n{two}"))]}}),
+    ];
+    let content: Vec<String> = (1..)
+        .zip(&rows)
+        .map(|(n, fields)| entry_below(n, (n > 1).then(|| n - 1), fields))
+        .collect();
+    let user = |text: &str, mid_turn, ids: &[&str]| Item::User {
+        text: text.to_string(),
+        sent: true,
+        mid_turn,
+        pictures: ids.iter().map(|n| picture_id(n)).collect(),
+    };
+    assert_eq!(
+        transcript_items(&content.join("\n")),
+        [
+            user("look", false, &["01", "02"]),
+            user("", false, &["01"]),
+            user("from a terminal", false, &[]),
+            user("while it works", true, &["02"]),
+        ]
+    );
+}
+
+#[test]
+fn a_title_never_shows_the_line_of_a_picture() {
+    let row = |text: &str| {
+        let entry =
+            json!({"type": "user", "message": {"content": [{"type": "text", "text": text}]}});
+        format!("{entry}\n")
+    };
+    let last = |text: &str| format!("{}\n", json!({"type": "last-prompt", "lastPrompt": text}));
+    let line = picture_line("01");
+    let sent = format!("What is\nthis?\n\n{line}");
+    assert_eq!(title_of(&row(&sent), "").as_deref(), Some("What is this?"));
+    assert_eq!(title_of(&row(&line), "").as_deref(), Some("Picture"));
+    assert_eq!(
+        title_of("", &last(&sent)).as_deref(),
+        Some("What is\nthis?")
+    );
+    // Cut to 200 characters in the middle of the line.
+    let long = "word ".repeat(36);
+    let cut = title_of(&row(&format!("{long}\n\n{line}")), "");
+    assert_eq!(cut.as_deref(), Some(long.trim_end()));
 }

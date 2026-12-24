@@ -434,3 +434,20 @@ async fn sessions_driver_is_codex_sessions() {
         Some(DriverError::CliNotFound)
     );
 }
+
+#[test]
+fn a_title_never_shows_the_line_of_a_picture() {
+    let line = crate::adapters::testing::picture_line("01");
+    let title =
+        |name: Value, preview: String| super::title_of(&json!({"name": name, "preview": preview}));
+    let made = |title: &str| Some((title.to_string(), false));
+    assert_eq!(
+        title(json!(null), format!("What is this?\n\n{line}")),
+        made("What is this?")
+    );
+    assert_eq!(title(json!(null), line.clone()), made("Picture"));
+    assert_eq!(
+        title(json!("My name"), line),
+        Some(("My name".to_string(), true))
+    );
+}

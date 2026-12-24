@@ -26,11 +26,15 @@ use hub_platform::ProcessGroup;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::task::JoinHandle;
+use tokio::time::{Instant, timeout_at};
 
 use super::DriverError;
 
-/// How long writing one line may take.
+/// How long the process may go without taking in any more of a line. Not a limit on the whole
+/// line: one with pictures in it is tens of MB.
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// How much of a line is written at a time.
+const PIECE: usize = 64 * 1024;
 /// How many of the last stderr lines are kept.
 const STDERR_LINES: usize = 20;
 /// How long, after the process exited, the rest of its stderr is waited for.
@@ -42,12 +46,7 @@ const REASON_CHARS: usize = 200;
 pub struct StdioProcess {
     child: Child,
     group: ProcessGroup,
-    stdin: Option<ChildStdin>,
-    stdout: BufReader<ChildStdout>,
-    /// The line being read: kept here, not in the reading future, so a read that is cancelled
-    /// loses nothing and the next one goes on from where it stopped.
-    line_buf: Vec<u8>,
-    stdout_done: bool,
+    pipes: Pipes,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     stderr_task: Option<JoinHandle<()>>,
     /// The exit code once the process has exited (`Some(None)`: ended by a signal, Linux).
@@ -55,6 +54,117 @@ pub struct StdioProcess {
     /// How it ended, once that is fully known (stderr read): returned again by every later
     /// [`StdioProcess::wait_exit`] and [`StdioProcess::next_line_or_exit`].
     exit_info: Option<ExitInfo>,
+}
+
+/// The stdin and stdout of a process. While a line is written, stdout is read too: a process that
+/// waits for its output to be read takes in no input, and a long line would never get through.
+struct Pipes {
+    stdin: Option<ChildStdin>,
+    /// What is still to be written. Kept here, so a write that is cancelled is finished by the
+    /// next call, whichever it is, and never leaves half a line.
+    unsent: Unsent,
+    stdout: BufReader<ChildStdout>,
+    /// The line being read: kept here, not in the reading future, so a read that is cancelled
+    /// loses nothing and the next one goes on from where it stopped.
+    line_buf: Vec<u8>,
+    stdout_done: bool,
+    /// The lines read while writing, oldest first.
+    read_ahead: VecDeque<serde_json::Value>,
+}
+
+/// See [`Pipes::unsent`].
+#[derive(Default)]
+struct Unsent {
+    bytes: Vec<u8>,
+    /// How many of `bytes` are written.
+    written: usize,
+    /// When the process has taken in nothing for too long.
+    give_up_at: Option<Instant>,
+}
+
+impl Unsent {
+    fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    /// Writes all of it and flushes. Cancel-safe.
+    async fn write_to(&mut self, stdin: &mut ChildStdin) -> io::Result<()> {
+        loop {
+            let give_up_at = *self
+                .give_up_at
+                .get_or_insert_with(|| Instant::now() + SEND_TIMEOUT);
+            let rest = &self.bytes[self.written..];
+            if rest.is_empty() {
+                timeout_at(give_up_at, stdin.flush()).await??;
+                *self = Unsent::default();
+                return Ok(());
+            }
+            let piece = &rest[..rest.len().min(PIECE)];
+            let written = timeout_at(give_up_at, stdin.write(piece)).await??;
+            if written == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            self.written += written;
+            self.give_up_at = None;
+        }
+    }
+}
+
+impl Pipes {
+    fn close_stdin(&mut self) {
+        self.stdin = None;
+        self.unsent = Unsent::default();
+    }
+
+    /// Writes `line`, after what is left of the one before it.
+    async fn send(&mut self, line: &str) -> Result<(), DriverError> {
+        let Some(stdin) = self.stdin.as_mut() else {
+            return Err(DriverError::Exited);
+        };
+        self.unsent.bytes.extend_from_slice(line.as_bytes());
+        loop {
+            tokio::select! {
+                biased;
+                written = self.unsent.write_to(stdin) => {
+                    if written.is_err() {
+                        // What was written of the line is unknown: nothing more goes through
+                        // this pipe.
+                        self.close_stdin();
+                        return Err(DriverError::Exited);
+                    }
+                    return Ok(());
+                }
+                read = read_json_line(&mut self.stdout, &mut self.line_buf, &mut self.stdout_done),
+                    if !self.stdout_done => self.read_ahead.extend(read),
+            }
+        }
+    }
+
+    /// The next line of stdout that is JSON; `None` at its end. Cancel-safe.
+    async fn line(&mut self) -> Option<serde_json::Value> {
+        loop {
+            if let Some(line) = self.read_ahead.pop_front() {
+                return Some(line);
+            }
+            let read = read_json_line(&mut self.stdout, &mut self.line_buf, &mut self.stdout_done);
+            let Some(stdin) = self.stdin.as_mut().filter(|_| !self.unsent.is_empty()) else {
+                return read.await;
+            };
+            tokio::select! {
+                read = read => return read,
+                written = self.unsent.write_to(stdin) => {
+                    if written.is_err() {
+                        self.close_stdin();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether every line of stdout was handed out.
+    fn is_read(&self) -> bool {
+        self.stdout_done && self.read_ahead.is_empty()
+    }
 }
 
 /// What [`StdioProcess::next_line_or_exit`] got.
@@ -126,10 +236,14 @@ impl StdioProcess {
         Ok(StdioProcess {
             child,
             group,
-            stdin: Some(stdin),
-            stdout: BufReader::new(stdout),
-            line_buf: Vec::new(),
-            stdout_done: false,
+            pipes: Pipes {
+                stdin: Some(stdin),
+                unsent: Unsent::default(),
+                stdout: BufReader::new(stdout),
+                line_buf: Vec::new(),
+                stdout_done: false,
+                read_ahead: VecDeque::new(),
+            },
             stderr_tail,
             stderr_task: Some(stderr_task),
             exited: None,
@@ -138,33 +252,20 @@ impl StdioProcess {
     }
 
     /// Writes `json` on one line and flushes it. `Err(DriverError::Exited)` when that fails or
-    /// takes more than 5 seconds (the process has exited, or stops reading), and after
-    /// [`close_stdin`](Self::close_stdin) or [`wait_exit`](Self::wait_exit).
+    /// the process takes in nothing for 5 seconds (it has exited, or stops reading), and after
+    /// [`close_stdin`](Self::close_stdin) or [`wait_exit`](Self::wait_exit). When the future is
+    /// dropped part way, the rest of the line goes out with the next call that reads or writes.
     pub async fn send_line(&mut self, json: &serde_json::Value) -> Result<(), DriverError> {
-        let Some(stdin) = self.stdin.as_mut() else {
-            return Err(DriverError::Exited);
-        };
         let mut line = json.to_string();
         line.push('\n');
-        let write = async {
-            stdin.write_all(line.as_bytes()).await?;
-            stdin.flush().await
-        };
-        match tokio::time::timeout(SEND_TIMEOUT, write).await {
-            Ok(Ok(())) => Ok(()),
-            _ => {
-                // What was written of the line is unknown: nothing more goes through this pipe.
-                self.stdin = None;
-                Err(DriverError::Exited)
-            }
-        }
+        self.pipes.send(&line).await
     }
 
     /// The next line of stdout that is JSON; other lines are skipped. `None` at the end of
     /// stdout. Cancel-safe: when the future is dropped part way, the part of the line read so
     /// far is kept for the next call.
     pub async fn next_line(&mut self) -> Option<serde_json::Value> {
-        read_json_line(&mut self.stdout, &mut self.line_buf, &mut self.stdout_done).await
+        self.pipes.line().await
     }
 
     /// The next line of stdout that is JSON (other lines are skipped), or how the process
@@ -175,15 +276,14 @@ impl StdioProcess {
     /// far stays in the process, and waiting for the exit loses nothing.
     pub async fn next_line_or_exit(&mut self) -> LineOrExit {
         loop {
-            if self.stdout_done {
+            if self.pipes.is_read() {
                 return LineOrExit::Exited(self.finish_exit().await);
             }
             let got = if self.exited.is_some() {
                 // The group is killed: what is left in the pipe comes, then its end.
                 LineOrCode::Line(self.next_line().await)
             } else {
-                let read =
-                    read_json_line(&mut self.stdout, &mut self.line_buf, &mut self.stdout_done);
+                let read = self.pipes.line();
                 let wait = self.child.wait();
                 tokio::select! {
                     line = read => LineOrCode::Line(line),
@@ -209,7 +309,7 @@ impl StdioProcess {
     fn exited_with(&mut self, code: Option<i32>) {
         self.group.kill();
         self.exited = Some(code);
-        self.stdin = None;
+        self.pipes.close_stdin();
     }
 
     /// How the process ended: waits for its exit when not known yet, then for the rest of its
@@ -246,7 +346,7 @@ impl StdioProcess {
 
     /// Closes stdin; [`send_line`](Self::send_line) then fails with `Exited`.
     pub fn close_stdin(&mut self) {
-        self.stdin = None;
+        self.pipes.close_stdin();
     }
 
     /// Kills the process and everything it started. Nothing once it is known to have exited.

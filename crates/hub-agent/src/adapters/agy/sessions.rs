@@ -14,7 +14,8 @@ use crate::adapters::jsonrpc::{Header, RpcClient, RpcError};
 use crate::adapters::rfc3339;
 use crate::session::{
     AgentCtx, DriverError, ExistingSession, Folder, Item, LiveSession, SessionDriver, SessionEvent,
-    StartSpec, StdioProcess, Transcript, valid_session_id,
+    StartSpec, StdioProcess, Transcript, split_pictures, starts_with_picture,
+    title_without_pictures, valid_session_id,
 };
 
 /// How long a process may take to end once its stdin is closed before it is killed.
@@ -133,13 +134,13 @@ fn dir_key_of(raw: &str, home: &Path) -> Option<String> {
         .map(|normalized| hub_platform::dir_key(&normalized))
 }
 
-/// An entry's title: empty when it has none.
+/// An entry's title, which agy may have made of the first message: empty when it has none.
 fn title_of(entry: &Value) -> String {
     entry
         .get("title")
         .and_then(Value::as_str)
+        .map(title_without_pictures)
         .unwrap_or_default()
-        .to_string()
 }
 
 /// An entry's last change in unix seconds: `None` when missing, not RFC 3339, or agy's
@@ -215,6 +216,9 @@ impl Replay {
             .unwrap_or_default();
         if kind == "user_message_chunk" {
             if let Some(text) = text_of(update) {
+                if self.user.as_deref().is_some_and(|last| is_next(last, text)) {
+                    self.end_user();
+                }
                 self.user.get_or_insert_default().push_str(text);
             }
         } else {
@@ -241,6 +245,15 @@ impl Replay {
         self.end_user();
         (self.folder.items(), self.updates)
     }
+}
+
+/// Whether the chunk `text` is of another user message than the chunks `last` before it: agy
+/// sends the messages it read together one after another, with nothing between them. Only told
+/// where a message has pictures: their lines end one, and never follow text on the same line.
+fn is_next(last: &str, text: &str) -> bool {
+    let has_pictures = !split_pictures(last).1.is_empty();
+    (has_pictures && !text.starts_with('\n'))
+        || (starts_with_picture(text) && !last.ends_with('\n'))
 }
 
 /// The events of agy's `session/update`s that a replay and a live session share (DESIGN-04

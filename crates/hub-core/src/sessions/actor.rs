@@ -22,7 +22,7 @@ use std::time::Duration;
 use hub_agent::session::command::{spec_of, text_of};
 use hub_agent::session::{
     Answer, BackgroundItem, Choice, DriverError, ExistingSession, Folder, HubCommand, Item,
-    LiveSession, Reply, Request, RequestOutcome, SessionEvent, TurnEnd,
+    LiveSession, Prompt, Reply, Request, RequestOutcome, SessionEvent, TurnEnd,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -1174,7 +1174,11 @@ impl Actor {
         if !self.turn_running && self.unread.is_empty() {
             return self.send(prompt).await.map(|()| queue_id);
         }
-        match self.live.add_prompt(&queue_id, &prompt.text).await {
+        match self
+            .live
+            .add_prompt(&queue_id, &Prompt::from(prompt.text.as_str()))
+            .await
+        {
             // Once the CLI has ended, the end drops it.
             Ok(()) | Err(DriverError::Exited) => {
                 self.unread.push(prompt);
@@ -1271,7 +1275,7 @@ impl Actor {
     async fn send(&mut self, queued: Queued) -> Result<(), SessionError> {
         let sent = match &queued.command {
             Some(cmd) => self.live.run_command(cmd).await,
-            None => self.live.prompt(&queued.text).await,
+            None => self.live.prompt(&Prompt::from(queued.text.as_str())).await,
         };
         match sent {
             Ok(()) => {

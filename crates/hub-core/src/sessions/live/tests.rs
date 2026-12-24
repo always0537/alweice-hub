@@ -259,6 +259,7 @@ async fn create_starts_and_sends_the_first_prompt() {
             ScriptCall::Prompt {
                 agent_session_id: AS.into(),
                 text: text.into(),
+                pictures: Vec::new(),
             },
         ]
     );
@@ -444,7 +445,8 @@ async fn live_events_fold_into_items() {
             Item::User {
                 text: "Fix".into(),
                 sent: true,
-                mid_turn: false
+                mid_turn: false,
+                pictures: Vec::new(),
             },
             Item::Assistant {
                 text: "Hello".into(),
@@ -711,12 +713,14 @@ async fn interrupt_drops_the_queue_and_keeps_the_session() {
             &Item::User {
                 text: "three".into(),
                 sent: false,
-                mid_turn: false
+                mid_turn: false,
+                pictures: Vec::new(),
             },
             &Item::User {
                 text: "four".into(),
                 sent: false,
-                mid_turn: false
+                mid_turn: false,
+                pictures: Vec::new(),
             }
         ]
     );
@@ -1966,7 +1970,8 @@ async fn thinking_is_forwarded_and_kept_live() {
             Item::User {
                 text: "Fix".into(),
                 sent: true,
-                mid_turn: false
+                mid_turn: false,
+                pictures: Vec::new(),
             },
             Item::Thinking {
                 text: "Let me \n\ncheck.".into(),
@@ -2848,7 +2853,8 @@ async fn dropped_commands_leave_no_not_sent() {
     assert!(view.items.contains(&Item::User {
         text: "three".into(),
         sent: false,
-        mid_turn: false
+        mid_turn: false,
+        pictures: Vec::new(),
     }));
     assert!(
         view.items
@@ -3912,6 +3918,7 @@ async fn user_items(sessions: &Sessions, id: &str) -> Vec<(String, bool, bool)> 
                 text,
                 sent,
                 mid_turn,
+                ..
             } => Some((text, sent, mid_turn)),
             _ => None,
         })
@@ -4410,13 +4417,17 @@ impl LiveSession for Fed {
         self.events.recv().await
     }
 
-    async fn prompt(&mut self, text: &str) -> Result<(), DriverError> {
-        self.note(format!("prompt {text}"));
+    async fn prompt(&mut self, prompt: &hub_agent::session::Prompt) -> Result<(), DriverError> {
+        self.note(format!("prompt {}", prompt.text));
         Ok(())
     }
 
-    async fn add_prompt(&mut self, prompt_id: &str, text: &str) -> Result<(), DriverError> {
-        self.note(format!("add {prompt_id} {text}"));
+    async fn add_prompt(
+        &mut self,
+        prompt_id: &str,
+        prompt: &hub_agent::session::Prompt,
+    ) -> Result<(), DriverError> {
+        self.note(format!("add {prompt_id} {}", prompt.text));
         Ok(())
     }
 

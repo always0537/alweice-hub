@@ -20,8 +20,8 @@ use crate::adapters::jsonrpc::{METHOD_NOT_FOUND, MessageOrExit, RpcClient, RpcEr
 use crate::agent_mcp::SERVER_NAME;
 use crate::session::{
     AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, HubCommand, ListReply, LiveSession,
-    Reply, Request, RequestKind, RequestOption, RequestOutcome, SessionEvent, StartSpec, Trigger,
-    TurnEnd, command, valid_session_id,
+    Prompt, Reply, Request, RequestKind, RequestOption, RequestOutcome, SessionEvent, StartSpec,
+    Trigger, TurnEnd, command, title_without_pictures, valid_session_id,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -94,7 +94,7 @@ pub(super) struct AgyLive {
 /// A prompt given with `add_prompt`.
 struct Added {
     prompt_id: String,
-    text: String,
+    prompt: Prompt,
 }
 
 /// A `session/prompt` written to agy.
@@ -158,6 +158,25 @@ fn turn_end(result: Result<Value, RpcError>) -> TurnEnd {
             },
         },
     }
+}
+
+/// The content blocks of a `session/prompt`: the pictures, then the text.
+fn blocks_of(prompt: &Prompt) -> Vec<Value> {
+    let mut blocks: Vec<Value> = prompt
+        .pictures
+        .iter()
+        .map(|picture| {
+            json!({
+                "type": "image",
+                "data": &*picture.base64,
+                "mimeType": picture.media_type,
+            })
+        })
+        .collect();
+    if blocks.is_empty() || !prompt.text.is_empty() {
+        blocks.push(json!({"type": "text", "text": prompt.text}));
+    }
+    blocks
 }
 
 /// The `Ready` lists of a `session/new` or `session/load` result.
@@ -317,18 +336,15 @@ impl AgyLive {
         }
     }
 
-    /// Sends `session/prompt` with `text` (serialized as it is) and keeps its id. Kept before the
+    /// Sends `session/prompt` with `prompt` (its text as it is) and keeps its id. Kept before the
     /// write, because a `next_event` cancelled during it cannot tell whether the line went out.
     /// Puts no event; nothing is kept when the send fails.
     async fn send_prompt(
         &mut self,
-        text: &str,
+        prompt: &Prompt,
         prompt_id: Option<String>,
     ) -> Result<(), DriverError> {
-        let params = json!({
-            "sessionId": self.session_id,
-            "prompt": [{"type": "text", "text": text}],
-        });
+        let params = json!({"sessionId": self.session_id, "prompt": blocks_of(prompt)});
         let id = self.client.next_id();
         self.unanswered.push(Sent { id, prompt_id });
         let sent = self.client.request("session/prompt", params).await;
@@ -342,7 +358,7 @@ impl AgyLive {
     /// `PromptTaken` is still to come. Puts no event; no turn runs when the send fails.
     async fn start_turn(
         &mut self,
-        text: &str,
+        prompt: &Prompt,
         prompt_id: Option<String>,
         compact: bool,
     ) -> Result<(), DriverError> {
@@ -351,7 +367,7 @@ impl AgyLive {
         self.compacting = compact;
         if !compact && !self.deferred.is_empty() {
             self.starting = Some(Starting {
-                text: text.to_string(),
+                text: prompt.text.clone(),
                 prompt_id: prompt_id.clone(),
             });
         }
@@ -360,7 +376,7 @@ impl AgyLive {
         self.reply_pending = false;
         // The turn's text is a new message, also when it follows the last one's at once.
         self.updates.end_message();
-        let sent = self.send_prompt(text, prompt_id).await;
+        let sent = self.send_prompt(prompt, prompt_id).await;
         if sent.is_err() {
             self.running = false;
             self.compacting = false;
@@ -381,7 +397,7 @@ impl AgyLive {
         let id = &added.prompt_id;
         if self.running {
             self.reading.sent(id);
-            let sent = self.send_prompt(&added.text, Some(id.clone())).await;
+            let sent = self.send_prompt(&added.prompt, Some(id.clone())).await;
             if sent.is_err() {
                 self.reading.remove(id);
             }
@@ -396,7 +412,7 @@ impl AgyLive {
         } else {
             to_come = Some(id.clone());
         }
-        let sent = self.start_turn(&added.text, to_come, false).await;
+        let sent = self.start_turn(&added.prompt, to_come, false).await;
         if sent.is_err() {
             self.queue.truncate(before);
         }
@@ -635,15 +651,15 @@ impl AgyLive {
             }
             // agy 1.5.27 sends its title in the first turn; only a new, non-empty one is told.
             Some("session_info_update") => {
-                if let Some(title) = field("title")
+                if let Some(title) = field("title").map(title_without_pictures)
                     && !title.is_empty()
-                    && self.title.as_deref() != Some(title)
+                    && self.title.as_ref() != Some(&title)
                 {
-                    self.title = Some(title.to_string());
+                    self.title = Some(title.clone());
                     // agy cannot tell whose name it is, so `by_user` never changes and
                     // comparing the title alone is comparing the pair.
                     self.queue.push_back(SessionEvent::Title {
-                        title: title.to_string(),
+                        title,
                         by_user: false,
                     });
                 }
@@ -931,18 +947,18 @@ impl LiveSession for AgyLive {
 
     /// Sends `session/prompt` and does not wait: its response, which comes after the turn's
     /// updates, ends the turn. `turn_started` follows the write (DESIGN-05 K118).
-    async fn prompt(&mut self, text: &str) -> Result<(), DriverError> {
-        self.start_turn(text, None, false).await?;
+    async fn prompt(&mut self, prompt: &Prompt) -> Result<(), DriverError> {
+        self.start_turn(prompt, None, false).await?;
         self.queue.push_back(SessionEvent::TurnStarted {});
         Ok(())
     }
 
     /// Sends another `session/prompt`, which agy takes while it works, or keeps the prompt until
     /// it may be sent: one at a time (see `takes_prompt`), and none while agy compacts or stops.
-    async fn add_prompt(&mut self, prompt_id: &str, text: &str) -> Result<(), DriverError> {
+    async fn add_prompt(&mut self, prompt_id: &str, prompt: &Prompt) -> Result<(), DriverError> {
         let added = Added {
             prompt_id: prompt_id.to_string(),
-            text: text.to_string(),
+            prompt: prompt.clone(),
         };
         if self.waiting.is_empty() && self.takes_prompt() {
             return self.send_added(&added).await;
@@ -959,7 +975,8 @@ impl LiveSession for AgyLive {
     async fn run_command(&mut self, cmd: &HubCommand) -> Result<(), DriverError> {
         match cmd {
             HubCommand::Compact { .. } => {
-                self.start_turn(&command::text_of(cmd), None, true).await?;
+                let command = Prompt::from(command::text_of(cmd).as_str());
+                self.start_turn(&command, None, true).await?;
                 self.queue.push_back(SessionEvent::TurnStarted {});
                 self.queue.push_back(SessionEvent::CompactStarted {
                     trigger: Trigger::Manual,

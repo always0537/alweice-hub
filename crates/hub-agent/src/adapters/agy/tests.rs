@@ -12,6 +12,7 @@ use super::Agy;
 use super::sessions::{self, ShortLived};
 use crate::adapters::jsonrpc::{Header, MessageOrExit, RpcClient, RpcError, RpcMessage};
 use crate::adapters::rfc3339;
+use crate::adapters::testing::{picture_id, picture_line};
 use crate::session::{
     AgentCtx, DriverError, ExistingSession, Item, Renamed, SessionEvent, StdioProcess, TodoEntry,
     TodoOp, TodoStatus, ToolKind, ToolPicture, ToolTodos, input_json,
@@ -649,6 +650,7 @@ fn user(text: &str) -> Item {
         text: text.to_string(),
         sent: true,
         mid_turn: false,
+        pictures: Vec::new(),
     }
 }
 
@@ -1522,4 +1524,56 @@ async fn history_replays_picture_calls() {
         Item::Tool { kind, picture, .. } => picture.is_some() == (*kind == Some(ToolKind::Picture)),
         _ => true,
     }));
+}
+
+#[tokio::test]
+async fn history_shows_the_pictures_the_text_names() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let (one, two) = (picture_line("01"), picture_line("02"));
+    let user = |text: &str| chunk("user_message_chunk", text);
+    let replay = [
+        user("look"),
+        user(&format!("\n\n{one}\n{two}")),
+        chunk("agent_message_chunk", "A cat."),
+        user(&one),
+        chunk("agent_message_chunk", "A dog."),
+        // Read together: agy puts nothing between them.
+        user("first"),
+        user(&one),
+        user(&format!("third\n\n{two}")),
+        user("fourth"),
+        chunk("agent_message_chunk", "Done."),
+    ]
+    .map(update);
+    let mut entry = s1_entry(&work);
+    entry["title"] = json!(format!("look {one} {two}"));
+    history_agy(&fake, json!([entry]), &replay, &reply(LOAD_RESULT));
+
+    let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+
+    assert_eq!(transcript.title.as_deref(), Some("look"));
+    let user = |text: &str, ids: &[&str]| {
+        let pictures: Vec<String> = ids.iter().map(|n| picture_id(n)).collect();
+        (text.to_string(), pictures)
+    };
+    let shown: Vec<_> = transcript
+        .items
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::User { text, pictures, .. } => Some((text, pictures)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            user("look", &["01", "02"]),
+            user("", &["01"]),
+            user("first", &[]),
+            user("", &["01"]),
+            user("third", &["02"]),
+            user("fourth", &[]),
+        ]
+    );
 }

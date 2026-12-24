@@ -162,7 +162,7 @@
 //! `{"call":"add_prompt","agentSessionId":"8f1c...","promptId":"p2","text":"hi"}`, `send_now` is
 //! `{"call":"send_now","agentSessionId":"8f1c...","force":false}`. `kill` reads no script: it uses
 //! the path the session read last. It lets a test in another process (the core run by the browser tests)
-//! see which calls were made.
+//! see which calls were made. A prompt with pictures has `"pictures":[{"mediaType","base64Len"}]` too.
 //! A `start` given the Hub's MCP endpoint ([`super::AgentMcpSpec`]) logs it under `agentMcp`:
 //! `{"mcpUrl", "key", "guideFile", "extraDirs", "autoAllow"}` (no guide text; the key on purpose,
 //! so a test can see the key the core gave); without one the line has no `agentMcp`.
@@ -177,7 +177,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, Item, LiveSession,
-    Renamed, SessionDriver, SessionEvent, StartSpec, Transcript,
+    Prompt, Renamed, SessionDriver, SessionEvent, StartSpec, Transcript,
 };
 
 mod live;
@@ -215,11 +215,15 @@ pub enum ScriptCall {
     Prompt {
         agent_session_id: String,
         text: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        pictures: Vec<ScriptPicture>,
     },
     AddPrompt {
         agent_session_id: String,
         prompt_id: String,
         text: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        pictures: Vec<ScriptPicture>,
     },
     SendNow {
         agent_session_id: String,
@@ -274,6 +278,27 @@ pub enum ScriptCall {
     Kill {
         agent_session_id: String,
     },
+}
+
+/// A picture of a prompt, as logged: `{"mediaType":"image/png","base64Len":128}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptPicture {
+    pub media_type: &'static str,
+    pub base64_len: usize,
+}
+
+impl ScriptPicture {
+    fn all_of(prompt: &Prompt) -> Vec<ScriptPicture> {
+        prompt
+            .pictures
+            .iter()
+            .map(|picture| ScriptPicture {
+                media_type: picture.media_type,
+                base64_len: picture.base64.len(),
+            })
+            .collect()
+    }
 }
 
 /// The Hub's MCP endpoint a `start` was given ([`super::AgentMcpSpec`]), as logged: without the
