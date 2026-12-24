@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use super::background::Tracker;
-use super::server::{handshake, spawn};
+use super::server::{call, handshake, spawn};
 use super::{items, limits, requests, rollout, sessions};
 use crate::adapters::jsonrpc::{METHOD_NOT_FOUND, MessageOrExit, RpcClient, RpcError, RpcMessage};
 use crate::adapters::relative::relative_to;
@@ -1227,15 +1227,6 @@ fn extra_dirs(mcp: Option<&AgentMcpSpec>) -> Vec<String> {
             .collect()
     })
     .unwrap_or_default()
-}
-
-/// Sends a request while starting and waits for its response; a JSON-RPC error is `Rejected`.
-/// Notifications meanwhile are dropped: nothing has started yet.
-async fn call(client: &mut RpcClient, method: &str, params: Value) -> Result<Value, DriverError> {
-    client
-        .call(method, params, |_, _| {})
-        .await?
-        .map_err(|e| DriverError::Rejected(e.message))
 }
 
 /// Codex on Windows runs commands in a sandbox the user sets up once. Without it a thread still
