@@ -491,6 +491,16 @@ export async function open(path: string) {
   await settle()
 }
 
+/** As `open`, but the app starts before the address is resolved, as in a browser. */
+export async function load(path: string) {
+  resetConversationCache()
+  const history = createMemoryHistory()
+  history.replace(path)
+  router = makeRouter(history)
+  wrapper = mount(App, { global: { plugins: [router] }, attachTo: document.body })
+  await settle()
+}
+
 export async function settle() {
   for (let i = 0; i < 5; i++) {
     await flushPromises()

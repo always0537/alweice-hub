@@ -9,7 +9,7 @@
 // most `PANEL_MAX` conversations are kept, the one used longest ago dropped first: the map's key
 // order is that order. Signing out forgets both. The panel is not drawn while closed, so all of
 // this lives here and not in its component.
-import { effectScope, watch, type EffectScope } from 'vue'
+import { effectScope, shallowRef, watch, type EffectScope } from 'vue'
 import type { MachineId } from '../api'
 import { lockState } from '../lock'
 import { machineOf, machinesState } from '../machines'
@@ -47,9 +47,10 @@ let records: Record<string, PanelLocation> = {}
 let scope: EffectScope | null = null
 /**
  * The conversation whose first place waits for its machine's list; `provisional` when the place
- * shown meanwhile is its offline machine's home folder.
+ * shown meanwhile is its offline machine's home folder. A ref: a page loading starts to watch it
+ * before there is a conversation to wait for.
  */
-let pending: { m: MachineId; id: string; provisional: boolean } | null = null
+const pending = shallowRef<{ m: MachineId; id: string; provisional: boolean } | null>(null)
 /** Whether a tab was current since the page loaded, or since the pinned list's machine went. */
 let tabSeen = false
 /** The tab followed last: once it closes, `activeTab` no longer says what it was. */
@@ -129,7 +130,7 @@ function place(loc: PanelLocation): void {
 
 /** The user moved the main list: a first place still waiting for its conversation is dropped. */
 export function changeMain(loc: PanelLocation): void {
-  pending = null
+  pending.value = null
   place(loc)
 }
 
@@ -172,40 +173,40 @@ export function outermost(m: MachineId, paths: string[]): string[] {
 
 /** The first place of conversation `id` of machine `m`, once its list is there. */
 function settlePending(): void {
-  if (!pending) return
-  const { m, id } = pending
+  if (!pending.value) return
+  const { m, id } = pending.value
   if (machineGone(m)) {
-    pending = null
+    pending.value = null
     place(home())
     return
   }
   const list = sessionsOf(m).sessions
   if (list !== null) {
     const found = list.find((s) => s.id === id)
-    pending = null
+    pending.value = null
     place(found ? { machine: m, root: found.cwd, expanded: [] } : home())
     return
   }
   // An offline machine's list may never come: the panel waits on that machine, kept nowhere.
   if (m !== 'local' && machinesState.loaded && machineOf(m)?.state !== 'connected') {
-    pending.provisional = true
+    pending.value.provisional = true
     moveTo(panes.main, home(m))
     return
   }
-  if (!pending.provisional) moveTo(panes.main, null)
+  if (!pending.value.provisional) moveTo(panes.main, null)
 }
 
 /** The panel follows conversation `id` of machine `m`. */
 function enterOwner(m: MachineId, id: string): void {
   const owner = ownerOf(m, id)
   panelState.owner = owner
-  pending = null
+  pending.value = null
   const saved = records[owner]
   if (saved) {
     place(machineGone(saved.machine) ? home() : saved)
     return
   }
-  pending = { m, id, provisional: false }
+  pending.value = { m, id, provisional: false }
   settlePending()
 }
 
@@ -238,7 +239,7 @@ function currentSession(): SessionTab | null {
 /** At this computer's home folder, following no conversation: kept for none. */
 function goHome(): void {
   panelState.owner = null
-  pending = null
+  pending.value = null
   moveTo(panes.main, home())
 }
 
@@ -251,7 +252,7 @@ export function followCurrent(): void {
 
 /** A first place still waiting for its conversation no longer moves the main list. */
 export function dropFirstPlace(): void {
-  pending = null
+  pending.value = null
 }
 
 /** The pinned list's machine was removed. */
@@ -283,7 +284,7 @@ function followTab(tab: Tab | null): void {
     const near = first && tab ? nearestSession(list, list.indexOf(tab)) : null
     if (near && pinned.value) panelState.owner = ownerOf(near.machine, near.id)
     else if (near) enterOwner(near.machine, near.id)
-    else if (panes.main.location === null && pending === null) moveTo(panes.main, home())
+    else if (panes.main.location === null && pending.value === null) moveTo(panes.main, home())
   }
   if (tab?.kind === 'file') reveal(tab.machine, tab.path)
 }
@@ -299,7 +300,7 @@ function signOut(): void {
   panelState.owner = null
   moveTo(panes.main, null)
   panelState.revealed = null
-  pending = null
+  pending.value = null
   tabSeen = false
   lastTab = null
   resetTree()
@@ -344,7 +345,7 @@ export function startFilePanel(): void {
   panelState.owner = null
   restorePanes(saved.extra, saved.active)
   panelState.revealed = null
-  pending = null
+  pending.value = null
   tabSeen = false
   lastTab = null
   resetTree()
@@ -379,15 +380,15 @@ export function startFilePanel(): void {
     // The first place waiting for a list, or for an offline machine's.
     watch(
       () => {
-        if (!pending) return null
-        const list = sessionsOf(pending.m).sessions
+        if (!pending.value) return null
+        const list = sessionsOf(pending.value.m).sessions
         return [
-          pending.m,
-          pending.id,
-          list === null ? 'none' : list.some((s) => s.id === pending!.id),
+          pending.value.m,
+          pending.value.id,
+          list === null ? 'none' : list.some((s) => s.id === pending.value!.id),
           machinesState.loaded,
           machinesState.order.join('\u0000'),
-          machineOf(pending.m)?.state ?? '',
+          machineOf(pending.value.m)?.state ?? '',
         ].join('\u0001')
       },
       () => settlePending(),
