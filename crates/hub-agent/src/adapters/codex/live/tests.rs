@@ -3358,10 +3358,11 @@ async fn live_pictures_go_before_the_text() {
     live.add_prompt("p2", &prompt).await.unwrap();
     let _renamed = live.rename("x").await.unwrap();
     assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
-    // Writes what is due; no event follows.
-    let more = tokio::time::timeout(Duration::from_millis(200), live.next_event()).await;
-    assert!(more.is_err(), "{more:?}");
-    let sent = wait_sent(&cli, |line| line["method"] == "turn/steer").await;
+    // Reading on writes what is due.
+    let sent = tokio::select! {
+        event = live.next_event() => panic!("{event:?}"),
+        sent = wait_sent(&cli, |line| line["method"] == "turn/steer") => sent,
+    };
     assert_eq!(sent["params"]["input"], input(&prompt.text));
     assert_eq!(sent["params"]["clientUserMessageId"], "p2");
 }

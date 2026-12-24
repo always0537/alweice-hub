@@ -34,7 +34,8 @@ pub(super) fn head_and_tail(bytes: &[u8]) -> (String, String) {
 ///
 /// Difference from claude-agent-sdk 0.2.190 _internal/sessions.py _read_session_lite, on purpose:
 /// a message that starts a conversation with pictures is one line of up to tens of MB, its text
-/// and `cwd` at the end. The SDK finds neither, and leaves the conversation out.
+/// and `cwd` at the end. The SDK finds neither there: it takes the title from the tail and the
+/// folder from the project, but the Hub lists only a conversation whose own `cwd` it has read.
 pub(super) fn read_head(mut file: impl BufRead) -> io::Result<String> {
     let mut head = Vec::new();
     (&mut file)

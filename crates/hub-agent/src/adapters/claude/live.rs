@@ -452,16 +452,15 @@ impl ClaudeLive {
         self.pending.insert(request_id, Pending::Usage);
     }
 
-    /// Writes what is waiting in the outbox. A line leaves the outbox only once written, so a
-    /// cancelled call writes it again next time rather than never. When stdin is gone the
+    /// Writes what is waiting in the outbox. A line leaves it before its write: one cut off by a
+    /// cancelled call is finished by the process's next read or write. When stdin is gone the
     /// rest is dropped: the exit is read next.
     async fn flush(&mut self) {
-        while let Some(line) = self.outbox.front() {
-            if self.process.send_line(line).await.is_err() {
+        while let Some(line) = self.outbox.pop_front() {
+            if self.process.send_line(&line).await.is_err() {
                 self.outbox.clear();
                 return;
             }
-            self.outbox.pop_front();
         }
     }
 

@@ -2775,3 +2775,41 @@ async fn a_session_that_starts_with_a_large_picture_is_listed() {
     assert_eq!(read.title.as_deref(), Some("What is this?"));
     assert_eq!(read.items.len(), 1);
 }
+
+#[test]
+fn history_tells_merged_messages_with_pictures_apart() {
+    // What Claude Code 2.1.356 writes of messages still unread at the end of a turn.
+    let image = json!({"type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}});
+    let text = |text: String| json!({"type": "text", "text": text});
+    let items_of = |content: serde_json::Value| {
+        let row = json!({"type": "user", "message": {"role": "user", "content": content}});
+        transcript_items(&entry_below(1, None, &row))
+    };
+    let shown = |typed: &str, mid_turn, ids: &[&str]| Item::User {
+        text: typed.to_string(),
+        sent: true,
+        mid_turn,
+        pictures: ids.iter().map(|n| picture_id(n)).collect(),
+    };
+    let (one, two) = (picture_line("01"), picture_line("02"));
+    assert_eq!(
+        items_of(json!([
+            image,
+            text(format!("look\n\n{one}\n")),
+            text("and also this\n".to_string()),
+            image,
+            text(two),
+        ])),
+        [
+            shown("look", false, &["01"]),
+            shown("and also this", true, &[]),
+            shown("", true, &["02"]),
+        ]
+    );
+    // Without pictures, as before.
+    assert_eq!(
+        items_of(json!([text("a\n".to_string()), text("b".to_string())])),
+        [shown("a\n\nb", false, &[])]
+    );
+}
