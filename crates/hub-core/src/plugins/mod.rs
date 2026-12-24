@@ -8,6 +8,7 @@
 pub mod address;
 pub(crate) mod api;
 mod folder;
+pub mod git;
 pub mod inspect;
 pub mod market;
 pub mod package;

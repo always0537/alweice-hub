@@ -22,7 +22,7 @@ pub(crate) const GIT_NOT_FOUND: &str = "git not found";
 pub(crate) const GIT_TIMED_OUT: &str = "git did not answer within 5 seconds";
 
 /// The variables that would point git somewhere other than the folder asked about.
-const CLEARED_VARS: [&str; 4] = [
+pub(crate) const CLEARED_VARS: [&str; 4] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_COMMON_DIR",
