@@ -15,8 +15,8 @@ use crate::adapters::relative::relative_to;
 use crate::agent_mcp::SERVER_NAME;
 use crate::session::{
     AgentCtx, AgentMcpSpec, Answer, BackgroundItem, BackgroundKind, Choice, DriverError,
-    HubCommand, LiveSession, Prompt, Reply, Request, RequestOutcome, SessionEvent, StartSpec,
-    ToolKind, Trigger, TurnEnd, valid_session_id,
+    HubCommand, LiveSession, PluginSwitches, Prompt, Reply, Request, RequestOutcome, SessionEvent,
+    StartSpec, ToolKind, Trigger, TurnEnd, valid_session_id,
 };
 
 #[cfg(test)]
@@ -1184,7 +1184,14 @@ impl CodexLive {
 
 /// The overrides `thread/start` and `thread/resume` carry: Codex keeps the approval policy of
 /// a resumed thread but not its sandbox, so a resume without them would run read-only.
-fn thread_params(cwd: &Path, mcp: Option<&AgentMcpSpec>) -> Value {
+///
+/// The plugin switches go here because `-c plugins."<id>".enabled=…` on the command line of
+/// `codex app-server` has no effect (0.180.0).
+fn thread_params(
+    cwd: &Path,
+    mcp: Option<&AgentMcpSpec>,
+    plugins: Option<&PluginSwitches>,
+) -> Value {
     let mut params = json!({
         "cwd": cwd.to_string_lossy(),
         "approvalPolicy": "on-request",
@@ -1210,6 +1217,12 @@ fn thread_params(cwd: &Path, mcp: Option<&AgentMcpSpec>) -> Value {
         });
         params["config"]["sandbox_workspace_write"] =
             json!({"writable_roots": extra_dirs(Some(mcp))});
+    }
+    if let Some(plugins) = plugins.filter(|plugins| !plugins.switches.is_empty()) {
+        params["config"]["plugins"] = plugins
+            .by_id()
+            .map(|(id, on)| (id, json!({"enabled": on})))
+            .collect();
     }
     params
 }
@@ -1325,7 +1338,7 @@ pub(super) async fn start(
     let mut client = spawn(ctx, &spec.cwd)?;
     let initialize = handshake(&mut client).await?;
     check_sandbox(&mut client, &initialize).await?;
-    let mut params = thread_params(&spec.cwd, spec.agent_mcp.as_ref());
+    let mut params = thread_params(&spec.cwd, spec.agent_mcp.as_ref(), spec.plugins.as_ref());
     let method = match &spec.resume {
         None => "thread/start",
         Some(id) => {
