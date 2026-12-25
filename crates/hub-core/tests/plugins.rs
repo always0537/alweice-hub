@@ -764,10 +764,12 @@ fn the_whole_list() {
                 { "marketplace": id, "name": "jira", "description": "Look at Jira",
                   "version": "1.12.1", "skills": 2, "mcpServers": 1, "claudeOnlyText": true,
                   "install": "yes", "extras": [], "installed": false,
+                  "update": null, "updateError": null,
                   "agents": [{ "id": ids[0], "state": "off" }] },
                 { "marketplace": id, "name": "far", "description": "Far away",
                   "version": null, "skills": null, "mcpServers": null, "claudeOnlyText": null,
                   "install": "unchecked", "extras": [], "installed": false,
+                  "update": null, "updateError": null,
                   "agents": [{ "id": ids[0], "state": "off" }] },
             ],
             "outside": [{ "agent": ids[0], "name": "jenkins", "marketplace": "elsewhere",
@@ -910,7 +912,8 @@ fn why_a_plugin_cannot_be_installed() {
         json!({
             "marketplace": id, "name": "far", "description": "Far", "version": "1.0.0",
             "skills": 3, "mcpServers": 2, "claudeOnlyText": true, "install": "yes",
-            "extras": [], "installed": false, "agents": [],
+            "extras": [], "installed": false, "update": null, "updateError": null,
+            "agents": [],
         })
     );
     result["extras"] = json!(["agents"]);

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hub_agent::plugins::Found as InAgent;
+use hub_agent::plugins::{Found as InAgent, Marker};
 use hub_agent::quota::mask;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,7 +29,13 @@ use super::service::{Inner, Plugins};
 pub(super) struct Inspected {
     commit: String,
     found: HashMap<String, Arc<inspect::Found>>,
+    /// The [`package::content_id`] of the installed ones, by the name they are installed under.
+    ids: HashMap<String, String>,
 }
+
+/// The ids of installed plugins whose marker has none, each with that marker, by the plugin's
+/// name. Not written into the marker: it would look like another one to the agents' copies.
+pub(super) type PackedIds = HashMap<String, (Marker, String)>;
 
 /// The body of `GET /api/plugins`.
 #[derive(Serialize)]
@@ -66,7 +72,22 @@ struct PluginView {
     install: Install,
     extras: Vec<String>,
     installed: bool,
+    update: Option<Update>,
+    /// Why nobody could look for a newer one, where it is kept outside the marketplace.
+    update_error: Option<String>,
     agents: Vec<StateView>,
+}
+
+/// What the marketplace has in place of the installed plugin.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Update {
+    version: Option<String>,
+    /// Why it cannot be installed.
+    blocked: Option<Install>,
+    extras: Vec<String>,
+    /// How many MCP servers it has that the installed one does not.
+    adds_mcp_servers: usize,
 }
 
 #[derive(Serialize)]
@@ -139,6 +160,7 @@ struct Offered {
     description: Option<String>,
     /// `Err` says why nobody knows.
     content: Result<Content, Install>,
+    update: Option<Update>,
 }
 
 impl Plugins {
@@ -187,6 +209,7 @@ async fn read_folders(inner: &Arc<Inner>) -> Result<Folders, String> {
         let db = &inner.settings.db;
         let (rows, mut checks) =
             db.call_blocking(|c| Ok((marketplaces::rows(c)?, marketplaces::checks(c)?)))?;
+        let installed = package::installed(&inner.store());
         let mut offered = Vec::new();
         let mut views = Vec::new();
         inner
@@ -194,7 +217,7 @@ async fn read_folders(inner: &Arc<Inner>) -> Result<Folders, String> {
             .retain(|id, _| rows.iter().any(|row| row.id == *id));
         for row in rows {
             let checks = checks.remove(&row.id).unwrap_or_default();
-            let error = match offers(&inner, &row, checks) {
+            let error = match offers(&inner, &row, checks, &installed) {
                 Ok(more) => {
                     offered.extend(more);
                     None
@@ -209,7 +232,7 @@ async fn read_folders(inner: &Arc<Inner>) -> Result<Folders, String> {
                 error,
             });
         }
-        Ok((views, offered, package::installed(&inner.store())))
+        Ok((views, offered, installed))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -226,14 +249,19 @@ pub(super) fn rfc3339(unix: i64) -> String {
 fn offers(
     inner: &Inner,
     row: &Row,
-    mut checks: HashMap<String, Checked>,
+    checks: HashMap<String, Checked>,
+    installed: &[Installed],
 ) -> Result<Vec<Offered>, String> {
     let root = inner.marketplaces().join(&row.id);
     let marketplace = read_marketplace(&root).map_err(|e| mask(&why_not_read(e)))?;
     let offered = marketplace.plugins.into_iter().map(|entry| {
-        let content = content_of(inner, row, &entry, checks.remove(&entry.name));
+        let check = checks.get(&entry.name);
+        let content = content_of(inner, row, &entry, check);
+        let own =
+            in_store(installed, &entry.name).filter(|plugin| plugin.marker.marketplace == row.id);
         Offered {
             marketplace: row.id.clone(),
+            update: own.and_then(|own| update(inner, row, &entry, check, &content, own)),
             name: entry.name,
             description: entry.description,
             content,
@@ -248,7 +276,7 @@ pub(super) fn content_of(
     inner: &Inner,
     row: &Row,
     entry: &Entry,
-    check: Option<Checked>,
+    check: Option<&Checked>,
 ) -> Result<Content, Install> {
     let path = match &entry.source {
         Source::Unsupported => return Err(Install::Source),
@@ -259,10 +287,106 @@ pub(super) fn content_of(
     match look(inner, row, &dir, entry) {
         Ok(found) => Ok(Content::from(&*found)),
         Err(why) => {
-            let what = format!("plugin {} of {}", mask(&entry.name), row.name);
-            let line = format!("{what} cannot be read: {}", mask(&why));
-            inner.settings.log.error(&line);
+            log_unreadable(inner, &entry.name, &row.name, &why);
             Err(Install::Unreadable)
+        }
+    }
+}
+
+fn log_unreadable(inner: &Inner, plugin: &str, marketplace: &str, why: &str) {
+    let what = format!("plugin {} of {marketplace}", mask(plugin));
+    let line = format!("{what} cannot be read: {}", mask(why));
+    inner.settings.log.error(&line);
+}
+
+/// What the marketplace `row` has in place of the installed `own`; `None` when that is the same,
+/// or nobody has looked. `content` is what is in the entry's plugin. Blocks.
+fn update(
+    inner: &Inner,
+    row: &Row,
+    entry: &Entry,
+    check: Option<&Checked>,
+    content: &Result<Content, Install>,
+    own: &Installed,
+) -> Option<Update> {
+    let is_far = matches!(entry.source, Source::Git { .. });
+    if is_far && !check.is_some_and(Checked::is_whole) {
+        return None;
+    }
+    // One that cannot be installed is always another one: what stops it can be something that is
+    // not packed, and so not in the id.
+    let blocked = match installable(content, false) {
+        Install::Yes => {
+            let id = match &entry.source {
+                Source::Path(path) => {
+                    let dir = folder_of(&inner.marketplaces().join(&row.id), path);
+                    offered_id(inner, row, &dir, entry, &own.marker.plugin)
+                }
+                _ => check.and_then(|check| check.content.clone()),
+            };
+            match id {
+                Some(id) if installed_id(inner, own).is_none_or(|own| own == id) => return None,
+                Some(_) => None,
+                None => Some(Install::Unreadable),
+            }
+        }
+        why => Some(why),
+    };
+    let content = content.as_ref().ok();
+    let is_new = |server: &&String| !own.mcp.contains_key(*server);
+    Some(Update {
+        version: content.and_then(|content| content.version.clone()),
+        blocked,
+        extras: content.map_or(Vec::new(), |content| content.extras.clone()),
+        adds_mcp_servers: content.map_or(0, |content| content.mcp.keys().filter(is_new).count()),
+    })
+}
+
+/// The id of the plugin in `dir`, installed under `name`: made once for each commit. `None` when
+/// it cannot be packed.
+fn offered_id(inner: &Inner, row: &Row, dir: &Path, entry: &Entry, name: &str) -> Option<String> {
+    let known = |inspected: &Inspected| inspected.commit == row.commit;
+    if let Some(inspected) = inner.inspected().get(&row.id).filter(|i| known(i))
+        && let Some(id) = inspected.ids.get(name)
+    {
+        return Some(id.clone());
+    }
+    let made = look(inner, row, dir, entry)
+        .and_then(|found| package::content_id(dir, entry, name, &found));
+    match made {
+        Ok(id) => {
+            if let Some(inspected) = inner.inspected().get_mut(&row.id).filter(|i| known(i)) {
+                inspected.ids.insert(name.to_string(), id.clone());
+            }
+            Some(id)
+        }
+        Err(why) => {
+            log_unreadable(inner, name, &row.name, &why);
+            None
+        }
+    }
+}
+
+/// The id of what the store holds; `None` when its marker has none and its files cannot be read.
+fn installed_id(inner: &Inner, plugin: &Installed) -> Option<String> {
+    let marker = &plugin.marker;
+    if marker.content.is_some() {
+        return marker.content.clone();
+    }
+    if let Some((of, id)) = inner.packed_ids().get(&marker.plugin)
+        && of == marker
+    {
+        return Some(id.clone());
+    }
+    match package::packed_id(&inner.store(), marker) {
+        Ok(id) => {
+            let kept = (marker.clone(), id.clone());
+            inner.packed_ids().insert(marker.plugin.clone(), kept);
+            Some(id)
+        }
+        Err(why) => {
+            log_unreadable(inner, &marker.plugin, "the store", &why);
+            None
         }
     }
 }
@@ -289,7 +413,7 @@ pub(super) fn look(
         if known.commit != row.commit {
             *known = Inspected {
                 commit: row.commit.clone(),
-                found: HashMap::new(),
+                ..Inspected::default()
             };
         }
         known.found.get(&entry.name).cloned()
@@ -319,8 +443,8 @@ impl From<&inspect::Found> for Content {
     }
 }
 
-/// `plugin_checks.result`.
-#[derive(Serialize, Deserialize)]
+/// `plugin_checks.result`. The last three are missing in what an older Hub wrote.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Checked {
     extras: Vec<String>,
@@ -328,12 +452,32 @@ pub(super) struct Checked {
     skills: usize,
     mcp: BTreeMap<String, Value>,
     claude_only_text: bool,
+    /// Its [`package::content_id`]; `None` when it cannot be packed.
+    content: Option<String>,
+    /// The commit of the plugin's own repository.
+    commit: Option<String>,
+    /// The [`Entry::id`] it was found by.
+    entry: Option<String>,
 }
 
-impl From<&inspect::Found> for Checked {
-    fn from(found: &inspect::Found) -> Checked {
+impl Checked {
+    /// What `found` says of the plugin `entry` in `dir`, whose repository is at `commit`; `name`
+    /// is the one it is installed under, or will be. Blocks.
+    pub fn new(
+        dir: &Path,
+        entry: &Entry,
+        name: &str,
+        found: &inspect::Found,
+        commit: String,
+    ) -> Checked {
         let content = Content::from(found);
+        let id = found
+            .can_install()
+            .then(|| package::content_id(dir, entry, name, found));
         Checked {
+            content: id.and_then(Result::ok),
+            commit: Some(commit),
+            entry: Some(entry.id()),
             extras: content.extras,
             version: content.version,
             skills: content.skills,
@@ -341,16 +485,21 @@ impl From<&inspect::Found> for Checked {
             claude_only_text: content.claude_only_text,
         }
     }
+
+    /// Whether it says what is needed to tell if there is a newer one.
+    fn is_whole(&self) -> bool {
+        self.commit.is_some()
+    }
 }
 
-impl From<Checked> for Content {
-    fn from(checked: Checked) -> Content {
+impl From<&Checked> for Content {
+    fn from(checked: &Checked) -> Content {
         Content {
-            version: checked.version,
+            version: checked.version.clone(),
             description: None,
             skills: checked.skills,
-            mcp: checked.mcp,
-            extras: checked.extras,
+            mcp: checked.mcp.clone(),
+            extras: checked.extras.clone(),
             claude_only_text: checked.claude_only_text,
         }
     }
@@ -370,6 +519,7 @@ fn as_offered(plugin: &Installed) -> Offered {
             extras: Vec::new(),
             claude_only_text: plugin.claude_only_text,
         }),
+        update: None,
     }
 }
 
@@ -393,6 +543,8 @@ fn view(offered: Offered, installed: &[Installed], agents: &[Asked]) -> PluginVi
         agents: states,
         install,
         installed: own.is_some(),
+        update: offered.update,
+        update_error: None,
         // An installed one is shown as it is, not as a newer one would be.
         version: match own {
             Some(plugin) => plugin.version.clone(),

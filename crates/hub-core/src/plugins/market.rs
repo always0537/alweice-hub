@@ -4,10 +4,12 @@ use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use serde_json::{Map, Value};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
 
 use super::address;
 use super::folder::{Folder, is_name, relative};
+use crate::auth::sha256_hex;
 use crate::files::manage::{Os, names};
 
 const FILE: &str = ".claude-plugin/marketplace.json";
@@ -39,7 +41,7 @@ pub struct Marketplace {
 }
 
 /// One plugin a marketplace offers.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Entry {
     /// Safe as a folder's name, unless `source` is [`Source::Unsupported`].
     pub name: String,
@@ -50,8 +52,15 @@ pub struct Entry {
     pub overrides: Map<String, Value>,
 }
 
+impl Entry {
+    /// Another one whenever anything in the entry is.
+    pub(super) fn id(&self) -> String {
+        sha256_hex(&json!(self).to_string())
+    }
+}
+
 /// Where a plugin's files are.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum Source {
     /// In the marketplace's repository: `/` between parts, empty for its root. It may not exist.
     Path(String),
@@ -65,7 +74,7 @@ pub enum Source {
     Unsupported,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum Rev {
     /// A branch or a tag.
     Ref(String),

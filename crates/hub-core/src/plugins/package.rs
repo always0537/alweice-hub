@@ -191,7 +191,6 @@ impl Contents {
 
 /// The id of what [`package`] would pack as the plugin `name`: the same for the same content,
 /// whatever commit it is at. An error says why it cannot be packed.
-#[cfg_attr(not(test), expect(dead_code, reason = "the list compares it next"))]
 pub(super) fn content_id(
     dir: &Path,
     entry: &Entry,
@@ -203,7 +202,6 @@ pub(super) fn content_id(
 
 /// The [`content_id`] of a plugin in the store, from its files as they are now. Only for one
 /// whose marker has none: agents run plugins where they are, and a script can leave files there.
-#[cfg_attr(not(test), expect(dead_code, reason = "the list compares it next"))]
 pub(super) fn packed_id(store: &Path, marker: &Marker) -> Result<String, String> {
     let dir = folder(store, &marker.plugin);
     let mut files = BTreeMap::new();

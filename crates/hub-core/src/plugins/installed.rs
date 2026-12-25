@@ -44,7 +44,7 @@ impl Plugins {
             let check = checks?
                 .remove(&row.id)
                 .and_then(|mut checks| checks.remove(&entry.name));
-            let content = content_of(&inner, &row, &entry, check);
+            let content = content_of(&inner, &row, &entry, check.as_ref());
             let installed = package::installed(&inner.store());
             let holder = in_store(&installed, &entry.name).map(|p| p.marker.marketplace.clone());
             Ok::<_, String>(Some((row.id, entry, content, holder)))
@@ -389,13 +389,13 @@ async fn download(run: &Run, row: &Row, entry: &Entry) -> Result<Ready, Failure>
         row.id.clone(),
         row.commit.clone(),
     );
-    let (there, entry) = (dir.clone(), entry.clone());
+    let (there, entry, at_commit) = (dir.clone(), entry.clone(), commit.clone());
     let looked = inner.blocking(move || {
         let found = match inspect(&there, &entry) {
             Ok(found) => found,
             Err(why) => return Ok(Err(why)),
         };
-        let check = Checked::from(&found);
+        let check = Checked::new(&there, &entry, &entry.name, &found, at_commit);
         db.call_blocking(|c| marketplaces::keep_check(c, &id, &entry.name, &at, &check))?;
         Ok::<_, String>(Ok(found))
     });

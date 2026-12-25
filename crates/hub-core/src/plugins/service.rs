@@ -26,7 +26,7 @@ use tokio::time::Instant;
 
 use super::address::Address;
 use super::folder::same_name;
-use super::list::Inspected;
+use super::list::{Inspected, PackedIds};
 use super::switch_folders::SwitchFolders;
 use super::{installed, marketplaces, package};
 use crate::clock::Clock;
@@ -375,6 +375,7 @@ pub(super) struct Inner {
     held: Mutex<Held>,
     /// By the id of the marketplace.
     inspected: Mutex<HashMap<String, Inspected>>,
+    packed_ids: Mutex<PackedIds>,
     /// Held by a job's work on files, in the blocking thread that does it: such work goes on
     /// when its job is dropped, and nothing else may start before it has ended.
     busy: Arc<tokio::sync::Mutex<()>>,
@@ -396,6 +397,7 @@ impl Plugins {
             hub_id,
             held: Mutex::default(),
             inspected: Mutex::default(),
+            packed_ids: Mutex::default(),
             busy: Arc::default(),
             shelf: Arc::default(),
             turns: Mutex::default(),
@@ -611,6 +613,10 @@ impl Inner {
 
     pub fn inspected(&self) -> MutexGuard<'_, HashMap<String, Inspected>> {
         self.inspected.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn packed_ids(&self) -> MutexGuard<'_, PackedIds> {
+        self.packed_ids.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Held by a request to switch a plugin in the agent with the id `agent`, so that such
