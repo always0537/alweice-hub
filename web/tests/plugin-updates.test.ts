@@ -322,6 +322,32 @@ describe('updating plugins', () => {
       expect(all().text()).toBe('Update all (2)')
     })
 
+    it('but for those that are being changed', async () => {
+      const removing = { kind: 'remove', plugin: 'jira', marketplace: 'M1' } as const
+      const names = ['jira', 'docs', 'chat', 'maps']
+      const jobs = [
+        job({ ...removing, step: 'removing' }),
+        job({ id: 'J2', kind: 'move', plugin: 'docs', marketplace: 'M1', state: 'waiting' }),
+        // The core does these one after the other.
+        job({ id: 'J3', kind: 'turn_on', plugin: 'chat', marketplace: 'M1', agent: 'A1' }),
+        job({ id: 'J4', kind: 'settle', plugin: 'maps', marketplace: 'M1', agent: 'A1' }),
+      ]
+      await openPlugins({ plugins: names.map((name) => behind(name)), jobs })
+      expect(all().text()).toBe('Update all (2)')
+      await change(true, {
+        jobs: [failed('AGENTS_FAILED', 'core', removing), ...jobs.slice(1)],
+      })
+      expect(all().text()).toBe('Update all (3)')
+      await change(false, { jobs })
+      expect(all().text()).toBe('Update all (2)')
+      for (const name of names) answer(keyOf(name), 'pending')
+      answer(keyOf('chat'), error(500, 'INTERNAL', 'the core said'))
+      await all().trigger('click')
+      await settle()
+      expect(changes().map((c) => `${c.method} ${c.path}`)).toEqual([keyOf('chat'), keyOf('maps')])
+      expect(row('jira').get('[data-test=plugin-remove]').text()).toBe('Removing…')
+    })
+
     it('one request at a time, whatever is searched for and becomes of the others', async () => {
       const names = ['jira', 'docs', 'chat']
       await openPlugins({ plugins: [...names.map((name) => behind(name)), blocked] })

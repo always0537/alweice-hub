@@ -199,6 +199,11 @@ export function agentNote(plugin: Plugin, agent: PluginAgent, isWhy = false): st
 
 export const isUnfinished = (job: PluginJob) => job.state !== 'failed'
 
+/** What changes a plugin in more than one agent: one of these at a time. */
+export type Change = 'install' | 'update' | 'move' | 'remove'
+export const isChange = (kind: PluginJob['kind']): kind is Change =>
+  kind === 'install' || kind === 'update' || kind === 'move' || kind === 'remove'
+
 /** What a job that is not finished does now. */
 export function jobText(job: PluginJob): string {
   const step = job.step

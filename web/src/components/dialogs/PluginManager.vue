@@ -10,6 +10,7 @@ import { useKeptFocus } from '../../keptFocus'
 import { machineOf } from '../../machines'
 import {
   canUpdate,
+  isChange,
   isSameName,
   isUnfinished,
   jobsOf,
@@ -71,15 +72,15 @@ const plugins = computed(() => {
   })
 })
 
-/** Those to update, also where a search hides them, but for the ones that are being updated. */
+/** Those to update, also where a search hides them, but for the ones that are being changed. */
 const updatable = computed(() =>
   plugins.value
     .map(({ plugin }) => plugin)
     .filter((plugin) => {
-      const isUpdating =
+      const isChanging =
         updates.asking.has(keyOf(plugin)) ||
-        jobsOf(context.value, plugin).some((job) => job.kind === 'update' && isUnfinished(job))
-      return canUpdate(plugin) && !isUpdating
+        jobsOf(context.value, plugin).some((job) => isChange(job.kind) && isUnfinished(job))
+      return canUpdate(plugin) && !isChanging
     }),
 )
 

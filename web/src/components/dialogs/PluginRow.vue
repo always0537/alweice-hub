@@ -17,8 +17,10 @@ import {
   agentNote,
   canMove,
   canUpdate,
+  type Change,
   failureText,
   installChoice,
+  isChange,
   isUnfinished,
   jobsOf,
   jobText,
@@ -35,7 +37,6 @@ import {
   installPlugin,
   movePlugin,
   type Plugin,
-  type PluginJob,
   removePlugin,
 } from '../../plugins'
 import { texts } from '../../texts'
@@ -87,11 +88,6 @@ const notes = computed(() =>
         }))
         .filter(({ id, text, why }) => text !== null || why !== null || id === movable.value[0]),
 )
-
-/** What changes the plugin in more than one agent. */
-type Change = 'install' | 'update' | 'move' | 'remove'
-const isChange = (kind: PluginJob['kind']): kind is Change =>
-  kind === 'install' || kind === 'update' || kind === 'move' || kind === 'remove'
 
 /** The last job that changes it. */
 const job = computed(() =>
