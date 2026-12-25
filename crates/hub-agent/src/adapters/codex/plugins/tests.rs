@@ -652,6 +652,16 @@ async fn remove_own_that_fails() {
 }
 
 #[tokio::test]
+async fn backups_are_refused() {
+    let rig = Rig::new(&Codex);
+    let cli = codex(&rig, None, OTHER_DEMO, vec![]);
+    assert!(rig.back_up().await.is_err());
+    assert!(rig.put_back().await.is_err());
+    assert!(runs(&cli).is_empty());
+    assert!(!rig.backup().exists());
+}
+
+#[tokio::test]
 async fn runs_in_the_work_folder() {
     let mut rig = Rig::new(&Codex);
     let cli = codex(&rig, Some(true), "", vec![]);

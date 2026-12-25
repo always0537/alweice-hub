@@ -611,6 +611,16 @@ fn saved_data() {
 }
 
 #[tokio::test]
+async fn backups_are_refused() {
+    let rig = Rig::new(&Claude);
+    let cli = claude(&rig, &[other_demo()], vec![]);
+    assert!(rig.back_up().await.is_err());
+    assert!(rig.put_back().await.is_err());
+    assert!(runs(&cli).is_empty());
+    assert!(!rig.backup().exists());
+}
+
+#[tokio::test]
 async fn runs_in_the_work_folder() {
     let mut rig = Rig::new(&Claude);
     let cli = claude(&rig, &[], vec![]);

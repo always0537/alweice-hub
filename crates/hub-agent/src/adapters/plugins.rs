@@ -112,6 +112,16 @@ pub(super) trait PluginCli: Send + Sync {
         let _ = (ctx, name, marketplace);
         false
     }
+    /// See [`PluginDriver::back_up`].
+    async fn back_up(&self, ctx: AgentCtx<'_>, name: &str, to: &Path) -> Result<(), PluginError> {
+        let _ = (ctx, name, to);
+        Err(unsupported())
+    }
+    /// See [`PluginDriver::put_back`].
+    async fn put_back(&self, at: At<'_>, name: &str, from: &Path) -> Result<(), PluginError> {
+        let _ = (at, name, from);
+        Err(unsupported())
+    }
     /// See [`PluginDriver::uses_folders`].
     fn uses_folders(&self) -> bool {
         false
@@ -191,7 +201,7 @@ pub(super) fn split_id(id: &str) -> (String, Option<String>) {
     }
 }
 
-/// Runs `work`, which reads files, off the async threads.
+/// Runs `work`, which reads or copies files, off the async threads.
 pub(super) async fn reading<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, PluginError> + Send + 'static,
 ) -> Result<T, PluginError> {
@@ -522,6 +532,26 @@ impl<C: PluginCli> PluginDriver for Driver<C> {
 
     fn has_saved_data(&self, ctx: AgentCtx<'_>, name: &str, marketplace: &str) -> bool {
         self.0.has_saved_data(ctx, name, marketplace)
+    }
+
+    fn back_up<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        name: &'a str,
+        to: &'a Path,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(within(CHANGE_LIMIT, self.0.back_up(ctx, name, to)))
+    }
+
+    fn put_back<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+        from: &'a Path,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let work = self.0.put_back(At { ctx, hub }, name, from);
+        Box::pin(within(CHANGE_LIMIT, work))
     }
 
     fn uses_folders(&self) -> bool {

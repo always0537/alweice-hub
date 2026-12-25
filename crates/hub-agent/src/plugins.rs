@@ -209,6 +209,34 @@ pub trait PluginDriver: Send + Sync {
         false
     }
 
+    /// Copies the plugin `name` as the agent has it to `to`, for [`PluginDriver::put_back`]. What
+    /// is called `to` is always whole, so one already there is left as it is. A plugin with
+    /// anything but files and folders in it, a link for example, is an error. Only for an agent
+    /// with [`PluginDriver::one_per_name`].
+    fn back_up<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        name: &'a str,
+        to: &'a Path,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let _ = (ctx, name, to);
+        not_supported()
+    }
+
+    /// Installs the plugin `name` from `from`, the absolute path of what
+    /// [`PluginDriver::back_up`] made, over whatever has its name now. Always installs: the one
+    /// that is listed may not be whole. Only for an agent with [`PluginDriver::one_per_name`].
+    fn put_back<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+        from: &'a Path,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let _ = (ctx, hub, name, from);
+        not_supported()
+    }
+
     /// Whether a project's plugin switches reach the agent as folders
     /// ([`crate::session::PluginSwitches::folders`]). A plugin can then be on in a project
     /// without being installed.

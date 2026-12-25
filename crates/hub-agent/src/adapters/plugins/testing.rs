@@ -127,6 +127,23 @@ impl Rig {
             .await
     }
 
+    /// Where [`Rig::back_up`] puts `demo`.
+    pub fn backup(&self) -> PathBuf {
+        self.dir.path().join("data/backups/demo")
+    }
+
+    pub async fn back_up(&self) -> Result<(), PluginError> {
+        let driver = self.kind.plugins();
+        driver.back_up(self.ctx(), "demo", &self.backup()).await
+    }
+
+    pub async fn put_back(&self) -> Result<(), PluginError> {
+        let driver = self.kind.plugins();
+        driver
+            .put_back(self.ctx(), self.hub(), "demo", &self.backup())
+            .await
+    }
+
     /// The Hub's `demo` as it is listed.
     pub async fn found(&self) -> Option<Found> {
         let found = self.list().await.unwrap();
@@ -217,7 +234,9 @@ pub async fn check_limits(
     gives_up_at(CHANGE_LIMIT, rig.remove()).await;
     gives_up_at(CHANGE_LIMIT, rig.install_copy()).await;
     gives_up_at(CHANGE_LIMIT, rig.set_on(false)).await;
-    if !kind.plugins().one_per_name() {
+    if kind.plugins().one_per_name() {
+        gives_up_at(CHANGE_LIMIT, rig.put_back()).await;
+    } else {
         gives_up_at(CHANGE_LIMIT, rig.remove_own()).await;
     }
 }

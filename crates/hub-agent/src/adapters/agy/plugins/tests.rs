@@ -543,6 +543,161 @@ async fn remove_own_is_refused() {
     assert_eq!(content(&rig), "theirs");
 }
 
+/// Everything under `dir`, by its path from there.
+fn tree_in(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let all = tree(dir).into_iter();
+    all.map(|(path, content)| (path.strip_prefix(dir).unwrap().to_path_buf(), content))
+        .collect()
+}
+
+/// The names next to the backup, itself included.
+fn beside_the_backup(rig: &Rig) -> Vec<String> {
+    let Ok(all) = std::fs::read_dir(rig.backup().parent().unwrap()) else {
+        return Vec::new();
+    };
+    all.map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn backs_up_a_plugin() {
+    let rig = Rig::new(&Agy);
+    let folder = installed(&rig, "demo");
+    write_plugin(&folder, None, "theirs");
+    write(&folder.join("skills/hello/run.sh"), "echo");
+    std::fs::create_dir(folder.join("empty")).unwrap();
+    let locked = folder.join("skills/locked.md");
+    write(&locked, "locked");
+    let writable = std::fs::metadata(&locked).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&locked, read_only).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let run = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(folder.join("skills/hello/run.sh"), run).unwrap();
+    }
+    let before = tree_in(&folder);
+
+    rig.back_up().await.unwrap();
+    assert_eq!(tree_in(&rig.backup()), before);
+    assert_eq!(tree_in(&folder), before);
+    assert_eq!(beside_the_backup(&rig), ["demo"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let copied = rig.backup().join("skills/hello/run.sh");
+        let mode = std::fs::metadata(copied).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
+
+    // The first one stays, whatever became of the plugin.
+    write_plugin(&folder, Some(HUB_ID), "new");
+    rig.back_up().await.unwrap();
+    assert_eq!(tree_in(&rig.backup()), before);
+    assert_eq!(beside_the_backup(&rig), ["demo"]);
+
+    std::fs::remove_dir_all(rig.backup()).unwrap();
+    // Else the test's own folder could not be deleted on Windows.
+    std::fs::set_permissions(&locked, writable).unwrap();
+}
+
+#[tokio::test]
+async fn a_plugin_that_cannot_be_backed_up() {
+    let rig = Rig::new(&Agy);
+    let folder = installed(&rig, "demo");
+    rig.back_up().await.unwrap_err();
+    assert_eq!(beside_the_backup(&rig), [""; 0]);
+
+    #[cfg(unix)]
+    {
+        write_plugin(&folder, None, "theirs");
+        let secret = rig.dir.path().join("secret");
+        write(&secret.join("key"), "secret");
+        for target in [secret.join("key"), secret] {
+            let link = folder.join("link");
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            let message = rig.back_up().await.unwrap_err().message;
+            assert!(message.contains("it is a link"), "{message}");
+            assert_eq!(beside_the_backup(&rig), [""; 0]);
+            std::fs::remove_file(link).unwrap();
+        }
+        std::fs::remove_dir_all(rig.backup().parent().unwrap()).unwrap();
+    }
+
+    // Its folder cannot be made.
+    write_plugin(&folder, None, "theirs");
+    write(rig.backup().parent().unwrap(), "a file");
+    rig.back_up().await.unwrap_err();
+    assert!(!rig.backup().exists());
+    assert_eq!(content(&rig), "theirs");
+}
+
+/// `agy plugin install <backup>`, which installs what is there.
+fn install_backup(rig: &Rig) -> StateRule {
+    StateRule {
+        changes: vec![Change::Copy {
+            from: rig.backup(),
+            to: installed(rig, "demo"),
+        }],
+        stdout: sample("install.txt"),
+        ..StateRule::args(&["plugin", "install", rig.backup().to_str().unwrap()])
+    }
+}
+
+#[tokio::test]
+async fn puts_a_plugin_back() {
+    let rig = Rig::new(&Agy);
+    let folder = installed(&rig, "demo");
+    write_plugin(&folder, None, "theirs");
+    write(&folder.join("skills/hello/SKILL.md"), "hello");
+    let before = tree_in(&folder);
+    rig.back_up().await.unwrap();
+    let cli = agy(&rig, vec![install_backup(&rig)]);
+    let install = format!("plugin install {}", rig.backup().display()).replace('\\', "/");
+
+    let hubs: fn(&Path) = |folder| write_plugin(folder, Some(HUB_ID), "new");
+    let not_whole: fn(&Path) = |folder| write_plugin(folder, None, "the");
+    for now in [Some(hubs), None, Some(not_whole)] {
+        std::fs::remove_dir_all(&folder).unwrap();
+        if let Some(write) = now {
+            write(&folder);
+        }
+        for _ in 0..2 {
+            let before_runs = runs(&cli).len();
+            rig.put_back().await.unwrap();
+            assert_eq!(commands(&rig, &cli, before_runs), [&*install, LIST]);
+            assert_eq!(tree_in(&folder), before);
+            assert_eq!(rig.found().await, None);
+            assert_eq!(rig.others().await.len(), 1);
+        }
+    }
+
+    // The user's own is listed, then not, and the CLI fails; then it says it worked.
+    let fails = || StateRule {
+        changes: vec![],
+        ..broken(install_backup(&rig), 1, "Error: not for me@x.example\n")
+    };
+    agy(&rig, vec![fails()]);
+    let message = |result: Result<(), PluginError>| result.unwrap_err().message;
+    assert_eq!(message(rig.put_back().await), "Error: not for [email]");
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(message(rig.put_back().await), "Error: not for [email]");
+    hubs(&folder);
+    let idle = StateRule {
+        stdout: String::new(),
+        exit_code: 0,
+        stderr: String::new(),
+        ..fails()
+    };
+    agy(&rig, vec![idle]);
+    assert_eq!(
+        message(rig.put_back().await),
+        "agy plugin install had no effect"
+    );
+}
+
 #[tokio::test]
 async fn runs_in_the_work_folder() {
     let rig = Rig::new(&Agy);
