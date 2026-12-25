@@ -21,10 +21,12 @@ use super::list::{
 };
 use super::market::{Entry, Source, read_marketplace};
 use super::marketplaces::{self, Row};
+use super::own_copies::leaving;
 use super::package::{self, Installed};
 use super::pending;
 use super::projects;
 use super::service::{AgentFailure, Failure, Inner, Plugins, Refused, Run, Task};
+use super::settle::{OTHER_HUB, Since, ask_one, delete_backup, has_backup, since_backup};
 use crate::error::ApiError;
 use crate::ids::new_hex_id;
 
@@ -194,6 +196,7 @@ pub(super) async fn install(run: &Run, marketplace: &str, plugin: &str) -> Resul
         let Some(ready) = prepare(run, marketplace, plugin).await? else {
             return Ok(());
         };
+        run.installing();
         let asked = ask_agents(inner, None).await;
         let asked = asked.map_err(|e| inner.internal(e))?;
         let shelf = inner.write_shelf().await;
@@ -237,7 +240,15 @@ fn install_in_store(
     let db = &inner.settings.db;
     db.call_blocking(|c| forget(c, &name))
         .map_err(|e| inner.internal(e))?;
-    pack(inner, ready).map_err(|why| because(&why))?;
+    pack_with_folders(inner, ready).map_err(|why| because(&why))?;
+    Ok(Some((name, asked)))
+}
+
+/// Packs the plugin, and makes its folders for the projects. Blocks, with the shelf held for
+/// writing.
+pub(super) fn pack_with_folders(inner: &Inner, ready: Ready) -> Result<(), String> {
+    let name = ready.entry.name.clone();
+    pack(inner, ready)?;
     // The plugin is installed all the same: they are made again when they are needed.
     let made = inner.folder_driver().and_then(|driver| match driver {
         Some(driver) => inner.switch_folders().make(&name, driver.get()),
@@ -247,7 +258,7 @@ fn install_in_store(
         let line = format!("plugins: {}", mask(&why));
         inner.settings.log.error(&line);
     }
-    Ok(Some((name, asked)))
+    Ok(())
 }
 
 /// `ready`, or what the marketplace has in its place when it was downloaded again since; `None`
@@ -288,7 +299,7 @@ fn in_marketplace(inner: &Inner, row: Row, entry: Entry, dir: PathBuf) -> Result
     })
 }
 
-fn not_offered(plugin: &str) -> Failure {
+pub(super) fn not_offered(plugin: &str) -> Failure {
     because(&format!("{plugin} is not in its marketplace."))
 }
 
@@ -348,17 +359,33 @@ pub(super) async fn remove(run: &Run, marketplace: &str, plugin: &str) -> Result
     if inner.settings.agent_env.is_none() {
         return Err(because("The agents cannot be found without a home folder."));
     }
+    let name = plugin.to_string();
+    let left = inner
+        .settings
+        .db
+        .call(move |c| pending::of_plugin(c, &name));
+    let mut left = left.await.map_err(|e| inner.internal(e))?;
+    left.retain(|row| row.own.is_some());
     let asked = ask_to_remove(inner).await;
     let mut failures = Vec::new();
     for agent in asked.map_err(|e| inner.internal(e))? {
-        let removed = match &agent.view.error {
-            Some(message) => Err(message.clone()),
-            // Nobody can ask one of a kind this version does not have.
-            None if agent.driver.is_some() && agent.plugin(plugin, true).is_none() => Ok(()),
-            None => change(inner, &agent, plugin, Change::Remove).await,
-        };
-        if let Err(message) = removed {
+        let id = &agent.view.id;
+        let is_moving = left.iter().any(|row| row.agent == *id);
+        left.retain(|row| row.agent != *id);
+        if let Err(message) = remove_from(inner, &agent, plugin, is_moving).await {
             failures.push(failure(&agent, message));
+        }
+    }
+    // Those whose folder is gone: a backup can be the only copy there is.
+    for row in left {
+        let is_backed_up = has_backup(inner, &inner.backups().of(&row.agent, plugin)).await;
+        if is_backed_up.unwrap_or(true) {
+            let found = agents(inner, Some(&row.agent)).await;
+            let found = found.map_err(|e| inner.internal(e))?;
+            let why = "Your own copy can't be put back.";
+            failures.extend(found.iter().map(|agent| failure(agent, why.to_string())));
+        } else if let Err(why) = call_off(inner, &row.agent, plugin).await {
+            return Err(because(&why));
         }
     }
     Failure::in_agents(failures)?;
@@ -368,18 +395,78 @@ pub(super) async fn remove(run: &Run, marketplace: &str, plugin: &str) -> Result
     let (plugin, changed) = (plugin.to_string(), run.changed.clone());
     let unpacked = inner.blocking(move || {
         let _shelf = shelf;
-        package::unpackage(&remover.store(), &remover.market, &plugin)?;
+        take_out(&remover, &plugin)?;
         changed.store(true, Ordering::SeqCst);
-        // The plugin is gone all the same; installing one of this name forgets them again.
-        let db = &remover.settings.db;
-        if let Err(e) = db.call_blocking(|c| forget(c, &plugin)) {
-            let line = format!("Couldn't forget what was set for {plugin}: {e}");
-            remover.settings.log.error(&line);
-        }
-        remover.switch_folders().remove(&plugin);
         Ok::<_, String>(())
     });
     unpacked.await?.map_err(|why| because(&why))
+}
+
+/// Leaves `plugin` not installed in `agent`. `is_moving`: the Hub's was to take the place of the
+/// user's own there, which comes back first when it is backed up.
+async fn remove_from(
+    inner: &Arc<Inner>,
+    agent: &Asked,
+    plugin: &str,
+    is_moving: bool,
+) -> Result<(), String> {
+    let id = &agent.view.id;
+    let backup = inner.backups().of(id, plugin);
+    let is_backed_up = is_moving && has_backup(inner, &backup).await?;
+    // Before anything can fail: the next start would move it after all, and remove the user's own.
+    if is_moving && !is_backed_up {
+        call_off(inner, id, plugin).await?;
+    }
+    if let Some(message) = &agent.view.error {
+        return Err(message.clone());
+    }
+    let mut now = None;
+    if is_backed_up {
+        let since = match leaving(agent, plugin, "") {
+            Some(own) => since_backup(inner, agent, own, &backup).await,
+            // The backup would go over it.
+            None if agent.plugin(plugin, false).is_some() => return Err(OTHER_HUB.to_string()),
+            None => Since::Broken,
+        };
+        if since == Since::Broken {
+            change(inner, agent, plugin, Change::PutBack(&backup)).await?;
+        }
+        // Before the backup goes, for the same reason.
+        call_off(inner, id, plugin).await?;
+        // One the user has another version of is theirs to keep: nobody is there to be asked.
+        if since != Since::Replaced {
+            delete_backup(inner, &backup).await;
+        }
+        now = Some(ask_one(inner, id).await?);
+    }
+    let agent = now.as_ref().unwrap_or(agent);
+    // Nobody can ask one of a kind this version does not have.
+    if agent.driver.is_some() && agent.plugin(plugin, true).is_none() {
+        return Ok(());
+    }
+    change(inner, agent, plugin, Change::Remove).await
+}
+
+/// Forgets that `plugin` is to be moved in the agent with the id `agent`.
+async fn call_off(inner: &Inner, agent: &str, plugin: &str) -> Result<(), String> {
+    let (agent, plugin) = (agent.to_string(), plugin.to_string());
+    let db = &inner.settings.db;
+    let done = db.call(move |c| pending::done(c, &agent, &plugin)).await;
+    done.map_err(|e| inner.internal(e).message)
+}
+
+/// Takes `plugin` out of the store, with all that is set for it. Blocks, with the shelf held for
+/// writing.
+pub(super) fn take_out(inner: &Inner, plugin: &str) -> Result<(), String> {
+    package::unpackage(&inner.store(), &inner.market, plugin)?;
+    // The plugin is gone all the same; installing one of this name forgets them again.
+    let db = &inner.settings.db;
+    if let Err(e) = db.call_blocking(|c| forget(c, plugin)) {
+        let line = format!("Couldn't forget what was set for {plugin}: {e}");
+        inner.settings.log.error(&line);
+    }
+    inner.switch_folders().remove(plugin);
+    Ok(())
 }
 
 /// Forgets what is set for the projects, and what the agents were still to become.
@@ -388,6 +475,18 @@ fn forget(c: &mut Connection, plugin: &str) -> rusqlite::Result<()> {
     projects::forget(&tx, plugin)?;
     pending::forget(&tx, plugin)?;
     tx.commit()
+}
+
+/// The installed `plugin` of the marketplace with the id `marketplace`. Blocks.
+pub(super) fn installed_here(
+    inner: &Inner,
+    marketplace: &str,
+    plugin: &str,
+) -> Result<Installed, Failure> {
+    in_store(&package::installed(&inner.store()), plugin)
+        .filter(|own| own.marker.marketplace == marketplace)
+        .cloned()
+        .ok_or_else(|| because(&format!("{plugin} is not installed any more.")))
 }
 
 /// `plugin` as the store has it, when that is from the marketplace with the id `marketplace`.
@@ -431,7 +530,11 @@ pub(super) enum Wanted {
 
 /// `plugin` of the marketplace with the id `marketplace`, ready to be packed; `None` when it has
 /// been installed since the job was asked for.
-async fn prepare(run: &Run, marketplace: &str, plugin: &str) -> Result<Option<Ready>, Failure> {
+pub(super) async fn prepare(
+    run: &Run,
+    marketplace: &str,
+    plugin: &str,
+) -> Result<Option<Ready>, Failure> {
     let inner = &run.inner;
     let shelf = inner.read_shelf().await;
     let reader = inner.clone();
@@ -445,19 +548,21 @@ async fn prepare(run: &Run, marketplace: &str, plugin: &str) -> Result<Option<Re
         Some(Wanted::Here(ready)) => Some(ready),
         Some(Wanted::Far(row, entry)) => {
             let name = entry.name.clone();
-            let ready = download(run, row, entry, &name).await?;
-            run.installing();
-            Some(ready)
+            Some(download(run, row, entry, &name).await?)
         }
     })
 }
 
 /// Blocks.
 fn look_up(inner: &Inner, marketplace: &str, plugin: &str) -> Result<Option<Wanted>, Failure> {
+    // First: its marketplace may not offer an installed one any more.
+    let installed = package::installed(&inner.store());
+    if in_store(&installed, plugin).is_some_and(|there| there.marker.marketplace == marketplace) {
+        return Ok(None);
+    }
     let found = find_entry(inner, marketplace, plugin).map_err(|e| inner.internal(e))?;
     let (row, entry) = found.ok_or_else(|| not_offered(plugin))?;
-    match in_store(&package::installed(&inner.store()), &entry.name) {
-        Some(there) if there.marker.marketplace == row.id => Ok(None),
+    match in_store(&installed, &entry.name) {
         Some(_) => Err(ApiError::plugin_same_name().into()),
         None => wanted(inner, row, entry).map(Some),
     }

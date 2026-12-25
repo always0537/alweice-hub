@@ -223,6 +223,13 @@ pub trait PluginDriver: Send + Sync {
         not_supported()
     }
 
+    /// The version of the plugin in `folder`, a copy that [`PluginDriver::back_up`] made; `None`
+    /// when it does not say. Blocks: call it in `spawn_blocking`.
+    fn version_in(&self, folder: &Path) -> Option<String> {
+        let _ = folder;
+        None
+    }
+
     /// Installs the plugin `name` from `from`, the absolute path of what
     /// [`PluginDriver::back_up`] made, over whatever has its name now. Always installs: the one
     /// that is listed may not be whole. Only for an agent with [`PluginDriver::one_per_name`].

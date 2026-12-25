@@ -21,6 +21,7 @@ use super::folder::same_name;
 use super::inspect::{self, inspect};
 use super::market::{Entry, Source, read_marketplace};
 use super::marketplaces::{self, Row, why_not_read};
+use super::own_copies::{MoveView, Target, leaving, look_for_saved_data, own_views};
 use super::package::{self, Installed};
 use super::pending::{self, Pending};
 use super::service::{Inner, Plugins, Progress};
@@ -79,6 +80,9 @@ struct PluginView {
     /// Why nobody could look for a newer one, where it is kept outside the marketplace.
     update_error: Option<String>,
     agents: Vec<StateView>,
+    /// Set when the Hub can have the plugin and an agent has a copy that is the user's own.
+    #[serde(rename = "move")]
+    to_move: Option<MoveView>,
 }
 
 /// What the marketplace has in place of the installed plugin.
@@ -119,14 +123,25 @@ struct Old {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PendingView {
-    /// Whether the user's own copy is still there.
+    /// Whether the user's own copy is still there, beside the Hub's.
     own_left: bool,
     error: Option<String>,
+}
+
+/// Whose a plugin is that is not one the store holds.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Whose {
+    Own,
+    OtherHub,
+    /// This Hub installed it, but the store does not have it any more.
+    Leftover,
 }
 
 #[derive(Serialize)]
 struct OutsideView {
     agent: String,
+    kind: Whose,
     name: String,
     marketplace: Option<String>,
     version: Option<String>,
@@ -209,6 +224,7 @@ impl Plugins {
             agents: &agents,
             old: &old,
             left: &left_undone(inner).await?,
+            marketplaces: &marketplaces,
         };
 
         let mut plugins: Vec<PluginView> = offered
@@ -226,6 +242,11 @@ impl Plugins {
             .map(|plugin| view(as_offered(plugin), &known))
             .collect();
         plugins.extend(gone);
+        let to_move = plugins.iter_mut().filter_map(|plugin| {
+            let row = plugin.to_move.as_mut()?;
+            Some((plugin.name.clone(), row))
+        });
+        look_for_saved_data(inner, &agents, to_move.collect()).await?;
 
         Ok(List {
             git: inner.settings.git.is_some(),
@@ -253,6 +274,7 @@ struct Known<'a> {
     agents: &'a [Asked],
     old: &'a HashSet<String>,
     left: &'a [Pending],
+    marketplaces: &'a [MarketplaceView],
 }
 
 /// What is still to be done and no job is about to do.
@@ -624,17 +646,38 @@ fn view(offered: Offered, known: &Known) -> PluginView {
             pending: own.and_then(|own| pending_of(agent, own, known.left)),
         })
         .collect();
+    let name = own.map_or(&offered.name, |plugin| &plugin.marker.plugin);
+    // An installed one is shown as it is, not as a newer one would be.
+    let version = match own {
+        Some(plugin) => plugin.version.clone(),
+        None => content.as_ref().and_then(|content| content.version.clone()),
+    };
+    let unchecked = own.is_none() && install == Install::Unchecked;
+    let can_have_it = own.is_some() || unchecked || install == Install::Yes;
+    let mut marketplaces = known.marketplaces.iter();
+    let from = marketplaces.find(|from| from.id == offered.marketplace);
+    let to_move = from.filter(|_| can_have_it).and_then(|from| {
+        let target = Target {
+            name,
+            from: &from.name,
+            mcp,
+        };
+        let agents = own_views(known.agents, &target);
+        (!agents.is_empty()).then(|| MoveView {
+            version: version.clone(),
+            unchecked,
+            agents,
+        })
+    });
     PluginView {
         agents: states,
+        to_move,
+        name: name.clone(),
         install,
         installed: own.is_some(),
         update: offered.update,
         update_error: offered.update_error,
-        // An installed one is shown as it is, not as a newer one would be.
-        version: match own {
-            Some(plugin) => plugin.version.clone(),
-            None => content.as_ref().and_then(|content| content.version.clone()),
-        },
+        version,
         skills: match own {
             Some(plugin) => Some(plugin.skills),
             None => content.as_ref().map(|content| content.skills),
@@ -650,10 +693,6 @@ fn view(offered: Offered, known: &Known) -> PluginView {
             .or(offered.description),
         extras: content.map(|content| content.extras).unwrap_or_default(),
         marketplace: offered.marketplace,
-        name: match own {
-            Some(plugin) => plugin.marker.plugin.clone(),
-            None => offered.name,
-        },
     }
 }
 
@@ -679,8 +718,11 @@ fn old(agent: &Asked, own: &Installed, has_old_folder: bool) -> Option<Old> {
 fn pending_of(agent: &Asked, own: &Installed, left: &[Pending]) -> Option<PendingView> {
     let is_it =
         |row: &&Pending| row.agent == agent.view.id && same_name(&row.plugin, &own.marker.plugin);
+    let name = &own.marker.plugin;
     left.iter().find(is_it).map(|row| PendingView {
-        own_left: false,
+        own_left: row.own.as_ref().is_some_and(|from| {
+            agent.plugin(name, true).is_some() && leaving(agent, name, from).is_some()
+        }),
         error: row.error.clone(),
     })
 }
@@ -752,6 +794,11 @@ fn outside(agents: &[Asked], installed: &[Installed]) -> Vec<OutsideView> {
         plugins.sort_by_key(|plugin| (plugin.name.to_lowercase(), plugin.marketplace.clone()));
         found.extend(plugins.into_iter().map(|plugin| OutsideView {
             agent: agent.view.id.clone(),
+            kind: match plugin {
+                InAgent { ours: true, .. } => Whose::Leftover,
+                plugin if plugin.from_other_hub => Whose::OtherHub,
+                _ => Whose::Own,
+            },
             name: plugin.name.clone(),
             marketplace: plugin.marketplace.clone(),
             version: plugin.version.clone(),

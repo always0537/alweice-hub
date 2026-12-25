@@ -8,6 +8,7 @@
 pub mod address;
 mod agents;
 pub(crate) mod api;
+mod backups;
 mod checks;
 pub(crate) mod folder;
 pub mod git;
@@ -16,6 +17,8 @@ mod installed;
 mod list;
 pub mod market;
 mod marketplaces;
+mod moves;
+mod own_copies;
 pub mod package;
 mod pending;
 mod project_view;

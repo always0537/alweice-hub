@@ -34,6 +34,7 @@ pub(crate) const INSTALLED_ONE_PATH: &str = "/api/plugins/installed/{name}";
 pub(crate) const UPDATE_PATH: &str = "/api/plugins/installed/{name}/update";
 pub(crate) const SWITCH_PATH: &str = "/api/plugins/installed/{name}/agents/{agent}";
 pub(crate) const SETTLE_PATH: &str = "/api/plugins/installed/{name}/agents/{agent}/settle";
+pub(crate) const MOVE_PATH: &str = "/api/plugins/move";
 pub(crate) const SESSION_PATH: &str = "/api/plugins/sessions/{id}";
 pub(crate) const SESSION_ONE_PATH: &str = "/api/plugins/sessions/{id}/{name}";
 
@@ -50,6 +51,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(UPDATE_PATH, post(update))
         .route(SWITCH_PATH, put(switch))
         .route(SETTLE_PATH, post(settle))
+        .route(MOVE_PATH, post(move_to_hub))
         .route(SESSION_PATH, get(in_session))
         .route(SESSION_ONE_PATH, put(set_in_project))
 }
@@ -73,6 +75,7 @@ fn refusal(state: &AppState, refused: Refused) -> Response {
         Refused::SameName => ApiError::plugin_same_name(),
         Refused::CantInstall => ApiError::cant_install_plugin(),
         Refused::NoUpdate => ApiError::no_plugin_update(),
+        Refused::NothingToMove => ApiError::nothing_to_move(),
         Refused::NoAgents => ApiError::no_agents_for_plugin(),
         Refused::CantUse => ApiError::agent_cant_use_plugin(),
         Refused::Outside => ApiError::plugin_outside(),
@@ -248,6 +251,37 @@ async fn settle(
 ) -> Response {
     match allow_browser(auth.as_deref(), &headers).and_then(|()| object(body)) {
         Ok(_) => started(&state, state.plugins.settle(name, agent).await),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// `POST /api/plugins/move` with `{"marketplace":"…","plugin":"jira","agents":["01H…"]}`: a job
+/// that puts the Hub's plugin in the place of the user's own in those agents. Asks every agent
+/// first, which runs their CLIs.
+async fn move_to_hub(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let read = || {
+        allow_browser(auth.as_deref(), &headers)?;
+        let body = object(body)?;
+        let text = |key: &str| string_field(&body, key).map(str::to_string);
+        let agents = body.get("agents").and_then(Value::as_array);
+        let agents = agents.and_then(|agents| {
+            let ids = agents.iter().map(|id| id.as_str().map(str::to_string));
+            ids.collect::<Option<Vec<String>>>()
+        });
+        let agents =
+            agents.ok_or_else(|| ApiError::bad_request("\"agents\" must be a list of strings."))?;
+        Ok::<_, ApiError>((text("marketplace")?, text("plugin")?, agents))
+    };
+    match read() {
+        Ok((marketplace, plugin, agents)) => {
+            let job = state.plugins.move_to_hub(marketplace, plugin, agents).await;
+            started(&state, job)
+        }
         Err(e) => e.into_response(),
     }
 }
