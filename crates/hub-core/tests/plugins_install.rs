@@ -15,7 +15,7 @@ use common::plugins::{
     FakePlugins, INSTALLED, MARKETPLACES, Repo, SKILL, add, agent, assert_error, core_with,
     core_with_agents, default_dir, ended, file_url, found, gate, install as put_in_store, job,
     jobs, list, marketplaces, names_in, open, plugins_dir, refresh, row, started, states, store,
-    waiting_git,
+    waiting_git, write,
 };
 use common::{Resp, TestCore, next, sign_in, try_connect};
 use hub_platform::testing::write_fake_cli;
@@ -1190,4 +1190,92 @@ fn an_agent_whose_default_folder_is_gone_does_not_stop_a_remove() {
     assert_eq!(ended(&c, &cookie, &id), None);
     assert_eq!(changes(&fake), ["codex remove jira"]);
     assert!(in_store(&c).is_empty());
+}
+
+/// Installs `jira`, and once the job has looked into it and asks the agent, puts another commit
+/// of the marketplace in place: `files` with this `marketplace.json`. How the job failed.
+fn install_while_replaced(
+    c: &TestCore,
+    cookie: &str,
+    fake: &FakePlugins,
+    market: &str,
+    json: &Value,
+    files: &[(&str, &str)],
+) -> Option<Value> {
+    let asked = || fake.calls().iter().filter(|c| *c == "claude list").count();
+    let before = asked();
+    let held = fake.hold("claude", "list");
+    // The request asks too, before there is a job.
+    held.add_permits(1);
+    let id = started(&install(c, cookie, market, "jira"));
+    wait_until("the job to ask the agent", || asked() == before + 2);
+    let folder = plugins_dir(c, "marketplaces").join(market);
+    fs::remove_dir_all(folder.join("jira")).unwrap();
+    write(
+        &folder,
+        ".claude-plugin/marketplace.json",
+        &json.to_string(),
+    );
+    for (rel, text) in files {
+        write(&folder, rel, text);
+    }
+    let replace = "UPDATE plugin_marketplaces SET commit_id = 'c0de' WHERE id = ?1";
+    c.db().execute(replace, [market]).unwrap();
+    held.add_permits(99);
+    ended(c, cookie, &id).map(|failed| failed["error"].clone())
+}
+
+#[test]
+fn installs_what_is_there_now() {
+    let new = |json: Value, files: &[(&str, &str)], check: &dyn Fn(&TestCore, Option<Value>)| {
+        let (c, cookie, fake, _) = core_with_agents(&["claude"]);
+        let market = add_jira(&c, &cookie, "qa");
+        fake.cannot_use("claude", "odd");
+        let failed = install_while_replaced(&c, &cookie, &fake, &market, &json, files);
+        if failed.is_some() {
+            assert!(in_store(&c).is_empty());
+            assert!(changes(&fake).is_empty());
+        }
+        check(&c, failed);
+    };
+    let same = || offering("qa", &["jira"]);
+
+    let files = [("jira/skills/b/SKILL.md", SKILL), ("jira/x.md", "new")];
+    new(same(), &files, &|c, failed| {
+        assert_eq!(failed, None);
+        let folder = store(c).join("plugins").join("jira");
+        assert_eq!(names_in(&folder.join("skills")), ["b"]);
+        assert_eq!(fs::read_to_string(folder.join("x.md")).unwrap(), "new");
+        assert_eq!(commit_of(c, "jira"), "c0de");
+    });
+
+    let extras = [JIRA, ("jira/agents/x.md", "x")];
+    let cant_install =
+        json!({ "code": "CANT_INSTALL", "message": "This plugin can't be installed." });
+    new(same(), &extras, &|_, failed| {
+        assert_eq!(failed.as_ref(), Some(&cant_install));
+    });
+    new(offering("qa", &[]), &[], &|_, failed| {
+        let gone = json!({ "code": "INTERNAL", "message": "jira is not in its marketplace." });
+        assert_eq!(failed, Some(gone));
+    });
+    let servers = [JIRA, ("jira/.mcp.json", MCP)];
+    new(same(), &servers, &|_, failed| {
+        assert_eq!(failed.unwrap()["code"], "NO_AGENTS");
+    });
+}
+
+#[test]
+fn installs_what_is_in_another_repo_now() {
+    let (c, cookie, fake, _) = core_with_agents(&["claude"]);
+    let market = add_jira(&c, &cookie, "qa");
+    let repo = Repo::new(&c, "far", &[("skills/far/SKILL.md", SKILL)]);
+    let commit = common::plugins::sh(&repo.dir, &["rev-parse", "HEAD"]);
+    let json = far(&[("jira", json!({ "source": "url", "url": repo.url() }))]);
+    let failed = install_while_replaced(&c, &cookie, &fake, &market, &json, &[]);
+    assert_eq!(failed, None);
+    assert_eq!(commit_of(&c, "jira"), commit);
+    let folder = store(&c).join("plugins").join("jira");
+    assert_eq!(names_in(&folder.join("skills")), ["far"]);
+    assert!(names_in(&plugins_dir(&c, "work")).is_empty());
 }

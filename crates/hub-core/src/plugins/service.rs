@@ -762,15 +762,26 @@ pub(super) struct Run {
 }
 
 impl Run {
+    pub fn downloading(&self) {
+        self.at_step(DOWNLOADING);
+    }
+
     /// The job has downloaded what it needs and goes on to change the agents.
     pub fn installing(&self) {
+        self.at_step(INSTALLING);
+    }
+
+    fn at_step(&self, step: &'static str) {
         {
             let mut held = self.inner.lock();
             let mut jobs = held.jobs.iter_mut();
             let Some(job) = jobs.find(|job| job.id == self.id) else {
                 return;
             };
-            job.state = State::Running { step: INSTALLING };
+            if matches!(job.state, State::Running { step: now } if now == step) {
+                return;
+            }
+            job.state = State::Running { step };
         }
         self.inner.publish(false);
     }
