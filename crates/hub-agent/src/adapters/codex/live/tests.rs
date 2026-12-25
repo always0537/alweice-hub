@@ -11,11 +11,11 @@ use tempfile::TempDir;
 use super::super::tests::saved_conversation;
 use super::super::{Codex, items};
 use super::COMPACTION;
-use crate::adapters::testing::with_two_pictures;
+use crate::adapters::testing::{plugin_switches, tree, with_two_pictures, write_project_settings};
 use crate::session::{
     AgentCtx, AgentMcpSpec, Answer, BackgroundItem, BackgroundKind, Choice, DriverError,
-    HubCommand, Item, LiveSession, Prompt, Reply, Request, RequestOutcome, SessionEvent, StartSpec,
-    TodoOp, ToolKind, TurnEnd, fold,
+    HubCommand, Item, LiveSession, PluginSwitches, Prompt, Reply, Request, RequestOutcome,
+    SessionEvent, StartSpec, TodoOp, ToolKind, TurnEnd, fold,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -142,6 +142,15 @@ impl Fake {
         resume: Option<&str>,
         agent_mcp: Option<AgentMcpSpec>,
     ) -> Result<Box<dyn LiveSession>, DriverError> {
+        self.start_switched(resume, agent_mcp, None).await
+    }
+
+    async fn start_switched(
+        &self,
+        resume: Option<&str>,
+        agent_mcp: Option<AgentMcpSpec>,
+        plugins: Option<PluginSwitches>,
+    ) -> Result<Box<dyn LiveSession>, DriverError> {
         let env = self.env();
         let ctx = AgentCtx {
             env: &env,
@@ -151,6 +160,7 @@ impl Fake {
             cwd: self.work.clone(),
             resume: resume.map(str::to_string),
             agent_mcp,
+            plugins,
         };
         Codex.sessions().start(ctx, spec).await
     }
@@ -3365,4 +3375,61 @@ async fn live_pictures_go_before_the_text() {
     };
     assert_eq!(sent["params"]["input"], input(&prompt.text));
     assert_eq!(sent["params"]["clientUserMessageId"], "p2");
+}
+
+/// The params of `method` a start sends, with and without the Hub's MCP endpoint, when some
+/// plugins are switched: `config.plugins` is there, and the rest is as without switches.
+async fn assert_switches_plugins(resume: Option<&str>, method: &str) {
+    let fake = Fake::new();
+    let on_and_off = plugin_switches(&fake.root);
+    let none = PluginSwitches {
+        switches: Default::default(),
+        ..on_and_off.clone()
+    };
+    for agent_mcp in [None, Some(fake.agent_mcp())] {
+        let mut params = Vec::new();
+        for plugins in [None, Some(none.clone()), Some(on_and_off.clone())] {
+            let cli = fake.codex(vec![]);
+            let _live = fake
+                .start_switched(resume, agent_mcp.clone(), plugins)
+                .await
+                .unwrap();
+            params.push(request(&sent(&cli), method)["params"].clone());
+        }
+        let [without, empty, switched] = &params[..] else {
+            unreachable!()
+        };
+        assert_eq!(without["config"].get("plugins"), None);
+        assert_eq!(empty, without);
+        let mut expected = without.clone();
+        expected["config"]["plugins"] = json!({
+            "jira@alweice-hub-1a2b": {"enabled": false},
+            "jenkins@alweice-hub-1a2b": {"enabled": true},
+        });
+        assert_eq!(*switched, expected);
+    }
+}
+
+#[tokio::test]
+async fn live_start_switches_plugins() {
+    assert_switches_plugins(None, "thread/start").await;
+}
+
+#[tokio::test]
+async fn live_resume_switches_plugins() {
+    assert_switches_plugins(Some(ID), "thread/resume").await;
+}
+
+#[tokio::test]
+async fn live_plugins_leave_the_project_alone() {
+    let fake = Fake::new();
+    fake.codex(vec![]);
+    write_project_settings(&fake.work);
+    let before = tree(&fake.work);
+    let plugins = plugin_switches(&fake.root);
+    let _live = fake
+        .start_switched(None, None, Some(plugins))
+        .await
+        .unwrap();
+    assert_eq!(tree(&fake.work), before);
 }

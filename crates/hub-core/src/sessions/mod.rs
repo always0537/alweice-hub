@@ -435,6 +435,7 @@ pub(crate) fn driver_reason(err: &DriverError) -> String {
         DriverError::Spawn(why) => format!("Couldn't start the CLI: {why}"),
         DriverError::Protocol(why) => format!("Unexpected reply from the CLI: {why}"),
         DriverError::HistoryMissing => "This session's history is no longer available.".to_string(),
+        DriverError::Plugins(why) => format!("Couldn't apply this project's plugins: {why}"),
         DriverError::Rejected(_) | DriverError::Exited | DriverError::Io(_) => err.to_string(),
     }
 }

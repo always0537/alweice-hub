@@ -22,7 +22,7 @@ mod tool;
 
 pub use command::HubCommand;
 pub use fold::{Folder, fold};
-pub use live::{AgentMcpSpec, ListReply, LiveSession, Reply, StartSpec};
+pub use live::{AgentMcpSpec, ListReply, LiveSession, PluginSwitches, Reply, StartSpec};
 pub use process::{ExitInfo, LineOrExit, StdioProcess};
 pub use prompt::{
     MAX_PICTURES, PICTURE_TITLE, Picture, Prompt, picture_media_type, split_pictures,
@@ -488,6 +488,8 @@ pub enum DriverError {
     Exited,
     /// Writing the agent's own record failed; the text of the I/O error.
     Io(String),
+    /// A plugin turned off for the project cannot be kept off: which one and why, on one line.
+    Plugins(String),
 }
 
 impl fmt::Display for DriverError {
@@ -500,6 +502,7 @@ impl fmt::Display for DriverError {
             DriverError::Rejected(why) => write!(f, "the agent refused: {why}"),
             DriverError::Exited => f.write_str("the agent's CLI has exited"),
             DriverError::Io(why) => write!(f, "couldn't write the agent's record: {why}"),
+            DriverError::Plugins(why) => write!(f, "couldn't apply the project's plugins: {why}"),
         }
     }
 }

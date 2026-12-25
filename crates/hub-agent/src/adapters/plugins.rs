@@ -91,6 +91,20 @@ pub(super) trait PluginCli: Send + Sync {
     async fn enable(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
     async fn disable(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
     async fn uninstall(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
+    /// See [`PluginDriver::uses_folders`].
+    fn uses_folders(&self) -> bool {
+        false
+    }
+    /// See [`PluginDriver::convert`].
+    fn convert(&self, dir: &Path, final_dir: &Path) -> Result<(), PluginError> {
+        let _ = (dir, final_dir);
+        Ok(())
+    }
+    /// See [`PluginDriver::excluded`].
+    fn excluded(&self, cwd: &Path, top: &Path) -> Vec<String> {
+        let _ = (cwd, top);
+        Vec::new()
+    }
 }
 
 /// Runs `<cli> <verb> <rest>` in the work folder and returns the command (without `rest`) and
@@ -364,5 +378,17 @@ impl<C: PluginCli> PluginDriver for Driver<C> {
     ) -> BoxFuture<'a, Result<(), PluginError>> {
         let work = remove(&self.0, At { ctx, hub }, name);
         Box::pin(within(CHANGE_LIMIT, work))
+    }
+
+    fn uses_folders(&self) -> bool {
+        self.0.uses_folders()
+    }
+
+    fn convert(&self, dir: &Path, final_dir: &Path) -> Result<(), PluginError> {
+        self.0.convert(dir, final_dir)
+    }
+
+    fn excluded(&self, cwd: &Path, top: &Path) -> Vec<String> {
+        self.0.excluded(cwd, top)
     }
 }

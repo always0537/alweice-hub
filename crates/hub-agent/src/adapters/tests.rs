@@ -6,7 +6,9 @@ use std::time::{Duration, SystemTime};
 
 use hub_platform::testing::{write_failing_cli, write_fake_cli};
 
+use super::testing::{tree, write_project_settings};
 use super::{ALL, find};
+use crate::plugins::{PluginDriver, UNSUPPORTED};
 use crate::session::AgentCtx;
 use crate::{AgentEnv, AgentKind, Status};
 
@@ -402,4 +404,20 @@ async fn agy_account_email_asks_agy() {
     assert_eq!(agy().account_email(ctx).await, None);
     write_failing_cli(b, "agy", "Error: not signed in", 1).unwrap();
     assert_eq!(agy().account_email(ctx).await, None);
+}
+
+#[test]
+fn only_agy_uses_folders() {
+    assert!(agy().plugins().uses_folders());
+    let dir = tempfile::tempdir().unwrap();
+    write_project_settings(dir.path());
+    assert_eq!(agy().plugins().excluded(dir.path(), dir.path()), ["own"]);
+    let before = tree(dir.path());
+    let unsupported: &dyn PluginDriver = &UNSUPPORTED;
+    for driver in [claude().plugins(), codex().plugins(), unsupported] {
+        assert!(!driver.uses_folders());
+        assert_eq!(driver.excluded(dir.path(), dir.path()), [""; 0]);
+        driver.convert(dir.path(), dir.path()).unwrap();
+        assert_eq!(tree(dir.path()), before);
+    }
 }

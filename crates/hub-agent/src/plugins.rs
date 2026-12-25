@@ -137,6 +137,29 @@ pub trait PluginDriver: Send + Sync {
         hub: Hub<'a>,
         name: &'a str,
     ) -> BoxFuture<'a, Result<(), PluginError>>;
+
+    /// Whether a project's plugin switches reach the agent as folders
+    /// ([`crate::session::PluginSwitches::folders`]). A plugin can then be on in a project
+    /// without being installed.
+    fn uses_folders(&self) -> bool {
+        false
+    }
+
+    /// Makes `dir`, a whole copy of a plugin in the store, loadable by the agent from a folder:
+    /// adds the files it needs and leaves the others alone. They name the plugin's folder as
+    /// `final_dir`, where `dir` will be moved to. Blocks: call it in `spawn_blocking`.
+    fn convert(&self, dir: &Path, final_dir: &Path) -> Result<(), PluginError> {
+        let _ = (dir, final_dir);
+        Ok(())
+    }
+
+    /// The names of the plugins the project's own files turn off for a session in `cwd`, a
+    /// folder of the project `top`. What cannot be read turns nothing off. Blocks: call it in
+    /// `spawn_blocking`.
+    fn excluded(&self, cwd: &Path, top: &Path) -> Vec<String> {
+        let _ = (cwd, top);
+        Vec::new()
+    }
 }
 
 /// The name of the [`Marker`] file, in the root of a packed plugin.

@@ -427,6 +427,7 @@ async fn sessions_driver_is_codex_sessions() {
         cwd: fake.cwd(),
         resume: None,
         agent_mcp: None,
+        plugins: None,
     };
     // Starting is supported now: without codex on PATH it fails as any start would.
     assert_eq!(

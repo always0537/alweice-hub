@@ -15,11 +15,15 @@ use super::super::tests::{
     early_exit_agy, init_rule, plain_items, recorded, slash_drive,
 };
 use super::super::tools::relative_to;
-use crate::adapters::testing::{picture_line, with_two_pictures};
+use crate::adapters::testing::{
+    assert_gone, picture_line, plugin_switches, tree, with_two_pictures, write_project_settings,
+};
+use crate::plugins::{MARKER_FILE, Marker};
 use crate::session::{
     AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, HubCommand, Item,
-    LiveSession, PictureCall, PictureShown, Prompt, Request, RequestKind, RequestOption,
-    RequestOutcome, SessionDriver, SessionEvent, StartSpec, ToolDiff, ToolKind, Trigger, TurnEnd,
+    LiveSession, PictureCall, PictureShown, PluginSwitches, Prompt, Request, RequestKind,
+    RequestOption, RequestOutcome, SessionDriver, SessionEvent, StartSpec, ToolDiff, ToolKind,
+    Trigger, TurnEnd,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -101,6 +105,15 @@ impl Fake {
         resume: Option<&str>,
         agent_mcp: Option<AgentMcpSpec>,
     ) -> Result<Box<dyn LiveSession>, DriverError> {
+        self.start_switched(resume, agent_mcp, None).await
+    }
+
+    async fn start_switched(
+        &self,
+        resume: Option<&str>,
+        agent_mcp: Option<AgentMcpSpec>,
+        plugins: Option<PluginSwitches>,
+    ) -> Result<Box<dyn LiveSession>, DriverError> {
         let env = self.env();
         let ctx = AgentCtx {
             env: &env,
@@ -110,6 +123,7 @@ impl Fake {
             cwd: self.work.clone(),
             resume: resume.map(str::to_string),
             agent_mcp,
+            plugins,
         };
         driver().start(ctx, spec).await
     }
@@ -3973,4 +3987,229 @@ async fn live_a_title_never_shows_the_line_of_a_picture() {
             }
         );
     }
+}
+
+/// `jenkins` on and `jira` off, with the folders for both prepared.
+fn switched(fake: &Fake) -> PluginSwitches {
+    let plugins = plugin_switches(&fake.home.join("hub/plugins/projects"));
+    std::fs::create_dir_all(on_folder(&plugins).join(".agents/plugins/jenkins")).unwrap();
+    let agents = off_folder(&plugins).join(".agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(agents.join("plugins.json"), r#"{"exclude":["jira"]}"#).unwrap();
+    plugins
+}
+
+fn on_folder(plugins: &PluginSwitches) -> PathBuf {
+    plugins.folders.join("on").join("jenkins")
+}
+
+fn off_folder(plugins: &PluginSwitches) -> PathBuf {
+    plugins.folders.join("off").join("jira")
+}
+
+/// `plugins` with only the switch that is `on`.
+fn only(plugins: &PluginSwitches, on: bool) -> PluginSwitches {
+    let mut plugins = plugins.clone();
+    plugins.switches.retain(|_, is_on| *is_on == on);
+    plugins
+}
+
+/// `initialize` of an agy that takes no `additionalDirectories`.
+fn init_without_folders(fake: &Fake) -> Value {
+    let mut init = capable_init(fake);
+    init["agentCapabilities"]["sessionCapabilities"]
+        .as_object_mut()
+        .unwrap()
+        .remove("additionalDirectories");
+    init
+}
+
+/// The params of the `session/new` or `session/load` sent by a start with `plugins`, or why it
+/// failed.
+async fn switched_params(
+    fake: &Fake,
+    init: &Value,
+    resume: Option<&str>,
+    agent_mcp: Option<AgentMcpSpec>,
+    plugins: &PluginSwitches,
+) -> Result<Value, DriverError> {
+    let cli = fake.agy(vec![init_rule(&init.to_string())]);
+    let started = fake
+        .start_switched(resume, agent_mcp, Some(plugins.clone()))
+        .await;
+    let sent = recorded(&cli);
+    if let Err(e) = started {
+        assert!(
+            sent.iter().all(|line| line["method"] == "initialize"),
+            "{sent:?}"
+        );
+        assert_gone(&[read_recording(&cli).unwrap().pid]).await;
+        return Err(e);
+    }
+    let method = match resume {
+        None => "session/new",
+        Some(_) => "session/load",
+    };
+    Ok(request(&sent, method)["params"].clone())
+}
+
+#[tokio::test]
+async fn live_switches_plugins_with_folders() {
+    for resume in [None, Some(ID)] {
+        let fake = Fake::new();
+        let plugins = switched(&fake);
+        let mcp = agent_mcp(&fake.home.join("hub"));
+        let init = capable_init(&fake);
+        let params = switched_params(&fake, &init, resume, Some(mcp.clone()), &plugins)
+            .await
+            .unwrap();
+        assert_eq!(
+            params["additionalDirectories"],
+            json!([mcp.extra_dirs[0], on_folder(&plugins), off_folder(&plugins)])
+        );
+        assert_eq!(params["mcpServers"], mcp_servers(&mcp));
+    }
+}
+
+#[tokio::test]
+async fn live_switches_plugins_without_the_mount() {
+    let fake = Fake::new();
+    let plugins = switched(&fake);
+    let mcp = agent_mcp(&fake.home.join("hub"));
+    let capable = capable_init(&fake);
+    let mut no_http = capable.clone();
+    no_http["agentCapabilities"]["mcpCapabilities"]["http"] = json!(false);
+    for (init, mcp, resume) in [
+        (&capable, None, None),
+        (&capable, None, Some(ID)),
+        (&no_http, Some(mcp), None),
+    ] {
+        let params = switched_params(&fake, init, resume, mcp, &plugins)
+            .await
+            .unwrap();
+        assert_eq!(
+            params["additionalDirectories"],
+            json!([on_folder(&plugins), off_folder(&plugins)])
+        );
+        assert_eq!(params["mcpServers"], json!([]));
+    }
+}
+
+#[tokio::test]
+async fn live_no_switches_add_no_folders() {
+    let fake = Fake::new();
+    let mut plugins = switched(&fake);
+    plugins.switches.clear();
+    let params = switched_params(&fake, &capable_init(&fake), None, None, &plugins)
+        .await
+        .unwrap();
+    assert_eq!(params, json!({"cwd": fake.cwd(), "mcpServers": []}));
+}
+
+#[tokio::test]
+async fn live_cannot_turn_a_plugin_off() {
+    for resume in [None, Some(ID)] {
+        let fake = Fake::new();
+        let plugins = switched(&fake);
+        let why = |result: Result<Value, DriverError>| match result {
+            Err(DriverError::Plugins(why)) => why,
+            other => panic!("{other:?}"),
+        };
+        let old = init_without_folders(&fake);
+        assert_eq!(
+            why(switched_params(&fake, &old, resume, None, &plugins).await),
+            "jira can't be turned off: \
+             this version of Antigravity CLI can't switch plugins for one project"
+        );
+
+        // The folder without the file that turns the plugin off, then no folder.
+        let missing = "jira can't be turned off: the Hub's folder for it is missing";
+        let capable = capable_init(&fake);
+        for gone in [off_folder(&plugins).join(".agents"), off_folder(&plugins)] {
+            std::fs::remove_dir_all(gone).unwrap();
+            let result = switched_params(&fake, &capable, resume, None, &plugins).await;
+            assert_eq!(why(result), missing);
+        }
+    }
+}
+
+#[tokio::test]
+async fn live_skips_a_plugin_it_cannot_turn_on() {
+    let fake = Fake::new();
+    let plugins = switched(&fake);
+    let on = only(&plugins, true);
+    let old = init_without_folders(&fake);
+    let params = switched_params(&fake, &old, None, None, &on).await.unwrap();
+    assert_eq!(params, json!({"cwd": fake.cwd(), "mcpServers": []}));
+
+    std::fs::remove_dir_all(on_folder(&plugins)).unwrap();
+    let capable = capable_init(&fake);
+    let params = switched_params(&fake, &capable, None, None, &plugins)
+        .await
+        .unwrap();
+    assert_eq!(
+        params["additionalDirectories"],
+        json!([off_folder(&plugins)])
+    );
+}
+
+#[tokio::test]
+async fn live_leaves_other_plugins_alone() {
+    let marker = |hub: &str| {
+        let marker = Marker {
+            plugin: "x".into(),
+            marketplace: "01JMARKET".into(),
+            marketplace_name: "qa".into(),
+            commit: "0a1b2c3".into(),
+            packed_at: "2026-12-24T16:18:28Z".into(),
+            hub: hub.into(),
+        };
+        serde_json::to_string(&marker).unwrap()
+    };
+    for (content, ours) in [
+        (None, false),
+        (Some(marker("01JANOTHERHUB")), false),
+        (Some(marker("01JHUB")), true),
+        (Some("not a marker".to_string()), true),
+    ] {
+        let fake = Fake::new();
+        let plugins = switched(&fake);
+        for name in ["jenkins", "jira"] {
+            let installed = fake.home.join(".gemini/config/plugins").join(name);
+            std::fs::create_dir_all(&installed).unwrap();
+            if let Some(content) = &content {
+                std::fs::write(installed.join(MARKER_FILE), content).unwrap();
+            }
+        }
+        let init = capable_init(&fake);
+        for (on, folder) in [(true, on_folder(&plugins)), (false, off_folder(&plugins))] {
+            let one = only(&plugins, on);
+            let params = switched_params(&fake, &init, None, None, &one)
+                .await
+                .unwrap();
+            let want = if ours { json!([folder]) } else { Value::Null };
+            assert_eq!(params["additionalDirectories"], want, "{content:?} {on}");
+        }
+        if !ours {
+            // Nothing to turn off, so nothing is missing.
+            std::fs::remove_dir_all(off_folder(&plugins)).unwrap();
+            let off = only(&plugins, false);
+            switched_params(&fake, &init, None, None, &off)
+                .await
+                .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn live_plugins_leave_the_project_alone() {
+    let fake = Fake::new();
+    let plugins = switched(&fake);
+    write_project_settings(&fake.work);
+    let before = tree(&fake.work);
+    let init = capable_init(&fake);
+    switched_params(&fake, &init, None, None, &plugins)
+        .await
+        .unwrap();
+    assert_eq!(tree(&fake.work), before);
 }

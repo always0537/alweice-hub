@@ -355,6 +355,7 @@ impl Sessions {
             cwd: folder.clone(),
             resume: None,
             agent_mcp: agent_mcp_spec(launch.as_ref()),
+            plugins: None,
         };
         let (mut live, started_at) = self
             .start_live(env, &agent.kind, agent.dir.as_deref(), spec)
@@ -839,6 +840,7 @@ impl Sessions {
                 cwd,
                 resume: Some(row.agent_session_id.clone()),
                 agent_mcp: agent_mcp_spec(launch.as_ref()),
+                plugins: None,
             };
             let (mut live, started_at) = self
                 .start_live(env, &row.kind, row.dir.as_deref(), spec)

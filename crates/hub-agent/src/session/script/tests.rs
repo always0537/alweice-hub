@@ -180,6 +180,10 @@ async fn script_errors_map_to_driver_errors() {
             json!({"kind": "io", "message": "m"}),
             DriverError::Io("m".into()),
         ),
+        (
+            json!({"kind": "plugins", "message": "m"}),
+            DriverError::Plugins("m".into()),
+        ),
     ];
     for (error, want) in cases {
         write(
@@ -355,6 +359,7 @@ fn spec(cwd: &Path, resume: Option<&str>) -> StartSpec {
         cwd: cwd.to_path_buf(),
         resume: resume.map(str::to_string),
         agent_mcp: None,
+        plugins: None,
     }
 }
 
@@ -495,6 +500,7 @@ async fn script_starts_a_new_session() {
             resume: None,
             dir: None,
             agent_mcp: None,
+            plugins: None,
         }
     );
 }
@@ -555,6 +561,7 @@ async fn script_resumes_with_history_first() {
             resume: Some(ID1.into()),
             dir: None,
             agent_mcp: None,
+            plugins: None,
         }
     );
 }
@@ -2025,6 +2032,58 @@ async fn script_logs_the_agent_mcp() {
             resume: None,
             dir: None,
             agent_mcp: Some(ScriptMcp::from(&mcp)),
+            plugins: None,
+        }
+    );
+}
+
+#[tokio::test]
+async fn script_logs_the_plugin_switches() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    let log = dir.path().join("calls.jsonl");
+    write(&path, &json!({"log": log}));
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    let cwd = dir.path().join("work");
+    let folders = dir.path().join("plugins").join("projects");
+    let plugins = PluginSwitches {
+        market: "alweice-hub-1a2b".into(),
+        hub: "01JHUB".into(),
+        folders: folders.clone(),
+        switches: [("jira".to_string(), false), ("jenkins".to_string(), true)].into(),
+    };
+    let with = StartSpec {
+        plugins: Some(plugins.clone()),
+        ..spec(&cwd, None)
+    };
+    start(&driver, &env, with).await.kill();
+    start(&driver, &env, spec(&cwd, None)).await.kill();
+
+    let starts: Vec<_> = log_lines(&log)
+        .into_iter()
+        .filter(|line| line["call"] == "start")
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            json!({"call": "start", "cwd": cwd, "resume": null, "dir": null, "plugins": {
+                "market": "alweice-hub-1a2b",
+                "hub": "01JHUB",
+                "folders": folders,
+                "switches": {"jenkins": true, "jira": false},
+            }}),
+            json!({"call": "start", "cwd": cwd, "resume": null, "dir": null}),
+        ]
+    );
+    assert_eq!(
+        driver.calls()[0],
+        ScriptCall::Start {
+            cwd: cwd.clone(),
+            resume: None,
+            dir: None,
+            agent_mcp: None,
+            plugins: Some(Box::new(ScriptPlugins::from(&plugins))),
         }
     );
 }
@@ -2045,6 +2104,7 @@ fn agent_mcp_spec_debug_hides_the_key() {
             cwd: PathBuf::from("w"),
             resume: None,
             agent_mcp: Some(mcp),
+            plugins: None,
         }
     );
     assert!(!shown.contains("secret-key-9f2c"), "{shown}");

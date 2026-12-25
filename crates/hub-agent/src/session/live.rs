@@ -1,5 +1,6 @@
 //! A live session: an agent's CLI kept running, given prompts between turns and while one runs.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use super::{Answer, DriverError, ExistingSession, HubCommand, Prompt, SessionEvent};
@@ -13,6 +14,35 @@ pub struct StartSpec {
     pub resume: Option<String>,
     /// The Hub's MCP endpoint and guide for this launch; `None` starts the agent as before.
     pub agent_mcp: Option<AgentMcpSpec>,
+    /// The plugins turned on and off for this project; `None`, like no switches, starts the
+    /// agent with the plugins its account has on.
+    pub plugins: Option<PluginSwitches>,
+}
+
+/// The Hub's plugins turned on and off for the project an agent starts in. Only for this
+/// launch: neither the project's files nor the agent's own settings are changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginSwitches {
+    /// The name of the Hub's marketplace.
+    pub market: String,
+    /// The whole `hub_id`.
+    pub hub: String,
+    /// The folder with what an agent that takes no switches is given instead
+    /// ([`crate::plugins::PluginDriver::uses_folders`]): `on/<name>` has the plugin, `off/<name>`
+    /// excludes it. The caller prepares it.
+    pub folders: PathBuf,
+    /// Each plugin's name (checked by the caller to be one) and whether it is on.
+    pub switches: BTreeMap<String, bool>,
+}
+
+impl PluginSwitches {
+    /// Each plugin's id in an agent that tells plugins apart by marketplace, and whether it is
+    /// on.
+    pub(crate) fn by_id(&self) -> impl Iterator<Item = (String, bool)> {
+        self.switches
+            .iter()
+            .map(|(name, on)| (format!("{name}@{}", self.market), *on))
+    }
 }
 
 /// The MCP endpoint and the guide the Hub gives one launch of an agent (PRD-24 I6), so the
