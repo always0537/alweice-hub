@@ -70,6 +70,13 @@ fn requests() -> Vec<(&'static str, &'static str, Option<&'static str>, u16)> {
             404,
         ),
         ("DELETE", "/api/plugins/installed/x", None, 404),
+        ("GET", "/api/plugins/sessions/x", None, 404),
+        (
+            "PUT",
+            "/api/plugins/sessions/x/x",
+            Some(r#"{"on":true}"#),
+            404,
+        ),
     ]
 }
 
@@ -115,6 +122,10 @@ fn only_an_unlocked_browser() {
     install(&c, &id, "there", &[("skills/a/SKILL.md", SKILL)]);
     let switch = format!("{INSTALLED}/there/agents/{}", ids[0]);
     let good = json!({ "marketplace": id, "plugin": "good" }).to_string();
+    let insert = "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, updated_at)
+                  VALUES ('s1', ?1, 'a1', ?2, 'x', 1)";
+    let cwd = c.home().to_string_lossy().into_owned();
+    c.db().execute(insert, [&ids[0], &cwd]).unwrap();
     let calls = fake.calls();
     let token = ("Authorization", bearer.as_str());
     for (method, path, body) in [
@@ -126,6 +137,12 @@ fn only_an_unlocked_browser() {
         ("POST", INSTALLED, Some(good.as_str())),
         ("PUT", &switch, Some(r#"{"on":true}"#)),
         ("DELETE", "/api/plugins/installed/there", None),
+        ("GET", "/api/plugins/sessions/s1", None),
+        (
+            "PUT",
+            "/api/plugins/sessions/s1/there",
+            Some(r#"{"on":false}"#),
+        ),
     ] {
         for auth in [vec![], vec![token], vec![("Cookie", locked.as_str())]] {
             let mut headers = auth;
@@ -137,6 +154,13 @@ fn only_an_unlocked_browser() {
     }
     assert!(jobs(&c, &cookie).is_empty());
     assert_eq!(fake.calls(), calls);
+    let set = "SELECT count(*) FROM project_plugins";
+    let count = || -> i64 { c.db().query_row(set, [], |r| r.get(0)).unwrap() };
+    assert_eq!(count(), 0);
+    let body = Some(r#"{"on":false}"#);
+    let r = browser(&c, &cookie, "PUT", "/api/plugins/sessions/s1/there", body);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(count(), 1);
 }
 
 /// `path` of machine `m1`.
@@ -169,6 +193,8 @@ fn another_machines_plugins() {
         ("POST", INSTALLED, Some("{}")),
         ("PUT", "/api/plugins/installed/x/agents/x", Some("{}")),
         ("DELETE", "/api/plugins/installed/x", None),
+        ("GET", "/api/plugins/sessions/x", None),
+        ("PUT", "/api/plugins/sessions/x/x", Some("{}")),
     ] {
         let send = |auth: &[(&str, &str)]| {
             let mut headers = auth.to_vec();
@@ -204,7 +230,7 @@ fn another_machines_plugins() {
         .iter()
         .filter(|s| s.path.contains("lugins"))
         .count();
-    assert_eq!(asked, 8);
+    assert_eq!(asked, 10);
 }
 
 #[test]

@@ -4,6 +4,7 @@
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use hub_agent::quota::mask;
 use serde_json::json;
 
 #[cfg(test)]
@@ -250,6 +251,16 @@ impl ApiError {
             "SIGN_IN_CHANGED",
             "This sign-in is over or has moved on.",
         )
+    }
+
+    /// Something of the core's own failed, for a `why` the user can do something about; it may
+    /// come from outside, and is masked.
+    pub fn internal_because(why: &str) -> ApiError {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", mask(why))
+    }
+
+    pub fn no_project(why: &str) -> ApiError {
+        Self::new(StatusCode::CONFLICT, "NO_PROJECT", mask(why))
     }
 
     // The plugins (PRD-53). The web app has its own words for all but the messages of a job.

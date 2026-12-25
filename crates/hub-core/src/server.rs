@@ -58,7 +58,7 @@ use crate::passkey::{self, Challenges};
 use crate::pictures::{self, RenderHtml};
 #[cfg(feature = "test-hooks")]
 pub use crate::plugins::service::PluginDrivers;
-use crate::plugins::{self, service::Plugins};
+use crate::plugins::{self, projects::ProjectPlugins, service::Plugins};
 use crate::push::{self, Push};
 use crate::quotas::{self, QuotaSettings, ReadOverride};
 #[cfg(feature = "test-hooks")]
@@ -587,6 +587,7 @@ pub struct AppState {
     pub(crate) sign_ins: SignIns,
     /// The plugin marketplaces, the installed plugins and the jobs that change them (PRD-53).
     pub(crate) plugins: Plugins,
+    pub(crate) project_plugins: ProjectPlugins,
 }
 
 impl AppState {
@@ -1151,6 +1152,8 @@ pub async fn serve(
         .await
         .map_err(io::Error::other)?
     };
+    let project_plugins = ProjectPlugins::new(&plugins, sessions.folders().clone());
+    sessions.set_project_plugins(project_plugins.clone());
     // The engine reaches this machine through the state it is part of, so it is made with it.
     let state = Arc::new_cyclic(|weak: &Weak<AppState>| {
         let probe = Arc::new(MachineProbe {
@@ -1218,6 +1221,7 @@ pub async fn serve(
             files,
             sign_ins: sign_ins.clone(),
             plugins: plugins.clone(),
+            project_plugins,
         }
     });
     #[cfg(feature = "test-hooks")]

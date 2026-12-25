@@ -24,7 +24,7 @@ use crate::ids::new_hex_id;
 
 const PLUGINS: &str = "plugins";
 const INDEX: &str = ".claude-plugin/marketplace.json";
-const TMP: &str = ".tmp-";
+pub(super) const TMP: &str = ".tmp-";
 
 /// What is left out of the plugin's own folder: git's files, and what tells an agent how to load
 /// the plugin, which is written again.
@@ -283,7 +283,7 @@ fn in_git(rel: &str) -> bool {
 
 /// Copies the content of a file and, on Linux, whether it can be run. Not `fs::copy`: it keeps
 /// the read-only attribute git gives files on Windows, and those cannot be deleted.
-fn copy(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn copy(from: &Path, to: &Path) -> io::Result<()> {
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -302,13 +302,13 @@ fn write_json(to: &Path, json: &Value) -> io::Result<()> {
     fs::write(to, format!("{json:#}\n"))
 }
 
-/// A new name in the store for something not finished; deleted when dropped, if it is still
-/// there. [`sweep`] deletes what a stopped Hub leaves.
-struct Tmp(PathBuf);
+/// A new name in a folder (the store) for something not finished; deleted when dropped, if it is
+/// still there. [`sweep`] deletes what a stopped Hub leaves.
+pub(super) struct Tmp(pub PathBuf);
 
 impl Tmp {
-    fn new(store: &Path) -> Tmp {
-        Tmp(store.join(format!("{TMP}{}", new_hex_id())))
+    pub fn new(folder: &Path) -> Tmp {
+        Tmp(folder.join(format!("{TMP}{}", new_hex_id())))
     }
 }
 
@@ -316,6 +316,10 @@ impl Drop for Tmp {
     fn drop(&mut self) {
         let _ = remove_item(&self.0);
     }
+}
+
+pub(super) fn folder(store: &Path, name: &str) -> PathBuf {
+    store.join(PLUGINS).join(name)
 }
 
 /// The folders of the store's plugins; none when there is no store yet.

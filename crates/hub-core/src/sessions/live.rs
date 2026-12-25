@@ -3,7 +3,7 @@
 //! here only finds the actor, or starts one, and hands it commands. What runs is known only in
 //! memory: after a restart every session is ended.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use hub_agent::AgentEnv;
 use hub_agent::session::{
-    AgentCtx, AgentMcpSpec, Answer, BackgroundItem, ExistingSession, HubCommand, LiveSession,
-    MAX_PICTURES, Prompt, StartSpec, UNSUPPORTED, picture_media_type, with_pictures,
+    AgentCtx, AgentMcpSpec, Answer, BackgroundItem, DriverError, ExistingSession, HubCommand,
+    LiveSession, MAX_PICTURES, PluginSwitches, Prompt, StartSpec, UNSUPPORTED, picture_media_type,
+    with_pictures,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -82,8 +83,18 @@ pub(super) struct Handle {
     /// Asked to end: set by `begin_end` (End, delete, removing its agent, shutdown), and by the
     /// actor when it ends an empty session (`EndIfEmpty`).
     pub ending: bool,
+    /// The project's plugins it was started with, and whether each is on.
+    pub switches: BTreeMap<String, bool>,
     /// The actor holds the sender; it is dropped once the actor is done.
     pub ended: watch::Receiver<()>,
+}
+
+pub(super) struct Started {
+    pub live: Box<dyn LiveSession>,
+    /// A moment just before the start: the CLI may have read its account at any time after it.
+    pub at: Instant,
+    /// As [`Handle::switches`].
+    pub switches: BTreeMap<String, bool>,
 }
 
 /// Who ended a session (K106; never shown).
@@ -232,47 +243,77 @@ impl Sessions {
         }))
     }
 
-    /// Starts the agent's CLI, given up after [`DRIVER_TIMEOUT`] or when the core stops (the
-    /// future is dropped, and with it the CLI, K112). Also a moment just before the start: the
-    /// CLI may have read its account at any time after it.
+    /// Starts the agent's CLI with the plugins of the project it starts in, which are put in
+    /// `spec` here. Given up after [`DRIVER_TIMEOUT`] or when the core stops (the future is
+    /// dropped, and with it the CLI, K112).
     pub(super) async fn start_live(
         &self,
         env: &AgentEnv,
+        agent_id: &str,
         kind: &str,
         dir: Option<&str>,
         spec: StartSpec,
-    ) -> Result<(Box<dyn LiveSession>, Instant), SessionError> {
+    ) -> Result<Started, SessionError> {
         let driver = self.driver(kind).unwrap_or(&UNSUPPORTED);
         let ctx = AgentCtx {
             env,
             dir: dir.map(Path::new),
         };
         let mut stopping = self.stopping.subscribe();
-        let started_at = Instant::now();
+        let at = Instant::now();
+        let start = async {
+            let plugins = self.plugins_for(agent_id, &spec.cwd).await?;
+            let switches = plugins.as_ref().map(|plugins| plugins.switches.clone());
+            let live = driver.start(ctx, StartSpec { plugins, ..spec }).await?;
+            Ok::<_, DriverError>(Started {
+                live,
+                at,
+                switches: switches.unwrap_or_default(),
+            })
+        };
         tokio::select! {
-            started = tokio::time::timeout(DRIVER_TIMEOUT, driver.start(ctx, spec)) => match started {
+            started = tokio::time::timeout(DRIVER_TIMEOUT, start) => match started {
                 Err(_) => Err(SessionError::AgentStartFailed(TIMEOUT_REASON.to_string())),
-                Ok(Err(e)) => Err(SessionError::AgentStartFailed(driver_reason(&e))),
-                Ok(Ok(live)) => Ok((live, started_at)),
+                Ok(started) => {
+                    started.map_err(|e| SessionError::AgentStartFailed(driver_reason(&e)))
+                }
             },
             // The core stops: the start is dropped, and with it the CLI (K24).
             _ = stopping.wait_for(|stopping| *stopping) => Err(SessionError::ShuttingDown),
         }
     }
 
+    async fn plugins_for(
+        &self,
+        agent_id: &str,
+        cwd: &Path,
+    ) -> Result<Option<PluginSwitches>, DriverError> {
+        match self.project_plugins.get() {
+            Some(plugins) => plugins
+                .for_launch(agent_id, cwd)
+                .await
+                .map_err(DriverError::Plugins),
+            None => Ok(None),
+        }
+    }
+
+    /// The project's plugins the running session `id` was started with; `None` when it does not
+    /// run (or starts).
+    pub(crate) fn switches_of(&self, id: &str) -> Option<BTreeMap<String, bool>> {
+        match self.live().entries.get(id) {
+            Some(Entry::Running(handle)) => Some(handle.switches.clone()),
+            _ => None,
+        }
+    }
+
     /// Turns a starting session into a running one under the lock, sends `kind` with `view`
     /// (before the actor sends anything), and starts its actor, which keeps `launch` until its
-    /// agent ends. `started_at` is [`Sessions::start_live`]'s.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each is a part of the session the actor takes over"
-    )]
+    /// agent ends.
     pub(super) fn run_actor(
         &self,
         mut guard: StartGuard<'_>,
         agent_id: &str,
-        live: Box<dyn LiveSession>,
-        started_at: Instant,
+        started: Started,
         launch: Option<LaunchTicket>,
         kind: &str,
         view: &SessionView,
@@ -291,6 +332,7 @@ impl Sessions {
                     turn_running: false,
                     background: Vec::new(),
                     ending: false,
+                    switches: started.switches,
                     ended: ended_rx,
                 }),
             );
@@ -306,8 +348,8 @@ impl Sessions {
             self.clone(),
             id,
             agent_id.to_string(),
-            live,
-            started_at,
+            started.live,
+            started.at,
             launch,
             receiver,
             ended_tx,
@@ -357,18 +399,18 @@ impl Sessions {
             agent_mcp: agent_mcp_spec(launch.as_ref()),
             plugins: None,
         };
-        let (mut live, started_at) = self
-            .start_live(env, &agent.kind, agent.dir.as_deref(), spec)
+        let mut started = self
+            .start_live(env, &agent.id, &agent.kind, agent.dir.as_deref(), spec)
             .await?;
         // Its agent may have started being removed meanwhile (K126), or the core stopping.
         if let Err(e) = self.still_wanted(&agent.id, SessionError::AgentNotFound) {
-            live.kill();
+            started.live.kill();
             return Err(e);
         }
         let new = db::NewSession {
             id: id.clone(),
             agent_id: agent.id.clone(),
-            agent_session_id: live.agent_session_id().to_string(),
+            agent_session_id: started.live.agent_session_id().to_string(),
             cwd: folder.to_string_lossy().into_owned(),
             // Started without a first message: untitled until the first prompt (`actor`).
             title: if text.trim().is_empty() {
@@ -381,11 +423,11 @@ impl Sessions {
         let row = match self.with_db(move |conn| db::insert(conn, &new)).await {
             Ok(row) => row,
             Err(SessionError::AgentNotFound) => {
-                live.kill();
+                started.live.kill();
                 return Err(SessionError::AgentNotFound);
             }
             Err(other) => {
-                live.kill();
+                started.live.kill();
                 return Err(SessionError::Internal(other.to_string()));
             }
         };
@@ -393,15 +435,7 @@ impl Sessions {
         self.quotas.sessions_changed();
         let facts = self.facts_of(&row).await?;
         let view = row.view(SessionState::Running, false, Vec::new(), None, &facts);
-        let commands = self.run_actor(
-            guard,
-            &agent.id,
-            live,
-            started_at,
-            launch,
-            "session.added",
-            &view,
-        );
+        let commands = self.run_actor(guard, &agent.id, started, launch, "session.added", &view);
         // After `session.added`: its folder's first `session.patch` must not come before it.
         self.folders.track(&view.id, &folder);
         if text.trim().is_empty() {
@@ -842,12 +876,12 @@ impl Sessions {
                 agent_mcp: agent_mcp_spec(launch.as_ref()),
                 plugins: None,
             };
-            let (mut live, started_at) = self
-                .start_live(env, &row.kind, row.dir.as_deref(), spec)
+            let mut started = self
+                .start_live(env, &row.agent_id, &row.kind, row.dir.as_deref(), spec)
                 .await?;
             // Its agent may have started being removed meanwhile (K126), or the core stopping.
             if let Err(e) = self.still_wanted(&row.agent_id, SessionError::AgentNotFound) {
-                live.kill();
+                started.live.kill();
                 return Err(e);
             }
             self.folders.track(&row.id, Path::new(&row.cwd));
@@ -855,8 +889,7 @@ impl Sessions {
             self.run_actor(
                 guard,
                 &row.agent_id,
-                live,
-                started_at,
+                started,
                 launch,
                 "session.updated",
                 &view,

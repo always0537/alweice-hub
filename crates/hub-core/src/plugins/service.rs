@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use hub_agent::plugins::PluginDriver;
 use hub_agent::quota::mask;
-use hub_agent::{AgentEnv, AgentKind};
+use hub_agent::{AgentEnv, AgentKind, adapters, registry};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
@@ -27,6 +27,7 @@ use tokio::time::Instant;
 use super::address::Address;
 use super::folder::same_name;
 use super::list::Inspected;
+use super::switch_folders::SwitchFolders;
 use super::{installed, marketplaces, package};
 use crate::clock::Clock;
 use crate::error::ApiError;
@@ -528,7 +529,7 @@ impl Inner {
         self.held.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn publish(&self, done: bool) {
+    pub fn publish(&self, done: bool) {
         (self.settings.publish)(EVENT, json!({ "done": done }));
     }
 
@@ -549,6 +550,14 @@ impl Inner {
     /// The Hub's own marketplace, which the agents install from.
     pub fn store(&self) -> PathBuf {
         self.root().join("store")
+    }
+
+    /// The folders some agents are given in place of plugin switches.
+    pub fn switch_folders(&self) -> SwitchFolders {
+        SwitchFolders {
+            root: self.root().join("projects"),
+            store: self.store(),
+        }
     }
 
     /// Whether a job started. Only one runs at a time.
@@ -619,6 +628,19 @@ impl Inner {
         }
     }
 
+    /// The driver [`Inner::switch_folders`] are made with: of a registered agent that uses
+    /// them. `None` when there is none. Blocks.
+    pub fn folder_driver(&self) -> Result<Option<Driver>, String> {
+        let db = &self.settings.db;
+        let records = db.call_blocking(|c| Ok(registry::records(c)))?;
+        let records = records.map_err(|e| e.to_string())?;
+        let mut drivers = records
+            .iter()
+            .filter_map(|record| adapters::find(&record.kind))
+            .map(|kind| self.driver(kind));
+        Ok(drivers.find(|driver| driver.get().uses_folders()))
+    }
+
     /// Logs what went wrong, for the user to find there.
     pub fn internal(&self, e: impl std::fmt::Display) -> Failure {
         self.settings.log.error(&format!("plugins: {e}"));
@@ -637,7 +659,14 @@ impl Inner {
             }
         }
         package::sweep(&self.store());
-        package::rebuild_index(&self.store(), &self.market)
+        package::rebuild_index(&self.store(), &self.market)?;
+        let driver = self.folder_driver()?;
+        let installed = package::installed(&self.store());
+        let folders = self.switch_folders();
+        for why in folders.tidy(&installed, driver.as_ref().map(Driver::get)) {
+            self.settings.log.error(&format!("plugins: {why}"));
+        }
+        Ok(())
     }
 }
 
@@ -801,7 +830,7 @@ const TRIES: u32 = 20;
 const TRY_AGAIN: Duration = Duration::from_millis(100);
 
 /// Blocks.
-fn patiently(mut f: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+pub(super) fn patiently(mut f: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     for _ in 1..TRIES {
         match f() {
             Err(e)

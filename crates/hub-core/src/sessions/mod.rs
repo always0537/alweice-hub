@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -26,6 +26,7 @@ use crate::agent_mcp::AgentMcp;
 use crate::clock::Clock;
 use crate::folders::{FolderView, Folders};
 use crate::log::Log;
+use crate::plugins::projects::ProjectPlugins;
 use crate::quotas::{self, QuotaAgent, QuotaSettings, Quotas};
 use crate::server::Db;
 
@@ -467,6 +468,10 @@ pub struct Sessions {
     /// The agent MCP endpoint: each start of an agent gets a launch ticket from it (PRD-24 I6).
     /// `None` starts the agents without it.
     agent_mcp: Option<Arc<AgentMcp>>,
+    /// The plugins an agent is given for the project it starts in. Set once at the start of the
+    /// core: the plugins send their events through the sessions, so they are made after them.
+    /// Until then nothing counts as set.
+    project_plugins: Arc<OnceLock<ProjectPlugins>>,
     /// Where the notices go (`notices.rs`); `None` gives none.
     notices: Option<tokio::sync::mpsc::UnboundedSender<Notice>>,
     /// Where the pictures of the prompts are.
@@ -509,6 +514,7 @@ impl Sessions {
             stopping: Arc::new(tokio::sync::watch::Sender::new(false)),
             marks: Arc::default(),
             agent_mcp: None,
+            project_plugins: Arc::default(),
             notices: None,
             attachments,
             write_backs: Arc::default(),
@@ -566,6 +572,16 @@ impl Sessions {
         self
     }
 
+    /// Has every start of an agent take its project's plugins from `plugins`. Call it once,
+    /// before any session starts.
+    pub(crate) fn set_project_plugins(&self, plugins: ProjectPlugins) {
+        let _ = self.project_plugins.set(plugins);
+    }
+
+    pub(crate) fn folders(&self) -> &Arc<Folders> {
+        &self.folders
+    }
+
     /// Whether the core is stopping: turns `true` once [`Sessions::shutdown`] has begun.
     pub(crate) fn stopping(&self) -> tokio::sync::watch::Receiver<bool> {
         self.stopping.subscribe()
@@ -576,6 +592,13 @@ impl Sessions {
         let key = id.to_string();
         let row = self.with_db(move |conn| db::find(conn, &key)).await?;
         Ok(row.map(|row| row.title))
+    }
+
+    pub(crate) async fn place_of(&self, id: &str) -> Result<(String, PathBuf), SessionError> {
+        let key = id.to_string();
+        let row = self.with_db(move |conn| db::find(conn, &key)).await?;
+        row.map(|row| (row.agent_id, PathBuf::from(row.cwd)))
+            .ok_or(SessionError::SessionNotFound)
     }
 
     /// The id of this run of the core (a ULID): a window that saw another run must start over.

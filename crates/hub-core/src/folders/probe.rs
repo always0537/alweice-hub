@@ -152,8 +152,8 @@ fn normalized(line: &str) -> Option<PathBuf> {
     hub_platform::normalize_dir(line, Path::new("/")).ok()
 }
 
-/// The name of a path's last part.
-fn file_name(path: &Path) -> String {
+/// The name of a path's last part; the whole path when it has none (`D:\`).
+pub(super) fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string_lossy().into_owned())

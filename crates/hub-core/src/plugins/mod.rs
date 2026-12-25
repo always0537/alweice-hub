@@ -8,7 +8,7 @@
 pub mod address;
 mod agents;
 pub(crate) mod api;
-mod folder;
+pub(crate) mod folder;
 pub mod git;
 pub mod inspect;
 mod installed;
@@ -16,4 +16,7 @@ mod list;
 pub mod market;
 mod marketplaces;
 pub mod package;
+mod project_view;
+pub(crate) mod projects;
 pub(crate) mod service;
+mod switch_folders;
