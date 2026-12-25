@@ -23,9 +23,7 @@ pub(crate) struct ProjectPlugins {
     pub(super) folders: Arc<Folders>,
 }
 
-/// Why a project's setting was not changed.
 pub(crate) enum NotSet {
-    /// No such plugin is installed.
     NoPlugin,
     /// Why nobody can tell which project it is.
     NoProject(String),
@@ -112,7 +110,6 @@ impl ProjectPlugins {
         .await?
     }
 
-    /// Everything set in the agent with the id `agent` for the project with this key.
     pub(super) async fn set_in(
         &self,
         agent: &str,
@@ -207,7 +204,6 @@ struct Change {
 }
 
 impl Change {
-    /// Whether the folder the agent is to be given is there, or it needs none.
     fn has_folder(&self, inner: &Inner) -> bool {
         let folders = inner.switch_folders();
         match (&self.driver, self.on) {
@@ -274,7 +270,6 @@ pub(super) fn of_agent(
     Ok(found)
 }
 
-/// Turns `plugin` on or off for a project; `None` forgets what was set.
 pub(super) fn set(
     conn: &Connection,
     agent: &str,
@@ -298,7 +293,6 @@ pub(super) fn set(
     Ok(())
 }
 
-/// Removes what every project has set for `plugin`.
 pub(super) fn forget(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM project_plugins WHERE plugin = ?1", [plugin])?;
     Ok(())

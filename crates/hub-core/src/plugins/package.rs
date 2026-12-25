@@ -318,7 +318,6 @@ impl Drop for Tmp {
     }
 }
 
-/// Where the installed plugin `name` is.
 pub(super) fn folder(store: &Path, name: &str) -> PathBuf {
     store.join(PLUGINS).join(name)
 }

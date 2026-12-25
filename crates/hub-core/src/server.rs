@@ -587,7 +587,6 @@ pub struct AppState {
     pub(crate) sign_ins: SignIns,
     /// The plugin marketplaces, the installed plugins and the jobs that change them (PRD-53).
     pub(crate) plugins: Plugins,
-    /// The plugins turned on and off for one project (PRD-54).
     pub(crate) project_plugins: ProjectPlugins,
 }
 

@@ -594,7 +594,6 @@ impl Sessions {
         Ok(row.map(|row| row.title))
     }
 
-    /// The id of the agent of session `id`, and its working folder.
     pub(crate) async fn place_of(&self, id: &str) -> Result<(String, PathBuf), SessionError> {
         let key = id.to_string();
         let row = self.with_db(move |conn| db::find(conn, &key)).await?;

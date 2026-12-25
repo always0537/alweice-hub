@@ -89,7 +89,6 @@ pub(super) struct Handle {
     pub ended: watch::Receiver<()>,
 }
 
-/// An agent's CLI that has just been started.
 pub(super) struct Started {
     pub live: Box<dyn LiveSession>,
     /// A moment just before the start: the CLI may have read its account at any time after it.

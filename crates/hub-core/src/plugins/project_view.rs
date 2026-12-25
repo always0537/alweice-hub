@@ -70,7 +70,6 @@ enum Blocked {
     Unreadable,
 }
 
-/// An installed plugin, and whether the folder that turns it on is there.
 struct InStore {
     plugin: Installed,
     has_folder: bool,

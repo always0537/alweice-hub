@@ -185,7 +185,6 @@ struct Fakes {
     held: HashMap<String, Arc<Semaphore>>,
     /// The kind, and the MCP server it does not load.
     unusable: HashSet<(String, String)>,
-    /// The kinds that are given folders in place of plugin switches.
     with_folders: HashSet<String>,
     /// The `final_dir` of every `convert`.
     converted: Vec<PathBuf>,
@@ -250,7 +249,6 @@ impl FakePlugins {
         self.with(|f| f.unusable.insert((kind.into(), server.into())));
     }
 
-    /// `kind` is given folders in place of plugin switches.
     pub fn use_folders(&self, kind: &str) {
         self.with(|f| f.with_folders.insert(kind.into()));
     }

@@ -284,7 +284,6 @@ async fn set_in_project(
     e.into_response()
 }
 
-/// Whether the session runs, with other switches than `set`.
 fn needs_restart(state: &AppState, id: &str, set: &BTreeMap<String, bool>) -> bool {
     let started_with = state.sessions.switches_of(id);
     started_with.is_some_and(|started_with| started_with != *set)

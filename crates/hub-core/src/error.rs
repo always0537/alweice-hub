@@ -259,7 +259,6 @@ impl ApiError {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", mask(why))
     }
 
-    /// Nobody can tell which project a session's folder belongs to: `why`.
     pub fn no_project(why: String) -> ApiError {
         Self::new(StatusCode::CONFLICT, "NO_PROJECT", why)
     }

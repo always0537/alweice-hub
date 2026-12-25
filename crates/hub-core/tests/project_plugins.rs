@@ -23,7 +23,6 @@ use hub_platform::dir_key;
 use hub_platform::testing::write_failing_cli;
 use serde_json::{Value, json};
 
-/// Adds a marketplace that offers each of `plugins`; its id.
 fn add_market(c: &TestCore, cookie: &str, plugins: &[&str]) -> String {
     let offered: Vec<Value> = plugins
         .iter()
@@ -43,19 +42,16 @@ fn install(c: &TestCore, cookie: &str, market: &str, plugin: &str) -> Resp {
     browser(c, cookie, "POST", INSTALLED, Some(&body))
 }
 
-/// Installs `plugin`, which works.
 fn install_ok(c: &TestCore, cookie: &str, market: &str, plugin: &str) {
     let id = started(&install(c, cookie, market, plugin));
     assert_eq!(ended(c, cookie, &id), None);
 }
 
-/// Removes `plugin`; how the job failed.
 fn uninstall(c: &TestCore, cookie: &str, plugin: &str) -> Option<Value> {
     let r = browser(c, cookie, "DELETE", &format!("{INSTALLED}/{plugin}"), None);
     ended(c, cookie, &started(&r))
 }
 
-/// Writes a project's setting straight into the database.
 fn put_row(c: &TestCore, agent: &str, project: &str, plugin: &str, on: bool) {
     c.db()
         .execute(
@@ -124,12 +120,10 @@ fn installing_starts_without_settings() {
     assert_eq!(names_in(&store(&c).join("plugins")), ["jira"]);
 }
 
-/// `<data folder>/plugins/projects/<rel>`.
 fn folder(c: &TestCore, rel: &str) -> PathBuf {
     plugins_dir(c, "projects").join(rel)
 }
 
-/// Where the plugin `name` is in the folder that turns it on.
 fn plugin_on(c: &TestCore, name: &str) -> PathBuf {
     folder(c, "on")
         .join(name)
@@ -141,7 +135,6 @@ fn off_file(c: &TestCore, name: &str) -> PathBuf {
     folder(c, "off").join(name).join(".agents/plugins.json")
 }
 
-/// Every file under `dir` but those of `except`, by its path, with its content.
 fn contents(dir: &Path, except: &[&str]) -> Vec<(PathBuf, Vec<u8>)> {
     let mut files: Vec<(PathBuf, Vec<u8>)> = files_under(dir)
         .into_iter()
@@ -157,7 +150,6 @@ fn contents(dir: &Path, except: &[&str]) -> Vec<(PathBuf, Vec<u8>)> {
     files
 }
 
-/// Both folders of `name` are right.
 fn assert_ready(c: &TestCore, name: &str) {
     let packed = contents(&store(c).join("plugins").join(name), &[]);
     assert!(!packed.is_empty());
@@ -299,7 +291,6 @@ fn sign_in_to(dir: &Path) {
     }
 }
 
-/// Starts a session of the agent in `cwd`.
 fn start(c: &TestCore, agent: &str, cwd: &Path) -> Resp {
     // An agent's sessions have different ids.
     let id = format!("aaaaaaaa-0000-4000-8000-{:012}", calls(c).len() + 1);
@@ -308,7 +299,6 @@ fn start(c: &TestCore, agent: &str, cwd: &Path) -> Resp {
     send(c, "POST", "/api/sessions", Some(&body))
 }
 
-/// Starts a session, which works; its id.
 fn start_ok(c: &TestCore, agent: &str, cwd: &Path) -> String {
     let r = start(c, agent, cwd);
     assert_eq!(r.status, 201, "{}", r.body);
@@ -349,12 +339,10 @@ fn starts(c: &TestCore) -> Vec<Value> {
     calls
 }
 
-/// The plugins the last session was started with; `null` when it was given none.
 fn given(c: &TestCore) -> Value {
     starts(c).last().unwrap()["plugins"].clone()
 }
 
-/// A folder beside the core's.
 fn new_dir(c: &TestCore, name: &str) -> PathBuf {
     let dir = c.dir.path().join(name);
     fs::create_dir_all(&dir).unwrap();
@@ -530,14 +518,12 @@ fn session_path(id: &str) -> String {
     format!("/api/plugins/sessions/{id}")
 }
 
-/// What the session shows.
 fn view(c: &TestCore, cookie: &str, id: &str) -> Value {
     let r = browser(c, cookie, "GET", &session_path(id), None);
     assert_eq!(r.status, 200, "{}", r.body);
     r.json()
 }
 
-/// Sets the plugin for the session's project, with `on` as it is sent.
 fn put(c: &TestCore, cookie: &str, id: &str, plugin: &str, on: Value) -> Resp {
     let path = format!("{}/{plugin}", session_path(id));
     let body = json!({ "on": on }).to_string();
@@ -554,7 +540,6 @@ fn put_ok(c: &TestCore, cookie: &str, id: &str, plugin: &str, on: Value) -> bool
     restart
 }
 
-/// `field` of each plugin the session shows, by the plugin's name.
 fn each(view: &Value, field: &str) -> Vec<(String, Value)> {
     let plugins = view["plugins"].as_array().unwrap().iter();
     plugins

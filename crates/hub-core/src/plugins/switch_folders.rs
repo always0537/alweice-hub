@@ -51,7 +51,6 @@ impl SwitchFolders {
             && fs::read(&file).is_ok_and(|bytes| bytes == text.as_bytes())
     }
 
-    /// Makes both folders of `name`, which is in the store; why one could not be made.
     pub fn make(&self, name: &str, driver: &dyn PluginDriver) -> Result<(), String> {
         let on = self.make_on(name, driver);
         self.make_off(name).and(on)
@@ -83,7 +82,6 @@ impl SwitchFolders {
         })
     }
 
-    /// Makes the folder that turns `name` off.
     pub fn make_off(&self, name: &str) -> Result<(), String> {
         let file = self.off_file(name);
         let make = || {
@@ -143,7 +141,6 @@ impl SwitchFolders {
         failed
     }
 
-    /// Whether the folder that turns `name` on holds what the store does.
     fn is_current(&self, name: &str) -> bool {
         let marker = |folder: PathBuf| fs::read(folder.join(MARKER_FILE)).ok();
         let packed = marker(package::folder(&self.store, name));
@@ -151,7 +148,6 @@ impl SwitchFolders {
     }
 }
 
-/// Where the plugin `name` is in the folder that turns it on.
 fn plugin_in(folder: &Path, name: &str) -> PathBuf {
     folder.join(".agents").join("plugins").join(name)
 }
