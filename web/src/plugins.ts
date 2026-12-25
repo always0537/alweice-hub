@@ -105,16 +105,18 @@ export interface PluginList {
   jobs: PluginJob[]
 }
 
+export type PluginsSupport = 'ok' | 'offline' | 'incompatible' | 'outdated'
+
 /**
  * Whether machine `m`'s plugins can be read now: not while it is not connected, nor when its Hub
- * has another API (`incompatible`) or no plugin routes (`outdated`).
+ * has another API (`incompatible`) or not the routes that come with `feature` (`outdated`).
  */
-export function pluginsSupport(m: MachineId): 'ok' | 'offline' | 'incompatible' | 'outdated' {
+export function pluginsSupport(m: MachineId, feature = 'plugins'): PluginsSupport {
   if (m === 'local') return 'ok'
   const machine = machineOf(m)
   if (machine === null || machine.state !== 'connected') return 'offline'
   if (!machine.compatible) return 'incompatible'
-  return machine.features?.includes('plugins') ? 'ok' : 'outdated'
+  return machine.features?.includes(feature) ? 'ok' : 'outdated'
 }
 
 const at = (...parts: string[]) => ['/api/plugins', ...parts.map(encodeURIComponent)].join('/')
