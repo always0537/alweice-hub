@@ -248,6 +248,28 @@ describe('asks before it moves', () => {
   })
 })
 
+it.each(['move', 'remove'])('what is confirmed waits for a change that goes on: %s', async (what) => {
+  const plugins = [installed('jira', { agents: states('on', 'on'), move: toMove([own('A1')]) })]
+  await openPlugins({ agents: two, plugins })
+  await inside('jira', `plugin-${what}`)
+  await change(false, { jobs: [job({ kind: 'update', plugin: 'jira', marketplace: 'M1' })] })
+  const yes = () => row('jira').get(`[data-test=plugin-confirm-${what}]`)
+  expect(yes().attributes('aria-disabled')).toBe('true')
+  await yes().trigger('click')
+  await settle()
+  expect(row('jira').find(`[data-test=plugin-confirm-${what}]`).exists()).toBe(true)
+  expect(changes()).toEqual([])
+
+  await change(true, { jobs: [] })
+  expect(yes().attributes('aria-disabled')).toBeUndefined()
+  answer(MOVE, 'pending')
+  answer('DELETE /api/plugins/installed/jira', 'pending')
+  await yes().trigger('click')
+  await settle()
+  expect(changes()).toHaveLength(1)
+  expect(row('jira').find(`[data-test=plugin-confirm-${what}]`).exists()).toBe(false)
+})
+
 describe('moves a plugin', () => {
   it('and stays in its place', async () => {
     const others = [installed('docs'), plugin('chat')]

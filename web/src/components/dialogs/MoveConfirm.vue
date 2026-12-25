@@ -2,16 +2,18 @@
 // What moving a plugin to the Hub will do, in its row, before anything is sent: the version each
 // agent with a copy of the user's own gets, and which copies stay.
 import { computed, onMounted, useId, useTemplateRef } from 'vue'
-import { canMove, type PluginsContext, whyNotMoved } from '../../pluginView'
+import { canMove, type PluginsContext, waitingButton, whyNotMoved } from '../../pluginView'
 import type { OwnCopy, PluginMove } from '../../plugins'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 
-const { name, move, context } = defineProps<{
+const { name, move, context, busy } = defineProps<{
   /** The plugin's. */
   name: string
   move: PluginMove
   context: PluginsContext
+  /** The plugin is being changed: moving it has to wait. */
+  busy: boolean
 }>()
 const emit = defineEmits<{ cancel: []; move: [agents: string[]] }>()
 
@@ -77,7 +79,15 @@ const submit = () => emit('move', move.agents.filter(canMove).map((own) => own.i
       >
         {{ texts.cancel }}
       </Btn>
-      <Btn size="sm" data-test="plugin-confirm-move" @click="submit">{{ texts.movePlugin }}</Btn>
+      <Btn
+        size="sm"
+        :class="waitingButton"
+        :aria-disabled="busy || undefined"
+        data-test="plugin-confirm-move"
+        @click="submit"
+      >
+        {{ texts.movePlugin }}
+      </Btn>
     </div>
   </div>
 </template>

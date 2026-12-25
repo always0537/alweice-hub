@@ -179,14 +179,14 @@ function ask(what: 'remove' | 'move') {
 }
 
 function remove() {
-  asking.value = null
   if (!begin('remove')) return
+  asking.value = null
   void run(() => removePlugin(context.machine, plugin.name))
 }
 
 function move(agents: string[]) {
-  asking.value = null
   if (!begin('move')) return
+  asking.value = null
   moved.value = { agents, job: null }
   void run(async () => {
     const job = await movePlugin(context.machine, plugin.marketplace, plugin.name, agents)
@@ -365,7 +365,15 @@ const failure = computed(() => {
         <Btn size="sm" variant="quiet" data-test="plugin-cancel-remove" @click="asking = null">
           {{ texts.cancel }}
         </Btn>
-        <Btn size="sm" data-test="plugin-confirm-remove" @click="remove">{{ texts.remove }}</Btn>
+        <Btn
+          size="sm"
+          :class="waitingButton"
+          :aria-disabled="doing !== null || undefined"
+          data-test="plugin-confirm-remove"
+          @click="remove"
+        >
+          {{ texts.remove }}
+        </Btn>
       </div>
     </div>
     <PluginDescription v-if="plugin.description" :text="plugin.description" />
@@ -436,6 +444,7 @@ const failure = computed(() => {
       :name="plugin.name"
       :move="plugin.move"
       :context="context"
+      :busy="doing !== null"
       @cancel="backToMoveButton(() => (asking = null))"
       @move="(agents) => backToMoveButton(() => move(agents))"
     />
