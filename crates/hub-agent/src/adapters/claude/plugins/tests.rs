@@ -524,6 +524,92 @@ async fn set_on_leaves_it_so() {
     }
 }
 
+const REMOVE_OWN: &str = "plugin uninstall demo@team --scope user --keep-data --json";
+
+fn remove_own() -> StateRule {
+    StateRule::args(&REMOVE_OWN.split(' ').collect::<Vec<_>>())
+}
+
+#[tokio::test]
+async fn remove_own_leaves_the_rest() {
+    let rig = Rig::new(&Claude);
+    rig.set_state(&["own"]);
+    let own = rig.state("own");
+    // The same plugin in a project stays when the user's is removed.
+    let mut in_a_project = other_demo();
+    in_a_project["scope"] = json!("project");
+    let elsewhere = json!({"id": "demo@elsewhere", "scope": "user", "enabled": false});
+    let list = |all: &[Value]| StateRule {
+        stdout: json!(all).to_string(),
+        ..StateRule::args(&["plugin", "list", "--json"])
+    };
+    let rest = [demo(false), in_a_project, elsewhere];
+    let mut all = rest.to_vec();
+    all.push(other_demo());
+    let cli = rig.cli(&[
+        StateRule {
+            exists: vec![own.clone()],
+            ..list(&all)
+        },
+        list(&rest),
+        StateRule {
+            changes: vec![Change::Remove(own)],
+            ..remove_own()
+        },
+    ]);
+    let mut left = rig.list().await.unwrap();
+    assert_eq!(left.len(), 3);
+    left.pop();
+
+    let before = runs(&cli).len();
+    rig.remove_own().await.unwrap();
+    assert_eq!(rig.commands(&cli, before), [LIST, REMOVE_OWN, LIST]);
+    assert_eq!(rig.list().await.unwrap(), left);
+
+    let before = runs(&cli).len();
+    rig.remove_own().await.unwrap();
+    assert_eq!(rig.commands(&cli, before), [LIST]);
+}
+
+#[tokio::test]
+async fn remove_own_that_fails() {
+    let rig = Rig::new(&Claude);
+    for (exit_code, said) in [
+        (1, "not for [email]"),
+        (0, "claude plugin uninstall had no effect: not for [email]"),
+    ] {
+        let rule = StateRule {
+            stdout: r#"{"message":"not for me@x.example"}"#.into(),
+            exit_code,
+            ..remove_own()
+        };
+        claude(&rig, &[other_demo()], vec![rule]);
+        assert_eq!(rig.remove_own().await.unwrap_err().message, said);
+    }
+}
+
+#[test]
+fn saved_data() {
+    let mut rig = Rig::new(&Claude);
+    let has = |rig: &Rig| {
+        let driver = Claude.plugins();
+        driver.has_saved_data(rig.ctx(), "my.plug_in", "odd.mk_1")
+    };
+    let folder = |account: &Path| account.join("plugins/data/my-plug_in-odd-mk_1");
+    let default = Claude.default_dir(&rig.ctx().env.home);
+    assert!(!has(&rig));
+    std::fs::create_dir_all(folder(&default)).unwrap();
+    assert!(!has(&rig));
+    std::fs::write(folder(&default).join("notes.json"), "{}").unwrap();
+    assert!(has(&rig));
+
+    let account = rig.dir.path().join("work-account");
+    rig.account = Some(account.clone());
+    assert!(!has(&rig));
+    std::fs::create_dir_all(folder(&account).join("folder")).unwrap();
+    assert!(has(&rig));
+}
+
 #[tokio::test]
 async fn runs_in_the_work_folder() {
     let mut rig = Rig::new(&Claude);

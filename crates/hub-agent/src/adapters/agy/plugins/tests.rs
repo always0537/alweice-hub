@@ -530,6 +530,19 @@ async fn set_on_leaves_it_so() {
     assert_eq!(commands(&rig, &cli, before), [LIST; 2]);
 }
 
+/// Without a marketplace nothing says which one is meant, so it is no success either when
+/// nothing is installed.
+#[tokio::test]
+async fn remove_own_is_refused() {
+    let rig = Rig::new(&Agy);
+    let cli = agy(&rig, vec![]);
+    assert!(rig.remove_own().await.is_err());
+    write_plugin(&installed(&rig, "demo"), None, "theirs");
+    assert!(rig.remove_own().await.is_err());
+    assert!(runs(&cli).is_empty());
+    assert_eq!(content(&rig), "theirs");
+}
+
 #[tokio::test]
 async fn runs_in_the_work_folder() {
     let rig = Rig::new(&Agy);

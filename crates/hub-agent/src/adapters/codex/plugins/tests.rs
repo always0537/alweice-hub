@@ -605,6 +605,52 @@ async fn set_on_leaves_it_so() {
     }
 }
 
+const REMOVE_OWN: &str = "plugin remove demo@team --json";
+
+#[tokio::test]
+async fn remove_own_leaves_the_rest() {
+    let rig = Rig::new(&Codex);
+    let elsewhere = "\n[plugins.\"demo@elsewhere\"]\nenabled = true\n";
+    let without = config(Some(false), elsewhere);
+    let rule = StateRule {
+        changes: vec![Change::Write(
+            folder(&rig).join("config.toml"),
+            without.clone(),
+        )],
+        ..StateRule::args(&["plugin", "remove", "demo@team", "--json"])
+    };
+    write_config(&rig, &without);
+    let left = rig.list().await.unwrap();
+    assert_eq!(left.len(), 2);
+
+    let rest = format!("{elsewhere}{OTHER_DEMO}");
+    let cli = codex(&rig, Some(false), &rest, vec![rule]);
+    assert_eq!(rig.list().await.unwrap().len(), 3);
+    rig.remove_own().await.unwrap();
+    assert_eq!(rig.commands(&cli, 0), [REMOVE_OWN]);
+    assert_eq!(rig.list().await.unwrap(), left);
+
+    rig.remove_own().await.unwrap();
+    assert_eq!(rig.commands(&cli, 0), [REMOVE_OWN]);
+}
+
+#[tokio::test]
+async fn remove_own_that_fails() {
+    let rig = Rig::new(&Codex);
+    for (exit_code, stderr, said) in [
+        (1, "Error: not for me@x.example\n", "Error: not for [email]"),
+        (0, "", "codex plugin remove had no effect"),
+    ] {
+        let rule = StateRule {
+            stderr: stderr.into(),
+            exit_code,
+            ..StateRule::args(&["plugin", "remove", "demo@team", "--json"])
+        };
+        codex(&rig, Some(true), OTHER_DEMO, vec![rule]);
+        assert_eq!(rig.remove_own().await.unwrap_err().message, said);
+    }
+}
+
 #[tokio::test]
 async fn runs_in_the_work_folder() {
     let mut rig = Rig::new(&Codex);

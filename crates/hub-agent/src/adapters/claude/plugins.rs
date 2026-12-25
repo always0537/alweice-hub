@@ -13,12 +13,13 @@ use serde_json::Value;
 use tokio::process::Command;
 
 use super::{Claude, set_account};
-use crate::AgentKind;
 use crate::adapters::plugins::{
     At, Driver, PluginCli, Ran, is_other_hubs, listed, plugin_id, run_cli, split_id,
 };
 use crate::plugins::{Found, PluginError};
 use crate::quota::mask;
+use crate::session::AgentCtx;
+use crate::{AgentKind, dir_path};
 
 #[cfg(test)]
 mod tests;
@@ -122,5 +123,30 @@ impl PluginCli for ClaudePlugins {
 
     async fn uninstall(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError> {
         self.change(at, "uninstall", name).await
+    }
+
+    async fn uninstall_own(
+        &self,
+        at: At<'_>,
+        name: &str,
+        marketplace: &str,
+    ) -> Result<Ran, PluginError> {
+        let id = format!("{name}@{marketplace}");
+        let rest = [&id, "--scope", "user", "--keep-data", "--json"].map(AsRef::as_ref);
+        let (command, run) = run_cli(self, at, &["plugin", "uninstall"], &rest).await?;
+        Ok(Ran::new(command, &run))
+    }
+
+    fn has_saved_data(&self, ctx: AgentCtx<'_>, name: &str, marketplace: &str) -> bool {
+        // As Claude Code names the folder.
+        let folder: String = format!("{name}-{marketplace}")
+            .chars()
+            .map(|c| match c {
+                'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '-' => c,
+                _ => '-',
+            })
+            .collect();
+        let data = dir_path(&Claude, &ctx.env.home, ctx.dir).join("plugins/data");
+        std::fs::read_dir(data.join(folder)).is_ok_and(|mut all| all.next().is_some())
     }
 }

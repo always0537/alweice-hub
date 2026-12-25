@@ -185,6 +185,30 @@ pub trait PluginDriver: Send + Sync {
         not_supported()
     }
 
+    /// Leaves the user's own plugin `name` from `marketplace` not installed for the user, and
+    /// everything else as it is: the Hub's of that name, one from yet another marketplace, one a
+    /// project has, the marketplace itself and the data the plugin saved. An error for an agent
+    /// with [`PluginDriver::one_per_name`].
+    ///
+    /// Both names come from the agent's list, not from the Hub: the caller has checked them.
+    fn remove_own<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+        marketplace: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let _ = (ctx, hub, name, marketplace);
+        not_supported()
+    }
+
+    /// Whether the plugin `name` from `marketplace` has saved data of its own in the account.
+    /// Only looks whether there is any. Blocks: call it in `spawn_blocking`.
+    fn has_saved_data(&self, ctx: AgentCtx<'_>, name: &str, marketplace: &str) -> bool {
+        let _ = (ctx, name, marketplace);
+        false
+    }
+
     /// Whether a project's plugin switches reach the agent as folders
     /// ([`crate::session::PluginSwitches::folders`]). A plugin can then be on in a project
     /// without being installed.
@@ -246,12 +270,13 @@ pub struct Unsupported;
 /// The one [`Unsupported`] driver adapters return.
 pub static UNSUPPORTED: Unsupported = Unsupported;
 
+/// The error of what an agent cannot do.
+pub(crate) fn unsupported() -> PluginError {
+    PluginError::new("plugins are not supported for this agent yet")
+}
+
 fn not_supported<'a, T>() -> BoxFuture<'a, Result<T, PluginError>> {
-    Box::pin(async {
-        Err(PluginError::new(
-            "plugins are not supported for this agent yet",
-        ))
-    })
+    Box::pin(async { Err(unsupported()) })
 }
 
 impl PluginDriver for Unsupported {

@@ -119,6 +119,14 @@ impl Rig {
         driver.set_on(self.ctx(), self.hub(), "demo", on).await
     }
 
+    /// Removes the `demo` of the marketplace `team`.
+    pub async fn remove_own(&self) -> Result<(), PluginError> {
+        let driver = self.kind.plugins();
+        driver
+            .remove_own(self.ctx(), self.hub(), "demo", "team")
+            .await
+    }
+
     /// The Hub's `demo` as it is listed.
     pub async fn found(&self) -> Option<Found> {
         let found = self.list().await.unwrap();
@@ -209,4 +217,7 @@ pub async fn check_limits(
     gives_up_at(CHANGE_LIMIT, rig.remove()).await;
     gives_up_at(CHANGE_LIMIT, rig.install_copy()).await;
     gives_up_at(CHANGE_LIMIT, rig.set_on(false)).await;
+    if !kind.plugins().one_per_name() {
+        gives_up_at(CHANGE_LIMIT, rig.remove_own()).await;
+    }
 }

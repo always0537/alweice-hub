@@ -92,4 +92,5 @@ async fn an_unsupported_agent_refuses_everything() {
     assert!(driver.remove(ctx, hub, "demo").await.is_err());
     assert!(driver.install_copy(ctx, hub, "demo").await.is_err());
     assert!(driver.set_on(ctx, hub, "demo", false).await.is_err());
+    assert!(driver.remove_own(ctx, hub, "demo", "team").await.is_err());
 }

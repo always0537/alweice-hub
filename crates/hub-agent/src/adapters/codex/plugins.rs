@@ -185,4 +185,14 @@ impl PluginCli for CodexPlugins {
         self.plugin(at, &["plugin", "remove"], plugin_id(at, name))
             .await
     }
+
+    async fn uninstall_own(
+        &self,
+        at: At<'_>,
+        name: &str,
+        marketplace: &str,
+    ) -> Result<Ran, PluginError> {
+        let id = format!("{name}@{marketplace}");
+        self.plugin(at, &["plugin", "remove"], id).await
+    }
 }

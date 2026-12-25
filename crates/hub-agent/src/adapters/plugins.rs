@@ -14,7 +14,7 @@ use hub_platform::Finished;
 use serde_json::Value;
 use tokio::process::Command;
 
-use crate::plugins::{Found, Hub, Marker, PluginDriver, PluginError, message_of};
+use crate::plugins::{Found, Hub, Marker, PluginDriver, PluginError, message_of, unsupported};
 use crate::quota::BoxFuture;
 use crate::session::AgentCtx;
 use crate::{AgentKind, cli_not_found_hint};
@@ -96,6 +96,22 @@ pub(super) trait PluginCli: Send + Sync {
     async fn enable(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
     async fn disable(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
     async fn uninstall(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
+    /// Uninstalls the user's own plugin `name` from `marketplace`, keeping the data it saved.
+    /// Never asked of an agent with [`PluginCli::one_per_name`].
+    async fn uninstall_own(
+        &self,
+        at: At<'_>,
+        name: &str,
+        marketplace: &str,
+    ) -> Result<Ran, PluginError> {
+        let _ = (at, name, marketplace);
+        Err(unsupported())
+    }
+    /// See [`PluginDriver::has_saved_data`].
+    fn has_saved_data(&self, ctx: AgentCtx<'_>, name: &str, marketplace: &str) -> bool {
+        let _ = (ctx, name, marketplace);
+        false
+    }
     /// See [`PluginDriver::uses_folders`].
     fn uses_folders(&self) -> bool {
         false
@@ -376,6 +392,30 @@ async fn set_on(cli: &dyn PluginCli, at: At<'_>, name: &str, on: bool) -> Result
     }
 }
 
+async fn remove_own(
+    cli: &dyn PluginCli,
+    at: At<'_>,
+    name: &str,
+    marketplace: &str,
+) -> Result<(), PluginError> {
+    if cli.one_per_name() {
+        return Err(unsupported());
+    }
+    let is_there = |found: &[Found]| {
+        let mut all = found.iter();
+        all.any(|p| p.name == name && p.marketplace.as_deref() == Some(marketplace))
+    };
+    if !is_there(&cli.list(at).await?) {
+        return Ok(());
+    }
+    let ran = cli.uninstall_own(at, name, marketplace).await?;
+    if is_there(&cli.list(at).await?) {
+        Err(ran.error())
+    } else {
+        Ok(())
+    }
+}
+
 fn too_slow(limit: Duration) -> PluginError {
     PluginError::new(&format!(
         "the agent's CLI did not finish within {} seconds",
@@ -467,6 +507,21 @@ impl<C: PluginCli> PluginDriver for Driver<C> {
     ) -> BoxFuture<'a, Result<(), PluginError>> {
         let work = set_on(&self.0, At { ctx, hub }, name, on);
         Box::pin(within(CHANGE_LIMIT, work))
+    }
+
+    fn remove_own<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+        marketplace: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let work = remove_own(&self.0, At { ctx, hub }, name, marketplace);
+        Box::pin(within(CHANGE_LIMIT, work))
+    }
+
+    fn has_saved_data(&self, ctx: AgentCtx<'_>, name: &str, marketplace: &str) -> bool {
+        self.0.has_saved_data(ctx, name, marketplace)
     }
 
     fn uses_folders(&self) -> bool {

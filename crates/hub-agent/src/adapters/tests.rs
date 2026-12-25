@@ -434,4 +434,18 @@ fn who_keeps_a_copy() {
         assert_eq!(driver.keeps_copy(), keeps_copy);
         assert_eq!(driver.one_per_name(), one_per_name);
     }
+
+    // Only one kind keeps what a plugin saves where it can be told.
+    let home = tempfile::tempdir().unwrap();
+    let env = env_at(home.path());
+    for driver in [codex().plugins(), agy().plugins(), unsupported] {
+        let dir = home.path().join("account");
+        write(&dir.join("plugins/data/demo-team/a.txt"), "a");
+        let ctx = AgentCtx {
+            env: &env,
+            dir: Some(&dir),
+        };
+        assert!(claude().plugins().has_saved_data(ctx, "demo", "team"));
+        assert!(!driver.has_saved_data(ctx, "demo", "team"));
+    }
 }
