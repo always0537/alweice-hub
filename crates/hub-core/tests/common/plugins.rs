@@ -263,6 +263,8 @@ struct Fakes {
     /// `None` for always.
     failing: HashMap<String, (String, Option<usize>)>,
     held: HashMap<String, Arc<Semaphore>>,
+    /// The calls that waited so far.
+    waited: HashSet<String>,
     /// The kinds that keep a copy of their own.
     keeping: HashSet<String>,
     /// Those of them where installing a copy turns it on.
@@ -274,12 +276,38 @@ struct Fakes {
     with_folders: HashSet<String>,
     /// Those that go by the name of a plugin alone.
     by_name: HashSet<String>,
+    /// The files of the plugins that go by name, by kind and plugin; [`some_files`] when there
+    /// are none here.
+    files: HashMap<(String, String), Files>,
+    /// By kind: what a failed `install_copy` leaves of the user's own; `None` is nothing.
+    broken: HashMap<String, Option<Files>>,
+    /// The plugins that were backed up, by kind and plugin.
+    backed_up: HashMap<(String, String), Found>,
     /// The kind, the plugin and its marketplace.
     with_data: HashSet<(String, String, String)>,
     /// The `final_dir` of every `convert`.
     converted: Vec<PathBuf>,
     /// By kind, what a project's own files turn off.
     excluded: HashMap<String, Vec<String>>,
+}
+
+/// Each file's place in a plugin, and its text.
+pub type Files = BTreeMap<String, String>;
+
+/// The files a plugin has that nobody gave any.
+pub fn some_files() -> Files {
+    let files = [("plugin.json", "{}"), ("skills/a/SKILL.md", "own")];
+    files.map(|(rel, text)| (rel.into(), text.into())).into()
+}
+
+/// Every file in the folder `root`.
+pub fn read_files(root: &Path) -> Files {
+    let files = super::files_under(root).into_iter().map(|path| {
+        let rel = path.strip_prefix(root).unwrap().to_str().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        (rel.replace('\\', "/"), text)
+    });
+    files.collect()
 }
 
 impl FakePlugins {
@@ -307,6 +335,14 @@ impl FakePlugins {
         self.with(|f| f.plugins.get_mut(kind).unwrap().retain(|p| p.name != name));
     }
 
+    /// Removes every plugin `name` from `kind` but the Hub's.
+    pub fn with_only_ours(&self, kind: &str, name: &str) {
+        self.with(|f| {
+            let plugins = f.plugins.get_mut(kind).unwrap();
+            plugins.retain(|p| p.name != name || p.ours);
+        });
+    }
+
     pub fn plugins(&self, kind: &str) -> Vec<Found> {
         self.with(|f| f.plugins.get(kind).cloned().unwrap_or_default())
     }
@@ -331,6 +367,18 @@ impl FakePlugins {
             f.failing
                 .insert(format!("{kind} {method}"), (message.into(), Some(times)))
         });
+    }
+
+    /// From now on an `install_copy` of `kind` that fails leaves these files of the user's own
+    /// plugin, or none and no plugin.
+    pub fn break_own(&self, kind: &str, files: Option<Files>) {
+        self.with(|f| f.broken.insert(kind.into(), files));
+    }
+
+    /// The files of the plugin `name` in `kind`, which goes by name.
+    pub fn files(&self, kind: &str, name: &str) -> Files {
+        let files = self.with(|f| f.files.get(&(kind.into(), name.into())).cloned());
+        files.unwrap_or_else(some_files)
     }
 
     /// `method` of `kind` works again.
@@ -369,12 +417,21 @@ impl FakePlugins {
     }
 
     /// From now on every call of `method` of `kind` waits for a permit of the semaphore.
-    /// `install_copy` and `set_on` wait and fail once they have worked too, as `install_copy
-    /// done` and `set_on done`.
+    /// Those that bring one agent to something wait and fail once they have worked too, as
+    /// `install_copy done`.
     pub fn hold(&self, kind: &str, method: &str) -> Arc<Semaphore> {
         let permits = Arc::new(Semaphore::new(0));
-        self.with(|f| f.held.insert(format!("{kind} {method}"), permits.clone()));
+        let call = format!("{kind} {method}");
+        self.with(|f| {
+            f.waited.remove(&call);
+            f.held.insert(call, permits.clone())
+        });
         permits
+    }
+
+    /// Whether a call came since [`FakePlugins::hold`].
+    pub fn has_waited(&self, kind: &str, method: &str) -> bool {
+        self.with(|f| f.waited.contains(&format!("{kind} {method}")))
     }
 
     /// `kind` does not load the MCP server `server`.
@@ -417,6 +474,7 @@ impl FakeDriver {
         let call = format!("{} {method}", self.kind);
         let held = self.fakes.with(|f| f.held.get(&call).cloned());
         if let Some(held) = held {
+            self.fakes.with(|f| f.waited.insert(call.clone()));
             held.acquire().await.unwrap().forget();
         }
         self.outcome(&call)
@@ -454,6 +512,23 @@ impl FakeDriver {
     fn packed(&self, hub: Hub<'_>, name: &str) -> Option<Marker> {
         let marker = Marker::read(&hub.store.join("plugins").join(name));
         marker.filter(|_| self.keeps_copy())
+    }
+
+    fn of(&self, name: &str) -> (String, String) {
+        (self.kind.clone(), name.to_string())
+    }
+
+    /// Leaves of the user's own plugin what a failed installation is to leave.
+    fn break_own(&self, name: &str) {
+        let of = self.of(name);
+        let broken = self.fakes.with(|f| f.broken.get(&self.kind).cloned());
+        match broken {
+            Some(Some(files)) => {
+                self.fakes.with(|f| f.files.insert(of, files));
+            }
+            Some(None) => self.change(|plugins| plugins.retain(|p| p.name != name || p.ours)),
+            None => {}
+        }
     }
 
     fn turn_off_own(&self, name: &str) {
@@ -556,7 +631,10 @@ impl PluginDriver for FakeDriver {
         name: &'a str,
     ) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(async move {
-            self.call("install_copy", name).await?;
+            if let Err(e) = self.call("install_copy", name).await {
+                self.break_own(name);
+                return Err(e);
+            }
             let mut installed = package::installed(hub.store).into_iter();
             let in_store = installed.find(|plugin| plugin.marker.plugin == name);
             let in_store = in_store.ok_or_else(|| PluginError::new("not in the store"))?;
@@ -575,7 +653,84 @@ impl PluginDriver for FakeDriver {
                     ..found(name, true, enabled)
                 });
             });
+            let of = self.of(name);
+            self.fakes.with(|f| f.files.remove(&of));
             self.pass("install_copy done").await
+        })
+    }
+
+    fn remove_own<'a>(
+        &'a self,
+        _ctx: AgentCtx<'a>,
+        _hub: Hub<'a>,
+        name: &'a str,
+        marketplace: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async move {
+            let what = format!("{name} {marketplace}");
+            self.call("remove_own", &what).await?;
+            if self.one_per_name() {
+                return Err(PluginError::new("not supported"));
+            }
+            self.change(|plugins| {
+                plugins.retain(|p| {
+                    p.ours || p.name != name || p.marketplace.as_deref() != Some(marketplace)
+                });
+            });
+            self.pass("remove_own done").await
+        })
+    }
+
+    /// `compare` when it is not to be kept.
+    fn back_up<'a>(
+        &'a self,
+        _ctx: AgentCtx<'a>,
+        name: &'a str,
+        to: &'a Path,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async move {
+            let is_kept = to.file_name().unwrap() == name;
+            let method = if is_kept { "back_up" } else { "compare" };
+            self.call(method, name).await?;
+            if to.exists() {
+                return Ok(());
+            }
+            let there = self.change(|plugins| plugins.iter().find(|p| p.name == name).cloned());
+            let there = there.ok_or_else(|| PluginError::new("not there"))?;
+            let temp = to.with_file_name(".tmp-back-up");
+            for (rel, text) in self.fakes.files(&self.kind, name) {
+                write(&temp, &rel, &text);
+            }
+            fs::rename(&temp, to).unwrap();
+            if is_kept {
+                self.fakes
+                    .with(|f| f.backed_up.insert(self.of(name), there));
+            }
+            self.pass(&format!("{method} done")).await
+        })
+    }
+
+    fn put_back<'a>(
+        &'a self,
+        _ctx: AgentCtx<'a>,
+        _hub: Hub<'a>,
+        name: &'a str,
+        from: &'a Path,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async move {
+            self.call("put_back", name).await?;
+            let files = read_files(from);
+            assert!(!files.is_empty(), "no backup in {}", from.display());
+            let of = self.of(name);
+            let own = self.fakes.with(|f| {
+                f.files.insert(of.clone(), files);
+                f.backed_up.get(&of).cloned()
+            });
+            self.change(|plugins| {
+                plugins.retain(|p| p.name != name);
+                plugins.push(own.unwrap_or_else(|| self::own(name, None, "1.0.0", true)));
+            });
+            self.pass("put_back done").await
         })
     }
 

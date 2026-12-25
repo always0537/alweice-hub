@@ -21,7 +21,7 @@ use super::folder::same_name;
 use super::inspect::{self, inspect};
 use super::market::{Entry, Source, read_marketplace};
 use super::marketplaces::{self, Row, why_not_read};
-use super::own_copies::{MoveView, Target, look_for_saved_data, own_views};
+use super::own_copies::{MoveView, Target, leaving, look_for_saved_data, own_views};
 use super::package::{self, Installed};
 use super::pending::{self, Pending};
 use super::service::{Inner, Plugins, Progress};
@@ -123,7 +123,7 @@ struct Old {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PendingView {
-    /// Whether the user's own copy is still there.
+    /// Whether the user's own copy is still there, beside the Hub's.
     own_left: bool,
     error: Option<String>,
 }
@@ -718,8 +718,11 @@ fn old(agent: &Asked, own: &Installed, has_old_folder: bool) -> Option<Old> {
 fn pending_of(agent: &Asked, own: &Installed, left: &[Pending]) -> Option<PendingView> {
     let is_it =
         |row: &&Pending| row.agent == agent.view.id && same_name(&row.plugin, &own.marker.plugin);
+    let name = &own.marker.plugin;
     left.iter().find(is_it).map(|row| PendingView {
-        own_left: false,
+        own_left: row.own.as_ref().is_some_and(|from| {
+            agent.plugin(name, true).is_some() && leaving(agent, name, from).is_some()
+        }),
         error: row.error.clone(),
     })
 }

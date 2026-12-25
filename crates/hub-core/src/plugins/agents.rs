@@ -197,7 +197,7 @@ pub(super) async fn saved_data(
 
 /// What is done with a plugin in an agent.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Change {
+pub(super) enum Change<'a> {
     /// Installed and on, with what the store holds now.
     Install,
     On,
@@ -208,15 +208,21 @@ pub(super) enum Change {
     Set(bool),
     /// Not installed.
     Remove,
+    /// The user's own from this marketplace is not installed.
+    RemoveOwn(&'a str),
+    /// The user's own is copied to this place, where the agent goes by name alone.
+    BackUp(&'a Path),
+    /// The user's own is installed again from there.
+    PutBack(&'a Path),
 }
 
-/// Changes the store's plugin `name` in `agent`; why it could not be, masked. Poll this on a
+/// Changes the plugin `name` in `agent`; why it could not be, masked. Poll this on a
 /// Tokio worker, as [`ask_agents`].
 pub(super) async fn change(
     inner: &Inner,
     agent: &Asked,
     name: &str,
-    change: Change,
+    change: Change<'_>,
 ) -> Result<(), String> {
     let (Some(env), Some(driver)) = (&inner.settings.agent_env, &agent.driver) else {
         return Err(agent.view.reason.clone().unwrap_or_default());
@@ -231,6 +237,9 @@ pub(super) async fn change(
         Change::Copy => driver.install_copy(ctx, hub, name).await,
         Change::Set(on) => driver.set_on(ctx, hub, name, on).await,
         Change::Remove => driver.remove(ctx, hub, name).await,
+        Change::RemoveOwn(from) => driver.remove_own(ctx, hub, name, from).await,
+        Change::BackUp(to) => driver.back_up(ctx, name, to).await,
+        Change::PutBack(from) => driver.put_back(ctx, hub, name, from).await,
     };
     changed.map_err(|e| e.message)
 }

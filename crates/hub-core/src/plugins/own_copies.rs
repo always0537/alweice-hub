@@ -73,6 +73,15 @@ pub(super) fn own_copy<'a>(agent: &'a Asked, target: &Target) -> Option<OwnCopy<
     })
 }
 
+/// The copy of the plugin `name` in `agent` that is to go, by what its row says it is `from`.
+pub(super) fn leaving<'a>(agent: &'a Asked, name: &str, from: &str) -> Option<&'a Found> {
+    let is_it = |found: &&Found| {
+        let is_from = from.is_empty() || found.marketplace.as_deref() == Some(from);
+        !found.ours && !found.from_other_hub && found.name == name && is_from
+    };
+    agent.plugins.iter().find(is_it)
+}
+
 /// `move` in a row of the list.
 #[derive(Serialize)]
 pub(super) struct MoveView {

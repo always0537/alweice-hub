@@ -8,6 +8,7 @@
 pub mod address;
 mod agents;
 pub(crate) mod api;
+mod backups;
 mod checks;
 pub(crate) mod folder;
 pub mod git;

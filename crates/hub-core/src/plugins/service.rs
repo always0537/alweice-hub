@@ -26,6 +26,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::address::Address;
+use super::backups::Backups;
 use super::folder::same_name;
 use super::list::{Inspected, PackedIds};
 use super::switch_folders::SwitchFolders;
@@ -646,6 +647,13 @@ impl Inner {
         }
     }
 
+    /// The users' own plugins that the Hub's are taking the place of.
+    pub fn backups(&self) -> Backups {
+        Backups {
+            root: self.root().join("backup"),
+        }
+    }
+
     /// Whether a job started. Only one runs at a time.
     fn start_next(self: &Arc<Self>, held: &mut Held) -> bool {
         let is_running = |job: &Job| matches!(job.state, State::Running { .. });
@@ -739,6 +747,7 @@ impl Inner {
 
     /// Blocks.
     fn clean_up(&self) -> Result<(), String> {
+        self.backups().sweep();
         let rows = self.settings.db.call_blocking(|c| marketplaces::rows(c))?;
         for left in children(&self.work()).unwrap_or_default() {
             // A git that was ended with the core before can still be in it for a moment.

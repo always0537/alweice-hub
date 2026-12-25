@@ -59,8 +59,21 @@ fn rows() {
     };
     assert_eq!(
         all(&conn).unwrap(),
-        [changed.clone(), by_name, moved.clone()]
+        [changed, by_name.clone(), moved.clone()]
     );
+
+    // An update that is to become a move, and a move that is one already.
+    let to_move = |agent: &str, is_on: bool| Pending {
+        own: Some("qa".into()),
+        had_ours: false,
+        ..update(agent, "jira", is_on)
+    };
+    add_move(&conn, &to_move("a", false)).unwrap();
+    assert_eq!(find(&conn, "a", "jira").unwrap(), Some(by_name.clone()));
+    add_move(&conn, &to_move("b", false)).unwrap();
+    let first = to_move("b", true);
+    assert_eq!(find(&conn, "b", "jira").unwrap(), Some(first.clone()));
+    let changed = first;
 
     done(&conn, "a", "JIRA").unwrap();
     assert_eq!(all(&conn).unwrap(), [changed, moved.clone()]);
