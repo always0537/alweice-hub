@@ -789,12 +789,12 @@ fn the_whole_list() {
                   "version": "1.12.1", "skills": 2, "mcpServers": 1, "claudeOnlyText": true,
                   "install": "yes", "extras": [], "installed": false,
                   "update": null, "updateError": null,
-                  "agents": [{ "id": ids[0], "state": "off" }] },
+                  "agents": [{ "id": ids[0], "state": "off", "old": null, "pending": null }] },
                 { "marketplace": id, "name": "far", "description": "Far away",
                   "version": null, "skills": null, "mcpServers": null, "claudeOnlyText": null,
                   "install": "unchecked", "extras": [], "installed": false,
                   "update": null, "updateError": null,
-                  "agents": [{ "id": ids[0], "state": "off" }] },
+                  "agents": [{ "id": ids[0], "state": "off", "old": null, "pending": null }] },
             ],
             "outside": [{ "agent": ids[0], "name": "jenkins", "marketplace": "elsewhere",
                           "version": "1.0.0", "enabled": true }],
@@ -952,7 +952,7 @@ fn why_a_plugin_cannot_be_installed() {
 fn the_state_in_each_agent() {
     let (c, cookie, fake, _) = core_with_agents(&["claude", "codex"]);
     let names = [
-        "on", "off", "both", "out-on", "out-off", "left", "mcp", "plain",
+        "on", "off", "both", "out-on", "out-off", "left", "mcp", "mcp-on", "mcp-off", "plain",
     ];
     let offered: Vec<Value> = names
         .iter()
@@ -970,7 +970,7 @@ fn the_state_in_each_agent() {
     let id = add(&c, &cookie, &repo.url());
     for name in names {
         let mut files = vec![("skills/a/SKILL.md", SKILL)];
-        if name == "mcp" {
+        if name.starts_with("mcp") {
             files.push((".mcp.json", mcp));
         }
         install(&c, &id, &format!("in-{name}"), &files);
@@ -979,6 +979,8 @@ fn the_state_in_each_agent() {
         fake.put("claude", found(name, true, true));
     }
     fake.put("claude", found("in-off", true, false));
+    fake.put("claude", found("in-mcp-on", true, true));
+    fake.put("claude", found("in-mcp-off", true, false));
     // Its own, next to someone else's.
     fake.put("claude", found("in-both", false, true));
     fake.put("claude", found("in-both", true, false));
@@ -1002,6 +1004,8 @@ fn the_state_in_each_agent() {
         ("in-out-off", "outside_off"),
         ("in-plain", "off"),
         ("in-mcp", "off"),
+        ("in-mcp-on", "on"),
+        ("in-mcp-off", "off"),
         // Not installed.
         ("on", "leftover"),
         ("left", "leftover"),
@@ -1031,6 +1035,9 @@ fn the_state_in_each_agent() {
     let listed = list(&c, &cookie);
     for (name, state) in [
         ("in-mcp", "cant_use"),
+        // Also when it is there, on or off.
+        ("in-mcp-on", "cant_use"),
+        ("in-mcp-off", "cant_use"),
         ("mcp", "cant_use"),
         ("far", "cant_use"),
         // What the store holds counts, and it has no server there.

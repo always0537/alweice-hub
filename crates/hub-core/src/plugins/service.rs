@@ -310,6 +310,18 @@ impl Task {
         }
     }
 
+    /// Whether it can bring `plugin` in an agent to what that is to become.
+    pub fn settles(&self, plugin: &str) -> bool {
+        match self {
+            Task::GoOn => true,
+            Task::Update { plugin: of, .. }
+            | Task::Settle { plugin: of, .. }
+            | Task::Switch { plugin: of, .. }
+            | Task::Remove { plugin: of, .. } => same_name(of, plugin),
+            Task::Add(_) | Task::Refresh(_) | Task::Install { .. } => false,
+        }
+    }
+
     /// What a job does first.
     fn first_step(&self) -> &'static str {
         match self {
@@ -402,6 +414,12 @@ impl Held {
         let is_same = |job: &&Job| job.task.has_target_of(task) && !job.is_over();
         let last = self.jobs.iter().rfind(is_same)?;
         (last.task.kind() == task.kind()).then(|| last.id.clone())
+    }
+
+    /// What waits or runs.
+    pub fn unfinished_tasks(&self) -> Vec<Task> {
+        let unfinished = self.jobs.iter().filter(|job| !job.is_over());
+        unfinished.map(|job| job.task.clone()).collect()
     }
 
     /// Drops what failed before `task`, which is about the same or about the same plugin.

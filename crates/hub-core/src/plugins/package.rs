@@ -431,6 +431,11 @@ fn no_version(commit: &str) -> String {
     format!("0.0.0-g{}", commit.chars().take(7).collect::<String>())
 }
 
+/// Whether `version` is a [`no_version`] one.
+pub(super) fn is_no_version(version: &str) -> bool {
+    version.starts_with("0.0.0-g")
+}
+
 /// The files to pack: each one's place in the packed plugin and where it is now.
 fn plan(
     folder: &Folder,

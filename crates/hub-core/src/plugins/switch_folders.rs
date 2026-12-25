@@ -51,6 +51,12 @@ impl SwitchFolders {
             && fs::read(&file).is_ok_and(|bytes| bytes == text.as_bytes())
     }
 
+    /// Whether the folder that turns `name` on is there, but not from the packing the store holds
+    /// now. A missing one is made when it is needed.
+    pub fn has_old_on(&self, name: &str) -> bool {
+        fs::symlink_metadata(self.on(name)).is_ok() && !self.is_current(name)
+    }
+
     pub fn make(&self, name: &str, driver: &dyn PluginDriver) -> Result<(), String> {
         let on = self.make_on(name, driver);
         self.make_off(name).and(on)
