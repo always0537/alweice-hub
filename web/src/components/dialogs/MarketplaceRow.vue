@@ -1,7 +1,9 @@
 <script setup lang="ts">
-// A marketplace: Refresh downloads it again, Remove asks first, in the row.
+// A marketplace: when it was last checked for newer plugins, Refresh, which downloads it again,
+// and Remove, which asks first, in the row.
 import { computed, ref, useTemplateRef } from 'vue'
 import { useKeptFocus } from '../../keptFocus'
+import { useNow } from '../../now'
 import {
   failureText,
   isUnfinished,
@@ -12,6 +14,7 @@ import {
 } from '../../pluginView'
 import { type Marketplace, refreshMarketplace, removeMarketplace } from '../../plugins'
 import { texts } from '../../texts'
+import { ago } from '../../time'
 import Btn from '../ui/Btn.vue'
 import PluginFailure from './PluginFailure.vue'
 
@@ -22,6 +25,16 @@ const { marketplace, context } = defineProps<{
 
 const rowEl = useTemplateRef<HTMLElement>('row')
 useKeptFocus(rowEl)
+
+const now = useNow(30_000)
+const check = computed(() =>
+  context.followed.state.checks.find((check) => check.marketplace === marketplace.id),
+)
+const checked = computed(() =>
+  check.value?.checking
+    ? texts.checkingForUpdates
+    : texts.checkedForUpdates(ago(Date.parse(marketplace.refreshedAt) / 1000, now.value)),
+)
 
 const job = computed(() =>
   context.followed.state.jobs
@@ -79,6 +92,9 @@ async function remove() {
         <p class="text-xs break-all text-muted" data-test="marketplace-address">
           {{ marketplace.url }}
         </p>
+        <p v-if="context.hasUpdates" class="text-xs text-muted" data-test="marketplace-checked">
+          {{ checked }}
+        </p>
       </div>
       <div v-if="!asking" class="flex flex-wrap gap-1.5">
         <Btn
@@ -101,6 +117,13 @@ async function remove() {
       data-test="marketplace-error"
     >
       {{ marketplace.error }}
+    </p>
+    <p
+      v-if="check?.error"
+      class="text-xs break-words whitespace-pre-line text-error"
+      data-test="marketplace-check-error"
+    >
+      {{ texts.couldntCheckForUpdates(check.error) }}
     </p>
     <PluginFailure
       v-if="refreshFailure"

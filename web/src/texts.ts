@@ -153,7 +153,48 @@ export const texts = {
   marketplacePlaceholder: 'owner/repo or Git address',
   pluginsTrust: 'Only install plugins you trust. They can run programs on this machine.',
   pluginsWhen:
-    'Changes apply to conversations you start or resume after this. Running ones may lose a plugin you turn off.',
+    'Changes apply to conversations you start or resume after this. Running ones may change or lose a plugin you update or turn off.',
+  // Newer versions of the plugins, and the user's own copies (PRD-55).
+  pluginsNeedNewerHub: (machine: string) =>
+    `Update the Hub on ${machine} in Machines to update or move plugins.`,
+  checkingForUpdates: 'Checking for updates…',
+  /** `when`: how long ago. */
+  checkedForUpdates: (when: string) => `Checked ${when}`,
+  couldntCheckForUpdates: (why: string) => `Couldn't check for updates: ${why}`,
+  updateAvailable: 'Update available',
+  updateAvailableFromTo: (from: string, to: string) => `Update available: ${from} → ${to}`,
+  updatePlugin: 'Update',
+  updateAllPlugins: (n: number) => `Update all (${n})`,
+  newerAddsMcpServers: (n: number) =>
+    `The new version adds ${counted(n, 'MCP server', 'MCP servers')}.`,
+  pluginInUse: 'Some of its files are in use. End the conversations that use it, then try again.',
+  couldntUpdatePlugin: (why: string) => `Couldn't update it: ${why}`,
+  // An agent that has not got what the Hub has.
+  stillOnVersion: (version: string) => `Still on ${version}`,
+  stillHasEarlier: 'Still has the earlier content',
+  ownCopyLeft: 'Your own copy is still installed.',
+  // Moving the user's own copy to the Hub.
+  moveToHub: 'Move to Hub',
+  movePluginConfirm: (name: string) => `Move "${name}" to the Hub?`,
+  movePlugin: 'Move',
+  movesTo: (agent: string, version: string) => `${agent}: ${version}`,
+  movesFromTo: (agent: string, from: string, to: string) => `${agent}: ${from} → ${to}`,
+  staysAsItIs: (agent: string, why: string) => `${agent}: stays as it is. ${why}`,
+  movePluginExplained:
+    'The Hub installs its own copy, then removes yours. Settings a project has for your copy stop working. Copies installed for one project only are not moved.',
+  savedDataStays:
+    "Data your copy saved stays on disk, but the Hub's copy starts without it.",
+  unknownSource: (agent: string) => `${agent} doesn't say where its copy came from.`,
+  otherCopyStays: (marketplace: string) => `Your copy from ${marketplace} stays.`,
+  moveNotChecked:
+    "Not checked yet. The Hub downloads and checks it first, and moves nothing if it can't be installed.",
+  couldntMovePlugin: (agent: string, why: string) => `Couldn't move it in ${agent}: ${why}`,
+  // Why a copy cannot be moved.
+  installedFrom: (marketplace: string) => `Installed from ${marketplace}.`,
+  installedFromElsewhere: (marketplace: string) =>
+    `Installed from ${marketplace}. Add that marketplace here to move it.`,
+  installedFromUnknown: 'Add the marketplace it came from to move it.',
+  installedByOtherHub: 'Installed by another Alweice Hub.',
   /** Where the machine's Hub knows about projects (PRD-54). */
   pluginsPerProject: 'A project can have its own setting: type /plugins in a conversation.',
   pluginSkills: (n: number) => counted(n, 'skill', 'skills'),
@@ -164,20 +205,22 @@ export const texts = {
   /** Under a long description. */
   showMore: 'Show more',
   showLess: 'Show less',
-  // Why a plugin cannot be installed.
   pluginNotChecked: 'Not checked yet',
+  cantInstallPlugin: (why: string) => `Can't install: ${why}`,
+  cantInstallNewer: (why: string) => `A newer version can't be installed: ${why}`,
+  // Why a plugin cannot be installed, for the two above.
   /** `extras`: what else is in it, in the core's words. */
   pluginExtras: (extras: string[]) => {
     const others = extras.filter((extra) => extra !== 'shared files')
     return others.length === 0
-      ? "Can't install: its skills share files outside their folders."
-      : `Can't install: it also has ${inWords(others)}.`
+      ? 'its skills share files outside their folders.'
+      : `it also has ${inWords(others)}.`
   },
-  pluginNeedsSettings: "Can't install: it needs settings.",
-  pluginNeedsPlugins: "Can't install: it needs other plugins.",
-  pluginEmpty: "Can't install: it has no skills or MCP servers.",
-  pluginSource: "Can't install: this source type isn't supported.",
-  pluginUnreadable: "Can't install: couldn't read this plugin.",
+  pluginNeedsSettings: 'it needs settings.',
+  pluginNeedsPlugins: 'it needs other plugins.',
+  pluginEmpty: 'it has no skills or MCP servers.',
+  pluginSource: "this source type isn't supported.",
+  pluginUnreadable: "couldn't read this plugin.",
   pluginSameName: (name: string) => `Another plugin named "${name}" is installed.`,
   pluginsNeedAgent: 'Add an agent in Agent settings first.',
   pluginOutsideEverywhere: 'Already installed outside the Hub in every agent.',
@@ -193,6 +236,8 @@ export const texts = {
     waiting: 'Waiting…',
     downloading: 'Downloading…',
     installing: 'Installing…',
+    updating: 'Updating…',
+    moving: 'Moving…',
     removing: 'Removing…',
   },
   pluginDownloadFailed: (machine: string) =>

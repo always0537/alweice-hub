@@ -153,14 +153,18 @@ impl NotedGit {
         let at = |name: &str| dir.join(name).display().to_string();
         let (runs, hold, go, git) = (at("runs"), at("hold"), at("go"), git());
         let git = git.display();
+        // Whether a run waits is settled before it is in `runs`: a test that sees it there may
+        // take `hold` away at once.
         #[cfg(windows)]
         let (name, script) = (
             "git.cmd",
             format!(
-                "@echo off\r\necho %* >> \"{runs}\"\r\n\
-                 if not exist \"{hold}\" goto run\r\n\
+                "@echo off\r\nset held=\r\n\
+                 if not exist \"{hold}\" goto note\r\n\
                  set /p what=<\"{hold}\"\r\n\
-                 echo %* | findstr /l /c:\"%what%\" >nul || goto run\r\n\
+                 echo %* | findstr /l /c:\"%what%\" >nul && set held=1\r\n\
+                 :note\r\necho %* >> \"{runs}\"\r\n\
+                 if not defined held goto run\r\n\
                  :wait\r\nif exist \"{go}\" goto run\r\n\
                  ping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n\
                  :run\r\n\"{git}\" %*\r\nexit /b %errorlevel%\r\n"
@@ -170,9 +174,11 @@ impl NotedGit {
         let (name, script) = (
             "git",
             format!(
-                "#!/bin/sh\necho \"$*\" >> '{runs}'\n\
+                "#!/bin/sh\nheld=\n\
                  if [ -e '{hold}' ] && echo \"$*\" | grep -qF -e \"$(cat '{hold}')\"; then\n\
-                 while [ ! -e '{go}' ]; do sleep 0.1; done\nfi\nexec '{git}' \"$@\"\n"
+                 held=1\nfi\necho \"$*\" >> '{runs}'\n\
+                 while [ -n \"$held\" ] && [ ! -e '{go}' ]; do sleep 0.1; done\n\
+                 exec '{git}' \"$@\"\n"
             ),
         );
         let path = dir.join(name);
