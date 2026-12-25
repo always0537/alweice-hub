@@ -179,6 +179,14 @@ pub(super) async fn reading<T: Send + 'static>(
         .unwrap_or_else(|e| Err(PluginError::new(&e.to_string())))
 }
 
+/// What the marketplace of every Hub is called, before the part that tells Hubs apart.
+const HUB_MARKET: &str = "alweice-hub-";
+
+/// Whether `marketplace` is that of a Hub other than the one whose is `market`.
+pub(super) fn is_other_hubs(marketplace: Option<&str>, market: &str) -> bool {
+    marketplace.is_some_and(|m| m != market && m.starts_with(HUB_MARKET))
+}
+
 /// The id the Hub's plugin `name` has in an agent that tells plugins apart by marketplace.
 pub(super) fn plugin_id(at: At<'_>, name: &str) -> String {
     format!("{name}@{}", at.hub.market)

@@ -14,7 +14,9 @@ use tokio::process::Command;
 
 use super::{Claude, set_account};
 use crate::AgentKind;
-use crate::adapters::plugins::{At, Driver, PluginCli, Ran, listed, plugin_id, run_cli, split_id};
+use crate::adapters::plugins::{
+    At, Driver, PluginCli, Ran, is_other_hubs, listed, plugin_id, run_cli, split_id,
+};
 use crate::plugins::{Found, PluginError};
 use crate::quota::mask;
 
@@ -50,6 +52,9 @@ fn found(listed: Listed, market: &str) -> Option<Found> {
     Some(Found {
         name,
         ours: marketplace.as_deref() == Some(market),
+        from_other_hub: is_other_hubs(marketplace.as_deref(), market),
+        // Claude loads the plugin from the store itself.
+        packed: None,
         marketplace,
         version: listed.folder_version.or(listed.version),
         enabled: listed.enabled,

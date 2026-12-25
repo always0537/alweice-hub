@@ -169,6 +169,8 @@ async fn lists_what_is_installed() {
         version: Some("1.0.0".into()),
         enabled,
         ours,
+        from_other_hub: false,
+        packed: None,
         error: None,
     };
     assert_eq!(rig.list().await.unwrap(), [found("demo", true, false)]);
@@ -188,18 +190,46 @@ async fn lists_what_is_installed() {
         plugin("neighbour", Some("01JANOTHERHUB"), true),
         bare,
     ])]);
+    let marker = |name: &str| Marker::read(&installed(&rig, name));
+    assert_eq!(marker("demo").unwrap().hub, HUB_ID);
+    assert_eq!(marker("neighbour").unwrap().hub, "01JANOTHERHUB");
     assert_eq!(
         rig.list().await.unwrap(),
         [
-            found("demo", true, true),
-            found("off", false, true),
-            found("neighbour", true, false),
+            Found {
+                packed: marker("demo"),
+                ..found("demo", true, true)
+            },
+            Found {
+                packed: marker("off"),
+                ..found("off", false, true)
+            },
+            Found {
+                from_other_hub: true,
+                packed: marker("neighbour"),
+                ..found("neighbour", true, false)
+            },
             Found {
                 version: None,
                 ..found("bare", true, false)
             },
         ]
     );
+}
+
+#[tokio::test]
+async fn knows_another_hubs_plugins() {
+    for (hub, flags) in [
+        (Some(HUB_ID), (true, false)),
+        (Some("01JANOTHERHUB"), (false, true)),
+        (None, (false, false)),
+    ] {
+        let rig = Rig::new(&Agy);
+        write_plugin(&installed(&rig, "demo"), hub, "");
+        rig.cli(&[list(&[demo(&rig, true)])]);
+        let found = rig.list().await.unwrap();
+        assert_eq!((found[0].ours, found[0].from_other_hub), flags, "{hub:?}");
+    }
 }
 
 #[tokio::test]

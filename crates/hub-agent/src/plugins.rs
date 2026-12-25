@@ -43,6 +43,11 @@ pub struct Found {
     pub enabled: bool,
     /// Whether this Hub installed it.
     pub ours: bool,
+    /// Whether another Hub installed it. Never so when `ours`.
+    pub from_other_hub: bool,
+    /// The marker in the copy the agent keeps, which says which packing the copy is. `None` when
+    /// there is none to read, and for an agent that keeps no copy.
+    pub packed: Option<Marker>,
     /// What the agent says is wrong with this plugin, on one line.
     pub error: Option<String>,
 }

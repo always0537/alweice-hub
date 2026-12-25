@@ -75,13 +75,16 @@ impl PluginCli for AgyPlugins {
         let (id, market) = (at.hub.id.to_string(), at.hub.market.to_string());
         reading(move || {
             let found = all.into_iter().map(|plugin| {
-                let ours = Marker::read(&plugin.path).is_some_and(|marker| marker.hub == id);
+                let packed = Marker::read(&plugin.path);
+                let ours = packed.as_ref().is_some_and(|marker| marker.hub == id);
                 Found {
                     name: plugin.name,
                     marketplace: ours.then(|| market.clone()),
                     version: plugin.version,
                     enabled: plugin.enabled,
                     ours,
+                    from_other_hub: packed.is_some() && !ours,
+                    packed,
                     error: None,
                 }
             });

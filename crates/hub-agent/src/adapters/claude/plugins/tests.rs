@@ -146,6 +146,8 @@ async fn lists_what_is_installed() {
         version: Some("1.0.0".into()),
         enabled: true,
         ours: true,
+        from_other_hub: false,
+        packed: None,
         error: None,
     };
     list(sample("list"));
@@ -168,6 +170,8 @@ async fn lists_what_is_installed() {
         version: version.map(str::to_string),
         enabled,
         ours: false,
+        from_other_hub: false,
+        packed: None,
         error: None,
     };
     assert_eq!(
@@ -182,6 +186,20 @@ async fn lists_what_is_installed() {
             team("bare", None, false),
         ]
     );
+}
+
+#[tokio::test]
+async fn knows_another_hubs_plugins() {
+    let rig = Rig::new(&Claude);
+    let all = [MARKET, "alweice-hub-ffffff", "team"]
+        .map(|market| json!({"id": format!("demo@{market}"), "scope": "user", "enabled": true}));
+    rig.cli(&[StateRule {
+        stdout: json!(all).to_string(),
+        ..StateRule::args(&["plugin", "list", "--json"])
+    }]);
+    let found = rig.list().await.unwrap();
+    let flags: Vec<_> = found.iter().map(|p| (p.ours, p.from_other_hub)).collect();
+    assert_eq!(flags, [(true, false), (false, true), (false, false)]);
 }
 
 #[tokio::test]

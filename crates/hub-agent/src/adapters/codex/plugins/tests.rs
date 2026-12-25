@@ -9,8 +9,9 @@ use hub_platform::testing::{Change, StateRule};
 
 use super::*;
 use crate::adapters::plugins::testing::{
-    DEMO, MARKET, Rig, assert_same_folder, check_limits, fixture, runs,
+    DEMO, HUB_ID, MARKET, Rig, assert_same_folder, check_limits, fixture, runs,
 };
+use crate::plugins::MARKER_FILE;
 
 const ADD_STORE: &str = "plugin marketplace add <store> --json";
 const REMOVE_STORE: &str = "plugin marketplace remove alweice-hub-a1b2c3 --json";
@@ -42,6 +43,33 @@ fn folder(rig: &Rig) -> PathBuf {
 
 fn copies(rig: &Rig) -> PathBuf {
     folder(rig).join("plugins/cache").join(MARKET).join("demo")
+}
+
+/// Makes the folder `copy` an hour older than one made now.
+fn make_older(copy: &Path) {
+    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+    let ms = hour_ago.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+    hub_platform::set_modified(copy, ms.as_millis() as i64).unwrap();
+}
+
+/// Puts the marker of a packing of `commit` into the plugin folder `dir`.
+fn write_marker(dir: &Path, commit: &str) {
+    let marker = json!({
+        "plugin": "demo",
+        "marketplace": "01JMARKET",
+        "marketplaceName": "qa",
+        "commit": commit,
+        "packedAt": "2026-12-24T16:18:28Z",
+        "hub": HUB_ID,
+    });
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join(MARKER_FILE), marker.to_string()).unwrap();
+}
+
+/// The Hub's `demo` as it is listed.
+async fn listed_demo(rig: &Rig) -> Found {
+    let found = rig.list().await.unwrap();
+    found.into_iter().find(|p| p.ours).unwrap()
 }
 
 fn write_config(rig: &Rig, text: &str) {
@@ -148,9 +176,7 @@ async fn lists_what_is_installed() {
     std::fs::create_dir_all(&old).unwrap();
     std::fs::create_dir_all(&new).unwrap();
     std::fs::write(copies(&rig).join("a-file"), "").unwrap();
-    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
-    let ms = hour_ago.duration_since(SystemTime::UNIX_EPOCH).unwrap();
-    hub_platform::set_modified(&old, ms.as_millis() as i64).unwrap();
+    make_older(&old);
     assert_eq!(
         rig.list().await.unwrap(),
         [
@@ -160,6 +186,8 @@ async fn lists_what_is_installed() {
                 version: Some("10.0.0".into()),
                 enabled: true,
                 ours: true,
+                from_other_hub: false,
+                packed: None,
                 error: None,
             },
             Found {
@@ -168,8 +196,68 @@ async fn lists_what_is_installed() {
                 version: None,
                 enabled: false,
                 ours: false,
+                from_other_hub: false,
+                packed: None,
                 error: None,
             },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn reads_the_marker_of_the_copy() {
+    let rig = Rig::new(&Codex);
+    write_config(&rig, &config(Some(true), ""));
+    assert_eq!(listed_demo(&rig).await.packed, None);
+
+    let (old, new) = (copies(&rig).join("2.0.0"), copies(&rig).join("1.0.0"));
+    write_marker(&old, "0a1b2c3");
+    write_marker(&new, "4d5e6f7");
+    make_older(&old);
+    let demo = listed_demo(&rig).await;
+    assert_eq!(demo.version.as_deref(), Some("1.0.0"));
+    let packed = demo.packed.unwrap();
+    assert_eq!((&*packed.commit, &*packed.hub), ("4d5e6f7", HUB_ID));
+
+    // Never the marker of a copy other than the one the version is of.
+    std::fs::write(new.join(MARKER_FILE), "{").unwrap();
+    assert_eq!(listed_demo(&rig).await.packed, None);
+    std::fs::remove_file(new.join(MARKER_FILE)).unwrap();
+    make_older(&old);
+    let demo = listed_demo(&rig).await;
+    assert_eq!(
+        (demo.version.as_deref(), demo.packed),
+        (Some("1.0.0"), None)
+    );
+}
+
+#[tokio::test]
+async fn a_version_the_hub_made_up() {
+    for (folder, version) in [("0.0.0-g2de0088", None), ("0.0.0", Some("0.0.0"))] {
+        let rig = Rig::new(&Codex);
+        write_config(&rig, &config(Some(true), ""));
+        std::fs::create_dir_all(copies(&rig).join(folder)).unwrap();
+        assert_eq!(listed_demo(&rig).await.version.as_deref(), version);
+    }
+}
+
+#[tokio::test]
+async fn knows_another_hubs_plugins() {
+    let rig = Rig::new(&Codex);
+    let rest = "\n[plugins.\"demo@alweice-hub-ffffff\"]\n\n[plugins.\"demo@team\"]\n";
+    write_config(&rig, &config(Some(true), rest));
+    let found = rig.list().await.unwrap();
+    let mut flags: Vec<_> = found
+        .iter()
+        .map(|p| (p.marketplace.as_deref().unwrap(), p.ours, p.from_other_hub))
+        .collect();
+    flags.sort_unstable();
+    assert_eq!(
+        flags,
+        [
+            (MARKET, true, false),
+            ("alweice-hub-ffffff", false, true),
+            ("team", false, false),
         ]
     );
 }

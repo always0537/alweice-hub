@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -14,10 +14,10 @@ use tokio::process::Command;
 use super::server::{ShortLived, set_account};
 use super::{CONFIG_FILE, Codex};
 use crate::adapters::plugins::{
-    At, Driver, PluginCli, Ran, known_to_load, make_work_folder, plugin_id, reading, run_cli,
-    split_id,
+    At, Driver, PluginCli, Ran, is_other_hubs, known_to_load, make_work_folder, plugin_id, reading,
+    run_cli, split_id,
 };
-use crate::plugins::{Found, PluginError};
+use crate::plugins::{Found, Marker, PluginError};
 use crate::session::DriverError;
 use crate::{AgentKind, cli_not_found_hint, dir_path};
 
@@ -31,6 +31,9 @@ pub(super) struct CodexPlugins;
 /// What Codex says when it knows the marketplace from another folder. The only text of a CLI
 /// that is looked at: nothing else tells this failure from others.
 const OTHER_SOURCE: &str = "different source";
+
+/// How a version starts that the Hub made up, from the commit, for a plugin that names none.
+const MADE_UP: &str = "0.0.0-g";
 
 /// The plugins in the account folder `dir`. A `config.toml` that cannot be read is an error, so
 /// that the user learns why nothing is listed; a missing one is an account without plugins.
@@ -48,14 +51,16 @@ fn installed(dir: &Path, market: &str) -> Result<Vec<Found>, PluginError> {
     };
     let found = plugins.iter().map(|(id, settings)| {
         let (name, marketplace) = split_id(id);
-        let version = marketplace
+        let copy = marketplace
             .as_deref()
-            .and_then(|marketplace| version(dir, marketplace, &name));
+            .and_then(|marketplace| copy(dir, marketplace, &name));
         Found {
             name,
             ours: marketplace.as_deref() == Some(market),
+            from_other_hub: is_other_hubs(marketplace.as_deref(), market),
+            packed: copy.as_deref().and_then(Marker::read),
             marketplace,
-            version,
+            version: copy.as_deref().and_then(version),
             enabled: settings
                 .get("enabled")
                 .and_then(toml::Value::as_bool)
@@ -66,19 +71,25 @@ fn installed(dir: &Path, market: &str) -> Result<Vec<Found>, PluginError> {
     Ok(found.collect())
 }
 
-/// The version of the copy Codex keeps: the name of its folder, the last changed one when there
-/// are several.
-fn version(dir: &Path, marketplace: &str, name: &str) -> Option<String> {
+/// The copy Codex keeps of a plugin, in a folder named after its version. An update while the
+/// plugin is in use leaves the old one there for a while: the last changed one counts.
+fn copy(dir: &Path, marketplace: &str, name: &str) -> Option<PathBuf> {
     let copies = dir.join("plugins/cache").join(marketplace).join(name);
     std::fs::read_dir(copies)
         .ok()?
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let meta = entry.metadata().ok().filter(|meta| meta.is_dir())?;
-            Some((meta.modified().ok()?, entry.file_name()))
+            Some((meta.modified().ok()?, entry.path()))
         })
         .max()
-        .map(|(_, version)| version.to_string_lossy().into_owned())
+        .map(|(_, copy)| copy)
+}
+
+/// The version of the plugin in the folder `copy`; `None` for one the Hub made up.
+fn version(copy: &Path) -> Option<String> {
+    let version = copy.file_name()?.to_string_lossy();
+    (!version.starts_with(MADE_UP)).then(|| version.into_owned())
 }
 
 fn driver_error(error: DriverError) -> PluginError {
