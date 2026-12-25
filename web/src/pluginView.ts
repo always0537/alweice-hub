@@ -253,7 +253,7 @@ export function failureText(
   }
 }
 
-/** `failureText` of an update. */
+/** An internal error's message does not say what failed: the row has more buttons than Update. */
 export const updateFailureText = (error: { code: string; message: string }, machineName: string) =>
   error.code === 'INTERNAL'
     ? { text: texts.couldntUpdatePlugin(error.message), detail: null }
