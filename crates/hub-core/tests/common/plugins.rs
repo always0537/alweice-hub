@@ -272,6 +272,10 @@ struct Fakes {
     /// The kind, and the MCP server it does not load.
     unusable: HashSet<(String, String)>,
     with_folders: HashSet<String>,
+    /// Those that go by the name of a plugin alone.
+    by_name: HashSet<String>,
+    /// The kind, the plugin and its marketplace.
+    with_data: HashSet<(String, String, String)>,
     /// The `final_dir` of every `convert`.
     converted: Vec<PathBuf>,
     /// By kind, what a project's own files turn off.
@@ -352,6 +356,18 @@ impl FakePlugins {
         self.with(|f| f.without_off.insert(kind.into()));
     }
 
+    /// [`FakePlugins::have_no_off`], and there is one plugin of a name, as in agy.
+    pub fn have_one_per_name(&self, kind: &str) {
+        self.have_no_off(kind);
+        self.with(|f| f.by_name.insert(kind.into()));
+    }
+
+    /// The plugin `name` from `marketplace` has saved data in `kind`.
+    pub fn save_data(&self, kind: &str, name: &str, marketplace: &str) {
+        let data = (kind.into(), name.into(), marketplace.into());
+        self.with(|f| f.with_data.insert(data));
+    }
+
     /// From now on every call of `method` of `kind` waits for a permit of the semaphore.
     /// `install_copy` and `set_on` wait and fail once they have worked too, as `install_copy
     /// done` and `set_on done`.
@@ -423,6 +439,15 @@ impl FakeDriver {
 
     fn is_in(&self, kinds: impl FnOnce(&Fakes) -> &HashSet<String>) -> bool {
         self.fakes.with(|f| kinds(f).contains(&self.kind))
+    }
+
+    /// Refuses when the only plugin called `name` there can be is someone else's.
+    fn refuse_other(&self, name: &str) -> Result<(), PluginError> {
+        let is_other = |p: &Found| p.name == name && !p.ours;
+        if self.one_per_name() && self.change(|plugins| plugins.iter().any(is_other)) {
+            return Err(PluginError::new("from another source"));
+        }
+        Ok(())
     }
 
     /// The marker a copy of what the store holds has.
@@ -515,6 +540,15 @@ impl PluginDriver for FakeDriver {
         self.is_in(|f| &f.keeping)
     }
 
+    fn one_per_name(&self) -> bool {
+        self.is_in(|f| &f.by_name)
+    }
+
+    fn has_saved_data(&self, _ctx: AgentCtx<'_>, name: &str, marketplace: &str) -> bool {
+        let data = (self.kind.clone(), name.into(), marketplace.into());
+        self.fakes.with(|f| f.with_data.contains(&data))
+    }
+
     fn install_copy<'a>(
         &'a self,
         _ctx: AgentCtx<'a>,
@@ -528,10 +562,12 @@ impl PluginDriver for FakeDriver {
             let in_store = in_store.ok_or_else(|| PluginError::new("not in the store"))?;
             let packed = self.packed(hub, name);
             let turns_on = self.is_in(|f| &f.turned_on);
+            let by_name = self.one_per_name();
             self.change(|plugins| {
-                let was_on = plugins.iter().find(|p| p.name == name && p.ours);
+                let is_replaced = |p: &Found| p.name == name && (p.ours || by_name);
+                let was_on = plugins.iter().find(|p| is_replaced(p));
                 let enabled = turns_on || was_on.is_none_or(|plugin| plugin.enabled);
-                plugins.retain(|p| p.name != name || !p.ours);
+                plugins.retain(|p| !is_replaced(p));
                 plugins.push(Found {
                     marketplace: Some(hub.market.to_string()),
                     version: in_store.version,
@@ -552,6 +588,7 @@ impl PluginDriver for FakeDriver {
     ) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(async move {
             self.call("set_on", &format!("{name} {on}")).await?;
+            self.refuse_other(name)?;
             if on {
                 self.change(|plugins| {
                     let own = plugins.iter_mut().find(|p| p.name == name && p.ours);
@@ -574,6 +611,7 @@ impl PluginDriver for FakeDriver {
     ) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(async move {
             self.call("turn_off", name).await?;
+            self.refuse_other(name)?;
             self.turn_off_own(name);
             Ok(())
         })
@@ -587,6 +625,7 @@ impl PluginDriver for FakeDriver {
     ) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(async move {
             self.call("remove", name).await?;
+            self.refuse_other(name)?;
             self.change(|plugins| plugins.retain(|p| p.name != name || !p.ours));
             Ok(())
         })
@@ -630,6 +669,16 @@ pub fn found(name: &str, ours: bool, enabled: bool) -> Found {
         from_other_hub: false,
         packed: None,
         error: None,
+    }
+}
+
+/// A plugin of the user's own from `marketplace`, which an agent that goes by name alone does not
+/// say.
+pub fn own(name: &str, marketplace: Option<&str>, version: &str, enabled: bool) -> Found {
+    Found {
+        marketplace: marketplace.map(str::to_string),
+        version: Some(version.to_string()),
+        ..found(name, false, enabled)
     }
 }
 

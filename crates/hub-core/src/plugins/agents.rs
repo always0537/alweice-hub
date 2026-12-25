@@ -1,7 +1,7 @@
 //! The registered agents: asking each for its plugins, and changing them, through the driver of
 //! its kind.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -153,6 +153,46 @@ async fn ask(inner: &Arc<Inner>, agents: &mut [Asked]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What the plugin `plugin` from `marketplace` saved in an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct SavedData {
+    /// The agent's id.
+    pub agent: String,
+    pub plugin: String,
+    pub marketplace: String,
+}
+
+/// Which of `asked` the accounts of `agents` have.
+pub(super) async fn saved_data(
+    inner: &Inner,
+    agents: &[Asked],
+    asked: Vec<SavedData>,
+) -> Result<HashSet<SavedData>, String> {
+    let env = inner.settings.agent_env.clone();
+    let Some(env) = env.filter(|_| !asked.is_empty()) else {
+        return Ok(HashSet::new());
+    };
+    let known = agents.iter().filter_map(|agent| {
+        let driver = agent.driver.clone()?;
+        Some((agent.record.clone(), driver))
+    });
+    let known: Vec<(Record, Driver)> = known.collect();
+    tokio::task::spawn_blocking(move || {
+        let is_there = |data: &SavedData| {
+            let mut known = known.iter();
+            let of = known.find(|(record, _)| record.id == data.agent);
+            of.is_some_and(|(record, driver)| {
+                let ctx = ctx(&env, record);
+                let driver = driver.get();
+                driver.has_saved_data(ctx, &data.plugin, &data.marketplace)
+            })
+        };
+        asked.into_iter().filter(is_there).collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// What is done with a plugin in an agent.

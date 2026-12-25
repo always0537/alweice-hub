@@ -15,11 +15,12 @@ use common::machines::{browser, connect_route, route_to, with_token};
 use common::plugins::{
     CHECK, INSTALLED, JOBS, LIST, MARKETPLACES, Repo, SKILL, VIA, add, agent, assert_error, core,
     core_with, core_with_agents, core_with_waiting_git, ended, events, file_url, found, gate,
-    install, job, jobs, list, marketplaces, names_in, open, plugins_dir, post_marketplace, refresh,
-    row, sent, started, states, store, waiting_git,
+    install, job, jobs, list, marketplaces, names_in, open, own, plugins_dir, post_marketplace,
+    refresh, row, sent, started, states, store, waiting_git,
 };
 use common::remote::ok_remote;
 use common::{JSON, Resp, TestCore, files_under, next, sign_in};
+use hub_agent::plugins::Found;
 use hub_core::machines::{Reason, Route};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
@@ -788,15 +789,15 @@ fn the_whole_list() {
                 { "marketplace": id, "name": "jira", "description": "Look at Jira",
                   "version": "1.12.1", "skills": 2, "mcpServers": 1, "claudeOnlyText": true,
                   "install": "yes", "extras": [], "installed": false,
-                  "update": null, "updateError": null,
+                  "update": null, "updateError": null, "move": null,
                   "agents": [{ "id": ids[0], "state": "off", "old": null, "pending": null }] },
                 { "marketplace": id, "name": "far", "description": "Far away",
                   "version": null, "skills": null, "mcpServers": null, "claudeOnlyText": null,
                   "install": "unchecked", "extras": [], "installed": false,
-                  "update": null, "updateError": null,
+                  "update": null, "updateError": null, "move": null,
                   "agents": [{ "id": ids[0], "state": "off", "old": null, "pending": null }] },
             ],
-            "outside": [{ "agent": ids[0], "name": "jenkins", "marketplace": "elsewhere",
+            "outside": [{ "agent": ids[0], "kind": "own", "name": "jenkins", "marketplace": "elsewhere",
                           "version": "1.0.0", "enabled": true }],
             "jobs": [failed],
             "checks": [],
@@ -938,7 +939,7 @@ fn why_a_plugin_cannot_be_installed() {
             "marketplace": id, "name": "far", "description": "Far", "version": "1.0.0",
             "skills": 3, "mcpServers": 2, "claudeOnlyText": true, "install": "yes",
             "extras": [], "installed": false, "update": null, "updateError": null,
-            "agents": [],
+            "move": null, "agents": [],
         })
     );
     result["extras"] = json!(["agents"]);
@@ -1217,24 +1218,30 @@ fn installed_outside_the_hub() {
     fake.put("claude", found("jenkins", true, false));
     fake.put("codex", found("jira", false, false));
     fake.put("codex", found("another", false, true));
+    let other_hub = Found {
+        from_other_hub: true,
+        ..own("slack", Some("alweice-hub-zq81"), "1.0.0", true)
+    };
+    fake.put("codex", other_hub);
 
     let listed = list(&c, &cookie);
-    let outside = |agent: usize, name: &str, marketplace: &str, enabled: bool| {
-        json!({ "agent": ids[agent], "name": name, "marketplace": marketplace,
+    let outside = |agent: usize, kind: &str, name: &str, marketplace: &str, enabled: bool| {
+        json!({ "agent": ids[agent], "kind": kind, "name": name, "marketplace": marketplace,
                 "version": "1.0.0", "enabled": enabled })
     };
     assert_eq!(
         listed["outside"],
         json!([
-            outside(0, "jenkins", "alweice-hub-test", false),
-            outside(0, "jira", "elsewhere", true),
-            outside(1, "another", "elsewhere", true),
-            outside(1, "jira", "elsewhere", false),
+            outside(0, "leftover", "jenkins", "alweice-hub-test", false),
+            outside(0, "own", "jira", "elsewhere", true),
+            outside(1, "own", "another", "elsewhere", true),
+            outside(1, "own", "jira", "elsewhere", false),
+            outside(1, "other_hub", "slack", "alweice-hub-zq81", true),
         ])
     );
     assert_eq!(states(&listed, "jira"), ["outside_on", "outside_off"]);
     assert_eq!(states(&listed, "jenkins"), ["leftover", "off"]);
-    assert_eq!(states(&listed, "slack"), ["on", "off"]);
+    assert_eq!(states(&listed, "slack"), ["on", "outside_on"]);
 }
 
 #[test]
