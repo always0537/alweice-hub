@@ -6,13 +6,14 @@ use crate::AgentEnv;
 #[test]
 fn the_marker_reads_back() {
     let dir = tempfile::tempdir().unwrap();
-    let marker = Marker {
+    let mut marker = Marker {
         plugin: "jira".into(),
         marketplace: "01JMARKET".into(),
         marketplace_name: "qa".into(),
         commit: "0a1b2c3".into(),
         packed_at: "2026-12-24T16:18:28Z".into(),
         hub: "01JHUB".into(),
+        content: None,
     };
     let text = serde_json::to_string(&marker).unwrap();
     assert_eq!(
@@ -27,6 +28,12 @@ fn the_marker_reads_back() {
         })
     );
     std::fs::write(dir.path().join(".alweice-hub.json"), text).unwrap();
+    assert_eq!(Marker::read(dir.path()).as_ref(), Some(&marker));
+
+    marker.content = Some("c0de".into());
+    let json = serde_json::to_value(&marker).unwrap();
+    assert_eq!(json["content"], "c0de");
+    std::fs::write(dir.path().join(".alweice-hub.json"), json.to_string()).unwrap();
     assert_eq!(Marker::read(dir.path()), Some(marker));
 }
 

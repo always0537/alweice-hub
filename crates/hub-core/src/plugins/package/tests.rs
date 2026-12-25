@@ -23,6 +23,7 @@ fn origin(name: &str) -> Marker {
         commit: COMMIT.into(),
         packed_at: "2026-12-25T00:00:00Z".into(),
         hub: "01JHUB".into(),
+        content: None,
     }
 }
 
@@ -61,6 +62,18 @@ impl Fixture {
 
     fn pack(&self, name: &str) -> Result<(), String> {
         self.pack_as(&entry(name), &LIMITS)
+    }
+
+    /// The id of what would be packed as `entry`.
+    fn id(&self, entry: &Entry) -> Result<String, String> {
+        let dir = self.plugin.path();
+        let found = inspect::inspect(dir, entry).unwrap();
+        content_id(dir, entry, &entry.name, &found)
+    }
+
+    /// The marker of a packed plugin.
+    fn marker(&self, name: &str) -> Marker {
+        Marker::read(&self.store().join(PLUGINS).join(name)).unwrap()
     }
 
     /// The files of a packed plugin.
@@ -172,8 +185,11 @@ fn packs_a_plugin() {
         json!({"mcpServers": {"jira": {"command": "uvx"}}})
     );
     assert_eq!(
-        Marker::read(&fixture.store().join("plugins/jira")),
-        Some(origin("jira"))
+        fixture.marker("jira"),
+        Marker {
+            content: Some(fixture.id(&entry("jira")).unwrap()),
+            ..origin("jira")
+        }
     );
 
     let other = Fixture {
@@ -435,13 +451,15 @@ fn lists_what_is_in_the_store() {
     let marker = json!(origin("jira")).to_string();
     write(&simple.store(), "plugins/copy/.alweice-hub.json", marker);
 
+    let marker = |name: &str| simple.marker(name);
+    let (anc, jira) = (marker("anc"), marker("jira"));
     // Not the plugin's folder as it is now.
     drop(simple.plugin);
     assert_eq!(
         installed(&simple.root.path().join("store")),
         [
             Installed {
-                marker: origin("anc"),
+                marker: anc,
                 version: None,
                 description: None,
                 skills: 1,
@@ -449,7 +467,7 @@ fn lists_what_is_in_the_store() {
                 claude_only_text: false,
             },
             Installed {
-                marker: origin("jira"),
+                marker: jira,
                 version: Some("1.0".into()),
                 description: Some("Both".into()),
                 skills: 2,
@@ -558,4 +576,144 @@ fn leftovers_are_swept() {
         assert!(!fixture.packed(name).contains(&"old.md".to_string()));
     }
     assert_eq!(fixture.installed(), ["anc", "jira", "odd"]);
+}
+
+/// Packs `entry`, and says whether its id is the same from the plugin's folder, in the marker,
+/// and from the store without that.
+fn assert_one_id(fixture: &Fixture, entry: &Entry) {
+    fixture.pack_as(entry, &LIMITS).unwrap();
+    let marker = fixture.marker(&entry.name);
+    assert_eq!(marker.content, Some(fixture.id(entry).unwrap()));
+    let old = Marker {
+        content: None,
+        ..marker.clone()
+    };
+    let path = format!("plugins/{}/{MARKER_FILE}", entry.name);
+    write(&fixture.store(), &path, json!(old).to_string());
+    assert_eq!(packed_id(&fixture.store(), &old).ok(), marker.content);
+}
+
+#[test]
+fn one_id_for_the_same_content() {
+    let versioned = Fixture::new(&["skills/a/SKILL.md", "docs/x.md", "z"]);
+    versioned.write(MANIFEST, r#"{"version":"1.0.0","description":"Both"}"#);
+    assert_one_id(&versioned, &entry("demo"));
+
+    let program = Fixture::new(&["skills/a/SKILL.md", "run.sh"]);
+    hub_platform::set_unix_mode(&program.plugin.path().join("run.sh"), 0o700).unwrap();
+    assert_one_id(&program, &entry("demo"));
+
+    let servers = Fixture::new(&["skills/a/SKILL.md"]);
+    servers.write(MCP_FILE, r#"{"b":{"z":1,"command":"x"},"a":{}}"#);
+    assert_one_id(&servers, &entry("demo"));
+
+    let elsewhere = Fixture::new(&["more/bar/SKILL.md", "more/bar/x.md"]);
+    let mut listed = entry("demo");
+    listed.overrides.insert("skills".into(), json!("./more"));
+    assert_one_id(&elsewhere, &listed);
+
+    let one_skill = Fixture::new(&["SKILL.md", "scripts/x.py"]);
+    assert_one_id(&one_skill, &entry("demo"));
+    // It is packed under the name it has, whatever the list calls it now.
+    let renamed = entry("DEMO");
+    let dir = one_skill.plugin.path();
+    let found = inspect::inspect(dir, &renamed).unwrap();
+    let id = content_id(dir, &renamed, "demo", &found).unwrap();
+    assert_eq!(id, one_skill.id(&entry("demo")).unwrap());
+    assert_ne!(id, one_skill.id(&renamed).unwrap());
+}
+
+#[test]
+fn the_id_changes_with_the_content() {
+    let new = || {
+        let fixture = Fixture::new(&["skills/a/SKILL.md", "x", "y"]);
+        fixture.write(MANIFEST, r#"{"version":"1.0.0","description":"One"}"#);
+        fixture
+    };
+    let mut ids = vec![new().id(&entry("demo")).unwrap()];
+    assert_eq!(new().id(&entry("demo")).unwrap(), ids[0]);
+    let changes: [&dyn Fn(&Fixture); 8] = [
+        &|f| f.write("x", "other"),
+        &|f| fs::rename(f.plugin.path().join("x"), f.plugin.path().join("w")).unwrap(),
+        &|f| f.write("z", ""),
+        // The same bytes, cut in another way.
+        &|f| {
+            f.write("x", "");
+            f.write("y", "xy");
+        },
+        &|f| f.write(MANIFEST, r#"{"version":"1.0.1","description":"One"}"#),
+        &|f| f.write(MANIFEST, r#"{"description":"One"}"#),
+        &|f| f.write(MANIFEST, r#"{"version":"1.0.0","description":"Two"}"#),
+        &|f| f.write(MCP_FILE, r#"{"jira":{"command":"x"}}"#),
+    ];
+    for change in changes {
+        let fixture = new();
+        change(&fixture);
+        ids.push(fixture.id(&entry("demo")).unwrap());
+    }
+    let program = new();
+    let path = program.plugin.path().join("x");
+    hub_platform::set_unix_mode(&path, 0o755).unwrap();
+    // `None` on Windows, where nothing says so.
+    if hub_platform::unix_mode(&fs::metadata(&path).unwrap()).is_some() {
+        ids.push(program.id(&entry("demo")).unwrap());
+    }
+    let different: std::collections::HashSet<&String> = ids.iter().collect();
+    assert_eq!(different.len(), ids.len(), "{ids:?}");
+}
+
+#[test]
+fn the_id_leaves_out_what_is_not_packed() {
+    for manifest in [r#"{"version":"1.0.0"}"#, "{}"] {
+        let fixture = Fixture::new(&["skills/a/SKILL.md", ".codex-plugin/x", ".git/HEAD"]);
+        fixture.write(MANIFEST, manifest);
+        let id = fixture.id(&entry("demo")).unwrap();
+        fixture.write(".codex-plugin/x", "other");
+        fixture.write(".codex-plugin/y", "");
+        fixture.write(".git/HEAD", "other");
+        assert_eq!(fixture.id(&entry("demo")).unwrap(), id);
+
+        let contents = ["0000000", "1111111"].map(|commit| {
+            let origin = Marker {
+                commit: commit.into(),
+                ..origin("demo")
+            };
+            let (dir, entry) = (fixture.plugin.path(), entry("demo"));
+            let found = inspect::inspect(dir, &entry).unwrap();
+            package(dir, &entry, &found, &fixture.store(), MARKET, &origin).unwrap();
+            let marker = fixture.marker("demo");
+            assert_eq!(marker.commit, commit);
+            let from_store = packed_id(&fixture.store(), &marker).unwrap();
+            assert_eq!(marker.content, Some(from_store));
+            unpackage(&fixture.store(), MARKET, "demo").unwrap();
+            marker.content
+        });
+        assert_eq!(contents, [Some(id.clone()), Some(id)]);
+    }
+}
+
+#[test]
+fn an_id_that_cannot_be_made() {
+    let refused = |fixture: &Fixture, entry: &Entry, why: &str| {
+        let said = fixture.id(entry).unwrap_err();
+        assert!(said.contains(why), "{said}");
+        assert_eq!(fixture.pack_as(entry, &LIMITS), Err(said));
+    };
+    let mut more = entry("demo");
+    more.overrides.insert("skills".into(), json!("./more"));
+    let clash = Fixture::new(&["skills/a/SKILL.md", "more/A/SKILL.md"]);
+    refused(&clash, &more, "two skills are called A");
+
+    let many = Fixture::new(&["skills/a/SKILL.md"]);
+    for n in 0..LIMITS.files {
+        many.write(&format!("docs/{n}"), "");
+    }
+    refused(&many, &entry("demo"), "more than 5000 files");
+
+    let out = tempfile::tempdir().unwrap();
+    write(out.path(), "secret", "");
+    let links_out = Fixture::new(&["skills/a/SKILL.md"]);
+    if link(out.path(), &links_out.plugin.path().join("docs/out")) {
+        refused(&links_out, &entry("demo"), "is a link to outside");
+    }
 }

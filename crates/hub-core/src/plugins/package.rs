@@ -7,11 +7,12 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use hub_agent::plugins::{MARKER_FILE, Marker};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use super::folder::{Folder, is_name, same_name};
 use super::inspect::{self, Found, MANIFEST, MCP_FILE, SKILL_FILE, SkillDir};
@@ -19,6 +20,7 @@ use super::market::{Entry, text_field};
 use crate::files::manage::place::{
     EntryKind, PlaceError, children, place_no_replace, walk_no_follow,
 };
+use crate::files::transfer::target::hex;
 use crate::files::trash::remove_item;
 use crate::ids::new_hex_id;
 
@@ -67,8 +69,9 @@ pub struct Installed {
 }
 
 /// Packs the plugin `entry` in `dir`, where [`inspect::inspect`] found `found`, into
-/// `store/plugins/<name>`, with `origin` as its marker, and puts it in the index. An error says
-/// why it was not; nothing of the plugin is in the store then.
+/// `store/plugins/<name>`, with `origin` as its marker but for the [`content_id`], which is added
+/// here, and puts it in the index. An error says why it was not; nothing of the plugin is in the
+/// store then.
 pub fn package(
     dir: &Path,
     entry: &Entry,
@@ -96,8 +99,8 @@ fn package_within(
     if !found.can_install() {
         return Err(format!("{name} cannot be installed"));
     }
-    let folder = inspect::open(dir, entry)?;
-    let files = plan(&folder, found, name, limits)?;
+    let contents = Contents::of(dir, entry, name, found, limits)?;
+    let content = contents.id()?;
 
     let plugins = store.join(PLUGINS);
     fs::create_dir_all(&plugins).map_err(|e| format!("cannot make the store: {e}"))?;
@@ -110,25 +113,20 @@ fn package_within(
 
     let tmp = Tmp::new(store);
     let failed = |rel: &str, e: io::Error| format!("cannot write {rel}: {e}");
-    for (rel, from) in &files {
+    for (rel, from) in &contents.files {
         copy(from, &tmp.0.join(rel)).map_err(|e| failed(rel, e))?;
     }
-    let version = found
-        .version
-        .clone()
-        .unwrap_or_else(|| no_version(&origin.commit));
-    let mut manifest = json!({"name": name, "version": version});
-    if let Some(description) = &found.description {
-        manifest["description"] = json!(description);
+    let mut manifest = contents.manifest;
+    if found.version.is_none() {
+        manifest["version"] = json!(no_version(&origin.commit));
     }
     let marker = Marker {
         plugin: name.clone(),
+        content: Some(content),
         ..origin.clone()
     };
     let mut made = vec![(MANIFEST, manifest), (MARKER_FILE, json!(marker))];
-    if !found.mcp.is_empty() {
-        made.push((MCP_FILE, json!({"mcpServers": found.mcp})));
-    }
+    made.extend(contents.mcp.map(|mcp| (MCP_FILE, mcp)));
     for (rel, json) in made {
         write_json(&tmp.0.join(rel), &json).map_err(|e| failed(rel, e))?;
     }
@@ -142,6 +140,151 @@ fn package_within(
         let _ = fs::remove_file(to.join(MARKER_FILE));
         let _ = remove_item(&to);
     })
+}
+
+/// What a plugin is packed as, but for its marker file.
+struct Contents {
+    /// Each file's place in the packed plugin, and where it is now.
+    files: BTreeMap<String, PathBuf>,
+    /// The new `plugin.json`, without a version when the plugin has none.
+    manifest: Value,
+    /// The new `.mcp.json`; `None` without MCP servers.
+    mcp: Option<Value>,
+}
+
+impl Contents {
+    fn of(
+        dir: &Path,
+        entry: &Entry,
+        name: &str,
+        found: &Found,
+        limits: &Limits,
+    ) -> Result<Contents, String> {
+        let folder = inspect::open(dir, entry)?;
+        let files = plan(&folder, found, name, limits)?;
+        let mut manifest = json!({"name": name});
+        if let Some(version) = &found.version {
+            manifest["version"] = json!(version);
+        }
+        if let Some(description) = &found.description {
+            manifest["description"] = json!(description);
+        }
+        Ok(Contents {
+            files,
+            manifest,
+            mcp: (!found.mcp.is_empty()).then(|| json!({"mcpServers": found.mcp})),
+        })
+    }
+
+    fn id(&self) -> Result<String, String> {
+        let mut parts: BTreeMap<&str, Part> = BTreeMap::new();
+        for (rel, from) in &self.files {
+            parts.insert(rel, Part::File(from));
+        }
+        parts.insert(MANIFEST, Part::Made(json_text(&self.manifest)));
+        if let Some(mcp) = &self.mcp {
+            parts.insert(MCP_FILE, Part::Made(json_text(mcp)));
+        }
+        id_of(&parts)
+    }
+}
+
+/// The id of what [`package`] would pack as the plugin `name`: the same for the same content,
+/// whatever commit it is at. An error says why it cannot be packed.
+pub(super) fn content_id(
+    dir: &Path,
+    entry: &Entry,
+    name: &str,
+    found: &Found,
+) -> Result<String, String> {
+    Contents::of(dir, entry, name, found, &LIMITS)?.id()
+}
+
+/// The [`content_id`] of a plugin in the store, from its files as they are now. Only for one
+/// whose marker has none: agents run plugins where they are, and a script can leave files there.
+pub(super) fn packed_id(store: &Path, marker: &Marker) -> Result<String, String> {
+    let dir = folder(store, &marker.plugin);
+    let mut files = BTreeMap::new();
+    for item in walk_no_follow(&dir) {
+        let item = item.map_err(|e| format!("cannot read the plugin's files: {e}"))?;
+        // Packing makes no links.
+        if item.kind == EntryKind::File && item.rel != MARKER_FILE {
+            files.insert(item.rel, item.path);
+        }
+    }
+    let mut parts: BTreeMap<&str, Part> = files
+        .iter()
+        .map(|(rel, path)| (rel.as_str(), Part::File(path)))
+        .collect();
+    if let Some(path) = files.get(MANIFEST) {
+        let manifest = fs::read(path).map_err(|e| format!("cannot read {MANIFEST}: {e}"))?;
+        // One that is damaged counts as it is.
+        if let Ok(Value::Object(mut manifest)) = serde_json::from_slice(&manifest) {
+            if manifest.get("version") == Some(&json!(no_version(&marker.commit))) {
+                manifest.remove("version");
+            }
+            let text = json_text(&Value::Object(manifest));
+            parts.insert(MANIFEST, Part::Made(text));
+        }
+    }
+    id_of(&parts)
+}
+
+/// The content of a packed file.
+enum Part<'a> {
+    File(&'a Path),
+    Made(String),
+}
+
+/// The SHA-256 over each file's place, whether it can be run, and its content, by place. The
+/// length goes before each, so that no two ways to cut the same bytes give one id.
+fn id_of(parts: &BTreeMap<&str, Part>) -> Result<String, String> {
+    fn add(hash: &mut Sha256, bytes: &[u8]) {
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+    let mut hash = Sha256::new();
+    for (rel, part) in parts {
+        add(&mut hash, rel.as_bytes());
+        match part {
+            Part::Made(text) => {
+                add(&mut hash, &[0]);
+                add(&mut hash, text.as_bytes());
+            }
+            Part::File(path) => {
+                add_file(&mut hash, path).map_err(|e| format!("cannot read {rel}: {e}"))?;
+            }
+        }
+    }
+    Ok(hex(&hash.finalize()))
+}
+
+fn add_file(hash: &mut Sha256, path: &Path) -> io::Result<()> {
+    let mut file = fs::File::open(path)?;
+    let meta = file.metadata()?;
+    let can_run = hub_platform::unix_mode(&meta).is_some_and(|mode| mode & 0o111 != 0);
+    hash.update(1_u64.to_le_bytes());
+    hash.update([u8::from(can_run)]);
+    hash.update(meta.len().to_le_bytes());
+    let mut buffer = vec![0; 64 * 1024];
+    let mut left = meta.len();
+    loop {
+        let read = match file.read(&mut buffer) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            read => read?,
+        };
+        if read == 0 {
+            break;
+        }
+        hash.update(&buffer[..read]);
+        left = left
+            .checked_sub(read as u64)
+            .ok_or_else(|| io::Error::other("it changed while it was read"))?;
+    }
+    match left {
+        0 => Ok(()),
+        _ => Err(io::Error::other("it changed while it was read")),
+    }
 }
 
 /// The version a plugin without one is packed with: agents want one, and a new commit has to
@@ -299,7 +442,11 @@ fn write_json(to: &Path, json: &Value) -> io::Result<()> {
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(to, format!("{json:#}\n"))
+    fs::write(to, json_text(json))
+}
+
+fn json_text(json: &Value) -> String {
+    format!("{json:#}\n")
 }
 
 /// A new name in a folder (the store) for something not finished; deleted when dropped, if it is

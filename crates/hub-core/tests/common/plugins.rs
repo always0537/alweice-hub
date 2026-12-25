@@ -140,6 +140,84 @@ pub fn waiting_git(c: &TestCore, gate: &Path) -> PathBuf {
     path
 }
 
+/// The machine's git, but it notes every run first, and can be made to wait.
+pub struct NotedGit {
+    dir: PathBuf,
+    pub path: PathBuf,
+}
+
+impl NotedGit {
+    pub fn new(c: &TestCore) -> NotedGit {
+        let dir = c.dir.path().join("noted-git");
+        fs::create_dir_all(&dir).unwrap();
+        let at = |name: &str| dir.join(name).display().to_string();
+        let (runs, hold, go, git) = (at("runs"), at("hold"), at("go"), git());
+        let git = git.display();
+        #[cfg(windows)]
+        let (name, script) = (
+            "git.cmd",
+            format!(
+                "@echo off\r\necho %* >> \"{runs}\"\r\n\
+                 if not exist \"{hold}\" goto run\r\n\
+                 set /p what=<\"{hold}\"\r\n\
+                 echo %* | findstr /l /c:\"%what%\" >nul || goto run\r\n\
+                 :wait\r\nif exist \"{go}\" goto run\r\n\
+                 ping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n\
+                 :run\r\n\"{git}\" %*\r\nexit /b %errorlevel%\r\n"
+            ),
+        );
+        #[cfg(unix)]
+        let (name, script) = (
+            "git",
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{runs}'\n\
+                 if [ -e '{hold}' ] && echo \"$*\" | grep -qF -e \"$(cat '{hold}')\"; then\n\
+                 while [ ! -e '{go}' ]; do sleep 0.1; done\nfi\nexec '{git}' \"$@\"\n"
+            ),
+        );
+        let path = dir.join(name);
+        fs::write(&path, script).unwrap();
+        hub_platform::make_executable(&path).unwrap();
+        NotedGit { dir, path }
+    }
+
+    /// Every run so far, one line each.
+    pub fn runs(&self) -> Vec<String> {
+        let text = fs::read_to_string(self.dir.join("runs")).unwrap_or_default();
+        text.lines().map(str::to_string).collect()
+    }
+
+    /// How many downloads of the repository `name` have started.
+    pub fn downloads(&self, name: &str) -> usize {
+        let is_one = |run: &&String| {
+            (run.contains(" clone ") || run.contains(" fetch "))
+                && run.contains(&format!("/repos/{name}"))
+        };
+        self.runs().iter().filter(is_one).count()
+    }
+
+    /// Runs that start from now on wait for [`NotedGit::go`].
+    pub fn hold(&self) {
+        // In the arguments of every run.
+        self.hold_only("-");
+    }
+
+    /// As [`NotedGit::hold`], for the runs with `text` in their arguments.
+    pub fn hold_only(&self, text: &str) {
+        let _ = fs::remove_file(self.dir.join("go"));
+        fs::write(self.dir.join("hold"), format!("{text}\n")).unwrap();
+    }
+
+    /// Runs that start from now on do not wait; those that wait still do.
+    pub fn let_new_ones_run(&self) {
+        fs::remove_file(self.dir.join("hold")).unwrap();
+    }
+
+    pub fn go(&self) {
+        fs::write(self.dir.join("go"), "").unwrap();
+    }
+}
+
 pub fn store(c: &TestCore) -> PathBuf {
     c.data_dir().join("plugins").join("store")
 }
@@ -166,6 +244,7 @@ pub fn install(c: &TestCore, marketplace: &str, name: &str, files: &[(&str, &str
         commit: "2de00883bd2be8b8578b46ab09baf2c8731376de".to_string(),
         packed_at: "2026-12-25T00:00:00Z".to_string(),
         hub: "01JHUB".to_string(),
+        content: None,
     };
     package::package(&dir, &entry, &found, &store(c), "alweice-hub-test", &marker).unwrap();
 }
@@ -427,6 +506,7 @@ pub fn found(name: &str, ours: bool, enabled: bool) -> Found {
 
 pub const LIST: &str = "/api/plugins";
 pub const JOBS: &str = "/api/plugins/jobs";
+pub const CHECK: &str = "/api/plugins/check";
 pub const MARKETPLACES: &str = "/api/plugins/marketplaces";
 pub const INSTALLED: &str = "/api/plugins/installed";
 pub const VIA: (&str, &str) = ("X-Alweice-Via", "browser");

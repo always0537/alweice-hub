@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::future::Future;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,9 +27,9 @@ use tokio::time::Instant;
 
 use super::address::Address;
 use super::folder::same_name;
-use super::list::Inspected;
+use super::list::{Inspected, PackedIds};
 use super::switch_folders::SwitchFolders;
-use super::{installed, marketplaces, package};
+use super::{checks, installed, marketplaces, package};
 use crate::clock::Clock;
 use crate::error::ApiError;
 use crate::files::manage::place::children;
@@ -44,7 +45,7 @@ pub(crate) const LIMIT: Duration = Duration::from_secs(5 * 60);
 pub(crate) const KEEP: Duration = Duration::from_secs(10 * 60);
 
 /// Sent at every change of a job, with `{"done":true}` when one ended, and when a marketplace
-/// was removed, which is no job.
+/// was removed, which is no job; also when a round of checks starts and ends.
 pub(crate) const EVENT: &str = "plugins.changed";
 
 /// Sends an event of a kind with its data. Must not block.
@@ -330,14 +331,24 @@ impl Job {
 }
 
 #[derive(Default)]
-struct Held {
+pub(super) struct Held {
     /// In the order they were asked for; one that worked is gone.
     jobs: Vec<Job>,
-    /// The task of the running job, and those not seen ending yet.
-    tasks: JoinSet<()>,
+    pub checks: checks::State,
+    /// The tasks of the running job and the round of checks, and those not seen ending yet.
+    pub tasks: JoinSet<()>,
     /// The ids of the marketplaces being removed: no job of theirs starts.
     removing: HashSet<String>,
-    stopping: bool,
+    pub stopping: bool,
+}
+
+/// What goes on.
+#[derive(Serialize)]
+pub(crate) struct Progress {
+    /// Every job not finished, and the ones that failed not long ago.
+    jobs: Vec<Value>,
+    /// Every marketplace being checked, and the ones that could not be.
+    checks: Vec<Value>,
 }
 
 impl Held {
@@ -375,6 +386,7 @@ pub(super) struct Inner {
     held: Mutex<Held>,
     /// By the id of the marketplace.
     inspected: Mutex<HashMap<String, Inspected>>,
+    packed_ids: Mutex<PackedIds>,
     /// Held by a job's work on files, in the blocking thread that does it: such work goes on
     /// when its job is dropped, and nothing else may start before it has ended.
     busy: Arc<tokio::sync::Mutex<()>>,
@@ -396,6 +408,7 @@ impl Plugins {
             hub_id,
             held: Mutex::default(),
             inspected: Mutex::default(),
+            packed_ids: Mutex::default(),
             busy: Arc::default(),
             shelf: Arc::default(),
             turns: Mutex::default(),
@@ -409,11 +422,13 @@ impl Plugins {
         Ok(plugins)
     }
 
-    /// Every job not finished, and the ones that failed not long ago.
-    pub(crate) fn jobs(&self) -> Vec<Value> {
+    pub(crate) fn progress(&self) -> Progress {
         let mut held = self.0.lock();
         held.drop_old(self.0.settings.keep);
-        held.jobs.iter().map(Job::view).collect()
+        Progress {
+            jobs: held.jobs.iter().map(Job::view).collect(),
+            checks: held.checks.view(),
+        }
     }
 
     /// Starts adding the marketplace at `address`; the id of the job.
@@ -443,6 +458,7 @@ impl Plugins {
         if there.map_err(Refused::Internal)?.is_none() {
             return Err(Refused::NotFound);
         }
+        self.0.lock().checks.forget_errors(&id, None);
         self.enqueue(Task::Refresh(id))
     }
 
@@ -463,6 +479,7 @@ impl Plugins {
                 let mut held = inner.lock();
                 let id = Some(removing.id.as_str());
                 held.jobs.retain(|job| job.task.marketplace() != id);
+                held.checks.removed(&removing.id);
             }
             inner.publish(true);
             Ok(())
@@ -510,7 +527,7 @@ impl Plugins {
         Ok(id)
     }
 
-    /// The core stops: drops the job that runs, and returns once its processes have been ended
+    /// The core stops: drops the job and the check that run, and returns once its processes have been ended
     /// and nothing changes the folders any more.
     pub(crate) async fn shutdown(&self) {
         let mut tasks = {
@@ -525,7 +542,7 @@ impl Plugins {
 }
 
 impl Inner {
-    fn lock(&self) -> MutexGuard<'_, Held> {
+    pub fn lock(&self) -> MutexGuard<'_, Held> {
         self.held.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -613,6 +630,10 @@ impl Inner {
         self.inspected.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    pub fn packed_ids(&self) -> MutexGuard<'_, PackedIds> {
+        self.packed_ids.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     /// Held by a request to switch a plugin in the agent with the id `agent`, so that such
     /// requests become jobs in the order they came.
     pub fn turn_of(&self, agent: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -651,7 +672,8 @@ impl Inner {
     fn clean_up(&self) -> Result<(), String> {
         let rows = self.settings.db.call_blocking(|c| marketplaces::rows(c))?;
         for left in children(&self.work()).unwrap_or_default() {
-            let _ = remove_item(&self.work().join(left));
+            // A git that was ended with the core before can still be in it for a moment.
+            let _ = remove_folder(&self.work().join(left));
         }
         for folder in children(&self.marketplaces()).unwrap_or_default() {
             if !rows.iter().any(|row| folder == row.id.as_str()) {
@@ -713,6 +735,7 @@ struct Turn {
 
 impl Drop for Turn {
     fn drop(&mut self) {
+        let mut checks = false;
         let started = {
             let mut held = self.inner.lock();
             if held.stopping {
@@ -726,7 +749,10 @@ impl Drop for Turn {
             match std::mem::replace(&mut self.result, Ok(())) {
                 Ok(()) => {
                     log.info(&format!("{what} done"));
-                    held.jobs.remove(at);
+                    let job = held.jobs.remove(at);
+                    if let Task::Refresh(marketplace) = &job.task {
+                        checks = checks::start_rest(&self.inner, &mut held, marketplace);
+                    }
                 }
                 Err(why) => {
                     // Not the message: git's can name the address.
@@ -738,7 +764,7 @@ impl Drop for Turn {
             self.inner.start_next(&mut held)
         };
         self.inner.publish(true);
-        if started {
+        if started || checks {
             self.inner.publish(false);
         }
     }
@@ -756,15 +782,26 @@ pub(super) struct Run {
 }
 
 impl Run {
+    pub fn downloading(&self) {
+        self.at_step(DOWNLOADING);
+    }
+
     /// The job has downloaded what it needs and goes on to change the agents.
     pub fn installing(&self) {
+        self.at_step(INSTALLING);
+    }
+
+    fn at_step(&self, step: &'static str) {
         {
             let mut held = self.inner.lock();
             let mut jobs = held.jobs.iter_mut();
             let Some(job) = jobs.find(|job| job.id == self.id) else {
                 return;
             };
-            job.state = State::Running { step: INSTALLING };
+            if matches!(job.state, State::Running { step: now } if now == step) {
+                return;
+            }
+            job.state = State::Running { step };
         }
         self.inner.publish(false);
     }
@@ -784,10 +821,7 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
         changed: Arc::default(),
     };
     let changed = run.changed.clone();
-    let result = tokio::time::timeout(inner.settings.limit, async {
-        let work = run.work.clone();
-        let made = inner.blocking(move || fs::create_dir_all(work)).await?;
-        made.map_err(|e| inner.internal(e))?;
+    turn.result = in_time(&inner, &work, &changed, async {
         match task {
             Task::Add(address) => marketplaces::add(&run, &address).await,
             Task::Refresh(id) => marketplaces::refresh(&run, &id).await,
@@ -809,7 +843,24 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
         }
     })
     .await;
-    turn.result = match result {
+}
+
+/// Runs `what`, which works in `work`: a folder made before and deleted after it. When it takes
+/// longer than [`Settings::limit`] it has failed, unless it had set `changed` by then.
+pub(super) async fn in_time(
+    inner: &Inner,
+    work: &Path,
+    changed: &AtomicBool,
+    what: impl Future<Output = Result<(), Failure>>,
+) -> Result<(), Failure> {
+    let result = tokio::time::timeout(inner.settings.limit, async {
+        let work = work.to_path_buf();
+        let made = inner.blocking(move || fs::create_dir_all(work)).await?;
+        made.map_err(|e| inner.internal(e))?;
+        what.await
+    })
+    .await;
+    let result = match result {
         Ok(result) => result,
         Err(_) => {
             drop(inner.busy.lock().await);
@@ -821,7 +872,9 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
         }
     };
     // What cannot be deleted is left for the next start.
+    let work = work.to_path_buf();
     let _ = inner.blocking(move || remove_folder(&work)).await;
+    result
 }
 
 /// How often something is tried that Windows refuses while a program looks at a file: one just
