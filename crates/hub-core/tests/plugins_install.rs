@@ -119,13 +119,15 @@ fn installs_in_every_agent() {
         SKILL
     );
     let marker = fs::read(folder.join(".alweice-hub.json")).unwrap();
+    let marker: Value = serde_json::from_slice(&marker).unwrap();
     let hub_id = hub_core::store::hub_id(&c.db()).unwrap().unwrap();
+    assert_eq!(marker["content"].as_str().unwrap().len(), 64);
     assert_eq!(
-        serde_json::from_slice::<Value>(&marker).unwrap(),
+        marker,
         json!({
             "plugin": "jira", "marketplace": market, "marketplaceName": "qa",
             "commit": marketplaces(&c)[0]["commit"], "packedAt": "2027-01-15T08:00:00Z",
-            "hub": hub_id,
+            "hub": hub_id, "content": marker["content"],
         })
     );
     assert!(names_in(&plugins_dir(&c, "work")).is_empty());

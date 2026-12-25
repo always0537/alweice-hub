@@ -416,6 +416,7 @@ fn pack(inner: &Inner, row: Row, entry: &Entry, ready: Ready) -> Result<(), Stri
         commit: ready.commit,
         packed_at: rfc3339(inner.settings.clock.now()),
         hub: inner.hub_id.clone(),
+        content: None,
     };
     package::package(
         &ready.dir,

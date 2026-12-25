@@ -4163,6 +4163,7 @@ async fn live_leaves_other_plugins_alone() {
             commit: "0a1b2c3".into(),
             packed_at: "2026-12-24T16:18:28Z".into(),
             hub: hub.into(),
+            content: None,
         };
         serde_json::to_string(&marker).unwrap()
     };

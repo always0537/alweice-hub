@@ -179,6 +179,10 @@ pub struct Marker {
     pub packed_at: String,
     /// The whole `hub_id` of the Hub that packed it.
     pub hub: String,
+    /// The id of what was packed, to tell whether the marketplace has something else now. `None`
+    /// in what a Hub without these ids packed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
 }
 
 impl Marker {

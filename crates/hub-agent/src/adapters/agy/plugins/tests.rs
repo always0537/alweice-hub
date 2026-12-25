@@ -38,6 +38,7 @@ fn write_plugin(folder: &Path, hub: Option<&str>, content: &str) {
             commit: "0a1b2c3".into(),
             packed_at: "2026-12-24T16:18:28Z".into(),
             hub: hub.into(),
+            content: None,
         };
         let text = serde_json::to_string(&marker).unwrap();
         std::fs::write(folder.join(MARKER_FILE), text).unwrap();

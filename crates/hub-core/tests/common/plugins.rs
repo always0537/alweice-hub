@@ -166,6 +166,7 @@ pub fn install(c: &TestCore, marketplace: &str, name: &str, files: &[(&str, &str
         commit: "2de00883bd2be8b8578b46ab09baf2c8731376de".to_string(),
         packed_at: "2026-12-25T00:00:00Z".to_string(),
         hub: "01JHUB".to_string(),
+        content: None,
     };
     package::package(&dir, &entry, &found, &store(c), "alweice-hub-test", &marker).unwrap();
 }
