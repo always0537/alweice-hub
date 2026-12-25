@@ -914,3 +914,57 @@ fn on_another_machine() {
     assert!(rows(&a).is_empty());
     assert_eq!(on_a.calls(), calls);
 }
+
+/// Has the folder that turns `name` on look like one from an earlier packing.
+fn make_old(c: &TestCore, name: &str) {
+    let marker = plugin_on(c, name).join(".alweice-hub.json");
+    let text = fs::read_to_string(&marker).unwrap();
+    assert!(text.contains("2027-01-15"));
+    fs::write(&marker, text.replace("2027-01-15", "2026-01-15")).unwrap();
+    fs::write(plugin_on(c, name).join("skills/a/SKILL.md"), "old").unwrap();
+}
+
+#[test]
+fn an_old_folder_is_made_again() {
+    let (c, cookie, fake, ids) = core_with_sessions(&["agy"], &["agy"]);
+    let id = start_ok(&c, &ids[0], &new_dir(&c, "work"));
+    let made = fake.converted().len();
+    make_old(&c, "jira");
+    view(&c, &cookie, &id);
+    assert_ready(&c, "jira");
+    make_old(&c, "jira");
+    put_ok(&c, &cookie, &id, "jira", json!(true));
+    assert_ready(&c, "jira");
+    // Only what is old.
+    view(&c, &cookie, &id);
+    put_ok(&c, &cookie, &id, "jira", json!(true));
+    assert_eq!(fake.converted().len(), made + 2);
+
+    // One that cannot be made again serves as it is.
+    make_old(&c, "jira");
+    fake.fail("agy", "convert", "agy cannot have it");
+    let blocked = each(&view(&c, &cookie, &id), "blocked");
+    assert_eq!(blocked[1], ("jira".to_string(), Value::Null));
+    put_ok(&c, &cookie, &id, "jira", json!(true));
+}
+
+/// Only Windows keeps a folder where it is while a file in it is open.
+#[cfg(windows)]
+#[test]
+fn a_folder_in_use_is_replaced_later() {
+    let (c, cookie, _, ids) = core_with_sessions(&["agy"], &["agy"]);
+    let work = new_dir(&c, "work");
+    let id = start_ok(&c, &ids[0], &work);
+    make_old(&c, "jira");
+    let skill = plugin_on(&c, "jira").join("skills/a/SKILL.md");
+    let open = fs::File::open(&skill).unwrap();
+    let blocked = each(&view(&c, &cookie, &id), "blocked");
+    assert_eq!(blocked[1], ("jira".to_string(), Value::Null));
+    put_ok(&c, &cookie, &id, "jira", json!(true));
+    assert_eq!(rows(&c), [format!("{} jira 1", dir_key(&work))]);
+    assert_eq!(fs::read_to_string(&skill).unwrap(), "old");
+    assert!(log(&c).contains("cannot make the folder of jira"));
+    drop(open);
+    view(&c, &cookie, &id);
+    assert_ready(&c, "jira");
+}

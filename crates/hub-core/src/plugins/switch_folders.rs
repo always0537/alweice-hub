@@ -141,7 +141,8 @@ impl SwitchFolders {
         failed
     }
 
-    fn is_current(&self, name: &str) -> bool {
+    /// Whether the folder that turns `name` on is from the packing the store holds now.
+    pub fn is_current(&self, name: &str) -> bool {
         let marker = |folder: PathBuf| fs::read(folder.join(MARKER_FILE)).ok();
         let packed = marker(package::folder(&self.store, name));
         self.has_on(name) && packed.is_some() && marker(plugin_in(&self.on(name), name)) == packed

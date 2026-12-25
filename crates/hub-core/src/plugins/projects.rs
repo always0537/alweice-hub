@@ -207,7 +207,7 @@ impl Change {
     fn has_folder(&self, inner: &Inner) -> bool {
         let folders = inner.switch_folders();
         match (&self.driver, self.on) {
-            (Some(_), Some(true)) => folders.has_on(&self.plugin),
+            (Some(_), Some(true)) => folders.is_current(&self.plugin),
             (Some(_), Some(false)) => folders.has_off(&self.plugin),
             _ => true,
         }
@@ -219,7 +219,15 @@ impl Change {
         let folders = inner.switch_folders();
         match (&self.driver, self.on) {
             _ if self.has_folder(inner) => Ok(()),
-            (Some(driver), Some(true)) => folders.make_on(&self.plugin, driver.get()),
+            (Some(driver), Some(true)) => match folders.make_on(&self.plugin, driver.get()) {
+                // In use by another session: the older one serves until it can be replaced.
+                Err(why) if folders.has_on(&self.plugin) => {
+                    let line = format!("plugins: {}", mask(&why));
+                    inner.settings.log.error(&line);
+                    Ok(())
+                }
+                made => made,
+            },
             _ => folders.make_off(&self.plugin),
         }
         .map_err(NotSet::Failed)

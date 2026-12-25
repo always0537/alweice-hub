@@ -12,7 +12,7 @@ use super::folder::same_name;
 use super::list::{State, state};
 use super::package::{self, Installed};
 use super::projects::{ProjectPlugins, blocking};
-use super::service::Driver;
+use super::service::{Driver, Inner};
 use crate::folders::Project;
 
 /// The body, but for `set`.
@@ -121,24 +121,22 @@ impl ProjectPlugins {
         }))
     }
 
-    /// The installed plugins. With a `driver`, the one the folders are for, a folder that is not
-    /// there is made first: nobody made it when the agent was registered after the plugin was
-    /// installed.
+    /// The installed plugins. With a `driver`, the one the folders are for, a folder that is
+    /// missing or from an earlier packing is made first: the agent may have been registered after
+    /// the plugin was installed, or the folder in use when it was packed again.
     async fn in_store(&self, driver: Option<Driver>) -> Result<Vec<InStore>, String> {
         let shelf = self.inner.read_shelf().await;
-        let inner = self.inner.clone();
+        let (inner, is_needed) = (self.inner.clone(), driver.is_some());
         let found = blocking(move || {
             let _shelf = shelf;
+            let found = in_store(&inner);
             let folders = inner.switch_folders();
-            let installed = package::installed(&inner.store()).into_iter();
-            let found = installed.map(|plugin| InStore {
-                has_folder: folders.has_on(&plugin.marker.plugin),
-                plugin,
-            });
-            found.collect::<Vec<InStore>>()
+            let is_old = |there: &InStore| !folders.is_current(&there.plugin.marker.plugin);
+            let is_old = is_needed && found.iter().any(is_old);
+            (found, is_old)
         });
-        let found = found.await?;
-        let Some(driver) = driver.filter(|_| found.iter().any(|there| !there.has_folder)) else {
+        let (found, is_old) = found.await?;
+        let Some(driver) = driver.filter(|_| is_old) else {
             return Ok(found);
         };
         let shelf = self.inner.write_shelf().await;
@@ -146,27 +144,31 @@ impl ProjectPlugins {
         blocking(move || {
             let _shelf = shelf;
             let folders = inner.switch_folders();
-            let has_folder = |name: &str| {
-                folders.has_on(name)
-                    || match folders.make_on(name, driver.get()) {
-                        Ok(()) => folders.has_on(name),
-                        Err(why) => {
-                            let line = format!("plugins: {}", mask(&why));
-                            inner.settings.log.error(&line);
-                            false
-                        }
-                    }
-            };
             // Read again: the shelf was free in between.
-            let installed = package::installed(&inner.store()).into_iter();
-            let found = installed.map(|plugin| InStore {
-                has_folder: has_folder(&plugin.marker.plugin),
-                plugin,
-            });
-            found.collect()
+            for plugin in package::installed(&inner.store()) {
+                let name = &plugin.marker.plugin;
+                if !folders.is_current(name)
+                    && let Err(why) = folders.make_on(name, driver.get())
+                {
+                    let line = format!("plugins: {}", mask(&why));
+                    inner.settings.log.error(&line);
+                }
+            }
+            in_store(&inner)
         })
         .await
     }
+}
+
+/// Blocks; called with the shelf held.
+fn in_store(inner: &Inner) -> Vec<InStore> {
+    let folders = inner.switch_folders();
+    let installed = package::installed(&inner.store()).into_iter();
+    let found = installed.map(|plugin| InStore {
+        has_folder: folders.has_on(&plugin.marker.plugin),
+        plugin,
+    });
+    found.collect()
 }
 
 fn view(
