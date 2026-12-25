@@ -154,6 +154,8 @@ export const texts = {
   pluginsTrust: 'Only install plugins you trust. They can run programs on this machine.',
   pluginsWhen:
     'Changes apply to conversations you start or resume after this. Running ones may lose a plugin you turn off.',
+  /** Where the machine's Hub knows about projects (PRD-54). */
+  pluginsPerProject: 'A project can have its own setting: type /plugins in a conversation.',
   pluginSkills: (n: number) => counted(n, 'skill', 'skills'),
   pluginMcpServers: (n: number) => counted(n, 'MCP server', 'MCP servers'),
   pluginClaudeOnly: 'Some skills use Claude-only text and may not fully work in other agents.',

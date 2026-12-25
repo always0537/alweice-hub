@@ -10,6 +10,7 @@ import { useKeptFocus } from '../../keptFocus'
 import { machineOf } from '../../machines'
 import { isSameName, pluginKey, type PluginsContext } from '../../pluginView'
 import { followPlugins, type Plugin } from '../../plugins'
+import { projectPluginsSupport } from '../../projectPlugins'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 import AddMarketplace from './AddMarketplace.vue'
@@ -115,6 +116,9 @@ const box = 'divide-y divide-line rounded-lg border border-line'
     <div class="flex flex-col gap-1 text-xs text-fg-2">
       <p data-test="plugins-trust">{{ texts.pluginsTrust }}</p>
       <p data-test="plugins-when">{{ texts.pluginsWhen }}</p>
+      <p v-if="projectPluginsSupport(machine) === 'ok'" data-test="plugins-per-project">
+        {{ texts.pluginsPerProject }}
+      </p>
     </div>
 
     <div v-if="state.error !== null" class="flex flex-col items-start gap-2" role="alert">
