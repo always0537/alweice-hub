@@ -25,6 +25,10 @@ const USAGE: &str = "Usage: cargo xtask <command>
   ci              Run every check: fmt, clippy, tests, check-platform, check-kinds,
                   check-cli-core, check-versions, check-workflows, check-e2e-imports, web build
                   and tests
+  changes [--github-output]
+                  Print which tests the changes since HUB_TEST_BASE (default: the merge-base with
+                  origin/master) select; --github-output also writes e2e= and real_os= to
+                  GITHUB_OUTPUT
   check-platform  Check that OS-specific code stays in hub-platform (integration tests in
                   crates/*/tests/, tests.rs files and build.rs are not checked)
   check-kinds     Check that only the agent adapters name an agent kind
@@ -90,6 +94,8 @@ fn main() -> ExitCode {
         .as_slice()
     {
         ["ci"] => ci::run(),
+        ["changes"] => changes::run(false),
+        ["changes", "--github-output"] => changes::run(true),
         ["check-platform"] => platform::run(),
         ["check-kinds"] => kinds::run_kinds(),
         ["check-cli-core"] => kinds::run_cli_core(),

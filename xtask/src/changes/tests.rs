@@ -288,3 +288,129 @@ fn metadata_errors_name_the_field() {
         "packages[0].manifest_path is missing or not text"
     );
 }
+
+#[test]
+fn how_to_start() {
+    let start = |all, test_all: Option<&str>, test_base: Option<&str>, ci| {
+        super::how_to_start(
+            all,
+            test_all.map(String::from),
+            test_base.map(String::from),
+            ci,
+        )
+    };
+    let everything = |why: &str| Start::Everything(why.to_string());
+    let since = |rev: &str| Start::Since(Base::Rev(rev.to_string()));
+
+    assert_eq!(start(true, None, None, false), everything("--all"));
+    assert_eq!(
+        start(true, Some("1"), Some("HEAD^1"), true),
+        everything("--all")
+    );
+    assert_eq!(
+        start(false, Some("1"), Some("HEAD^1"), true),
+        everything("HUB_TEST_ALL=1")
+    );
+    assert_eq!(
+        start(false, Some("0"), None, false),
+        everything("HUB_TEST_ALL=0")
+    );
+    let no_base = everything("on CI without HUB_TEST_BASE");
+    assert_eq!(start(false, None, None, true), no_base);
+    assert_eq!(start(false, Some(""), Some(""), true), no_base);
+    assert_eq!(
+        start(false, Some(""), Some("HEAD^1"), true),
+        since("HEAD^1")
+    );
+    assert_eq!(start(false, None, Some("abc"), false), since("abc"));
+    for empty in [None, Some("")] {
+        assert_eq!(
+            start(false, empty, empty, false),
+            Start::Since(Base::Master)
+        );
+    }
+}
+
+#[test]
+fn cannot_tell_runs_everything() {
+    let error = "git diff failed: fatal: bad revision 'no-such-rev'";
+    assert_eq!(
+        or_everything(Err(error.to_string())),
+        Selection::everything(&format!("cannot tell what changed: {error}"))
+    );
+    assert_eq!(or_everything(Ok(selected(&[]))), selected(&[]));
+}
+
+#[test]
+fn reads_git_output() {
+    let diff = diff_paths("docs/proxy.md\0a b/c d.txt\0");
+    assert_eq!(diff, ["docs/proxy.md", "a b/c d.txt"]);
+    assert_eq!(diff_paths(""), [""; 0]);
+
+    let status = status_paths(
+        " M docs/proxy.md\0A  added.rs\0 D deleted.rs\0R  new name.rs\0old name.rs\0\
+         ?? n/s p.txt\0C  copy.rs\0source.rs\0",
+    )
+    .unwrap();
+    assert_eq!(
+        status,
+        [
+            "docs/proxy.md",
+            "added.rs",
+            "deleted.rs",
+            "new name.rs",
+            "old name.rs",
+            "n/s p.txt",
+            "copy.rs",
+            "source.rs",
+        ]
+    );
+    assert_eq!(status_paths(""), Ok(vec![]));
+    assert_eq!(
+        status_paths("M\0"),
+        Err("git status failed: cannot read \"M\"".to_string())
+    );
+
+    assert_eq!(
+        merge_paths(diff, status),
+        [
+            "a b/c d.txt",
+            "added.rs",
+            "copy.rs",
+            "deleted.rs",
+            "docs/proxy.md",
+            "n/s p.txt",
+            "new name.rs",
+            "old name.rs",
+            "source.rs",
+        ]
+    );
+}
+
+#[test]
+fn github_output_lines() {
+    assert_eq!(
+        super::github_output_lines(&selected(&["web/src/api.ts"])),
+        "e2e=true\nreal_os=false\n"
+    );
+    assert_eq!(
+        super::github_output_lines(&selected(&["docs/proxy.md"])),
+        "e2e=false\nreal_os=false\n"
+    );
+    assert_eq!(
+        super::github_output_lines(&Selection::everything("--all")),
+        "e2e=true\nreal_os=true\n"
+    );
+}
+
+#[test]
+fn appends_to_github_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("output");
+    std::fs::write(&path, "existing\n").unwrap();
+    append_github_output(path.as_os_str(), &selected(&["web/src/api.ts"])).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "existing\ne2e=true\nreal_os=false\n"
+    );
+}
