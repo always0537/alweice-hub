@@ -1382,6 +1382,28 @@ fn removing_gives_the_own_copy_back() {
 }
 
 #[test]
+fn removing_leaves_another_hubs_copy() {
+    let hub = Three::new(&[("agy", true)]);
+    hub.fake.break_own("agy", None);
+    hub.fake.fail("agy", "install_copy", "agy said no");
+    hub.fake.fail("agy", "put_back", "nor this");
+    failures(hub.move_in(&[2]));
+    hub.fake.mend("agy", "put_back");
+    let other_hub = Found {
+        from_other_hub: true,
+        ..own("jira", None, "9.0.0", true)
+    };
+    hub.fake.put("agy", other_hub.clone());
+    let path = format!("{INSTALLED}/jira");
+    let r = browser(&hub.c, &hub.cookie, "DELETE", &path, None);
+    let why = json!([[hub.ids[2], "Installed by another Alweice Hub."]]);
+    assert_eq!(failures(ended(&hub.c, &hub.cookie, &started(&r))), why);
+    assert_eq!(hub.fake.plugins("agy"), [other_hub]);
+    assert_eq!(hub.count("plugin_pending"), 1);
+    assert_eq!(read_files(&hub.backup()), some_files());
+}
+
+#[test]
 fn removing_calls_a_move_off() {
     // The user's own is still beside the Hub's in one agent, and another one fails to remove it,
     // or that one does itself.

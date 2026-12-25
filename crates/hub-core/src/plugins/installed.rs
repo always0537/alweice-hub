@@ -21,11 +21,12 @@ use super::list::{
 };
 use super::market::{Entry, Source, read_marketplace};
 use super::marketplaces::{self, Row};
+use super::own_copies::leaving;
 use super::package::{self, Installed};
 use super::pending;
 use super::projects;
 use super::service::{AgentFailure, Failure, Inner, Plugins, Refused, Run, Task};
-use super::settle::{ask_one, delete_backup, has_backup};
+use super::settle::{OTHER_HUB, ask_one, delete_backup, has_backup};
 use crate::error::ApiError;
 use crate::ids::new_hex_id;
 
@@ -421,6 +422,10 @@ async fn remove_from(
     }
     let mut now = None;
     if is_backed_up {
+        // The backup would go over it.
+        if leaving(agent, plugin, "").is_none() && agent.plugin(plugin, false).is_some() {
+            return Err(OTHER_HUB.to_string());
+        }
         change(inner, agent, plugin, Change::PutBack(&backup)).await?;
         // Before the backup goes, for the same reason.
         call_off(inner, id, plugin).await?;
