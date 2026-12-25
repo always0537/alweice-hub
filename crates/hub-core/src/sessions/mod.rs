@@ -578,7 +578,6 @@ impl Sessions {
         let _ = self.project_plugins.set(plugins);
     }
 
-    /// The working folders of the sessions.
     pub(crate) fn folders(&self) -> &Arc<Folders> {
         &self.folders
     }
