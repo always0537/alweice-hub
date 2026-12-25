@@ -3,12 +3,14 @@
 // (the agents keep no record of it), so a new one of the same agent and folder takes its place, and
 // only then does it go.
 //
-// An agent always starts in its own first mode and model, so those the conversation had are set again
-// after: whoever chose to only plan must not find files changed.
+// An agent always starts in its own first mode and model, so those the conversation had are set
+// again after: whoever chose to only plan must not find files changed.
 //
 // Kept by machine and conversation, not by the dialog it is started from: one closed meanwhile must
 // not leave the conversation ended. In memory only, and forgotten on signing out. Locking does not
-// stop it: the lists are empty until the page is unlocked, and it goes on from there.
+// stop it: the core refuses everything and the lists are empty until the page is unlocked, so it
+// waits for that (`isReady`) and goes on from there. A phone locks each time the page goes to the
+// background.
 import { reactive, watch } from 'vue'
 import {
   ApiError,
@@ -26,8 +28,10 @@ import {
 import { peekConversation } from './conversations'
 import { moveDraft } from './draft'
 import { isEmpty } from './earlier'
+import { lockState } from './lock'
+import { machineOf, machinesState } from './machines'
 import { movePictures } from './pendingPictures'
-import { resumeFailure, startResume } from './resume'
+import { resumeFailure, resumeUnanswered, startResume } from './resume'
 import { addSession, removeSessions, sessionsOf } from './sessions'
 import { texts } from './texts'
 import { closeDialog, ui } from './ui'
@@ -71,7 +75,7 @@ interface Kept {
 }
 
 const all = new Map<string, Kept>()
-/** What still waits for a conversation to end. */
+/** What still waits: for a conversation to end, or for the page to be unlocked. */
 const waiting = new Set<() => void>()
 // Bumped on signing out: what is under way then changes nothing any more.
 let generation = 0
@@ -119,8 +123,8 @@ const isLive = (m: MachineId, id: string) => {
  * Whether it can go without a loss. Not one a message was sent in, whatever it shows: an agent that
  * cannot read its record resumes it with nothing in it.
  */
-const isUnsaid = (m: MachineId, id: string) =>
-  isEmpty(m, id) && find(m, id)?.lastSentAt === null
+const isUnsaid = (m: MachineId, id: string, view = peekConversation(id, m)?.view) =>
+  isEmpty(m, id, view) && find(m, id)?.lastSentAt === null
 
 /** Why the running conversation `id` cannot be restarted now; `null` when it can. Reactive. */
 export function restartBlock(m: MachineId, id: string): RestartBlock | null {
@@ -162,11 +166,57 @@ export async function restartSession(m: MachineId, id: string): Promise<void> {
   if (why !== '') setError(kept, m, id, texts.couldntRestart(why))
 }
 
+/** Not locked, and machine `m`'s list is there (or the machine is gone). */
+const isReady = (m: MachineId) =>
+  !lockState.locked &&
+  (sessionsOf(m).sessions !== null ||
+    (m !== 'local' && machinesState.loaded && machineOf(m) === null))
+
+/** Resolves once `isDone`, or on signing out. */
+function until(isDone: () => boolean): Promise<void> {
+  if (isDone()) return Promise.resolve()
+  return new Promise((resolve) => {
+    const done = () => {
+      stop()
+      waiting.delete(done)
+      resolve()
+    }
+    const stop = watch(isDone, (now) => now && done(), { flush: 'sync' })
+    waiting.add(done)
+  })
+}
+
+/** Asks what can be asked twice: again once unlocked, when it failed as the page was locked. */
+async function askUnlocked<T>(m: MachineId, ask: () => Promise<T>): Promise<T> {
+  const mine = generation
+  for (;;) {
+    try {
+      return await ask()
+    } catch (e) {
+      if (!lockState.locked) throw e
+      await until(() => isReady(m))
+      if (mine !== generation) throw e
+    }
+  }
+}
+
 /** The steps say why they failed: `''` when they did not, or when there is nothing to say. */
 type Step = Promise<string>
 
 async function resume(m: MachineId, id: string): Step {
-  if (!(await startResume(m, id))) return resumeFailure(m, id)
+  const mine = generation
+  while (!(await startResume(m, id))) {
+    if (mine !== generation) return ''
+    if (isReady(m)) {
+      // Only the answer was lost: the list has it running.
+      if (resumeUnanswered(m, id) && isLive(m, id)) break
+      return resumeFailure(m, id)
+    }
+    // Locked meanwhile, which forgets the resume here and not in the core: asked again, that gives
+    // the conversation as it runs.
+    await until(() => isReady(m))
+    if (mine !== generation || find(m, id) === null) return ''
+  }
   const kept = keptOf(m, id)
   const settings = kept.settings
   kept.settings = null
@@ -187,8 +237,11 @@ function settingsOf(view: ItemsView | null): Settings {
 async function setAgain(m: MachineId, id: string, settings: Settings | null): Promise<void> {
   if (!settings?.mode && !settings?.model) return
   const mine = generation
+  await until(() => isReady(m))
+  if (mine !== generation) return
   // Not the cache's: that may still be from before. Without it both are set, needed or not.
-  const now = await getItems(id, { quiet: true }, m).catch(() => null)
+  const read = () => getItems(id, { quiet: true }, m)
+  const now = await askUnlocked(m, read).catch(() => null)
   const notes: string[] = []
   const again = async (
     wanted: Choice | null,
@@ -203,7 +256,7 @@ async function setAgain(m: MachineId, id: string, settings: Settings | null): Pr
       return
     }
     try {
-      await set(id, wanted.id, m)
+      await askUnlocked(m, () => set(id, wanted.id, m))
     } catch (e) {
       notes.push(say(wanted.name, reasonOf(e)))
     }
@@ -216,7 +269,7 @@ async function setAgain(m: MachineId, id: string, settings: Settings | null): Pr
 
 async function endThenResume(m: MachineId, id: string): Step {
   try {
-    await endSession(id, m)
+    await askUnlocked(m, () => endSession(id, m))
   } catch (e) {
     if (!(e instanceof ApiError) || e.status !== 404) return reasonOf(e)
     removeSessions([id], m)
@@ -255,8 +308,15 @@ async function replace(m: MachineId, s: Session): Step {
   if (mine !== generation) return ''
   await setAgain(m, added.id, keptOf(m, s.id).settings)
   if (mine !== generation) return ''
+  await until(() => isReady(m))
+  // Locking empties the cache too.
+  const read = () => getItems(s.id, { quiet: true }, m)
+  const view = peekConversation(s.id, m)?.view ?? (await askUnlocked(m, read).catch(() => null))
+  await until(() => isReady(m))
+  if (mine !== generation) return ''
   // Something was said in it, or it was given a name, meanwhile: it stays.
-  const isKept = () => find(m, s.id) !== null && !isUnsaid(m, s.id)
+  const isKept = () =>
+    find(m, s.id) !== null && !isUnsaid(m, s.id, peekConversation(s.id, m)?.view ?? view)
   if (isKept()) {
     deleteSession(added.id, m).catch(() => {})
     return ''
@@ -265,6 +325,11 @@ async function replace(m: MachineId, s: Session): Step {
   moveDraft(`${m}/${s.id}`, `${m}/${added.id}`)
   movePictures(`${m}/${s.id}`, `${m}/${added.id}`)
   await replaceSessionTab(m, s.id, added.id)
+  if (!isReady(m)) {
+    // Locked while other windows were asked for the tab: nothing was replaced.
+    await until(() => isReady(m))
+    if (mine === generation) await replaceSessionTab(m, s.id, added.id)
+  }
   if (mine !== generation) return ''
   const isShown = isDialogOf(m, s.id)
   if (!isKept()) {
@@ -281,6 +346,8 @@ async function replace(m: MachineId, s: Session): Step {
 
 function setError(kept: Kept, m: MachineId, id: string, error: string) {
   kept.state.error = error
+  // Now: locking forgets it, and a phone that lost its connection locks soon after.
+  const mayRun = !isLive(m, id) && resumeUnanswered(m, id)
   // Resumed elsewhere: the reason must not come back when it ends again. Sync: it may run and end
   // before a batched watcher looks.
   kept.unwatch = watch(
@@ -288,11 +355,20 @@ function setError(kept: Kept, m: MachineId, id: string, error: string) {
     (now) => {
       if (!now) return
       clearError(kept)
-      // Its settings are as whoever resumed it wants them.
+      // Resumed by this restart after all, whose answer was lost. Else its settings are as whoever
+      // resumed it wants them.
+      if (mayRun) void setAgainLate(kept, m, id)
       kept.settings = null
     },
     { flush: 'sync' },
   )
+}
+
+async function setAgainLate(kept: Kept, m: MachineId, id: string) {
+  const mine = generation
+  kept.state.restarting = true
+  await setAgain(m, id, kept.settings)
+  if (mine === generation) kept.state.restarting = false
 }
 
 function clearError(kept: Kept) {

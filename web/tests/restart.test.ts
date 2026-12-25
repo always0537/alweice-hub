@@ -10,7 +10,7 @@ import { session } from '../src/session'
 import { sessionsOf } from '../src/sessions'
 import { texts } from '../src/texts'
 import { closeDialog, openProjectPlugins, ui } from '../src/ui'
-import { activeTab, tabs } from '../src/workspace/tabs'
+import { activeTab, setElsewhere, tabs } from '../src/workspace/tabs'
 import {
   answer,
   calls,
@@ -215,7 +215,9 @@ describe('what fails', () => {
     answer(END, 'network-error')
     await restartSession('local', 'S1')
     expect(st().error).toBe(`Couldn't restart: ${texts.unreachable}`)
+    // The lists are read again then.
     session.phase = 'ready'
+    await settle()
     answer(END, ended)
     answer(RESUME, 'network-error')
     const done = restartSession('local', 'S1')
@@ -354,6 +356,138 @@ describe('keeps the mode and the model', () => {
       "Restarted, but couldn't set the model back to Model two: no model",
     )
     expect(document.activeElement).toBe(input().element)
+  })
+
+  describe('locked meanwhile, they are set once unlocked', () => {
+    const lock = async () => {
+      lastSocket().serverClose(4423)
+      await settle()
+    }
+    const unlock = async (...sessions: Session[]) => {
+      answer('GET /api/sessions', ok({ sessions, seq: 9, run: 'R' }))
+      lockState.locked = false
+      await settle()
+    }
+    const locked = error(423, 'LOCKED', 'Locked.')
+
+    it('while it is resumed', async () => {
+      await shows(S1, chosen)
+      answer(END, ended)
+      const lost = later()
+      answer(RESUME, lost.reply, ok(S1))
+      const done = restartSession('local', 'S1')
+      await now({ state: 'ended' })
+      await lock()
+      lost.give(ok(S1))
+      await settle()
+      expect(puts()).toEqual([])
+      expect(st().restarting).toBe(true)
+      answer('GET /api/sessions/S1/items', viewOf(S1, fresh))
+      answer(MODE, ok({ mode: 'plan' }))
+      answer(MODEL, ok({ model: 'm2' }))
+      await unlock(S1)
+      await done
+      expect(puts()).toEqual([{ mode: 'plan' }, { model: 'm2' }])
+      expect(st()).toEqual({ restarting: false, error: '', note: '', noteBelow: '' })
+    })
+
+    it('while they are set', async () => {
+      await shows(S1, chosen)
+      answer(MODE, locked, ok({ mode: 'plan' }))
+      answer(MODEL, ok({ model: 'm2' }))
+      const done = restarts(fresh)
+      await settle()
+      expect(lockState.locked).toBe(true)
+      expect(puts()).toEqual([{ mode: 'plan' }])
+      await unlock(S1)
+      await done
+      expect(puts()).toEqual([{ mode: 'plan' }, { mode: 'plan' }, { model: 'm2' }])
+      expect(st().noteBelow).toBe('')
+    })
+
+    it('while an empty one is replaced: nothing is done by halves', async () => {
+      // As in the app, where other windows are asked for the tab first.
+      setElsewhere(async () => false)
+      try {
+        await shows(EMPTY, { ...chosen, items: [] })
+        const adding = later()
+        answer(NEW, adding.reply)
+        answer(DELETE, { status: 204 })
+        answer('GET /api/sessions/S2/items', viewOf(S2, { ...fresh, items: [] }))
+        answer('PUT /api/sessions/S2/mode', ok({ mode: 'plan' }))
+        answer('PUT /api/sessions/S2/model', ok({ model: 'm2' }))
+        await input().setValue('half a message')
+        const done = restartSession('local', 'S1')
+        await lock()
+        adding.give(ok(S2, 201))
+        await settle()
+        expect(sent()).toEqual([NEW])
+        await unlock(S2, EMPTY)
+        await done
+        await settle()
+        expect(puts()).toEqual([{ mode: 'plan' }, { model: 'm2' }])
+        expect(sent()).toContain(DELETE)
+        expect(shown()).toEqual(['S2'])
+        expect(listedIds()).toEqual(['S2'])
+        expect(input().element.value).toBe('half a message')
+      } finally {
+        setElsewhere(null)
+      }
+    })
+  })
+
+  it('the answer to the resume was lost after it was seen to run: they are set', async () => {
+    await shows(S1, chosen)
+    answer(END, ended)
+    const lost = later()
+    answer(RESUME, lost.reply)
+    const done = restartSession('local', 'S1')
+    await now({ state: 'ended' })
+    await now({})
+    answer('GET /api/sessions/S1/items', viewOf(S1, fresh))
+    answer(MODE, ok({ mode: 'plan' }))
+    answer(MODEL, ok({ model: 'm2' }))
+    lost.give({ status: 500 })
+    await done
+    expect(puts()).toEqual([{ mode: 'plan' }, { model: 'm2' }])
+    expect(st().error).toBe('')
+  })
+
+  it.each([
+    ['', false],
+    [', once unlocked', true],
+  ])('the answer to the resume was lost, but it runs: they are set%s', async (_, locks) => {
+    await shows(S1, chosen)
+    answer(END, ended)
+    answer(RESUME, 'network-error')
+    const done = restartSession('local', 'S1')
+    await now({ state: 'ended' })
+    await done
+    expect(st().error).not.toBe('')
+    if (locks) {
+      lockState.locked = true
+      await settle()
+      lockState.locked = false
+    }
+    session.phase = 'ready'
+    answer('GET /api/sessions/S1/items', viewOf(S1, fresh))
+    answer(MODE, ok({ mode: 'plan' }))
+    answer(MODEL, ok({ model: 'm2' }))
+    answer('GET /api/sessions', ok({ sessions: [S1], seq: 9, run: 'R' }))
+    await settle()
+    expect(puts()).toEqual([{ mode: 'plan' }, { model: 'm2' }])
+    expect(st()).toEqual({ restarting: false, error: '', note: '', noteBelow: '' })
+  })
+
+  it('refused, and then resumed elsewhere: left as they are there', async () => {
+    await shows(S1, chosen)
+    answer(END, ended)
+    answer(RESUME, error(424, 'AGENT_START_FAILED', 'boom'))
+    const done = restartSession('local', 'S1')
+    await now({ state: 'ended' })
+    await done
+    await now({})
+    expect(puts()).toEqual([])
   })
 
   it('forgets them on signing out', async () => {
