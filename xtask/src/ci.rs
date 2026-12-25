@@ -1,10 +1,11 @@
 //! `cargo xtask ci`: every check CI runs, in order; stops at the first failure.
 
-use std::io::{BufRead, BufReader};
+use std::io::ErrorKind;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
-use crate::{kinds, platform, repo_root};
+use crate::junit::{self, Counts, TestCase};
+use crate::{kinds, nextest, platform, repo_root};
 
 /// `Command::new("npm")` does not find `npm.cmd` on Windows.
 pub fn npm_program(name: &str) -> String {
@@ -54,20 +55,6 @@ pub fn status_ok(cmd: &mut Command) -> bool {
     }
 }
 
-/// Sums the `passed` counts of every `test result:` line in cargo test output.
-pub fn count_cargo_passed(output: &str) -> u64 {
-    output
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("test result:"))
-        .filter_map(|rest| {
-            rest.split(';').find_map(|part| {
-                let n = part.trim().strip_suffix(" passed")?;
-                n.rsplit(' ').next()?.parse::<u64>().ok()
-            })
-        })
-        .sum()
-}
-
 /// Reads `numTotalTests` from vitest's JSON report.
 pub fn count_vitest_total(json: &str) -> Option<u64> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
@@ -87,7 +74,7 @@ pub(crate) fn clippy_args() -> Vec<&'static str> {
     .concat()
 }
 
-/// The `cargo test` step's arguments after `test`; `cargo xtask warm` builds with the same ones.
+/// What the `rust tests` step builds and runs; `cargo xtask warm` builds with the same arguments.
 pub(crate) fn workspace_test_args() -> Vec<&'static str> {
     [&["--workspace"][..], TEST_FEATURES].concat()
 }
@@ -110,39 +97,132 @@ pub(crate) const RELEASE_CLIPPY: &[&str] = &[
 ];
 pub(crate) const RELEASE_TEST: &[&str] = &["-p", "hub-client", "--test", "production"];
 
-/// `cargo test <args>`, its output shown; fails when cargo fails or no test ran.
-fn cargo_test(root: &Path, args: &[&str]) -> bool {
-    let mut child = match cargo_command()
-        .arg("test")
-        .args(args)
-        .current_dir(root)
-        .stdout(Stdio::piped())
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("cannot run cargo test: {e}");
-            return false;
-        }
-    };
-    let mut captured = String::new();
-    if let Some(stdout) = child.stdout.take() {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            println!("{line}");
-            captured.push_str(&line);
-            captured.push('\n');
+/// A step that runs Rust tests with cargo-nextest.
+struct RustTests {
+    name: &'static str,
+    /// Which packages, targets and features, for both `cargo test --no-run` and
+    /// `cargo nextest run`: with other arguments nextest would build again.
+    args: Vec<&'static str>,
+    /// The `#[ignore]` tests, and only those.
+    real_os: bool,
+}
+
+impl RustTests {
+    fn workspace() -> RustTests {
+        RustTests {
+            name: "rust tests",
+            args: workspace_test_args(),
+            real_os: false,
         }
     }
-    if !child.wait().is_ok_and(|s| s.success()) {
-        return false;
+
+    fn release() -> RustTests {
+        RustTests {
+            name: "rust tests (release build)",
+            args: RELEASE_TEST.to_vec(),
+            real_os: false,
+        }
     }
-    let passed = count_cargo_passed(&captured);
-    if passed == 0 {
-        eprintln!("cargo test ran 0 tests");
-        return false;
+
+    fn real_os() -> RustTests {
+        RustTests {
+            name: "rust tests (real OS)",
+            args: workspace_test_args(),
+            real_os: true,
+        }
     }
-    println!("cargo test: {passed} passed");
-    true
+
+    fn build_args(&self) -> Vec<&'static str> {
+        [&["test", "--no-run"][..], &self.args].concat()
+    }
+
+    fn run_args(&self, threads: usize, env: &nextest::Env) -> Vec<String> {
+        let mut args: Vec<String> = ["nextest", "run"]
+            .iter()
+            .chain(&self.args)
+            .map(|arg| arg.to_string())
+            .collect();
+        args.extend(["--test-threads".to_string(), threads.to_string()]);
+        if env.ci {
+            args.extend(["--profile", env.profile()].map(String::from));
+        }
+        if self.real_os {
+            args.extend(["--run-ignored", "only"].map(String::from));
+        }
+        args
+    }
+
+    /// The real OS step leaves out the skipped ones: with `--run-ignored only` those are all the
+    /// tests without `#[ignore]`.
+    fn counts_line(&self, counts: Counts) -> String {
+        let Counts {
+            passed,
+            failed,
+            skipped,
+        } = counts;
+        let line = format!("{}: {passed} passed, {failed} failed", self.name);
+        if self.real_os {
+            line
+        } else {
+            format!("{line}, {skipped} skipped")
+        }
+    }
+
+    /// The report at `path`; the error is the line to print.
+    fn read_report(&self, path: &Path) -> Result<Vec<TestCase>, String> {
+        let unreadable = |e: String| format!("{}: cannot read {}: {e}", self.name, path.display());
+        let xml = std::fs::read_to_string(path).map_err(|e| match e.kind() {
+            ErrorKind::NotFound => {
+                format!("{}: no report (nextest did not run the tests)", self.name)
+            }
+            _ => unreadable(e.to_string()),
+        })?;
+        junit::parse(&xml).map_err(unreadable)
+    }
+
+    fn run(&self, root: &Path, env: &nextest::Env) -> bool {
+        self.try_run(root, env).unwrap_or_else(|message| {
+            eprintln!("{message}");
+            false
+        })
+    }
+
+    /// Whether every test passed; the error is the line to print.
+    fn try_run(&self, root: &Path, env: &nextest::Env) -> Result<bool, String> {
+        nextest::check_version(nextest::installed_version_output().as_deref())?;
+        let threads = nextest::threads(env)?;
+        println!(
+            "{}",
+            nextest::threads_line(self.name, &threads, env.processors)
+        );
+        if !status_ok(cargo_command().args(self.build_args()).current_dir(root)) {
+            return Ok(false);
+        }
+        // Every run with this profile writes the same file: a run that writes none must not
+        // leave the numbers of the one before it.
+        let report = nextest::junit_path(root, env.profile());
+        match std::fs::remove_file(&report) {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                return Err(format!(
+                    "{}: cannot delete {}: {e}",
+                    self.name,
+                    report.display()
+                ));
+            }
+            _ => {}
+        }
+        let ok = status_ok(
+            cargo_command()
+                .args(self.run_args(threads.count, env))
+                .current_dir(root),
+        );
+        let counts = junit::counts(&self.read_report(&report)?);
+        println!("{}", self.counts_line(counts));
+        if counts.passed + counts.failed == 0 {
+            return Err(format!("{}: no test ran", self.name));
+        }
+        Ok(ok)
+    }
 }
 
 fn vitest(root: &Path, web: &Path) -> bool {
@@ -172,8 +252,8 @@ fn vitest(root: &Path, web: &Path) -> bool {
 const STEPS: &[&str] = &[
     "cargo fmt",
     "cargo clippy",
-    "cargo test",
-    "cargo test (release build)",
+    "rust tests",
+    "rust tests (release build)",
     "check-platform",
     "check-kinds",
     "check-cli-core",
@@ -185,7 +265,7 @@ const STEPS: &[&str] = &[
     "vitest",
 ];
 
-fn run_step(name: &str, root: &Path, web: &Path) -> bool {
+fn run_step(name: &str, root: &Path, web: &Path, env: &nextest::Env) -> bool {
     match name {
         "cargo fmt" => status_ok(
             cargo_command()
@@ -193,10 +273,10 @@ fn run_step(name: &str, root: &Path, web: &Path) -> bool {
                 .current_dir(root),
         ),
         "cargo clippy" => status_ok(cargo_command().args(clippy_args()).current_dir(root)),
-        "cargo test" => cargo_test(root, &workspace_test_args()),
-        "cargo test (release build)" => {
+        "rust tests" => RustTests::workspace().run(root, env),
+        "rust tests (release build)" => {
             status_ok(cargo_command().args(RELEASE_CLIPPY).current_dir(root))
-                && cargo_test(root, RELEASE_TEST)
+                && RustTests::release().run(root, env)
         }
         "check-platform" => platform::run(),
         "check-kinds" => kinds::run_kinds(),
@@ -214,9 +294,10 @@ fn run_step(name: &str, root: &Path, web: &Path) -> bool {
 pub fn run() -> bool {
     let root = repo_root();
     let web = root.join("web");
+    let env = nextest::Env::read();
     for &name in STEPS {
         println!("==> {name}");
-        if !run_step(name, &root, &web) {
+        if !run_step(name, &root, &web, &env) {
             eprintln!("xtask ci: {name} failed");
             return false;
         }
@@ -225,27 +306,16 @@ pub fn run() -> bool {
     true
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sums_every_test_result_line() {
-        let out = "test result: ok. 3 passed; 0 failed; 0 ignored\n\
-                   test result: ok. 0 passed; 0 failed; 0 ignored\n\
-                   test result: FAILED. 12 passed; 1 failed; 0 ignored\n";
-        assert_eq!(count_cargo_passed(out), 15);
+/// `cargo xtask real-os`: the `#[ignore]` tests, which change real OS settings. They do nothing
+/// without `HUB_TEST_REAL_OS=1`, which is left to the caller.
+pub fn run_real_os() -> bool {
+    let tests = RustTests::real_os();
+    let ok = tests.run(&repo_root(), &nextest::Env::read());
+    if !ok {
+        eprintln!("xtask real-os: {} failed", tests.name);
     }
-
-    #[test]
-    fn no_test_result_line_is_zero() {
-        assert_eq!(count_cargo_passed("error: could not compile\n"), 0);
-    }
-
-    #[test]
-    fn vitest_totals() {
-        assert_eq!(count_vitest_total(r#"{"numTotalTests":0}"#), Some(0));
-        assert_eq!(count_vitest_total(r#"{"numTotalTests":3}"#), Some(3));
-        assert_eq!(count_vitest_total("not json"), None);
-    }
+    ok
 }
+
+#[cfg(test)]
+mod tests;

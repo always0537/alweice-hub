@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- cargo-nextest 0.9.154, recorded 2026-12-25 on Windows
+     command: cargo nextest run passes hangs
+     summary: Summary [   2.081s] 2 tests run: 1 passed, 1 timed out, 1 skipped -->
+<testsuites name="nextest-run" tests="2" skipped="0" failures="1" errors="0" uuid="6c681d99-209c-4cd1-90b2-105327e34da7" timestamp="2026-12-25T19:13:54.407+08:00" time="2.081">
+    <testsuite name="sample" tests="2" skipped="0" errors="0" failures="1">
+        <testcase name="tests::passes" classname="sample" timestamp="2026-12-25T19:13:54.411+08:00" time="0.463"/>
+        <testcase name="tests::hangs" classname="sample" timestamp="2026-12-25T19:13:54.418+08:00" time="2.064">
+            <failure type="test timeout"/>
+            <system-out>
+running 1 test
+</system-out>
+            <system-err></system-err>
+        </testcase>
+    </testsuite>
+</testsuites>

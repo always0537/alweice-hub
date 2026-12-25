@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- cargo-nextest 0.9.154, recorded 2026-12-25 on Windows
+     command: cargo nextest run passes fails
+     summary: Summary [   0.342s] 2 tests run: 1 passed, 1 failed, 1 skipped -->
+<testsuites name="nextest-run" tests="2" skipped="0" failures="1" errors="0" uuid="3b3e6de4-8a0c-4298-b6d4-799411ba87d4" timestamp="2026-12-25T19:13:50.925+08:00" time="0.342">
+    <testsuite name="sample" tests="2" skipped="0" errors="0" failures="1">
+        <testcase name="tests::fails" classname="sample" timestamp="2026-12-25T19:13:50.934+08:00" time="0.331">
+            <failure message="thread &apos;tests::fails&apos; (35896) panicked at src\lib.rs:8:9" type="test failure with exit code 101">thread &apos;tests::fails&apos; (35896) panicked at src\lib.rs:8:9:
+assertion `left == right` failed: the sums differ
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test tests::fails ... FAILED
+
+failures:
+
+failures:
+    tests::fails
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.05s
+
+</system-out>
+            <system-err>
+thread &apos;tests::fails&apos; (35896) panicked at src\lib.rs:8:9:
+assertion `left == right` failed: the sums differ
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="tests::passes" classname="sample" timestamp="2026-12-25T19:13:50.931+08:00" time="0.336"/>
+    </testsuite>
+</testsuites>

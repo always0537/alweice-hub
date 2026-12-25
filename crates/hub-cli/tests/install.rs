@@ -8,7 +8,7 @@
 //! `#[ignore]` and do nothing unless `HUB_TEST_REAL_OS=1`:
 //!
 //! ```text
-//! HUB_TEST_REAL_OS=1 cargo test --workspace --features hub-cli/test-hooks -- --ignored
+//! HUB_TEST_REAL_OS=1 cargo xtask real-os
 //! ```
 
 #![cfg(feature = "test-hooks")]

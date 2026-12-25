@@ -13,7 +13,7 @@
 //! systemd) under test names: they are `#[ignore]` and do nothing unless `HUB_TEST_REAL_OS=1`:
 //!
 //! ```text
-//! HUB_TEST_REAL_OS=1 cargo test -p hub-cli --features test-hooks --test update -- --ignored
+//! HUB_TEST_REAL_OS=1 cargo nextest run -p hub-cli --features test-hooks --test update --run-ignored only
 //! ```
 
 #![cfg(feature = "test-hooks")]

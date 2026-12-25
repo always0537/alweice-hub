@@ -11,10 +11,12 @@ pub mod update_env;
 #[cfg(feature = "test-hooks")]
 pub use hub_client::testing::scripts::sha256sums;
 
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
@@ -299,18 +301,57 @@ pub fn files_under(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// The file whose lock says that a test process on this machine has `port`. The user's name is in
+/// the folder's name because another user could not open this user's files.
+pub fn port_lock_path(port: u16) -> PathBuf {
+    let user = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_else(|_| "unknown".to_string());
+    std::env::temp_dir()
+        .join(format!("alweice-hub-test-ports-{user}"))
+        .join(port.to_string())
+}
+
+/// The lock of `port`, or `None` when another test (of any process) has it. Panics when the lock
+/// file cannot be used: going on without it would bring back ports that collide now and then.
+fn lock_port(port: u16) -> Option<File> {
+    let path = port_lock_path(port);
+    let dir = path.parent().unwrap();
+    std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("cannot create {}: {e}", dir.display()));
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .unwrap_or_else(|e| panic!("cannot open {}: {e}", path.display()));
+    match file.try_lock() {
+        Ok(()) => Some(file),
+        Err(TryLockError::WouldBlock) => None,
+        Err(TryLockError::Error(e)) => panic!("cannot lock {}: {e}", path.display()),
+    }
+}
+
+/// Keeps the locks of the ports a test got until this process ends; the OS lets them go then.
+fn keep_port_locks(locks: impl IntoIterator<Item = File>) {
+    static KEPT: Mutex<Vec<File>> = Mutex::new(Vec::new());
+    KEPT.lock().unwrap().extend(locks);
+}
+
 /// A port nothing listens on right now, from 20000–32767 (above 7800, below the ports the OS
-/// hands out by itself); never the same one twice in this process.
+/// hands out by itself); never one that a test process running now on this machine already got.
 ///
 /// The OS picks the port of a `bind` to port 0, and of every outgoing connection, from its own
 /// range (Linux's `ip_local_port_range`, 32768–60999 by default; Windows' dynamic ports,
 /// 49152–65535) and hands a port out again as soon as nothing holds it. A port the OS chose for
 /// this function and that was let go could so go to another test's fake Release server (or
 /// anything else binding port 0) before the install it was meant for binds it: "Port <n> is in
-/// use". Below both ranges no port is handed out by the OS. A counter keeps the tests of this
-/// process apart; its start depends on the process id, so that test processes running at the
-/// same time rarely meet. Each port is first bound on 127.0.0.1 and let go; one that cannot be
-/// bound (in use, or reserved, as Windows does with some ranges) is skipped.
+/// use". Below both ranges no port is handed out by the OS. Test processes running at the same
+/// time, also those of another worktree, are kept apart by a lock on a file for each port (see
+/// `port_lock_path`), held until the process ends; a port whose lock is taken is skipped. The
+/// counter, and its start from the process id, only make that rare. Each port is then bound on
+/// 127.0.0.1 and let go; one that cannot be bound (in use, or reserved, as Windows does with some
+/// ranges) is skipped.
 pub fn free_port() -> u16 {
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -324,7 +365,11 @@ pub fn free_port() -> u16 {
     for _ in 0..COUNT {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let port = (FIRST + (start + n) % COUNT) as u16;
+        let Some(lock) = lock_port(port) else {
+            continue;
+        };
         if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            keep_port_locks([lock]);
             return port;
         }
     }
@@ -334,7 +379,7 @@ pub fn free_port() -> u16 {
 /// `n` ports in a row that are free, each held by the listener returned with it until the
 /// caller lets it go: for `install --port auto`, which tries ports one after another. Taken from
 /// 10000-19999, below `free_port`'s range (whose next ports go to other tests) and below the
-/// OS's; a counter and the process id keep tests and test processes apart, as in `free_port`.
+/// OS's; the lock files keep tests and test processes apart, as in `free_port`.
 pub fn free_ports_in_a_row(n: u16) -> (u16, Vec<std::net::TcpListener>) {
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -347,10 +392,15 @@ pub fn free_ports_in_a_row(n: u16) -> (u16, Vec<std::net::TcpListener>) {
     for _ in 0..COUNT {
         let at = NEXT.fetch_add(u32::from(n), Ordering::Relaxed);
         let first = (FIRST + (start + at) % (COUNT - u32::from(n))) as u16;
+        let locks: Vec<_> = (first..first + n).map_while(lock_port).collect();
+        if locks.len() != usize::from(n) {
+            continue;
+        }
         let held: Vec<_> = (first..first + n)
             .map_while(|p| std::net::TcpListener::bind(("127.0.0.1", p)).ok())
             .collect();
         if held.len() == usize::from(n) {
+            keep_port_locks(locks);
             return (first, held);
         }
     }

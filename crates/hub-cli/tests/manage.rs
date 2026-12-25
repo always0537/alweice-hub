@@ -23,6 +23,37 @@ fn helper_sleep() {
     std::thread::sleep(Duration::from_secs(60));
 }
 
+/// Runs `test` of this file again in a process outside the job object cargo-nextest puts each test
+/// in, and returns true; false when the caller is that process, or is in a job it cannot leave
+/// (under `cargo test`), and is to do the testing itself.
+///
+/// Cargo is in a job that ends its processes and lets none leave; nextest's, inside it, lets them
+/// leave. In nextest's, a test sees only that inner job, while a core it starts leaves it and
+/// is held by cargo's. Outside it, the test and the core are in the same one.
+#[cfg(windows)]
+fn ran_outside_nextest_job(test: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+
+    const OUTSIDE: &str = "outside-nextest-job";
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    if std::env::var(HELPER_ENV).as_deref() == Ok(OUTSIDE) {
+        return false;
+    }
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact", "--nocapture"])
+        .env(HELPER_ENV, OUTSIDE)
+        .creation_flags(CREATE_BREAKAWAY_FROM_JOB)
+        .status();
+    match status {
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED) => false,
+        status => {
+            assert!(status.unwrap().success(), "{test} failed, see above");
+            true
+        }
+    }
+}
+
 fn status_json(d: &DataDir) -> serde_json::Value {
     let out = d.run(&["status", "--json"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
@@ -426,6 +457,9 @@ fn status_reports_the_hub_id_of_a_running_core() {
 #[cfg(windows)]
 #[test]
 fn status_reports_a_core_bound_to_its_session() {
+    if ran_outside_nextest_job("status_reports_a_core_bound_to_its_session") {
+        return;
+    }
     let d = DataDir::new();
     set_port(&d, free_port());
     let rt = tokio::runtime::Builder::new_current_thread()

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- cargo-nextest 0.9.154, recorded 2026-12-25 on Windows
+     command: cargo nextest run passes
+     summary: Summary [   0.119s] 1 test run: 1 passed, 2 skipped -->
+<testsuites name="nextest-run" tests="1" skipped="0" failures="0" errors="0" uuid="787ebaa2-e0e8-4d83-a9da-13e6a1d01633" timestamp="2026-12-25T19:13:45.775+08:00" time="0.119">
+    <testsuite name="sample" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="tests::passes" classname="sample" timestamp="2026-12-25T19:13:45.780+08:00" time="0.114"/>
+    </testsuite>
+</testsuites>

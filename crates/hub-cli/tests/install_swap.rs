@@ -9,7 +9,7 @@
 //! `--update` tests that stop before installing anything run always):
 //!
 //! ```text
-//! HUB_TEST_REAL_OS=1 cargo test -p hub-cli --features test-hooks --test install_swap -- --ignored
+//! HUB_TEST_REAL_OS=1 cargo nextest run -p hub-cli --features test-hooks --test install_swap --run-ignored only
 //! ```
 
 #![cfg(feature = "test-hooks")]

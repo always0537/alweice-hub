@@ -51,6 +51,11 @@ jobs:
         with:
           shared-key: hub
           save-if: false
+      # cargo xtask ci runs the Rust tests with cargo-nextest; the same version as xtask's
+      # NEXTEST_VERSION and .config/nextest.toml.
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: cargo-nextest@0.9.154
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -77,12 +82,12 @@ jobs:
           HUB_TEST_SSHD_IMAGE: ${{ runner.os == 'Linux' && 'alweice-hub-sshd' || '' }}
       # Tests that change real OS settings (Run value, StartupApproved, a core started like
       # Explorer starts it), under test names only. Linux runs its own in real-os.
-      - name: Real OS tests (--ignored)
+      - name: Real OS tests (cargo xtask real-os)
         if: runner.os == 'Windows'
         shell: bash
         env:
           HUB_TEST_REAL_OS: '1'
-        run: cargo test --workspace --features hub-cli/test-hooks -- --ignored
+        run: cargo xtask real-os
 
   # The Linux real OS tests, in their own job so they run next to check, not after it.
   real-os:
@@ -99,9 +104,14 @@ jobs:
         with:
           shared-key: hub
           save-if: false
+      # cargo xtask real-os runs the Rust tests with cargo-nextest; the same version as xtask's
+      # NEXTEST_VERSION and .config/nextest.toml.
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: cargo-nextest@0.9.154
       # Tests that change real OS settings (systemd user service and linger), under test names
       # only.
-      - name: Real OS tests (--ignored)
+      - name: Real OS tests (cargo xtask real-os)
         shell: bash
         env:
           HUB_TEST_REAL_OS: '1'
@@ -109,7 +119,7 @@ jobs:
           uid=$(id -u)
           export XDG_RUNTIME_DIR="/run/user/$uid"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-          cargo test --workspace --features hub-cli/test-hooks -- --ignored
+          cargo xtask real-os
       - name: Linux user without linger
         run: |
           cargo build -p hub-cli --features test-hooks

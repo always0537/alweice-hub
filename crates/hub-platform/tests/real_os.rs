@@ -1,6 +1,6 @@
 //! Tests that change real OS settings: a Run value (Windows), a systemd user unit and linger
 //! (Linux), and a process a user service starts outside itself (Linux). They are `#[ignore]` and
-//! do nothing unless `HUB_TEST_REAL_OS=1`; CI runs them with `cargo test ... -- --ignored`.
+//! do nothing unless `HUB_TEST_REAL_OS=1`; CI runs them with `cargo xtask real-os`.
 //! Every name is a random test name, never the product's, and everything is removed afterwards.
 //!
 //! For the last one the test executable is its own helper, as in `spawn_detached_pipe.rs`: the
