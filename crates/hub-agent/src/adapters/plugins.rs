@@ -14,7 +14,7 @@ use hub_platform::Finished;
 use serde_json::Value;
 use tokio::process::Command;
 
-use crate::plugins::{Found, Hub, PluginDriver, PluginError, message_of};
+use crate::plugins::{Found, Hub, Marker, PluginDriver, PluginError, message_of};
 use crate::quota::BoxFuture;
 use crate::session::AgentCtx;
 use crate::{AgentKind, cli_not_found_hint};
@@ -74,8 +74,13 @@ impl Ran {
 #[async_trait::async_trait]
 pub(super) trait PluginCli: Send + Sync {
     fn kind(&self) -> &'static dyn AgentKind;
+    /// See [`PluginDriver::keeps_copy`].
+    fn keeps_copy(&self) -> bool {
+        true
+    }
     /// Whether the agent goes by name alone, so that installing replaces someone else's plugin
-    /// of the same name. Installing over a plugin that is off leaves it off in such an agent.
+    /// of the same name. Installing over a plugin that is off leaves it off in such an agent,
+    /// and turning one off uninstalls it.
     fn one_per_name(&self) -> bool {
         false
     }
@@ -262,15 +267,17 @@ async fn turn_on(
 ) -> Result<(), PluginError> {
     cli.add_store(at).await?;
     let found = cli.list(at).await?;
-    refuse_other(&found, name)?;
     let installed = ours(&found, name).is_some();
+    if !installed {
+        refuse_other(&found, name)?;
+    }
     if !reinstall && is_on(&found, name) {
         return Ok(());
     }
     if reinstall || !installed || cli.one_per_name() {
         let again = reinstall && installed;
         let ran = cli.install(at, name).await?;
-        // The list cannot show that the content is still the old one.
+        // Not every agent's list shows that the content is still the old one.
         if again && !ran.ok {
             return Err(ran.error());
         }
@@ -321,6 +328,51 @@ async fn remove(cli: &dyn PluginCli, at: At<'_>, name: &str) -> Result<(), Plugi
         Err(ran.error())
     } else {
         Ok(())
+    }
+}
+
+async fn install_copy(cli: &dyn PluginCli, at: At<'_>, name: &str) -> Result<(), PluginError> {
+    cli.add_store(at).await?;
+    let ran = cli.install(at, name).await?;
+    let found = cli.list(at).await?;
+    let done = match ours(&found, name) {
+        Some(plugin) if cli.keeps_copy() => {
+            let folder = at.hub.store.join("plugins").join(name);
+            let wanted = reading(move || Ok(Marker::read(&folder))).await?;
+            wanted.is_some() && plugin.packed == wanted
+        }
+        plugin => plugin.is_some(),
+    };
+    if done { Ok(()) } else { Err(ran.error()) }
+}
+
+async fn set_on(cli: &dyn PluginCli, at: At<'_>, name: &str, on: bool) -> Result<(), PluginError> {
+    let is_so = |found: &[Found]| match ours(found, name) {
+        Some(plugin) if on => plugin.enabled,
+        Some(plugin) => !plugin.enabled && !cli.one_per_name(),
+        None => !on,
+    };
+    let found = cli.list(at).await?;
+    if cli.one_per_name() {
+        refuse_other(&found, name)?;
+    }
+    if is_so(&found) {
+        return Ok(());
+    }
+    if ours(&found, name).is_none() {
+        return Err(PluginError::new(&format!(
+            "the Hub's plugin {name} is not installed"
+        )));
+    }
+    let ran = if on {
+        cli.enable(at, name).await?
+    } else {
+        cli.disable(at, name).await?
+    };
+    if is_so(&cli.list(at).await?) {
+        Ok(())
+    } else {
+        Err(ran.error())
     }
 }
 
@@ -385,6 +437,35 @@ impl<C: PluginCli> PluginDriver for Driver<C> {
         name: &'a str,
     ) -> BoxFuture<'a, Result<(), PluginError>> {
         let work = remove(&self.0, At { ctx, hub }, name);
+        Box::pin(within(CHANGE_LIMIT, work))
+    }
+
+    fn keeps_copy(&self) -> bool {
+        self.0.keeps_copy()
+    }
+
+    fn one_per_name(&self) -> bool {
+        self.0.one_per_name()
+    }
+
+    fn install_copy<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let work = install_copy(&self.0, At { ctx, hub }, name);
+        Box::pin(within(CHANGE_LIMIT, work))
+    }
+
+    fn set_on<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+        on: bool,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let work = set_on(&self.0, At { ctx, hub }, name, on);
         Box::pin(within(CHANGE_LIMIT, work))
     }
 

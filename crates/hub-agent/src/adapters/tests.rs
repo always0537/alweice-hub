@@ -421,3 +421,17 @@ fn only_agy_uses_folders() {
         assert_eq!(tree(dir.path()), before);
     }
 }
+
+#[test]
+fn who_keeps_a_copy() {
+    let unsupported: &dyn PluginDriver = &UNSUPPORTED;
+    for (driver, keeps_copy, one_per_name) in [
+        (claude().plugins(), false, false),
+        (codex().plugins(), true, false),
+        (agy().plugins(), true, true),
+        (unsupported, false, false),
+    ] {
+        assert_eq!(driver.keeps_copy(), keeps_copy);
+        assert_eq!(driver.one_per_name(), one_per_name);
+    }
+}

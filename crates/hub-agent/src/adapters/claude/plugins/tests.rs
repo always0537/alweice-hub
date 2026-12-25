@@ -244,7 +244,7 @@ async fn a_list_that_fails() {
 
 #[tokio::test]
 async fn it_gives_up_at_the_limits() {
-    check_limits(&Claude, true).await;
+    check_limits(&Claude, true, |_| ()).await;
 }
 
 #[tokio::test]
@@ -351,7 +351,13 @@ async fn another_source_is_left_alone() {
     assert_eq!(rig.commands(&cli, before), [LIST, LIST]);
 
     // Both are installed: only the Hub's id is ever named.
-    rig.set_state(&["installed", "on"]);
+    let theirs = rig.others().await;
+    rig.set_state(&["installed"]);
+    let before = runs(&cli).len();
+    rig.turn_on(false).await.unwrap();
+    assert_eq!(rig.commands(&cli, before), [ADD_STORE, LIST, ENABLE, LIST]);
+    assert_eq!(rig.demo().await, Some(true));
+    assert_eq!(rig.others().await, theirs);
     let before = runs(&cli).len();
     rig.turn_off().await.unwrap();
     rig.remove().await.unwrap();
@@ -432,6 +438,90 @@ async fn success_is_checked() {
         message(rig.remove().await),
         "claude plugin uninstall had no effect"
     );
+}
+
+#[tokio::test]
+async fn install_copy_takes_the_stores_content() {
+    // Not installed, then installed.
+    let rig = Rig::new(&Claude);
+    let cli = claude(&rig, &[], vec![]);
+    for _ in 0..2 {
+        let before = runs(&cli).len();
+        rig.install_copy().await.unwrap();
+        assert_eq!(rig.commands(&cli, before), [ADD_STORE, INSTALL, LIST]);
+        assert!(rig.found().await.is_some());
+    }
+
+    // Next to the user's own.
+    rig.set_state(&[]);
+    claude(&rig, &[other_demo()], vec![]);
+    let theirs = rig.others().await;
+    assert_eq!(theirs.len(), 1);
+    rig.install_copy().await.unwrap();
+    assert!(rig.found().await.is_some());
+    assert_eq!(rig.others().await, theirs);
+}
+
+#[tokio::test]
+async fn install_copy_that_fails() {
+    let rig = Rig::new(&Claude);
+    for (exit_code, said) in [
+        (1, "not for [email]"),
+        (0, "claude plugin install had no effect: not for [email]"),
+    ] {
+        let first = broken(
+            "install",
+            exit_code,
+            r#"{"message":"not for me@x.example"}"#,
+        );
+        claude(&rig, &[other_demo()], vec![first]);
+        assert_eq!(rig.install_copy().await.unwrap_err().message, said);
+    }
+}
+
+#[tokio::test]
+async fn set_on_leaves_it_so() {
+    let rig = Rig::new(&Claude);
+    let cli = claude(&rig, &[other_demo()], vec![]);
+    let theirs = rig.others().await;
+    for (state, on, commands) in [
+        (&["installed"][..], true, &[LIST, ENABLE, LIST][..]),
+        (&["installed", "on"], false, &[LIST, DISABLE, LIST]),
+        (&["installed", "on"], true, &[LIST]),
+        (&["installed"], false, &[LIST]),
+        (&[], false, &[LIST]),
+    ] {
+        rig.set_state(state);
+        let before = runs(&cli).len();
+        rig.set_on(on).await.unwrap();
+        assert_eq!(rig.commands(&cli, before), commands);
+        assert_eq!(rig.demo().await, (!state.is_empty()).then_some(on));
+        assert_eq!(rig.others().await, theirs);
+    }
+    rig.set_state(&[]);
+    let before = runs(&cli).len();
+    assert_eq!(
+        rig.set_on(true).await.unwrap_err().message,
+        "the Hub's plugin demo is not installed"
+    );
+    assert_eq!(rig.commands(&cli, before), [LIST]);
+
+    for (exit_code, stdout, off, on) in [
+        (1, r#"{"message":"no"}"#, "no", "no"),
+        (
+            0,
+            "",
+            "claude plugin disable had no effect",
+            "claude plugin enable had no effect",
+        ),
+    ] {
+        let first = ["enable", "disable"].map(|verb| broken(verb, exit_code, stdout));
+        claude(&rig, &[], first.to_vec());
+        rig.set_state(&["installed", "on"]);
+        assert_eq!(rig.set_on(false).await.unwrap_err().message, off);
+        rig.set_state(&["installed"]);
+        assert_eq!(rig.set_on(true).await.unwrap_err().message, on);
+    }
 }
 
 #[tokio::test]

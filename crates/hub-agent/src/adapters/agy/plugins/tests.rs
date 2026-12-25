@@ -45,6 +45,15 @@ fn write_plugin(folder: &Path, hub: Option<&str>, content: &str) {
     }
 }
 
+/// Installs the Hub's `demo` from an earlier packing than the one in the store.
+fn write_old(rig: &Rig) {
+    let folder = installed(rig, "demo");
+    write_plugin(&folder, Some(HUB_ID), "old");
+    let file = folder.join(MARKER_FILE);
+    let marker = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(file, marker.replace("0a1b2c3", "4d5e6f7")).unwrap();
+}
+
 fn content(rig: &Rig) -> String {
     std::fs::read_to_string(installed(rig, "demo").join("SKILL.md")).unwrap()
 }
@@ -257,7 +266,7 @@ async fn a_list_that_fails() {
 
 #[tokio::test]
 async fn it_gives_up_at_the_limits() {
-    check_limits(&Agy, true).await;
+    check_limits(&Agy, true, |_| ()).await;
 }
 
 #[tokio::test]
@@ -419,6 +428,106 @@ async fn success_is_checked() {
     for result in [rig.turn_off().await, rig.remove().await] {
         assert_eq!(message(result), "agy plugin uninstall had no effect");
     }
+}
+
+#[tokio::test]
+async fn install_copy_takes_the_stores_content() {
+    type Before = fn(&Rig);
+    let theirs: Before = |rig| write_plugin(&installed(rig, "demo"), None, "theirs");
+    for (state, before, on) in [
+        (&[][..], (|_| ()) as Before, true),
+        (&["on"], write_old, true),
+        // Turned off in agy itself: it stays off.
+        (&["was_off"], write_old, false),
+        (&["on"], theirs, true),
+    ] {
+        let rig = Rig::new(&Agy);
+        rig.set_state(state);
+        before(&rig);
+        let cli = agy(&rig, vec![]);
+        for _ in 0..2 {
+            let before = runs(&cli).len();
+            rig.install_copy().await.unwrap();
+            assert_eq!(commands(&rig, &cli, before), [INSTALL, LIST]);
+            let found = rig.found().await.unwrap();
+            assert_eq!(found.packed, Some(rig.store_marker()));
+            assert_eq!(found.enabled, on);
+            assert_eq!(content(&rig), "new");
+        }
+    }
+}
+
+#[tokio::test]
+async fn install_copy_that_fails() {
+    let rig = Rig::new(&Agy);
+    rig.set_state(&["on"]);
+    write_old(&rig);
+    for (exit_code, stderr, said) in [
+        (1, "Error: not for me@x.example\n", "Error: not for [email]"),
+        (0, "", "agy plugin install had no effect"),
+    ] {
+        agy(&rig, vec![broken(install(&rig), exit_code, stderr)]);
+        assert_eq!(rig.install_copy().await.unwrap_err().message, said);
+        assert_eq!(content(&rig), "old");
+    }
+}
+
+#[tokio::test]
+async fn set_on_leaves_it_so() {
+    let rig = Rig::new(&Agy);
+    let cli = agy(&rig, vec![]);
+    // Off is gone, also for one the user turned off in agy itself.
+    for state in [&["on"][..], &[]] {
+        rig.set_state(state);
+        write_old(&rig);
+        let before = runs(&cli).len();
+        rig.set_on(false).await.unwrap();
+        assert_eq!(commands(&rig, &cli, before), [LIST, UNINSTALL, LIST]);
+        assert_eq!(rig.found().await, None);
+    }
+    let before = runs(&cli).len();
+    rig.set_on(false).await.unwrap();
+    assert_eq!(
+        rig.set_on(true).await.unwrap_err().message,
+        "the Hub's plugin demo is not installed"
+    );
+    assert_eq!(commands(&rig, &cli, before), [LIST; 2]);
+
+    write_old(&rig);
+    let before = runs(&cli).len();
+    rig.set_on(true).await.unwrap();
+    rig.set_on(true).await.unwrap();
+    assert_eq!(commands(&rig, &cli, before), [LIST, ENABLE, LIST, LIST]);
+    assert_eq!(rig.demo().await, Some(true));
+    assert_eq!(content(&rig), "old");
+
+    for (exit_code, stderr, off, on) in [
+        (1, "Error: no\n", "Error: no", "Error: no"),
+        (
+            0,
+            "",
+            "agy plugin uninstall had no effect",
+            "agy plugin enable had no effect",
+        ),
+    ] {
+        agy(&rig, all_broken(&rig, exit_code, stderr));
+        rig.set_state(&["on"]);
+        assert_eq!(rig.set_on(false).await.unwrap_err().message, off);
+        rig.set_state(&[]);
+        assert_eq!(rig.set_on(true).await.unwrap_err().message, on);
+    }
+
+    // The only one of its name is someone else's.
+    write_plugin(&installed(&rig, "demo"), None, "theirs");
+    std::fs::remove_file(installed(&rig, "demo").join(MARKER_FILE)).unwrap();
+    let before = runs(&cli).len();
+    for on in [true, false] {
+        assert_eq!(
+            rig.set_on(on).await.unwrap_err().message,
+            "a plugin named demo from another source is already installed"
+        );
+    }
+    assert_eq!(commands(&rig, &cli, before), [LIST; 2]);
 }
 
 #[tokio::test]

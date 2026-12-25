@@ -102,9 +102,13 @@ pub fn message_of(run: &Finished) -> Option<String> {
 /// runs. `name` is trusted: the caller has checked it is a plugin name.
 ///
 /// An agent that tells plugins apart by name and marketplace can have someone else's plugin of
-/// the same name next to the Hub's: turning on is refused then, the rest only touches the Hub's.
-/// One that goes by name alone has a single plugin of a name, and when that is someone else's
-/// every change is refused.
+/// the same name next to the Hub's: [`turn_on`](PluginDriver::turn_on) then refuses to install
+/// the Hub's, everything else only touches the Hub's. One that goes by name alone
+/// ([`one_per_name`](PluginDriver::one_per_name)) has a single plugin of a name, and when that is
+/// someone else's every change is refused, except by
+/// [`install_copy`](PluginDriver::install_copy), which replaces it.
+///
+/// Every change can be made again: one that is already so, or was cut off halfway, ends the same.
 pub trait PluginDriver: Send + Sync {
     /// Whether the agent is known to load every one of these MCP servers (each name with its
     /// settings in `.mcp.json`). Never touches the disk.
@@ -142,6 +146,44 @@ pub trait PluginDriver: Send + Sync {
         hub: Hub<'a>,
         name: &'a str,
     ) -> BoxFuture<'a, Result<(), PluginError>>;
+
+    /// Whether the agent loads a copy of its own, which stays as it is when the store changes.
+    /// One that does not has what the store holds as soon as a session starts.
+    fn keeps_copy(&self) -> bool {
+        false
+    }
+
+    /// Whether the agent goes by name alone, so that the Hub's plugin and someone else's of the
+    /// same name cannot both be installed.
+    fn one_per_name(&self) -> bool {
+        false
+    }
+
+    /// Leaves the Hub's plugin `name` installed as the store holds it now, whoever else has one
+    /// of that name. Installing may switch it on or leave it off, depending on the agent: the
+    /// caller goes on with [`PluginDriver::set_on`].
+    fn install_copy<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let _ = (ctx, hub, name);
+        not_supported()
+    }
+
+    /// Leaves the Hub's plugin `name` on or off as it is installed now; for an agent without
+    /// off, not installed. One that is not installed is off, and cannot be put on.
+    fn set_on<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+        on: bool,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let _ = (ctx, hub, name, on);
+        not_supported()
+    }
 
     /// Whether a project's plugin switches reach the agent as folders
     /// ([`crate::session::PluginSwitches::folders`]). A plugin can then be on in a project

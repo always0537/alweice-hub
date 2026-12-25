@@ -53,7 +53,7 @@ fn found(listed: Listed, market: &str) -> Option<Found> {
         name,
         ours: marketplace.as_deref() == Some(market),
         from_other_hub: is_other_hubs(marketplace.as_deref(), market),
-        // Claude loads the plugin from the store itself.
+        // It keeps no copy.
         packed: None,
         marketplace,
         version: listed.folder_version.or(listed.version),
@@ -75,6 +75,11 @@ impl ClaudePlugins {
 impl PluginCli for ClaudePlugins {
     fn kind(&self) -> &'static dyn AgentKind {
         &Claude
+    }
+
+    /// It loads the plugin from the store itself.
+    fn keeps_copy(&self) -> bool {
+        false
     }
 
     fn set_env(&self, cmd: &mut Command, dir: Option<&Path>) {
