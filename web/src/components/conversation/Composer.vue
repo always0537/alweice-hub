@@ -17,9 +17,9 @@
 // closed while one is typed. `/plugins` (PRD-54) is carried out by the view once Enter is pressed;
 // for `/resume` (PRD-48) the list of earlier conversations (`EarlierMenu`) is open while it is typed.
 // The view reads and filters it and says when it is open; here the first one is selected whenever it
-// changed, Enter opens the selected one, also on a phone, and Escape closes it. Tab and Shift+Enter are the field's own. While the picked one is being opened the list stays
-// and the field cannot be typed in: it is emptied once that is done, and words typed meanwhile
-// would be lost.
+// changed, Enter opens the selected one, also on a phone, and Escape closes it. Tab and Shift+Enter
+// are the field's own. While the picked one is being opened the list stays and the field cannot be
+// typed in: it is emptied once that is done, and words typed meanwhile would be lost.
 // Pictures (PRD-51) are pasted into the field or chosen with the button; the view keeps them and
 // takes those dropped. Pasting something with text in it (a part of a Word document comes with a
 // picture of it) pastes the text, as always.
