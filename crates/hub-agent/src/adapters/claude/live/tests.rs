@@ -16,11 +16,12 @@ use super::super::tests::{
 };
 use super::super::transcript::transcript_items;
 use super::{ChildEnv, ClaudeLive, Launch, args, child_env};
-use crate::adapters::testing::with_two_pictures;
+use crate::adapters::testing::{plugin_switches, tree, with_two_pictures, write_project_settings};
 use crate::session::{
     AgentCtx, AgentMcpSpec, BackgroundItem, BackgroundKind, Choice, DriverError, HubCommand, Item,
-    LiveSession, Prompt, Reply, SessionDriver, SessionEvent, StartSpec, StdioProcess, TodoEntry,
-    TodoOp, TodoStatus, ToolKind, ToolTodos, Trigger, TurnEnd, fold, valid_session_id,
+    LiveSession, PluginSwitches, Prompt, Reply, SessionDriver, SessionEvent, StartSpec,
+    StdioProcess, TodoEntry, TodoOp, TodoStatus, ToolKind, ToolTodos, Trigger, TurnEnd, fold,
+    valid_session_id,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -103,15 +104,32 @@ impl Fake {
         resume: Option<&str>,
         agent_mcp: Option<AgentMcpSpec>,
     ) -> Result<Box<dyn LiveSession>, DriverError> {
-        let env = self.env();
-        let ctx = AgentCtx { env: &env, dir };
-        let spec = StartSpec {
+        self.start_spec(
+            dir,
+            StartSpec {
+                agent_mcp,
+                ..self.spec(resume)
+            },
+        )
+        .await
+    }
+
+    fn spec(&self, resume: Option<&str>) -> StartSpec {
+        StartSpec {
             cwd: self.work.clone(),
             resume: resume.map(str::to_string),
-            agent_mcp,
+            agent_mcp: None,
             plugins: None,
-        };
-        driver().start(ctx, spec).await
+        }
+    }
+
+    async fn start_spec(
+        &self,
+        dir: Option<&Path>,
+        spec: StartSpec,
+    ) -> Result<Box<dyn LiveSession>, DriverError> {
+        let env = self.env();
+        driver().start(AgentCtx { env: &env, dir }, spec).await
     }
 }
 
@@ -4170,20 +4188,20 @@ async fn live_start_args_with_agent_mcp() {
     let mcp = agent_mcp(&root);
 
     // A new session.
-    let new = args(Launch::New(ID), Some(&mcp));
+    let new = args(Launch::New(ID), Some(&mcp), None);
     let (rest, config) = split_mcp_config(&new);
     assert_eq!(rest, new_args_with(ID, &mcp));
     assert_eq!(config, expected_mcp_config(&mcp));
     assert!(!new.iter().any(|a| a.starts_with("--strict-mcp-config")));
     // Without it, nothing changes.
     assert!(
-        !args(Launch::New(ID), None)
+        !args(Launch::New(ID), None, None)
             .iter()
             .any(|a| a.contains("mcp") || a.contains("add-dir") || a.contains("allowedTools"))
     );
 
     // Going on with a session: the same four, `--resume` for `--session-id`.
-    let (rest, config) = split_mcp_config(&args(Launch::Resume(ID), Some(&mcp)));
+    let (rest, config) = split_mcp_config(&args(Launch::Resume(ID), Some(&mcp), None));
     let mut expected = new_args_with(ID, &mcp);
     expected[7] = format!("--resume={ID}");
     assert_eq!(rest, expected);
@@ -4195,7 +4213,7 @@ async fn live_start_args_with_agent_mcp() {
         extra_dirs: vec![root.join("d1"), root.join("d2")],
         ..mcp.clone()
     };
-    let got = args(Launch::New(ID), Some(&two));
+    let got = args(Launch::New(ID), Some(&two), None);
     assert_eq!(
         got[4],
         "--allowedTools=mcp__alweice-hub__a,mcp__alweice-hub__b"
@@ -4215,7 +4233,7 @@ async fn live_start_args_with_agent_mcp() {
         extra_dirs: Vec::new(),
         ..mcp.clone()
     };
-    let got = args(Launch::New(ID), Some(&none));
+    let got = args(Launch::New(ID), Some(&none), None);
     assert!(
         !got.iter().any(|a| a.starts_with("--allowedTools")),
         "{got:?}"
@@ -5221,4 +5239,82 @@ async fn live_pictures_go_before_the_text() {
     let line = sent_with(&prompt.text).await;
     assert_eq!(line["message"]["content"], content(&prompt.text));
     assert!(line["uuid"].is_string());
+}
+
+/// `args` with the value of `--settings` parsed: the arguments with that value taken out, and
+/// the value.
+fn split_settings(args: &[String]) -> (Vec<String>, Value) {
+    let at = args.iter().position(|arg| arg == "--settings").unwrap() + 1;
+    let mut rest = args.to_vec();
+    let settings = rest.remove(at);
+    (rest, serde_json::from_str(&settings).unwrap())
+}
+
+#[tokio::test]
+async fn live_start_args_with_plugins() {
+    let fake = Fake::new();
+    let cli = fake.claude(&[]);
+    let on_and_off = plugin_switches(&fake.home);
+    let none = PluginSwitches {
+        switches: Default::default(),
+        ..on_and_off.clone()
+    };
+    session_file(
+        &fake.account(),
+        &fake.work,
+        ID,
+        &fixture_in("compact.jsonl", &fake.work.to_string_lossy(), ID),
+    );
+    let mcp = agent_mcp(&fake.work.join("hub data"));
+    for (resume, agent_mcp) in [(None, None), (Some(ID), None), (None, Some(mcp))] {
+        let spec = StartSpec {
+            agent_mcp: agent_mcp.clone(),
+            ..fake.spec(resume)
+        };
+        let live = fake
+            .start_spec(
+                None,
+                StartSpec {
+                    plugins: Some(on_and_off.clone()),
+                    ..spec
+                },
+            )
+            .await
+            .unwrap();
+        let id = live.agent_session_id().to_string();
+        let launch = match resume {
+            None => Launch::New(&id),
+            Some(_) => Launch::Resume(&id),
+        };
+        let before = args(launch, agent_mcp.as_ref(), None);
+        // Through the fake `claude` (a `.cmd` on Windows): the JSON arrives intact.
+        let (rest, settings) = split_settings(&read_recording(&cli).unwrap().args);
+        assert_eq!(rest, split_settings(&before).0);
+        assert_eq!(
+            settings,
+            json!({
+                "showThinkingSummaries": true,
+                "enabledPlugins": {
+                    "jira@alweice-hub-1a2b": false,
+                    "jenkins@alweice-hub-1a2b": true,
+                },
+            })
+        );
+        // No switches: as without any.
+        assert_eq!(args(launch, agent_mcp.as_ref(), Some(&none)), before);
+    }
+}
+
+#[tokio::test]
+async fn live_plugins_leave_the_project_alone() {
+    let fake = Fake::new();
+    fake.claude(&[]);
+    write_project_settings(&fake.work);
+    let before = tree(&fake.work);
+    let spec = StartSpec {
+        plugins: Some(plugin_switches(&fake.home)),
+        ..fake.spec(None)
+    };
+    let _live = fake.start_spec(None, spec).await.unwrap();
+    assert_eq!(tree(&fake.work), before);
 }

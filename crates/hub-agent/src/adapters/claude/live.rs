@@ -32,8 +32,8 @@ use crate::AgentKind;
 use crate::agent_mcp::SERVER_NAME;
 use crate::session::{
     AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, HubCommand, LineOrExit, LiveSession,
-    Prompt, Reply, RequestOutcome, SessionEvent, StartSpec, StdioProcess, Trigger, command,
-    valid_session_id,
+    PluginSwitches, Prompt, Reply, RequestOutcome, SessionEvent, StartSpec, StdioProcess, Trigger,
+    command, valid_session_id,
 };
 
 mod background;
@@ -83,7 +83,9 @@ pub(super) enum Launch<'a> {
 /// - `permission_prompt_tool_name="stdio"` (what the SDK sets when `can_use_tool` is given);
 /// - `resume` or `session_id`;
 /// - `settings='{"showThinkingSummaries":true}'`: the thinking streams as summaries instead of
-///   empty pieces (PRD-12 decision 20);
+///   empty pieces (PRD-12 decision 20); with `plugins`, also `"enabledPlugins": {"<name>@<Hub's
+///   marketplace>": <on>, …}`, which wins over the user's and the project's own settings
+///   (ADR-54-1);
 /// - `add_dirs=[…]`: the folders in `extra_dirs`, only with `agent_mcp`;
 /// - `mcp_servers={"alweice-hub": {"type": "http", "url": …, "headers": {"Authorization":
 ///   "Bearer …"}}}`: the Hub's own MCP endpoint, only with `agent_mcp` (no
@@ -107,7 +109,11 @@ pub(super) enum Launch<'a> {
 ///   `_flag_with_value` says all after `=` is the value), keeps the end of the value clear:
 ///   `--mcp-config <configs...>` takes any number of values. Tried with Claude Code 2.1.345
 ///   (PRD-24 `probe/claude-probe4.jsonl`).
-pub(super) fn args(launch: Launch<'_>, agent_mcp: Option<&AgentMcpSpec>) -> Vec<String> {
+pub(super) fn args(
+    launch: Launch<'_>,
+    agent_mcp: Option<&AgentMcpSpec>,
+    plugins: Option<&PluginSwitches>,
+) -> Vec<String> {
     let session = match launch {
         Launch::New(id) => format!("--session-id={id}"),
         Launch::Resume(id) => format!("--resume={id}"),
@@ -138,8 +144,7 @@ pub(super) fn args(launch: Launch<'_>, agent_mcp: Option<&AgentMcpSpec>) -> Vec<
             "--permission-mode=auto",
             &session,
             "--settings",
-            // A constant: no user input goes into it.
-            "{\"showThinkingSummaries\":true}",
+            &settings(plugins),
         ]
         .iter()
         .map(|arg| arg.to_string()),
@@ -164,6 +169,15 @@ pub(super) fn args(launch: Launch<'_>, agent_mcp: Option<&AgentMcpSpec>) -> Vec<
         .map(|arg| arg.to_string()),
     );
     out
+}
+
+/// The value of `--settings`.
+fn settings(plugins: Option<&PluginSwitches>) -> String {
+    let mut settings = json!({"showThinkingSummaries": true});
+    if let Some(plugins) = plugins.filter(|plugins| !plugins.switches.is_empty()) {
+        settings["enabledPlugins"] = plugins.by_id().collect();
+    }
+    settings.to_string()
 }
 
 /// The value of `--mcp-config`: the Hub's own MCP endpoint over HTTP, with this launch's key.
@@ -829,7 +843,7 @@ pub(super) async fn start(
         None => Launch::New(&session_id),
     };
     let mut cmd = Command::new(exe);
-    cmd.args(args(launch, spec.agent_mcp.as_ref()))
+    cmd.args(args(launch, spec.agent_mcp.as_ref(), spec.plugins.as_ref()))
         .current_dir(&spec.cwd);
     let inherited: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     let env = child_env(&inherited, ctx.dir, &spec.cwd);
