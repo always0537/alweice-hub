@@ -16,4 +16,5 @@ mod list;
 pub mod market;
 mod marketplaces;
 pub mod package;
+mod projects;
 pub(crate) mod service;
