@@ -2,7 +2,15 @@
 // what each agent has of it, what a job does and why one failed.
 import { ref } from 'vue'
 import { ApiError, type MachineId } from './api'
-import type { Plugin, PluginAgent, PluginJob, PluginsFollowed, PluginState } from './plugins'
+import { machineOf, machinesState } from './machines'
+import type {
+  Plugin,
+  PluginAgent,
+  PluginJob,
+  PluginsFollowed,
+  PluginsSupport,
+  PluginState,
+} from './plugins'
 import { session } from './session'
 import { texts } from './texts'
 
@@ -12,6 +20,28 @@ export interface PluginsContext {
   /** The machine's name inside a sentence. */
   machineName: string
   followed: PluginsFollowed
+}
+
+/** The machine's name inside a sentence; empty while it is not known. */
+export const machineNameOf = (m: MachineId) =>
+  m === 'local' ? texts.thisComputer : (machineOf(m)?.name ?? '')
+
+/** What is said in place of machine `m`'s plugins; `null` when they can be read. */
+export function insteadOfPlugins(m: MachineId, support: PluginsSupport): string | null {
+  const machine = machineOf(m)
+  // The machines are not read yet.
+  if (m !== 'local' && machine === null) return texts.loadingPlugins
+  const version = machine?.remoteVersion ?? texts.versionUnknown
+  switch (support) {
+    case 'offline':
+      return texts.pluginsOffline(machineNameOf(m))
+    case 'incompatible':
+      return texts.machineIncompatible(machinesState.localVersion ?? texts.versionUnknown, version)
+    case 'outdated':
+      return texts.pluginsOutdated(machineNameOf(m), version)
+    default:
+      return null
+  }
 }
 
 /** Two of these differ for two plugins of one marketplace: the core takes no account of case. */

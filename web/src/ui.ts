@@ -14,6 +14,7 @@ export type UiDialog =
   | 'devices'
   | 'machines'
   | 'plugins'
+  | 'projectPlugins'
 
 /** Where the machines dialog opens (PRD-33): at a machine's fix, or at adding one. */
 export interface MachinesOpts {
@@ -29,8 +30,12 @@ export const ui = reactive({
   dialog: 'none' as UiDialog,
   /** What New conversation starts with: a working folder already filled in. */
   preset: null as { cwd: string } | null,
-  /** The machine Agent settings, New conversation (PRD-33) and the plugins dialog are about. */
+  /** The machine Agent settings, New conversation (PRD-33) and both plugins dialogs are about. */
   machine: 'local' as MachineId,
+  /** The conversation whose project's plugins are shown (PRD-54). */
+  session: null as string | null,
+  /** What is searched for among them. */
+  query: '',
   /** Where the machines dialog opens; `null` at its list. */
   machinesOpts: null as MachinesOpts | null,
 })
@@ -85,11 +90,26 @@ export function openPlugins(m: MachineId = 'local'): void {
   ui.machine = m
 }
 
+/**
+ * Opens the plugins of the project conversation `id` of machine `m` works in (PRD-54), searched
+ * for `query`.
+ */
+export function openProjectPlugins(m: MachineId, id: string, query = ''): void {
+  ui.drawer = false
+  ui.dialog = 'projectPlugins'
+  ui.preset = null
+  ui.machine = m
+  ui.session = id
+  ui.query = query
+}
+
 /** Closes whichever dialog is open. */
 export function closeDialog(): void {
   ui.dialog = 'none'
   ui.preset = null
   ui.machine = 'local'
+  ui.session = null
+  ui.query = ''
   ui.machinesOpts = null
 }
 

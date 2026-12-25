@@ -210,6 +210,25 @@ export const texts = {
   removePluginConfirm: (name: string, machine: string) =>
     `Remove "${name}" from every agent on ${machine}?`,
   pluginTimedOut: 'It took longer than 5 minutes. Try again.',
+  // The plugins of a conversation's project (PRD-54). `machine` as above.
+  projectPlugins: 'Project plugins',
+  projectPluginsScope: 'Only for conversations in Alweice Hub. Nothing is written to the project.',
+  projectPluginsOutside: "Plugins installed outside the Hub aren't shown here.",
+  noProjectPlugins: (machine: string) => `No plugins are installed from the Hub on ${machine}.`,
+  openPlugins: 'Open Plugins',
+  projectUnknown: (why: string) =>
+    `Couldn't tell which project this folder belongs to: ${why}`,
+  projectPluginDefault: 'Default',
+  projectPluginSet: 'Set for this project',
+  projectPluginUseDefault: 'Use default',
+  projectPluginNotSaved: (why: string) => `Couldn't save: ${why}`,
+  // Why one cannot be switched for the project.
+  projectPluginExcluded: "This project's .agents/plugins.json turns it off.",
+  projectPluginUnreadable:
+    "Couldn't read this plugin. Remove it in Plugins and install it again.",
+  projectPluginNotInstalled: 'Not installed in this agent yet. Turn it on in Plugins first.',
+  projectPluginOffInAgent:
+    'Turned off inside this agent. Turn it off and on in Plugins to reset it.',
 
   // The machines in the sidebar (PRD-33).
   localMachine: 'This computer',

@@ -12,6 +12,7 @@ import Select from '../src/components/ui/Select.vue'
 import Tooltip from '../src/components/ui/Tooltip.vue'
 import { agentLogos } from '../src/components/ui/agentLogos'
 import { iconPaths } from '../src/components/ui/icons'
+import { closeDialog, openProjectPlugins, ui } from '../src/ui'
 
 /** `paths` as the DOM serializes it (`<path/>` comes back as `<path></path>`). */
 function svgHtml(paths: string) {
@@ -91,6 +92,19 @@ describe('Modal', () => {
     ;(close.element as HTMLElement).focus()
     w.unmount()
     expect(document.activeElement).toBe(opener)
+  })
+})
+
+describe('which dialog is open', () => {
+  it("a project's plugins: of one conversation, until closed", () => {
+    ui.drawer = true
+    openProjectPlugins('m1', 'S1', 'jira')
+    const open = { dialog: 'projectPlugins', machine: 'm1', session: 'S1', query: 'jira' }
+    expect(ui).toMatchObject({ ...open, drawer: false })
+    openProjectPlugins('m1', 'S1')
+    expect(ui.query).toBe('')
+    closeDialog()
+    expect(ui).toMatchObject({ dialog: 'none', machine: 'local', session: null, query: '' })
   })
 })
 

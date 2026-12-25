@@ -7,14 +7,13 @@ import { startEvents, stopEvents } from '../src/events'
 import {
   followProjectPlugins,
   listProjectPlugins,
-  type ProjectPlugin,
-  type ProjectPluginList,
   type ProjectPluginsFollowed,
   setProjectPlugin,
 } from '../src/projectPlugins'
 import { session } from '../src/session'
 import { texts } from '../src/texts'
 import { answer, calls, error, lastSocket, later, useFakeCore } from './harness'
+import { changedTo, listed, plugin } from './project-plugins-helpers'
 
 useFakeCore()
 
@@ -22,33 +21,6 @@ const LIST = 'GET /api/plugins/sessions/S1'
 const REMOTE_LIST = 'GET /api/machines/m1/api/plugins/sessions/S1'
 const JIRA = 'PUT /api/plugins/sessions/S1/jira'
 
-const plugin = (name: string, over: Partial<ProjectPlugin> = {}): ProjectPlugin => ({
-  name,
-  description: null,
-  version: '1.0.0',
-  skills: 1,
-  mcpServers: 0,
-  claudeOnlyText: false,
-  default: 'on',
-  set: null,
-  blocked: null,
-  ...over,
-})
-const listed = (over: Partial<ProjectPluginList> = {}) => ({
-  status: 200,
-  body: {
-    project: { name: 'hub', root: '/w' },
-    projectError: null,
-    agent: { id: 'A1', name: 'work', available: true, reason: null, error: null },
-    plugins: [plugin('jira')],
-    restart: false,
-    ...over,
-  },
-})
-const changedTo = (set: boolean | null, restart: boolean) => ({
-  status: 200,
-  body: { set, restart },
-})
 const asked = () => calls.map((c) => `${c.method} ${c.path}`)
 
 describe('calls', () => {

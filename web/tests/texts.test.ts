@@ -113,6 +113,35 @@ describe('texts', () => {
     })
   })
 
+  it('project plugin texts say what PRD-54 says', () => {
+    expect(texts.projectPlugins).toBe('Project plugins')
+    expect(texts.projectPluginsScope).toBe(
+      'Only for conversations in Alweice Hub. Nothing is written to the project.',
+    )
+    expect(texts.projectPluginsOutside).toBe("Plugins installed outside the Hub aren't shown here.")
+    expect(texts.noProjectPlugins(texts.thisComputer)).toBe(
+      'No plugins are installed from the Hub on this computer.',
+    )
+    expect(texts.openPlugins).toBe('Open Plugins')
+    expect(texts.projectUnknown('boom')).toBe(
+      "Couldn't tell which project this folder belongs to: boom",
+    )
+    expect(texts.projectPluginDefault).toBe('Default')
+    expect(texts.projectPluginSet).toBe('Set for this project')
+    expect(texts.projectPluginUseDefault).toBe('Use default')
+    expect(texts.projectPluginNotSaved('boom')).toBe("Couldn't save: boom")
+    expect(texts.projectPluginExcluded).toBe("This project's .agents/plugins.json turns it off.")
+    expect(texts.projectPluginUnreadable).toBe(
+      "Couldn't read this plugin. Remove it in Plugins and install it again.",
+    )
+    expect(texts.projectPluginNotInstalled).toBe(
+      'Not installed in this agent yet. Turn it on in Plugins first.',
+    )
+    expect(texts.projectPluginOffInAgent).toBe(
+      'Turned off inside this agent. Turn it off and on in Plugins to reset it.',
+    )
+  })
+
   it('editing texts say what PRD-40 says', () => {
     expect(texts.editSaving).toBe('Saving…')
     expect(texts.editSaved).toBe('Saved')
