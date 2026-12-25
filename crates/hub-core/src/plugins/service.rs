@@ -29,7 +29,7 @@ use super::address::Address;
 use super::folder::same_name;
 use super::list::{Inspected, PackedIds};
 use super::switch_folders::SwitchFolders;
-use super::{checks, installed, marketplaces, package, updates};
+use super::{checks, installed, marketplaces, package, pending, updates};
 use crate::clock::Clock;
 use crate::error::ApiError;
 use crate::files::manage::place::children;
@@ -215,6 +215,14 @@ pub(super) enum Task {
         plugin: String,
         is_far: bool,
     },
+    /// Brings one agent to what the store has of an installed plugin.
+    Settle {
+        marketplace: String,
+        plugin: String,
+        agent: String,
+    },
+    /// Does what was left undone when the core stopped.
+    GoOn,
     /// Turns an installed plugin on or off in one agent.
     Switch {
         marketplace: String,
@@ -241,6 +249,7 @@ impl Task {
             Task::Refresh(_) => "refresh",
             Task::Install { .. } => "install",
             Task::Update { .. } => "update",
+            Task::Settle { .. } | Task::GoOn => "settle",
             Task::Switch { on: true, .. } => "turn_on",
             Task::Switch { on: false, .. } => "turn_off",
             Task::Remove { .. } => "remove",
@@ -255,7 +264,8 @@ impl Task {
             (Task::Install { .. }, Task::Install { .. })
             | (Task::Update { .. }, Task::Update { .. })
             | (Task::Remove { .. }, Task::Remove { .. }) => self.has_plugin_of(other),
-            (Task::Switch { agent: a, .. }, Task::Switch { agent: b, .. }) => {
+            (Task::Switch { agent: a, .. }, Task::Switch { agent: b, .. })
+            | (Task::Settle { agent: a, .. }, Task::Settle { agent: b, .. }) => {
                 a == b && self.has_plugin_of(other)
             }
             _ => false,
@@ -272,10 +282,11 @@ impl Task {
     /// The id of the marketplace it is about.
     fn marketplace(&self) -> Option<&str> {
         match self {
-            Task::Add(_) => None,
+            Task::Add(_) | Task::GoOn => None,
             Task::Refresh(id) => Some(id),
             Task::Install { marketplace, .. }
             | Task::Update { marketplace, .. }
+            | Task::Settle { marketplace, .. }
             | Task::Switch { marketplace, .. }
             | Task::Remove { marketplace, .. } => Some(marketplace),
         }
@@ -283,9 +294,10 @@ impl Task {
 
     fn plugin(&self) -> Option<&str> {
         match self {
-            Task::Add(_) | Task::Refresh(_) => None,
+            Task::Add(_) | Task::Refresh(_) | Task::GoOn => None,
             Task::Install { plugin, .. }
             | Task::Update { plugin, .. }
+            | Task::Settle { plugin, .. }
             | Task::Switch { plugin, .. }
             | Task::Remove { plugin, .. } => Some(plugin),
         }
@@ -293,7 +305,7 @@ impl Task {
 
     fn agent(&self) -> Option<&str> {
         match self {
-            Task::Switch { agent, .. } => Some(agent),
+            Task::Switch { agent, .. } | Task::Settle { agent, .. } => Some(agent),
             _ => None,
         }
     }
@@ -306,7 +318,7 @@ impl Task {
             | Task::Install { is_far: true, .. }
             | Task::Update { is_far: true, .. } => DOWNLOADING,
             Task::Install { .. } => INSTALLING,
-            Task::Update { .. } => UPDATING,
+            Task::Update { .. } | Task::Settle { .. } | Task::GoOn => UPDATING,
             Task::Switch { .. } => "changing",
             Task::Remove { .. } => "removing",
         }
@@ -423,7 +435,8 @@ pub(super) struct Inner {
 }
 
 impl Plugins {
-    /// Cleans up what a core that stopped half way left, too. Before anything uses the folders.
+    /// Cleans up what a core that stopped half way left, too, and starts the job that goes on with
+    /// it in the agents: before anything uses the folders, or asks for another job.
     pub(crate) async fn start(settings: Settings) -> Result<Plugins, String> {
         let hub_id = settings.db.call(|c| store::hub_id(c)).await?;
         let hub_id = hub_id.ok_or("this Hub has no id")?;
@@ -443,6 +456,16 @@ impl Plugins {
         if let Err(e) = cleaned.map_err(|e| e.to_string()).flatten() {
             let log = &plugins.0.settings.log;
             log.error(&format!("Couldn't clean up the plugins' folders: {e}"));
+        }
+        match plugins.0.settings.db.call(|c| pending::all(c)).await {
+            Ok(left) if left.is_empty() => {}
+            // It is not waited for: the agents' CLIs can take minutes.
+            Ok(_) => {
+                let _ = plugins.enqueue(Task::GoOn);
+            }
+            Err(e) => {
+                plugins.0.internal(e);
+            }
         }
         Ok(plugins)
     }
@@ -662,7 +685,7 @@ impl Inner {
         self.packed_ids.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Held by a request to switch a plugin in the agent with the id `agent`, so that such
+    /// Held by a request to switch or settle a plugin in the agent with the id `agent`, so that such
     /// requests become jobs in the order they came.
     pub fn turn_of(&self, agent: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut turns = self.turns.lock().unwrap_or_else(|p| p.into_inner());
@@ -854,14 +877,37 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
         work: work.clone(),
         changed: Arc::default(),
     };
-    if let Task::Update {
-        marketplace,
-        plugin,
-        ..
-    } = &task
-    {
-        turn.result = updates::update(&run, marketplace, plugin).await;
-        return;
+    // These keep the time of each agent themselves.
+    match &task {
+        Task::Update {
+            marketplace,
+            plugin,
+            ..
+        } => {
+            turn.result = updates::update(&run, marketplace, plugin).await;
+            return;
+        }
+        Task::Settle {
+            marketplace,
+            plugin,
+            agent,
+        } => {
+            turn.result = updates::settle(&run, marketplace, plugin, agent).await;
+            return;
+        }
+        Task::GoOn => {
+            turn.result = updates::go_on(&inner).await;
+            return;
+        }
+        Task::Switch {
+            plugin, agent, on, ..
+        } => {
+            if let Err(why) = updates::settle_first(&inner, plugin, agent, *on).await {
+                turn.result = Err(why);
+                return;
+            }
+        }
+        _ => {}
     }
     let changed = run.changed.clone();
     turn.result = in_time(&inner, &work, &changed, async {
@@ -873,8 +919,7 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
                 plugin,
                 ..
             } => installed::install(&run, &marketplace, &plugin).await,
-            // It keeps its own time.
-            Task::Update { .. } => Ok(()),
+            Task::Update { .. } | Task::Settle { .. } | Task::GoOn => Ok(()),
             Task::Switch {
                 marketplace,
                 plugin,

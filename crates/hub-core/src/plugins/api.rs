@@ -33,6 +33,7 @@ pub(crate) const INSTALLED_PATH: &str = "/api/plugins/installed";
 pub(crate) const INSTALLED_ONE_PATH: &str = "/api/plugins/installed/{name}";
 pub(crate) const UPDATE_PATH: &str = "/api/plugins/installed/{name}/update";
 pub(crate) const SWITCH_PATH: &str = "/api/plugins/installed/{name}/agents/{agent}";
+pub(crate) const SETTLE_PATH: &str = "/api/plugins/installed/{name}/agents/{agent}/settle";
 pub(crate) const SESSION_PATH: &str = "/api/plugins/sessions/{id}";
 pub(crate) const SESSION_ONE_PATH: &str = "/api/plugins/sessions/{id}/{name}";
 
@@ -48,6 +49,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(INSTALLED_ONE_PATH, delete(uninstall))
         .route(UPDATE_PATH, post(update))
         .route(SWITCH_PATH, put(switch))
+        .route(SETTLE_PATH, post(settle))
         .route(SESSION_PATH, get(in_session))
         .route(SESSION_ONE_PATH, put(set_in_project))
 }
@@ -231,6 +233,21 @@ async fn switch(
     };
     match read() {
         Ok(on) => started(&state, state.plugins.switch(name, agent, on).await),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// `POST /api/plugins/installed/{name}/agents/{agent}/settle` with `{}`: a job that brings that
+/// agent to what the store has. Asks the agent first, which runs its CLI.
+async fn settle(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    Path((name, agent)): Path<(String, String)>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    match allow_browser(auth.as_deref(), &headers).and_then(|()| object(body)) {
+        Ok(_) => started(&state, state.plugins.settle(name, agent).await),
         Err(e) => e.into_response(),
     }
 }

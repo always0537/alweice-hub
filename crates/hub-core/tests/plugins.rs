@@ -71,6 +71,13 @@ fn requests() -> Vec<(&'static str, &'static str, Option<&'static str>, u16)> {
             404,
         ),
         ("DELETE", "/api/plugins/installed/x", None, 404),
+        ("POST", "/api/plugins/installed/x/update", Some("{}"), 404),
+        (
+            "POST",
+            "/api/plugins/installed/x/agents/x/settle",
+            Some("{}"),
+            404,
+        ),
         ("GET", "/api/plugins/sessions/x", None, 404),
         (
             "PUT",
@@ -117,11 +124,18 @@ fn only_an_unlocked_browser() {
     }
 
     // Those that would work start nothing, and no agent is asked.
-    let market = json!({ "name": "good", "plugins": [{ "name": "good", "source": "./good" }] });
-    let repo = Repo::market(&c, "good", &market, &[("good/skills/a/SKILL.md", SKILL)]);
+    let market = json!({ "name": "good", "plugins": [
+        { "name": "good", "source": "./good" }, { "name": "there", "source": "./there" },
+    ] });
+    let files = [
+        ("good/skills/a/SKILL.md", SKILL),
+        ("there/skills/a/SKILL.md", "Another way"),
+    ];
+    let repo = Repo::market(&c, "good", &market, &files);
     let id = add(&c, &cookie, &repo.url());
     install(&c, &id, "there", &[("skills/a/SKILL.md", SKILL)]);
     let switch = format!("{INSTALLED}/there/agents/{}", ids[0]);
+    let settle = format!("{switch}/settle");
     let good = json!({ "marketplace": id, "plugin": "good" }).to_string();
     let insert = "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, updated_at)
                   VALUES ('s1', ?1, 'a1', ?2, 'x', 1)";
@@ -138,6 +152,8 @@ fn only_an_unlocked_browser() {
         ("POST", INSTALLED, Some(good.as_str())),
         ("PUT", &switch, Some(r#"{"on":true}"#)),
         ("DELETE", "/api/plugins/installed/there", None),
+        ("POST", "/api/plugins/installed/there/update", Some("{}")),
+        ("POST", &settle, Some("{}")),
         ("GET", "/api/plugins/sessions/s1", None),
         (
             "PUT",
@@ -195,6 +211,12 @@ fn another_machines_plugins() {
         ("POST", INSTALLED, Some("{}")),
         ("PUT", "/api/plugins/installed/x/agents/x", Some("{}")),
         ("DELETE", "/api/plugins/installed/x", None),
+        ("POST", "/api/plugins/installed/x/update", Some("{}")),
+        (
+            "POST",
+            "/api/plugins/installed/x/agents/x/settle",
+            Some("{}"),
+        ),
         ("GET", "/api/plugins/sessions/x", None),
         ("PUT", "/api/plugins/sessions/x/x", Some("{}")),
     ] {
@@ -232,7 +254,7 @@ fn another_machines_plugins() {
         .iter()
         .filter(|s| s.path.contains("lugins"))
         .count();
-    assert_eq!(asked, 11);
+    assert_eq!(asked, 13);
 }
 
 #[test]

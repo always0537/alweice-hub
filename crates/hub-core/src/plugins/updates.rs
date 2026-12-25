@@ -13,7 +13,8 @@ use hub_agent::plugins::Marker;
 use super::agents::{Asked, ask_agents};
 use super::inspect::Found;
 use super::installed::{
-    Ready, Wanted, as_it_is_now, because, check_of, download, failure, find_entry, origin, wanted,
+    Ready, Wanted, as_it_is_now, because, check_of, download, failure, find_entry, installed_from,
+    origin, rebuild_index, wanted,
 };
 use super::list::{self, Checked, Content, content_of, in_store};
 use super::market::{Entry, Source};
@@ -21,7 +22,7 @@ use super::marketplaces::Row;
 use super::package::{self, Installed, NotReplaced};
 use super::pending::{self, Pending};
 use super::service::{AgentFailure, Failure, Inner, Plugins, Refused, Run, Task, in_time};
-use super::settle::settle_each;
+use super::settle::{self, settle_each};
 use crate::error::ApiError;
 
 const IN_USE: &str =
@@ -68,6 +69,42 @@ impl Plugins {
             Newer::CantInstall => Err(Refused::CantInstall),
             Newer::There(..) => self.enqueue(task),
         }
+    }
+
+    /// Starts bringing the agent with the id `agent` to what the store has of the installed
+    /// plugin `name`, on or off as it was; the id of the job. Poll this on a Tokio worker: it
+    /// runs the agent's CLI.
+    pub(crate) async fn settle(&self, name: String, agent: String) -> Result<String, Refused> {
+        let _turn = self.0.turn_of(&agent).lock_owned().await;
+        let Marker {
+            marketplace,
+            plugin,
+            ..
+        } = self.installed_plugin(name).await?.marker;
+        let asked = ask_agents(&self.0, Some(&agent)).await;
+        let Some(asked) = asked.map_err(Refused::Internal)?.pop() else {
+            return Err(Refused::NotFound);
+        };
+        if asked.driver.is_none() {
+            return Err(Refused::Unavailable(asked.view.reason.unwrap_or_default()));
+        }
+        if let Some(why) = asked.view.error {
+            let (id, name) = (agent.clone(), plugin.clone());
+            let row = self
+                .0
+                .settings
+                .db
+                .call(move |c| pending::find(c, &id, &name));
+            // Without it nobody can tell whether the plugin is to be on.
+            if row.await.map_err(Refused::Internal)?.is_none() {
+                return Err(Refused::Unavailable(why));
+            }
+        }
+        self.enqueue(Task::Settle {
+            marketplace,
+            plugin,
+            agent,
+        })
     }
 }
 
@@ -120,6 +157,99 @@ pub(super) async fn update(run: &Run, marketplace: &str, plugin: &str) -> Result
     } = std::mem::take(&mut *rest.lock().unwrap_or_else(|p| p.into_inner()));
     // Packing has just written the store's index, which the agents read.
     failures.extend(settle_each(inner, &agents, plugin).await);
+    Failure::in_agents(failures)
+}
+
+/// The job that brings `plugin` in the agent with the id `agent` to what the store has, for what
+/// was left undone, or an agent that could not be used at the time. Only seeing how the agent has
+/// the plugin has the time limit of a job.
+pub(super) async fn settle(
+    run: &Run,
+    marketplace: &str,
+    plugin: &str,
+    agent: &str,
+) -> Result<(), Failure> {
+    let inner = &run.inner;
+    let written = write_down(inner, marketplace, plugin, agent);
+    in_time(inner, &run.work, &run.changed, written).await?;
+    settle_one(inner, plugin, agent).await
+}
+
+/// Writes down that the agent is to have `plugin` as it has it now, unless something is written
+/// already: what it is now can be what an update left halfway. Not when the job is asked for:
+/// one before it can still switch the plugin.
+async fn write_down(
+    inner: &Arc<Inner>,
+    marketplace: &str,
+    plugin: &str,
+    agent: &str,
+) -> Result<(), Failure> {
+    let Some(there) = installed_from(inner, marketplace, plugin).await? else {
+        return Err(because(&format!("{plugin} is not installed any more.")));
+    };
+    let db = &inner.settings.db;
+    let (id, name) = (agent.to_string(), plugin.to_string());
+    let row = db.call(move |c| pending::find(c, &id, &name)).await;
+    if row.map_err(|e| inner.internal(e))?.is_some() {
+        return Ok(());
+    }
+    let asked = ask_agents(inner, Some(agent)).await;
+    let Some(asked) = asked.map_err(|e| inner.internal(e))?.pop() else {
+        return Err(because("This agent is not in the Hub any more."));
+    };
+    let why = asked.view.error.clone();
+    let (Some(driver), None) = (&asked.driver, &why) else {
+        let why = why.or_else(|| asked.view.reason.clone());
+        return Failure::in_agents(vec![failure(&asked, why.unwrap_or_default())]);
+    };
+    let ours = asked.plugin(plugin, true);
+    let row = Pending {
+        agent: agent.to_string(),
+        plugin: plugin.to_string(),
+        is_on: ours.is_some_and(|own| own.enabled) && driver.get().usable(&there.mcp),
+        own: None,
+        had_ours: ours.is_some(),
+        error: None,
+    };
+    let added = db.call(move |c| pending::add(c, &row)).await;
+    added.map_err(|e| inner.internal(e))
+}
+
+async fn settle_one(inner: &Arc<Inner>, plugin: &str, agent: &str) -> Result<(), Failure> {
+    rebuild_index(inner).await?;
+    Failure::in_agents(settle_each(inner, &[agent.to_string()], plugin).await)
+}
+
+/// Before `plugin` is turned on or off in the agent: does what is still to be done there, with
+/// the plugin ending as its user wants it now.
+pub(super) async fn settle_first(
+    inner: &Arc<Inner>,
+    plugin: &str,
+    agent: &str,
+    on: bool,
+) -> Result<(), Failure> {
+    let (id, name) = (agent.to_string(), plugin.to_string());
+    let db = &inner.settings.db;
+    let is_left = db.call(move |c| pending::set_on(c, &id, &name, on)).await;
+    match is_left.map_err(|e| inner.internal(e))? {
+        true => settle_one(inner, plugin, agent).await,
+        false => Ok(()),
+    }
+}
+
+/// The first job of a core that started: everything that was left undone, once.
+pub(super) async fn go_on(inner: &Arc<Inner>) -> Result<(), Failure> {
+    rebuild_index(inner).await?;
+    let left = inner.settings.db.call(|c| pending::all(c)).await;
+    let mut failures: Vec<AgentFailure> = Vec::new();
+    for row in left.map_err(|e| inner.internal(e))? {
+        if let Err(failed) = settle::settle(inner, &row.agent, &row.plugin).await
+            // Each row has its own reason.
+            && !failures.iter().any(|there| there.agent == failed.agent)
+        {
+            failures.push(failed);
+        }
+    }
     Failure::in_agents(failures)
 }
 

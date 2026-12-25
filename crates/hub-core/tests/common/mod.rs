@@ -413,6 +413,13 @@ impl TestCore {
         TestHooks::default()
     }
 
+    /// Stops the server; `restart()` serves the same data folder again.
+    pub fn stop(&mut self) {
+        if let Some(server) = self.server.take() {
+            self.rt.block_on(server.stop()).unwrap();
+        }
+    }
+
     /// Stops the server and serves the same data folder again, on a new port.
     pub fn restart(&mut self) {
         if let Some(server) = self.server.take() {

@@ -11,11 +11,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use common::live::wait_until;
-use common::machines::{browser, eventually};
+use common::machines::{browser, connect_to, eventually, with_token};
 use common::plugins::{
-    FakePlugins, INSTALLED, NotedGit, Repo, SKILL, add, assert_error, core, core_with_agents,
-    core_with_agents_and, ended, gate, install as put_in_store, job, jobs, list, marketplaces,
-    names_in, plugins_dir, refresh, row, started, states, store, waiting_git, write,
+    FakePlugins, INSTALLED, NotedGit, Repo, SKILL, add, agent, assert_error, core,
+    core_with_agents, core_with_agents_and, ended, gate, install as put_in_store, job, jobs, list,
+    marketplaces, names_in, plugins_dir, refresh, row, started, states, store, waiting_git, write,
 };
 use common::{Resp, TestCore, sign_in};
 use hub_agent::plugins::Marker;
@@ -152,6 +152,16 @@ impl Hub {
 
     fn update(&self) -> Option<Value> {
         update(&self.c, &self.cookie, "jira")
+    }
+
+    /// Tries the agent again; how that failed.
+    fn settle(&self, agent: usize) -> Option<Value> {
+        let path = format!("jira/agents/{}/settle", self.ids[agent]);
+        ended(
+            &self.c,
+            &self.cookie,
+            &started(&post(&self.c, &self.cookie, &path)),
+        )
     }
 
     fn states(&self) -> Vec<String> {
@@ -666,7 +676,266 @@ fn an_update_goes_on_after_a_failure() {
         assert_eq!(hub.update(), None, "{cut}");
         assert_eq!(hub.copy("codex"), Some((true, false)), "{cut}");
         assert!(hub.pending().is_empty(), "{cut}");
+
+        hub.offer_newer(&[]);
+        hub.fake.fail_times("codex", cut, "no", 2);
+        let failed = hub.update();
+        // The copy is there the second time: it is not installed again.
+        let is_done_the_second_time = cut == "install_copy done";
+        if is_done_the_second_time {
+            assert_eq!(failed, None);
+        } else {
+            failures(&failed);
+            assert_eq!(hub.pending(), [format!("{} jira 0", hub.ids[1])], "{cut}");
+            assert_eq!(hub.settle(1), None, "{cut}");
+        }
+        hub.fake.mend("codex", cut);
+        assert_eq!(hub.copy("codex"), Some((true, false)), "{cut}");
+        assert!(hub.pending().is_empty(), "{cut}");
+
+        // It hangs, and is ended.
+        hub.offer_newer(&[]);
+        hub.c.plugin_settle_limit = Some(Duration::from_secs(2));
+        hub.restart();
+        let held = hub.fake.hold("codex", cut);
+        let failed = hub.update();
+        held.add_permits(9);
+        if is_done_the_second_time {
+            assert_eq!(failed, None);
+        } else {
+            assert_eq!(failures(&failed)[0]["message"], "This took too long.");
+            assert_eq!(hub.settle(1), None, "{cut}");
+        }
+        assert_eq!(hub.copy("codex"), Some((true, false)), "{cut}");
+        assert!(hub.pending().is_empty(), "{cut}");
     }
+}
+
+#[test]
+fn an_update_goes_on_after_a_stop() {
+    for cut in CUTS {
+        let mut hub = Hub::new();
+        hub.switch(1, false);
+        hub.offer_newer(&[]);
+        let held = hub.fake.hold("codex", cut);
+        started(&post(&hub.c, &hub.cookie, "jira/update"));
+        let method = cut.trim_end_matches(" done");
+        wait_until("codex to be asked", || {
+            let calls = hub.fake.calls();
+            calls
+                .iter()
+                .any(|call| call.starts_with(&format!("codex {method}")))
+        });
+        let is_there = || match cut {
+            "install_copy" => hub.copy("codex") == Some((false, false)),
+            "install_copy done" => hub.copy("codex") == Some((true, true)),
+            _ => hub.copy("codex") == Some((true, false)),
+        };
+        wait_until("it to be there", is_there);
+        assert_eq!(hub.pending().len(), 2, "{cut}");
+        // For what the start does again; stopping has ended the job by then.
+        hub.c.stop();
+        held.add_permits(9);
+        hub.restart();
+        wait_until("the start to go on", || {
+            jobs(&hub.c, &hub.cookie).is_empty()
+        });
+        assert_eq!(hub.in_store(), "2", "{cut}");
+        assert_eq!(hub.copy("codex"), Some((true, false)), "{cut}");
+        assert_eq!(hub.copy("agy"), Some((true, true)), "{cut}");
+        assert_eq!(hub.states(), ["on", "off", "on"], "{cut}");
+        assert!(hub.pending().is_empty(), "{cut}");
+    }
+}
+
+#[test]
+fn tries_one_agent_again() {
+    let mut hub = Hub::new();
+    hub.switch(1, false);
+    hub.offer_newer(&[]);
+    hub.fake.fail_times("codex", "set_on", "no", 2);
+    failures(&hub.update());
+    assert_eq!(hub.copy("codex"), Some((true, true)));
+
+    let held = hub.fake.hold("codex", "set_on");
+    let path = format!("JIRA/agents/{}/settle", hub.ids[1]);
+    let calls = hub.fake.calls().len();
+    let id = started(&post(&hub.c, &hub.cookie, &path));
+    wait_until("codex to be asked", || !hub.changes(calls).is_empty());
+    assert_eq!(
+        jobs(&hub.c, &hub.cookie),
+        [json!({
+            "id": id, "kind": "settle", "plugin": "jira", "marketplace": hub.market,
+            "agent": hub.ids[1], "url": null, "state": "running", "step": "updating",
+            "error": null, "failures": [],
+        })]
+    );
+    assert_eq!(started(&post(&hub.c, &hub.cookie, &path)), id);
+    held.add_permits(9);
+    assert_eq!(ended(&hub.c, &hub.cookie, &id), None);
+    assert_eq!(hub.copy("codex"), Some((true, false)));
+    assert_eq!(hub.changes(calls), ["codex set_on jira false"]);
+    assert!(hub.pending().is_empty());
+
+    // Two that could not be read at the time, and so were not written down.
+    for (on, copy) in [(false, (true, false)), (true, (true, true))] {
+        hub.switch(1, on);
+        hub.offer_newer(&[]);
+        hub.fake.fail("codex", "list", "cannot read it");
+        failures(&hub.update());
+        hub.fake.mend("codex", "list");
+        assert_eq!(hub.copy("codex"), Some((false, on)));
+        assert!(hub.pending().is_empty());
+        assert_eq!(hub.settle(1), None);
+        assert_eq!(hub.copy("codex"), Some(copy));
+        assert!(hub.pending().is_empty());
+    }
+    // The agent with folders, where it is off: only the folder.
+    hub.switch(2, false);
+    hub.offer_newer(&[]);
+    hub.fake.fail("agy", "list", "cannot read it");
+    failures(&hub.update());
+    hub.fake.mend("agy", "list");
+    assert!(!hub.has_new_folder());
+    assert_eq!(hub.settle(2), None);
+    assert!(hub.has_new_folder());
+    assert_eq!(hub.copy("agy"), None);
+}
+
+#[test]
+fn retries_that_are_refused() {
+    let hub = Hub::new();
+    let (c, cookie) = (&hub.c, &hub.cookie);
+    let away = c.home().join(".claude-away");
+    fs::create_dir(&away).unwrap();
+    let away_id = agent(c, "claude", "D", Some(&away));
+    fs::remove_dir(&away).unwrap();
+    hub.fake.fail("codex", "list", "codex cannot be read");
+    let hint = list(c, cookie)["agents"][3]["reason"].clone();
+    let not_found = json!("Not found.");
+    for (plugin, agent, status, code, message) in [
+        ("none", hub.ids[0].as_str(), 404, "NOT_FOUND", &not_found),
+        ("jira", "01NOSUCH", 404, "NOT_FOUND", &not_found),
+        ("jira", &away_id, 409, "UNAVAILABLE", &hint),
+        (
+            "jira",
+            &hub.ids[1],
+            409,
+            "UNAVAILABLE",
+            &json!("codex cannot be read"),
+        ),
+    ] {
+        let r = post(c, cookie, &format!("{plugin}/agents/{agent}/settle"));
+        assert_error(&r, status, code);
+        assert_eq!(r.json()["error"]["message"], *message);
+    }
+    let path = format!("{INSTALLED}/jira/agents/{}/settle", hub.ids[0]);
+    let r = browser(c, cookie, "POST", &path, Some("[]"));
+    assert_error(&r, 400, "BAD_REQUEST");
+    assert!(jobs(c, cookie).is_empty());
+    assert!(hub.pending().is_empty());
+
+    // What is written down can be tried, and says why it fails.
+    put_pending(c, &hub.ids[1], "jira", false);
+    let failed = hub.settle(1);
+    let why = "codex cannot be read";
+    let expected = json!([{ "agent": hub.ids[1], "message": why }]);
+    assert_eq!(failures(&failed), &expected);
+    assert_eq!(hub.why(1).as_deref(), Some(why));
+}
+
+#[test]
+fn the_start_goes_on_with_what_was_left() {
+    let mut hub = Hub::new();
+    let calls = hub.fake.calls().len();
+    hub.restart();
+    assert!(jobs(&hub.c, &hub.cookie).is_empty());
+    assert_eq!(hub.fake.calls().len(), calls);
+
+    put_pending(&hub.c, &hub.ids[1], "jira", false);
+    put_pending(&hub.c, &hub.ids[2], "jira", true);
+    let held = hub.fake.hold("codex", "list");
+    hub.fake.fail("agy", "set_on", "agy said no");
+    // It serves before that job is done.
+    hub.restart();
+    let refreshing = started(&refresh(&hub.c, &hub.cookie, &hub.market));
+    let shown = jobs(&hub.c, &hub.cookie);
+    let first = shown[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        shown[0],
+        json!({
+            "id": first, "kind": "settle", "plugin": null, "marketplace": null,
+            "agent": null, "url": null, "state": "running", "step": "updating",
+            "error": null, "failures": [],
+        })
+    );
+    assert_eq!(shown[1]["id"], refreshing.as_str());
+    assert_eq!(shown[1]["state"], "waiting");
+    held.add_permits(9);
+    let failed = ended(&hub.c, &hub.cookie, &first);
+    let expected = json!([{ "agent": hub.ids[2], "message": "agy said no" }]);
+    assert_eq!(failures(&failed), &expected);
+    assert_eq!(
+        hub.changes(calls),
+        ["codex set_on jira false", "agy set_on jira true"]
+    );
+    assert_eq!(hub.copy("codex"), Some((true, false)));
+    assert_eq!(hub.pending(), [format!("{} jira 1", hub.ids[2])]);
+}
+
+#[test]
+fn a_switch_goes_before_what_was_left() {
+    let mut hub = Hub::new();
+    hub.switch(1, false);
+    hub.switch(2, false);
+    hub.offer_newer(&[]);
+    hub.fake.fail_times("codex", "install_copy", "no", 2);
+    hub.fake.fail_times("agy", "convert", "no", 2);
+    failures(&hub.update());
+    assert_eq!(hub.pending().len(), 2);
+    for (agent, kind) in [(1, "codex"), (2, "agy")] {
+        hub.switch(agent, true);
+        assert_eq!(hub.copy(kind), Some((true, true)), "{kind}");
+    }
+    assert!(hub.has_new_folder());
+    assert!(hub.pending().is_empty());
+
+    // Off again, and it fails: what its user wants is kept.
+    hub.offer_newer(&[]);
+    hub.fake.fail_times("codex", "install_copy", "no", 4);
+    failures(&hub.update());
+    let path = format!("{INSTALLED}/jira/agents/{}", hub.ids[1]);
+    let r = browser(&hub.c, &hub.cookie, "PUT", &path, Some(r#"{"on":false}"#));
+    failures(&ended(&hub.c, &hub.cookie, &started(&r)));
+    assert_eq!(hub.pending(), [format!("{} jira 0", hub.ids[1])]);
+    assert_eq!(hub.settle(1), None);
+    assert_eq!(hub.copy("codex"), Some((true, false)));
+}
+
+#[test]
+fn on_another_machine() {
+    let mut there = Hub::new();
+    there.offer_newer(&[]);
+    let mut here = Hub::new();
+    here.offer_newer(&[]);
+    connect_to(&here.c, "m1", &there.c);
+    let calls = here.fake.calls();
+    let settle = format!("agents/{}/settle", there.ids[1]);
+    let path = |rest: &str| format!("/api/machines/m1/api/plugins/installed/jira/{rest}");
+    for rest in ["update", settle.as_str()] {
+        let r = with_token(&here.c, "POST", &path(rest), Some("{}"));
+        assert_error(&r, 403, "BROWSER_ONLY");
+    }
+    assert!(jobs(&there.c, &there.cookie).is_empty());
+    there.fake.fail_times("codex", "install_copy", "no", 2);
+    let r = browser(&here.c, &here.cookie, "POST", &path("update"), Some("{}"));
+    failures(&ended(&there.c, &there.cookie, &started(&r)));
+    assert_eq!(there.in_store(), "2");
+    let r = browser(&here.c, &here.cookie, "POST", &path(&settle), Some("{}"));
+    assert_eq!(ended(&there.c, &there.cookie, &started(&r)), None);
+    assert_eq!(there.copy("codex"), Some((true, true)));
+    assert_eq!(here.in_store(), "1");
+    assert_eq!(here.fake.calls(), calls);
 }
 
 #[test]

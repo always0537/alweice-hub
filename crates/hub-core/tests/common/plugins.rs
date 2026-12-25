@@ -403,7 +403,12 @@ impl FakeDriver {
         if let Some(held) = held {
             held.acquire().await.unwrap().forget();
         }
-        let failing = self.fakes.with(|f| match f.failing.get_mut(&call)? {
+        self.outcome(&call)
+    }
+
+    /// Fails when `call` is to, which counts as one time.
+    fn outcome(&self, call: &str) -> Result<(), PluginError> {
+        let failing = self.fakes.with(|f| match f.failing.get_mut(call)? {
             (_, Some(0)) => None,
             (message, times) => {
                 *times = times.map(|times| times - 1);
@@ -598,11 +603,8 @@ impl PluginDriver for FakeDriver {
         self.fakes.with(|f| {
             f.calls.push(format!("{} convert {name}", self.kind));
             f.converted.push(final_dir.to_path_buf());
-            match f.failing.get(&format!("{} convert", self.kind)) {
-                Some((message, _)) => Err(PluginError::new(message)),
-                None => Ok(()),
-            }
-        })
+        });
+        self.outcome(&format!("{} convert", self.kind))
     }
 
     fn excluded(&self, _cwd: &Path, _top: &Path) -> Vec<String> {

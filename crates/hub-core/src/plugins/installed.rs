@@ -306,21 +306,20 @@ pub(super) async fn switch(
         true => Err(because(what)),
         false => Ok(()),
     };
-    if !is_installed(inner, marketplace, plugin).await? {
+    let Some(there) = installed_from(inner, marketplace, plugin).await? else {
         return gone(&format!("{plugin} is not installed any more."));
-    }
+    };
     let found = agents(inner, Some(agent)).await;
     let Some(agent) = found.map_err(|e| inner.internal(e))?.pop() else {
         return gone("This agent is not in the Hub any more.");
     };
     if on {
-        let shelf = inner.write_shelf().await;
-        let (store, market) = (inner.store(), inner.market.clone());
-        let rebuilt = inner.blocking(move || {
-            let _shelf = shelf;
-            package::rebuild_index(&store, &market)
-        });
-        rebuilt.await?.map_err(|why| because(&why))?;
+        // An update since the job was asked for can have brought another server.
+        let mut driver = agent.driver.iter();
+        if driver.any(|driver| !driver.get().usable(&there.mcp)) {
+            return Err(ApiError::agent_cant_use_plugin().into());
+        }
+        rebuild_index(inner).await?;
     }
     let to = if on { Change::On } else { Change::Off };
     let changed = change(inner, &agent, plugin, to).await;
@@ -328,11 +327,22 @@ pub(super) async fn switch(
     Failure::in_agents(failed.into_iter().collect())
 }
 
+/// Before an agent reads the store.
+pub(super) async fn rebuild_index(inner: &Inner) -> Result<(), Failure> {
+    let shelf = inner.write_shelf().await;
+    let (store, market) = (inner.store(), inner.market.clone());
+    let rebuilt = inner.blocking(move || {
+        let _shelf = shelf;
+        package::rebuild_index(&store, &market)
+    });
+    rebuilt.await?.map_err(|why| because(&why))
+}
+
 /// The job that removes the installed plugin `plugin`. It leaves the store last, once no agent
 /// has it: some read it there. After a failure the user can try again.
 pub(super) async fn remove(run: &Run, marketplace: &str, plugin: &str) -> Result<(), Failure> {
     let inner = &run.inner;
-    if !is_installed(inner, marketplace, plugin).await? {
+    if installed_from(inner, marketplace, plugin).await?.is_none() {
         return Ok(());
     }
     if inner.settings.agent_env.is_none() {
@@ -380,8 +390,12 @@ fn forget(c: &mut Connection, plugin: &str) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-/// Whether the store has `plugin` from the marketplace with the id `marketplace`.
-async fn is_installed(inner: &Inner, marketplace: &str, plugin: &str) -> Result<bool, Failure> {
+/// `plugin` as the store has it, when that is from the marketplace with the id `marketplace`.
+pub(super) async fn installed_from(
+    inner: &Inner,
+    marketplace: &str,
+    plugin: &str,
+) -> Result<Option<Installed>, Failure> {
     let shelf = inner.read_shelf().await;
     let store = inner.store();
     let installed = inner.blocking(move || {
@@ -390,7 +404,9 @@ async fn is_installed(inner: &Inner, marketplace: &str, plugin: &str) -> Result<
     });
     let installed = installed.await?;
     let there = in_store(&installed, plugin);
-    Ok(there.is_some_and(|there| there.marker.marketplace == marketplace))
+    Ok(there
+        .filter(|there| there.marker.marketplace == marketplace)
+        .cloned())
 }
 
 pub(super) fn failure(agent: &Asked, message: String) -> AgentFailure {

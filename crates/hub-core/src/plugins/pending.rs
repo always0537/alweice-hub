@@ -32,10 +32,6 @@ fn read(r: &Row) -> rusqlite::Result<Pending> {
 }
 
 /// Every one, in the order they were written.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "a start goes on with what was left")
-)]
 pub(super) fn all(c: &Connection) -> rusqlite::Result<Vec<Pending>> {
     let mut rows = c.prepare(&format!("{SELECT} ORDER BY rowid"))?;
     rows.query_map([], read)?.collect()
