@@ -154,6 +154,8 @@ export const texts = {
   pluginsTrust: 'Only install plugins you trust. They can run programs on this machine.',
   pluginsWhen:
     'Changes apply to conversations you start or resume after this. Running ones may lose a plugin you turn off.',
+  /** Where the machine's Hub knows about projects (PRD-54). */
+  pluginsPerProject: 'A project can have its own setting: type /plugins in a conversation.',
   pluginSkills: (n: number) => counted(n, 'skill', 'skills'),
   pluginMcpServers: (n: number) => counted(n, 'MCP server', 'MCP servers'),
   pluginClaudeOnly: 'Some skills use Claude-only text and may not fully work in other agents.',
@@ -210,6 +212,43 @@ export const texts = {
   removePluginConfirm: (name: string, machine: string) =>
     `Remove "${name}" from every agent on ${machine}?`,
   pluginTimedOut: 'It took longer than 5 minutes. Try again.',
+  // The plugins of a conversation's project (PRD-54). `machine` as above.
+  projectPlugins: 'Project plugins',
+  projectPluginsScope: 'Only for conversations in Alweice Hub. Nothing is written to the project.',
+  projectPluginsOutside: "Plugins installed outside the Hub aren't shown here.",
+  noProjectPlugins: (machine: string) => `No plugins are installed from the Hub on ${machine}.`,
+  openPlugins: 'Open Plugins',
+  projectUnknown: (why: string) =>
+    `Couldn't tell which project this folder belongs to: ${why}`,
+  projectPluginDefault: 'Default',
+  projectPluginSet: 'Set for this project',
+  projectPluginUseDefault: 'Use default',
+  restartToUse: 'Restart this conversation to use the change.',
+  restartConversation: 'Restart conversation',
+  restarting: 'Restarting…',
+  couldntRestart: (why: string) => `Couldn't restart: ${why}`,
+  couldntKeepMode: (mode: string, why: string) =>
+    `Restarted, but couldn't set the mode back to ${mode}: ${why}`,
+  couldntKeepModel: (model: string, why: string) =>
+    `Restarted, but couldn't set the model back to ${model}: ${why}`,
+  /** Why: the agent, started again, does not have it among its choices. */
+  notOfferedNow: "The agent doesn't offer it any more.",
+  // Why it cannot be restarted now.
+  restartBlock: {
+    question: "Answer the agent's question first.",
+    working: 'Wait until the agent has finished.',
+    queued: 'Messages are still waiting to be sent.',
+    background: 'Stop the background tasks first.',
+    unsaid: 'Send a message first.',
+  },
+  projectPluginNotSaved: (why: string) => `Couldn't save: ${why}`,
+  // Why one cannot be switched for the project.
+  projectPluginExcluded: "This project's .agents/plugins.json turns it off.",
+  projectPluginUnreadable:
+    "Couldn't read this plugin. Remove it in Plugins and install it again.",
+  projectPluginNotInstalled: 'Not installed in this agent yet. Turn it on in Plugins first.',
+  projectPluginOffInAgent:
+    'Turned off inside this agent. Turn it off and on in Plugins to reset it.',
 
   // The machines in the sidebar (PRD-33).
   localMachine: 'This computer',

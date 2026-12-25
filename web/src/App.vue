@@ -15,6 +15,7 @@ import Machines from './components/dialogs/Machines.vue'
 import NewConversation from './components/dialogs/NewConversation.vue'
 import PasskeyPrompt from './components/dialogs/PasskeyPrompt.vue'
 import Plugins from './components/dialogs/Plugins.vue'
+import ProjectPlugins from './components/dialogs/ProjectPlugins.vue'
 import CloseQuestion from './components/files/CloseQuestion.vue'
 import LocalUpdating from './components/LocalUpdating.vue'
 import LockScreen from './components/LockScreen.vue'
@@ -44,6 +45,7 @@ import { trackGone } from './gone'
 import { localUpdateState } from './localUpdate'
 import { lockState } from './lock'
 import { connectAgain, resetNotifications } from './notifications'
+import { resetRestarts } from './restart'
 import { session } from './session'
 import { watchSignIn } from './sessions'
 import { resetSignIns } from './signIns'
@@ -158,13 +160,14 @@ watch(
   { immediate: true },
 )
 // Signing out (also from the lock screen) forgets what this page knew about notifications, and the
-// sign-ins to the agents' accounts, which locking must keep.
+// sign-ins to the agents' accounts and the conversations being restarted, which locking must keep.
 watch(
   () => session.signedIn,
   (signedIn) => {
     if (signedIn) return
     resetNotifications()
     resetSignIns()
+    resetRestarts()
   },
 )
 onMounted(async () => {
@@ -234,6 +237,13 @@ onMounted(async () => {
     <Devices v-else-if="ui.dialog === 'devices'" @close="closeDialog()" />
     <Machines v-else-if="ui.dialog === 'machines'" @close="closeDialog()" />
     <Plugins v-else-if="ui.dialog === 'plugins'" @close="closeDialog()" />
+    <ProjectPlugins
+      v-else-if="ui.dialog === 'projectPlugins' && ui.session !== null"
+      :key="`${ui.machine}/${ui.session}`"
+      :machine="ui.machine"
+      :session-id="ui.session"
+      @close="closeDialog()"
+    />
     <CloseQuestion />
     <TabMenu />
     <Tooltip />

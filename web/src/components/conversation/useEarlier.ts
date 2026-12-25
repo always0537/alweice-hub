@@ -1,7 +1,7 @@
 // The earlier conversations `/resume` offers over the field to write in (PRD-48). Open while what
-// is typed is a command the web app runs, until Escape closes it for that text; read once each time
-// it opens, and what is typed after the command only filters what was read. The core is given the
-// conversation shown, whose running agent it can ask.
+// is typed is that command, until Escape closes it for that text; read once each time it opens, and
+// what is typed after the command only filters what was read. The core is given the conversation
+// shown, whose running agent it can ask.
 import { computed, shallowReactive, shallowRef, watch, type Ref } from 'vue'
 import {
   ApiError,
@@ -33,7 +33,10 @@ interface Options {
 }
 
 export function useEarlier(o: Options) {
-  const command = computed(() => parseWebCommand(o.text.value, o.commands.value))
+  const command = computed(() => {
+    const typed = parseWebCommand(o.text.value, o.commands.value)
+    return typed?.name === 'resume' ? typed : null
+  })
   // Closed with Escape, until the text changes or another conversation is shown.
   const closed = shallowRef(false)
   watch([o.text, o.shownKey], () => (closed.value = false))

@@ -633,13 +633,25 @@ export function openSession(m: MachineId, id: string): void {
  * `fromId` closes. The address of `fromId` is replaced, so going back never leads to it. A `fromId`
  * whose tab is gone by the time another window answered leaves `toId` to open as `openSession`
  * would. Resolves once that is done, or once it is known that nothing is to be.
+ *
+ * `onlyInPlace`: the user did not ask for `toId` just now. When they are at another tab by then,
+ * they stay there, and a `fromId` whose tab is gone opens nothing.
  */
-export async function replaceSessionTab(m: MachineId, fromId: string, toId: string): Promise<void> {
+export async function replaceSessionTab(
+  m: MachineId,
+  fromId: string,
+  toId: string,
+  { onlyInPlace = false }: { onlyInPlace?: boolean } = {},
+): Promise<void> {
   if (!router) return
-  if (ui.rightDrawer) setRightDrawer(false)
-  const mine = ++pick
   const to = sessionTab(m, toId)
   const fromKey = tabKey(sessionTab(m, fromId))
+  if (onlyInPlace && (activeTab.value === null || tabKey(activeTab.value) !== fromKey)) {
+    if (partWith(state.value.root, fromKey)) put(withTabChanged(state.value, fromKey, to))
+    return
+  }
+  if (ui.rightDrawer) setRightDrawer(false)
+  const mine = ++pick
   if (elsewhere !== null && !openTabOf(to)) {
     const isTaken = await isElsewhere(elsewhere, to, 'click')
     if (mine !== pick || lockState.locked) return

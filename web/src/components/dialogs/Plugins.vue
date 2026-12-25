@@ -6,6 +6,7 @@
 import { computed, watch } from 'vue'
 import { machineOf, machinesState } from '../../machines'
 import { pluginsSupport } from '../../plugins'
+import { insteadOfPlugins, machineNameOf } from '../../pluginView'
 import { texts } from '../../texts'
 import { ui } from '../../ui'
 import Modal from '../ui/Modal.vue'
@@ -24,7 +25,6 @@ const options = computed<SelectOption[]>(() => [
 ])
 
 const view = computed(() => machineOf(ui.machine))
-const name = computed(() => (ui.machine === 'local' ? texts.thisComputer : (view.value?.name ?? '')))
 // Removed meanwhile.
 watch(
   () => machinesState.loaded && ui.machine !== 'local' && view.value === null,
@@ -34,22 +34,7 @@ watch(
   { immediate: true },
 )
 
-const support = computed(() => pluginsSupport(ui.machine))
-const notice = computed(() => {
-  // The machines are not read yet.
-  if (ui.machine !== 'local' && view.value === null) return texts.loadingPlugins
-  const version = view.value?.remoteVersion ?? texts.versionUnknown
-  switch (support.value) {
-    case 'offline':
-      return texts.pluginsOffline(name.value)
-    case 'incompatible':
-      return texts.machineIncompatible(machinesState.localVersion ?? texts.versionUnknown, version)
-    case 'outdated':
-      return texts.pluginsOutdated(name.value, version)
-    default:
-      return null
-  }
-})
+const notice = computed(() => insteadOfPlugins(ui.machine, pluginsSupport(ui.machine)))
 </script>
 
 <template>
@@ -73,7 +58,12 @@ const notice = computed(() => {
       >
         {{ notice }}
       </p>
-      <PluginManager v-else :key="ui.machine" :machine="ui.machine" :machine-name="name" />
+      <PluginManager
+        v-else
+        :key="ui.machine"
+        :machine="ui.machine"
+        :machine-name="machineNameOf(ui.machine)"
+      />
     </div>
   </Modal>
 </template>

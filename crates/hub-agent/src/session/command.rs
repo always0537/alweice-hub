@@ -91,6 +91,16 @@ pub const COMMANDS: &[CommandSpec] = &[
         exclusive: false,
         runs: Runs::Web,
     },
+    CommandSpec {
+        name: "plugins",
+        args: "[search]",
+        description: "Choose this project's plugins",
+        label: "Plugins",
+        noun: "plugins",
+        cancellable: false,
+        exclusive: false,
+        runs: Runs::Web,
+    },
 ];
 
 /// The entry named `name` exactly (case counts).

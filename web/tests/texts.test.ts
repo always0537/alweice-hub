@@ -91,6 +91,9 @@ describe('texts', () => {
     expect(texts.pluginsWhen).toBe(
       'Changes apply to conversations you start or resume after this. Running ones may lose a plugin you turn off.',
     )
+    expect(texts.pluginsPerProject).toBe(
+      'A project can have its own setting: type /plugins in a conversation.',
+    )
     expect(texts.pluginDownloadFailed('box')).toBe(
       "Couldn't download it. Check the address, and that Git on box can read this repository.",
     )
@@ -111,6 +114,52 @@ describe('texts', () => {
       installing: 'Installing…',
       removing: 'Removing…',
     })
+  })
+
+  it('project plugin texts say what PRD-54 says', () => {
+    expect(texts.projectPlugins).toBe('Project plugins')
+    expect(texts.projectPluginsScope).toBe(
+      'Only for conversations in Alweice Hub. Nothing is written to the project.',
+    )
+    expect(texts.projectPluginsOutside).toBe("Plugins installed outside the Hub aren't shown here.")
+    expect(texts.noProjectPlugins(texts.thisComputer)).toBe(
+      'No plugins are installed from the Hub on this computer.',
+    )
+    expect(texts.openPlugins).toBe('Open Plugins')
+    expect(texts.projectUnknown('boom')).toBe(
+      "Couldn't tell which project this folder belongs to: boom",
+    )
+    expect(texts.projectPluginDefault).toBe('Default')
+    expect(texts.projectPluginSet).toBe('Set for this project')
+    expect(texts.projectPluginUseDefault).toBe('Use default')
+    expect(texts.projectPluginNotSaved('boom')).toBe("Couldn't save: boom")
+    expect(texts.restartToUse).toBe('Restart this conversation to use the change.')
+    expect(texts.restartConversation).toBe('Restart conversation')
+    expect(texts.restarting).toBe('Restarting…')
+    expect(texts.couldntRestart('boom')).toBe("Couldn't restart: boom")
+    expect(texts.couldntKeepMode('Plan', 'boom')).toBe(
+      "Restarted, but couldn't set the mode back to Plan: boom",
+    )
+    expect(texts.couldntKeepModel('Opus', 'boom')).toBe(
+      "Restarted, but couldn't set the model back to Opus: boom",
+    )
+    expect(texts.restartBlock).toEqual({
+      question: "Answer the agent's question first.",
+      working: 'Wait until the agent has finished.',
+      queued: 'Messages are still waiting to be sent.',
+      background: 'Stop the background tasks first.',
+      unsaid: 'Send a message first.',
+    })
+    expect(texts.projectPluginExcluded).toBe("This project's .agents/plugins.json turns it off.")
+    expect(texts.projectPluginUnreadable).toBe(
+      "Couldn't read this plugin. Remove it in Plugins and install it again.",
+    )
+    expect(texts.projectPluginNotInstalled).toBe(
+      'Not installed in this agent yet. Turn it on in Plugins first.',
+    )
+    expect(texts.projectPluginOffInAgent).toBe(
+      'Turned off inside this agent. Turn it off and on in Plugins to reset it.',
+    )
   })
 
   it('editing texts say what PRD-40 says', () => {

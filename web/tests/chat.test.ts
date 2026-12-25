@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from '../src/api'
+import { loadDraft, saveDraft } from '../src/draft'
 import { sessionsState } from '../src/sessions'
+import { closeDialog } from '../src/ui'
 import {
   answer,
   calls,
@@ -9,15 +11,18 @@ import {
   lastSocket,
   later,
   open,
+  PLUGINS,
   RESUME,
   router,
   sessionOf,
+  setTouchPrimary,
   settle,
   state,
   unfold,
   useFakeCore,
   wrapper,
 } from './harness'
+import { listed, machine, plugin, viewOf } from './project-plugins-helpers'
 
 useFakeCore()
 
@@ -861,6 +866,130 @@ describe('Hub commands', () => {
     )
     expect(shown()).toEqual(['queued:/compact keep x:Queued'])
     expect(wrapper.find('[data-test=cancel-queued]').exists()).toBe(false)
+  })
+})
+
+describe('/plugins', () => {
+  const OF_S1 = 'GET /api/plugins/sessions/S1'
+  const byTest = (name: string) => wrapper.find(`[data-test=${name}]`)
+  const input = () => byTest('chat-input')
+  const typed = () => (input().element as HTMLTextAreaElement).value
+  const isOpen = () => wrapper.find('dialog').exists()
+  const search = () => (byTest('plugin-search').element as HTMLInputElement).value
+  const posts = () => calls.filter((c) => c.method === 'POST').map((c) => c.path)
+
+  beforeEach(() => {
+    answer('GET /api/commands', { status: 200, body: { commands: [COMPACT, RESUME, PLUGINS] } })
+    answer(OF_S1, listed({ plugins: [plugin('jira'), plugin('docs')] }))
+  })
+  afterEach(closeDialog)
+
+  async function type(text: string) {
+    await input().setValue(text)
+    await settle()
+  }
+  async function enter() {
+    await input().trigger('keydown', { key: 'Enter' })
+    await settle()
+  }
+
+  it.each([
+    ['/plugins', ''],
+    ['/plugins jira', 'jira'],
+  ])('%s: opens the dialog once sent, and is not sent', async (text, query) => {
+    await openLive()
+    await type(text)
+    expect(isOpen()).toBe(false)
+    // Nor the list of earlier conversations.
+    expect(byTest('earlier-menu').exists()).toBe(false)
+    expect(calls.some((c) => c.path.includes('/existing-sessions'))).toBe(false)
+    saveDraft('local/S1', text)
+    await enter()
+    expect(wrapper.get('dialog h2').text()).toBe('Project plugins')
+    expect(search()).toBe(query)
+    expect(typed()).toBe('')
+    expect(loadDraft('local/S1')).toBeNull()
+    expect(posts()).toEqual([])
+  })
+
+  it('with the Send button, while the agent works', async () => {
+    setTouchPrimary(true)
+    await openLive(liveView({ turnRunning: true }), { turnRunning: true })
+    await type('/plugins')
+    await byTest('send').trigger('click')
+    await settle()
+    expect(isOpen()).toBe(true)
+    expect(posts()).toEqual([])
+  })
+
+  it('picked from the command list, it waits to be sent', async () => {
+    await openLive()
+    ;(input().element as HTMLElement).focus()
+    await type('/p')
+    await input().trigger('keydown', { key: 'ArrowDown' })
+    await enter()
+    expect(typed()).toBe('/plugins ')
+    expect(byTest('slash-menu').exists()).toBe(false)
+    expect(isOpen()).toBe(false)
+    await enter()
+    expect(isOpen()).toBe(true)
+  })
+
+  it('sent before the command list was read', async () => {
+    const list = later()
+    answer('GET /api/commands', list.reply)
+    await openLive()
+    await type('/plugins docs')
+    await enter()
+    expect(isOpen()).toBe(false)
+    list.give({ status: 200, body: { commands: [COMPACT, RESUME, PLUGINS] } })
+    await settle()
+    expect(search()).toBe('docs')
+    expect(typed()).toBe('')
+    expect(posts()).toEqual([])
+  })
+
+  it('without the command list nothing is sent, and it says why', async () => {
+    answer('GET /api/commands', error(503, 'BUSY', 'not now'))
+    await openLive()
+    await type('/plugins')
+    await enter()
+    expect(isOpen()).toBe(false)
+    expect(byTest('send-error').text()).toBe('not now')
+    expect(typed()).toBe('/plugins')
+    expect(posts()).toEqual([])
+  })
+
+  it('another name is a message', async () => {
+    await openLive()
+    answer('POST /api/sessions/S1/prompts', { status: 202, body: { queueId: 'p1' } })
+    await type('/pluginsx')
+    await enter()
+    expect(isOpen()).toBe(false)
+    expect(posts()).toEqual(['/api/sessions/S1/prompts'])
+  })
+
+  it('on another machine too old to know it: says so, and is not sent', async () => {
+    const S1 = sessionOf('S1', { state: 'running' })
+    const api = '/api/machines/a/api'
+    const old = machine('a', { features: ['files', 'plugins'], remoteVersion: '0.14.0' })
+    signedInWith()
+    answer('GET /api/machines', { status: 200, body: { machines: [old], configHosts: [] } })
+    answer(`GET ${api}/sessions`, { status: 200, body: { sessions: [S1], seq: 0, run: 'Ra' } })
+    answer(`GET ${api}/agents`, { status: 200, body: { agents: [agentOf()] } })
+    answer(`GET ${api}/quotas`, { status: 200, body: { seq: 0, quotas: [] } })
+    answer(`GET ${api}/sessions/S1/items`, viewOf(S1))
+    answer(`GET ${api}/commands`, { status: 200, body: { commands: [COMPACT, RESUME] } })
+    await open('/m/a/sessions/S1')
+    await type('/plugins')
+    expect(byTest('earlier-menu').exists()).toBe(false)
+    await enter()
+    expect(byTest('plugins-notice').text()).toBe(
+      'box-a runs Hub 0.14.0. Update it in Machines to manage its plugins.',
+    )
+    expect(typed()).toBe('')
+    expect(posts()).toEqual([])
+    expect(calls.some((c) => c.path.includes('/plugins'))).toBe(false)
   })
 })
 

@@ -1066,6 +1066,18 @@ describe('other machines', () => {
     expect(changes()).toEqual([])
   })
 
+  it("a project's own setting: said where the Hub knows it", async () => {
+    await openWith(machine('a', { features: ['plugins', 'project-plugins'] }), machine('b'))
+    const said = 'A project can have its own setting: type /plugins in a conversation.'
+    expect(textOf('plugins-per-project')).toBe(said)
+    for (const id of ['a', 'b']) answer(`GET ${remote(id)}/plugins`, listed())
+    await pick('box-a')
+    expect(textOf('plugins-per-project')).toBe(said)
+    await pick('box-b')
+    expect(has('plugins-when')).toBe(true)
+    expect(has('plugins-per-project')).toBe(false)
+  })
+
   it.each<[string, Partial<MachineView>, string]>([
     [
       'offline',

@@ -11,6 +11,8 @@ defineSlots<{ default(): unknown; footer?(): unknown }>()
 
 const titleId = useId()
 const dialogEl = useTemplateRef<HTMLDialogElement>('dialog')
+const closeEl = useTemplateRef<HTMLButtonElement>('close')
+defineExpose({ focusClose: () => closeEl.value?.focus() })
 // Taken before the dialog takes focus. The browser doesn't always give focus back when the
 // dialog is removed with v-if, so this does.
 const returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -52,6 +54,7 @@ function onBackdrop(e: MouseEvent) {
     <header class="flex items-center gap-2 border-b border-line py-3 pr-3 pl-5">
       <h2 :id="titleId" class="flex-1 text-[15px] font-semibold">{{ title }}</h2>
       <button
+        ref="close"
         type="button"
         class="inline-grid size-[30px] place-items-center rounded-lg text-muted hover:bg-sunken hover:text-fg"
         :aria-label="texts.close"

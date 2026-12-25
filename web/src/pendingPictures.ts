@@ -40,9 +40,8 @@ export const takesPictures = (m: MachineId): boolean =>
 export const pendingPictures = (conversation: string): readonly PendingPicture[] =>
   pending.get(conversation) ?? []
 
-/** Whether `p` was not removed meanwhile. */
-const isPending = (conversation: string, p: PendingPicture) =>
-  pending.get(conversation)?.includes(p) ?? false
+/** Whether `p` was not removed meanwhile; it may have moved to another conversation. */
+const isPending = (p: PendingPicture) => [...pending.values()].some((list) => list.includes(p))
 
 /**
  * Adds `files` to `conversation`, on machine `m`, and starts uploading them; answers whether some
@@ -64,17 +63,17 @@ export function addPictures(conversation: string, m: MachineId, files: File[]): 
     const list = pending.get(conversation)
     if (list) list.push(p)
     else pending.set(conversation, [p])
-    void prepare(conversation, m, p, file)
+    void prepare(m, p, file)
   }
   return files.length > room
 }
 
-async function prepare(conversation: string, m: MachineId, p: PendingPicture, file: File) {
-  const mine = preparing.then(() => (isPending(conversation, p) ? preparePicture(file) : null))
+async function prepare(m: MachineId, p: PendingPicture, file: File) {
+  const mine = preparing.then(() => (isPending(p) ? preparePicture(file) : null))
   preparing = mine.catch(() => {})
   try {
     const content = await mine
-    if (content === null || !isPending(conversation, p)) return
+    if (content === null || !isPending(p)) return
     p.content = content
     p.preview = URL.createObjectURL(content)
   } catch {
@@ -133,6 +132,14 @@ export function removePictures(conversation: string, pictures: readonly PendingP
   }
   if (left.length > 0) pending.set(conversation, left)
   else pending.delete(conversation)
+}
+
+/** Those of `from`, uploaded or not yet, become those of `to`, on the same machine. */
+export function movePictures(from: string, to: string): void {
+  const list = pending.get(from)
+  if (!list) return
+  pending.set(to, list)
+  pending.delete(from)
 }
 
 export function clearPendingPictures(): void {

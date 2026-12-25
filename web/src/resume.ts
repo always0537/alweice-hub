@@ -26,6 +26,10 @@ interface Going {
 
 interface Kept {
   state: ResumeState
+  /** Why the last try failed, in the words it came in; empty when it did not. */
+  reason: string
+  /** The last try failed without the core's answer: it may have resumed it all the same. */
+  isUnanswered: boolean
   going: Going | null
   /** Stops waiting for the conversation to run, while there is an error that would clear. */
   unwatch: (() => void) | null
@@ -44,7 +48,8 @@ function keptOf(m: MachineId, id: string): Kept {
   const key = `${m}/${id}`
   let kept = all.get(key)
   if (!kept) {
-    kept = { state: reactive({ resuming: false, error: '' }), going: null, unwatch: null }
+    const state = reactive({ resuming: false, error: '' })
+    kept = { state, reason: '', isUnanswered: false, going: null, unwatch: null }
     all.set(key, kept)
   }
   return kept
@@ -53,6 +58,20 @@ function keptOf(m: MachineId, id: string): Kept {
 /** Whether conversation `id` of machine `m` is being resumed, and why it last failed. Reactive. */
 export function resumeState(m: MachineId, id: string): Readonly<ResumeState> {
   return keptOf(m, id).state
+}
+
+/**
+ * Why the last try to resume it failed, without "Couldn't resume", for whoever says it in a
+ * sentence of their own; also when the core could not be reached. Empty when it did not fail, or
+ * the conversation was gone.
+ */
+export function resumeFailure(m: MachineId, id: string): string {
+  return keptOf(m, id).reason
+}
+
+/** Whether that try got no answer: the core may have resumed it all the same. */
+export function resumeUnanswered(m: MachineId, id: string): boolean {
+  return keptOf(m, id).isUnanswered
 }
 
 /**
@@ -72,6 +91,8 @@ export function startResume(
   const promise = new Promise<boolean>((resolve) => (settle = resolve))
   const going: Going = { promise, settle }
   clearError(kept)
+  kept.reason = ''
+  kept.isUnanswered = false
   kept.going = going
   kept.state.resuming = true
   resumeSession(id, m, replaces).then(
@@ -83,11 +104,15 @@ export function startResume(
     },
     (e: unknown) => {
       if (kept.going !== going) return
+      kept.isUnanswered = !(e instanceof ApiError) || e.code === 'MACHINE_UNREACHABLE'
       // Anything but an answer of the core is shown by the app as a whole ("Can't reach").
       if (e instanceof ApiError) {
         if (e.status === 404) removeSessions([id], m)
-        else setError(kept, m, id, texts.couldntResume(e.message))
-      }
+        else {
+          kept.reason = e.message
+          setError(kept, m, id, texts.couldntResume(e.message))
+        }
+      } else kept.reason = texts.unreachable
       end(kept, false)
     },
   )
@@ -125,6 +150,8 @@ function clearError(kept: Kept) {
 export function resetResumes(): void {
   for (const kept of all.values()) {
     clearError(kept)
+    kept.reason = ''
+    kept.isUnanswered = false
     end(kept, false)
   }
   // The states stay, blank: a window still there goes on looking at the same ones.
