@@ -1,9 +1,11 @@
-//! `cargo xtask ci`: every check CI runs, in order; stops at the first failure.
+//! `cargo xtask ci`: every check CI runs, in order; stops at the first failure. The tests are only
+//! the ones the changes affect (`changes.rs`).
 
 use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
 
+use crate::changes::{self, Rust, Selection, Vitest};
 use crate::junit::{self, Counts, TestCase};
 use crate::{kinds, nextest, platform, repo_root};
 
@@ -97,6 +99,22 @@ pub(crate) const RELEASE_CLIPPY: &[&str] = &[
 ];
 pub(crate) const RELEASE_TEST: &[&str] = &["-p", "hub-client", "--test", "production"];
 
+/// What a step does with a selection.
+#[derive(Debug, PartialEq)]
+enum Plan {
+    Skip,
+    /// `filterset` is nextest's `-E`; without one every test of the step runs.
+    Run {
+        filterset: Option<String>,
+    },
+}
+
+/// The nextest filterset for the tests of `crates`.
+fn packages(crates: &[String]) -> String {
+    let packages: Vec<_> = crates.iter().map(|c| format!("package({c})")).collect();
+    packages.join(" | ")
+}
+
 /// A step that runs Rust tests with cargo-nextest.
 struct RustTests {
     name: &'static str,
@@ -132,6 +150,30 @@ impl RustTests {
         }
     }
 
+    fn plan(&self, selection: &Selection) -> Plan {
+        let everything = Plan::Run { filterset: None };
+        if self.real_os && !selection.real_os {
+            return Plan::Skip;
+        }
+        match &selection.rust {
+            Rust::None => Plan::Skip,
+            Rust::All => everything,
+            // Already one test file of one package.
+            Rust::Crates(crates) if self.args == RELEASE_TEST => {
+                if crates.iter().any(|c| c == "hub-client") {
+                    everything
+                } else {
+                    Plan::Skip
+                }
+            }
+            Rust::Crates(crates) => Plan::Run {
+                filterset: Some(packages(crates)),
+            },
+        }
+    }
+
+    /// The same whatever is selected: building only some packages would unify features
+    /// differently and miss the cache `cargo xtask warm` fills.
     fn build_args(&self) -> Vec<&'static str> {
         [&["test", "--no-run"][..], &self.args].concat()
     }
@@ -148,6 +190,19 @@ impl RustTests {
         }
         if self.real_os {
             args.extend(["--run-ignored", "only"].map(String::from));
+        }
+        args
+    }
+
+    fn selected_run_args(
+        &self,
+        threads: usize,
+        env: &nextest::Env,
+        filterset: Option<&str>,
+    ) -> Vec<String> {
+        let mut args = self.run_args(threads, env);
+        if let Some(filterset) = filterset {
+            args.extend(["-E", filterset].map(String::from));
         }
         args
     }
@@ -180,15 +235,36 @@ impl RustTests {
         junit::parse(&xml).map_err(unreadable)
     }
 
-    fn run(&self, root: &Path, env: &nextest::Env) -> bool {
-        self.try_run(root, env).unwrap_or_else(|message| {
-            eprintln!("{message}");
-            false
-        })
+    /// A step that was to run tests and ran none has failed; the error is the line to print.
+    fn ran_any(&self, counts: Counts) -> Result<(), String> {
+        if counts.passed + counts.failed == 0 {
+            return Err(format!("{}: no test ran", self.name));
+        }
+        Ok(())
+    }
+
+    fn run(&self, root: &Path, env: &nextest::Env, selection: &Selection) -> bool {
+        match self.plan(selection) {
+            Plan::Skip => {
+                println!("{}: none selected", self.name);
+                true
+            }
+            Plan::Run { filterset } => self
+                .try_run(root, env, filterset.as_deref())
+                .unwrap_or_else(|message| {
+                    eprintln!("{message}");
+                    false
+                }),
+        }
     }
 
     /// Whether every test passed; the error is the line to print.
-    fn try_run(&self, root: &Path, env: &nextest::Env) -> Result<bool, String> {
+    fn try_run(
+        &self,
+        root: &Path,
+        env: &nextest::Env,
+        filterset: Option<&str>,
+    ) -> Result<bool, String> {
         nextest::check_version(nextest::installed_version_output().as_deref())?;
         let threads = nextest::threads(env)?;
         println!(
@@ -213,27 +289,53 @@ impl RustTests {
         }
         let ok = status_ok(
             cargo_command()
-                .args(self.run_args(threads.count, env))
+                .args(self.selected_run_args(threads.count, env, filterset))
                 .current_dir(root),
         );
         let counts = junit::counts(&self.read_report(&report)?);
         println!("{}", self.counts_line(counts));
-        if counts.passed + counts.failed == 0 {
-            return Err(format!("{}: no test ran", self.name));
-        }
+        self.ran_any(counts)?;
         Ok(ok)
     }
 }
 
-fn vitest(root: &Path, web: &Path) -> bool {
+/// The arguments for `npx`; `None` when nothing is selected.
+fn vitest_args(selected: &Vitest, report: &Path) -> Option<Vec<String>> {
+    let mut args = vec!["vitest".to_string()];
+    match selected {
+        Vitest::None => return None,
+        Vitest::All => args.push("run".to_string()),
+        Vitest::Files(files) => {
+            args.push("related".to_string());
+            args.extend(files.iter().cloned());
+            args.extend(["--run", "--passWithNoTests"].map(String::from));
+        }
+    }
+    args.extend(["--reporter=default", "--reporter=json"].map(String::from));
+    args.push(format!("--outputFile={}", report.display()));
+    Some(args)
+}
+
+/// The line for a vitest run that succeeded with `total` tests; the error is the line for a
+/// failed step.
+fn vitest_line(selected: &Vitest, total: u64) -> Result<String, String> {
+    match (selected, total) {
+        (Vitest::Files(_), 0) => {
+            Ok("vitest: none selected (no test imports the changed files)".to_string())
+        }
+        (_, 0) => Err("vitest ran 0 tests".to_string()),
+        _ => Ok(format!("vitest: {total} tests")),
+    }
+}
+
+fn vitest(root: &Path, web: &Path, selection: &Selection) -> bool {
     let report = root.join("target").join("vitest-report.json");
+    let Some(args) = vitest_args(&selection.vitest, &report) else {
+        println!("vitest: none selected");
+        return true;
+    };
     let _ = std::fs::remove_file(&report);
-    let ok = status_ok(
-        Command::new(npm_program("npx"))
-            .args(["vitest", "run", "--reporter=default", "--reporter=json"])
-            .arg(format!("--outputFile={}", report.display()))
-            .current_dir(web),
-    );
+    let ok = status_ok(Command::new(npm_program("npx")).args(args).current_dir(web));
     if !ok {
         return false;
     }
@@ -241,12 +343,16 @@ fn vitest(root: &Path, web: &Path) -> bool {
         .ok()
         .and_then(|json| count_vitest_total(&json))
         .unwrap_or(0);
-    if total == 0 {
-        eprintln!("vitest ran 0 tests");
-        return false;
+    match vitest_line(&selection.vitest, total) {
+        Ok(line) => {
+            println!("{line}");
+            true
+        }
+        Err(line) => {
+            eprintln!("{line}");
+            false
+        }
     }
-    println!("vitest: {total} tests");
-    true
 }
 
 const STEPS: &[&str] = &[
@@ -265,7 +371,13 @@ const STEPS: &[&str] = &[
     "vitest",
 ];
 
-fn run_step(name: &str, root: &Path, web: &Path, env: &nextest::Env) -> bool {
+fn run_step(
+    name: &str,
+    root: &Path,
+    web: &Path,
+    env: &nextest::Env,
+    selection: &Selection,
+) -> bool {
     match name {
         "cargo fmt" => status_ok(
             cargo_command()
@@ -273,10 +385,10 @@ fn run_step(name: &str, root: &Path, web: &Path, env: &nextest::Env) -> bool {
                 .current_dir(root),
         ),
         "cargo clippy" => status_ok(cargo_command().args(clippy_args()).current_dir(root)),
-        "rust tests" => RustTests::workspace().run(root, env),
+        "rust tests" => RustTests::workspace().run(root, env, selection),
         "rust tests (release build)" => {
             status_ok(cargo_command().args(RELEASE_CLIPPY).current_dir(root))
-                && RustTests::release().run(root, env)
+                && RustTests::release().run(root, env, selection)
         }
         "check-platform" => platform::run(),
         "check-kinds" => kinds::run_kinds(),
@@ -286,18 +398,21 @@ fn run_step(name: &str, root: &Path, web: &Path, env: &nextest::Env) -> bool {
         "check-e2e-imports" => crate::e2e_imports::run(),
         "npm ci" => npm(web, &["ci"]),
         "npm run build" => npm(web, &["run", "build"]),
-        "vitest" => vitest(root, web),
+        "vitest" => vitest(root, web, selection),
         _ => unreachable!("unknown step {name}"),
     }
 }
 
-pub fn run() -> bool {
+/// `cargo xtask ci`; `all` is `--all`.
+pub fn run(all: bool) -> bool {
     let root = repo_root();
     let web = root.join("web");
     let env = nextest::Env::read();
+    let selection = changes::read(&root, all);
+    println!("{}", selection.reasons);
     for &name in STEPS {
         println!("==> {name}");
-        if !run_step(name, &root, &web, &env) {
+        if !run_step(name, &root, &web, &env, &selection) {
             eprintln!("xtask ci: {name} failed");
             return false;
         }
@@ -307,10 +422,13 @@ pub fn run() -> bool {
 }
 
 /// `cargo xtask real-os`: the `#[ignore]` tests, which change real OS settings. They do nothing
-/// without `HUB_TEST_REAL_OS=1`, which is left to the caller.
-pub fn run_real_os() -> bool {
+/// without `HUB_TEST_REAL_OS=1`, which is left to the caller. `all` is `--all`.
+pub fn run_real_os(all: bool) -> bool {
+    let root = repo_root();
+    let selection = changes::read(&root, all);
+    println!("{}", selection.reasons);
     let tests = RustTests::real_os();
-    let ok = tests.run(&repo_root(), &nextest::Env::read());
+    let ok = tests.run(&root, &nextest::Env::read(), &selection);
     if !ok {
         eprintln!("xtask real-os: {} failed", tests.name);
     }

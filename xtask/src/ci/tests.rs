@@ -104,3 +104,130 @@ fn unreadable_report_line() {
         ))
     );
 }
+
+fn all() -> Selection {
+    Selection::everything("--all")
+}
+
+/// A selection of `crates`, with the real OS tests or not.
+fn only(crates: &[&str], real_os: bool) -> Selection {
+    let rust = if crates.is_empty() {
+        Rust::None
+    } else {
+        Rust::Crates(crates.iter().map(|c| c.to_string()).collect())
+    };
+    Selection {
+        rust,
+        real_os,
+        all: false,
+        ..all()
+    }
+}
+
+fn run_with(filterset: Option<&str>) -> Plan {
+    Plan::Run {
+        filterset: filterset.map(String::from),
+    }
+}
+
+#[test]
+fn rust_tests_follow_the_selection() {
+    let tests = RustTests::workspace();
+    assert_eq!(tests.plan(&only(&[], false)), Plan::Skip);
+    assert_eq!(tests.plan(&all()), run_with(None));
+    let filterset = "package(hub-cli) | package(hub-core)";
+    assert_eq!(
+        tests.plan(&only(&["hub-cli", "hub-core"], true)),
+        run_with(Some(filterset))
+    );
+
+    assert_eq!(
+        tests.build_args(),
+        [&["test", "--no-run"][..], &workspace_test_args()].concat()
+    );
+    let env = nextest::Env {
+        threads: None,
+        processors: 4,
+        ci: true,
+    };
+    let whole_run = tests.run_args(2, &env);
+    assert_eq!(tests.selected_run_args(2, &env, None), whole_run);
+    assert_eq!(
+        tests.selected_run_args(2, &env, Some(filterset)),
+        [whole_run, vec!["-E".to_string(), filterset.to_string()]].concat()
+    );
+}
+
+#[test]
+fn selected_but_none_ran_fails() {
+    let counts = |passed, failed| Counts {
+        passed,
+        failed,
+        skipped: 5,
+    };
+    let tests = RustTests::workspace();
+    assert_eq!(
+        tests.ran_any(counts(0, 0)),
+        Err("rust tests: no test ran".to_string())
+    );
+    assert_eq!(tests.ran_any(counts(1, 0)), Ok(()));
+    assert_eq!(tests.ran_any(counts(0, 1)), Ok(()));
+}
+
+#[test]
+fn release_build_runs_with_hub_client() {
+    let tests = RustTests::release();
+    assert_eq!(tests.plan(&all()), run_with(None));
+    assert_eq!(
+        tests.plan(&only(&["hub-cli", "hub-client"], true)),
+        run_with(None)
+    );
+    assert_eq!(tests.plan(&only(&["hub-cli"], true)), Plan::Skip);
+    assert_eq!(tests.plan(&only(&[], false)), Plan::Skip);
+}
+
+#[test]
+fn real_os_follows_the_selection() {
+    let tests = RustTests::real_os();
+    assert_eq!(tests.plan(&all()), run_with(None));
+    assert_eq!(
+        tests.plan(&only(&["hub-cli", "hub-core"], true)),
+        run_with(Some("package(hub-cli) | package(hub-core)"))
+    );
+    assert_eq!(tests.plan(&only(&["xtask"], false)), Plan::Skip);
+    assert_eq!(tests.plan(&only(&[], false)), Plan::Skip);
+}
+
+#[test]
+fn vitest_follows_the_selection() {
+    let report = Path::new("report.json");
+    let args = |selected| vitest_args(selected, report).map(|args| args.join(" "));
+    let files = Vitest::Files(vec![
+        "src/api.ts".to_string(),
+        "tests/a.test.ts".to_string(),
+    ]);
+    assert_eq!(args(&Vitest::None), None);
+    assert_eq!(
+        args(&Vitest::All).as_deref(),
+        Some("vitest run --reporter=default --reporter=json --outputFile=report.json")
+    );
+    assert_eq!(
+        args(&files).as_deref(),
+        Some(
+            "vitest related src/api.ts tests/a.test.ts --run --passWithNoTests \
+             --reporter=default --reporter=json --outputFile=report.json"
+        )
+    );
+
+    let ran = Ok("vitest: 3 tests".to_string());
+    assert_eq!(vitest_line(&Vitest::All, 3), ran);
+    assert_eq!(vitest_line(&files, 3), ran);
+    assert_eq!(
+        vitest_line(&Vitest::All, 0),
+        Err("vitest ran 0 tests".to_string())
+    );
+    assert_eq!(
+        vitest_line(&files, 0),
+        Ok("vitest: none selected (no test imports the changed files)".to_string())
+    );
+}

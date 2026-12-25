@@ -1,3 +1,4 @@
+mod changes;
 mod ci;
 mod dist;
 mod e2e;
@@ -20,9 +21,14 @@ use std::process::ExitCode;
 
 const USAGE: &str = "Usage: cargo xtask <command>
 
-  ci              Run every check: fmt, clippy, tests, check-platform, check-kinds,
+  ci [--all]      Run every check: fmt, clippy, tests, check-platform, check-kinds,
                   check-cli-core, check-versions, check-workflows, check-e2e-imports, web build
-                  and tests
+                  and tests. Only the tests the changes since HUB_TEST_BASE (default: the
+                  merge-base with origin/master) affect; --all or HUB_TEST_ALL=1 runs every test
+  changes [--github-output]
+                  Print which tests the changes since HUB_TEST_BASE (default: the merge-base with
+                  origin/master) select; --github-output also writes e2e= and real_os= to
+                  GITHUB_OUTPUT
   check-platform  Check that OS-specific code stays in hub-platform (integration tests in
                   crates/*/tests/, tests.rs files and build.rs are not checked)
   check-kinds     Check that only the agent adapters name an agent kind
@@ -36,11 +42,13 @@ const USAGE: &str = "Usage: cargo xtask <command>
                   @playwright/test (each Playwright worker has its own core)
   dist [--debug]  Build the web app and the executable into target/release (or target/debug),
                   with the web app in alweice-web/ next to the executable
-  e2e [--workers N]
+  e2e [--workers N] [--all]
                   dist --debug, then the Playwright tests against N cores (default 1), one
-                  for each Playwright worker, each on a temporary data folder and a free port
-  real-os         The Rust tests that change real OS settings (#[ignore]), with cargo-nextest;
-                  set HUB_TEST_REAL_OS=1 or they do nothing
+                  for each Playwright worker, each on a temporary data folder and a free port;
+                  only when the changes affect them, as in ci, or with --all or HUB_TEST_ALL=1
+  real-os [--all] The Rust tests that change real OS settings (#[ignore]), with cargo-nextest;
+                  set HUB_TEST_REAL_OS=1 or they do nothing. Only the ones the changes affect,
+                  as in ci; --all or HUB_TEST_ALL=1 runs them all
   smoke-scan      dist --debug, then `agent scan --json` against a core on a temporary data
                   folder and port 7801, with this machine's real home folder and PATH
   warm            Build, without running anything, what ci and e2e compile (for CI's Rust
@@ -87,25 +95,33 @@ fn main() -> ExitCode {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["ci"] => ci::run(),
+        ["ci"] => ci::run(false),
+        ["ci", "--all"] => ci::run(true),
+        ["changes"] => changes::run(false),
+        ["changes", "--github-output"] => changes::run(true),
         ["check-platform"] => platform::run(),
         ["check-kinds"] => kinds::run_kinds(),
         ["check-cli-core"] => kinds::run_cli_core(),
         ["check-versions"] => version::run_check_versions(),
         ["check-workflows"] => workflows::run(),
         ["check-e2e-imports"] => e2e_imports::run(),
-        ["real-os"] => ci::run_real_os(),
+        ["real-os"] => ci::run_real_os(false),
+        ["real-os", "--all"] => ci::run_real_os(true),
         ["smoke-scan"] => smoke::run(),
         ["warm"] => warm::run(),
         ["dist"] => dist::run(false, false),
         ["dist", "--debug"] => dist::run(true, false),
-        ["e2e", ..] => match e2e::parse_args(&args[1..]) {
-            Some(workers) => e2e::run(workers),
-            None => {
-                eprint!("{USAGE}");
-                false
+        ["e2e", ..] => {
+            let parsed = changes::take_all(&args[1..])
+                .and_then(|(all, rest)| Some((e2e::parse_args(&rest)?, all)));
+            match parsed {
+                Some((workers, all)) => e2e::run(workers, all),
+                None => {
+                    eprint!("{USAGE}");
+                    false
+                }
             }
-        },
+        }
         ["render-scripts", ..] => scripts::run(&args[1..]),
         ["release", ..] => release::run(&args[1..]),
         ["web-tarball", ..] => web_tarball::run(&args[1..]),
