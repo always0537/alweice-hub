@@ -10,7 +10,7 @@ import { session } from '../src/session'
 import { sessionsOf } from '../src/sessions'
 import { texts } from '../src/texts'
 import { closeDialog, openProjectPlugins, ui } from '../src/ui'
-import { activeTab, setElsewhere, tabs } from '../src/workspace/tabs'
+import { activeTab, closeTab, openSession, setElsewhere, tabKey, tabs } from '../src/workspace/tabs'
 import {
   answer,
   calls,
@@ -596,6 +596,36 @@ describe('restarts an empty conversation', () => {
       const [p] = pendingPictures('local/S2')
       expect(p!.state === 'failed' || p!.content !== null).toBe(true)
     })
+  })
+
+  it.each([
+    ['at another tab by then', false, ['S2', 'S3']],
+    ['and its tab closed by then', true, ['S3']],
+  ])('the user %s: they stay there', async (_, closes, open) => {
+    await shows(EMPTY, { items: [] })
+    const S3 = sessionOf('S3', { state: 'running', lastSentAt: 1 })
+    answer('GET /api/sessions/S3/items', viewOf(S3))
+    event('session.added', S3, 'S3')
+    await settle()
+    const adding = later()
+    answer(NEW, adding.reply)
+    answer(DELETE, { status: 204 })
+    const done = restartSession('local', 'S1')
+    openSession('local', 'S3')
+    await settle()
+    if (closes) {
+      await closeTab(tabKey(tabs.value.find((t) => t.kind === 'session' && t.id === 'S1')!))
+      await settle()
+    }
+    input().element.focus()
+    adding.give(ok(S2, 201))
+    await done
+    await settle()
+    expect(activeTab.value).toMatchObject({ id: 'S3' })
+    expect(shown()).toEqual(open)
+    expect(document.activeElement).toBe(input().element)
+    expect(ui.inputFocus).toBeNull()
+    expect(listedIds()).toEqual(['S3', 'S2'])
   })
 
   it('a new one cannot be opened: the old one runs on', async () => {

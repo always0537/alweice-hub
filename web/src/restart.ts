@@ -35,7 +35,7 @@ import { resumeFailure, resumeUnanswered, startResume } from './resume'
 import { addSession, removeSessions, sessionsOf } from './sessions'
 import { texts } from './texts'
 import { closeDialog, ui } from './ui'
-import { replaceSessionTab } from './workspace/tabs'
+import { activeTab, replaceSessionTab } from './workspace/tabs'
 
 export interface RestartState {
   restarting: boolean
@@ -324,11 +324,12 @@ async function replace(m: MachineId, s: Session): Step {
   addSession(added, m)
   moveDraft(`${m}/${s.id}`, `${m}/${added.id}`)
   movePictures(`${m}/${s.id}`, `${m}/${added.id}`)
-  await replaceSessionTab(m, s.id, added.id)
+  const swap = () => replaceSessionTab(m, s.id, added.id, { onlyInPlace: true })
+  await swap()
   if (!isReady(m)) {
     // Locked while other windows were asked for the tab: nothing was replaced.
     await until(() => isReady(m))
-    if (mine === generation) await replaceSessionTab(m, s.id, added.id)
+    if (mine === generation) await swap()
   }
   if (mine !== generation) return ''
   const isShown = isDialogOf(m, s.id)
@@ -339,7 +340,10 @@ async function replace(m: MachineId, s: Session): Step {
       () => {},
     )
   }
-  ui.inputFocus = `${m}/${added.id}`
+  const at = activeTab.value
+  // The user may have gone to another tab, and type there.
+  const isCurrent = at?.kind === 'session' && at.machine === m && at.id === added.id
+  if (isCurrent) ui.inputFocus = `${m}/${added.id}`
   if (isShown) closeDialog()
   return ''
 }
