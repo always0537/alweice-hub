@@ -19,9 +19,9 @@
 //! ```
 //!
 //! Missing keys are empty (`[]`, `null`, `false`, `{}`). An error is `{"kind", "message"}`, `kind`
-//! one of `history_missing`, `cli_not_found`, `spawn`, `protocol`, `rejected`, `exited`, `io`
-//! (the [`DriverError`] of that name; `message` is its text, where it has one). A hang never
-//! answers. A script that cannot be read or is not of this shape is
+//! one of `history_missing`, `cli_not_found`, `spawn`, `protocol`, `rejected`, `exited`, `io`,
+//! `plugins` (the [`DriverError`] of that name; `message` is its text, where it has one). A hang
+//! never answers. A script that cannot be read or is not of this shape is
 //! `DriverError::Protocol("script: <why>")`. `rename` answers [`SessionDriver::rename`]: with
 //! `hang` it never answers, else an `error` is returned, else `result`: `done` or
 //! `not_supported` (also when missing).
@@ -166,8 +166,11 @@
 //! A `start` given the Hub's MCP endpoint ([`super::AgentMcpSpec`]) logs it under `agentMcp`:
 //! `{"mcpUrl", "key", "guideFile", "extraDirs", "autoAllow"}` (no guide text; the key on purpose,
 //! so a test can see the key the core gave); without one the line has no `agentMcp`.
+//! One given a project's plugin switches ([`super::PluginSwitches`]) logs them under `plugins`:
+//! `{"market", "hub", "folders", "switches": {"jira": false}}`; without any the line has no
+//! `plugins`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -177,7 +180,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, Item, LiveSession,
-    Prompt, Renamed, SessionDriver, SessionEvent, StartSpec, Transcript,
+    PluginSwitches, Prompt, Renamed, SessionDriver, SessionEvent, StartSpec, Transcript,
 };
 
 mod live;
@@ -211,6 +214,8 @@ pub enum ScriptCall {
         dir: Option<PathBuf>,
         #[serde(skip_serializing_if = "Option::is_none")]
         agent_mcp: Option<ScriptMcp>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        plugins: Option<Box<ScriptPlugins>>,
     },
     Prompt {
         agent_session_id: String,
@@ -322,6 +327,27 @@ impl From<&AgentMcpSpec> for ScriptMcp {
             guide_file: spec.guide_file.clone(),
             extra_dirs: spec.extra_dirs.clone(),
             auto_allow: spec.auto_allow.clone(),
+        }
+    }
+}
+
+/// The plugin switches a `start` was given ([`PluginSwitches`]), as logged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptPlugins {
+    pub market: String,
+    pub hub: String,
+    pub folders: PathBuf,
+    pub switches: BTreeMap<String, bool>,
+}
+
+impl From<&PluginSwitches> for ScriptPlugins {
+    fn from(plugins: &PluginSwitches) -> ScriptPlugins {
+        ScriptPlugins {
+            market: plugins.market.clone(),
+            hub: plugins.hub.clone(),
+            folders: plugins.folders.clone(),
+            switches: plugins.switches.clone(),
         }
     }
 }
@@ -737,6 +763,7 @@ impl ScriptError {
             "rejected" => DriverError::Rejected(message),
             "exited" => DriverError::Exited,
             "io" => DriverError::Io(message),
+            "plugins" => DriverError::Plugins(message),
             other => script_error(&format!("unknown error kind {other:?}")),
         }
     }
@@ -829,6 +856,7 @@ impl SessionDriver for ScriptDriver {
             resume: spec.resume.clone(),
             dir: ctx.dir.map(Path::to_path_buf),
             agent_mcp: spec.agent_mcp.as_ref().map(ScriptMcp::from),
+            plugins: spec.plugins.as_ref().map(|p| Box::new(p.into())),
         })?;
         let start = std::mem::take(&mut script.live.start);
         if let Some(error) = &start.error {

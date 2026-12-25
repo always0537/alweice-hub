@@ -350,6 +350,10 @@ fn driver_reasons() {
             DriverError::Rejected("no".into()).to_string(),
         ),
         (DriverError::Exited, DriverError::Exited.to_string()),
+        (
+            DriverError::Plugins("x".into()),
+            "Couldn't apply this project's plugins: x".to_string(),
+        ),
     ];
     for (err, reason) in cases {
         assert_eq!(driver_reason(&err), reason, "{err:?}");

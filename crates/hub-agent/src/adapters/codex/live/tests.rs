@@ -151,6 +151,7 @@ impl Fake {
             cwd: self.work.clone(),
             resume: resume.map(str::to_string),
             agent_mcp,
+            plugins: None,
         };
         Codex.sessions().start(ctx, spec).await
     }

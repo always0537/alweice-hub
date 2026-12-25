@@ -109,6 +109,7 @@ impl Fake {
             cwd: self.work.clone(),
             resume: resume.map(str::to_string),
             agent_mcp,
+            plugins: None,
         };
         driver().start(ctx, spec).await
     }
