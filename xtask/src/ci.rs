@@ -2,12 +2,13 @@
 //! the ones the changes affect (`changes.rs`).
 
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Instant;
 
 use crate::changes::{self, Rust, Selection, Vitest};
 use crate::junit::{self, Counts, TestCase};
-use crate::{kinds, nextest, platform, repo_root};
+use crate::{e2e_report, kinds, nextest, platform, repo_root, rust_report};
 
 /// `Command::new("npm")` does not find `npm.cmd` on Windows.
 pub fn npm_program(name: &str) -> String {
@@ -115,6 +116,36 @@ fn packages(crates: &[String]) -> String {
     packages.join(" | ")
 }
 
+/// Where the report of a step that runs Rust tests goes.
+struct ReportTo {
+    env: e2e_report::Env,
+    /// `GITHUB_STEP_SUMMARY`.
+    summary: Option<PathBuf>,
+}
+
+impl ReportTo {
+    fn read() -> ReportTo {
+        ReportTo {
+            env: e2e_report::Env {
+                github_actions: std::env::var("GITHUB_ACTIONS").ok(),
+                runner_os: std::env::var("RUNNER_OS").ok(),
+                os: std::env::consts::OS,
+            },
+            summary: std::env::var_os("GITHUB_STEP_SUMMARY")
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from),
+        }
+    }
+}
+
+/// What `run` returns, and how many milliseconds it took by the clock `now`.
+fn timed<T>(now: impl Fn() -> Instant, run: impl FnOnce() -> T) -> (T, u64) {
+    let start = now();
+    let result = run();
+    let ms = now().duration_since(start).as_millis();
+    (result, u64::try_from(ms).unwrap_or(u64::MAX))
+}
+
 /// A step that runs Rust tests with cargo-nextest.
 struct RustTests {
     name: &'static str,
@@ -128,7 +159,7 @@ struct RustTests {
 impl RustTests {
     fn workspace() -> RustTests {
         RustTests {
-            name: "rust tests",
+            name: rust_report::WORKSPACE,
             args: workspace_test_args(),
             real_os: false,
         }
@@ -144,7 +175,7 @@ impl RustTests {
 
     fn real_os() -> RustTests {
         RustTests {
-            name: "rust tests (real OS)",
+            name: rust_report::REAL_OS,
             args: workspace_test_args(),
             real_os: true,
         }
@@ -243,14 +274,21 @@ impl RustTests {
         Ok(())
     }
 
-    fn run(&self, root: &Path, env: &nextest::Env, selection: &Selection) -> bool {
+    fn run(
+        &self,
+        root: &Path,
+        env: &nextest::Env,
+        report_to: &ReportTo,
+        selection: &Selection,
+    ) -> bool {
         match self.plan(selection) {
             Plan::Skip => {
                 println!("{}: none selected", self.name);
+                rust_report::not_run(self.name, &report_to.env, report_to.summary.as_deref());
                 true
             }
             Plan::Run { filterset } => self
-                .try_run(root, env, filterset.as_deref())
+                .try_run(root, env, report_to, filterset.as_deref(), selection.all)
                 .unwrap_or_else(|message| {
                     eprintln!("{message}");
                     false
@@ -263,7 +301,9 @@ impl RustTests {
         &self,
         root: &Path,
         env: &nextest::Env,
+        report_to: &ReportTo,
         filterset: Option<&str>,
+        all: bool,
     ) -> Result<bool, String> {
         nextest::check_version(nextest::installed_version_output().as_deref())?;
         let threads = nextest::threads(env)?;
@@ -287,13 +327,24 @@ impl RustTests {
             }
             _ => {}
         }
-        let ok = status_ok(
-            cargo_command()
-                .args(self.selected_run_args(threads.count, env, filterset))
-                .current_dir(root),
-        );
-        let counts = junit::counts(&self.read_report(&report)?);
+        let (ok, ms) = timed(Instant::now, || {
+            status_ok(
+                cargo_command()
+                    .args(self.selected_run_args(threads.count, env, filterset))
+                    .current_dir(root),
+            )
+        });
+        let cases = self.read_report(&report)?;
+        let counts = junit::counts(&cases);
         println!("{}", self.counts_line(counts));
+        let run = rust_report::Run {
+            step: self.name,
+            cases: &cases,
+            ms,
+            complete: ok,
+            all,
+        };
+        rust_report::show(&run, &report_to.env, report_to.summary.as_deref());
         self.ran_any(counts)?;
         Ok(ok)
     }
@@ -376,6 +427,7 @@ fn run_step(
     root: &Path,
     web: &Path,
     env: &nextest::Env,
+    report_to: &ReportTo,
     selection: &Selection,
 ) -> bool {
     match name {
@@ -385,10 +437,10 @@ fn run_step(
                 .current_dir(root),
         ),
         "cargo clippy" => status_ok(cargo_command().args(clippy_args()).current_dir(root)),
-        "rust tests" => RustTests::workspace().run(root, env, selection),
+        "rust tests" => RustTests::workspace().run(root, env, report_to, selection),
         "rust tests (release build)" => {
             status_ok(cargo_command().args(RELEASE_CLIPPY).current_dir(root))
-                && RustTests::release().run(root, env, selection)
+                && RustTests::release().run(root, env, report_to, selection)
         }
         "check-platform" => platform::run(),
         "check-kinds" => kinds::run_kinds(),
@@ -408,11 +460,12 @@ pub fn run(all: bool) -> bool {
     let root = repo_root();
     let web = root.join("web");
     let env = nextest::Env::read();
+    let report_to = ReportTo::read();
     let selection = changes::read(&root, all);
     println!("{}", selection.reasons);
     for &name in STEPS {
         println!("==> {name}");
-        if !run_step(name, &root, &web, &env, &selection) {
+        if !run_step(name, &root, &web, &env, &report_to, &selection) {
             eprintln!("xtask ci: {name} failed");
             return false;
         }
@@ -428,7 +481,7 @@ pub fn run_real_os(all: bool) -> bool {
     let selection = changes::read(&root, all);
     println!("{}", selection.reasons);
     let tests = RustTests::real_os();
-    let ok = tests.run(&root, &nextest::Env::read(), &selection);
+    let ok = tests.run(&root, &nextest::Env::read(), &ReportTo::read(), &selection);
     if !ok {
         eprintln!("xtask real-os: {} failed", tests.name);
     }

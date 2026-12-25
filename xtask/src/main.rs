@@ -9,7 +9,6 @@ mod kinds;
 mod nextest;
 mod platform;
 mod release;
-#[allow(dead_code)]
 mod rust_report;
 mod scripts;
 mod slowest;
