@@ -4,6 +4,9 @@ mod e2e;
 mod e2e_imports;
 mod e2e_report;
 mod kinds;
+// Not used by `cargo xtask ci` yet.
+#[allow(dead_code)]
+mod nextest;
 mod platform;
 mod release;
 mod scripts;
