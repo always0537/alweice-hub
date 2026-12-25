@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use hub_agent::plugins::Marker;
 use hub_agent::quota::mask;
+use rusqlite::Connection;
 
 use super::agents::{Asked, Change, agents, ask_agents, ask_to_remove, change};
 use super::folder::same_name;
@@ -21,6 +22,7 @@ use super::list::{
 use super::market::{Entry, Source, read_marketplace};
 use super::marketplaces::{self, Row};
 use super::package::{self, Installed};
+use super::pending;
 use super::projects;
 use super::service::{AgentFailure, Failure, Inner, Plugins, Refused, Run, Task};
 use crate::error::ApiError;
@@ -41,10 +43,7 @@ impl Plugins {
             let Some((row, entry)) = find_entry(&inner, &marketplace, &plugin)? else {
                 return Ok(None);
             };
-            let checks = inner.settings.db.call_blocking(|c| marketplaces::checks(c));
-            let check = checks?
-                .remove(&row.id)
-                .and_then(|mut checks| checks.remove(&entry.name));
+            let check = check_of(&inner, &row, &entry)?;
             let content = content_of(&inner, &row, &entry, check.as_ref());
             let installed = package::installed(&inner.store());
             let holder = in_store(&installed, &entry.name).map(|p| p.marker.marketplace.clone());
@@ -134,7 +133,7 @@ impl Plugins {
     }
 
     /// The plugin `name` as the store has it.
-    async fn installed_plugin(&self, name: String) -> Result<Installed, Refused> {
+    pub(super) async fn installed_plugin(&self, name: String) -> Result<Installed, Refused> {
         let shelf = self.0.read_shelf().await;
         let store = self.0.store();
         let found = tokio::task::spawn_blocking(move || {
@@ -148,7 +147,7 @@ impl Plugins {
 
 /// The marketplace with the id `marketplace` and its plugin called `plugin`; `None` when either
 /// is not there. Blocks.
-fn find_entry(
+pub(super) fn find_entry(
     inner: &Inner,
     marketplace: &str,
     plugin: &str,
@@ -166,15 +165,26 @@ fn find_entry(
     Ok(entry.map(|entry| (row, entry)))
 }
 
+/// What was found in the plugin `entry` of the marketplace `row` the last time it was downloaded,
+/// when it is kept elsewhere. Blocks.
+pub(super) fn check_of(inner: &Inner, row: &Row, entry: &Entry) -> Result<Option<Checked>, String> {
+    let mut checks = inner
+        .settings
+        .db
+        .call_blocking(|c| marketplaces::checks(c))?;
+    let of_row = checks.remove(&row.id);
+    Ok(of_row.and_then(|mut checks| checks.remove(&entry.name)))
+}
+
 /// A plugin a job is about to pack, with its files on this machine.
-struct Ready {
+pub(super) struct Ready {
     /// As they were when it was looked into.
-    row: Row,
-    entry: Entry,
-    dir: PathBuf,
-    found: Arc<Found>,
+    pub row: Row,
+    pub entry: Entry,
+    pub dir: PathBuf,
+    pub found: Arc<Found>,
     /// Of the repository the files are in.
-    commit: String,
+    pub commit: String,
 }
 
 /// The job that installs `plugin` of the marketplace with the id `marketplace`.
@@ -225,7 +235,7 @@ fn install_in_store(
     }
     // What an earlier plugin of this name left: every project starts with the default.
     let db = &inner.settings.db;
-    db.call_blocking(|c| projects::forget(c, &name))
+    db.call_blocking(|c| forget(c, &name))
         .map_err(|e| inner.internal(e))?;
     pack(inner, ready).map_err(|why| because(&why))?;
     // The plugin is installed all the same: they are made again when they are needed.
@@ -244,7 +254,7 @@ fn install_in_store(
 /// when that has to be downloaded first. An error says why it cannot be packed any more. Call it
 /// right before packing, with the shelf held for writing the whole time: a check can put another
 /// commit there at any moment. Blocks.
-fn as_it_is_now(inner: &Inner, ready: Ready) -> Result<Option<Ready>, Failure> {
+pub(super) fn as_it_is_now(inner: &Inner, ready: Ready) -> Result<Option<Ready>, Failure> {
     let name = &ready.entry.name;
     let found = find_entry(inner, &ready.row.id, name).map_err(|e| inner.internal(e))?;
     let (row, entry) = found.ok_or_else(|| not_offered(name))?;
@@ -296,21 +306,20 @@ pub(super) async fn switch(
         true => Err(because(what)),
         false => Ok(()),
     };
-    if !is_installed(inner, marketplace, plugin).await? {
+    let Some(there) = installed_from(inner, marketplace, plugin).await? else {
         return gone(&format!("{plugin} is not installed any more."));
-    }
+    };
     let found = agents(inner, Some(agent)).await;
     let Some(agent) = found.map_err(|e| inner.internal(e))?.pop() else {
         return gone("This agent is not in the Hub any more.");
     };
     if on {
-        let shelf = inner.write_shelf().await;
-        let (store, market) = (inner.store(), inner.market.clone());
-        let rebuilt = inner.blocking(move || {
-            let _shelf = shelf;
-            package::rebuild_index(&store, &market)
-        });
-        rebuilt.await?.map_err(|why| because(&why))?;
+        // An update since the job was asked for can have brought another server.
+        let mut driver = agent.driver.iter();
+        if driver.any(|driver| !driver.get().usable(&there.mcp)) {
+            return Err(ApiError::agent_cant_use_plugin().into());
+        }
+        rebuild_index(inner).await?;
     }
     let to = if on { Change::On } else { Change::Off };
     let changed = change(inner, &agent, plugin, to).await;
@@ -318,11 +327,22 @@ pub(super) async fn switch(
     Failure::in_agents(failed.into_iter().collect())
 }
 
+/// Before an agent reads the store.
+pub(super) async fn rebuild_index(inner: &Inner) -> Result<(), Failure> {
+    let shelf = inner.write_shelf().await;
+    let (store, market) = (inner.store(), inner.market.clone());
+    let rebuilt = inner.blocking(move || {
+        let _shelf = shelf;
+        package::rebuild_index(&store, &market)
+    });
+    rebuilt.await?.map_err(|why| because(&why))
+}
+
 /// The job that removes the installed plugin `plugin`. It leaves the store last, once no agent
 /// has it: some read it there. After a failure the user can try again.
 pub(super) async fn remove(run: &Run, marketplace: &str, plugin: &str) -> Result<(), Failure> {
     let inner = &run.inner;
-    if !is_installed(inner, marketplace, plugin).await? {
+    if installed_from(inner, marketplace, plugin).await?.is_none() {
         return Ok(());
     }
     if inner.settings.agent_env.is_none() {
@@ -352,8 +372,8 @@ pub(super) async fn remove(run: &Run, marketplace: &str, plugin: &str) -> Result
         changed.store(true, Ordering::SeqCst);
         // The plugin is gone all the same; installing one of this name forgets them again.
         let db = &remover.settings.db;
-        if let Err(e) = db.call_blocking(|c| projects::forget(c, &plugin)) {
-            let line = format!("Couldn't forget the projects' settings of {plugin}: {e}");
+        if let Err(e) = db.call_blocking(|c| forget(c, &plugin)) {
+            let line = format!("Couldn't forget what was set for {plugin}: {e}");
             remover.settings.log.error(&line);
         }
         remover.switch_folders().remove(&plugin);
@@ -362,8 +382,20 @@ pub(super) async fn remove(run: &Run, marketplace: &str, plugin: &str) -> Result
     unpacked.await?.map_err(|why| because(&why))
 }
 
-/// Whether the store has `plugin` from the marketplace with the id `marketplace`.
-async fn is_installed(inner: &Inner, marketplace: &str, plugin: &str) -> Result<bool, Failure> {
+/// Forgets what is set for the projects, and what the agents were still to become.
+fn forget(c: &mut Connection, plugin: &str) -> rusqlite::Result<()> {
+    let tx = c.transaction()?;
+    projects::forget(&tx, plugin)?;
+    pending::forget(&tx, plugin)?;
+    tx.commit()
+}
+
+/// `plugin` as the store has it, when that is from the marketplace with the id `marketplace`.
+pub(super) async fn installed_from(
+    inner: &Inner,
+    marketplace: &str,
+    plugin: &str,
+) -> Result<Option<Installed>, Failure> {
     let shelf = inner.read_shelf().await;
     let store = inner.store();
     let installed = inner.blocking(move || {
@@ -372,10 +404,12 @@ async fn is_installed(inner: &Inner, marketplace: &str, plugin: &str) -> Result<
     });
     let installed = installed.await?;
     let there = in_store(&installed, plugin);
-    Ok(there.is_some_and(|there| there.marker.marketplace == marketplace))
+    Ok(there
+        .filter(|there| there.marker.marketplace == marketplace)
+        .cloned())
 }
 
-fn failure(agent: &Asked, message: String) -> AgentFailure {
+pub(super) fn failure(agent: &Asked, message: String) -> AgentFailure {
     AgentFailure {
         agent: agent.view.id.clone(),
         name: agent.view.name.clone(),
@@ -384,12 +418,12 @@ fn failure(agent: &Asked, message: String) -> AgentFailure {
 }
 
 /// `INTERNAL` with a reason the user can do something about.
-fn because(why: &str) -> Failure {
+pub(super) fn because(why: &str) -> Failure {
     Failure::new("INTERNAL", why)
 }
 
-/// What a job is to install.
-enum Wanted {
+/// What a job is to pack.
+pub(super) enum Wanted {
     Here(Ready),
     /// It has to be downloaded first.
     Far(Row, Entry),
@@ -409,7 +443,12 @@ async fn prepare(run: &Run, marketplace: &str, plugin: &str) -> Result<Option<Re
     Ok(match wanted.await?? {
         None => None,
         Some(Wanted::Here(ready)) => Some(ready),
-        Some(Wanted::Far(row, entry)) => Some(download(run, row, entry).await?),
+        Some(Wanted::Far(row, entry)) => {
+            let name = entry.name.clone();
+            let ready = download(run, row, entry, &name).await?;
+            run.installing();
+            Some(ready)
+        }
     })
 }
 
@@ -418,30 +457,38 @@ fn look_up(inner: &Inner, marketplace: &str, plugin: &str) -> Result<Option<Want
     let found = find_entry(inner, marketplace, plugin).map_err(|e| inner.internal(e))?;
     let (row, entry) = found.ok_or_else(|| not_offered(plugin))?;
     match in_store(&package::installed(&inner.store()), &entry.name) {
-        Some(there) if there.marker.marketplace == row.id => return Ok(None),
-        Some(_) => return Err(ApiError::plugin_same_name().into()),
-        None => {}
+        Some(there) if there.marker.marketplace == row.id => Ok(None),
+        Some(_) => Err(ApiError::plugin_same_name().into()),
+        None => wanted(inner, row, entry).map(Some),
     }
+}
+
+/// The plugin `entry` of the marketplace `row`, looked into when it is there. Blocks.
+pub(super) fn wanted(inner: &Inner, row: Row, entry: Entry) -> Result<Wanted, Failure> {
     match &entry.source {
         Source::Unsupported => Err(ApiError::cant_install_plugin().into()),
-        Source::Git { .. } => Ok(Some(Wanted::Far(row, entry))),
+        Source::Git { .. } => Ok(Wanted::Far(row, entry)),
         Source::Path(path) => {
             let dir = folder_of(&inner.marketplaces().join(&row.id), path);
-            let ready = in_marketplace(inner, row, entry, dir)?;
-            Ok(Some(Wanted::Here(ready)))
+            in_marketplace(inner, row, entry, dir).map(Wanted::Here)
         }
     }
 }
 
-async fn download(run: &Run, row: Row, entry: Entry) -> Result<Ready, Failure> {
+/// Downloads the plugin `entry`, which is installed as `name` or will be.
+pub(super) async fn download(
+    run: &Run,
+    row: Row,
+    entry: Entry,
+    name: &str,
+) -> Result<Ready, Failure> {
     run.downloading();
     let kept = Arc::default();
     let Downloaded { dir, found, commit } =
-        look_elsewhere(&run.inner, &row, &entry, &entry.name, &run.work, &kept).await?;
+        look_elsewhere(&run.inner, &row, &entry, name, &run.work, &kept).await?;
     if !found.can_install() {
         return Err(ApiError::cant_install_plugin().into());
     }
-    run.installing();
     Ok(Ready {
         row,
         entry,
@@ -481,6 +528,8 @@ pub(super) async fn look_elsewhere(
     let (id, at, name) = (row.id.clone(), row.commit.clone(), name.to_string());
     let (looker, entry, kept) = (inner.clone(), entry.clone(), kept.clone());
     let looked = inner.blocking(move || {
+        // It could be downloaded, whatever is in it.
+        looker.lock().checks.forget_errors(&id, Some(&name));
         let found = match inspect(&dir, &entry) {
             Ok(found) => found,
             Err(why) => return Ok(Err(why)),
@@ -489,24 +538,28 @@ pub(super) async fn look_elsewhere(
         let db = &looker.settings.db;
         db.call_blocking(|c| marketplaces::keep_check(c, &id, &entry.name, &at, &check))?;
         kept.store(true, Ordering::SeqCst);
-        looker.lock().checks.forget_errors(&id, Some(&name));
         Ok::<_, String>(Ok(Downloaded { dir, found, commit }))
     });
     let looked = looked.await?.map_err(|e| inner.internal(e))?;
     looked.map_err(|why| because(&why))
 }
 
-/// Blocks.
-fn pack(inner: &Inner, ready: Ready) -> Result<(), String> {
-    let origin = Marker {
-        plugin: ready.entry.name.clone(),
-        marketplace: ready.row.id,
-        marketplace_name: ready.row.name,
-        commit: ready.commit,
+/// The marker of `ready`, installed as `name`, but for the id of its content.
+pub(super) fn origin(inner: &Inner, ready: &Ready, name: &str) -> Marker {
+    Marker {
+        plugin: name.to_string(),
+        marketplace: ready.row.id.clone(),
+        marketplace_name: ready.row.name.clone(),
+        commit: ready.commit.clone(),
         packed_at: rfc3339(inner.settings.clock.now()),
         hub: inner.hub_id.clone(),
         content: None,
-    };
+    }
+}
+
+/// Blocks.
+fn pack(inner: &Inner, ready: Ready) -> Result<(), String> {
+    let origin = origin(inner, &ready, &ready.entry.name);
     package::package(
         &ready.dir,
         &ready.entry,

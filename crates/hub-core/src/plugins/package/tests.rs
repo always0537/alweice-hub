@@ -531,7 +531,10 @@ fn unpacks_a_plugin() {
     let store = fixture.store();
     fixture.pack("jira").unwrap();
     fixture.pack("anc").unwrap();
+    write(&store, ".old-Jira/skills/a/SKILL.md", "");
+    write(&store, ".old-anc/skills/a/SKILL.md", "");
     unpackage(&store, MARKET, "JIRA").unwrap();
+    assert_eq!(names_in(&store), [".claude-plugin", ".old-anc", PLUGINS]);
     assert_eq!(fixture.installed(), ["anc"]);
     assert_eq!(fixture.index(), ["anc"]);
     assert!(!store.join("plugins/jira").exists());
@@ -716,4 +719,182 @@ fn an_id_that_cannot_be_made() {
     if link(out.path(), &links_out.plugin.path().join("docs/out")) {
         refused(&links_out, &entry("demo"), "is a link to outside");
     }
+}
+
+/// `jira` is packed, and `new.md` is in the plugin's folder in place of `old.md` since.
+fn with_a_newer_one() -> Fixture {
+    let fixture = Fixture::new(&["skills/a/SKILL.md", "old.md"]);
+    fixture.pack("jira").unwrap();
+    fs::remove_file(fixture.plugin.path().join("old.md")).unwrap();
+    fixture.write("new.md", "");
+    fixture
+}
+
+type Move<'a> = &'a dyn Fn(&Path, &Path) -> io::Result<()>;
+
+/// Replaces the plugin `name` by what the marketplace calls `entry`.
+fn replace_as(fixture: &Fixture, entry: &Entry, name: &str, move_to: Move) -> Result<(), String> {
+    let dir = fixture.plugin.path();
+    let found = inspect::inspect(dir, entry).unwrap();
+    let origin = Marker {
+        commit: "1111111bd2be8b8578b46ab09baf2c8731376de0".into(),
+        ..origin(name)
+    };
+    let store = fixture.store();
+    let done = replace_with(dir, entry, &found, &store, MARKET, &origin, move_to);
+    done.map_err(|e| match e {
+        NotReplaced::InUse => "in use".to_string(),
+        NotReplaced::Failed(why) => why,
+    })
+}
+
+fn bytes_in(root: &Path) -> Vec<(String, Vec<u8>)> {
+    let read = |rel: String| {
+        let bytes = fs::read(root.join(&rel)).unwrap();
+        (rel, bytes)
+    };
+    files_in(root).into_iter().map(read).collect()
+}
+
+fn names_in(store: &Path) -> Vec<String> {
+    let names = children(store).unwrap().into_iter();
+    let mut names: Vec<String> = names.map(|name| name.into_string().unwrap()).collect();
+    names.sort();
+    names
+}
+
+const ONLY: [&str; 2] = [".claude-plugin", PLUGINS];
+
+#[test]
+fn replaces_a_plugin() {
+    let fixture = with_a_newer_one();
+    fixture.pack("anc").unwrap();
+    let store = fixture.store();
+    fixture.write(MANIFEST, r#"{"version":"2.0.0"}"#);
+    // Left from an earlier time.
+    write(&store, ".old-Jira/skills/a/SKILL.md", "");
+    // The list has the name in another case now.
+    replace_as(&fixture, &entry("JIRA"), "jira", &move_folder).unwrap();
+    assert_eq!(fixture.installed(), ["anc", "jira"]);
+    assert_eq!(
+        fixture.packed("jira"),
+        [MARKER_FILE, MANIFEST, "new.md", "skills/a/SKILL.md"]
+    );
+    let marker = fixture.marker("jira");
+    assert_eq!(marker.commit, "1111111bd2be8b8578b46ab09baf2c8731376de0");
+    assert_eq!(marker.content, Some(fixture.id(&entry("jira")).unwrap()));
+    assert_eq!(fixture.json(INDEX)["plugins"][1]["version"], "2.0.0");
+    assert_eq!(names_in(&store), ONLY);
+
+    let said = replace_as(&fixture, &entry("other"), "other", &move_folder).unwrap_err();
+    assert_eq!(said, "other is not installed");
+    assert_eq!(fixture.installed(), ["anc", "jira"]);
+    assert_eq!(names_in(&store), ONLY);
+}
+
+#[test]
+fn a_replace_that_fails_changes_nothing() {
+    let fails = |fixture: &Fixture, entry: &Entry, move_to: Move, why: &str| {
+        let store = fixture.store();
+        let before = bytes_in(&store);
+        let said = replace_as(fixture, entry, "jira", move_to).unwrap_err();
+        assert!(said.contains(why), "{said}");
+        assert_eq!(bytes_in(&store), before, "{why}");
+        assert_eq!(fixture.installed(), ["jira"]);
+        assert_eq!(names_in(&store), ONLY);
+    };
+    let jira = entry("jira");
+
+    // A file where a skill's folder is to be.
+    let clash = with_a_newer_one();
+    clash.write("skills/b", "");
+    clash.write("more/b/SKILL.md", "");
+    let mut more = entry("jira");
+    more.overrides.insert("skills".into(), json!("./more"));
+    fails(&clash, &more, &move_folder, "cannot write skills/b");
+
+    let fixture = with_a_newer_one();
+    // Fails the move of what `is_it` says, and does the others.
+    let but = |is_it: &dyn Fn(&Path, &Path) -> bool, from: &Path, to: &Path| match is_it(from, to) {
+        true => Err(io::Error::other("no")),
+        false => move_folder(from, to),
+    };
+    let is = |path: &Path, start: &str| {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        name.starts_with(start)
+    };
+    let away = |from: &Path, to: &Path| but(&|_, to| is(to, OLD), from, to);
+    fails(&fixture, &jira, &away, "cannot move the old jira away: no");
+    let there = |from: &Path, to: &Path| but(&|from, to| is(from, TMP) && is(to, "jira"), from, to);
+    fails(&fixture, &jira, &there, "cannot put jira in the store: no");
+
+    let index = fixture.store().join(INDEX);
+    fs::remove_file(&index).unwrap();
+    write(&index, "x", "");
+    let before = bytes_in(&fixture.store());
+    let said = replace_as(&fixture, &jira, "jira", &move_folder).unwrap_err();
+    assert!(said.contains("index"), "{said}");
+    assert_eq!(bytes_in(&fixture.store()), before);
+    assert_eq!(names_in(&fixture.store()), ONLY);
+}
+
+#[test]
+fn a_plugin_in_use() {
+    use std::cell::Cell;
+
+    use super::super::service::patiently;
+    use hub_platform::HostOs::Windows;
+
+    let fixture = with_a_newer_one();
+    let store = fixture.store();
+    let before = bytes_in(&store);
+    let tries = Cell::new(0);
+    let refusing = |times: u32, e: &dyn Fn() -> io::Error, from: &Path, to: &Path| {
+        patiently(|| {
+            let is_old = to.starts_with(store.join(".old-jira"));
+            if is_old && tries.replace(tries.get() + 1) < times {
+                return Err(e());
+            }
+            hub_platform::rename_no_replace(from, to)
+        })
+    };
+    let denied = || io::Error::from(ErrorKind::PermissionDenied);
+    // `ERROR_SHARING_VIOLATION`; another error on Linux.
+    let sharing = || io::Error::from_raw_os_error(32);
+    let is_windows = hub_platform::host_os() == Windows;
+    let errors: [&dyn Fn() -> io::Error; 2] = [&denied, &sharing];
+    for e in errors {
+        tries.set(0);
+        let always = |from: &Path, to: &Path| refusing(u32::MAX, e, from, to);
+        let said = replace_as(&fixture, &entry("jira"), "jira", &always).unwrap_err();
+        assert_eq!(said == "in use", is_windows, "{said}");
+        assert!(!is_windows || tries.get() > 3);
+        assert_eq!(bytes_in(&store), before);
+    }
+
+    tries.set(0);
+    let twice = |from: &Path, to: &Path| refusing(2, &denied, from, to);
+    replace_as(&fixture, &entry("jira"), "jira", &twice).unwrap();
+    assert_eq!(tries.get(), 3);
+    assert!(fixture.packed("jira").contains(&"new.md".to_string()));
+}
+
+#[test]
+fn an_interrupted_replace_is_put_right() {
+    let fixture = Fixture::new(&["skills/a/SKILL.md"]);
+    let store = fixture.store();
+    put_right(&store);
+    assert!(!store.exists());
+
+    fixture.pack("jira").unwrap();
+    fixture.pack("anc").unwrap();
+    let whole = bytes_in(&store);
+    fs::rename(store.join("plugins/jira"), store.join(".old-jira")).unwrap();
+    write(&store, ".old-ANC/skills/a/SKILL.md", "old");
+    write(&store, ".tmp-1/x", "");
+    put_right(&store);
+    sweep(&store);
+    rebuild_index(&store, MARKET).unwrap();
+    assert_eq!(bytes_in(&store), whole);
+    assert_eq!(names_in(&store), ONLY);
 }

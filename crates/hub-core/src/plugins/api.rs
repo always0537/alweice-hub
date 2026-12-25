@@ -31,7 +31,9 @@ pub(crate) const MARKETPLACE_PATH: &str = "/api/plugins/marketplaces/{id}";
 pub(crate) const REFRESH_PATH: &str = "/api/plugins/marketplaces/{id}/refresh";
 pub(crate) const INSTALLED_PATH: &str = "/api/plugins/installed";
 pub(crate) const INSTALLED_ONE_PATH: &str = "/api/plugins/installed/{name}";
+pub(crate) const UPDATE_PATH: &str = "/api/plugins/installed/{name}/update";
 pub(crate) const SWITCH_PATH: &str = "/api/plugins/installed/{name}/agents/{agent}";
+pub(crate) const SETTLE_PATH: &str = "/api/plugins/installed/{name}/agents/{agent}/settle";
 pub(crate) const SESSION_PATH: &str = "/api/plugins/sessions/{id}";
 pub(crate) const SESSION_ONE_PATH: &str = "/api/plugins/sessions/{id}/{name}";
 
@@ -45,7 +47,9 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(REFRESH_PATH, post(refresh_marketplace))
         .route(INSTALLED_PATH, post(install))
         .route(INSTALLED_ONE_PATH, delete(uninstall))
+        .route(UPDATE_PATH, post(update))
         .route(SWITCH_PATH, put(switch))
+        .route(SETTLE_PATH, post(settle))
         .route(SESSION_PATH, get(in_session))
         .route(SESSION_ONE_PATH, put(set_in_project))
 }
@@ -68,6 +72,7 @@ fn refusal(state: &AppState, refused: Refused) -> Response {
         Refused::AlreadyInstalled => ApiError::plugin_already_installed(),
         Refused::SameName => ApiError::plugin_same_name(),
         Refused::CantInstall => ApiError::cant_install_plugin(),
+        Refused::NoUpdate => ApiError::no_plugin_update(),
         Refused::NoAgents => ApiError::no_agents_for_plugin(),
         Refused::CantUse => ApiError::agent_cant_use_plugin(),
         Refused::Outside => ApiError::plugin_outside(),
@@ -198,6 +203,20 @@ async fn install(
     }
 }
 
+/// `POST /api/plugins/installed/{name}/update` with `{}`: a job, for every agent. Asks no agent.
+async fn update(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    match allow_browser(auth.as_deref(), &headers).and_then(|()| object(body)) {
+        Ok(_) => started(&state, state.plugins.update(name).await),
+        Err(e) => e.into_response(),
+    }
+}
+
 /// `PUT /api/plugins/installed/{name}/agents/{agent}` with `{"on":false}`. Asks that agent
 /// first, which runs its CLI.
 async fn switch(
@@ -214,6 +233,21 @@ async fn switch(
     };
     match read() {
         Ok(on) => started(&state, state.plugins.switch(name, agent, on).await),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// `POST /api/plugins/installed/{name}/agents/{agent}/settle` with `{}`: a job that brings that
+/// agent to what the store has. Asks the agent first, which runs its CLI.
+async fn settle(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    Path((name, agent)): Path<(String, String)>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    match allow_browser(auth.as_deref(), &headers).and_then(|()| object(body)) {
+        Ok(_) => started(&state, state.plugins.settle(name, agent).await),
         Err(e) => e.into_response(),
     }
 }

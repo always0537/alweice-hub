@@ -337,6 +337,14 @@ impl ApiError {
         )
     }
 
+    pub fn no_plugin_update() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "NO_UPDATE",
+            "There is no update for this plugin.",
+        )
+    }
+
     pub fn no_agents_for_plugin() -> ApiError {
         Self::new(
             StatusCode::CONFLICT,

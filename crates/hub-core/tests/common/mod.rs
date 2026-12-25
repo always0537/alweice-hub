@@ -217,6 +217,9 @@ pub struct TestCore {
     /// `TestHooks::plugin_job_limit` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub plugin_job_limit: Option<Duration>,
+    /// `TestHooks::plugin_settle_limit` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub plugin_settle_limit: Option<Duration>,
     /// `TestHooks::plugin_job_keep` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub plugin_job_keep: Option<Duration>,
@@ -307,6 +310,7 @@ impl TestCore {
             #[cfg(feature = "test-hooks")]
             plugin_drivers: None,
             plugin_job_limit: None,
+            plugin_settle_limit: None,
             plugin_job_keep: None,
             picture_save_fail: false,
             lock_idle_secs: None,
@@ -386,6 +390,7 @@ impl TestCore {
             sign_in_keep: self.sign_in_keep,
             plugin_drivers: self.plugin_drivers.clone(),
             plugin_job_limit: self.plugin_job_limit,
+            plugin_settle_limit: self.plugin_settle_limit,
             plugin_job_keep: self.plugin_job_keep,
             picture_save_fail: self.picture_save_fail,
             lock_idle_secs: self.lock_idle_secs,
@@ -406,6 +411,13 @@ impl TestCore {
     #[cfg(not(feature = "test-hooks"))]
     fn hooks(&self) -> TestHooks {
         TestHooks::default()
+    }
+
+    /// Stops the server; `restart()` serves the same data folder again.
+    pub fn stop(&mut self) {
+        if let Some(server) = self.server.take() {
+            self.rt.block_on(server.stop()).unwrap();
+        }
     }
 
     /// Stops the server and serves the same data folder again, on a new port.

@@ -677,6 +677,13 @@ fn why_a_plugin_is_blocked() {
         ])
     );
 
+    // Also when it is installed there, and on.
+    fake.put("claude", found("server", true, true));
+    let shown = view(&c, &cookie, &id);
+    let of_server = |field: &str| each(&shown, field)[6].clone();
+    assert_eq!(of_server("blocked"), ("server".into(), json!("cant_use")));
+    assert_eq!(of_server("default"), ("server".into(), json!("off")));
+
     // One that is given folders needs no plugin installed. They are made when it is asked for.
     put_in_store(&c, "01M", "off", &[skill]);
     fake.put("agy", found("off", true, false));

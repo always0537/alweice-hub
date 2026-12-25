@@ -259,9 +259,16 @@ struct Fakes {
     /// By kind.
     plugins: HashMap<String, Vec<Found>>,
     calls: Vec<String>,
-    /// By call, as `calls` has it but for the name of a plugin: `claude list`.
-    failing: HashMap<String, String>,
+    /// By call, as `calls` has it but for the name of a plugin: `claude list`; how often is
+    /// `None` for always.
+    failing: HashMap<String, (String, Option<usize>)>,
     held: HashMap<String, Arc<Semaphore>>,
+    /// The kinds that keep a copy of their own.
+    keeping: HashSet<String>,
+    /// Those of them where installing a copy turns it on.
+    turned_on: HashSet<String>,
+    /// Those that have no plugin that is off.
+    without_off: HashSet<String>,
     /// The kind, and the MCP server it does not load.
     unusable: HashSet<(String, String)>,
     with_folders: HashSet<String>,
@@ -308,7 +315,18 @@ impl FakePlugins {
 
     /// From now on `method` of `kind` fails with `message`.
     pub fn fail(&self, kind: &str, method: &str, message: &str) {
-        self.with(|f| f.failing.insert(format!("{kind} {method}"), message.into()));
+        self.with(|f| {
+            f.failing
+                .insert(format!("{kind} {method}"), (message.into(), None))
+        });
+    }
+
+    /// As [`FakePlugins::fail`], for the next `times` calls.
+    pub fn fail_times(&self, kind: &str, method: &str, message: &str, times: usize) {
+        self.with(|f| {
+            f.failing
+                .insert(format!("{kind} {method}"), (message.into(), Some(times)))
+        });
     }
 
     /// `method` of `kind` works again.
@@ -316,7 +334,27 @@ impl FakePlugins {
         self.with(|f| f.failing.remove(&format!("{kind} {method}")));
     }
 
+    /// `kind` keeps a copy of its own, which only installing changes.
+    pub fn keep_copies(&self, kind: &str) {
+        self.with(|f| f.keeping.insert(kind.into()));
+    }
+
+    /// [`FakePlugins::keep_copies`], and installing one turns it on, as Codex does.
+    pub fn turn_on_copies(&self, kind: &str) {
+        self.keep_copies(kind);
+        self.with(|f| f.turned_on.insert(kind.into()));
+    }
+
+    /// [`FakePlugins::keep_copies`], with folders, and what is off is not installed, as agy does.
+    pub fn have_no_off(&self, kind: &str) {
+        self.keep_copies(kind);
+        self.use_folders(kind);
+        self.with(|f| f.without_off.insert(kind.into()));
+    }
+
     /// From now on every call of `method` of `kind` waits for a permit of the semaphore.
+    /// `install_copy` and `set_on` wait and fail once they have worked too, as `install_copy
+    /// done` and `set_on done`.
     pub fn hold(&self, kind: &str, method: &str) -> Arc<Semaphore> {
         let permits = Arc::new(Semaphore::new(0));
         self.with(|f| f.held.insert(format!("{kind} {method}"), permits.clone()));
@@ -352,19 +390,56 @@ struct FakeDriver {
 impl FakeDriver {
     /// Notes the call, waits when it is held, and fails when it is to.
     async fn call(&self, method: &str, name: &str) -> Result<(), PluginError> {
+        let call = format!("{} {method} {name}", self.kind);
+        self.fakes
+            .with(|f| f.calls.push(call.trim_end().to_string()));
+        self.pass(method).await
+    }
+
+    /// Waits when `method` is held, and fails when it is to.
+    async fn pass(&self, method: &str) -> Result<(), PluginError> {
         let call = format!("{} {method}", self.kind);
-        let held = self.fakes.with(|f| {
-            f.calls
-                .push(format!("{call} {name}").trim_end().to_string());
-            f.held.get(&call).cloned()
-        });
+        let held = self.fakes.with(|f| f.held.get(&call).cloned());
         if let Some(held) = held {
             held.acquire().await.unwrap().forget();
         }
-        match self.fakes.with(|f| f.failing.get(&call).cloned()) {
+        self.outcome(&call)
+    }
+
+    /// Fails when `call` is to, which counts as one time.
+    fn outcome(&self, call: &str) -> Result<(), PluginError> {
+        let failing = self.fakes.with(|f| match f.failing.get_mut(call)? {
+            (_, Some(0)) => None,
+            (message, times) => {
+                *times = times.map(|times| times - 1);
+                Some(message.clone())
+            }
+        });
+        match failing {
             Some(message) => Err(PluginError::new(&message)),
             None => Ok(()),
         }
+    }
+
+    fn is_in(&self, kinds: impl FnOnce(&Fakes) -> &HashSet<String>) -> bool {
+        self.fakes.with(|f| kinds(f).contains(&self.kind))
+    }
+
+    /// The marker a copy of what the store holds has.
+    fn packed(&self, hub: Hub<'_>, name: &str) -> Option<Marker> {
+        let marker = Marker::read(&hub.store.join("plugins").join(name));
+        marker.filter(|_| self.keeps_copy())
+    }
+
+    fn turn_off_own(&self, name: &str) {
+        let is_gone = self.is_in(|f| &f.without_off);
+        self.change(|plugins| {
+            if is_gone {
+                plugins.retain(|p| p.name != name || !p.ours);
+            }
+            let own = plugins.iter_mut().filter(|p| p.name == name && p.ours);
+            own.for_each(|plugin| plugin.enabled = false);
+        });
     }
 
     fn change<T>(&self, f: impl FnOnce(&mut Vec<Found>) -> T) -> T {
@@ -411,6 +486,7 @@ impl PluginDriver for FakeDriver {
                 .into_iter()
                 .find(|plugin| plugin.marker.plugin == name);
             let in_store = in_store.ok_or_else(|| PluginError::new("not in the store"))?;
+            let packed = self.packed(hub, name);
             self.change(|plugins| {
                 if plugins.iter().any(|p| p.name == name && !p.ours) {
                     return Err(PluginError::new("installed from another marketplace"));
@@ -420,16 +496,73 @@ impl PluginDriver for FakeDriver {
                         plugin.enabled = true;
                         if reinstall {
                             plugin.version = in_store.version;
+                            plugin.packed = packed;
                         }
                     }
                     None => plugins.push(Found {
                         marketplace: Some(hub.market.to_string()),
                         version: in_store.version,
+                        packed,
                         ..found(name, true, true)
                     }),
                 }
                 Ok(())
             })
+        })
+    }
+
+    fn keeps_copy(&self) -> bool {
+        self.is_in(|f| &f.keeping)
+    }
+
+    fn install_copy<'a>(
+        &'a self,
+        _ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async move {
+            self.call("install_copy", name).await?;
+            let mut installed = package::installed(hub.store).into_iter();
+            let in_store = installed.find(|plugin| plugin.marker.plugin == name);
+            let in_store = in_store.ok_or_else(|| PluginError::new("not in the store"))?;
+            let packed = self.packed(hub, name);
+            let turns_on = self.is_in(|f| &f.turned_on);
+            self.change(|plugins| {
+                let was_on = plugins.iter().find(|p| p.name == name && p.ours);
+                let enabled = turns_on || was_on.is_none_or(|plugin| plugin.enabled);
+                plugins.retain(|p| p.name != name || !p.ours);
+                plugins.push(Found {
+                    marketplace: Some(hub.market.to_string()),
+                    version: in_store.version,
+                    packed,
+                    ..found(name, true, enabled)
+                });
+            });
+            self.pass("install_copy done").await
+        })
+    }
+
+    fn set_on<'a>(
+        &'a self,
+        _ctx: AgentCtx<'a>,
+        _hub: Hub<'a>,
+        name: &'a str,
+        on: bool,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async move {
+            self.call("set_on", &format!("{name} {on}")).await?;
+            if on {
+                self.change(|plugins| {
+                    let own = plugins.iter_mut().find(|p| p.name == name && p.ours);
+                    let own = own.ok_or_else(|| PluginError::new("not installed"))?;
+                    own.enabled = true;
+                    Ok(())
+                })?;
+            } else {
+                self.turn_off_own(name);
+            }
+            self.pass("set_on done").await
         })
     }
 
@@ -441,10 +574,7 @@ impl PluginDriver for FakeDriver {
     ) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(async move {
             self.call("turn_off", name).await?;
-            self.change(|plugins| {
-                let own = plugins.iter_mut().filter(|p| p.name == name && p.ours);
-                own.for_each(|plugin| plugin.enabled = false);
-            });
+            self.turn_off_own(name);
             Ok(())
         })
     }
@@ -463,7 +593,7 @@ impl PluginDriver for FakeDriver {
     }
 
     fn uses_folders(&self) -> bool {
-        self.fakes.with(|f| f.with_folders.contains(&self.kind))
+        self.is_in(|f| &f.with_folders)
     }
 
     /// Notes the call, and writes a `plugin.json` even when it is to fail.
@@ -473,11 +603,8 @@ impl PluginDriver for FakeDriver {
         self.fakes.with(|f| {
             f.calls.push(format!("{} convert {name}", self.kind));
             f.converted.push(final_dir.to_path_buf());
-            match f.failing.get(&format!("{} convert", self.kind)) {
-                Some(message) => Err(PluginError::new(message)),
-                None => Ok(()),
-            }
-        })
+        });
+        self.outcome(&format!("{} convert", self.kind))
     }
 
     fn excluded(&self, _cwd: &Path, _top: &Path) -> Vec<String> {
