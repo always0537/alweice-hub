@@ -577,3 +577,144 @@ async fn forget_unused_drops_left_rows() {
     assert_eq!(folders.get(&left).kind, FolderKind::Unknown);
     assert_eq!(folders.get(&used).kind, FolderKind::Main);
 }
+
+/// [`Folders::project_of`], asked again when git took too long on a busy machine.
+async fn project(folders: &Folders, cwd: &Path) -> Project {
+    for _ in 0..4 {
+        match folders.project_of(cwd).await {
+            Ok(project) => return project,
+            Err(why) => assert_eq!(why, probe::GIT_TIMED_OUT),
+        }
+    }
+    folders.project_of(cwd).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_project_for_a_repo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (r, web, wt) = repo_and_worktree(tmp.path());
+    let deep = wt.join("a").join("b");
+    std::fs::create_dir_all(&deep).unwrap();
+    let (folders, told) = polling(tmp.path());
+    let all = [(&r, &r), (&web, &r), (&wt, &wt), (&deep, &wt)];
+    let first = project(&folders, &r).await;
+    assert_eq!(first.name, "r");
+    assert_eq!(first.key, hub_platform::dir_key(&r.join(".git")));
+    for (cwd, top) in all {
+        let expected = Project {
+            top: top.clone(),
+            ..first.clone()
+        };
+        assert_eq!(project(&folders, cwd).await, expected);
+    }
+    // The same once they are followed.
+    for (at, (cwd, _)) in all.iter().enumerate() {
+        folders.track(&at.to_string(), cwd);
+    }
+    wait_for("the probes", &told, || {
+        (0..all.len()).all(|at| {
+            last(&told, &at.to_string()).is_some_and(|view| view.kind != FolderKind::Unknown)
+        })
+    })
+    .await;
+    for (cwd, top) in all {
+        let expected = Project {
+            top: top.clone(),
+            ..first.clone()
+        };
+        assert_eq!(folders.project_of(cwd).await.unwrap(), expected);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn projects_of_their_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (r, _, _) = repo_and_worktree(tmp.path());
+    let inner = tmp.path().join("inner");
+    repo(&inner);
+    sh(&[
+        "-C",
+        s(&r),
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "--quiet",
+        "add",
+        s(&inner),
+        "sub",
+    ]);
+    let (folders, _) = polling(tmp.path());
+    let outer = project(&folders, &r).await;
+    let sub = project(&folders, &r.join("sub")).await;
+    assert_ne!(sub.key, outer.key);
+    assert_eq!(sub.name, "sub");
+    assert_eq!(sub.top, r.join("sub"));
+
+    let alone = |dir: &Path, name: &str| Project {
+        key: hub_platform::dir_key(dir),
+        name: name.to_string(),
+        top: dir.to_path_buf(),
+    };
+    let (one, two) = (tmp.path().join("one"), tmp.path().join("two"));
+    for dir in [&one, &two] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    assert_eq!(project(&folders, &one).await, alone(&one, "one"));
+    assert_eq!(project(&folders, &two).await, alone(&two, "two"));
+
+    // Without git a repo is a folder like any other.
+    let data = tmp.path().join("no-git");
+    std::fs::create_dir(&data).unwrap();
+    let (folders, _) = self::folders(&data, None);
+    assert_eq!(folders.project_of(&r).await, Ok(alone(&r, "r")));
+    let root = tmp.path().ancestors().last().unwrap();
+    assert_eq!(folders.project_of(root).await, Ok(alone(root, s(root))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_git_cannot_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let why = "fatal: detected dubious ownership in repository at C:/x";
+    let fake = write_failing_cli(&bin, "git", why, 128).unwrap();
+    let data = tmp.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let web = tmp.path().join("r").join("web");
+    std::fs::create_dir_all(&web).unwrap();
+    let (folders, _) = folders(&data, Some(fake));
+    assert_eq!(folders.project_of(&web).await, Err(why.to_string()));
+    folders.track("s1", &web);
+    assert_eq!(folders.project_of(&web).await, Err(why.to_string()));
+    folders.untrack("s1");
+
+    // What the table held, whether or not it is followed.
+    let known = Project {
+        key: "k".into(),
+        name: "r".into(),
+        top: tmp.path().join("r"),
+    };
+    let key = hub_platform::dir_key(&web);
+    folders.lock().loaded.insert(key, main_known("main"));
+    assert_eq!(folders.project_of(&web).await, Ok(known.clone()));
+    folders.track("s1", &web);
+    assert_eq!(folders.project_of(&web).await, Ok(known));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn asks_git_only_when_needed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (r, web, _) = repo_and_worktree(tmp.path());
+    let (folders, told) = polling(tmp.path());
+    let runs = || folders.probes_run.load(Ordering::SeqCst);
+    folders.track("s1", &r);
+    wait_for("the first probe", &told, || {
+        last(&told, "s1").is_some_and(|view| view.kind == FolderKind::Main)
+    })
+    .await;
+    let before = runs();
+    folders.project_of(&r).await.unwrap();
+    assert_eq!(runs(), before);
+    let _ = folders.project_of(&web).await;
+    assert_eq!(runs(), before + 1);
+}

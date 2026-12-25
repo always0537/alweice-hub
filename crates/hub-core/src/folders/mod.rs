@@ -90,6 +90,43 @@ pub struct RepoView {
     pub root: String,
 }
 
+/// The project a working folder belongs to: a repo with all its worktrees, or, outside any repo,
+/// the folder itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Project {
+    /// The same for every folder of the project.
+    pub key: String,
+    pub name: String,
+    /// The root of the work tree the folder is in, spelled as the folder is.
+    pub top: PathBuf,
+}
+
+impl Project {
+    fn in_repo(cwd: &Path, repo: &RepoView, subpath: Option<&str>) -> Project {
+        let levels = subpath.map_or(0, |s| s.split('/').count());
+        Project {
+            key: repo.key.clone(),
+            name: repo.name.clone(),
+            top: cwd.ancestors().nth(levels).unwrap_or(cwd).to_path_buf(),
+        }
+    }
+
+    fn alone(cwd: &Path) -> Project {
+        Project {
+            key: hub_platform::dir_key(cwd),
+            name: probe::file_name(cwd),
+            top: cwd.to_path_buf(),
+        }
+    }
+
+    fn known(cwd: &Path, known: &Known) -> Project {
+        match &known.repo {
+            Some(repo) => Project::in_repo(cwd, repo, known.subpath.as_deref()),
+            None => Project::alone(cwd),
+        }
+    }
+}
+
 /// The part of a [`FolderView`] kept in the `folders` table: the last known kind, repo and
 /// branch. Why git could not be read and whether the folder is missing are looked at again
 /// after each start.
@@ -465,6 +502,42 @@ impl Folders {
                 missing: !cwd.is_dir(),
                 ..loaded.unwrap_or_else(Known::unknown).view(&key)
             },
+        }
+    }
+
+    /// The project `cwd` belongs to. Git is only asked about a folder not followed or not known
+    /// yet; when it cannot be read, what was known last counts, and `Err` is why nothing is
+    /// known. Poll it on a Tokio worker: it runs git.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used once agents start with their project's plugins"
+        )
+    )]
+    pub async fn project_of(&self, cwd: &Path) -> Result<Project, String> {
+        let (known, is_followed) = {
+            let state = self.lock();
+            let key = hub_platform::dir_key(cwd);
+            match state.entries.get(&key) {
+                Some(entry) => (Some(Known::of(&entry.view)), true),
+                None => (state.loaded.get(&key).cloned(), false),
+            }
+        };
+        let known = known.filter(|known| known.kind != FolderKind::Unknown);
+        if is_followed && let Some(known) = &known {
+            return Ok(Project::known(cwd, known));
+        }
+        let found = probe::probe(self.git.as_deref(), cwd).await;
+        #[cfg(test)]
+        self.probes_run
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        match (found, known) {
+            (Probe::Repo(p), _) => Ok(Project::in_repo(cwd, &p.repo, p.subpath.as_deref())),
+            (Probe::Plain { .. }, _) => Ok(Project::alone(cwd)),
+            (Probe::Unreadable(_), Some(known)) => Ok(Project::known(cwd, &known)),
+            (Probe::Unreadable(_), None) if self.git.is_none() => Ok(Project::alone(cwd)),
+            (Probe::Unreadable(why), None) => Err(why),
         }
     }
 
