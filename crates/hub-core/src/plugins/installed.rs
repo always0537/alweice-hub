@@ -383,6 +383,8 @@ pub(super) async fn remove(run: &Run, marketplace: &str, plugin: &str) -> Result
             let found = found.map_err(|e| inner.internal(e))?;
             let why = "Your own copy can't be put back.";
             failures.extend(found.iter().map(|agent| failure(agent, why.to_string())));
+        } else if let Err(why) = call_off(inner, &row.agent, plugin).await {
+            return Err(because(&why));
         }
     }
     Failure::in_agents(failures)?;
@@ -407,20 +409,21 @@ async fn remove_from(
     plugin: &str,
     is_moving: bool,
 ) -> Result<(), String> {
+    let id = &agent.view.id;
+    let backup = inner.backups().of(id, plugin);
+    let is_backed_up = is_moving && has_backup(inner, &backup).await?;
+    // Before anything can fail: the next start would move it after all, and remove the user's own.
+    if is_moving && !is_backed_up {
+        call_off(inner, id, plugin).await?;
+    }
     if let Some(message) = &agent.view.error {
         return Err(message.clone());
     }
-    let id = &agent.view.id;
-    let backup = inner.backups().of(id, plugin);
     let mut now = None;
-    if is_moving && has_backup(inner, &backup).await? {
+    if is_backed_up {
         change(inner, agent, plugin, Change::PutBack(&backup)).await?;
-        let (row, name) = (id.clone(), plugin.to_string());
-        let db = &inner.settings.db;
-        // Before the backup goes: with a row alone the next start would move it after all.
-        db.call(move |c| pending::done(c, &row, &name))
-            .await
-            .map_err(|e| inner.internal(e).message)?;
+        // Before the backup goes, for the same reason.
+        call_off(inner, id, plugin).await?;
         delete_backup(inner, &backup).await;
         now = Some(ask_one(inner, id).await?);
     }
@@ -430,6 +433,14 @@ async fn remove_from(
         return Ok(());
     }
     change(inner, agent, plugin, Change::Remove).await
+}
+
+/// Forgets that `plugin` is to be moved in the agent with the id `agent`.
+async fn call_off(inner: &Inner, agent: &str, plugin: &str) -> Result<(), String> {
+    let (agent, plugin) = (agent.to_string(), plugin.to_string());
+    let db = &inner.settings.db;
+    let done = db.call(move |c| pending::done(c, &agent, &plugin)).await;
+    done.map_err(|e| inner.internal(e).message)
 }
 
 /// Takes `plugin` out of the store, with all that is set for it. Blocks, with the shelf held for

@@ -1364,6 +1364,32 @@ fn removing_gives_the_own_copy_back() {
 }
 
 #[test]
+fn removing_calls_a_move_off() {
+    // The user's own is still beside the Hub's in one agent, and another one fails to remove it,
+    // or that one does itself.
+    for failing in ["claude", "codex"] {
+        let mut hub = Three::new(&[("claude", true), ("codex", true)]);
+        hub.fake.fail("claude", "remove_own", "it is in use");
+        failures(hub.move_in(&[0, 1]));
+        assert_eq!(hub.count("plugin_pending"), 1);
+        hub.fake.mend("claude", "remove_own");
+        hub.fake.fail(failing, "remove", "it said no");
+        let path = format!("{INSTALLED}/jira");
+        let r = browser(&hub.c, &hub.cookie, "DELETE", &path, None);
+        failures(ended(&hub.c, &hub.cookie, &started(&r)));
+        assert_eq!(hub.count("plugin_pending"), 0, "{failing}");
+        let has = hub.has("claude");
+        assert_eq!(has[0], "own 1.0.0 true", "{failing}");
+        assert_eq!(has.len(), if failing == "claude" { 2 } else { 1 });
+
+        hub.c.restart();
+        hub.cookie = sign_in(&hub.c);
+        assert!(jobs(&hub.c, &hub.cookie).is_empty());
+        assert_eq!(hub.has("claude"), has, "{failing}");
+    }
+}
+
+#[test]
 fn on_another_machine() {
     let there = Three::new(&[("claude", true)]);
     let here = Three::new(&[("claude", true)]);
