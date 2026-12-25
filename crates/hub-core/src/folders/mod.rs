@@ -98,24 +98,22 @@ pub struct Project {
     pub key: String,
     pub name: String,
     /// The root of the work tree the folder is in, spelled as the folder is; the folder itself
-    /// when it was reached through a link into the work tree. The link is not resolved because
-    /// agy looks upwards along the path it is given and does not resolve it either.
+    /// when it was reached through a link into the work tree. agy then reads only the files of
+    /// that folder and looks at none above it.
     pub top: PathBuf,
 }
 
 impl Project {
+    /// Blocks when there is a `subpath`: links are looked up on the disk.
     fn in_repo(cwd: &Path, repo: &RepoView, subpath: Option<&str>) -> Project {
-        let below: Vec<&str> = subpath.map_or_else(Vec::new, |s| s.split('/').collect());
-        let is_top = |top: &&Path| {
-            let mut same = top.to_path_buf();
-            same.extend(&below);
-            hub_platform::dir_key(&same) == hub_platform::dir_key(cwd)
+        let top = match subpath {
+            Some(subpath) => top_above(cwd, subpath).unwrap_or(cwd),
+            None => cwd,
         };
-        let top = cwd.ancestors().nth(below.len()).filter(is_top);
         Project {
             key: repo.key.clone(),
             name: repo.name.clone(),
-            top: top.unwrap_or(cwd).to_path_buf(),
+            top: top.to_path_buf(),
         }
     }
 
@@ -127,12 +125,29 @@ impl Project {
         }
     }
 
-    fn known(cwd: &Path, known: &Known) -> Project {
-        match &known.repo {
-            Some(repo) => Project::in_repo(cwd, repo, known.subpath.as_deref()),
-            None => Project::alone(cwd),
-        }
+    async fn known(cwd: &Path, known: Known) -> Result<Project, String> {
+        let Some(repo) = known.repo else {
+            return Ok(Project::alone(cwd));
+        };
+        let cwd = cwd.to_path_buf();
+        let found = move || Project::in_repo(&cwd, &repo, known.subpath.as_deref());
+        let found = tokio::task::spawn_blocking(found).await;
+        found.map_err(|e| e.to_string())
     }
+}
+
+/// The folder above `cwd` that has it at `subpath`; `None` when a link leads there, also one
+/// called like the folder it leads to.
+fn top_above<'a>(cwd: &'a Path, subpath: &str) -> Option<&'a Path> {
+    let below: Vec<&str> = subpath.split('/').collect();
+    let top = cwd.ancestors().nth(below.len())?;
+    let is_cwd = |top: &Path, cwd: &Path| {
+        let mut path = top.to_path_buf();
+        path.extend(&below);
+        hub_platform::dir_key(&path) == hub_platform::dir_key(cwd)
+    };
+    let real = |path: &Path| std::fs::canonicalize(path).ok();
+    (is_cwd(top, cwd) && is_cwd(&real(top)?, &real(cwd)?)).then_some(top)
 }
 
 /// The part of a [`FolderView`] kept in the `folders` table: the last known kind, repo and
@@ -526,17 +541,26 @@ impl Folders {
             }
         };
         let known = known.filter(|known| known.kind != FolderKind::Unknown);
-        if is_followed && let Some(known) = &known {
-            return Ok(Project::known(cwd, known));
+        if is_followed && let Some(known) = known {
+            return Project::known(cwd, known).await;
         }
         let found = probe::probe(self.git.as_deref(), cwd).await;
         #[cfg(test)]
         self.probes_run
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         match (found, known) {
-            (Probe::Repo(p), _) => Ok(Project::in_repo(cwd, &p.repo, p.subpath.as_deref())),
+            (Probe::Repo(p), _) => {
+                let known = Known {
+                    kind: p.kind,
+                    repo: Some(p.repo),
+                    subpath: p.subpath,
+                    branch: p.branch,
+                    head: p.head,
+                };
+                Project::known(cwd, known).await
+            }
             (Probe::Plain { .. }, _) => Ok(Project::alone(cwd)),
-            (Probe::Unreadable(_), Some(known)) => Ok(Project::known(cwd, &known)),
+            (Probe::Unreadable(_), Some(known)) => Project::known(cwd, known).await,
             (Probe::Unreadable(_), None) if self.git.is_none() => Ok(Project::alone(cwd)),
             (Probe::Unreadable(why), None) => Err(why),
         }

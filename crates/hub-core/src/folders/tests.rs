@@ -602,6 +602,9 @@ async fn one_project_for_a_repo() {
     let (inner, whole) = (tmp.path().join("x/y/inner"), tmp.path().join("whole"));
     assert!(link(&web, &inner));
     assert!(link(&r, &whole));
+    let same_name = tmp.path().join("x/web");
+    assert!(link(&web, &same_name));
+    let under_same_name = same_name.join("sub");
     let (under_inner, under_whole) = (inner.join("sub"), whole.join("web"));
     let all = [
         (&r, &r),
@@ -610,6 +613,8 @@ async fn one_project_for_a_repo() {
         (&deep, &wt),
         (&inner, &inner),
         (&under_inner, &under_inner),
+        (&same_name, &same_name),
+        (&under_same_name, &under_same_name),
         (&whole, &whole),
         (&under_whole, &whole),
     ];
@@ -643,15 +648,18 @@ async fn one_project_for_a_repo() {
 
 #[test]
 fn the_top_is_found_in_any_case_the_system_ignores() {
-    let repo = main_known("main").repo.unwrap();
-    let cwd = Path::new("/r").join("Web").join("Sub");
-    let top = |subpath: &str| Project::in_repo(&cwd, &repo, Some(subpath)).top;
-    assert_eq!(top("Web/Sub"), Path::new("/r"));
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().join("Web").join("Sub");
+    std::fs::create_dir_all(&cwd).unwrap();
+    assert_eq!(top_above(&cwd, "Web/Sub"), Some(tmp.path()));
     let ignores_case = hub_platform::dir_key(Path::new("A")) == "a";
-    let expected = if ignores_case { Path::new("/r") } else { &cwd };
-    assert_eq!(top("web/sub"), expected);
-    assert_eq!(top("other/Sub"), cwd);
-    assert_eq!(top("a/b/c/d/e"), cwd);
+    let expected = ignores_case.then_some(tmp.path());
+    assert_eq!(top_above(&cwd, "web/sub"), expected);
+    assert_eq!(top_above(&cwd, "other/Sub"), None);
+    assert_eq!(top_above(Path::new("/"), "a"), None);
+    // Nobody can tell once it is gone.
+    std::fs::remove_dir(&cwd).unwrap();
+    assert_eq!(top_above(&cwd, "Web/Sub"), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
