@@ -1,0 +1,610 @@
+{
+ "workspace_members": [
+  "path+file:///repo/crates/hub-core#0.14.0",
+  "path+file:///repo/crates/hub-agent#0.14.0",
+  "path+file:///repo/crates/hub-http#0.14.0",
+  "path+file:///repo/crates/hub-platform#0.14.0",
+  "path+file:///repo/crates/hub-ssh#0.14.0",
+  "path+file:///repo/crates/hub-client#0.14.0",
+  "path+file:///repo/crates/hub-cli#0.14.0",
+  "path+file:///repo/xtask#0.14.0"
+ ],
+ "packages": [
+  {
+   "id": "path+file:///repo/crates/hub-core#0.14.0",
+   "name": "hub-core",
+   "manifest_path": "/repo/crates/hub-core/Cargo.toml",
+   "dependencies": [
+    {
+     "name": "argon2",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "async-trait",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "axum",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "base64",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "chardetng",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "ciborium",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "encoding_rs",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "futures-util",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "http-body-util",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "hub-agent",
+     "kind": null,
+     "path": "/repo/crates/hub-agent"
+    },
+    {
+     "name": "hub-http",
+     "kind": null,
+     "path": "/repo/crates/hub-http"
+    },
+    {
+     "name": "hub-platform",
+     "kind": null,
+     "path": "/repo/crates/hub-platform"
+    },
+    {
+     "name": "hub-ssh",
+     "kind": null,
+     "path": "/repo/crates/hub-ssh"
+    },
+    {
+     "name": "hyper-util",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "lol_html",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "mime_guess",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "notify",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "p256",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "rand",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "ring",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "rusqlite",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "serde",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "serde_json",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "sha2",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "time",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "tokio",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "tokio-tungstenite",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "tokio-util",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "tower-http",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "ulid",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "unicode-segmentation",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "zip",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "async-trait",
+     "kind": "dev",
+     "path": null
+    },
+    {
+     "name": "hub-agent",
+     "kind": "dev",
+     "path": "/repo/crates/hub-agent"
+    },
+    {
+     "name": "hub-client",
+     "kind": "dev",
+     "path": "/repo/crates/hub-client"
+    },
+    {
+     "name": "hub-platform",
+     "kind": "dev",
+     "path": "/repo/crates/hub-platform"
+    },
+    {
+     "name": "p256",
+     "kind": "dev",
+     "path": null
+    },
+    {
+     "name": "tempfile",
+     "kind": "dev",
+     "path": null
+    },
+    {
+     "name": "tokio",
+     "kind": "dev",
+     "path": null
+    }
+   ]
+  },
+  {
+   "id": "path+file:///repo/crates/hub-agent#0.14.0",
+   "name": "hub-agent",
+   "manifest_path": "/repo/crates/hub-agent/Cargo.toml",
+   "dependencies": [
+    {
+     "name": "async-trait",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "hub-http",
+     "kind": null,
+     "path": "/repo/crates/hub-http"
+    },
+    {
+     "name": "hub-platform",
+     "kind": null,
+     "path": "/repo/crates/hub-platform"
+    },
+    {
+     "name": "rusqlite",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "serde",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "serde_json",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "tokio",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "toml",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "ulid",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "uuid",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "hub-http",
+     "kind": "dev",
+     "path": "/repo/crates/hub-http"
+    },
+    {
+     "name": "hub-platform",
+     "kind": "dev",
+     "path": "/repo/crates/hub-platform"
+    },
+    {
+     "name": "tempfile",
+     "kind": "dev",
+     "path": null
+    },
+    {
+     "name": "tokio",
+     "kind": "dev",
+     "path": null
+    }
+   ]
+  },
+  {
+   "id": "path+file:///repo/crates/hub-http#0.14.0",
+   "name": "hub-http",
+   "manifest_path": "/repo/crates/hub-http/Cargo.toml",
+   "dependencies": [
+    {
+     "name": "rustls",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "ureq",
+     "kind": null,
+     "path": null
+    }
+   ]
+  },
+  {
+   "id": "path+file:///repo/crates/hub-platform#0.14.0",
+   "name": "hub-platform",
+   "manifest_path": "/repo/crates/hub-platform/Cargo.toml",
+   "dependencies": [
+    {
+     "name": "tokio",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "serde_json",
+     "kind": "dev",
+     "path": null
+    },
+    {
+     "name": "tempfile",
+     "kind": "dev",
+     "path": null
+    },
+    {
+     "name": "tokio",
+     "kind": "dev",
+     "path": null
+    },
+    {
+     "name": "libc",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "windows",
+     "kind": null,
+     "path": null
+    }
+   ]
+  },
+  {
+   "id": "path+file:///repo/crates/hub-ssh#0.14.0",
+   "name": "hub-ssh",
+   "manifest_path": "/repo/crates/hub-ssh/Cargo.toml",
+   "dependencies": [
+    {
+     "name": "base64",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "hub-platform",
+     "kind": null,
+     "path": "/repo/crates/hub-platform"
+    },
+    {
+     "name": "serde_json",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "tempfile",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "tokio",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "ulid",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "hub-client",
+     "kind": "dev",
+     "path": "/repo/crates/hub-client"
+    },
+    {
+     "name": "hub-platform",
+     "kind": "dev",
+     "path": "/repo/crates/hub-platform"
+    },
+    {
+     "name": "tempfile",
+     "kind": "dev",
+     "path": null
+    },
+    {
+     "name": "tokio",
+     "kind": "dev",
+     "path": null
+    }
+   ]
+  },
+  {
+   "id": "path+file:///repo/crates/hub-client#0.14.0",
+   "name": "hub-client",
+   "manifest_path": "/repo/crates/hub-client/Cargo.toml",
+   "dependencies": [
+    {
+     "name": "base64",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "ed25519-dalek",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "flate2",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "hub-http",
+     "kind": null,
+     "path": "/repo/crates/hub-http"
+    },
+    {
+     "name": "serde",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "serde_json",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "sha2",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "tar",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "ureq",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "tempfile",
+     "kind": "dev",
+     "path": null
+    }
+   ]
+  },
+  {
+   "id": "path+file:///repo/crates/hub-cli#0.14.0",
+   "name": "hub-cli",
+   "manifest_path": "/repo/crates/hub-cli/Cargo.toml",
+   "dependencies": [
+    {
+     "name": "clap",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "hub-client",
+     "kind": null,
+     "path": "/repo/crates/hub-client"
+    },
+    {
+     "name": "hub-core",
+     "kind": null,
+     "path": "/repo/crates/hub-core"
+    },
+    {
+     "name": "hub-platform",
+     "kind": null,
+     "path": "/repo/crates/hub-platform"
+    },
+    {
+     "name": "hub-ssh",
+     "kind": null,
+     "path": "/repo/crates/hub-ssh"
+    },
+    {
+     "name": "rpassword",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "serde_json",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "tokio",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "unicode-width",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "flate2",
+     "kind": "dev",
+     "path": null
+    },
+    {
+     "name": "hub-platform",
+     "kind": "dev",
+     "path": "/repo/crates/hub-platform"
+    },
+    {
+     "name": "sha2",
+     "kind": "dev",
+     "path": null
+    },
+    {
+     "name": "tar",
+     "kind": "dev",
+     "path": null
+    },
+    {
+     "name": "tempfile",
+     "kind": "dev",
+     "path": null
+    },
+    {
+     "name": "ulid",
+     "kind": "dev",
+     "path": null
+    }
+   ]
+  },
+  {
+   "id": "path+file:///repo/xtask#0.14.0",
+   "name": "xtask",
+   "manifest_path": "/repo/xtask/Cargo.toml",
+   "dependencies": [
+    {
+     "name": "base64",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "ed25519-dalek",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "flate2",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "hub-agent",
+     "kind": null,
+     "path": "/repo/crates/hub-agent"
+    },
+    {
+     "name": "hub-client",
+     "kind": null,
+     "path": "/repo/crates/hub-client"
+    },
+    {
+     "name": "roxmltree",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "serde_json",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "sha2",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "tar",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "yaml-rust2",
+     "kind": null,
+     "path": null
+    },
+    {
+     "name": "hub-client",
+     "kind": "dev",
+     "path": "/repo/crates/hub-client"
+    },
+    {
+     "name": "tempfile",
+     "kind": "dev",
+     "path": null
+    }
+   ]
+  }
+ ]
+}

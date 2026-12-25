@@ -1,3 +1,5 @@
+#[cfg_attr(not(test), allow(dead_code))]
+mod changes;
 mod ci;
 mod dist;
 mod e2e;
