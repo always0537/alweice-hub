@@ -16,6 +16,7 @@ import {
   keyOf,
   type PluginsContext,
   usePluginUpdates,
+  whyOutside,
 } from '../../pluginView'
 import { checkPlugins, followPlugins, pluginsSupport } from '../../plugins'
 import { projectPluginsSupport } from '../../projectPlugins'
@@ -91,6 +92,7 @@ const outside = computed(() => {
     .map((found) => ({
       ...found,
       agentName: list.agents.find((agent) => agent.id === found.agent)?.name ?? '',
+      why: whyOutside(found, context.value),
     }))
 })
 
@@ -217,6 +219,9 @@ const box = 'divide-y divide-line rounded-lg border border-line'
           <span>{{ texts.pluginOutside }}</span>
           <span aria-hidden="true">·</span>
           <span data-test="outside-state">{{ found.enabled ? texts.pluginOn : texts.pluginOff }}</span>
+        </p>
+        <p v-if="found.why" class="text-xs break-words text-fg-2" data-test="outside-why">
+          {{ found.why }}
         </p>
       </li>
     </ul>

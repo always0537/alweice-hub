@@ -5,6 +5,8 @@ import { ApiError, type MachineId } from './api'
 import { machineOf, machinesState } from './machines'
 import {
   type Installable,
+  type OutsidePlugin,
+  type OwnCopy,
   type Plugin,
   type PluginAgent,
   type PluginJob,
@@ -139,6 +141,37 @@ export function leftIn(plugin: Plugin, agent: string) {
   return { old, pending, isBehind: old !== null || pending !== null }
 }
 
+export const canMove = (own: OwnCopy) => own.blocked === null
+
+/** Why a copy from `marketplace`, which is no plugin the Hub offers, cannot be moved. */
+function whyFrom(marketplace: string | null, { followed }: PluginsContext): string {
+  if (marketplace === null) return texts.installedFromUnknown
+  const isHere = followed.state.list?.marketplaces.some((known) => known.name === marketplace)
+  return isHere ? texts.installedFrom(marketplace) : texts.installedFromElsewhere(marketplace)
+}
+
+/** Why the user's own copy in an agent cannot be moved; `null` when it can. */
+export function whyNotMoved(own: OwnCopy, context: PluginsContext): string | null {
+  switch (own.blocked) {
+    case null:
+      return null
+    case 'other_hub':
+      return texts.installedByOtherHub
+    case 'cant_use': {
+      const agents = context.followed.state.list?.agents
+      return texts.pluginCantUse(agents?.find((agent) => agent.id === own.id)?.name ?? own.id)
+    }
+    default:
+      return whyFrom(own.from, context)
+  }
+}
+
+/** The same for one no row of the Hub's plugins is about; an older Hub does not say. */
+export function whyOutside(found: OutsidePlugin, context: PluginsContext): string | null {
+  if (found.kind === 'other_hub') return texts.installedByOtherHub
+  return found.kind === 'own' ? whyFrom(found.marketplace, context) : null
+}
+
 /**
  * What to say of `agent` about the plugin; `null` when there is nothing. `isWhy`: it is why the
  * plugin cannot be installed, so an agent that is not available says so.
@@ -231,6 +264,7 @@ const OUT_OF_DATE = new Set([
   'SAME_NAME',
   'NO_AGENTS',
   'NO_UPDATE',
+  'NOTHING_TO_MOVE',
 ])
 
 /** The agent is not as the list says: it is read again, and why is said all the same. */

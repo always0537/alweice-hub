@@ -1,12 +1,21 @@
 <script setup lang="ts">
 // A plugin a marketplace offers, or one that is installed: Install, or a switch for every agent,
-// Update when there is a newer one, and Remove, which asks first, in the row. The button pressed
-// says what its job does; the row stays in its place whatever becomes of the plugin
-// (PluginManager).
-import { computed, ref, useTemplateRef, watch } from 'vue'
+// Update when there is a newer one, and Remove; Move to Hub where agents have a copy of the user's
+// own. Removing and moving ask first, in the row. The button pressed says what its job does; the
+// row stays in its place whatever becomes of the plugin (PluginManager).
+import {
+  type ComponentPublicInstance,
+  computed,
+  nextTick,
+  ref,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { useKeptFocus } from '../../keptFocus'
 import {
   agentNote,
+  canMove,
   canUpdate,
   failureText,
   installChoice,
@@ -20,11 +29,19 @@ import {
   updateText,
   usePluginRequest,
   waitingButton,
+  whyNotMoved,
 } from '../../pluginView'
-import { installPlugin, type Plugin, type PluginJob, removePlugin } from '../../plugins'
+import {
+  installPlugin,
+  movePlugin,
+  type Plugin,
+  type PluginJob,
+  removePlugin,
+} from '../../plugins'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 import AgentSwitch from './AgentSwitch.vue'
+import MoveConfirm from './MoveConfirm.vue'
 import PluginDescription from './PluginDescription.vue'
 import PluginFailure from './PluginFailure.vue'
 
@@ -51,18 +68,30 @@ const newer = computed(() => updateText(plugin))
 /** `null` when it is installed: `install` is then about the marketplace's, not about this one. */
 const choice = computed(() => (plugin.installed ? null : installChoice(plugin, agents.value)))
 const isWhy = computed(() => choice.value?.button === 'disabled')
+
+/** The agents whose own copy the Hub's can take the place of. */
+const movable = computed(() => (plugin.move?.agents ?? []).filter(canMove).map((own) => own.id))
+/** By agent, why its own copy stays: said in the row only while there is nothing to move. */
+const unmoved = computed(() => {
+  const own = movable.value.length === 0 ? (plugin.move?.agents ?? []) : []
+  return new Map(own.map((one) => [one.id, whyNotMoved(one, context)]))
+})
 const notes = computed(() =>
   plugin.installed
     ? []
     : agents.value
-        .map((agent) => ({ id: agent.id, text: agentNote(plugin, agent, isWhy.value) }))
-        .filter((note) => note.text !== null),
+        .map((agent) => ({
+          id: agent.id,
+          text: agentNote(plugin, agent, isWhy.value),
+          why: unmoved.value.get(agent.id) ?? null,
+        }))
+        .filter(({ id, text, why }) => text !== null || why !== null || id === movable.value[0]),
 )
 
-/** What changes the plugin in every agent. */
-type Change = 'install' | 'update' | 'remove'
+/** What changes the plugin in more than one agent. */
+type Change = 'install' | 'update' | 'move' | 'remove'
 const isChange = (kind: PluginJob['kind']): kind is Change =>
-  kind === 'install' || kind === 'update' || kind === 'remove'
+  kind === 'install' || kind === 'update' || kind === 'move' || kind === 'remove'
 
 /** The last job that changes it. */
 const job = computed(() =>
@@ -92,6 +121,8 @@ const isSettling = computed(() =>
 )
 /** What the button for `kind` says while that goes on. */
 const doingOf = (kind: Change) => (doing.value?.kind === kind ? doing.value.text : null)
+/** The same for the button at the top, which is Install or Remove. */
+const doingOnTop = computed(() => doingOf('install') ?? doingOf('remove'))
 
 /** Before something is asked for: whether it can be. What was refused before is over then. */
 function begin(kind: Change): boolean {
@@ -111,21 +142,63 @@ function install() {
   void run(() => installPlugin(context.machine, plugin.marketplace, plugin.name))
 }
 
-const asking = ref(false)
+/** What is to be confirmed first. */
+const asking = ref<'remove' | 'move' | null>(null)
+/** The last move asked for here, and its job once there is one: that does not name the agents. */
+const moved = shallowRef<{ agents: string[]; job: string | null } | null>(null)
 // Another page may have changed it: what was asked or refused here is about what it was.
 watch(
   () => plugin.installed,
   () => {
-    asking.value = false
+    asking.value = null
     refused.value = null
+    moved.value = null
     context.updates.refused.delete(keyOf(plugin))
   },
 )
+watch(
+  () => movable.value.length === 0,
+  (isNone) => {
+    if (isNone && asking.value === 'move') asking.value = null
+  },
+)
+
+function ask(what: 'remove' | 'move') {
+  if (doing.value === null) asking.value = what
+}
 
 function remove() {
-  asking.value = false
+  asking.value = null
   if (!begin('remove')) return
   void run(() => removePlugin(context.machine, plugin.name))
+}
+
+function move(agents: string[]) {
+  asking.value = null
+  if (!begin('move')) return
+  moved.value = { agents, job: null }
+  void run(async () => {
+    const job = await movePlugin(context.machine, plugin.marketplace, plugin.name, agents)
+    moved.value = { agents, job }
+    return job
+  })
+}
+
+/** Moves it in those of `agents` where that is still possible, which was agreed to before. */
+function moveAgain(agents: string[]): (() => void) | undefined {
+  const left = agents.filter((id) => movable.value.includes(id))
+  return left.length > 0 ? () => move(left) : undefined
+}
+
+let moveButton: HTMLElement | null = null
+const holdMoveButton = (button: Element | ComponentPublicInstance | null) => {
+  moveButton = (button as ComponentPublicInstance | null)?.$el ?? null
+}
+/** After `done` has closed what was asked, the button is there again, unless it is of no use. */
+async function backToMoveButton(done: () => void) {
+  done()
+  await nextTick()
+  moveButton?.focus()
 }
 
 const switches = useTemplateRef<InstanceType<typeof AgentSwitch>[]>('switches')
@@ -139,15 +212,20 @@ const jobFailure = computed(() => {
   // The row says why by itself.
   if (error.code === 'CANT_INSTALL' || error.code === 'NO_AGENTS') return null
   if (error.code === 'SAME_NAME' && plugin.install === 'same_name') return null
-  // Of what an update left undone the agents say why themselves.
+  // Of what an update or a move left undone the agents say why themselves.
   const told =
-    kind === 'update' ? failures.filter((f) => !leftIn(plugin, f.agent).isBehind) : failures
+    kind === 'update' || kind === 'move'
+      ? failures.filter((f) => !leftIn(plugin, f.agent).isBehind)
+      : failures
   if (failures.length > 0 && told.length === 0) return null
   const said =
     told.length > 0
       ? {
           text: told
-            .map((f) => texts.pluginChangeFailed(nameOf(f.agent), f.message))
+            .map((f) => (kind === 'move' ? texts.couldntMovePlugin : texts.pluginChangeFailed)(
+              nameOf(f.agent),
+              f.message,
+            ))
             .join('\n'),
           detail: null,
         }
@@ -156,6 +234,12 @@ const jobFailure = computed(() => {
         : failureText(error, context.machineName, plugin.name)
   if (kind === 'update') return { ...said, retry: canUpdate(plugin) ? update : undefined }
   if (kind === 'remove') return { ...said, retry: remove }
+  if (kind === 'move') {
+    if (told.length > 0) return { ...said, retry: moveAgain(told.map((f) => f.agent)) }
+    if (moved.value?.job === failed.id) return { ...said, retry: moveAgain(moved.value.agents) }
+    // Asked for elsewhere: nobody has agreed here.
+    return { ...said, retry: movable.value.length > 0 ? () => ask('move') : undefined }
+  }
   if (!plugin.installed) return { ...said, retry: install }
   // It is installed all the same: what is left is to turn it on where that failed.
   const turnOn = () => {
@@ -170,7 +254,8 @@ const failure = computed(() => {
   const notUpdated = context.updates.refused.get(keyOf(plugin))
   if (notUpdated && canUpdate(plugin)) return { ...notUpdated, retry: update }
   if (refused.value) {
-    return { ...refused.value, retry: asked.value === 'remove' ? remove : install }
+    const again = { install, update, remove, move: moveAgain(moved.value?.agents ?? []) }
+    return { ...refused.value, retry: again[asked.value] }
   }
   return jobFailure.value
 })
@@ -201,15 +286,15 @@ const failure = computed(() => {
         </p>
       </div>
       <Btn
-        v-if="plugin.installed && !asking"
+        v-if="plugin.installed && asking !== 'remove'"
         size="sm"
         variant="quiet"
         :class="waitingButton"
         :aria-disabled="doing !== null || undefined"
         data-test="plugin-remove"
-        @click="doing === null && (asking = true)"
+        @click="ask('remove')"
       >
-        {{ doing && doing.kind !== 'update' ? doing.text : texts.remove }}
+        {{ doingOnTop ?? texts.remove }}
       </Btn>
       <Btn
         v-else-if="choice && choice.button !== 'none'"
@@ -220,10 +305,10 @@ const failure = computed(() => {
         data-test="plugin-install"
         @click="install"
       >
-        {{ doing?.text ?? texts.installPlugin }}
+        {{ doingOnTop ?? texts.installPlugin }}
       </Btn>
-      <span v-else-if="doing" class="text-[13px] text-muted" data-test="plugin-doing">
-        {{ doing.text }}
+      <span v-else-if="doingOnTop" class="text-[13px] text-muted" data-test="plugin-doing">
+        {{ doingOnTop }}
       </span>
     </div>
     <div
@@ -259,14 +344,14 @@ const failure = computed(() => {
       {{ texts.couldntCheckForUpdates(plugin.updateError) }}
     </p>
     <div
-      v-if="plugin.installed && asking"
+      v-if="plugin.installed && asking === 'remove'"
       class="flex flex-col gap-2 rounded-lg border border-error-border bg-error-tint px-3 py-2.5"
     >
       <p class="text-[13px] break-words" data-test="plugin-remove-text">
         {{ texts.removePluginConfirm(plugin.name, context.machineName) }}
       </p>
       <div class="flex justify-end gap-2">
-        <Btn size="sm" variant="quiet" data-test="plugin-cancel-remove" @click="asking = false">
+        <Btn size="sm" variant="quiet" data-test="plugin-cancel-remove" @click="asking = null">
           {{ texts.cancel }}
         </Btn>
         <Btn size="sm" data-test="plugin-confirm-remove" @click="remove">{{ texts.remove }}</Btn>
@@ -282,14 +367,27 @@ const failure = computed(() => {
     <p v-if="choice?.why" class="text-xs break-words text-fg-2" data-test="plugin-why">
       {{ choice.why }}
     </p>
-    <p
+    <div
       v-for="note in notes"
       :key="note.id"
-      class="text-xs break-words text-fg-2"
-      data-test="plugin-agent-note"
+      class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-fg-2"
     >
-      {{ note.text }}
-    </p>
+      <p v-if="note.text" class="min-w-0 break-words" data-test="plugin-agent-note">
+        {{ note.text }}
+      </p>
+      <p v-if="note.why" class="w-full break-words" data-test="plugin-not-moved">{{ note.why }}</p>
+      <Btn
+        v-if="note.id === movable[0] && asking !== 'move'"
+        :ref="holdMoveButton"
+        size="sm"
+        :class="waitingButton"
+        :aria-disabled="doing !== null || undefined"
+        data-test="plugin-move"
+        @click="ask('move')"
+      >
+        {{ doingOf('move') ?? texts.moveToHub }}
+      </Btn>
+    </div>
     <ul v-if="plugin.installed && agents.length > 0" class="flex flex-col gap-2">
       <AgentSwitch
         v-for="agent in agents"
@@ -299,8 +397,37 @@ const failure = computed(() => {
         :agent="agent"
         :context="context"
         :blocked="doing !== null || isSettling"
-      />
+        :why-not-moved="unmoved.get(agent.id)"
+      >
+        <Btn
+          v-if="agent.id === movable[0] && asking !== 'move'"
+          :ref="holdMoveButton"
+          size="sm"
+          class="self-start"
+          :class="waitingButton"
+          :aria-disabled="doing !== null || undefined"
+          data-test="plugin-move"
+          @click="ask('move')"
+        >
+          {{ doingOf('move') ?? texts.moveToHub }}
+        </Btn>
+      </AgentSwitch>
     </ul>
+    <p
+      v-if="doingOf('move') && movable.length === 0"
+      class="text-xs text-muted"
+      data-test="plugin-moving"
+    >
+      {{ doingOf('move') }}
+    </p>
+    <MoveConfirm
+      v-if="plugin.move && asking === 'move'"
+      :name="plugin.name"
+      :move="plugin.move"
+      :context="context"
+      @cancel="backToMoveButton(() => (asking = null))"
+      @move="(agents) => backToMoveButton(() => move(agents))"
+    />
     <PluginFailure
       v-if="failure"
       :text="failure.text"

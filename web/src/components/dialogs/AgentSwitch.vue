@@ -29,13 +29,23 @@ import Btn from '../ui/Btn.vue'
 import Switch from '../ui/Switch.vue'
 import PluginFailure from './PluginFailure.vue'
 
-const { plugin, agent, context, blocked } = defineProps<{
+const {
+  plugin,
+  agent,
+  context,
+  blocked,
+  whyNotMoved = null,
+} = defineProps<{
   plugin: Plugin
   agent: PluginAgent
   context: PluginsContext
   /** The whole plugin is being changed. */
   blocked: boolean
+  /** Why the user's own copy there cannot be moved to the Hub, when that is to be said here. */
+  whyNotMoved?: string | null
 }>()
+/** What can be done about the user's own copy, beside what is said of it. */
+defineSlots<{ default?: () => unknown }>()
 
 const itemEl = useTemplateRef<HTMLElement>('item')
 useKeptFocus(itemEl)
@@ -154,6 +164,14 @@ const canSettle = computed(
     <p v-if="note" class="text-xs break-words text-fg-2" data-test="plugin-agent-note">
       {{ note }}
     </p>
+    <p
+      v-if="whyNotMoved && whyNotMoved !== note"
+      class="text-xs break-words text-fg-2"
+      data-test="plugin-not-moved"
+    >
+      {{ whyNotMoved }}
+    </p>
+    <slot />
     <PluginFailure
       v-if="failure"
       :text="texts.pluginChangeFailed(agent.name, failure.why)"

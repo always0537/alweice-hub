@@ -173,6 +173,28 @@ export const texts = {
   stillOnVersion: (version: string) => `Still on ${version}`,
   stillHasEarlier: 'Still has the earlier content',
   ownCopyLeft: 'Your own copy is still installed.',
+  // Moving the user's own copy to the Hub.
+  moveToHub: 'Move to Hub',
+  movePluginConfirm: (name: string) => `Move "${name}" to the Hub?`,
+  movePlugin: 'Move',
+  movesTo: (agent: string, version: string) => `${agent}: ${version}`,
+  movesFromTo: (agent: string, from: string, to: string) => `${agent}: ${from} → ${to}`,
+  staysAsItIs: (agent: string, why: string) => `${agent}: stays as it is. ${why}`,
+  movePluginExplained:
+    'The Hub installs its own copy, then removes yours. Settings a project has for your copy stop working. Copies installed for one project only are not moved.',
+  savedDataStays:
+    "Data your copy saved stays on disk, but the Hub's copy starts without it.",
+  unknownSource: (agent: string) => `${agent} doesn't say where its copy came from.`,
+  otherCopyStays: (marketplace: string) => `Your copy from ${marketplace} stays.`,
+  moveNotChecked:
+    "Not checked yet. The Hub downloads and checks it first, and moves nothing if it can't be installed.",
+  couldntMovePlugin: (agent: string, why: string) => `Couldn't move it in ${agent}: ${why}`,
+  // Why a copy cannot be moved.
+  installedFrom: (marketplace: string) => `Installed from ${marketplace}.`,
+  installedFromElsewhere: (marketplace: string) =>
+    `Installed from ${marketplace}. Add that marketplace here to move it.`,
+  installedFromUnknown: 'Add the marketplace it came from to move it.',
+  installedByOtherHub: 'Installed by another Alweice Hub.',
   /** Where the machine's Hub knows about projects (PRD-54). */
   pluginsPerProject: 'A project can have its own setting: type /plugins in a conversation.',
   pluginSkills: (n: number) => counted(n, 'skill', 'skills'),
