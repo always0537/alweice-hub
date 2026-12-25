@@ -37,8 +37,9 @@ pub struct Run<'a> {
 }
 
 impl Run<'_> {
-    /// The real OS step leaves out the skipped ones, as its counts line does: those are all the
-    /// tests without `#[ignore]`.
+    /// The sum of the step's counts line, so that the two agree; as in the e2e report, that
+    /// includes the skipped (`#[ignore]`) tests, which never count as finished. The real OS step
+    /// leaves them out, as its counts line does: there they are all the tests without `#[ignore]`.
     fn total(&self) -> u64 {
         let counts = junit::counts(self.cases);
         let ran = counts.passed + counts.failed;

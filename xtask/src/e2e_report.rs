@@ -14,7 +14,7 @@
 //! None of it changes whether `cargo xtask e2e` passes.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -268,7 +268,8 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 /// minutes). Over it, the e2e tests are becoming the bottleneck again.
 pub const BUDGET_MS: u64 = 240_000;
 
-/// What `cargo xtask e2e` reads from its environment for the report, once, in `run()`.
+/// What `cargo xtask e2e`, `ci` and `real-os` read from their environment for their reports, once
+/// each.
 #[derive(Debug, Clone)]
 pub struct Env {
     /// `GITHUB_ACTIONS`: `true` on GitHub Actions.
@@ -280,7 +281,15 @@ pub struct Env {
 }
 
 impl Env {
-    /// The OS named in the summary's title.
+    pub fn read() -> Env {
+        Env {
+            github_actions: std::env::var("GITHUB_ACTIONS").ok(),
+            runner_os: std::env::var("RUNNER_OS").ok(),
+            os: std::env::consts::OS,
+        }
+    }
+
+    /// The OS named in the summary's title; the Rust tests' budgets go by it too.
     pub fn os_name(&self) -> &str {
         self.runner_os.as_deref().unwrap_or(self.os)
     }
@@ -356,6 +365,13 @@ pub fn render(report: &Report, complete: bool, env: &Env) -> Output {
         markdown,
         warning,
     }
+}
+
+/// The run summary file GitHub Actions gives the step (`GITHUB_STEP_SUMMARY`), if any.
+pub fn summary_path() -> Option<PathBuf> {
+    std::env::var_os("GITHUB_STEP_SUMMARY")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Appends `markdown` to the run summary file when there is one (`GITHUB_STEP_SUMMARY`); answers

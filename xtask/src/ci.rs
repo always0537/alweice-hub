@@ -119,21 +119,14 @@ fn packages(crates: &[String]) -> String {
 /// Where the report of a step that runs Rust tests goes.
 struct ReportTo {
     env: e2e_report::Env,
-    /// `GITHUB_STEP_SUMMARY`.
     summary: Option<PathBuf>,
 }
 
 impl ReportTo {
     fn read() -> ReportTo {
         ReportTo {
-            env: e2e_report::Env {
-                github_actions: std::env::var("GITHUB_ACTIONS").ok(),
-                runner_os: std::env::var("RUNNER_OS").ok(),
-                os: std::env::consts::OS,
-            },
-            summary: std::env::var_os("GITHUB_STEP_SUMMARY")
-                .filter(|path| !path.is_empty())
-                .map(PathBuf::from),
+            env: e2e_report::Env::read(),
+            summary: e2e_report::summary_path(),
         }
     }
 }

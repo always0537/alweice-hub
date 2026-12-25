@@ -23,7 +23,6 @@ pub fn slowest(tests: &[Test]) -> Vec<&Test> {
     tests
 }
 
-/// The stdout line of each test.
 pub fn stdout_lines(slowest: &[&Test]) -> Vec<String> {
     slowest
         .iter()
