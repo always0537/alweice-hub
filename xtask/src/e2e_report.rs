@@ -281,7 +281,7 @@ pub struct Env {
 
 impl Env {
     /// The OS named in the summary's title.
-    fn os_name(&self) -> &str {
+    pub fn os_name(&self) -> &str {
         self.runner_os.as_deref().unwrap_or(self.os)
     }
 
