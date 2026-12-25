@@ -22,7 +22,8 @@ use crate::AgentKind;
 use crate::adapters::plugins::{
     At, Driver, PluginCli, Ran, known_to_load, listed, reading, run_cli,
 };
-use crate::plugins::{Found, Marker, PluginError};
+use crate::plugins::{Found, MARKER_FILE, Marker, PluginError};
+use crate::session::PluginSwitches;
 
 #[cfg(test)]
 mod tests;
@@ -158,6 +159,63 @@ impl PluginCli for AgyPlugins {
     }
 }
 
+/// The folders a session is given so that `plugins` are on and off in it. `takes_folders`:
+/// whether this agy takes any. A plugin that cannot be turned on is left out; one that cannot
+/// be turned off is an error saying why, as the user would go on with a plugin they turned off.
+/// Blocks: call it in `spawn_blocking`.
+pub(super) fn switched_folders(
+    home: &Path,
+    plugins: &PluginSwitches,
+    takes_folders: bool,
+) -> Result<Vec<PathBuf>, String> {
+    let mut folders = Vec::new();
+    for (name, on) in &plugins.switches {
+        // agy goes by name alone: either folder would change the user's own plugin.
+        if is_someone_elses(home, name, &plugins.hub) {
+            continue;
+        }
+        let folder = plugins
+            .folders
+            .join(if *on { "on" } else { "off" })
+            .join(name);
+        let ready = if *on {
+            folder.is_dir()
+        } else {
+            project_file(&folder).is_file()
+        };
+        if takes_folders && ready {
+            folders.push(folder);
+        } else if !*on {
+            let why = if takes_folders {
+                "the Hub's folder for it is missing"
+            } else {
+                "this version of Antigravity CLI can't switch plugins for one project"
+            };
+            return Err(format!("{name} can't be turned off: {why}"));
+        }
+    }
+    Ok(folders)
+}
+
+/// Whether the plugin `name` installed for the user is surely not from the Hub `hub`: it has no
+/// marker, or another Hub's. One whose marker cannot be read counts as the Hub's, so that
+/// turning it off is not skipped.
+fn is_someone_elses(home: &Path, name: &str, hub: &str) -> bool {
+    let dir = Agy.default_dir(home).join("config/plugins").join(name);
+    if !dir.is_dir() {
+        return false;
+    }
+    match std::fs::read(dir.join(MARKER_FILE)) {
+        Ok(bytes) => serde_json::from_slice::<Marker>(&bytes).is_ok_and(|marker| marker.hub != hub),
+        Err(e) => e.kind() == ErrorKind::NotFound,
+    }
+}
+
+/// Where agy reads which plugins the folder `dir` turns off.
+fn project_file(dir: &Path) -> PathBuf {
+    dir.join(".agents").join("plugins.json")
+}
+
 /// The JSON object in the plugin's file `rel`; `None` when there is no such file.
 fn read_object(dir: &Path, rel: &str) -> Result<Option<Map<String, Value>>, PluginError> {
     let bytes = match std::fs::read(dir.join(rel)) {
@@ -190,7 +248,7 @@ fn fill_in_root(value: &mut Value, root: &str) {
 /// that file, so nothing but a plain file of a sensible size is read.
 fn excluded_in(dir: &Path) -> Vec<String> {
     let read = || {
-        let path = dir.join(".agents").join("plugins.json");
+        let path = project_file(dir);
         // Before opening it: opening a FIFO waits for a writer.
         if !std::fs::symlink_metadata(&path).ok()?.is_file() {
             return None;

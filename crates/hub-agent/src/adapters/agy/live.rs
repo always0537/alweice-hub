@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::Agy;
 use super::background::OpenCalls;
+use super::plugins::switched_folders;
 use super::reading::{Reading, ends_step};
 use super::sessions::{
     Replay, Updates, check_initialized, entries_of, in_folder, initialize_params, spawn_acp,
@@ -751,11 +752,23 @@ pub(super) async fn start(
         .await?
         .map_err(|e| DriverError::Protocol(e.message))?;
     check_initialized(&result)?;
-    let mount = Mount::of(spec.agent_mcp.as_ref(), McpCapabilities::of(&result));
+    let caps = McpCapabilities::of(&result);
+    let folders = match spec.plugins {
+        None => Vec::new(),
+        Some(plugins) => {
+            let home = env.home.clone();
+            tokio::task::spawn_blocking(move || switched_folders(&home, &plugins, caps.dirs))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+                .map_err(DriverError::Plugins)?
+        }
+    };
+    let mount = Mount::of(spec.agent_mcp.as_ref(), caps);
     let (session_id, result) = match spec.resume {
-        None => new_session(&mut live, &spec.cwd, mount.as_ref()).await?,
+        None => new_session(&mut live, &spec.cwd, mount.as_ref(), &folders).await?,
         Some(id) => {
-            let (result, items) = load_session(&mut live, &id, &spec.cwd, mount.as_ref()).await?;
+            let (result, items) =
+                load_session(&mut live, &id, &spec.cwd, mount.as_ref(), &folders).await?;
             live.queue.push_back(SessionEvent::History { items });
             (id, result)
         }
@@ -783,7 +796,7 @@ pub(super) async fn start(
     Ok(Box::new(live))
 }
 
-/// What agy's `initialize` declares it takes for the Hub's MCP endpoint (its
+/// What agy's `initialize` declares it takes of what the Hub adds to a session (its
 /// `agentCapabilities`, camelCase keys only; agy 1.5.27 also sends snake_case copies).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct McpCapabilities {
@@ -855,17 +868,31 @@ impl<'a> Mount<'a> {
     }
 }
 
-/// `session/new`, with the Hub's MCP endpoint and guide when `mount`: the new session's id and
-/// the result.
+/// Adds `folders` to the `additionalDirectories` in `params`, after those already there.
+fn add_folders(params: &mut Value, folders: &[PathBuf]) {
+    if folders.is_empty() {
+        return;
+    }
+    let folders = folders.iter().map(|dir| json!(dir.to_string_lossy()));
+    match params["additionalDirectories"].as_array_mut() {
+        Some(all) => all.extend(folders),
+        None => params["additionalDirectories"] = folders.collect(),
+    }
+}
+
+/// `session/new`, with the Hub's MCP endpoint and guide when `mount`, and with `folders`: the
+/// new session's id and the result.
 async fn new_session(
     live: &mut AgyLive,
     cwd: &Path,
     mount: Option<&Mount<'_>>,
+    folders: &[PathBuf],
 ) -> Result<(String, Value), DriverError> {
     let mut params = json!({"cwd": cwd.to_string_lossy(), "mcpServers": []});
     if let Some(mount) = mount {
         mount.add_to(&mut params, true);
     }
+    add_folders(&mut params, folders);
     let result = live
         .call("session/new", params, &mut |_| {})
         .await?
@@ -878,19 +905,21 @@ async fn new_session(
     Ok((id.to_string(), result))
 }
 
-/// `session/load`, with the Hub's MCP endpoint (not the guide) when `mount`: the result, and the
-/// replay of this session folded into items.
+/// `session/load`, with the Hub's MCP endpoint (not the guide) when `mount`, and with `folders`:
+/// the result, and the replay of this session folded into items.
 async fn load_session(
     live: &mut AgyLive,
     id: &str,
     cwd: &Path,
     mount: Option<&Mount<'_>>,
+    folders: &[PathBuf],
 ) -> Result<(Value, Vec<crate::session::Item>), DriverError> {
     let mut replay = Replay::new(cwd);
     let mut params = json!({"sessionId": id, "cwd": cwd.to_string_lossy(), "mcpServers": []});
     if let Some(mount) = mount {
         mount.add_to(&mut params, false);
     }
+    add_folders(&mut params, folders);
     let result = live
         .call("session/load", params, &mut |params| {
             if params.get("sessionId").and_then(Value::as_str) == Some(id)
