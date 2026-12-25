@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::live::{calls, live, script_path, send, wait_until, write_script};
-use common::machines::browser;
+use common::machines::{browser, connect_to, with_token};
 use common::plugins::{
     FakePlugins, INSTALLED, Repo, SKILL, add, agent, assert_error, core_with_agents,
     core_with_agents_and, default_dir, ended, events, found, install as put_in_store, jobs,
@@ -897,4 +897,35 @@ fn nothing_is_written_to_the_project() {
         resume_ok(&c, &id);
     }
     assert_eq!(look(), before);
+}
+
+#[test]
+fn on_another_machine() {
+    let (a, cookie, on_a, _) = core_with_sessions(&["claude"], &[]);
+    let (b, _, _, ids) = core_with_sessions(&["claude"], &[]);
+    connect_to(&a, "m1", &b);
+    let work = new_dir(&b, "work");
+    let id = start_ok(&b, &ids[0], &work);
+    let there = session_path(&id).replacen("/api/", "/api/machines/m1/api/", 1);
+    let jira = format!("{there}/jira");
+    let off = Some(r#"{"on":false}"#);
+    let calls = on_a.calls();
+
+    for (method, path, body) in [("GET", &there, None), ("PUT", &jira, off)] {
+        assert_error(&with_token(&a, method, path, body), 403, "BROWSER_ONLY");
+    }
+    assert!(rows(&b).is_empty());
+
+    let r = browser(&a, &cookie, "PUT", &jira, off);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json(), json!({ "set": false, "restart": true }));
+    assert_eq!(rows(&b), [format!("{} jira 0", dir_key(&work))]);
+    let r = browser(&a, &cookie, "GET", &there, None);
+    assert_eq!(r.status, 200, "{}", r.body);
+    let shown = r.json();
+    assert_eq!(shown["agent"]["id"], ids[0].as_str());
+    assert_eq!(each(&shown, "set")[1], ("jira".to_string(), json!(false)));
+
+    assert!(rows(&a).is_empty());
+    assert_eq!(on_a.calls(), calls);
 }

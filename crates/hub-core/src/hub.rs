@@ -32,7 +32,8 @@ pub const UPDATE_PATH: &str = "/api/hub/update";
 /// `files-transfer`: the endpoints of a transfer between machines, both ends (PRD-39);
 /// `files-edit`: reading a text file to edit it and saving the edits (PRD-40); `send-pictures`:
 /// pictures sent with a message to an agent (PRD-51); `plugins`: plugin marketplaces, and
-/// installing their plugins in the agents (PRD-53).
+/// installing their plugins in the agents (PRD-53); `project-plugins`: turning installed plugins
+/// on and off for one project (PRD-54).
 pub const FEATURES: &[&str] = &[
     "files",
     "files-manage",
@@ -40,6 +41,7 @@ pub const FEATURES: &[&str] = &[
     "files-edit",
     "send-pictures",
     "plugins",
+    "project-plugins",
 ];
 
 /// `{"api":1,"version":"0.3.0","pid":1234,"os":"linux","features":["files"]}`, with a sign-in
