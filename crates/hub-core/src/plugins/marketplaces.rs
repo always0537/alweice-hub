@@ -16,7 +16,7 @@ use super::git;
 use super::list::Checked;
 use super::market::{MarketError, Marketplace, Rev, read_marketplace};
 use super::package;
-use super::service::{Failure, Inner, Refused, Run, move_folder, remove_folder};
+use super::service::{self, Failure, Inner, NotSwapped, Refused, Run, move_folder, remove_folder};
 use crate::folders::probe::GIT_NOT_FOUND;
 use crate::ids::new_hex_id;
 
@@ -326,29 +326,16 @@ pub(super) async fn replace(
     swapped.await?.map_err(|e: String| inner.internal(e))
 }
 
-/// Puts the folder `new` in the place of `current`, which goes to `old`, and then calls `keep`.
-/// After an error `current` is as it was. Blocks.
+/// [`service::swap`] for a marketplace's folder. Blocks.
 fn swap(
     new: &Path,
     current: &Path,
     old: &Path,
     keep: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    let failed = |e: io::Error| format!("cannot replace a marketplace: {e}");
-    // Someone may have deleted it: then this puts it back.
-    let is_there = fs::symlink_metadata(current).is_ok();
-    if is_there {
-        move_folder(current, old).map_err(failed)?;
-    }
-    let placed = move_folder(new, current).map_err(failed);
-    let is_placed = placed.is_ok();
-    placed.and_then(|()| keep()).inspect_err(|_| {
-        if is_placed {
-            let _ = move_folder(current, new);
-        }
-        if is_there {
-            let _ = move_folder(old, current);
-        }
+    service::swap(new, current, old, &move_folder, keep).map_err(|e| match e {
+        NotSwapped::Old(e) | NotSwapped::New(e) => format!("cannot replace a marketplace: {e}"),
+        NotSwapped::Keep(why) => why,
     })
 }
 

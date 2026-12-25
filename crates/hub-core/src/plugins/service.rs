@@ -680,6 +680,7 @@ impl Inner {
                 let _ = remove_item(&self.marketplaces().join(folder));
             }
         }
+        package::put_right(&self.store());
         package::sweep(&self.store());
         package::rebuild_index(&self.store(), &self.market)?;
         let driver = self.folder_driver()?;
@@ -910,4 +911,42 @@ pub(super) fn remove_folder(path: &Path) -> io::Result<()> {
 /// Moves a folder to a name that is free. Blocks.
 pub(super) fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
     patiently(|| hub_platform::rename_no_replace(from, to))
+}
+
+/// Why [`swap`] left everything as it was.
+pub(super) enum NotSwapped {
+    /// The folder in the place could not be moved away.
+    Old(io::Error),
+    /// The new one could not be moved there.
+    New(io::Error),
+    /// What `keep` said.
+    Keep(String),
+}
+
+/// Puts the folder `new` in the place of `current`, which goes to `old`, and then calls `keep`.
+/// After an error `current` is as it was. `move_to` is [`move_folder`]. Blocks.
+pub(super) fn swap(
+    new: &Path,
+    current: &Path,
+    old: &Path,
+    move_to: &dyn Fn(&Path, &Path) -> io::Result<()>,
+    keep: impl FnOnce() -> Result<(), String>,
+) -> Result<(), NotSwapped> {
+    // Someone may have deleted it: then this puts it back.
+    let is_there = fs::symlink_metadata(current).is_ok();
+    if is_there {
+        move_to(current, old).map_err(NotSwapped::Old)?;
+    }
+    let placed = move_to(new, current).map_err(NotSwapped::New);
+    let is_placed = placed.is_ok();
+    placed
+        .and_then(|()| keep().map_err(NotSwapped::Keep))
+        .inspect_err(|_| {
+            if is_placed {
+                let _ = move_to(current, new);
+            }
+            if is_there {
+                let _ = move_to(old, current);
+            }
+        })
 }

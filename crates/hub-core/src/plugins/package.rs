@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use super::folder::{Folder, is_name, same_name};
 use super::inspect::{self, Found, MANIFEST, MCP_FILE, SKILL_FILE, SkillDir};
 use super::market::{Entry, text_field};
+use super::service::{NotSwapped, move_folder, swap};
 use crate::files::manage::place::{
     EntryKind, PlaceError, children, place_no_replace, walk_no_follow,
 };
@@ -27,6 +28,8 @@ use crate::ids::new_hex_id;
 const PLUGINS: &str = "plugins";
 const INDEX: &str = ".claude-plugin/marketplace.json";
 pub(super) const TMP: &str = ".tmp-";
+/// Before the plugin's name: the folder of the one that is being replaced.
+const OLD: &str = ".old-";
 
 /// What is left out of the plugin's own folder: git's files, and what tells an agent how to load
 /// the plugin, which is written again.
@@ -93,15 +96,7 @@ fn package_within(
     limits: &Limits,
 ) -> Result<(), String> {
     let name = &entry.name;
-    if !is_name(name) {
-        return Err(format!("{name} cannot be a plugin's name"));
-    }
-    if !found.can_install() {
-        return Err(format!("{name} cannot be installed"));
-    }
-    let contents = Contents::of(dir, entry, name, found, limits)?;
-    let content = contents.id()?;
-
+    let ready = Ready::new(dir, entry, name, found, limits)?;
     let plugins = store.join(PLUGINS);
     fs::create_dir_all(&plugins).map_err(|e| format!("cannot make the store: {e}"))?;
     for there in folders_named(store, name)? {
@@ -111,26 +106,7 @@ fn package_within(
         remove_item(&there).map_err(|e| format!("cannot remove what was left of {name}: {e}"))?;
     }
 
-    let tmp = Tmp::new(store);
-    let failed = |rel: &str, e: io::Error| format!("cannot write {rel}: {e}");
-    for (rel, from) in &contents.files {
-        copy(from, &tmp.0.join(rel)).map_err(|e| failed(rel, e))?;
-    }
-    let mut manifest = contents.manifest;
-    if found.version.is_none() {
-        manifest["version"] = json!(no_version(&origin.commit));
-    }
-    let marker = Marker {
-        plugin: name.clone(),
-        content: Some(content),
-        ..origin.clone()
-    };
-    let mut made = vec![(MANIFEST, manifest), (MARKER_FILE, json!(marker))];
-    made.extend(contents.mcp.map(|mcp| (MCP_FILE, mcp)));
-    for (rel, json) in made {
-        write_json(&tmp.0.join(rel), &json).map_err(|e| failed(rel, e))?;
-    }
-
+    let tmp = ready.write(store, name, origin)?;
     let to = plugins.join(name);
     place_no_replace(&tmp.0, &to).map_err(|e| match e {
         PlaceError::Exists => format!("{name} is already installed"),
@@ -140,6 +116,167 @@ fn package_within(
         let _ = fs::remove_file(to.join(MARKER_FILE));
         let _ = remove_item(&to);
     })
+}
+
+/// Why [`replace`] changed nothing.
+#[derive(Debug, PartialEq)]
+pub enum NotReplaced {
+    /// A program has files of the installed one open.
+    InUse,
+    Failed(String),
+}
+
+impl From<String> for NotReplaced {
+    fn from(why: String) -> NotReplaced {
+        NotReplaced::Failed(why)
+    }
+}
+
+/// [`package`] for a plugin that is installed: puts what is in `dir` in its place. `origin` has
+/// the name it is installed under, which `entry` may have in another case. After an error the
+/// installed one is whole.
+pub fn replace(
+    dir: &Path,
+    entry: &Entry,
+    found: &Found,
+    store: &Path,
+    market_name: &str,
+    origin: &Marker,
+) -> Result<(), NotReplaced> {
+    replace_with(dir, entry, found, store, market_name, origin, &move_folder)
+}
+
+fn replace_with(
+    dir: &Path,
+    entry: &Entry,
+    found: &Found,
+    store: &Path,
+    market_name: &str,
+    origin: &Marker,
+    move_to: &dyn Fn(&Path, &Path) -> io::Result<()>,
+) -> Result<(), NotReplaced> {
+    let name = &origin.plugin;
+    let ready = Ready::new(dir, entry, name, found, &LIMITS)?;
+    let current = folder(store, name);
+    if Marker::read(&current).is_none() {
+        return Err(format!("{name} is not installed").into());
+    }
+    // An earlier one that could not be deleted.
+    remove_old(store, name, move_to)?;
+    let tmp = ready.write(store, name, origin)?;
+    let old = store.join(format!("{OLD}{name}"));
+    let index = || rebuild_index(store, market_name);
+    swap(&tmp.0, &current, &old, move_to, index).map_err(|e| match e {
+        NotSwapped::Old(e) if is_in_use(&e) => NotReplaced::InUse,
+        NotSwapped::Old(e) => format!("cannot move the old {name} away: {e}").into(),
+        NotSwapped::New(e) => format!("cannot put {name} in the store: {e}").into(),
+        NotSwapped::Keep(why) => why.into(),
+    })?;
+    // Left for later when it cannot be.
+    let _ = remove_old(store, name, move_to);
+    Ok(())
+}
+
+/// Whether a folder could not be moved because a program has a file in it open. Windows says
+/// that no access is allowed then.
+fn is_in_use(e: &io::Error) -> bool {
+    hub_platform::is_file_in_use(e)
+        || (e.kind() == ErrorKind::PermissionDenied
+            && hub_platform::host_os() == hub_platform::HostOs::Windows)
+}
+
+/// Deletes what [`replace`] left of the plugin `name`. It gets another name first, under which
+/// [`put_right`] does not put it back; an error says that it could not.
+fn remove_old(
+    store: &Path,
+    name: &str,
+    move_to: &dyn Fn(&Path, &Path) -> io::Result<()>,
+) -> Result<(), String> {
+    for (old, of) in old_ones(store) {
+        if same_name(&of, name) {
+            let gone = Tmp::new(store);
+            move_to(&old, &gone.0).map_err(|e| format!("cannot remove an old {name}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// The folders [`replace`] left in the store, each with the plugin's name.
+fn old_ones(store: &Path) -> Vec<(PathBuf, String)> {
+    let names = children(store).unwrap_or_default().into_iter();
+    let old = names.filter_map(|name| {
+        let of = name.to_str()?.strip_prefix(OLD)?.to_string();
+        Some((store.join(name), of))
+    });
+    old.collect()
+}
+
+/// Ends what a Hub that stopped while it replaced a plugin left: the old one is put back when
+/// there is no new one, and deleted when there is. Call it before [`sweep`].
+pub fn put_right(store: &Path) {
+    for (old, name) in old_ones(store) {
+        match folders_named(store, &name) {
+            Ok(there) if there.is_empty() => {
+                let _ = move_folder(&old, &folder(store, &name));
+            }
+            Ok(_) => {
+                let _ = remove_old(store, &name, &move_folder);
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+/// A plugin that can be packed.
+struct Ready {
+    contents: Contents,
+    /// Their [`content_id`].
+    id: String,
+}
+
+impl Ready {
+    /// The plugin `entry` in `dir`, to be packed as `name`.
+    fn new(
+        dir: &Path,
+        entry: &Entry,
+        name: &str,
+        found: &Found,
+        limits: &Limits,
+    ) -> Result<Ready, String> {
+        if !is_name(name) {
+            return Err(format!("{name} cannot be a plugin's name"));
+        }
+        if !found.can_install() {
+            return Err(format!("{name} cannot be installed"));
+        }
+        let contents = Contents::of(dir, entry, name, found, limits)?;
+        let id = contents.id()?;
+        Ok(Ready { contents, id })
+    }
+
+    /// Writes it to a new folder in the store, with its marker.
+    fn write(self, store: &Path, name: &str, origin: &Marker) -> Result<Tmp, String> {
+        let tmp = Tmp::new(store);
+        let failed = |rel: &str, e: io::Error| format!("cannot write {rel}: {e}");
+        for (rel, from) in &self.contents.files {
+            copy(from, &tmp.0.join(rel)).map_err(|e| failed(rel, e))?;
+        }
+        let mut manifest = self.contents.manifest;
+        if manifest.get("version").is_none() {
+            manifest["version"] = json!(no_version(&origin.commit));
+        }
+        let marker = Marker {
+            plugin: name.to_string(),
+            content: Some(self.id),
+            ..origin.clone()
+        };
+        let mut made = vec![(MANIFEST, manifest), (MARKER_FILE, json!(marker))];
+        made.extend(self.contents.mcp.map(|mcp| (MCP_FILE, mcp)));
+        for (rel, json) in made {
+            write_json(&tmp.0.join(rel), &json).map_err(|e| failed(rel, e))?;
+        }
+        Ok(tmp)
+    }
 }
 
 /// What a plugin is packed as, but for its marker file.
@@ -583,6 +720,8 @@ fn unpackage_with(
     name: &str,
     remove: &dyn Fn(&Path) -> io::Result<()>,
 ) -> Result<(), String> {
+    // First: with it, the plugin would be back after the next start.
+    remove_old(store, name, &move_folder)?;
     let folders = folders_named(store, name)?;
     for dir in &folders {
         match fs::remove_file(dir.join(MARKER_FILE)) {
