@@ -8,8 +8,16 @@ import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { useKeptFocus } from '../../keptFocus'
 import { machineOf } from '../../machines'
-import { isSameName, pluginKey, type PluginsContext } from '../../pluginView'
-import { checkPlugins, followPlugins, type Plugin, pluginsSupport } from '../../plugins'
+import {
+  canUpdate,
+  isSameName,
+  isUnfinished,
+  jobsOf,
+  keyOf,
+  type PluginsContext,
+  usePluginUpdates,
+} from '../../pluginView'
+import { checkPlugins, followPlugins, pluginsSupport } from '../../plugins'
 import { projectPluginsSupport } from '../../projectPlugins'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
@@ -27,17 +35,18 @@ const followed = followPlugins(machine)
 onBeforeUnmount(followed.stop)
 const state = followed.state
 const updatesSupport = computed(() => pluginsSupport(machine, 'plugin-updates'))
+const updates = usePluginUpdates(() => context.value)
 const context = computed<PluginsContext>(() => ({
   machine,
   machineName,
   followed,
   hasUpdates: updatesSupport.value === 'ok',
+  updates,
 }))
 
 // Nothing waits for it, and what is here can be used without it.
 if (updatesSupport.value === 'ok') void checkPlugins(machine).catch(() => {})
 
-const keyOf = (plugin: Plugin) => pluginKey(plugin.marketplace, plugin.name)
 const order = ref<string[]>([])
 let isSettled = false
 watch(
@@ -60,6 +69,18 @@ const plugins = computed(() => {
     return plugin ? [{ key, plugin }] : []
   })
 })
+
+/** Those to update, also where a search hides them, but for the ones that are being updated. */
+const updatable = computed(() =>
+  plugins.value
+    .map(({ plugin }) => plugin)
+    .filter((plugin) => {
+      const isUpdating =
+        updates.asking.has(keyOf(plugin)) ||
+        jobsOf(context.value, plugin).some((job) => job.kind === 'update' && isUnfinished(job))
+      return canUpdate(plugin) && !isUpdating
+    }),
+)
 
 /** What agents have that no row above is about. */
 const outside = computed(() => {
@@ -145,15 +166,23 @@ const box = 'divide-y divide-line rounded-lg border border-line'
       {{ texts.loadingPlugins }}
     </p>
 
-    <input
-      v-if="hasAny"
-      v-model="query"
-      type="search"
-      class="h-8 w-full min-w-0 rounded-lg border border-line bg-bg px-2.5 text-[13px] text-fg placeholder:text-muted focus:border-accent focus:outline-none"
-      :placeholder="texts.searchPlugins"
-      :aria-label="texts.searchPlugins"
-      data-test="plugin-search"
-    />
+    <div v-if="hasAny" class="flex flex-wrap gap-1.5">
+      <input
+        v-model="query"
+        type="search"
+        class="h-8 min-w-44 flex-1 rounded-lg border border-line bg-bg px-2.5 text-[13px] text-fg placeholder:text-muted focus:border-accent focus:outline-none"
+        :placeholder="texts.searchPlugins"
+        :aria-label="texts.searchPlugins"
+        data-test="plugin-search"
+      />
+      <Btn
+        v-if="updatable.length > 1"
+        data-test="plugin-update-all"
+        @click="updates.ask(updatable)"
+      >
+        {{ texts.updateAllPlugins(updatable.length) }}
+      </Btn>
+    </div>
     <p
       v-if="nothingFound"
       class="text-[13px] break-words text-muted"

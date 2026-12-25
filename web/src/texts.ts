@@ -161,6 +161,14 @@ export const texts = {
   /** `when`: how long ago. */
   checkedForUpdates: (when: string) => `Checked ${when}`,
   couldntCheckForUpdates: (why: string) => `Couldn't check for updates: ${why}`,
+  updateAvailable: 'Update available',
+  updateAvailableFromTo: (from: string, to: string) => `Update available: ${from} → ${to}`,
+  updatePlugin: 'Update',
+  updateAllPlugins: (n: number) => `Update all (${n})`,
+  newerAddsMcpServers: (n: number) =>
+    `The new version adds ${counted(n, 'MCP server', 'MCP servers')}.`,
+  pluginInUse: 'Some of its files are in use. End the conversations that use it, then try again.',
+  couldntUpdatePlugin: (why: string) => `Couldn't update it: ${why}`,
   /** Where the machine's Hub knows about projects (PRD-54). */
   pluginsPerProject: 'A project can have its own setting: type /plugins in a conversation.',
   pluginSkills: (n: number) => counted(n, 'skill', 'skills'),
@@ -171,20 +179,22 @@ export const texts = {
   /** Under a long description. */
   showMore: 'Show more',
   showLess: 'Show less',
-  // Why a plugin cannot be installed.
   pluginNotChecked: 'Not checked yet',
+  cantInstallPlugin: (why: string) => `Can't install: ${why}`,
+  cantInstallNewer: (why: string) => `A newer version can't be installed: ${why}`,
+  // Why a plugin cannot be installed, for the two above.
   /** `extras`: what else is in it, in the core's words. */
   pluginExtras: (extras: string[]) => {
     const others = extras.filter((extra) => extra !== 'shared files')
     return others.length === 0
-      ? "Can't install: its skills share files outside their folders."
-      : `Can't install: it also has ${inWords(others)}.`
+      ? 'its skills share files outside their folders.'
+      : `it also has ${inWords(others)}.`
   },
-  pluginNeedsSettings: "Can't install: it needs settings.",
-  pluginNeedsPlugins: "Can't install: it needs other plugins.",
-  pluginEmpty: "Can't install: it has no skills or MCP servers.",
-  pluginSource: "Can't install: this source type isn't supported.",
-  pluginUnreadable: "Can't install: couldn't read this plugin.",
+  pluginNeedsSettings: 'it needs settings.',
+  pluginNeedsPlugins: 'it needs other plugins.',
+  pluginEmpty: 'it has no skills or MCP servers.',
+  pluginSource: "this source type isn't supported.",
+  pluginUnreadable: "couldn't read this plugin.",
   pluginSameName: (name: string) => `Another plugin named "${name}" is installed.`,
   pluginsNeedAgent: 'Add an agent in Agent settings first.',
   pluginOutsideEverywhere: 'Already installed outside the Hub in every agent.',

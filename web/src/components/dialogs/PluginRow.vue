@@ -1,21 +1,26 @@
 <script setup lang="ts">
-// A plugin a marketplace offers, or one that is installed: Install, or a switch for every agent
-// and Remove, which asks first, in the row. The button pressed says what its job does; the row
-// stays in its place whatever becomes of the plugin (PluginManager).
+// A plugin a marketplace offers, or one that is installed: Install, or a switch for every agent,
+// Update when there is a newer one, and Remove, which asks first, in the row. The button pressed
+// says what its job does; the row stays in its place whatever becomes of the plugin
+// (PluginManager).
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useKeptFocus } from '../../keptFocus'
 import {
   agentNote,
+  canUpdate,
   failureText,
   installChoice,
   isUnfinished,
+  jobsOf,
   jobText,
-  pluginKey,
+  keyOf,
   type PluginsContext,
+  updateFailureText,
+  updateText,
   usePluginRequest,
   waitingButton,
 } from '../../pluginView'
-import { installPlugin, type Plugin, removePlugin } from '../../plugins'
+import { installPlugin, type Plugin, type PluginJob, removePlugin } from '../../plugins'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 import AgentSwitch from './AgentSwitch.vue'
@@ -40,6 +45,8 @@ const facts = computed(() =>
     .join(' · '),
 )
 
+const newer = computed(() => updateText(plugin))
+
 /** `null` when it is installed: `install` is then about the marketplace's, not about this one. */
 const choice = computed(() => (plugin.installed ? null : installChoice(plugin, agents.value)))
 const isWhy = computed(() => choice.value?.button === 'disabled')
@@ -51,30 +58,51 @@ const notes = computed(() =>
         .filter((note) => note.text !== null),
 )
 
-/** The last job that installs or removes it. */
-const job = computed(() => {
-  const key = pluginKey(plugin.marketplace, plugin.name)
-  return context.followed.state.jobs
-    .filter((job) => job.kind === 'install' || job.kind === 'remove')
-    .filter((job) => pluginKey(job.marketplace, job.plugin) === key)
-    .at(-1)
-})
+/** What changes the plugin in every agent. */
+type Change = 'install' | 'update' | 'remove'
+const isChange = (kind: PluginJob['kind']): kind is Change =>
+  kind === 'install' || kind === 'update' || kind === 'remove'
+
+/** The last job that changes it. */
+const job = computed(() =>
+  jobsOf(context, plugin)
+    .filter((job) => isChange(job.kind))
+    .at(-1),
+)
 const { busy, refused, run } = usePluginRequest(
   () => context,
   () => plugin.name,
 )
+/** What was asked for last, but for updates. */
+const asked = ref<Change>('install')
 /** What goes on with it; `null` when nothing does. */
-const doing = computed(() => {
-  if (job.value && isUnfinished(job.value)) return jobText(job.value)
-  return busy.value ? texts.pluginJob.waiting : null
+const doing = computed<{ kind: Change; text: string } | null>(() => {
+  const last = job.value
+  if (last && isChange(last.kind) && isUnfinished(last)) {
+    return { kind: last.kind, text: jobText(last) }
+  }
+  const text = texts.pluginJob.waiting
+  if (context.updates.asking.has(keyOf(plugin))) return { kind: 'update', text }
+  return busy.value ? { kind: asked.value, text } : null
 })
+/** What the button for `kind` says while that goes on. */
+const doingOf = (kind: Change) => (doing.value?.kind === kind ? doing.value.text : null)
 
-/** What was asked for last: a refused one is tried again as it was. */
-let asked = install
+/** Before something is asked for: whether it can be. What was refused before is over then. */
+function begin(kind: Change): boolean {
+  if (doing.value !== null) return false
+  asked.value = kind
+  refused.value = null
+  context.updates.refused.delete(keyOf(plugin))
+  return true
+}
+
+function update() {
+  if (begin('update')) void context.updates.ask([plugin])
+}
 
 function install() {
-  if (doing.value !== null) return
-  asked = install
+  if (!begin('install')) return
   void run(() => installPlugin(context.machine, plugin.marketplace, plugin.name))
 }
 
@@ -85,13 +113,13 @@ watch(
   () => {
     asking.value = false
     refused.value = null
+    context.updates.refused.delete(keyOf(plugin))
   },
 )
 
 function remove() {
   asking.value = false
-  if (doing.value !== null) return
-  asked = remove
+  if (!begin('remove')) return
   void run(() => removePlugin(context.machine, plugin.name))
 }
 
@@ -114,7 +142,10 @@ const jobFailure = computed(() => {
             .join('\n'),
           detail: null,
         }
-      : failureText(error, context.machineName, plugin.name)
+      : kind === 'update'
+        ? updateFailureText(error, context.machineName)
+        : failureText(error, context.machineName, plugin.name)
+  if (kind === 'update') return { ...said, retry: canUpdate(plugin) ? update : undefined }
   if (kind === 'remove') return { ...said, retry: remove }
   if (!plugin.installed) return { ...said, retry: install }
   // It is installed all the same: what is left is to turn it on where that failed.
@@ -126,9 +157,14 @@ const jobFailure = computed(() => {
   return { ...said, retry: failures.length > 0 ? turnOn : undefined }
 })
 /** A refused request is later than the job that failed. */
-const failure = computed(() =>
-  refused.value ? { ...refused.value, retry: asked } : jobFailure.value,
-)
+const failure = computed(() => {
+  const notUpdated = context.updates.refused.get(keyOf(plugin))
+  if (notUpdated && canUpdate(plugin)) return { ...notUpdated, retry: update }
+  if (refused.value) {
+    return { ...refused.value, retry: asked.value === 'remove' ? remove : install }
+  }
+  return jobFailure.value
+})
 </script>
 
 <template>
@@ -164,7 +200,7 @@ const failure = computed(() =>
         data-test="plugin-remove"
         @click="doing === null && (asking = true)"
       >
-        {{ doing ?? texts.remove }}
+        {{ doing && doing.kind !== 'update' ? doing.text : texts.remove }}
       </Btn>
       <Btn
         v-else-if="choice && choice.button !== 'none'"
@@ -175,12 +211,44 @@ const failure = computed(() =>
         data-test="plugin-install"
         @click="install"
       >
-        {{ doing ?? texts.installPlugin }}
+        {{ doing?.text ?? texts.installPlugin }}
       </Btn>
       <span v-else-if="doing" class="text-[13px] text-muted" data-test="plugin-doing">
-        {{ doing }}
+        {{ doing.text }}
       </span>
     </div>
+    <div
+      v-if="newer || doingOf('update')"
+      class="flex flex-wrap items-center gap-x-3 gap-y-1.5"
+    >
+      <p v-if="newer" class="min-w-0 text-xs break-words text-fg-2" data-test="plugin-newer">
+        {{ newer }}
+      </p>
+      <Btn
+        v-if="canUpdate(plugin) || doingOf('update')"
+        size="sm"
+        :class="waitingButton"
+        :aria-disabled="doing !== null || undefined"
+        data-test="plugin-update"
+        @click="update"
+      >
+        {{ doingOf('update') ?? texts.updatePlugin }}
+      </Btn>
+    </div>
+    <p
+      v-if="canUpdate(plugin) && plugin.update!.addsMcpServers > 0"
+      class="text-xs text-fg-2"
+      data-test="plugin-newer-mcp"
+    >
+      {{ texts.newerAddsMcpServers(plugin.update!.addsMcpServers) }}
+    </p>
+    <p
+      v-if="plugin.updateError"
+      class="text-xs break-words whitespace-pre-line text-error"
+      data-test="plugin-update-error"
+    >
+      {{ texts.couldntCheckForUpdates(plugin.updateError) }}
+    </p>
     <div
       v-if="plugin.installed && asking"
       class="flex flex-col gap-2 rounded-lg border border-error-border bg-error-tint px-3 py-2.5"
