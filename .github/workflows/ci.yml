@@ -3,10 +3,9 @@ name: CI
 on:
   push:
     # PR branches are checked by pull_request only; a push run there would test the same commit twice.
-    # master (after a merge) runs only what its PR did not, the Windows e2e tests, and the cache
-    # job that saves the Rust cache every other run restores. A `*-runs` branch is a throwaway
-    # push that borrows the runners (repeat runs, OS-level tests) and is never opened as a PR; it
-    # runs every job a PR runs plus the Windows e2e tests, as a release does.
+    # master (after a merge) runs no tests, only the cache job that saves the Rust cache every
+    # other run restores. A `*-runs` branch is a throwaway push that borrows the runners (repeat
+    # runs, OS-level tests) and is never opened as a PR; it runs every test, as a release does.
     branches: [master, '*-runs']
   pull_request:
     branches: [master]
@@ -16,15 +15,25 @@ on:
 permissions:
   contents: read
 
-# Each master commit has its own group and runs to the end (every merge gets its Windows e2e
-# run); a newer push to a PR or a `*-runs` branch cancels the older run.
+# Which tests xtask runs (cargo xtask changes): a pull request only the ones its changes affect,
+# compared with the master it merges into; everything else (a `*-runs` branch, a release through
+# workflow_call, whose github context is the caller's push) all of them.
+env:
+  HUB_TEST_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+  HUB_TEST_ALL: ${{ github.event_name != 'pull_request' && '1' || '' }}
+
+# Each master commit has its own group and runs to the end (every merge saves its Rust cache); a
+# newer push to a PR or a `*-runs` branch cancels the older run.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
-# Which jobs run: a pull request runs check, real-os and the Linux e2e tests; a push to master runs
-# cache and the Windows e2e tests; anything else (a `*-runs` branch, a release) runs check,
-# real-os and the e2e tests on both.
+# Which jobs run: a pull request runs changes and check, and real-os and the Linux e2e tests when
+# its changes affect them; a push to master runs only cache; anything else (a `*-runs` branch, a
+# release) runs check, real-os and the e2e tests on both systems.
+#
+# The jobs that select tests check out two commits (fetch-depth: 2): HEAD^1, the first parent of a
+# pull request's merge commit, is what its changes are compared with.
 #
 # check on Linux builds the sshd image (crates/hub-ssh/tests/sshd) and names it in
 # HUB_TEST_SSHD_IMAGE: the SSH tests start containers of it (hub-ssh's own, and those of the
@@ -34,6 +43,28 @@ concurrency:
 # Rust cache: one per OS (shared-key: hub), saved only by the cache job on master; every other job
 # only restores it.
 jobs:
+  # Which of the jobs below a pull request needs; check always runs (fmt, clippy) and its xtask
+  # selects the same tests again.
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      e2e: ${{ steps.select.outputs.e2e }}
+      real_os: ${{ steps.select.outputs.real_os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: hub
+          save-if: false
+      - id: select
+        run: cargo xtask changes --github-output
+
   check:
     if: github.event_name != 'push' || github.ref != 'refs/heads/master'
     strategy:
@@ -46,6 +77,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
         with:
@@ -91,7 +123,12 @@ jobs:
 
   # The Linux real OS tests, in their own job so they run next to check, not after it.
   real-os:
-    if: github.event_name != 'push' || github.ref != 'refs/heads/master'
+    needs: changes
+    # !cancelled(): changes is skipped outside a pull request, which alone would skip this too.
+    if: >-
+      !cancelled() && needs.changes.result != 'failure'
+      && (github.event_name != 'push' || github.ref != 'refs/heads/master')
+      && (github.event_name != 'pull_request' || needs.changes.outputs.real_os == 'true')
     # Pinned: the linger tests depend on Ubuntu 24.04's polkit.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -99,6 +136,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
         with:
@@ -148,16 +186,22 @@ jobs:
   # Only os in the matrix: an include or a second dimension would add a job to a PR or rename
   # the jobs.
   e2e:
+    needs: changes
+    if: >-
+      !cancelled() && needs.changes.result != 'failure'
+      && (github.event_name != 'push' || github.ref != 'refs/heads/master')
+      && (github.event_name != 'pull_request' || needs.changes.outputs.e2e == 'true')
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || (github.ref == 'refs/heads/master' && '["windows-latest"]' || '["ubuntu-24.04","windows-latest"]')) }}
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
         with:
