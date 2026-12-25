@@ -3,6 +3,9 @@ mod dist;
 mod e2e;
 mod e2e_imports;
 mod e2e_report;
+// Not used by `cargo xtask ci` yet.
+#[allow(dead_code)]
+mod junit;
 mod kinds;
 // Not used by `cargo xtask ci` yet.
 #[allow(dead_code)]

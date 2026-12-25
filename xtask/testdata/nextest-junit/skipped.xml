@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- cargo-nextest 0.9.154, recorded 2026-12-25 on Windows
+     command: cargo nextest run passes ignored
+     summary: Summary [   0.583s] 1 test run: 1 passed (1 leaky), 3 skipped -->
+<testsuites name="nextest-run" tests="2" skipped="1" failures="0" errors="0" uuid="ea51e565-edee-470b-82e4-9b252ff1fab2" timestamp="2026-12-25T19:14:02.139+08:00" time="0.583">
+    <testsuite name="sample" tests="2" skipped="1" errors="0" failures="0">
+        <testcase name="tests::ignored" classname="sample" time="0.000">
+            <skipped message="Skipped: test does not match the run-ignored option"/>
+        </testcase>
+        <testcase name="tests::passes" classname="sample" timestamp="2026-12-25T19:14:02.184+08:00" time="0.421"/>
+    </testsuite>
+</testsuites>
