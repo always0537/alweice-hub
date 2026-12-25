@@ -529,7 +529,7 @@ impl Inner {
         self.held.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn publish(&self, done: bool) {
+    pub fn publish(&self, done: bool) {
         (self.settings.publish)(EVENT, json!({ "done": done }));
     }
 

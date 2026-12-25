@@ -300,7 +300,6 @@ impl Sessions {
 
     /// The project's plugins the running session `id` was started with; `None` when it does not
     /// run (or starts).
-    #[expect(dead_code, reason = "used once a project's plugins can be changed")]
     pub(crate) fn switches_of(&self, id: &str) -> Option<BTreeMap<String, bool>> {
         match self.live().entries.get(id) {
             Some(Entry::Running(handle)) => Some(handle.switches.clone()),

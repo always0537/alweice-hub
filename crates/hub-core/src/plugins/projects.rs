@@ -11,14 +11,25 @@ use hub_agent::session::PluginSwitches;
 use hub_agent::{adapters, registry};
 use rusqlite::{Connection, params};
 
+use super::list::in_store;
+use super::package;
 use super::service::{Driver, Inner, Plugins};
 use crate::folders::Folders;
 
 /// What is set for each project, and what an agent is given of it. A clone is the same one.
 #[derive(Clone)]
 pub(crate) struct ProjectPlugins {
-    inner: Arc<Inner>,
-    folders: Arc<Folders>,
+    pub(super) inner: Arc<Inner>,
+    pub(super) folders: Arc<Folders>,
+}
+
+/// Why a project's setting was not changed.
+pub(crate) enum NotSet {
+    /// No such plugin is installed.
+    NoPlugin,
+    /// Why nobody can tell which project it is.
+    NoProject(String),
+    Failed(String),
 }
 
 impl ProjectPlugins {
@@ -101,6 +112,76 @@ impl ProjectPlugins {
         .await?
     }
 
+    /// Everything set in the agent with the id `agent` for the project with this key.
+    pub(super) async fn set_in(
+        &self,
+        agent: &str,
+        project: &str,
+    ) -> Result<BTreeMap<String, bool>, String> {
+        let agent = agent.to_string();
+        let mut set = self
+            .inner
+            .settings
+            .db
+            .call(move |c| of_agent(c, &agent))
+            .await?;
+        Ok(set.remove(project).unwrap_or_default())
+    }
+
+    /// Turns the installed plugin `name` on or off in the agent with the id `agent`, for the
+    /// project `cwd` belongs to; `None` leaves it as it is everywhere else. Answers everything
+    /// set there now. No agent is asked. Poll it on a Tokio worker: it runs git.
+    pub async fn set(
+        &self,
+        agent: &str,
+        cwd: &Path,
+        name: String,
+        on: Option<bool>,
+    ) -> Result<BTreeMap<String, bool>, NotSet> {
+        let shelf = self.inner.read_shelf().await;
+        let store = self.inner.store();
+        let there = blocking(move || {
+            let _shelf = shelf;
+            in_store(&package::installed(&store), &name).map(|there| there.marker.plugin.clone())
+        });
+        let plugin = there.await.map_err(NotSet::Failed)?;
+        let plugin = plugin.ok_or(NotSet::NoPlugin)?;
+        let project = self.folders.project_of(cwd).await;
+        let project = project.map_err(NotSet::NoProject)?.key;
+        let driver = match on {
+            Some(_) => self.driver_of(agent).await.map_err(NotSet::Failed)?,
+            None => None,
+        };
+        let change = Change {
+            agent: agent.to_string(),
+            project,
+            plugin,
+            on,
+            driver: driver.filter(|driver| driver.get().uses_folders()),
+        };
+
+        let shelf = self.inner.read_shelf().await;
+        let (inner, first) = (self.inner.clone(), change.clone());
+        let saved = blocking(move || {
+            let _shelf = shelf;
+            match first.has_folder(&inner) {
+                true => first.save(&inner).map(Some),
+                false => Ok(None),
+            }
+        });
+        if let Some(now) = saved.await.map_err(NotSet::Failed)?? {
+            return Ok(now);
+        }
+        let shelf = self.inner.write_shelf().await;
+        let inner = self.inner.clone();
+        let saved = blocking(move || {
+            let _shelf = shelf;
+            change.make_folder(&inner)?;
+            change.save(&inner)
+        });
+        saved.await.map_err(NotSet::Failed)?
+    }
+
     /// How the plugins of the agent with the id `agent` are managed; `None` when it is gone, or
     /// of a kind this version does not have.
     async fn driver_of(&self, agent: &str) -> Result<Option<Driver>, String> {
@@ -113,8 +194,66 @@ impl ProjectPlugins {
     }
 }
 
+/// A change of what is set for a project. All of it blocks, and is done with the shelf held.
+#[derive(Clone)]
+struct Change {
+    agent: String,
+    /// The project's key.
+    project: String,
+    plugin: String,
+    on: Option<bool>,
+    /// The agent's, when it is given folders and the change needs one.
+    driver: Option<Driver>,
+}
+
+impl Change {
+    /// Whether the folder the agent is to be given is there, or it needs none.
+    fn has_folder(&self, inner: &Inner) -> bool {
+        let folders = inner.switch_folders();
+        match (&self.driver, self.on) {
+            (Some(_), Some(true)) => folders.has_on(&self.plugin),
+            (Some(_), Some(false)) => folders.has_off(&self.plugin),
+            _ => true,
+        }
+    }
+
+    /// Makes that folder. Only with the shelf written.
+    fn make_folder(&self, inner: &Inner) -> Result<(), NotSet> {
+        self.check_installed(inner)?;
+        let folders = inner.switch_folders();
+        match (&self.driver, self.on) {
+            _ if self.has_folder(inner) => Ok(()),
+            (Some(driver), Some(true)) => folders.make_on(&self.plugin, driver.get()),
+            _ => folders.make_off(&self.plugin),
+        }
+        .map_err(NotSet::Failed)
+    }
+
+    /// Everything set for the project then.
+    fn save(&self, inner: &Inner) -> Result<BTreeMap<String, bool>, NotSet> {
+        self.check_installed(inner)?;
+        let saved = inner.settings.db.call_blocking(|c| {
+            set(c, &self.agent, &self.project, &self.plugin, self.on)?;
+            of_agent(c, &self.agent)
+        });
+        let mut now = saved.map_err(NotSet::Failed)?;
+        inner.publish(true);
+        Ok(now.remove(&self.project).unwrap_or_default())
+    }
+
+    /// The shelf was free since the plugin was found: a setting must not outlive its plugin.
+    fn check_installed(&self, inner: &Inner) -> Result<(), NotSet> {
+        let installed = package::installed(&inner.store());
+        in_store(&installed, &self.plugin)
+            .map(|_| ())
+            .ok_or(NotSet::NoPlugin)
+    }
+}
+
 /// Runs `f`, which works on files, on a blocking thread; it goes on when the future is dropped.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+pub(super) async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
     let done = tokio::task::spawn_blocking(f).await;
     done.map_err(|e| e.to_string())
 }
@@ -136,10 +275,6 @@ pub(super) fn of_agent(
 }
 
 /// Turns `plugin` on or off for a project; `None` forgets what was set.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used once a project's plugins can be changed")
-)]
 pub(super) fn set(
     conn: &Connection,
     agent: &str,

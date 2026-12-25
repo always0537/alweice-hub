@@ -2,6 +2,7 @@
 //! browser only ([`allow_browser`]). What is installed runs in the user's agents, so this Hub's
 //! token alone neither changes nor reads it.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -14,6 +15,7 @@ use axum::{Extension, Json, Router};
 use serde_json::{Value, json};
 
 use super::address::{self, Address, AddressError};
+use super::projects::NotSet;
 use super::service::Refused;
 use crate::auth::{Auth, allow_browser};
 use crate::body::{object, string_field};
@@ -29,6 +31,8 @@ pub(crate) const REFRESH_PATH: &str = "/api/plugins/marketplaces/{id}/refresh";
 pub(crate) const INSTALLED_PATH: &str = "/api/plugins/installed";
 pub(crate) const INSTALLED_ONE_PATH: &str = "/api/plugins/installed/{name}";
 pub(crate) const SWITCH_PATH: &str = "/api/plugins/installed/{name}/agents/{agent}";
+pub(crate) const SESSION_PATH: &str = "/api/plugins/sessions/{id}";
+pub(crate) const SESSION_ONE_PATH: &str = "/api/plugins/sessions/{id}/{name}";
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -40,6 +44,8 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(INSTALLED_PATH, post(install))
         .route(INSTALLED_ONE_PATH, delete(uninstall))
         .route(SWITCH_PATH, put(switch))
+        .route(SESSION_PATH, get(in_session))
+        .route(SESSION_ONE_PATH, put(set_in_project))
 }
 
 /// `202 {"job":"…"}`, or why there is none.
@@ -204,4 +210,82 @@ async fn uninstall(
         Ok(()) => started(&state, state.plugins.uninstall(name).await),
         Err(e) => e.into_response(),
     }
+}
+
+/// `GET /api/plugins/sessions/{id}`: see [`super::project_view`]. Runs the CLI of the session's
+/// agent.
+async fn in_session(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(e) = allow_browser(auth.as_deref(), &headers) {
+        return e.into_response();
+    }
+    let (agent, cwd) = match state.sessions.place_of(&id).await {
+        Ok(place) => place,
+        Err(e) => return state.session_error("plugins", e).into_response(),
+    };
+    match state.project_plugins.view(&agent, &cwd).await {
+        Ok(Some(mut view)) => {
+            let set = view.set.as_ref();
+            view.restart = set.is_some_and(|set| needs_restart(&state, &id, set));
+            Json(view).into_response()
+        }
+        // The agent was removed meanwhile, and its sessions with it.
+        Ok(None) => state
+            .session_error("plugins", SessionError::SessionNotFound)
+            .into_response(),
+        Err(e) => state
+            .internal("list a session's plugins", e)
+            .into_response(),
+    }
+}
+
+/// `PUT /api/plugins/sessions/{id}/{name}` with `{"on":true}`, or `null` to follow the default:
+/// for the session's project, in its agent. Asks no agent, and is no job.
+async fn set_in_project(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    Path((id, name)): Path<(String, String)>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let read = || {
+        allow_browser(auth.as_deref(), &headers)?;
+        match object(body)?.get("on") {
+            Some(Value::Bool(on)) => Ok(Some(*on)),
+            Some(Value::Null) => Ok(None),
+            _ => Err(ApiError::bad_request("\"on\" must be true, false or null.")),
+        }
+    };
+    let on = match read() {
+        Ok(on) => on,
+        Err(e) => return e.into_response(),
+    };
+    let (agent, cwd) = match state.sessions.place_of(&id).await {
+        Ok(place) => place,
+        Err(e) => return state.session_error("plugins", e).into_response(),
+    };
+    let e = match state.project_plugins.set(&agent, &cwd, name, on).await {
+        Ok(set) => {
+            let restart = needs_restart(&state, &id, &set);
+            return Json(json!({ "set": on, "restart": restart })).into_response();
+        }
+        Err(NotSet::NoPlugin) => ApiError::not_found(),
+        Err(NotSet::NoProject(why)) => ApiError::no_project(why),
+        Err(NotSet::Failed(why)) => {
+            let e = ApiError::internal_because(&why);
+            state.internal("set a project's plugin", &e.message);
+            e
+        }
+    };
+    e.into_response()
+}
+
+/// Whether the session runs, with other switches than `set`.
+fn needs_restart(state: &AppState, id: &str, set: &BTreeMap<String, bool>) -> bool {
+    let started_with = state.sessions.switches_of(id);
+    started_with.is_some_and(|started_with| started_with != *set)
 }
