@@ -356,14 +356,8 @@ pub fn run(workers: usize, all: bool) -> bool {
     );
     // The report, passed or not, before the cores stop; it never changes the result. The only
     // place the report's environment is read.
-    let env = e2e_report::Env {
-        github_actions: std::env::var("GITHUB_ACTIONS").ok(),
-        runner_os: std::env::var("RUNNER_OS").ok(),
-        os: std::env::consts::OS,
-    };
-    let summary = std::env::var_os("GITHUB_STEP_SUMMARY")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from);
+    let env = e2e_report::Env::read();
+    let summary = e2e_report::summary_path();
     e2e_report::show(&report, ok, &env, summary.as_deref());
     drop(cores);
     drop(temp);

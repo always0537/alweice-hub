@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::time::Duration;
+
 use super::*;
 use crate::warm;
 
@@ -230,4 +233,24 @@ fn vitest_follows_the_selection() {
         vitest_line(&files, 0),
         Ok("vitest: none selected (no test imports the changed files)".to_string())
     );
+}
+
+#[test]
+fn times_only_the_nextest_call() {
+    let base = Instant::now();
+    let clock = Cell::new(0);
+    let now = || {
+        clock.set(clock.get() + 1000);
+        base + Duration::from_millis(clock.get())
+    };
+    // What comes before (the build) and after is not counted.
+    clock.set(50_000);
+    let runs = Cell::new(0);
+    let (result, ms) = timed(now, || {
+        runs.set(runs.get() + 1);
+        clock.set(clock.get() + 7000);
+        "passed"
+    });
+    clock.set(90_000);
+    assert_eq!((result, ms, runs.get()), ("passed", 8000, 1));
 }
