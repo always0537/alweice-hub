@@ -28,6 +28,7 @@ import {
   fakeFetch,
   lastSocket,
   later,
+  load,
   open,
   router,
   sessionOf,
@@ -197,6 +198,17 @@ describe('the first place of a conversation (V1)', () => {
 
     await reload('/sessions/SX', [S1])
     expect(where()).toEqual(loc('~'))
+  })
+
+  it('waits for the list also when the page loads at the conversation', async () => {
+    const list = later()
+    signedInWith([S1])
+    answer('GET /api/sessions', list.reply)
+    await load('/sessions/S1')
+    expect(panelState.owner).toBe('local/S1')
+    list.give({ status: 200, body: { sessions: [S1], seq: 0, run: 'R' } })
+    await settle()
+    expect(where()).toEqual(loc('/w/p'))
   })
 })
 
