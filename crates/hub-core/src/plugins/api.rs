@@ -274,7 +274,7 @@ async fn set_in_project(
             return Json(json!({ "set": on, "restart": restart })).into_response();
         }
         Err(NotSet::NoPlugin) => ApiError::not_found(),
-        Err(NotSet::NoProject(why)) => ApiError::no_project(why),
+        Err(NotSet::NoProject(why)) => ApiError::no_project(&why),
         Err(NotSet::Failed(why)) => {
             let e = ApiError::internal_because(&why);
             state.internal("set a project's plugin", &e.message);

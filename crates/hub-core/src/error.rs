@@ -259,8 +259,8 @@ impl ApiError {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", mask(why))
     }
 
-    pub fn no_project(why: String) -> ApiError {
-        Self::new(StatusCode::CONFLICT, "NO_PROJECT", why)
+    pub fn no_project(why: &str) -> ApiError {
+        Self::new(StatusCode::CONFLICT, "NO_PROJECT", mask(why))
     }
 
     // The plugins (PRD-53). The web app has its own words for all but the messages of a job.

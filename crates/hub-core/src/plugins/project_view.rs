@@ -93,7 +93,7 @@ impl ProjectPlugins {
 
         let (project, project_error) = match project {
             Ok(project) => (Some(project), None),
-            Err(why) => (None, Some(why)),
+            Err(why) => (None, Some(mask(&why))),
         };
         let mut set = None;
         let mut excluded = Vec::new();

@@ -556,13 +556,14 @@ fn pairs(all: &[(&str, Value)]) -> Vec<(String, Value)> {
         .collect()
 }
 
-/// Has git fail from now on, and the core start again; the cookie then, and why git fails.
+/// Has git fail from now on, and the core start again; the cookie then, and why git fails, as it is shown.
 fn break_git(c: &mut TestCore) -> (String, &'static str) {
-    let why = "fatal: detected dubious ownership in repository";
+    let why = "fatal: detected dubious ownership of abcdefghijklmnopqrstuvwxyz0123456789";
     let bin = new_dir(c, "failing-git");
     c.git = Some(write_failing_cli(&bin, "git", why, 128).unwrap());
     c.restart();
-    (common::sign_in(c), why)
+    let shown = "fatal: detected dubious ownership of [redacted]";
+    (common::sign_in(c), shown)
 }
 
 #[test]
