@@ -2,6 +2,7 @@
 //! Everything that depends on the environment is an argument, so the tests never change theirs.
 
 use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 
 use crate::ci::cargo_command;
 
@@ -49,6 +50,29 @@ pub struct Env {
     /// Logical processors.
     pub processors: usize,
     pub ci: bool,
+}
+
+impl Env {
+    pub fn read() -> Env {
+        Env {
+            threads: std::env::var_os("HUB_TEST_THREADS"),
+            processors: std::thread::available_parallelism().map_or(1, |n| n.get()),
+            ci: std::env::var_os("GITHUB_ACTIONS").is_some_and(|v| v == "true"),
+        }
+    }
+
+    /// The nextest profile in `.config/nextest.toml`.
+    pub fn profile(&self) -> &'static str {
+        if self.ci { "ci" } else { "default" }
+    }
+}
+
+/// Where nextest writes the report of a run with `profile`; the next run overwrites it.
+pub fn junit_path(root: &Path, profile: &str) -> PathBuf {
+    root.join("target")
+        .join("nextest")
+        .join(profile)
+        .join("junit.xml")
 }
 
 #[derive(Debug, PartialEq)]

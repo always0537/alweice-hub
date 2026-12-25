@@ -3,12 +3,8 @@ mod dist;
 mod e2e;
 mod e2e_imports;
 mod e2e_report;
-// Not used by `cargo xtask ci` yet.
-#[allow(dead_code)]
 mod junit;
 mod kinds;
-// Not used by `cargo xtask ci` yet.
-#[allow(dead_code)]
 mod nextest;
 mod platform;
 mod release;
@@ -43,6 +39,8 @@ const USAGE: &str = "Usage: cargo xtask <command>
   e2e [--workers N]
                   dist --debug, then the Playwright tests against N cores (default 1), one
                   for each Playwright worker, each on a temporary data folder and a free port
+  real-os         The Rust tests that change real OS settings (#[ignore]), with cargo-nextest;
+                  set HUB_TEST_REAL_OS=1 or they do nothing
   smoke-scan      dist --debug, then `agent scan --json` against a core on a temporary data
                   folder and port 7801, with this machine's real home folder and PATH
   warm            Build, without running anything, what ci and e2e compile (for CI's Rust
@@ -96,6 +94,7 @@ fn main() -> ExitCode {
         ["check-versions"] => version::run_check_versions(),
         ["check-workflows"] => workflows::run(),
         ["check-e2e-imports"] => e2e_imports::run(),
+        ["real-os"] => ci::run_real_os(),
         ["smoke-scan"] => smoke::run(),
         ["warm"] => warm::run(),
         ["dist"] => dist::run(false, false),
