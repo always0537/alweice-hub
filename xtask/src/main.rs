@@ -10,6 +10,7 @@ mod nextest;
 mod platform;
 mod release;
 mod scripts;
+mod slowest;
 mod smoke;
 mod version;
 mod warm;

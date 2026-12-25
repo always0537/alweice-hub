@@ -18,19 +18,12 @@ use std::path::Path;
 
 use serde_json::Value;
 
-/// How many of the slowest tests the report lists.
-pub const SLOWEST: usize = 10;
-
-/// A test that finished.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Test {
-    /// The titles of the suites it is in below the file's, then its own, joined by ` › `.
-    pub name: String,
-    /// `<file name>:<line>`.
-    pub location: String,
-    /// Its last result's duration, in milliseconds.
-    pub ms: u64,
-}
+use crate::slowest;
+/// Here a test's `name` is the titles of the suites it is in below the file's, then its own,
+/// joined by ` › `; its `location` is `<file name>:<line>`; its `ms` is its last result's duration.
+pub use crate::slowest::Test;
+#[cfg(test)]
+use crate::slowest::test_time;
 
 /// What the run's report is made from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,14 +39,9 @@ pub struct Report {
 }
 
 impl Report {
-    /// The [`SLOWEST`] finished tests that took longest (all of them when fewer finished),
-    /// longest first; tests of the same time stay in the report's order.
+    /// The finished tests to list (see [`slowest::slowest`]).
     pub fn slowest(&self) -> Vec<&Test> {
-        let mut tests: Vec<&Test> = self.finished.iter().collect();
-        // A stable sort keeps the report's order among equal times.
-        tests.sort_by_key(|t| std::cmp::Reverse(t.ms));
-        tests.truncate(SLOWEST);
-        tests
+        slowest::slowest(&self.finished)
     }
 }
 
@@ -323,13 +311,6 @@ pub fn e2e_time(ms: u64) -> String {
     format!("{}m{:02}s", seconds / 60, seconds % 60)
 }
 
-/// A test's time in seconds with one decimal, rounded on whole milliseconds (75,250 ms is
-/// `75.3s`; floating point would make it `75.2s`).
-pub fn test_time(ms: u64) -> String {
-    let tenths = (ms + 50) / 100;
-    format!("{}.{}s", tenths / 10, tenths % 10)
-}
-
 /// The stdout lines, the summary's Markdown and the warning of a report; `complete` is whether
 /// Playwright passed.
 pub fn render(report: &Report, complete: bool, env: &Env) -> Output {
@@ -347,11 +328,7 @@ pub fn render(report: &Report, complete: bool, env: &Env) -> Output {
             "e2e report: incomplete (some tests failed), {finished} of {total} finished, slowest {k} of them:"
         )
     }];
-    stdout.extend(
-        slowest
-            .iter()
-            .map(|t| format!("  {}  {}  {}", test_time(t.ms), t.location, t.name)),
-    );
+    stdout.extend(slowest::stdout_lines(&slowest));
 
     let mut markdown = format!("\n### e2e：最慢的 {k} 個測試（{}）\n\n", env.os_name());
     if complete {
@@ -363,16 +340,8 @@ pub fn render(report: &Report, complete: bool, env: &Env) -> Output {
             "有測試失敗，{total} 個裡跑完 {finished} 個，只列跑完的\n"
         ));
     }
-    markdown.push_str("\n| # | 時間 | 測試 | 位置 |\n| ---: | ---: | :--- | :--- |\n");
-    for (i, t) in slowest.iter().enumerate() {
-        markdown.push_str(&format!(
-            "| {} | {} | {} | {} |\n",
-            i + 1,
-            test_time(t.ms),
-            cell(&t.name),
-            cell(&t.location)
-        ));
-    }
+    markdown.push('\n');
+    markdown.push_str(&slowest::markdown_table(&slowest));
     markdown.push('\n');
 
     let over = env.github_actions.as_deref() == Some("true")
@@ -387,11 +356,6 @@ pub fn render(report: &Report, complete: bool, env: &Env) -> Output {
         markdown,
         warning,
     }
-}
-
-/// Text for a Markdown table cell: a `|` would end the cell.
-fn cell(text: &str) -> String {
-    text.replace('|', "\\|")
 }
 
 /// Appends `markdown` to the run summary file when there is one (`GITHUB_STEP_SUMMARY`); answers
