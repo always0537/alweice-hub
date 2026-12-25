@@ -89,7 +89,7 @@ describe('texts', () => {
       'Only install plugins you trust. They can run programs on this machine.',
     )
     expect(texts.pluginsWhen).toBe(
-      'Changes apply to conversations you start or resume after this. Running ones may lose a plugin you turn off.',
+      'Changes apply to conversations you start or resume after this. Running ones may change or lose a plugin you update or turn off.',
     )
     expect(texts.pluginsPerProject).toBe(
       'A project can have its own setting: type /plugins in a conversation.',

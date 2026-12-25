@@ -9,7 +9,7 @@ import type { MachineId } from '../../api'
 import { useKeptFocus } from '../../keptFocus'
 import { machineOf } from '../../machines'
 import { isSameName, pluginKey, type PluginsContext } from '../../pluginView'
-import { followPlugins, type Plugin } from '../../plugins'
+import { checkPlugins, followPlugins, type Plugin, pluginsSupport } from '../../plugins'
 import { projectPluginsSupport } from '../../projectPlugins'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
@@ -26,7 +26,16 @@ useKeptFocus(rootEl)
 const followed = followPlugins(machine)
 onBeforeUnmount(followed.stop)
 const state = followed.state
-const context = computed<PluginsContext>(() => ({ machine, machineName, followed }))
+const updatesSupport = computed(() => pluginsSupport(machine, 'plugin-updates'))
+const context = computed<PluginsContext>(() => ({
+  machine,
+  machineName,
+  followed,
+  hasUpdates: updatesSupport.value === 'ok',
+}))
+
+// Nothing waits for it, and what is here can be used without it.
+if (updatesSupport.value === 'ok') void checkPlugins(machine).catch(() => {})
 
 const keyOf = (plugin: Plugin) => pluginKey(plugin.marketplace, plugin.name)
 const order = ref<string[]>([])
@@ -118,6 +127,13 @@ const box = 'divide-y divide-line rounded-lg border border-line'
       <p data-test="plugins-when">{{ texts.pluginsWhen }}</p>
       <p v-if="projectPluginsSupport(machine) === 'ok'" data-test="plugins-per-project">
         {{ texts.pluginsPerProject }}
+      </p>
+      <p
+        v-if="updatesSupport === 'outdated'"
+        class="break-words"
+        data-test="plugins-need-newer-hub"
+      >
+        {{ texts.pluginsNeedNewerHub(machineName) }}
       </p>
     </div>
 

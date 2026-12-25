@@ -20,6 +20,8 @@ export interface PluginsContext {
   /** The machine's name inside a sentence. */
   machineName: string
   followed: PluginsFollowed
+  /** The machine's Hub can look for newer plugins, update and move them. */
+  hasUpdates: boolean
 }
 
 /** The machine's name inside a sentence; empty while it is not known. */

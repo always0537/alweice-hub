@@ -1,159 +1,57 @@
 // The plugins dialog (PRD-53): marketplaces, and the plugins they offer to the agents.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MachineView } from '../src/api'
-import type { Marketplace, OutsidePlugin, Plugin, PluginAgent, PluginJob } from '../src/plugins'
+import type { OutsidePlugin, Plugin } from '../src/plugins'
 import { textLines } from '../src/textLines'
 import { texts } from '../src/texts'
 import { ui } from '../src/ui'
+import { answer, calls, error, lastSocket, later, settle, setScreenWidth, wrapper } from './harness'
 import {
-  answer,
-  calls,
-  error,
-  lastSocket,
-  later,
-  open,
-  settle,
-  setScreenWidth,
-  state,
-  useFakeCore,
-  wrapper,
-} from './harness'
+  accepted,
+  agent,
+  agentIn,
+  answerHub,
+  asked,
+  canInstall,
+  change,
+  changes,
+  dialog,
+  event,
+  failed,
+  has,
+  hub,
+  inRow,
+  inside,
+  install,
+  installed,
+  job,
+  LIST,
+  listed,
+  machine,
+  market,
+  marketRow,
+  openPlugins,
+  openWith,
+  pick,
+  picker,
+  plugin,
+  press,
+  remote,
+  row,
+  rowNames,
+  sent,
+  start,
+  states,
+  switchesIn,
+  switchOf,
+  textOf,
+  two,
+  usePlugins,
+} from './plugins-helpers'
 
-useFakeCore()
+usePlugins()
 
-const LIST = 'GET /api/plugins'
-const JOBS = 'GET /api/plugins/jobs'
 const ADD = 'POST /api/plugins/marketplaces'
-const accepted = (job = 'J1') => ({ status: 202, body: { job } })
-
-const agent = (id: string, over: Partial<PluginAgent> = {}): PluginAgent => ({
-  id,
-  name: `agent-${id}`,
-  available: true,
-  reason: null,
-  error: null,
-  ...over,
-})
-const market = (id: string, over: Partial<Marketplace> = {}): Marketplace => ({
-  id,
-  name: `market-${id}`,
-  url: `https://git.test/${id}.git`,
-  refreshedAt: '2026-12-24T15:00:00Z',
-  error: null,
-  ...over,
-})
-const plugin = (name: string, over: Partial<Plugin> = {}): Plugin => ({
-  marketplace: 'M1',
-  name,
-  description: null,
-  version: '1.0.0',
-  skills: 1,
-  mcpServers: 0,
-  claudeOnlyText: false,
-  install: 'yes',
-  extras: [],
-  installed: false,
-  agents: [{ id: 'A1', state: 'off' }],
-  ...over,
-})
-const installed = (name: string, over: Partial<Plugin> = {}) =>
-  plugin(name, { installed: true, agents: [{ id: 'A1', state: 'on' }], ...over })
-const job = (over: Partial<PluginJob> = {}): PluginJob => ({
-  id: 'J1',
-  kind: 'install',
-  plugin: null,
-  marketplace: null,
-  agent: null,
-  url: null,
-  state: 'running',
-  step: null,
-  error: null,
-  failures: [],
-  ...over,
-})
-const failed = (code: string, message = '', over: Partial<PluginJob> = {}) =>
-  job({ state: 'failed', error: { code, message }, ...over })
-
-/** What the machine has, as `GET /api/plugins` says it; a test changes it as jobs would. */
-interface Hub {
-  git: boolean
-  agents: PluginAgent[]
-  marketplaces: Marketplace[]
-  plugins: Plugin[]
-  outside: OutsidePlugin[]
-  jobs: PluginJob[]
-}
-let hub: Hub
-beforeEach(() => {
-  hub = {
-    git: true,
-    agents: [agent('A1')],
-    marketplaces: [market('M1')],
-    plugins: [],
-    outside: [],
-    jobs: [],
-  }
-})
-
-const listed = () => ({ status: 200, body: structuredClone(hub) })
-function answerHub() {
-  answer(LIST, listed())
-  answer(JOBS, { status: 200, body: { jobs: structuredClone(hub.jobs) } })
-}
-
-let seq = 0
-/** The hub is `over` now, and says so with an event. */
-async function change(done: boolean, over: Partial<Hub> = {}) {
-  Object.assign(hub, over)
-  answerHub()
-  lastSocket().serverSend({
-    machine: 'local',
-    seq: ++seq,
-    type: 'plugins.changed',
-    session: null,
-    data: { done },
-  })
-  await settle()
-}
-
-const press = async (test: string) => {
-  await wrapper.get(`[data-test=${test}]`).trigger('click')
-  await settle()
-}
-
-/** Signed in on /, the events connected. */
-async function start() {
-  seq = 0
-  answer('GET /api/auth/state', state(true, true))
-  await open('/')
-  lastSocket().serverOpen()
-  lastSocket().serverSend({ seq: 0, type: 'hello', session: null, data: { run: 'R' } })
-  await settle()
-}
-
-/** The dialog open on `over`. */
-async function openPlugins(over: Partial<Hub> = {}) {
-  Object.assign(hub, over)
-  answerHub()
-  await start()
-  await press('plugins')
-}
-
-const dialog = () => wrapper.get('[role=dialog]')
-const has = (test: string) => dialog().find(`[data-test=${test}]`).exists()
-const textOf = (test: string) => dialog().get(`[data-test=${test}]`).text()
-const row = (name: string) => dialog().get(`[data-test=plugin][data-name="${name}"]`)
-const rowNames = () => dialog().findAll('[data-test=plugin]').map((r) => r.attributes('data-name'))
-const inRow = (name: string, test: string) =>
-  row(name)
-    .findAll(`[data-test=${test}]`)
-    .map((n) => n.text())
-const install = (name: string) => row(name).find('[data-test=plugin-install]')
-const canInstall = (name: string) =>
-  install(name).exists() && install(name).attributes('disabled') === undefined
-const marketRow = (id: string) => dialog().get(`[data-test=marketplace][data-id=${id}]`)
-const sent = (key: string) => calls.filter((c) => `${c.method} ${c.path}` === key)
-const changes = () => calls.filter((c) => c.method !== 'GET' && c.path.startsWith('/api/plugins'))
 
 describe('the plugins dialog', () => {
   it('the sidebar opens it', async () => {
@@ -594,21 +492,6 @@ describe('marketplaces', () => {
 const INSTALL = 'POST /api/plugins/installed'
 const switchKey = (name: string, id: string) =>
   `PUT /api/plugins/installed/${name}/agents/${id}`
-const inside = async (name: string, test: string) => {
-  await row(name).get(`[data-test=${test}]`).trigger('click')
-  await settle()
-}
-const agentIn = (name: string, id: string) =>
-  row(name).get(`[data-test=plugin-agent][data-id=${id}]`)
-const switchOf = (name: string, id: string) =>
-  agentIn(name, id).get<HTMLButtonElement>('[role=switch]')
-const switchesIn = (name: string) => row(name).findAll('[role=switch]')
-const two = [agent('A1'), agent('A2')]
-const states = (a: Plugin['agents'][0]['state'], b: Plugin['agents'][0]['state']) => [
-  { id: 'A1', state: a },
-  { id: 'A2', state: b },
-]
-
 describe('changing plugins', () => {
   it('installs a plugin', async () => {
     await openPlugins({ plugins: [installed('docs'), plugin('jira'), plugin('linear')] })
@@ -988,45 +871,6 @@ describe('changing plugins', () => {
 })
 
 describe('other machines', () => {
-  const machine = (id: string, over: Partial<MachineView> = {}): MachineView => ({
-    id,
-    name: `box-${id}`,
-    target: `wc@${id}`,
-    os: 'linux',
-    state: 'connected',
-    reason: null,
-    actions: [],
-    warnings: [],
-    compatible: true,
-    remoteVersion: '0.14.0',
-    remoteApi: 1,
-    features: ['files', 'plugins'],
-    ...over,
-  })
-  const remote = (id: string) => `/api/machines/${id}/api`
-  const asked = (id: string) => calls.filter((c) => c.path.startsWith(`${remote(id)}/plugins`))
-
-  async function openWith(...machines: MachineView[]) {
-    answer('GET /api/machines', { status: 200, body: { machines, configHosts: [] } })
-    for (const { id } of machines) {
-      const sessions = { sessions: [], seq: 0, run: `R-${id}` }
-      answer(`GET ${remote(id)}/sessions`, { status: 200, body: sessions })
-      answer(`GET ${remote(id)}/agents`, { status: 200, body: { agents: [] } })
-      answer(`GET ${remote(id)}/quotas`, { status: 200, body: { seq: 0, quotas: [] } })
-    }
-    await openPlugins({ plugins: [plugin('here')] })
-  }
-  const picker = () => dialog().find<HTMLElement>('#plugins-machine')
-  async function pick(name: string) {
-    await picker().trigger('click')
-    await settle()
-    const option = dialog()
-      .findAll('[role=option]')
-      .find((o) => o.text().includes(name))
-    await option!.trigger('mousedown')
-    await settle()
-  }
-
   it('picks a machine: only when there is another one', async () => {
     await openWith()
     expect(picker().exists()).toBe(false)
@@ -1110,14 +954,7 @@ describe('other machines', () => {
     // Read by itself once it can be.
     hub.plugins = [plugin('there')]
     answer(`GET ${remote('a')}/plugins`, listed())
-    lastSocket().serverSend({
-      machine: 'local',
-      seq: ++seq,
-      type: 'machine.state',
-      session: null,
-      data: machine('a'),
-    })
-    await settle()
+    await event('machine.state', machine('a'))
     expect(has('plugins-notice')).toBe(false)
     expect(rowNames()).toEqual(['there'])
   })
@@ -1137,14 +974,7 @@ describe('other machines', () => {
     await openWith(machine('a'))
     answer(`GET ${remote('a')}/plugins`, listed())
     await pick('box-a')
-    lastSocket().serverSend({
-      machine: 'local',
-      seq: ++seq,
-      type: 'machine.removed',
-      session: null,
-      data: { id: 'a' },
-    })
-    await settle()
+    await event('machine.removed', { id: 'a' })
     expect(picker().exists()).toBe(false)
     expect(rowNames()).toEqual(['here'])
   })

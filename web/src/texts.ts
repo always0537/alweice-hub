@@ -153,7 +153,14 @@ export const texts = {
   marketplacePlaceholder: 'owner/repo or Git address',
   pluginsTrust: 'Only install plugins you trust. They can run programs on this machine.',
   pluginsWhen:
-    'Changes apply to conversations you start or resume after this. Running ones may lose a plugin you turn off.',
+    'Changes apply to conversations you start or resume after this. Running ones may change or lose a plugin you update or turn off.',
+  // Newer versions of the plugins, and the user's own copies (PRD-55).
+  pluginsNeedNewerHub: (machine: string) =>
+    `Update the Hub on ${machine} in Machines to update or move plugins.`,
+  checkingForUpdates: 'Checking for updates…',
+  /** `when`: how long ago. */
+  checkedForUpdates: (when: string) => `Checked ${when}`,
+  couldntCheckForUpdates: (why: string) => `Couldn't check for updates: ${why}`,
   /** Where the machine's Hub knows about projects (PRD-54). */
   pluginsPerProject: 'A project can have its own setting: type /plugins in a conversation.',
   pluginSkills: (n: number) => counted(n, 'skill', 'skills'),
