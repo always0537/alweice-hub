@@ -345,6 +345,14 @@ impl ApiError {
         )
     }
 
+    pub fn nothing_to_move() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "NOTHING_TO_MOVE",
+            "There is nothing to move.",
+        )
+    }
+
     pub fn no_agents_for_plugin() -> ApiError {
         Self::new(
             StatusCode::CONFLICT,

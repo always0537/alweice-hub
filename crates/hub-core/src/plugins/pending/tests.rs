@@ -64,12 +64,12 @@ fn rows() {
 
     // An update that is to become a move, and a move that is one already.
     let to_move = |agent: &str, is_on: bool| Pending {
-        own: Some("qa".into()),
+        own: Some(String::new()),
         had_ours: false,
         ..update(agent, "jira", is_on)
     };
     add_move(&conn, &to_move("a", false)).unwrap();
-    assert_eq!(find(&conn, "a", "jira").unwrap(), Some(by_name.clone()));
+    assert_eq!(all(&conn).unwrap()[1], by_name);
     add_move(&conn, &to_move("b", false)).unwrap();
     let first = to_move("b", true);
     assert_eq!(find(&conn, "b", "jira").unwrap(), Some(first.clone()));

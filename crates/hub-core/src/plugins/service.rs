@@ -30,7 +30,7 @@ use super::backups::Backups;
 use super::folder::same_name;
 use super::list::{Inspected, PackedIds};
 use super::switch_folders::SwitchFolders;
-use super::{checks, installed, marketplaces, package, pending, updates};
+use super::{checks, installed, marketplaces, moves, package, pending, updates};
 use crate::clock::Clock;
 use crate::error::ApiError;
 use crate::files::manage::place::children;
@@ -122,6 +122,8 @@ pub(crate) enum Refused {
     SameName,
     CantInstall,
     NoUpdate,
+    /// None of the agents has a copy of the user's own that can be moved.
+    NothingToMove,
     NoAgents,
     /// The agent would not load one of the plugin's MCP servers.
     CantUse,
@@ -216,6 +218,15 @@ pub(super) enum Task {
         plugin: String,
         is_far: bool,
     },
+    /// Puts the Hub's plugin in the place of the user's own in some agents.
+    Move {
+        marketplace: String,
+        plugin: String,
+        /// Their ids, in order, each once.
+        agents: Vec<String>,
+        /// Whether it is kept in another repository and is not installed.
+        is_far: bool,
+    },
     /// Brings one agent to what the store has of an installed plugin.
     Settle {
         marketplace: String,
@@ -242,6 +253,7 @@ pub(super) enum Task {
 const DOWNLOADING: &str = "downloading";
 const INSTALLING: &str = "installing";
 const UPDATING: &str = "updating";
+const MOVING: &str = "moving";
 
 impl Task {
     fn kind(&self) -> &'static str {
@@ -250,6 +262,7 @@ impl Task {
             Task::Refresh(_) => "refresh",
             Task::Install { .. } => "install",
             Task::Update { .. } => "update",
+            Task::Move { .. } => "move",
             Task::Settle { .. } | Task::GoOn => "settle",
             Task::Switch { on: true, .. } => "turn_on",
             Task::Switch { on: false, .. } => "turn_off",
@@ -265,6 +278,9 @@ impl Task {
             (Task::Install { .. }, Task::Install { .. })
             | (Task::Update { .. }, Task::Update { .. })
             | (Task::Remove { .. }, Task::Remove { .. }) => self.has_plugin_of(other),
+            (Task::Move { agents: a, .. }, Task::Move { agents: b, .. }) => {
+                a == b && self.has_plugin_of(other)
+            }
             (Task::Switch { agent: a, .. }, Task::Switch { agent: b, .. })
             | (Task::Settle { agent: a, .. }, Task::Settle { agent: b, .. }) => {
                 a == b && self.has_plugin_of(other)
@@ -287,6 +303,7 @@ impl Task {
             Task::Refresh(id) => Some(id),
             Task::Install { marketplace, .. }
             | Task::Update { marketplace, .. }
+            | Task::Move { marketplace, .. }
             | Task::Settle { marketplace, .. }
             | Task::Switch { marketplace, .. }
             | Task::Remove { marketplace, .. } => Some(marketplace),
@@ -298,6 +315,7 @@ impl Task {
             Task::Add(_) | Task::Refresh(_) | Task::GoOn => None,
             Task::Install { plugin, .. }
             | Task::Update { plugin, .. }
+            | Task::Move { plugin, .. }
             | Task::Settle { plugin, .. }
             | Task::Switch { plugin, .. }
             | Task::Remove { plugin, .. } => Some(plugin),
@@ -316,6 +334,7 @@ impl Task {
         match self {
             Task::GoOn => true,
             Task::Update { plugin: of, .. }
+            | Task::Move { plugin: of, .. }
             | Task::Settle { plugin: of, .. }
             | Task::Switch { plugin: of, .. }
             | Task::Remove { plugin: of, .. } => same_name(of, plugin),
@@ -329,9 +348,11 @@ impl Task {
             Task::Add(_)
             | Task::Refresh(_)
             | Task::Install { is_far: true, .. }
-            | Task::Update { is_far: true, .. } => DOWNLOADING,
+            | Task::Update { is_far: true, .. }
+            | Task::Move { is_far: true, .. } => DOWNLOADING,
             Task::Install { .. } => INSTALLING,
             Task::Update { .. } | Task::Settle { .. } | Task::GoOn => UPDATING,
+            Task::Move { .. } => MOVING,
             Task::Switch { .. } => "changing",
             Task::Remove { .. } => "removing",
         }
@@ -574,6 +595,9 @@ impl Plugins {
                 marketplace: id, ..
             }
             | Task::Update {
+                marketplace: id, ..
+            }
+            | Task::Move {
                 marketplace: id, ..
             } = &task
                 && held.removing.contains(id)
@@ -875,6 +899,11 @@ impl Run {
         self.at_step(UPDATING);
     }
 
+    /// [`Run::installing`] for a move.
+    pub fn moving(&self) {
+        self.at_step(MOVING);
+    }
+
     fn at_step(&self, step: &'static str) {
         {
             let mut held = self.inner.lock();
@@ -914,6 +943,15 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
             turn.result = updates::update(&run, marketplace, plugin).await;
             return;
         }
+        Task::Move {
+            marketplace,
+            plugin,
+            agents,
+            ..
+        } => {
+            turn.result = moves::move_to_hub(&run, marketplace, plugin, agents).await;
+            return;
+        }
         Task::Settle {
             marketplace,
             plugin,
@@ -946,7 +984,7 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
                 plugin,
                 ..
             } => installed::install(&run, &marketplace, &plugin).await,
-            Task::Update { .. } | Task::Settle { .. } | Task::GoOn => Ok(()),
+            Task::Update { .. } | Task::Move { .. } | Task::Settle { .. } | Task::GoOn => Ok(()),
             Task::Switch {
                 marketplace,
                 plugin,

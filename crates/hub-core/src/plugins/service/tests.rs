@@ -2,7 +2,7 @@ use super::*;
 use crate::clock::ManualClock;
 
 #[tokio::test]
-async fn no_update_while_its_marketplace_is_removed() {
+async fn no_update_or_move_while_its_marketplace_is_removed() {
     let dir = tempfile::tempdir().unwrap();
     let plugins = Plugins::start(Settings {
         data_dir: dir.path().to_path_buf(),
@@ -23,10 +23,22 @@ async fn no_update_while_its_marketplace_is_removed() {
         plugin: "jira".into(),
         is_far: false,
     };
+    let to_move = |agents: &[&str]| Task::Move {
+        marketplace: "01M".into(),
+        plugin: "jira".into(),
+        agents: agents.iter().map(|id| id.to_string()).collect(),
+        is_far: false,
+    };
     let removing = Removing::new(&plugins.0, "01M".into());
     assert_eq!(plugins.enqueue(update()), Err(Refused::NotFound));
+    assert_eq!(plugins.enqueue(to_move(&["a"])), Err(Refused::NotFound));
     assert!(plugins.progress().jobs.is_empty());
     drop(removing);
     assert!(plugins.enqueue(update()).is_ok());
+    // Another agent is another job.
+    let first = plugins.enqueue(to_move(&["a"])).unwrap();
+    assert_ne!(plugins.enqueue(to_move(&["a", "b"])).unwrap(), first);
+    assert_eq!(plugins.enqueue(to_move(&["a"])).unwrap(), first);
+    assert!(to_move(&["a"]).settles("JIRA"));
     plugins.shutdown().await;
 }

@@ -17,6 +17,7 @@ mod installed;
 mod list;
 pub mod market;
 mod marketplaces;
+mod moves;
 mod own_copies;
 pub mod package;
 mod pending;

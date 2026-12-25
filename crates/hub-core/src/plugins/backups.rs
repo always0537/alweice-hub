@@ -9,6 +9,8 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
+use hub_agent::quota::mask;
+
 use super::package::TMP;
 use super::service::{move_folder, remove_folder};
 use crate::files::manage::place::{EntryKind, children, walk_no_follow};
@@ -58,6 +60,13 @@ pub(super) fn delete(backup: &Path) -> io::Result<()> {
     move_folder(backup, &gone)?;
     let _ = remove_folder(&gone);
     Ok(())
+}
+
+/// Before a move is written down in an agent whose list has the user's own copy: deletes the
+/// backup an earlier one could not, which would be put back in place of a newer one. An error
+/// says why it cannot be.
+pub(super) fn forget(backup: &Path) -> Result<(), String> {
+    delete(backup).map_err(|e| mask(&format!("An earlier backup can't be deleted: {e}")))
 }
 
 /// Whether both folders have the same files, by name and size.

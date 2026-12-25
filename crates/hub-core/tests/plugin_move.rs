@@ -10,13 +10,14 @@ use std::fs;
 use std::path::PathBuf;
 
 use common::live::wait_until;
-use common::machines::{browser, with_token};
+use common::machines::{browser, connect_to, with_token};
 use common::plugins::{
-    FakePlugins, Files, INSTALLED, Repo, SKILL, add, core_with_agents, ended, found,
-    install as put_in_store, jobs, list, marketplaces, names_in, own, plugins_dir, read_files,
-    refresh, row, some_files, started, store, write,
+    FakePlugins, Files, INSTALLED, NotedGit, Repo, SKILL, add, assert_error, core_with_agents,
+    core_with_agents_and, default_dir, ended, found, install as put_in_store, job, jobs, list,
+    marketplaces, names_in, own, plugins_dir, read_files, refresh, row, some_files, started, store,
+    write,
 };
-use common::{TestCore, sign_in};
+use common::{Resp, TestCore, sign_in};
 use hub_agent::plugins::{Found, Marker};
 use serde_json::{Value, json};
 
@@ -755,4 +756,614 @@ fn a_restart_keeps_the_backups() {
     assert_eq!(hub.fake.files(ONLY, "jira"), files);
     assert_eq!(hub.row(), None);
     hub.assert_backup(None);
+}
+
+const KINDS: [&str; 3] = ["claude", "codex", "agy"];
+
+/// Agents `A` to `C`, of [`KINDS`], and a marketplace `qa` that offers `jira` 3.
+struct Three {
+    c: TestCore,
+    cookie: String,
+    fake: FakePlugins,
+    ids: Vec<String>,
+    repo: Repo,
+    market: String,
+}
+
+impl Three {
+    /// Each kind of `with_own` has `jira` 1 of the user's own, and whether that is on.
+    fn new(with_own: &[(&str, bool)]) -> Three {
+        Three::with(with_own, &[], |_| {})
+    }
+
+    fn with(
+        with_own: &[(&str, bool)],
+        more: &[(&str, &str)],
+        configure: impl FnOnce(&mut TestCore),
+    ) -> Three {
+        let (c, cookie, fake, ids) = core_with_agents_and(&KINDS, configure);
+        fake.turn_on_copies("codex");
+        fake.have_one_per_name("agy");
+        let mut files = vec![
+            ("jira/skills/a/SKILL.md", SKILL),
+            ("jira/.claude-plugin/plugin.json", r#"{"version":"3.0.0"}"#),
+        ];
+        files.extend(more);
+        let repo = Repo::market(&c, "qa", &offering("qa", &["jira"]), &files);
+        let market = add(&c, &cookie, &repo.url());
+        for (kind, on) in with_own {
+            let from = (*kind != "agy").then_some("qa");
+            fake.put(kind, own("jira", from, "1.0.0", *on));
+        }
+        Three {
+            c,
+            cookie,
+            fake,
+            ids,
+            repo,
+            market,
+        }
+    }
+
+    /// Puts version 2 in the store, as if it had been installed.
+    fn install(&self) {
+        let files = [
+            ("skills/a/SKILL.md", SKILL),
+            (".claude-plugin/plugin.json", &*versioned("2.0.0")),
+        ];
+        put_in_store(&self.c, &self.market, "jira", &files);
+    }
+
+    fn post(&self, agents: &[usize]) -> Resp {
+        let ids: Vec<&String> = agents.iter().map(|at| &self.ids[*at]).collect();
+        post_move(&self.c, &self.cookie, &self.market, "jira", json!(ids))
+    }
+
+    /// Moves it in the agents; how that failed.
+    fn move_in(&self, agents: &[usize]) -> Option<Value> {
+        ended(&self.c, &self.cookie, &started(&self.post(agents)))
+    }
+
+    /// `ours 3.0.0 true` for each copy of `jira` in `kind`.
+    fn has(&self, kind: &str) -> Vec<String> {
+        let mut plugins = self.fake.plugins(kind);
+        plugins.retain(|p| p.name == "jira");
+        let text = |p: Found| {
+            let whose = if p.ours { "ours" } else { "own" };
+            format!("{whose} {} {}", p.version.unwrap_or_default(), p.enabled)
+        };
+        plugins.into_iter().map(text).collect()
+    }
+
+    fn row(&self) -> Value {
+        row(&list(&self.c, &self.cookie), "jira")
+    }
+
+    fn set_in_project(&self) {
+        let sql = "INSERT INTO project_plugins (agent_id, project_key, plugin, is_on)
+                   VALUES (?1, 'p', 'jira', 0)";
+        self.c.db().execute(sql, [&self.ids[0]]).unwrap();
+    }
+
+    fn count(&self, table: &str) -> i64 {
+        let sql = format!("SELECT count(*) FROM {table}");
+        self.c.db().query_row(&sql, [], |r| r.get(0)).unwrap()
+    }
+
+    fn backup(&self) -> PathBuf {
+        plugins_dir(&self.c, "backup")
+            .join(&self.ids[2])
+            .join("jira")
+    }
+
+    /// Whether the folder that turns it on for a project is there.
+    fn has_folder(&self) -> bool {
+        plugins_dir(&self.c, "projects/on/jira").exists()
+    }
+
+    fn changes(&self) -> Vec<String> {
+        let mut calls = self.fake.calls();
+        calls.retain(|call| !call.ends_with(" list"));
+        calls
+    }
+
+    /// Neither the store nor an agent has the Hub's, and nothing is left to do.
+    fn assert_untouched(&self) {
+        assert_eq!(names_in(&store(&self.c).join("plugins")), [""; 0]);
+        for kind in KINDS {
+            let has = self.has(kind);
+            assert!(has.iter().all(|copy| copy.starts_with("own ")), "{has:?}");
+        }
+        assert_eq!(self.count("plugin_pending"), 0);
+        assert!(names_in(&plugins_dir(&self.c, "work")).is_empty());
+    }
+}
+
+fn post_move(c: &TestCore, cookie: &str, market: &str, plugin: &str, agents: Value) -> Resp {
+    let body = json!({ "marketplace": market, "plugin": plugin, "agents": agents }).to_string();
+    browser(c, cookie, "POST", MOVE, Some(&body))
+}
+
+const MOVE: &str = "/api/plugins/move";
+
+/// `[[id, message], …]` of a job that failed in agents.
+fn failures(failed: Option<Value>) -> Value {
+    let failed = failed.unwrap();
+    assert_eq!(failed["error"]["code"], "AGENTS_FAILED", "{failed}");
+    let failures = failed["failures"].as_array().unwrap().iter();
+    failures
+        .map(|f| json!([f["agent"], f["message"]]))
+        .collect()
+}
+
+#[test]
+fn moves_to_the_hub() {
+    let mut own = vec![("claude", true), ("agy", true)];
+    for others in [vec!["own 1.0.0 true"], vec![]] {
+        if !others.is_empty() {
+            own.push(("codex", true));
+        }
+        let hub = Three::new(&own);
+        own.pop_if(|(kind, _)| *kind == "codex");
+        hub.set_in_project();
+        // The same agent twice is once.
+        assert_eq!(hub.move_in(&[2, 0, 2]), None);
+        assert_eq!(hub.has("claude"), ["ours 3.0.0 true"]);
+        assert_eq!(hub.has("agy"), ["ours 3.0.0 true"]);
+        assert_eq!(hub.has("codex"), others);
+        assert!(!hub.changes().iter().any(|call| call.starts_with("codex")));
+        let row = hub.row();
+        assert_eq!(row["installed"], true);
+        assert_eq!(row["version"], "3.0.0");
+        let left = match others.is_empty() {
+            true => Value::Null,
+            false => json!([movable(&hub.ids[1], "1.0.0", "qa")]),
+        };
+        assert_eq!(row["move"]["agents"], left);
+        assert_eq!(hub.count("project_plugins"), 0);
+        assert_eq!(hub.count("plugin_pending"), 0);
+        assert!(hub.has_folder());
+        assert!(!hub.backup().exists());
+    }
+
+    // What is off stays off, and an agent that has the Hub's too goes by that.
+    let hub = Three::new(&[("claude", true), ("codex", false)]);
+    let ours = Found {
+        version: Some("3.0.0".into()),
+        ..found("jira", true, false)
+    };
+    hub.fake.put("claude", ours);
+    assert_eq!(hub.move_in(&[0, 1]), None);
+    assert_eq!(hub.has("claude"), ["ours 3.0.0 false"]);
+    assert_eq!(hub.has("codex"), ["ours 3.0.0 false"]);
+}
+
+#[test]
+fn moves_to_the_installed_one() {
+    let hub = Three::new(&[("claude", true), ("codex", false)]);
+    hub.install();
+    hub.fake.put("agy", found("jira", true, true));
+    hub.set_in_project();
+    let packed = || fs::read(store(&hub.c).join("plugins/jira/.alweice-hub.json")).unwrap();
+    let before = packed();
+    assert_eq!(hub.row()["update"]["version"], "3.0.0");
+    assert_eq!(hub.move_in(&[0]), None);
+    assert_eq!(hub.has("claude"), ["ours 2.0.0 true"]);
+    assert_eq!(hub.has("codex"), ["own 1.0.0 false"]);
+    assert_eq!(hub.fake.plugins("agy"), [found("jira", true, true)]);
+    assert_eq!(packed(), before);
+    assert_eq!(hub.count("project_plugins"), 1);
+
+    // Its marketplace does not offer it any more.
+    hub.repo.offer(&offering("qa", &[]));
+    let job = started(&refresh(&hub.c, &hub.cookie, &hub.market));
+    assert_eq!(ended(&hub.c, &hub.cookie, &job), None);
+    assert_eq!(hub.move_in(&[1]), None);
+    assert_eq!(hub.has("codex"), ["ours 2.0.0 false"]);
+}
+
+#[test]
+fn moves_that_are_refused() {
+    let (c, cookie, fake, ids) = core_with_agents(&["claude", "codex"]);
+    let names = ["jira", "extra", "taken", "nobody"];
+    let mut files = names
+        .map(|name| (format!("{name}/skills/a/SKILL.md"), SKILL))
+        .to_vec();
+    files.push(("extra/agents/x.md".into(), "x"));
+    let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (&**path, *text)).collect();
+    let repo = Repo::market(&c, "qa", &offering("qa", &names), &files);
+    let market = add(&c, &cookie, &repo.url());
+    put_in_store(&c, "01ANOTHER", "taken", &[("skills/a/SKILL.md", SKILL)]);
+    for name in ["jira", "extra", "taken"] {
+        fake.put("claude", own(name, Some("qa"), "1.0.0", true));
+    }
+    fake.put("codex", own("jira", Some("elsewhere"), "1.0.0", true));
+
+    let all = json!(ids);
+    for (market, plugin, agents, status, code) in [
+        ("01NOSUCH", "jira", &all, 404, "NOT_FOUND"),
+        (&market, "none", &all, 404, "NOT_FOUND"),
+        (&market, "jira", &json!([]), 409, "NOTHING_TO_MOVE"),
+        (
+            &market,
+            "jira",
+            &json!(["01NOSUCH"]),
+            409,
+            "NOTHING_TO_MOVE",
+        ),
+        (&market, "jira", &json!([ids[1]]), 409, "NOTHING_TO_MOVE"),
+        (&market, "nobody", &all, 409, "NOTHING_TO_MOVE"),
+        (&market, "extra", &all, 409, "CANT_INSTALL"),
+        (&market, "taken", &all, 409, "SAME_NAME"),
+        (&market, "jira", &json!("x"), 400, "BAD_REQUEST"),
+        (&market, "jira", &json!([ids[0], 1]), 400, "BAD_REQUEST"),
+        (&market, "jira", &Value::Null, 400, "BAD_REQUEST"),
+    ] {
+        let r = post_move(&c, &cookie, market, plugin, agents.clone());
+        assert_error(&r, status, code);
+        if code == "NOTHING_TO_MOVE" {
+            let message = r.json()["error"]["message"].clone();
+            assert_eq!(message, "There is nothing to move.");
+        }
+    }
+    for body in [
+        "[]".to_string(),
+        json!({ "marketplace": market, "plugin": "jira" }).to_string(),
+        json!({ "marketplace": market, "agents": ids }).to_string(),
+        json!({ "plugin": "jira", "agents": ids }).to_string(),
+    ] {
+        let r = browser(&c, &cookie, "POST", MOVE, Some(&body));
+        assert_error(&r, 400, "BAD_REQUEST");
+    }
+    assert!(jobs(&c, &cookie).is_empty());
+    assert!(fake.calls().iter().all(|call| call.ends_with(" list")));
+}
+
+#[test]
+fn a_move_is_a_job() {
+    let hub = Three::new(&[("claude", true), ("codex", true)]);
+    let held = hub.fake.hold("claude", "install_copy");
+    let id = started(&hub.post(&[0]));
+    wait_until("claude", || hub.fake.has_waited("claude", "install_copy"));
+    assert_eq!(
+        jobs(&hub.c, &hub.cookie),
+        [json!({
+            "id": id, "kind": "move", "plugin": "jira", "marketplace": hub.market,
+            "agent": null, "url": null, "state": "running", "step": "moving",
+            "error": null, "failures": [],
+        })]
+    );
+    assert_eq!(started(&hub.post(&[0])), id);
+    // It is not left undone while the job is about to do it.
+    assert_eq!(hub.row()["agents"][0]["pending"], Value::Null);
+    assert_eq!(hub.count("plugin_pending"), 1);
+    // Another agent is another job.
+    let other = started(&hub.post(&[1]));
+    assert_ne!(other, id);
+    held.add_permits(9);
+    assert_eq!(ended(&hub.c, &hub.cookie, &other), None);
+    assert_eq!(hub.has("claude"), ["ours 3.0.0 true"]);
+    assert_eq!(hub.has("codex"), ["ours 3.0.0 true"]);
+
+    let (hub, _far, git) = far(&[]);
+    git.hold();
+    let held = hub.fake.hold("claude", "install_copy");
+    let id = started(&hub.post(&[0]));
+    let step = || job(&hub.c, &hub.cookie, &id).unwrap()["step"].clone();
+    assert_eq!(step(), "downloading");
+    git.go();
+    wait_until("claude", || hub.fake.has_waited("claude", "install_copy"));
+    assert_eq!(step(), "moving");
+    held.add_permits(9);
+    assert_eq!(ended(&hub.c, &hub.cookie, &id), None);
+    assert_eq!(hub.has("claude").len(), 1);
+    assert!(hub.has("claude")[0].starts_with("ours "));
+}
+
+/// [`Three`] with the user's own in `claude`, and `jira` in a repository of its own with these
+/// files too.
+fn far(more: &[(&str, &str)]) -> (Three, Repo, NotedGit) {
+    let mut git = None;
+    let hub = Three::with(&[("claude", true)], &[], |c| {
+        let noted = NotedGit::new(c);
+        c.git = Some(noted.path.clone());
+        git = Some(noted);
+    });
+    let mut files = vec![("skills/a/SKILL.md", SKILL)];
+    files.extend(more);
+    let far = Repo::new(&hub.c, "far", &files);
+    let mut offered = offering("qa", &["jira"]);
+    offered["plugins"][0]["source"] = json!({ "source": "url", "url": far.url() });
+    hub.repo.offer(&offered);
+    let job = started(&refresh(&hub.c, &hub.cookie, &hub.market));
+    assert_eq!(ended(&hub.c, &hub.cookie, &job), None);
+    assert_eq!(hub.row()["move"]["unchecked"], true);
+    (hub, far, git.unwrap())
+}
+
+#[test]
+fn looks_again_before_moving() {
+    let mut git = None;
+    let hub = Three::with(
+        &[("claude", true), ("codex", true), ("agy", true)],
+        &[],
+        |c| {
+            let noted = NotedGit::new(c);
+            c.git = Some(noted.path.clone());
+            git = Some(noted);
+        },
+    );
+    let git = git.unwrap();
+    git.hold();
+    started(&refresh(&hub.c, &hub.cookie, &hub.market));
+    let id = started(&hub.post(&[0, 1, 2]));
+    assert_eq!(job(&hub.c, &hub.cookie, &id).unwrap()["state"], "waiting");
+    hub.fake.take("claude", "jira");
+    hub.fake.take("agy", "jira");
+    let other_hub = Found {
+        from_other_hub: true,
+        ..own("jira", None, "1.0.0", true)
+    };
+    hub.fake.put("agy", other_hub.clone());
+    git.go();
+    let expected = json!([
+        [hub.ids[0], "Your own copy is not installed any more."],
+        [hub.ids[2], "Installed by another Alweice Hub."],
+    ]);
+    let mut failed = failures(ended(&hub.c, &hub.cookie, &id));
+    failed
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|f| f.to_string());
+    assert_eq!(failed, expected);
+    assert_eq!(hub.has("claude"), [""; 0]);
+    assert_eq!(hub.has("codex"), ["ours 3.0.0 true"]);
+    assert_eq!(hub.fake.plugins("agy"), [other_hub]);
+
+    // An agent listed though it could not be moved, and one that cannot be read.
+    let hub = Three::new(&[("codex", true)]);
+    hub.fake
+        .put("claude", own("jira", Some("elsewhere"), "1.0.0", true));
+    hub.fake.fail("agy", "list", "agy cannot be read");
+    let mut failed = failures(hub.move_in(&[0, 1, 2]));
+    failed
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|f| f.to_string());
+    let expected = json!([
+        [hub.ids[0], "Installed from elsewhere."],
+        [hub.ids[2], "agy cannot be read"],
+    ]);
+    assert_eq!(failed, expected);
+    assert_eq!(hub.has("codex"), ["ours 3.0.0 true"]);
+}
+
+#[test]
+fn a_move_that_ends_early() {
+    let code = |failed: Option<Value>| failed.unwrap()["error"]["code"].clone();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let (hub, _far, _git) = far(&[("agents/x.md", "x")]);
+            assert_eq!(code(hub.move_in(&[0])), "CANT_INSTALL");
+            hub.assert_untouched();
+        });
+        s.spawn(|| {
+            let (hub, far, _git) = far(&[]);
+            fs::rename(&far.dir, hub.c.dir.path().join("away")).unwrap();
+            assert_eq!(code(hub.move_in(&[0])), "DOWNLOAD_FAILED");
+            hub.assert_untouched();
+        });
+        s.spawn(|| {
+            let (hub, _far, _git) = far(&[(".mcp.json", MCP)]);
+            hub.fake.cannot_use("claude", "odd");
+            let why = "This agent can't use this plugin's MCP server.";
+            let failed = failures(hub.move_in(&[0]));
+            assert_eq!(failed, json!([[hub.ids[0], why]]));
+            hub.assert_untouched();
+            assert!(hub.changes().is_empty());
+        });
+    });
+}
+
+#[test]
+fn nothing_moved_leaves_nothing() {
+    let hub = Three::new(&[("codex", true), ("agy", true)]);
+    for kind in ["codex", "agy"] {
+        hub.fake.fail(kind, "install_copy", "it said no");
+    }
+    assert_eq!(failures(hub.move_in(&[1, 2])).as_array().unwrap().len(), 2);
+    assert_eq!(hub.row()["installed"], false);
+    assert!(!hub.has_folder());
+    assert!(!hub.backup().exists());
+    hub.assert_untouched();
+
+    // It was installed before.
+    hub.install();
+    hub.set_in_project();
+    failures(hub.move_in(&[1, 2]));
+    assert_eq!(hub.row()["installed"], true);
+    assert!(hub.has_folder());
+    assert_eq!(hub.count("project_plugins"), 1);
+    assert_eq!(hub.has("codex"), ["own 1.0.0 true"]);
+
+    // Something is still to be done: it can only be tried again while it is installed.
+    let hub = Three::new(&[("agy", true)]);
+    hub.fake.break_own("agy", None);
+    hub.fake.fail("agy", "install_copy", "it said no");
+    hub.fake.fail("agy", "put_back", "nor this");
+    failures(hub.move_in(&[2]));
+    assert_eq!(hub.row()["installed"], true);
+    assert_eq!(hub.count("plugin_pending"), 1);
+    assert_eq!(read_files(&hub.backup()), some_files());
+}
+
+#[test]
+fn one_agent_does_not_stop_the_rest() {
+    let everywhere = [("claude", true), ("codex", true), ("agy", true)];
+    let hub = Three::new(&everywhere);
+    hub.fake
+        .fail_times("codex", "install_copy", "codex said no", 1);
+    assert_eq!(hub.move_in(&[0, 1, 2]), None);
+    for kind in KINDS {
+        assert_eq!(hub.has(kind), ["ours 3.0.0 true"], "{kind}");
+    }
+
+    let hub = Three::new(&everywhere);
+    hub.fake.fail_times(
+        "codex",
+        "install_copy",
+        "codex said no to me@example.com",
+        2,
+    );
+    let failed = hub.move_in(&[0, 1, 2]);
+    let message = &failed.as_ref().unwrap()["error"]["message"];
+    assert_eq!(message, "Couldn't change B");
+    let why = json!([[hub.ids[1], "codex said no to [email]"]]);
+    assert_eq!(failures(failed), why);
+    assert_eq!(hub.has("claude"), ["ours 3.0.0 true"]);
+    assert_eq!(hub.has("codex"), ["own 1.0.0 true"]);
+    assert_eq!(hub.has("agy"), ["ours 3.0.0 true"]);
+    assert_eq!(hub.count("plugin_pending"), 0);
+
+    let hub = Three::new(&everywhere);
+    hub.fake.break_own("agy", None);
+    hub.fake.fail_times("agy", "install_copy", "agy said no", 1);
+    hub.fake.fail_times("agy", "put_back", "nor this", 1);
+    let why = json!([[hub.ids[2], "Your own copy was put back."]]);
+    assert_eq!(failures(hub.move_in(&[0, 1, 2])), why);
+    let mut of_agy = hub.changes();
+    of_agy.retain(|call| call.starts_with("agy ") && !call.contains("convert"));
+    assert_eq!(
+        of_agy,
+        [
+            "agy back_up jira",
+            "agy install_copy jira",
+            "agy put_back jira",
+            "agy put_back jira"
+        ]
+    );
+    assert_eq!(hub.has("agy"), ["own 1.0.0 true"]);
+    assert_eq!(hub.fake.files("agy", "jira"), some_files());
+    assert_eq!(hub.has("claude"), ["ours 3.0.0 true"]);
+    assert_eq!(hub.count("plugin_pending"), 0);
+    assert!(!hub.backup().exists());
+}
+
+#[test]
+fn an_update_left_undone_becomes_a_move() {
+    let hub = Three::new(&[("codex", true)]);
+    hub.install();
+    hub.fake.put("codex", found("jira", true, true));
+    // It was to be off, which the agent does not show yet.
+    let sql = "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
+               VALUES (?1, 'jira', 0, NULL, 1, 'codex said no')";
+    hub.c.db().execute(sql, [&hub.ids[1]]).unwrap();
+    assert_eq!(hub.move_in(&[1]), None);
+    assert_eq!(hub.has("codex"), ["ours 2.0.0 false"]);
+    assert_eq!(hub.count("plugin_pending"), 0);
+    assert_eq!(
+        hub.changes(),
+        [
+            "codex install_copy jira",
+            "codex set_on jira false",
+            "codex remove_own jira qa"
+        ]
+    );
+}
+
+#[test]
+fn an_earlier_backup_is_not_put_back() {
+    let hub = Three::new(&[("agy", true)]);
+    let old = [("plugin.json".to_string(), "old".to_string())].into();
+    let put_old = |old: &Files| {
+        for (rel, text) in old {
+            write(&hub.backup(), rel, text);
+        }
+    };
+    put_old(&old);
+    hub.fake.break_own("agy", None);
+    hub.fake.fail("agy", "install_copy", "agy said no");
+    failures(hub.move_in(&[2]));
+    assert_eq!(hub.fake.files("agy", "jira"), some_files());
+    assert_eq!(hub.has("agy"), ["own 1.0.0 true"]);
+    assert!(!hub.backup().exists());
+    hub.fake.mend("agy", "install_copy");
+
+    // Only Windows keeps a folder with an open file in it from being moved.
+    if cfg!(windows) {
+        put_old(&old);
+        let open = fs::File::open(hub.backup().join("plugin.json")).unwrap();
+        let before = hub.changes().len();
+        let failed = failures(hub.move_in(&[2]));
+        let why = failed[0][1].as_str().unwrap();
+        assert!(
+            why.starts_with("An earlier backup can't be deleted: "),
+            "{why}"
+        );
+        assert_eq!(hub.changes().len(), before);
+        assert_eq!(read_files(&hub.backup()), old);
+        hub.assert_untouched();
+        drop(open);
+    }
+    assert_eq!(hub.move_in(&[2]), None);
+    assert_eq!(hub.has("agy"), ["ours 3.0.0 true"]);
+}
+
+#[test]
+fn removing_gives_the_own_copy_back() {
+    let hub = Three::new(&[("agy", true)]);
+    hub.fake.break_own("agy", None);
+    hub.fake.fail("agy", "install_copy", "agy said no");
+    hub.fake.fail("agy", "put_back", "nor this");
+    failures(hub.move_in(&[2]));
+    let uninstall = || {
+        let path = format!("{INSTALLED}/jira");
+        let r = browser(&hub.c, &hub.cookie, "DELETE", &path, None);
+        ended(&hub.c, &hub.cookie, &started(&r))
+    };
+    assert_eq!(failures(uninstall()), json!([[hub.ids[2], "nor this"]]));
+    assert_eq!(hub.count("plugin_pending"), 1);
+    assert_eq!(read_files(&hub.backup()), some_files());
+    assert_eq!(hub.row()["installed"], true);
+
+    // The agent's folder is gone: there is nowhere to put it.
+    let folder = default_dir(&hub.c, "agy");
+    fs::remove_dir_all(&folder).unwrap();
+    let why = json!([[hub.ids[2], "Your own copy can't be put back."]]);
+    assert_eq!(failures(uninstall()), why);
+    assert_eq!(hub.count("plugin_pending"), 1);
+    assert_eq!(read_files(&hub.backup()), some_files());
+    fs::create_dir_all(&folder).unwrap();
+
+    hub.fake.mend("agy", "put_back");
+    let before = hub.fake.calls().len();
+    assert_eq!(uninstall(), None);
+    let calls = hub.fake.calls().split_off(before);
+    let of_agy: Vec<&String> = calls.iter().filter(|c| c.starts_with("agy")).collect();
+    assert_eq!(of_agy, ["agy list", "agy put_back jira", "agy list"]);
+    assert_eq!(hub.has("agy"), ["own 1.0.0 true"]);
+    assert_eq!(hub.fake.files("agy", "jira"), some_files());
+    assert!(!hub.backup().exists());
+    assert!(!hub.has_folder());
+    hub.assert_untouched();
+}
+
+#[test]
+fn on_another_machine() {
+    let there = Three::new(&[("claude", true)]);
+    let here = Three::new(&[("claude", true)]);
+    connect_to(&here.c, "m1", &there.c);
+    let calls = here.fake.calls();
+    let body = json!({ "marketplace": there.market, "plugin": "jira", "agents": [there.ids[0]] });
+    let body = body.to_string();
+    let path = "/api/machines/m1/api/plugins/move";
+    let r = with_token(&here.c, "POST", path, Some(&body));
+    assert_error(&r, 403, "BROWSER_ONLY");
+    assert!(jobs(&there.c, &there.cookie).is_empty());
+    let r = browser(&here.c, &here.cookie, "POST", path, Some(&body));
+    assert_eq!(ended(&there.c, &there.cookie, &started(&r)), None);
+    assert_eq!(there.has("claude"), ["ours 3.0.0 true"]);
+    assert_eq!(here.has("claude"), ["own 1.0.0 true"]);
+    assert_eq!(here.fake.calls(), calls);
+    here.assert_untouched();
 }

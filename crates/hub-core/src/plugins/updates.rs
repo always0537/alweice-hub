@@ -14,9 +14,9 @@ use super::agents::{Asked, ask_agents};
 use super::inspect::Found;
 use super::installed::{
     Ready, Wanted, as_it_is_now, because, check_of, download, failure, find_entry, installed_from,
-    origin, rebuild_index, wanted,
+    installed_here, origin, rebuild_index, wanted,
 };
-use super::list::{self, Checked, Content, content_of, in_store};
+use super::list::{self, Checked, Content, content_of};
 use super::market::{Entry, Source};
 use super::marketplaces::Row;
 use super::package::{self, Installed, NotReplaced};
@@ -267,7 +267,7 @@ async fn pack_newer(
         let (from, name) = (marketplace.to_string(), plugin.to_string());
         let found = inner.blocking(move || {
             let _shelf = shelf;
-            let own = own(&reader, &from, &name)?;
+            let own = installed_here(&reader, &from, &name)?;
             match newer(&reader, &own).map_err(|e| reader.internal(e))? {
                 Newer::Nothing => Ok(None),
                 Newer::CantInstall => Err(ApiError::cant_install_plugin().into()),
@@ -298,14 +298,6 @@ async fn pack_newer(
     }
 }
 
-/// The installed `plugin` of the marketplace with the id `marketplace`. Blocks.
-fn own(inner: &Inner, marketplace: &str, plugin: &str) -> Result<Installed, Failure> {
-    in_store(&package::installed(&inner.store()), plugin)
-        .filter(|own| own.marker.marketplace == marketplace)
-        .cloned()
-        .ok_or_else(|| because(&format!("{plugin} is not installed any more.")))
-}
-
 /// Writes down what each of the agents `asked` is to become, and replaces `plugin` in the store.
 /// `false` when it has to be prepared again. After an error everything is as it was. Blocks, with
 /// the shelf held for writing: all of it is done, or nothing, also when the job is dropped.
@@ -320,7 +312,7 @@ fn replace(
     let Some(ready) = as_it_is_now(inner, ready)? else {
         return Ok(false);
     };
-    let own = own(inner, &ready.row.id, plugin)?;
+    let own = installed_here(inner, &ready.row.id, plugin)?;
     let Ready {
         row,
         entry,

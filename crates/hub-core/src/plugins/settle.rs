@@ -84,19 +84,12 @@ async fn write_again(inner: &Arc<Inner>, before: &Pending) -> Result<(), String>
         ..before.clone()
     };
     if from.is_empty() {
-        forget_backup(inner, agent, name).await?;
+        let backup = inner.backups().of(agent, name);
+        let forgotten = inner.blocking(move || backups::forget(&backup)).await;
+        forgotten.map_err(|e| e.message)??;
     }
     let db = &inner.settings.db;
     db.call(move |c| pending::add_move(c, &row)).await
-}
-
-/// Before the row of a move is written, in an agent whose list has the user's own copy: deletes
-/// what an earlier move could not. It could be put back in place of a newer one.
-pub(super) async fn forget_backup(inner: &Inner, agent: &str, name: &str) -> Result<(), String> {
-    let backup = inner.backups().of(agent, name);
-    let deleted = inner.blocking(move || backups::delete(&backup)).await;
-    let deleted = deleted.map_err(|e| e.message)?;
-    deleted.map_err(|e| mask(&format!("An earlier backup can't be deleted: {e}")))
 }
 
 /// Brings `plugin` in the agent with the id `agent` to what its row says, within
@@ -163,8 +156,8 @@ impl From<String> for Stuck {
     }
 }
 
-/// The agent with the id `id`, with its plugins.
-async fn ask_one(inner: &Arc<Inner>, id: &str) -> Result<Asked, String> {
+/// The agent with the id `id`, with its plugins; an error says why nobody can tell them.
+pub(super) async fn ask_one(inner: &Arc<Inner>, id: &str) -> Result<Asked, String> {
     let asked = ask_agents(inner, Some(id)).await;
     let asked = asked.map_err(|e| inner.internal(e).message)?.pop();
     let agent = asked.ok_or("This agent can't be found.")?;

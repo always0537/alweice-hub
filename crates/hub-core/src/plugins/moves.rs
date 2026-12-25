@@ -1,0 +1,375 @@
+//! Moving a plugin users installed in their agents themselves to the Hub (PRD-55): the store
+//! gets it when it does not have it yet, and then the Hub's copy takes the place of the user's
+//! own in each of the agents asked for, on or off as it was. No other agent gets it.
+//!
+//! As for an update, what each agent is to become is written down before the first one is
+//! changed, and [`super::settle`] does it.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use hub_agent::quota::mask;
+use rusqlite::Connection;
+use serde_json::Value;
+
+use super::agents::{Asked, ask_agents};
+use super::backups;
+use super::installed::{
+    Ready, as_it_is_now, because, check_of, failure, find_entry, installed_here, not_offered,
+    pack_with_folders, prepare, rebuild_index, take_out,
+};
+use super::list::{Install, content_of, in_store, installable};
+use super::market::Source;
+use super::marketplaces;
+use super::own_copies::{Blocked, OwnCopy, Target, own_copy};
+use super::package;
+use super::pending::{self, Pending};
+use super::projects;
+use super::service::{AgentFailure, Failure, Inner, Plugins, Refused, Run, Task, in_time};
+use super::settle::{OTHER_HUB, settle_each};
+use crate::error::ApiError;
+
+const NOT_THERE: &str = "Your own copy is not installed any more.";
+const NO_AGENT: &str = "This agent is not in the Hub any more.";
+
+/// The plugin a request is about.
+struct Offer {
+    name: String,
+    /// The name of its marketplace.
+    from: String,
+    /// `None` when nobody knows its servers yet.
+    mcp: Option<BTreeMap<String, Value>>,
+    is_far: bool,
+    /// Why the Hub cannot have it.
+    refused: Option<Refused>,
+}
+
+impl Plugins {
+    /// Starts moving `plugin` of the marketplace with the id `marketplace` to the Hub in those of
+    /// `agents` (their ids) that have a copy of the user's own; the id of the job. Poll this on
+    /// a Tokio worker: it runs the agents' CLIs.
+    pub(crate) async fn move_to_hub(
+        &self,
+        marketplace: String,
+        plugin: String,
+        mut agents: Vec<String>,
+    ) -> Result<String, Refused> {
+        let shelf = self.0.read_shelf().await;
+        let (inner, id) = (self.0.clone(), marketplace.clone());
+        let offer = tokio::task::spawn_blocking(move || {
+            let _shelf = shelf;
+            offer(&inner, &id, &plugin)
+        });
+        let offer = offer.await.map_err(|e| Refused::Internal(e.to_string()))?;
+        let offer = offer.map_err(Refused::Internal)?.ok_or(Refused::NotFound)?;
+
+        agents.sort();
+        agents.dedup();
+        let task = Task::Move {
+            marketplace,
+            plugin: offer.name.clone(),
+            agents: agents.clone(),
+            is_far: offer.is_far,
+        };
+        // Once it has begun there is less to move, but the job goes on.
+        if let Some(job) = self.unfinished(&task) {
+            return Ok(job);
+        }
+        if let Some(refused) = offer.refused {
+            return Err(refused);
+        }
+        let target = Target {
+            name: &offer.name,
+            from: &offer.from,
+            mcp: offer.mcp.as_ref(),
+        };
+        let asked = ask_agents(&self.0, None).await;
+        let asked = asked.map_err(Refused::Internal)?;
+        if !agents.iter().any(|id| movable(&asked, id, &target).is_ok()) {
+            return Err(Refused::NothingToMove);
+        }
+        self.enqueue(task)
+    }
+}
+
+/// `None` when there is no such marketplace, or it has no such plugin. Blocks, with the shelf
+/// held.
+fn offer(inner: &Inner, marketplace: &str, plugin: &str) -> Result<Option<Offer>, String> {
+    let Some(from) = name_of(inner, marketplace)? else {
+        return Ok(None);
+    };
+    let installed = package::installed(&inner.store());
+    let there = in_store(&installed, plugin);
+    if let Some(own) = there.filter(|there| there.marker.marketplace == marketplace) {
+        return Ok(Some(Offer {
+            name: own.marker.plugin.clone(),
+            from,
+            mcp: Some(own.mcp.clone()),
+            is_far: false,
+            refused: None,
+        }));
+    }
+    let Some((row, entry)) = find_entry(inner, marketplace, plugin)? else {
+        return Ok(None);
+    };
+    let check = check_of(inner, &row, &entry)?;
+    let content = content_of(inner, &row, &entry, check.as_ref());
+    let refused = match installable(&content, there.is_some()) {
+        // What cannot be known before it is downloaded is for the job to say.
+        Install::Yes | Install::Unchecked => None,
+        Install::SameName => Some(Refused::SameName),
+        _ => Some(Refused::CantInstall),
+    };
+    Ok(Some(Offer {
+        name: entry.name,
+        from,
+        mcp: content.ok().map(|content| content.mcp),
+        is_far: matches!(entry.source, Source::Git { .. }),
+        refused,
+    }))
+}
+
+/// The name of the marketplace with the id `id`. Blocks.
+fn name_of(inner: &Inner, id: &str) -> Result<Option<String>, String> {
+    let rows = inner.settings.db.call_blocking(|c| marketplaces::rows(c))?;
+    let row = rows.into_iter().find(|row| row.id == id);
+    Ok(row.map(|row| row.name))
+}
+
+/// The agent with the id `id` among `asked`, with the user's own copy that is to be moved there;
+/// or why there is none.
+fn movable<'a>(
+    asked: &'a [Asked],
+    id: &str,
+    target: &Target,
+) -> Result<(&'a Asked, OwnCopy<'a>), AgentFailure> {
+    let Some(agent) = asked.iter().find(|agent| agent.view.id == id) else {
+        return Err(AgentFailure {
+            agent: id.to_string(),
+            name: id.to_string(),
+            message: NO_AGENT.to_string(),
+        });
+    };
+    let why = match own_copy(agent, target) {
+        _ if agent.driver.is_none() => agent.view.reason.clone().unwrap_or_default(),
+        _ if agent.view.error.is_some() => agent.view.error.clone().unwrap_or_default(),
+        None => NOT_THERE.to_string(),
+        Some(own) => match own.blocked {
+            None => return Ok((agent, own)),
+            Some(Blocked::OtherHub) => OTHER_HUB.to_string(),
+            Some(Blocked::OtherSource) => match &own.found.marketplace {
+                Some(from) => mask(&format!("Installed from {from}.")),
+                // By its name alone it is another plugin.
+                None => mask(&format!("Installed as {}.", own.found.name)),
+            },
+            Some(Blocked::CantUse) => ApiError::agent_cant_use_plugin().message,
+        },
+    };
+    Err(failure(agent, why))
+}
+
+/// What is left to do once everything is written down.
+#[derive(Default)]
+struct Begun {
+    /// The ids of the agents to settle.
+    agents: Vec<String>,
+    /// The agents that are left out.
+    failures: Vec<AgentFailure>,
+    /// Whether this job put the plugin in the store.
+    is_new: bool,
+}
+
+/// The job that moves `plugin` of the marketplace with the id `marketplace` in the agents with
+/// the ids `wanted`. Only getting it into the store has the time limit of a job: each agent has
+/// one of its own.
+pub(super) async fn move_to_hub(
+    run: &Run,
+    marketplace: &str,
+    plugin: &str,
+    wanted: &[String],
+) -> Result<(), Failure> {
+    let inner = &run.inner;
+    let begun: Arc<Mutex<Begun>> = Arc::default();
+    let beginning = begin(run, marketplace, plugin, wanted, &begun);
+    in_time(inner, &run.work, &run.changed, beginning).await?;
+    let Begun {
+        agents,
+        mut failures,
+        is_new,
+    } = std::mem::take(&mut *begun.lock().unwrap_or_else(|p| p.into_inner()));
+    rebuild_index(inner).await?;
+    let failed = settle_each(inner, &agents, plugin).await;
+    let is_none_moved = failed.len() == agents.len();
+    failures.extend(failed);
+    if is_new && is_none_moved {
+        take_out_again(inner, plugin).await;
+    }
+    Failure::in_agents(failures)
+}
+
+/// Prepares the plugin when the store does not have it, and writes everything down.
+async fn begin(
+    run: &Run,
+    marketplace: &str,
+    plugin: &str,
+    wanted: &[String],
+    begun: &Arc<Mutex<Begun>>,
+) -> Result<(), Failure> {
+    let inner = &run.inner;
+    loop {
+        let ready = prepare(run, marketplace, plugin).await?;
+        run.moving();
+        let asked = ask_agents(inner, None).await;
+        let asked = asked.map_err(|e| inner.internal(e))?;
+        let shelf = inner.write_shelf().await;
+        let writer = inner.clone();
+        let (marketplace, plugin) = (marketplace.to_string(), plugin.to_string());
+        let (wanted, begun, changed) = (wanted.to_vec(), begun.clone(), run.changed.clone());
+        let written = inner.blocking(move || {
+            let _shelf = shelf;
+            let to_move = ToMove {
+                marketplace: &marketplace,
+                plugin: &plugin,
+                wanted: &wanted,
+                asked: &asked,
+            };
+            write_down(&writer, &to_move, ready, &begun, &changed)
+        });
+        if written.await?? {
+            return Ok(());
+        }
+    }
+}
+
+struct ToMove<'a> {
+    marketplace: &'a str,
+    plugin: &'a str,
+    wanted: &'a [String],
+    asked: &'a [Asked],
+}
+
+/// Packs the plugin, unless it is installed (`ready` is `None`), and writes down what each agent
+/// is to become. `false` when it has to be prepared again. After an error everything is as it
+/// was. Blocks, with the shelf held for writing: all of it is done, or nothing, also when the
+/// job is dropped.
+fn write_down(
+    inner: &Inner,
+    to_move: &ToMove,
+    ready: Option<Ready>,
+    begun: &Mutex<Begun>,
+    changed: &AtomicBool,
+) -> Result<bool, Failure> {
+    let ready = match ready {
+        Some(ready) => match as_it_is_now(inner, ready)? {
+            Some(ready) => Some(ready),
+            None => return Ok(false),
+        },
+        None => None,
+    };
+    let (name, from, mcp) = match &ready {
+        Some(ready) => {
+            let (name, from) = (ready.entry.name.clone(), ready.row.name.clone());
+            (name, from, ready.found.mcp.clone())
+        }
+        None => {
+            let own = installed_here(inner, to_move.marketplace, to_move.plugin)?;
+            let from = name_of(inner, to_move.marketplace).map_err(|e| inner.internal(e))?;
+            let from = from.ok_or_else(|| not_offered(to_move.plugin))?;
+            (own.marker.plugin, from, own.mcp)
+        }
+    };
+    let target = Target {
+        name: &name,
+        from: &from,
+        mcp: Some(&mcp),
+    };
+    let db = &inner.settings.db;
+    let left = db.call_blocking(|c| pending::of_plugin(c, &name));
+    let left = left.map_err(|e| inner.internal(e))?;
+    let mut failures = Vec::new();
+    let mut rows = Vec::new();
+    for id in to_move.wanted {
+        let row = movable(to_move.asked, id, &target).and_then(|(agent, own)| {
+            let row = to_write(agent, &own, &name);
+            let is_going_on = |row: &Pending| row.agent == *id && row.own.is_some();
+            // The backup of a move that goes on is still needed.
+            if row.own.as_deref() == Some("") && !left.iter().any(is_going_on) {
+                let backup = inner.backups().of(id, &name);
+                backups::forget(&backup).map_err(|why| failure(agent, why))?;
+            }
+            Ok(row)
+        });
+        match row {
+            Ok(row) => rows.push(row),
+            Err(failed) => failures.push(failed),
+        }
+    }
+    if rows.is_empty() {
+        return Failure::in_agents(failures).map(|()| true);
+    }
+
+    let is_new = ready.is_some();
+    if let Some(ready) = ready {
+        // What an earlier plugin of this name left: every project starts with the default.
+        db.call_blocking(|c| projects::forget(c, &name))
+            .map_err(|e| inner.internal(e))?;
+        pack_with_folders(inner, ready).map_err(|why| because(&why))?;
+    }
+    let written = db.call_blocking(|c| write_rows(c, &rows));
+    if let Err(e) = written {
+        if is_new && let Err(e) = take_out(inner, &name) {
+            inner.internal(e);
+        }
+        return Err(inner.internal(e));
+    }
+    *begun.lock().unwrap_or_else(|p| p.into_inner()) = Begun {
+        agents: rows.into_iter().map(|row| row.agent).collect(),
+        failures,
+        is_new,
+    };
+    changed.store(true, Ordering::SeqCst);
+    Ok(true)
+}
+
+fn write_rows(c: &mut Connection, rows: &[Pending]) -> rusqlite::Result<()> {
+    let tx = c.transaction()?;
+    for row in rows {
+        pending::add_move(&tx, row)?;
+    }
+    tx.commit()
+}
+
+/// What `agent` is to become, with the Hub's plugin `name` in the place of `own`.
+fn to_write(agent: &Asked, own: &OwnCopy, name: &str) -> Pending {
+    let driver = agent.driver.as_ref();
+    let is_by_name = driver.is_some_and(|driver| driver.get().one_per_name());
+    let from = own.found.marketplace.clone().filter(|_| !is_by_name);
+    Pending {
+        agent: agent.view.id.clone(),
+        plugin: name.to_string(),
+        is_on: own.ours.unwrap_or(own.found).enabled,
+        own: Some(from.unwrap_or_default()),
+        had_ours: own.ours.is_some(),
+        error: None,
+    }
+}
+
+/// After no agent took the plugin this job installed: it is not installed again, unless there is
+/// still something to do for it.
+async fn take_out_again(inner: &Arc<Inner>, plugin: &str) {
+    let shelf = inner.write_shelf().await;
+    let (remover, name) = (inner.clone(), plugin.to_string());
+    let removed = inner.blocking(move || {
+        let _shelf = shelf;
+        let db = &remover.settings.db;
+        let left = db.call_blocking(|c| pending::of_plugin(c, &name))?;
+        match left.is_empty() {
+            true => take_out(&remover, &name),
+            false => Ok(()),
+        }
+    });
+    if let Ok(Err(e)) = removed.await {
+        inner.internal(e);
+    }
+}

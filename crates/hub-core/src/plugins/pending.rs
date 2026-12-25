@@ -68,12 +68,12 @@ pub(super) fn add(c: &Connection, new: &Pending) -> rusqlite::Result<()> {
 }
 
 /// [`add`] for the user's own copy that is to go. An update that was not finished becomes this,
-/// on or off as it was to be; one that is there for a move stays as it is.
+/// on or off as it was to be; one that is there for the same move stays as it is.
 pub(super) fn add_move(c: &Connection, new: &Pending) -> rusqlite::Result<()> {
     add(c, new)?;
     c.execute(
         "UPDATE plugin_pending SET own = ?3, had_ours = ?4, error = NULL
-         WHERE agent_id = ?1 AND plugin = ?2 AND own IS NULL",
+         WHERE agent_id = ?1 AND plugin = ?2 AND own IS NOT ?3",
         params![new.agent, new.plugin, new.own, new.had_ours],
     )?;
     Ok(())
