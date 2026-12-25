@@ -8,6 +8,7 @@ use super::*;
 use crate::adapters::plugins::testing::{
     HUB_ID, MARKET, Rig, assert_same_folder, check_limits, fixture, runs,
 };
+use crate::adapters::testing::tree;
 use crate::plugins::MARKER_FILE;
 
 const LIST: &str = "plugin list --json";
@@ -413,4 +414,202 @@ async fn without_the_cli() {
     });
     assert_eq!(rig.turn_on(true).await, hint);
     assert_eq!(rig.list().await.map(|_| ()), hint);
+}
+
+fn write(path: &Path, content: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+}
+
+fn json_in(path: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn converts_a_packed_plugin() {
+    let root = tempfile::tempdir().unwrap();
+    let (dir, final_dir) = (root.path().join("tmp"), root.path().join("conv"));
+    let manifest = json!({
+        "name": "conv", "version": "1.2.3", "description": "Conversion sample",
+        "author": {"name": "QA"},
+    });
+    let mcp = json!({"mcpServers": {
+        "pkg": {
+            "command": "npx",
+            "args": ["-y", "some-server", "--root", "${CLAUDE_PLUGIN_ROOT}/data"],
+            "env": {"A": "b", "HOME_DIR": "${CLAUDE_PLUGIN_ROOT}/home", "type": "kept"},
+        },
+        "typed": {"type": "stdio", "command": "uvx", "args": ["x"]},
+        "web": {"type": "http", "url": "https://example.com/mcp"},
+        "web2": {"url": "https://example.com/mcp2"},
+    }});
+    write(
+        &dir.join(".claude-plugin/plugin.json"),
+        &manifest.to_string(),
+    );
+    write(&dir.join(".mcp.json"), &mcp.to_string());
+    write(&dir.join(MARKER_FILE), "{}");
+    write(&dir.join("README.md"), "# conv");
+    write(&dir.join("data/a.txt"), "a");
+    write(
+        &dir.join("skills/s/SKILL.md"),
+        "Read ${CLAUDE_PLUGIN_ROOT}/data/a.txt",
+    );
+    let before = tree(&dir);
+
+    Agy.plugins().convert(&dir, &final_dir).unwrap();
+
+    assert_eq!(
+        json_in(&dir.join("plugin.json")),
+        json!({"description": "Conversion sample", "name": "conv", "version": "1.2.3"})
+    );
+    let at = |rest: &str| format!("{}{rest}", final_dir.display());
+    assert_eq!(
+        json_in(&dir.join("mcp_config.json")),
+        json!({"mcpServers": {
+            "pkg": {
+                "command": "npx",
+                "args": ["-y", "some-server", "--root", at("/data")],
+                "env": {"A": "b", "HOME_DIR": at("/home"), "type": "kept"},
+            },
+            "typed": {"command": "uvx", "args": ["x"]},
+            "web": {"serverUrl": "https://example.com/mcp"},
+            "web2": {"serverUrl": "https://example.com/mcp2"},
+        }})
+    );
+    let mut after = tree(&dir);
+    for made in ["plugin.json", "mcp_config.json"] {
+        after.remove(&dir.join(made)).unwrap();
+    }
+    assert_eq!(after, before);
+}
+
+#[test]
+fn converts_what_is_there() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    write(
+        &dir.join(".claude-plugin/plugin.json"),
+        r#"{"name": "conv", "version": "1.2.3"}"#,
+    );
+    Agy.plugins().convert(dir, dir).unwrap();
+    assert_eq!(
+        json_in(&dir.join("plugin.json")),
+        json!({"name": "conv", "version": "1.2.3"})
+    );
+    assert!(!dir.join("mcp_config.json").exists());
+}
+
+#[test]
+fn a_plugin_that_cannot_be_converted() {
+    let good = (r#"{"name": "conv"}"#, r#"{"mcpServers": {}}"#);
+    // What is in the manifest, `.mcp.json`, a file that cannot be written, and the file named.
+    for (manifest, mcp, blocked, named) in [
+        (None, None, None, ".claude-plugin/plugin.json"),
+        (Some("{"), None, None, ".claude-plugin/plugin.json"),
+        (Some("[]"), None, None, ".claude-plugin/plugin.json"),
+        (Some(good.0), Some("no"), None, ".mcp.json"),
+        (Some(good.0), Some("{}"), None, ".mcp.json"),
+        (
+            Some(good.0),
+            Some(good.1),
+            Some("plugin.json"),
+            "write plugin.json",
+        ),
+        (
+            Some(good.0),
+            Some(good.1),
+            Some("mcp_config.json"),
+            "write mcp_config.json",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        for (file, content) in [(MANIFEST, manifest), (MCP_FILE, mcp)] {
+            if let Some(content) = content {
+                write(&dir.join(file), content);
+            }
+        }
+        if let Some(blocked) = blocked {
+            std::fs::create_dir(dir.join(blocked)).unwrap();
+        }
+        let message = Agy.plugins().convert(dir, dir).unwrap_err().message;
+        assert!(message.contains(named), "{message}");
+    }
+}
+
+fn exclude(dir: &Path, content: &str) {
+    write(&dir.join(".agents/plugins.json"), content);
+}
+
+#[test]
+fn excluded_up_to_the_top() {
+    let root = tempfile::tempdir().unwrap();
+    let top = root.path().join("repo");
+    let cwd = top.join("a/b");
+    std::fs::create_dir_all(&cwd).unwrap();
+    exclude(&cwd, r#"{"exclude": ["low", "both"]}"#);
+    exclude(&top.join("a"), r#"{"exclude": ["middle"]}"#);
+    exclude(&top, r#"{"exclude": ["top", "both"]}"#);
+    exclude(root.path(), r#"{"exclude": ["above"]}"#);
+    let excluded = |cwd: &Path, top: &Path| Agy.plugins().excluded(cwd, top);
+    assert_eq!(excluded(&cwd, &top), ["both", "low", "middle", "top"]);
+    assert_eq!(excluded(&top, &top), ["both", "top"]);
+    // `top` is not above `cwd`: only `cwd`.
+    assert_eq!(excluded(&cwd, &root.path().join("other")), ["both", "low"]);
+}
+
+#[test]
+fn excluded_reads_only_what_makes_sense() {
+    let root = tempfile::tempdir().unwrap();
+    let excluded = |dir: &Path| Agy.plugins().excluded(dir, dir);
+    assert_eq!(excluded(root.path()), [""; 0]);
+    assert_eq!(excluded(&root.path().join("missing")), [""; 0]);
+
+    let padded = |len: usize| {
+        let json = r#"{"exclude": ["a"]}"#;
+        format!("{json}{}", " ".repeat(len - json.len()))
+    };
+    let max = MAX_PROJECT_FILE as usize;
+    for (content, want) in [
+        ("{", &[][..]),
+        ("[]", &[]),
+        (r#"{"exclude": "a"}"#, &[]),
+        (r#"{"exclude": ["a", 1, null, ["b"], "c"]}"#, &["a", "c"]),
+        (&padded(max), &["a"]),
+        (&padded(max + 1), &[]),
+    ] {
+        exclude(root.path(), content);
+        assert_eq!(excluded(root.path()), want, "{:.60}", content);
+    }
+
+    // A folder in its place.
+    let folder = root.path().join("folder");
+    std::fs::create_dir_all(folder.join(".agents/plugins.json")).unwrap();
+    assert_eq!(excluded(&folder), [""; 0]);
+}
+
+#[cfg(unix)]
+#[test]
+fn excluded_opens_no_link_and_no_fifo() {
+    let root = tempfile::tempdir().unwrap();
+    let excluded = |dir: &Path| Agy.plugins().excluded(dir, dir);
+    let real = root.path().join("real.json");
+    write(&real, r#"{"exclude": ["a"]}"#);
+    let linked = root.path().join("linked");
+    std::fs::create_dir_all(linked.join(".agents")).unwrap();
+    std::os::unix::fs::symlink(&real, linked.join(".agents/plugins.json")).unwrap();
+    assert_eq!(excluded(&linked), [""; 0]);
+
+    let piped = root.path().join("piped");
+    std::fs::create_dir_all(piped.join(".agents")).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(piped.join(".agents/plugins.json"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(Agy.plugins().excluded(&piped, &piped)));
+    let names = answer.recv_timeout(std::time::Duration::from_secs(5));
+    assert_eq!(names.unwrap(), [""; 0]);
 }
