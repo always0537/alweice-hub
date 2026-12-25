@@ -2,9 +2,10 @@
 import { flushPromises } from '@vue/test-utils'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { machinesState } from '../src/machines'
-import { resumeState, startResume } from '../src/resume'
+import { resumeFailure, resumeState, startResume } from '../src/resume'
 import { session } from '../src/session'
 import { replaceSession, resetSessions, sessionsState } from '../src/sessions'
+import { texts } from '../src/texts'
 import { answer, calls, error, later, sessionOf, useFakeCore } from './harness'
 
 useFakeCore()
@@ -77,6 +78,28 @@ describe('startResume', () => {
     expect(st).toEqual({ resuming: true, error: '' })
     held.give(ok(running))
     expect(await again).toBe(true)
+  })
+
+  it('gives the reason alone, too, until tried again', async () => {
+    const held = later()
+    answer(RESUME, refused, 'network-error', error(404, 'NOT_FOUND', 'gone'), held.reply)
+    expect(resumeFailure('local', 'S1')).toBe('')
+    await startResume('local', 'S1')
+    expect(resumeFailure('local', 'S1')).toBe('boom')
+    await startResume('local', 'S1')
+    expect(resumeFailure('local', 'S1')).toBe(texts.unreachable)
+    await startResume('local', 'S1')
+    expect(resumeFailure('local', 'S1')).toBe('')
+
+    sessionsState.sessions = [sessionOf('S1')]
+    answer(RESUME, refused, held.reply)
+    await startResume('local', 'S1')
+    void startResume('local', 'S1')
+    expect(resumeFailure('local', 'S1')).toBe('')
+    held.give(refused)
+    await flushPromises()
+    resetSessions()
+    expect(resumeFailure('local', 'S1')).toBe('')
   })
 
   it('gone: off the list, with no error', async () => {

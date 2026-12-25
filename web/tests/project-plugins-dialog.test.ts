@@ -1,6 +1,7 @@
 // The Project plugins dialog (PRD-54): what it shows of a conversation's project, and changing it.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { MachineView } from '../src/api'
+import type { MachineView, Session } from '../src/api'
+import { resetRestarts } from '../src/restart'
 import type { Blocked, ProjectPlugin, ProjectPluginList } from '../src/projectPlugins'
 import { texts } from '../src/texts'
 import { closeDialog, openProjectPlugins, ui } from '../src/ui'
@@ -27,13 +28,16 @@ const REMOTE = '/api/machines/a/api'
 const REMOTE_LIST = `GET ${REMOTE}/plugins/sessions/S1`
 const JIRA = `PUT ${PLUGINS}/jira`
 
-const S1 = sessionOf('S1', { state: 'running' })
+const S1 = sessionOf('S1', { state: 'running', lastSentAt: 1 })
 
 let seq = 0
 beforeEach(() => {
   seq = 0
 })
-afterEach(closeDialog)
+afterEach(() => {
+  resetRestarts()
+  closeDialog()
+})
 
 function event(type: string, data: unknown, over: Record<string, unknown> = {}) {
   lastSocket().serverSend({ machine: 'local', seq: ++seq, type, session: null, data, ...over })
@@ -403,6 +407,136 @@ it('reads again when the conversation runs again', async () => {
   event('session.state', { state: 'running' }, { session: 'S1' })
   await settle()
   expect(asked(PLUGINS)).toHaveLength(before + 1)
+})
+
+/** S1 is `over` now. */
+async function sessionNow(over: Partial<Session>) {
+  event('session.updated', { ...S1, ...over }, { session: 'S1' })
+  await settle()
+}
+const restart = () => dialog().find<HTMLButtonElement>('[data-test=restart-conversation]')
+const pressRestart = async () => {
+  restart().element.focus()
+  await restart().trigger('click')
+  await settle()
+}
+const posts = () => calls.filter((c) => c.method === 'POST').map((c) => c.path)
+const END = 'POST /api/sessions/S1/end'
+const RESUME = 'POST /api/sessions/S1/resume'
+
+describe('offers a restart', () => {
+  it('only while the conversation runs with other switches', async () => {
+    await openWith()
+    expect(dialog().find('footer').exists()).toBe(false)
+    answer(JIRA, changedTo(false, true), changedTo(null, false))
+    await switchOf('jira').trigger('click')
+    await settle()
+    expect(textOf('restart-text')).toBe('Restart this conversation to use the change.')
+    expect(restart().text()).toBe('Restart conversation')
+    expect(restart().element.disabled).toBe(false)
+    expect(has('restart-why')).toBe(false)
+    // As it was started with: nothing to use.
+    await useDefault('jira').trigger('click')
+    await settle()
+    expect(dialog().find('footer').exists()).toBe(false)
+  })
+
+  it('not once it has ended', async () => {
+    await openWith({ restart: true })
+    expect(restart().exists()).toBe(true)
+    await sessionNow({ state: 'ended' })
+    expect(restart().exists()).toBe(false)
+  })
+})
+
+it('when it cannot restart', async () => {
+  await openWith({ restart: true })
+  const why = () => (has('restart-why') ? textOf('restart-why') : null)
+  const task = { id: 't1', kind: 'command', title: 'x' }
+  const request = { requestId: 'r1', kind: 'permission', title: 'Run', body: null, options: [] }
+  const steps: [() => void, string | null][] = [
+    [() => event('session.turn_started', {}, { session: 'S1' }), 'Wait until the agent has finished.'],
+    [() => event('session.request', request, { session: 'S1' }), "Answer the agent's question first."],
+    [
+      () => {
+        event('session.request_closed', { requestId: 'r1', outcome: 'answered' }, { session: 'S1' })
+        event('session.turn_ended', { reason: 'done' }, { session: 'S1' })
+      },
+      null,
+    ],
+    [() => void sessionNow({ background: [task] as never }), 'Stop the background tasks first.'],
+    [() => void sessionNow({}), null],
+    [
+      () => event('session.prompt_queued', { queueId: 'p1', text: 'x' }, { session: 'S1' }),
+      'Messages are still waiting to be sent.',
+    ],
+  ]
+  for (const [happen, text] of steps) {
+    happen()
+    await settle()
+    expect(why()).toBe(text)
+    expect(restart().element.disabled).toBe(text !== null)
+  }
+})
+
+it('restarts the conversation', async () => {
+  await openWith({ restart: true })
+  const resuming = later()
+  answer(END, { status: 202, body: {} })
+  answer(RESUME, resuming.reply)
+  await pressRestart()
+  expect(restart().text()).toBe('Restarting…')
+  expect(posts()).toEqual(['/api/sessions/S1/end'])
+  // It waits without losing the focus.
+  expect(restart().element.disabled).toBe(false)
+  expect(restart().attributes('aria-disabled')).toBe('true')
+  await restart().trigger('click')
+  await sessionNow({ state: 'ended' })
+  expect(posts()).toEqual(['/api/sessions/S1/end', '/api/sessions/S1/resume'])
+  expect(restart().text()).toBe('Restarting…')
+  expect(document.activeElement).toBe(restart().element)
+
+  const again = later()
+  answer(LIST, again.reply)
+  const reads = asked(PLUGINS).length
+  resuming.give({ status: 200, body: S1 })
+  await settle()
+  expect(asked(PLUGINS)).toHaveLength(reads + 1)
+  expect(dialog().find('footer').exists()).toBe(false)
+  expect(document.activeElement).toBe(
+    dialog().get(`button[aria-label=${texts.close}]`).element,
+  )
+  again.give(listed({ plugins: [plugin('jira', { set: true })] }))
+  await settle()
+  expect(inRow('jira', 'plugin-setting')).toEqual(['Set for this project'])
+  expect(dialog().find('footer').exists()).toBe(false)
+})
+
+describe('a restart that fails', () => {
+  it('to end it: it runs on, and can be restarted', async () => {
+    await openWith({ restart: true })
+    answer(END, error(502, 'AGENT_FAILED', 'it <b>hangs</b>'))
+    await pressRestart()
+    expect(textOf('restart-error')).toBe("Couldn't restart: it <b>hangs</b>")
+    expect(has('restart-text')).toBe(false)
+    expect(restart().text()).toBe('Restart conversation')
+    expect(posts()).toEqual(['/api/sessions/S1/end'])
+  })
+
+  it('to resume it: tried again, it is only resumed', async () => {
+    await openWith({ restart: true })
+    answer(END, { status: 202, body: {} })
+    answer(RESUME, error(424, 'AGENT_START_FAILED', 'boom'), { status: 200, body: S1 })
+    await pressRestart()
+    await sessionNow({ state: 'ended' })
+    expect(textOf('restart-error')).toBe("Couldn't restart: boom")
+    expect(restart().text()).toBe('Try again')
+    calls.length = 0
+    answer(LIST, listed())
+    await pressRestart()
+    expect(posts()).toEqual(['/api/sessions/S1/resume'])
+    expect(dialog().find('footer').exists()).toBe(false)
+  })
 })
 
 it('forgets the conversation and the search once closed', async () => {

@@ -6,7 +6,9 @@ import {
   clearDraft,
   DRAFT_STORAGE_KEY,
   loadDraft,
+  moveDraft,
   OLD_DRAFT_KEY,
+  onDraftsNeeded,
   saveDraft,
 } from '../src/draft'
 
@@ -31,6 +33,17 @@ describe('saving and loading', () => {
     expect(loadDraft('local/S1')).toBe('hi')
     expect(stored()).toBe(before)
     expect(loadDraft('local/S9')).toBeNull()
+  })
+
+  it("moves one to another conversation, with what was typed just now", () => {
+    saveDraft('local/S1', 'hi')
+    saveDraft('local/S2', 'yo')
+    const stop = onDraftsNeeded(() => saveDraft('local/S1', 'hi there'))
+    moveDraft('local/S1', 'local/S3')
+    expect(drafts()).toEqual({ 'local/S2': 'yo', 'local/S3': 'hi there' })
+    stop()
+    moveDraft('local/S1', 'local/S3')
+    expect(drafts()).toEqual({ 'local/S2': 'yo', 'local/S3': 'hi there' })
   })
 
   it('forgets a draft saved empty or as only spaces, and the whole key with the last one', () => {

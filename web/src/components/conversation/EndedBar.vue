@@ -4,6 +4,7 @@
 // own top edge and the bar says what happens. When Resume can't be pressed the bar says why (but
 // not while the history is still being read), and Retry can't be either; when the agent itself is
 // the reason, Agent settings is one click away. The view does the resuming.
+import { useTemplateRef } from 'vue'
 import type { Session } from '../../api'
 import { texts } from '../../texts'
 import { openAgentSettings } from '../../ui'
@@ -23,6 +24,8 @@ const props = defineProps<{
 // The conversation's machine: its agents are the ones to fix (PRD-33).
 const machine = useMachine()
 const emit = defineEmits<{ resume: [] }>()
+const resumeEl = useTemplateRef<HTMLButtonElement>('resume')
+defineExpose({ focus: () => resumeEl.value?.focus() })
 </script>
 
 <template>
@@ -54,6 +57,7 @@ const emit = defineEmits<{ resume: [] }>()
       <span class="flex shrink-0 items-center gap-1.5">
         <MoreMenu :session="props.session" :can-end="false" />
         <button
+          ref="resume"
           type="button"
           class="inline-grid size-8 shrink-0 place-items-center rounded-full bg-fg text-bg transition-colors duration-100 enabled:hover:opacity-85 disabled:opacity-40"
           :disabled="props.resuming || !props.resumable"

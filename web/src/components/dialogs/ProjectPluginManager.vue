@@ -6,17 +6,13 @@ import type { MachineId } from '../../api'
 import { useKeptFocus } from '../../keptFocus'
 import { machineNameOf } from '../../pluginView'
 import { followProjectPlugins, type ProjectPluginList } from '../../projectPlugins'
+import { sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
 import { openPlugins, ui } from '../../ui'
 import Btn from '../ui/Btn.vue'
 import ProjectPluginRow from './ProjectPluginRow.vue'
 
-const { machine, sessionId, isRunning } = defineProps<{
-  machine: MachineId
-  sessionId: string
-  /** The conversation runs. */
-  isRunning: boolean
-}>()
+const { machine, sessionId } = defineProps<{ machine: MachineId; sessionId: string }>()
 const emit = defineEmits<{ read: [list: ProjectPluginList | null] }>()
 
 const rootEl = useTemplateRef<HTMLElement>('root')
@@ -30,8 +26,15 @@ watch(
   (list) => emit('read', list),
   { immediate: true },
 )
-// Sync: ending and running again must not pass for no change.
-watch(() => isRunning, followed.runChanged, { flush: 'sync' })
+watch(
+  () => {
+    const s = sessionsOf(machine).sessions?.find((s) => s.id === sessionId)
+    return s !== undefined && s.state !== 'ended'
+  },
+  (isRunning) => followed.runChanged(isRunning),
+  // Ending and running again at once must not pass for no change.
+  { flush: 'sync' },
+)
 
 const order = ref<string[]>([])
 watch(

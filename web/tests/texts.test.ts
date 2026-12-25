@@ -130,6 +130,17 @@ describe('texts', () => {
     expect(texts.projectPluginSet).toBe('Set for this project')
     expect(texts.projectPluginUseDefault).toBe('Use default')
     expect(texts.projectPluginNotSaved('boom')).toBe("Couldn't save: boom")
+    expect(texts.restartToUse).toBe('Restart this conversation to use the change.')
+    expect(texts.restartConversation).toBe('Restart conversation')
+    expect(texts.restarting).toBe('Restarting…')
+    expect(texts.couldntRestart('boom')).toBe("Couldn't restart: boom")
+    expect(texts.restartBlock).toEqual({
+      question: "Answer the agent's question first.",
+      working: 'Wait until the agent has finished.',
+      queued: 'Messages are still waiting to be sent.',
+      background: 'Stop the background tasks first.',
+      unsaid: 'Send a message first.',
+    })
     expect(texts.projectPluginExcluded).toBe("This project's .agents/plugins.json turns it off.")
     expect(texts.projectPluginUnreadable).toBe(
       "Couldn't read this plugin. Remove it in Plugins and install it again.",

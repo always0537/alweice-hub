@@ -60,7 +60,7 @@ async function listed(m: MachineId, current: Session, picked: string): Promise<S
 }
 
 /** Whether nothing was ever done with it, as far as this window knows. */
-function isEmpty(m: MachineId, id: string): boolean {
+export function isEmpty(m: MachineId, id: string): boolean {
   const s = sessionsOf(m).sessions?.find((x) => x.id === id)
   const view = peekConversation(id, m)?.view
   if (!s || !view || view.unavailable) return false

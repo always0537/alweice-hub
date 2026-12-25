@@ -221,6 +221,18 @@ export const texts = {
   projectPluginDefault: 'Default',
   projectPluginSet: 'Set for this project',
   projectPluginUseDefault: 'Use default',
+  restartToUse: 'Restart this conversation to use the change.',
+  restartConversation: 'Restart conversation',
+  restarting: 'Restarting…',
+  couldntRestart: (why: string) => `Couldn't restart: ${why}`,
+  // Why it cannot be restarted now.
+  restartBlock: {
+    question: "Answer the agent's question first.",
+    working: 'Wait until the agent has finished.',
+    queued: 'Messages are still waiting to be sent.',
+    background: 'Stop the background tasks first.',
+    unsaid: 'Send a message first.',
+  },
   projectPluginNotSaved: (why: string) => `Couldn't save: ${why}`,
   // Why one cannot be switched for the project.
   projectPluginExcluded: "This project's .agents/plugins.json turns it off.",

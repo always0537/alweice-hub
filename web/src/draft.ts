@@ -111,6 +111,24 @@ export function clearDraft(key: string): void {
   writeDrafts(drafts)
 }
 
+// The fields that hold text not kept yet (DRAFT_SAVE_MS).
+const typing = new Set<() => void>()
+
+/** `flush` keeps what is typed in a field; called when all of it is needed. Returns how to stop. */
+export function onDraftsNeeded(flush: () => void): () => void {
+  typing.add(flush)
+  return () => typing.delete(flush)
+}
+
+/** The draft of `from`, with what was typed just now, becomes that of `to`. */
+export function moveDraft(from: string, to: string): void {
+  for (const flush of [...typing]) flush()
+  const text = loadDraft(from)
+  if (text === null) return
+  saveDraft(to, text)
+  clearDraft(from)
+}
+
 /** Forgets every draft, the old one included. */
 export function clearAllDrafts(): void {
   try {

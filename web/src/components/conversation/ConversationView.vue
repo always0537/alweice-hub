@@ -81,7 +81,7 @@ import {
   type ConversationUi,
 } from '../../conversations'
 import { compactionBusy } from '../../conversation'
-import { clearDraft, DRAFT_SAVE_MS, loadDraft, saveDraft } from '../../draft'
+import { clearDraft, DRAFT_SAVE_MS, loadDraft, onDraftsNeeded, saveDraft } from '../../draft'
 import {
   eventsState,
   onMachineResync,
@@ -106,6 +106,7 @@ import { session } from '../../session'
 import { removeSessions, sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
 import { touchPrimary } from '../../touch'
+import { ui } from '../../ui'
 import { partKey, useInCurrentPart } from '../../workspace/partContext'
 import type { PartId } from '../../workspace/tabs'
 import Icon from '../ui/Icon.vue'
@@ -310,6 +311,7 @@ watch(text, () => {
   saveTimer = setTimeout(flushDraft, DRAFT_SAVE_MS)
 })
 window.addEventListener('pagehide', flushDraft)
+const stopDraftsNeeded = onDraftsNeeded(flushDraft)
 const sending = ref(false)
 const sendError = ref('')
 // The Hub's commands, as the core lists them (PRD-21).
@@ -543,14 +545,19 @@ watch(sendNowIds, (ids) => {
   if (!touchPrimary() && inCurrentPart.value) composer.value?.focus()
 })
 
+/** The focus is nowhere, or in this conversation: the user did not go elsewhere on the page. */
+function isFocusHere(): boolean {
+  const at = document.activeElement
+  const content = root.value?.closest('[data-part-content]') ?? root.value
+  return at === null || at === document.body || (content?.contains(at) ?? false)
+}
+
 /**
  * The field to write in takes the focus once an answer came, unless the user went somewhere else
  * on the page meanwhile.
  */
 function focusAfterWait() {
-  const at = document.activeElement
-  const content = root.value?.closest('[data-part-content]') ?? root.value
-  if (at === null || at === document.body || content?.contains(at)) composer.value?.focus()
+  if (isFocusHere()) composer.value?.focus()
 }
 
 /**
@@ -693,6 +700,24 @@ function resume() {
   if (resuming.value || !resumable.value) return
   void startResume(machine.value, id.value)
 }
+
+// A dialog of this conversation is closed, or it takes the place of one that had a dialog open
+// (`ui.inputFocus`): the focus comes here once there is something to take it. After the page is
+// updated: a dialog going away gives the focus back to where it was, which may be the Send button.
+const ended = useTemplateRef('ended')
+watch(
+  () =>
+    ui.dialog === 'none' &&
+    ui.inputFocus === shownKey.value &&
+    view.value !== null &&
+    (live.value || (resumable.value && !resuming.value)),
+  (isReady) => {
+    if (!isReady) return
+    ui.inputFocus = null
+    if (isFocusHere()) (composer.value ?? ended.value)?.focus()
+  },
+  { immediate: true, flush: 'post' },
+)
 
 /**
  * Follows the resume going on of the conversation shown: once it runs and is read again, the line
@@ -962,6 +987,7 @@ watch(
 onBeforeUnmount(() => {
   flushDraft()
   window.removeEventListener('pagehide', flushDraft)
+  stopDraftsNeeded()
   resizer?.disconnect()
   if (placeFrame !== null) cancelAnimationFrame(placeFrame)
   clearTimeout(stopTimer)
@@ -1331,6 +1357,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
         </Composer>
         <EndedBar
           v-else
+          ref="ended"
           :session="current"
           :resumable="resumable"
           :not-resumable="view === null || view.unavailable ? null : notResumable"

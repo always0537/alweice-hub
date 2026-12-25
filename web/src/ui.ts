@@ -36,6 +36,11 @@ export const ui = reactive({
   session: null as string | null,
   /** What is searched for among them. */
   query: '',
+  /**
+   * The conversation (`<machine>/<id>`) that takes the focus once no dialog is open: in its field,
+   * or on Resume when it has ended.
+   */
+  inputFocus: null as string | null,
   /** Where the machines dialog opens; `null` at its list. */
   machinesOpts: null as MachinesOpts | null,
 })
