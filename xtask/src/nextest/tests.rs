@@ -46,6 +46,17 @@ fn nextest_version_is_the_same_everywhere() {
     let config = std::fs::read_to_string(crate::repo_root().join(".config/nextest.toml")).unwrap();
     let required = format!("nextest-version = {{ required = \"{NEXTEST_VERSION}\" }}");
     assert!(config.lines().any(|line| line == required), "{config}");
+
+    let ci = std::fs::read_to_string(crate::repo_root().join(".github/workflows/ci.yml")).unwrap();
+    let installed: Vec<_> = ci
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("tool: cargo-nextest@"))
+        .collect();
+    assert!(!installed.is_empty());
+    assert!(
+        installed.iter().all(|version| *version == NEXTEST_VERSION),
+        "{installed:?}"
+    );
 }
 
 #[test]
