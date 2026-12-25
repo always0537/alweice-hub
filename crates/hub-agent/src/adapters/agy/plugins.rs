@@ -37,6 +37,8 @@ const PLUGIN_ROOT: &str = "${CLAUDE_PLUGIN_ROOT}/";
 
 const MANIFEST: &str = ".claude-plugin/plugin.json";
 const MCP_FILE: &str = ".mcp.json";
+/// The manifest agy makes of that.
+const CONVERTED: &str = "plugin.json";
 
 /// The most read of a project's `.agents/plugins.json`.
 const MAX_PROJECT_FILE: u64 = 1024 * 1024;
@@ -130,6 +132,12 @@ impl PluginCli for AgyPlugins {
         reading(move || copy_whole(&from, &to)).await
     }
 
+    /// agy keeps every plugin with a `plugin.json`, whatever it was installed from.
+    fn version_in(&self, folder: &Path) -> Option<String> {
+        let manifest = read_object(folder, CONVERTED).ok()??;
+        manifest.get("version")?.as_str().map(str::to_string)
+    }
+
     async fn put_back(&self, at: At<'_>, name: &str, from: &Path) -> Result<(), PluginError> {
         let ran = self.install_from(at, from).await?;
         if !ran.ok {
@@ -155,7 +163,7 @@ impl PluginCli for AgyPlugins {
             .into_iter()
             .filter(|(key, _)| ["name", "version", "description"].contains(&key.as_str()))
             .collect();
-        write_json(dir, "plugin.json", &Value::Object(kept))?;
+        write_json(dir, CONVERTED, &Value::Object(kept))?;
 
         let Some(mut mcp) = read_object(dir, MCP_FILE)? else {
             return Ok(());

@@ -1381,6 +1381,132 @@ fn removing_gives_the_own_copy_back() {
     hub.assert_untouched();
 }
 
+/// [`some_files`] of this version, and with this skill.
+fn files_of(version: &str, skill: &str) -> Files {
+    let mut files = some_files();
+    files.insert("plugin.json".into(), versioned(version));
+    files.insert("skills/a/SKILL.md".into(), skill.into());
+    files
+}
+
+/// Nothing is left to do in agy but what a failed move of `jira` 1.0.0 backed up, and the user
+/// has installed `version` of their own there since, with these files.
+fn installed_since(version: &str, files: &Files) -> Three {
+    let hub = Three::new(&[("agy", true)]);
+    hub.fake
+        .set_files("agy", "jira", files_of("1.0.0", "the first"));
+    hub.fake.break_own("agy", None);
+    hub.fake.fail("agy", "install_copy", "agy said no");
+    hub.fake.fail("agy", "put_back", "nor this");
+    failures(hub.move_in(&[2]));
+    hub.fake.mend("agy", "install_copy");
+    hub.fake.mend("agy", "put_back");
+    assert_eq!(read_files(&hub.backup()), files_of("1.0.0", "the first"));
+    hub.fake.put("agy", own("jira", None, version, true));
+    hub.fake.set_files("agy", "jira", files.clone());
+    hub
+}
+
+/// The calls that changed agy since the first `before`.
+fn of_agy(hub: &Three, before: usize) -> Vec<String> {
+    let mut calls = hub.changes().split_off(before);
+    calls.retain(|call| !call.contains("convert"));
+    calls
+}
+
+#[test]
+fn a_newer_own_copy_is_moved_not_put_back() {
+    let newer = files_of("5.0.0", "another one, which is newer");
+    for restarts in [false, true] {
+        let mut hub = installed_since("5.0.0", &newer);
+        let before = hub.changes().len();
+        let held = hub.fake.hold("agy", "install_copy");
+        if restarts {
+            hub.c.restart();
+            hub.cookie = sign_in(&hub.c);
+        } else {
+            started(&browser(
+                &hub.c,
+                &hub.cookie,
+                "POST",
+                &settle_path(&hub),
+                Some("{}"),
+            ));
+        }
+        wait_until("agy", || hub.fake.has_waited("agy", "install_copy"));
+        assert_eq!(read_files(&hub.backup()), newer);
+        held.add_permits(9);
+        wait_until("the job", || jobs(&hub.c, &hub.cookie).is_empty());
+        assert_eq!(
+            of_agy(&hub, before),
+            [
+                "agy compare jira",
+                "agy back_up jira",
+                "agy install_copy jira",
+                "agy set_on jira true"
+            ]
+        );
+        assert_eq!(hub.has("agy"), ["ours 3.0.0 true"]);
+        assert_eq!(hub.count("plugin_pending"), 0);
+        assert!(!hub.backup().exists());
+    }
+
+    // The Hub's cannot be installed: what comes back is the newer one.
+    let hub = installed_since("5.0.0", &newer);
+    hub.fake.fail("agy", "install_copy", "agy said no");
+    let r = browser(&hub.c, &hub.cookie, "POST", &settle_path(&hub), Some("{}"));
+    failures(ended(&hub.c, &hub.cookie, &started(&r)));
+    assert_eq!(hub.has("agy"), ["own 5.0.0 true"]);
+    assert_eq!(hub.fake.files("agy", "jira"), newer);
+
+    // One of the same version is taken for a broken one.
+    let hub = installed_since("1.0.0", &files_of("1.0.0", "broken"));
+    let before = hub.changes().len();
+    let r = browser(&hub.c, &hub.cookie, "POST", &settle_path(&hub), Some("{}"));
+    // The second try of the job moves it, once it is back.
+    assert_eq!(ended(&hub.c, &hub.cookie, &started(&r)), None);
+    assert_eq!(
+        of_agy(&hub, before)[..2],
+        ["agy compare jira", "agy put_back jira"]
+    );
+    assert_eq!(hub.has("agy"), ["ours 3.0.0 true"]);
+}
+
+fn settle_path(hub: &Three) -> String {
+    format!("{INSTALLED}/jira/agents/{}/settle", hub.ids[2])
+}
+
+#[test]
+fn removing_leaves_a_newer_own_copy() {
+    let first = files_of("1.0.0", "the first");
+    let newer = files_of("5.0.0", "another one, which is newer");
+    let broken = files_of("1.0.0", "broken");
+    for (version, files, left, puts_back) in [
+        ("5.0.0", &newer, &newer, false),
+        ("1.0.0", &first, &first, false),
+        ("1.0.0", &broken, &first, true),
+    ] {
+        let mut hub = installed_since(version, files);
+        let before = hub.changes().len();
+        let path = format!("{INSTALLED}/jira");
+        let r = browser(&hub.c, &hub.cookie, "DELETE", &path, None);
+        assert_eq!(ended(&hub.c, &hub.cookie, &started(&r)), None);
+        let mut calls = vec!["agy compare jira"];
+        calls.extend(puts_back.then_some("agy put_back jira"));
+        assert_eq!(of_agy(&hub, before), calls);
+        assert_eq!(hub.has("agy"), [format!("own {version} true")]);
+        assert_eq!(&hub.fake.files("agy", "jira"), left);
+        hub.assert_untouched();
+        // Both versions are the user's to keep, and nothing puts the old one back.
+        assert_eq!(hub.backup().exists(), version == "5.0.0");
+        hub.c.restart();
+        if version == "5.0.0" {
+            assert_eq!(read_files(&hub.backup()), first);
+        }
+        assert_eq!(&hub.fake.files("agy", "jira"), left);
+    }
+}
+
 #[test]
 fn removing_leaves_another_hubs_copy() {
     let hub = Three::new(&[("agy", true)]);

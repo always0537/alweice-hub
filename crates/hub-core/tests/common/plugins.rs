@@ -383,6 +383,10 @@ impl FakePlugins {
         self.with(|f| f.broken.insert(kind.into(), files));
     }
 
+    pub fn set_files(&self, kind: &str, name: &str, files: Files) {
+        self.with(|f| f.files.insert((kind.into(), name.into()), files));
+    }
+
     /// The files of the plugin `name` in `kind`, which goes by name.
     pub fn files(&self, kind: &str, name: &str) -> Files {
         let files = self.with(|f| f.files.get(&(kind.into(), name.into())).cloned());
@@ -716,6 +720,12 @@ impl PluginDriver for FakeDriver {
             }
             self.pass(&format!("{method} done")).await
         })
+    }
+
+    fn version_in(&self, folder: &Path) -> Option<String> {
+        let text = fs::read(folder.join("plugin.json")).ok()?;
+        let manifest: Value = serde_json::from_slice(&text).ok()?;
+        manifest["version"].as_str().map(str::to_string)
     }
 
     fn put_back<'a>(

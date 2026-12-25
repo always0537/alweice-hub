@@ -117,6 +117,11 @@ pub(super) trait PluginCli: Send + Sync {
         let _ = (ctx, name, to);
         Err(unsupported())
     }
+    /// See [`PluginDriver::version_in`].
+    fn version_in(&self, folder: &Path) -> Option<String> {
+        let _ = folder;
+        None
+    }
     /// See [`PluginDriver::put_back`].
     async fn put_back(&self, at: At<'_>, name: &str, from: &Path) -> Result<(), PluginError> {
         let _ = (at, name, from);
@@ -541,6 +546,10 @@ impl<C: PluginCli> PluginDriver for Driver<C> {
         to: &'a Path,
     ) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(within(CHANGE_LIMIT, self.0.back_up(ctx, name, to)))
+    }
+
+    fn version_in(&self, folder: &Path) -> Option<String> {
+        self.0.version_in(folder)
     }
 
     fn put_back<'a>(

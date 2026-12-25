@@ -308,7 +308,7 @@ async fn replace_own(
 ) -> Result<(), Stuck> {
     let name = there.map_or(&row.plugin, |there| &there.marker.plugin);
     let backup = inner.backups().of(&row.agent, name);
-    let is_backed_up = has_backup(inner, &backup).await?;
+    let mut is_backed_up = has_backup(inner, &backup).await?;
     let ours = agent.plugin(name, true);
     let own = leaving(agent, name, "");
     if ours.is_none() && own.is_none() {
@@ -324,8 +324,19 @@ async fn replace_own(
             return Ok(());
         }
     }
-    if own.is_some() && is_backed_up && !is_whole(inner, agent, name, &backup).await {
-        return Err(put_back(inner, agent, name, &backup).await);
+    if let Some(own) = own.filter(|_| is_backed_up) {
+        match since_backup(inner, agent, own, &backup).await {
+            Since::Same => {}
+            Since::Broken => return Err(put_back(inner, agent, name, &backup).await),
+            Since::Replaced if there.is_none() => return Ok(()),
+            // The move starts again with this one, which needs the backup's place.
+            Since::Replaced => {
+                let old = backup.clone();
+                let forgotten = inner.blocking(move || backups::forget(&old)).await;
+                forgotten.map_err(|e| e.message)??;
+                is_backed_up = false;
+            }
+        }
     }
     if there.is_none() && !is_backed_up {
         return Ok(());
@@ -386,14 +397,17 @@ async fn give_back(
     let Some(now) = asked.ok().and_then(|mut asked| asked.pop()) else {
         return why.into();
     };
-    let is_own_there = leaving(&now, name, "").is_some();
+    let own = leaving(&now, name, "");
     match has_backup(inner, backup).await {
         Ok(true) => {}
         // Nothing was installed without one.
-        Ok(false) if is_own_there => return Stuck::off(why),
+        Ok(false) if own.is_some() => return Stuck::off(why),
         _ => return why.into(),
     }
-    if is_own_there && is_whole(inner, &now, name, backup).await {
+    // What is not the same was broken just now, whatever its version.
+    if let Some(own) = own
+        && since_backup(inner, &now, own, backup).await == Since::Same
+    {
         delete_backup(inner, backup).await;
         return Stuck::off(why);
     }
@@ -436,18 +450,47 @@ pub(super) async fn delete_backup(inner: &Inner, backup: &Path) {
     }
 }
 
-/// Whether the plugin `name` is in the agent as it is in `backup`. Only the agent's driver knows
-/// where that is, so it is copied to be looked at.
-async fn is_whole(inner: &Inner, agent: &Asked, name: &str, backup: &Path) -> bool {
+/// What became of the user's own copy since it was backed up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Since {
+    Same,
+    /// The user installed another version.
+    Replaced,
+    /// Or nobody can tell.
+    Broken,
+}
+
+/// What `own` in the agent is by now, next to its `backup`. Only the agent's driver knows where
+/// it is, so it is copied to be looked at.
+pub(super) async fn since_backup(
+    inner: &Inner,
+    agent: &Asked,
+    own: &Found,
+    backup: &Path,
+) -> Since {
+    let Some(driver) = agent.driver.clone() else {
+        return Since::Broken;
+    };
     let now = backups::beside(backup);
-    let copied = change(inner, agent, name, Change::BackUp(&now)).await;
-    let backup = backup.to_path_buf();
-    let is_alike = inner.blocking(move || {
-        let is_alike = copied.is_ok() && backups::are_alike(&backup, &now);
+    let copied = change(inner, agent, &own.name, Change::BackUp(&now)).await;
+    let (backup, listed) = (backup.to_path_buf(), own.version.clone());
+    let since = inner.blocking(move || {
+        let is_same = copied.is_ok() && backups::are_alike(&backup, &now);
+        let version = match copied {
+            Ok(()) => driver.get().version_in(&now),
+            Err(_) => listed,
+        };
+        let backed_up = driver.get().version_in(&backup);
         let _ = remove_folder(&now);
-        is_alike
+        if is_same {
+            Since::Same
+        } else if version.is_some() && backed_up.is_some() && version != backed_up {
+            Since::Replaced
+        } else {
+            Since::Broken
+        }
     });
-    is_alike.await.unwrap_or(false)
+    since.await.unwrap_or(Since::Broken)
 }
 
 /// Makes the folder that turns the plugin on for a project from what the store holds now, unless

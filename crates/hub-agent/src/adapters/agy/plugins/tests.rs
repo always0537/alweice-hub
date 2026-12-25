@@ -603,6 +603,22 @@ async fn backs_up_a_plugin() {
     std::fs::set_permissions(&locked, writable).unwrap();
 }
 
+#[test]
+fn the_version_in_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let version = || Agy.plugins().version_in(dir.path());
+    assert_eq!(version(), None);
+    for (text, expected) in [
+        (r#"{"name":"demo","version":"1.2.0"}"#, Some("1.2.0")),
+        (r#"{"name":"demo"}"#, None),
+        (r#"{"version":2}"#, None),
+        ("{", None),
+    ] {
+        write(&dir.path().join("plugin.json"), text);
+        assert_eq!(version().as_deref(), expected, "{text}");
+    }
+}
+
 #[tokio::test]
 async fn a_plugin_that_cannot_be_backed_up() {
     let rig = Rig::new(&Agy);
