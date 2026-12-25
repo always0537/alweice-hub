@@ -619,8 +619,19 @@ pub fn default_dir(c: &TestCore, kind: &str) -> PathBuf {
 /// A core whose agents have their plugins in memory, with a CLI for each of `kinds` and an agent
 /// of each in its default folder, called `A`, `B`, …; their ids.
 pub fn core_with_agents(kinds: &[&str]) -> (TestCore, String, FakePlugins, Vec<String>) {
+    core_with_agents_and(kinds, |_| {})
+}
+
+/// [`core_with_agents`], changed by `configure` before it is served.
+pub fn core_with_agents_and(
+    kinds: &[&str],
+    configure: impl FnOnce(&mut TestCore),
+) -> (TestCore, String, FakePlugins, Vec<String>) {
     let fake = FakePlugins::default();
-    let (c, cookie) = core_with(|c| c.plugin_drivers = Some(fake.drivers()));
+    let (c, cookie) = core_with(|c| {
+        c.plugin_drivers = Some(fake.drivers());
+        configure(c);
+    });
     let add = |(kind, name): (&&str, char)| {
         write_fake_cli(&c.bin(), kind, "1.0.0").unwrap();
         let id = agent(&c, kind, &name.to_string(), None);

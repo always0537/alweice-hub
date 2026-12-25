@@ -10,12 +10,15 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use common::live::{calls, live, script_path, send, wait_until, write_script};
 use common::machines::browser;
 use common::plugins::{
-    FakePlugins, INSTALLED, Repo, SKILL, add, core_with_agents, ended, names_in, plugins_dir,
-    started, store,
+    FakePlugins, INSTALLED, Repo, SKILL, add, agent, assert_error, core_with_agents,
+    core_with_agents_and, default_dir, ended, names_in, plugins_dir, sh, started, store,
 };
 use common::{Resp, TestCore, files_under};
+use hub_platform::dir_key;
+use hub_platform::testing::write_failing_cli;
 use serde_json::{Value, json};
 
 /// Adds a marketplace that offers each of `plugins`; its id.
@@ -255,4 +258,262 @@ fn folders_go_with_the_plugin() {
         assert_eq!(names_in(&folder(&c, kind)), ["jenkins"]);
     }
     assert_eq!(names_in(&folder(&c, "")), ["off", "on"]);
+}
+
+/// A core whose sessions run on the script driver, with an agent of each of `kinds` signed in,
+/// and `jira` and `jenkins` installed in them; the kinds in `with_folders` are given folders.
+fn core_with_sessions(
+    kinds: &[&str],
+    with_folders: &[&str],
+) -> (TestCore, String, FakePlugins, Vec<String>) {
+    let (c, cookie, fake, ids) = core_with_agents_and(kinds, |c| {
+        c.session_script = Some(script_path(c));
+    });
+    with_folders.iter().for_each(|kind| fake.use_folders(kind));
+    for kind in kinds {
+        sign_in_to(&default_dir(&c, kind));
+    }
+    let market = add_market(&c, &cookie, &["jira", "jenkins"]);
+    install_ok(&c, &cookie, &market, "jira");
+    install_ok(&c, &cookie, &market, "jenkins");
+    (c, cookie, fake, ids)
+}
+
+/// Has every kind of agent look signed in with the folder `dir`.
+fn sign_in_to(dir: &Path) {
+    let token = "antigravity-cli/antigravity-oauth-token";
+    for file in [".credentials.json", "auth.json", token] {
+        fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+        fs::write(dir.join(file), "").unwrap();
+    }
+}
+
+/// Starts a session of the agent in `cwd`.
+fn start(c: &TestCore, agent: &str, cwd: &Path) -> Resp {
+    // An agent's sessions have different ids.
+    let id = format!("aaaaaaaa-0000-4000-8000-{:012}", calls(c).len() + 1);
+    write_script(c, live(json!({ "agentSessionId": id }), json!({})));
+    let body = json!({ "agentId": agent, "cwd": cwd, "text": "" }).to_string();
+    send(c, "POST", "/api/sessions", Some(&body))
+}
+
+/// Starts a session, which works; its id.
+fn start_ok(c: &TestCore, agent: &str, cwd: &Path) -> String {
+    let r = start(c, agent, cwd);
+    assert_eq!(r.status, 201, "{}", r.body);
+    r.json()["id"].as_str().unwrap().to_string()
+}
+
+fn is_ended(c: &TestCore, id: &str) -> bool {
+    let sessions = common::live::list(c);
+    let session = sessions.iter().find(|session| session["id"] == id);
+    session.unwrap()["state"] == "ended"
+}
+
+fn end(c: &TestCore, id: &str) {
+    let r = send(c, "POST", &format!("/api/sessions/{id}/end"), Some("{}"));
+    assert!(r.status < 300, "{}", r.body);
+    wait_until("the session to end", || is_ended(c, id));
+}
+
+fn resume(c: &TestCore, id: &str) -> Resp {
+    let sessions = common::live::list(c);
+    let session = sessions.iter().find(|session| session["id"] == id);
+    let id_there = session.unwrap()["agentSessionId"].as_str().unwrap();
+    // The script only goes on with a session it has.
+    let mut script = live(json!({}), json!({}));
+    script["history"][id_there] = json!({ "items": [], "title": "x", "updatedAt": null });
+    write_script(c, script);
+    send(c, "POST", &format!("/api/sessions/{id}/resume"), Some("{}"))
+}
+
+fn resume_ok(c: &TestCore, id: &str) {
+    let r = resume(c, id);
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
+fn starts(c: &TestCore) -> Vec<Value> {
+    let mut calls = calls(c);
+    calls.retain(|call| call["call"] == "start");
+    calls
+}
+
+/// The plugins the last session was started with; `null` when it was given none.
+fn given(c: &TestCore) -> Value {
+    starts(c).last().unwrap()["plugins"].clone()
+}
+
+/// A folder beside the core's.
+fn new_dir(c: &TestCore, name: &str) -> PathBuf {
+    let dir = c.dir.path().join(name);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn new_repo(c: &TestCore, name: &str) -> PathBuf {
+    Repo::new(c, name, &[("a.txt", "a")]).dir
+}
+
+/// The key of the project of the repo at `dir`, as git spells it.
+fn repo_key(dir: &Path) -> String {
+    let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    dir_key(&hub_platform::normalize_dir(&sh(dir, &args), Path::new("/")).unwrap())
+}
+
+const CANT_APPLY: &str = "Couldn't apply this project's plugins: ";
+
+fn assert_not_started(r: &Resp) {
+    assert_error(r, 424, "AGENT_START_FAILED");
+    let message = r.json()["error"]["message"].as_str().unwrap().to_string();
+    assert!(message.starts_with(CANT_APPLY), "{message}");
+    assert_eq!(message.matches(CANT_APPLY).count(), 1, "{message}");
+}
+
+#[test]
+fn starts_with_the_projects_plugins() {
+    let (c, _, _, ids) = core_with_sessions(&["claude"], &[]);
+    let work = new_dir(&c, "work");
+    let id = start_ok(&c, &ids[0], &work);
+    assert!(starts(&c)[0].get("plugins").is_none());
+    end(&c, &id);
+    resume_ok(&c, &id);
+    assert!(starts(&c)[1].get("plugins").is_none());
+    end(&c, &id);
+
+    let key = dir_key(&work);
+    put_row(&c, &ids[0], &key, "jira", false);
+    let hub_id = hub_core::store::hub_id(&c.db()).unwrap().unwrap();
+    let market = format!("alweice-hub-{}", hub_id[hub_id.len() - 6..].to_lowercase());
+    let expected = |switches: Value| {
+        json!({
+            "market": market, "hub": hub_id, "folders": plugins_dir(&c, "projects"),
+            "switches": switches,
+        })
+    };
+    start_ok(&c, &ids[0], &work);
+    assert_eq!(given(&c), expected(json!({ "jira": false })));
+    put_row(&c, &ids[0], &key, "jenkins", true);
+    let both = expected(json!({ "jira": false, "jenkins": true }));
+    resume_ok(&c, &id);
+    assert_eq!(
+        starts(&c).last().unwrap()["resume"],
+        starts(&c)[1]["resume"]
+    );
+    assert_eq!(given(&c), both);
+
+    // What the store holds does not matter.
+    fs::remove_dir_all(store(&c).join("plugins")).unwrap();
+    start_ok(&c, &ids[0], &work);
+    assert_eq!(given(&c), both);
+}
+
+#[test]
+fn only_this_project_and_agent() {
+    let (c, _, _, ids) = core_with_sessions(&["claude", "codex"], &[]);
+    let other_dir = new_dir(&c, "home/.claude-other");
+    sign_in_to(&other_dir);
+    let same_kind = agent(&c, "claude", "C", Some(&other_dir));
+    let (repo, other) = (new_repo(&c, "one"), new_repo(&c, "two"));
+    let linked = c.dir.path().join("linked");
+    sh(
+        &repo,
+        &["worktree", "add", "-q", linked.to_str().unwrap(), "-b", "x"],
+    );
+    let deep = linked.join("deep");
+    fs::create_dir(&deep).unwrap();
+    put_row(&c, &ids[0], &repo_key(&repo), "jira", false);
+    for (agent, cwd, is_given) in [
+        (&ids[0], &repo, true),
+        (&ids[0], &linked, true),
+        (&ids[0], &deep, true),
+        (&ids[0], &other, false),
+        (&ids[1], &repo, false),
+        (&same_kind, &repo, false),
+    ] {
+        start_ok(&c, agent, cwd);
+        let expected = match is_given {
+            true => json!({ "jira": false }),
+            false => Value::Null,
+        };
+        assert_eq!(given(&c)["switches"], expected, "{agent} {}", cwd.display());
+    }
+}
+
+#[test]
+fn what_stops_a_start() {
+    let (mut c, _, _, ids) = core_with_sessions(&["claude"], &[]);
+    let work = new_dir(&c, "work");
+    put_row(&c, &ids[0], &dir_key(&work), "jira", false);
+    let id = start_ok(&c, &ids[0], &work);
+    assert_eq!(given(&c)["switches"], json!({ "jira": false }));
+    end(&c, &id);
+    wait_until("the folder to be known", || {
+        common::live::list(&c)[0]["folder"]["kind"] == "plain"
+    });
+
+    // Nobody can tell which project it is: as if nothing were set.
+    let bin = new_dir(&c, "failing-git");
+    let why = "fatal: detected dubious ownership in repository";
+    c.git = Some(write_failing_cli(&bin, "git", why, 128).unwrap());
+    c.restart();
+    let unknown = new_dir(&c, "unknown");
+    put_row(&c, &ids[0], &dir_key(&unknown), "jira", false);
+    start_ok(&c, &ids[0], &unknown);
+    assert_eq!(given(&c), Value::Null);
+    assert!(log(&c).contains(why), "{}", log(&c));
+    // Known from before.
+    start_ok(&c, &ids[0], &work);
+    assert_eq!(given(&c)["switches"], json!({ "jira": false }));
+
+    c.db()
+        .execute("ALTER TABLE project_plugins RENAME TO away", [])
+        .unwrap();
+    let (before, listed) = (calls(&c), common::live::list(&c).len());
+    assert_not_started(&start(&c, &ids[0], &work));
+    assert_not_started(&resume(&c, &id));
+    assert!(is_ended(&c, &id));
+    assert_eq!(common::live::list(&c).len(), listed);
+    assert_eq!(calls(&c), before);
+}
+
+#[test]
+fn the_off_folder_is_checked_before_a_start() {
+    let (c, _, _, ids) = core_with_sessions(&["agy", "claude"], &["agy"]);
+    let work = new_dir(&c, "work");
+    for id in &ids {
+        put_row(&c, id, &dir_key(&work), "jira", false);
+    }
+    let file = off_file(&c, "jira");
+    let id = start_ok(&c, &ids[0], &work);
+    end(&c, &id);
+
+    fs::remove_dir_all(folder(&c, "off/jira")).unwrap();
+    start_ok(&c, &ids[0], &work);
+    assert_ready(&c, "jira");
+    // As long as it was.
+    fs::write(&file, r#"{"exclude":["jirb"]}"#).unwrap();
+    resume_ok(&c, &id);
+    assert_ready(&c, "jira");
+    end(&c, &id);
+    fs::remove_file(&file).unwrap();
+    fs::create_dir_all(file.join("x")).unwrap();
+    start_ok(&c, &ids[0], &work);
+    assert_ready(&c, "jira");
+
+    // It cannot be written.
+    fs::remove_dir_all(folder(&c, "off")).unwrap();
+    fs::write(folder(&c, "off"), "x").unwrap();
+    let before = calls(&c);
+    assert_not_started(&start(&c, &ids[0], &work));
+    assert_not_started(&resume(&c, &id));
+    assert!(is_ended(&c, &id));
+    assert_eq!(calls(&c), before);
+    // Only an agent that is given folders needs it, and only for what is off.
+    start_ok(&c, &ids[1], &work);
+    assert_eq!(given(&c)["switches"], json!({ "jira": false }));
+    c.db()
+        .execute("UPDATE project_plugins SET is_on = 1", [])
+        .unwrap();
+    start_ok(&c, &ids[0], &work);
+    assert_eq!(given(&c)["switches"], json!({ "jira": true }));
 }

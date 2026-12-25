@@ -599,7 +599,6 @@ async fn one_project_for_a_repo() {
     let all = [(&r, &r), (&web, &r), (&wt, &wt), (&deep, &wt)];
     let first = project(&folders, &r).await;
     assert_eq!(first.name, "r");
-    assert_eq!(first.key, hub_platform::dir_key(&r.join(".git")));
     for (cwd, top) in all {
         let expected = Project {
             top: top.clone(),

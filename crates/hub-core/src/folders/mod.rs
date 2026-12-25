@@ -508,13 +508,6 @@ impl Folders {
     /// The project `cwd` belongs to. Git is only asked about a folder not followed or not known
     /// yet; when it cannot be read, what was known last counts, and `Err` is why nothing is
     /// known. Poll it on a Tokio worker: it runs git.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used once agents start with their project's plugins"
-        )
-    )]
     pub async fn project_of(&self, cwd: &Path) -> Result<Project, String> {
         let (known, is_followed) = {
             let state = self.lock();
