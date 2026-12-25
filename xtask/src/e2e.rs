@@ -1,4 +1,5 @@
-//! `cargo xtask e2e [--workers N]`: `dist --debug` with the test hooks, then N cores (1 when not
+//! `cargo xtask e2e [--workers N] [--all]`, when the changes affect it (`changes.rs`) or with
+//! `--all`: `dist --debug` with the test hooks, then N cores (1 when not
 //! given), one for each Playwright worker, then the Playwright tests in `web/e2e/` against them.
 //! Each core `i` has a folder of its own, `w<i>/` in a temporary folder: its data folder with a
 //! password of its own, a free port, a home folder and a PATH holding only a fake `claude`.
@@ -23,7 +24,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ci::{npm_program, status_ok};
 use crate::dist::{self, WEB_DIR_NAME};
-use crate::{e2e_report, repo_root};
+use crate::{changes, e2e_report, repo_root};
 
 const URL_PREFIX: &str = "Alweice Hub is running at ";
 
@@ -267,8 +268,18 @@ fn prepare_worker(i: usize, dir: &Path, password: &str) -> Option<FakeMachine> {
         .ok()
 }
 
-/// `cargo xtask e2e` with `workers` cores, one for each Playwright worker.
-pub fn run(workers: usize) -> bool {
+fn e2e_not_affected_line(reasons: &str) -> String {
+    format!("e2e: not affected ({reasons})")
+}
+
+/// `cargo xtask e2e` with `workers` cores, one for each Playwright worker; `all` is `--all`.
+pub fn run(workers: usize, all: bool) -> bool {
+    let selection = changes::read(&repo_root(), all);
+    if !selection.e2e {
+        println!("{}", e2e_not_affected_line(&selection.reasons));
+        return true;
+    }
+    println!("{}", selection.reasons);
     if !dist::run(true, true) {
         return false;
     }
@@ -400,6 +411,14 @@ mod tests {
         );
         assert_eq!(parse_args(&args(&["--workers=2"])), None);
         assert_eq!(parse_args(&args(&["--bogus"])), None);
+    }
+
+    #[test]
+    fn e2e_not_affected_line() {
+        assert_eq!(
+            super::e2e_not_affected_line("changed: docs → no tests"),
+            "e2e: not affected (changed: docs → no tests)"
+        );
     }
 
     /// A stand-in core that counts its drops.

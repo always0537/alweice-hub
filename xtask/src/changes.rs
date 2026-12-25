@@ -526,6 +526,13 @@ fn since(root: &Path, base: Base, ci: bool) -> Result<Selection, String> {
     ))
 }
 
+/// `--all` taken out of `args`: whether it was there, and the rest. `None` when it is there
+/// twice.
+pub fn take_all(args: &[String]) -> Option<(bool, Vec<String>)> {
+    let (all, rest): (Vec<_>, Vec<_>) = args.iter().cloned().partition(|arg| arg == "--all");
+    (all.len() <= 1).then_some((!all.is_empty(), rest))
+}
+
 fn or_everything(selection: Result<Selection, String>) -> Selection {
     selection.unwrap_or_else(|e| Selection::everything(&format!("cannot tell what changed: {e}")))
 }

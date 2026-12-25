@@ -414,3 +414,20 @@ fn appends_to_github_output() {
         "existing\ne2e=true\nreal_os=false\n"
     );
 }
+
+#[test]
+fn take_all_flag() {
+    let list = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    let take = |args: &[&str]| take_all(&list(args));
+    assert_eq!(take(&[]), Some((false, vec![])));
+    assert_eq!(take(&["--all"]), Some((true, vec![])));
+    let workers = list(&["--workers", "3"]);
+    assert_eq!(take(&["--workers", "3"]), Some((false, workers.clone())));
+    assert_eq!(
+        take(&["--workers", "3", "--all"]),
+        Some((true, workers.clone()))
+    );
+    assert_eq!(take(&["--all", "--workers", "3"]), Some((true, workers)));
+    assert_eq!(take(&["--all", "--all"]), None);
+    assert_eq!(take(&["--bogus"]), Some((false, list(&["--bogus"]))));
+}
