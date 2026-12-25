@@ -1287,6 +1287,24 @@ fn an_update_left_undone_becomes_a_move() {
 }
 
 #[test]
+fn an_update_left_undone_without_the_hubs_copy() {
+    // Off says nothing of the user's own: the Hub's was not there, or it went since.
+    for had_ours in [false, true] {
+        for (kind, at) in [("agy", 2), ("codex", 1)] {
+            let hub = Three::new(&[(kind, true)]);
+            hub.install();
+            let sql = "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
+                       VALUES (?1, 'jira', 0, NULL, ?2, 'it said no')";
+            hub.c.db().execute(sql, (&hub.ids[at], had_ours)).unwrap();
+            assert_eq!(hub.move_in(&[at]), None);
+            assert_eq!(hub.has(kind), ["ours 2.0.0 true"], "{kind} {had_ours}");
+            assert_eq!(hub.count("plugin_pending"), 0);
+            assert!(!hub.backup().exists());
+        }
+    }
+}
+
+#[test]
 fn an_earlier_backup_is_not_put_back() {
     let hub = Three::new(&[("agy", true)]);
     let old = [("plugin.json".to_string(), "old".to_string())].into();

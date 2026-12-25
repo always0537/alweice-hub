@@ -67,14 +67,16 @@ pub(super) fn add(c: &Connection, new: &Pending) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// [`add`] for the user's own copy that is to go. An update that was not finished becomes this,
-/// on or off as it was to be; one that is there for the same move stays as it is.
+/// [`add`] for the user's own copy that is to go. An update that was not finished becomes this.
+/// Whether it was to be on is about the Hub's copy, so it only counts while the agent has that.
+/// One that is there for the same move stays as it is.
 pub(super) fn add_move(c: &Connection, new: &Pending) -> rusqlite::Result<()> {
     add(c, new)?;
     c.execute(
-        "UPDATE plugin_pending SET own = ?3, had_ours = ?4, error = NULL
+        "UPDATE plugin_pending SET own = ?3, had_ours = ?4, error = NULL,
+             is_on = CASE WHEN ?4 THEN is_on ELSE ?5 END
          WHERE agent_id = ?1 AND plugin = ?2 AND own IS NOT ?3",
-        params![new.agent, new.plugin, new.own, new.had_ours],
+        params![new.agent, new.plugin, new.own, new.had_ours, new.is_on],
     )?;
     Ok(())
 }

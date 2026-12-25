@@ -63,17 +63,25 @@ fn rows() {
     );
 
     // An update that is to become a move, and a move that is one already.
-    let to_move = |agent: &str, is_on: bool| Pending {
+    let to_move = |agent: &str, is_on: bool, had_ours: bool| Pending {
         own: Some(String::new()),
-        had_ours: false,
+        had_ours,
         ..update(agent, "jira", is_on)
     };
-    add_move(&conn, &to_move("a", false)).unwrap();
+    add_move(&conn, &to_move("a", false, false)).unwrap();
     assert_eq!(all(&conn).unwrap()[1], by_name);
-    add_move(&conn, &to_move("b", false)).unwrap();
-    let first = to_move("b", true);
-    assert_eq!(find(&conn, "b", "jira").unwrap(), Some(first.clone()));
-    let changed = first;
+    // With the Hub's copy there it is as it was to be, without it as the user's own is.
+    add_move(&conn, &to_move("b", false, true)).unwrap();
+    let kept = to_move("b", true, true);
+    assert_eq!(find(&conn, "b", "jira").unwrap(), Some(kept));
+    conn.execute(
+        "UPDATE plugin_pending SET own = NULL WHERE agent_id = 'b'",
+        [],
+    )
+    .unwrap();
+    add_move(&conn, &to_move("b", false, false)).unwrap();
+    let changed = to_move("b", false, false);
+    assert_eq!(find(&conn, "b", "jira").unwrap(), Some(changed.clone()));
 
     done(&conn, "a", "JIRA").unwrap();
     assert_eq!(all(&conn).unwrap(), [changed, moved.clone()]);
