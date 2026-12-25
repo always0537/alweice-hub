@@ -92,7 +92,7 @@ describe('restarts the conversation', () => {
     answer(RESUME, resuming.reply)
     const done = restartSession('local', 'S1')
     void restartSession('local', 'S1')
-    expect(st()).toEqual({ restarting: true, error: '' })
+    expect(st()).toMatchObject({ restarting: true, error: '' })
     ending.give(ended)
     await settle()
     // Another change of it is not its end.
@@ -103,7 +103,7 @@ describe('restarts the conversation', () => {
     expect(st().restarting).toBe(true)
     resuming.give(ok(S1))
     await done
-    expect(st()).toEqual({ restarting: false, error: '' })
+    expect(st()).toMatchObject({ restarting: false, error: '' })
     expect(shown()).toEqual(['S1'])
   })
 
@@ -128,7 +128,7 @@ describe('restarts the conversation', () => {
     event('session.removed', {})
     await done
     expect(sent()).toEqual([END])
-    expect(st()).toEqual({ restarting: false, error: '' })
+    expect(st()).toMatchObject({ restarting: false, error: '' })
   })
 })
 
@@ -171,7 +171,7 @@ describe('goes on without the dialog', () => {
     lockState.locked = false
     await settle()
     expect(sent()).toEqual([END, RESUME])
-    expect(st()).toEqual({ restarting: false, error: '' })
+    expect(st()).toMatchObject({ restarting: false, error: '' })
   })
 })
 
@@ -180,7 +180,7 @@ describe('what fails', () => {
     await shows(S1)
     answer(END, error(502, 'AGENT_FAILED', 'boom'))
     await restartSession('local', 'S1')
-    expect(st()).toEqual({ restarting: false, error: "Couldn't restart: boom" })
+    expect(st()).toMatchObject({ restarting: false, error: "Couldn't restart: boom" })
     expect(sent()).toEqual([END])
   })
 
@@ -225,6 +225,152 @@ describe('what fails', () => {
   })
 })
 
+describe('keeps the mode and the model', () => {
+  const modes = [{ id: 'auto', name: 'Auto' }, { id: 'plan', name: 'Plan' }]
+  const models = [{ id: 'm1', name: 'Model one' }, { id: 'm2', name: 'Model two' }]
+  const MODE = 'PUT /api/sessions/S1/mode'
+  const MODEL = 'PUT /api/sessions/S1/model'
+  const chosen = { modes, models, mode: 'plan', model: 'm2' }
+  const fresh = { modes, models, mode: 'auto', model: 'm1' }
+  const NOTES = [
+    "Restarted, but couldn't set the mode back to Plan: no plan",
+    "Restarted, but couldn't set the model back to Model two: no model",
+  ].join('\n')
+  const puts = () => calls.filter((c) => c.method === 'PUT').map((c) => JSON.parse(c.body!))
+  const has = (test: string) => wrapper.find(`[data-test=${test}]`).exists()
+  const textOf = (test: string) => wrapper.get(`[data-test=${test}]`).element.textContent!.trim()
+
+  function refuseBoth(id = 'S1') {
+    answer(`PUT /api/sessions/${id}/mode`, error(409, 'REJECTED', 'no plan'))
+    answer(`PUT /api/sessions/${id}/model`, error(409, 'REJECTED', 'no model'))
+  }
+  /** S1, which had `chosen`, is restarted and has `after`. */
+  async function restarts(after: Partial<ItemsView>) {
+    answer(END, ended)
+    answer(RESUME, ok(S1))
+    answer(LIST, listed())
+    const done = restartSession('local', 'S1')
+    await settle()
+    answer('GET /api/sessions/S1/items', viewOf(S1, after))
+    await now({ state: 'ended' })
+    return done
+  }
+
+  it('sets them again, the mode first, and is restarting until then', async () => {
+    await shows(S1, chosen)
+    const slow = later()
+    answer(MODE, slow.reply)
+    answer(MODEL, ok({ model: 'm2' }))
+    const done = restarts(fresh)
+    await settle()
+    expect(puts()).toEqual([{ mode: 'plan' }])
+    expect(st().restarting).toBe(true)
+    slow.give(ok({ mode: 'plan' }))
+    await done
+    expect(puts()).toEqual([{ mode: 'plan' }, { model: 'm2' }])
+    expect(st()).toEqual({ restarting: false, error: '', note: '', noteBelow: '' })
+  })
+
+  it.each<[string, Partial<ItemsView>, Partial<ItemsView>]>([
+    ['the same ones', chosen, chosen],
+    ['ones not known', { ...chosen, mode: null, model: null }, fresh],
+  ])('sends nothing for %s', async (_, before, after) => {
+    await shows(S1, before)
+    await restarts(after)
+    expect(puts()).toEqual([])
+    expect(st().noteBelow).toBe('')
+  })
+
+  it('also when only the second try resumes it', async () => {
+    await shows(S1, chosen)
+    answer(END, ended)
+    answer(RESUME, error(424, 'AGENT_START_FAILED', 'boom'), ok(S1))
+    const done = restartSession('local', 'S1')
+    await now({ state: 'ended' })
+    await done
+    expect(puts()).toEqual([])
+    answer('GET /api/sessions/S1/items', viewOf(S1, fresh))
+    answer(MODE, ok({ mode: 'plan' }))
+    answer(MODEL, ok({ model: 'm2' }))
+    await restartSession('local', 'S1')
+    expect(puts()).toEqual([{ mode: 'plan' }, { model: 'm2' }])
+  })
+
+  it('says in the dialog what it could not set, until that is closed', async () => {
+    await shows(S1, chosen)
+    await openDialog()
+    refuseBoth()
+    await restarts(fresh)
+    await settle()
+    expect(sessionsOf('local').sessions![0]!.state).toBe('running')
+    expect(textOf('restart-error')).toBe(NOTES)
+    expect(has('restart-conversation')).toBe(false)
+    closeDialog()
+    await settle()
+    expect(has('send-error')).toBe(false)
+    await openDialog()
+    expect(has('restart-error')).toBe(false)
+  })
+
+  it('says it under the field when the dialog is closed already', async () => {
+    await shows(S1, chosen)
+    refuseBoth()
+    await restarts(fresh)
+    await settle()
+    expect(textOf('send-error')).toBe(NOTES)
+    expect(st().noteBelow).toBe('')
+  })
+
+  it('does not ask for what is not offered any more', async () => {
+    await shows(S1, chosen)
+    await restarts({ modes: [modes[0]!], models, mode: 'auto', model: 'm2' })
+    await settle()
+    expect(puts()).toEqual([])
+    expect(textOf('send-error')).toBe(
+      "Restarted, but couldn't set the mode back to Plan: The agent doesn't offer it any more.",
+    )
+  })
+
+  it('in place of an empty one: before its tab is shown', async () => {
+    await shows(EMPTY, { ...chosen, items: [] })
+    await openDialog()
+    answer(NEW, ok(S2, 201))
+    answer(DELETE, { status: 204 })
+    answer('GET /api/sessions/S2/items', viewOf(S2, { ...fresh, items: [] }))
+    const slow = later()
+    answer('PUT /api/sessions/S2/mode', slow.reply)
+    answer('PUT /api/sessions/S2/model', error(409, 'REJECTED', 'no model'))
+    const done = restartSession('local', 'S1')
+    await settle()
+    expect(puts()).toEqual([{ mode: 'plan' }])
+    expect(shown()).toEqual(['S1'])
+    expect(ui.dialog).toBe('projectPlugins')
+    slow.give(ok({ mode: 'plan' }))
+    await done
+    await settle()
+    expect(shown()).toEqual(['S2'])
+    expect(ui.dialog).toBe('none')
+    expect(textOf('send-error')).toBe(
+      "Restarted, but couldn't set the model back to Model two: no model",
+    )
+    expect(document.activeElement).toBe(input().element)
+  })
+
+  it('forgets them on signing out', async () => {
+    await shows(S1, chosen)
+    const slow = later()
+    answer(MODE, slow.reply)
+    const done = restarts(fresh)
+    await settle()
+    session.signedIn = false
+    await settle()
+    slow.give(error(409, 'REJECTED', 'no plan'))
+    await done
+    expect(puts()).toEqual([{ mode: 'plan' }])
+    expect(st()).toEqual({ restarting: false, error: '', note: '', noteBelow: '' })
+  })
+})
+
 it('signing out forgets it', async () => {
   await shows(S1)
   answer(END, ended)
@@ -233,7 +379,7 @@ it('signing out forgets it', async () => {
   session.signedIn = false
   await settle()
   await done
-  expect(st()).toEqual({ restarting: false, error: '' })
+  expect(st()).toMatchObject({ restarting: false, error: '' })
   expect(sent()).toEqual([END])
 })
 

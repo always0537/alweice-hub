@@ -69,7 +69,17 @@ test('/plugins changes a plugin for the project and restarts the conversation', 
       },
     },
     // Long enough to see that it is being restarted.
-    live: { start: { delayMs: 500 } },
+    live: {
+      start: {
+        delayMs: 500,
+        // What every start is in, whatever was chosen before.
+        modes: [
+          { id: 'auto', name: 'Auto' },
+          { id: 'plan', name: 'Plan' },
+        ],
+        mode: 'auto',
+      },
+    },
   })
   const starts = () => callsIn(log).filter((c) => c.call === 'start').map((c) => c.resume)
 
@@ -111,6 +121,11 @@ test('/plugins changes a plugin for the project and restarts the conversation', 
   await expect(input).toBeVisible()
   await expect(answer).toBeVisible()
   expect(starts()).toEqual([ID])
+  const mode = page.getByTestId('mode-menu').getByRole('button')
+  await expect(mode).toContainText('Auto')
+  await mode.click()
+  await page.getByRole('option', { name: 'Plan' }).click()
+  await expect(mode).toContainText('Plan')
 
   const dialog = page.getByRole('dialog', { name: 'Project plugins' })
   const button = dialog.getByTestId('restart-conversation')
@@ -133,7 +148,9 @@ test('/plugins changes a plugin for the project and restarts the conversation', 
   await expect(dialog).toBeHidden()
   await expect(input).toBeFocused()
   await expect(answer).toBeVisible()
+  await expect(mode).toContainText('Plan')
   expect(starts()).toEqual([ID, ID])
+  expect(callsIn(log).filter((c) => c.call === 'set_mode')).toHaveLength(2)
   expect(callsIn(log).filter((c) => c.call === 'prompt')).toEqual([])
 
   await page.setViewportSize({ width: 320, height: 640 })

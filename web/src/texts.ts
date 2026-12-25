@@ -227,6 +227,12 @@ export const texts = {
   restartConversation: 'Restart conversation',
   restarting: 'Restarting…',
   couldntRestart: (why: string) => `Couldn't restart: ${why}`,
+  couldntKeepMode: (mode: string, why: string) =>
+    `Restarted, but couldn't set the mode back to ${mode}: ${why}`,
+  couldntKeepModel: (model: string, why: string) =>
+    `Restarted, but couldn't set the model back to ${model}: ${why}`,
+  /** Why: the agent, started again, does not have it among its choices. */
+  notOfferedNow: "The agent doesn't offer it any more.",
   // Why it cannot be restarted now.
   restartBlock: {
     question: "Answer the agent's question first.",

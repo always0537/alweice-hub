@@ -137,6 +137,12 @@ describe('texts', () => {
     expect(texts.restartConversation).toBe('Restart conversation')
     expect(texts.restarting).toBe('Restarting…')
     expect(texts.couldntRestart('boom')).toBe("Couldn't restart: boom")
+    expect(texts.couldntKeepMode('Plan', 'boom')).toBe(
+      "Restarted, but couldn't set the mode back to Plan: boom",
+    )
+    expect(texts.couldntKeepModel('Opus', 'boom')).toBe(
+      "Restarted, but couldn't set the model back to Opus: boom",
+    )
     expect(texts.restartBlock).toEqual({
       question: "Answer the agent's question first.",
       working: 'Wait until the agent has finished.',

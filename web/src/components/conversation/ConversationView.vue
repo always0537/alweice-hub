@@ -101,6 +101,7 @@ import {
   retryPicture,
   takesPictures,
 } from '../../pendingPictures'
+import { restartState, takeNoteBelow } from '../../restart'
 import { resumeState, startResume } from '../../resume'
 import { isRunning } from '../../update'
 import { session } from '../../session'
@@ -1180,6 +1181,17 @@ watch(
   (status) => {
     if (status === 'ready' && !placed && entry.value) void show(entry.value)
   },
+)
+
+// What a restart could not set again (PRD-54). After the page is updated: showing another
+// conversation empties what is said under the field.
+watch(
+  () =>
+    view.value !== null && live.value && restartState(machine.value, id.value).noteBelow !== '',
+  (isThere) => {
+    if (isThere) sendError.value = takeNoteBelow(machine.value, id.value)
+  },
+  { immediate: true, flush: 'post' },
 )
 
 const notice = 'self-center text-center text-[13px] text-faint'

@@ -431,7 +431,12 @@ const plain =
     >
       {{ texts.tooManyPictures }}
     </p>
-    <p v-if="sendError" :class="[errorText, 'mt-1.5']" role="alert" data-test="send-error">
+    <p
+      v-if="sendError"
+      :class="[errorText, 'mt-1.5 break-words whitespace-pre-line']"
+      role="alert"
+      data-test="send-error"
+    >
       {{ sendError }}
     </p>
     <p v-if="stopError" :class="[errorText, 'mt-1.5']" role="alert" data-test="stop-error">
