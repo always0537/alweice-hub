@@ -281,8 +281,6 @@ struct Fakes {
     files: HashMap<(String, String), Files>,
     /// By kind: what a failed `install_copy` leaves of the user's own; `None` is nothing.
     broken: HashMap<String, Option<Files>>,
-    /// The plugins that were backed up, by kind and plugin.
-    backed_up: HashMap<(String, String), Found>,
     /// The kind, the plugin and its marketplace.
     with_data: HashSet<(String, String, String)>,
     /// The `final_dir` of every `convert`.
@@ -323,6 +321,18 @@ impl FakePlugins {
 
     fn with<T>(&self, f: impl FnOnce(&mut Fakes) -> T) -> T {
         f(&mut self.0.lock().unwrap())
+    }
+
+    /// `kind` has no plugins, and nothing fails in it or waits.
+    pub fn reset(&self, kind: &str) {
+        self.with(|f| {
+            f.plugins.remove(kind);
+            f.files.retain(|(of, _), _| of != kind);
+            f.broken.remove(kind);
+            let is_other = |call: &String| !call.starts_with(&format!("{kind} "));
+            f.failing.retain(|call, _| is_other(call));
+            f.held.retain(|call, _| is_other(call));
+        });
     }
 
     /// Installs a plugin in `kind`, as if it had been there before.
@@ -707,17 +717,14 @@ impl PluginDriver for FakeDriver {
             if to.exists() {
                 return Ok(());
             }
-            let there = self.change(|plugins| plugins.iter().find(|p| p.name == name).cloned());
-            let there = there.ok_or_else(|| PluginError::new("not there"))?;
+            if !self.change(|plugins| plugins.iter().any(|p| p.name == name)) {
+                return Err(PluginError::new("not there"));
+            }
             let temp = to.with_file_name(".tmp-back-up");
             for (rel, text) in self.fakes.files(&self.kind, name) {
                 write(&temp, &rel, &text);
             }
             fs::rename(&temp, to).unwrap();
-            if is_kept {
-                self.fakes
-                    .with(|f| f.backed_up.insert(self.of(name), there));
-            }
             self.pass(&format!("{method} done")).await
         })
     }
@@ -740,13 +747,15 @@ impl PluginDriver for FakeDriver {
             let files = read_files(from);
             assert!(!files.is_empty(), "no backup in {}", from.display());
             let of = self.of(name);
-            let own = self.fakes.with(|f| {
-                f.files.insert(of.clone(), files);
-                f.backed_up.get(&of).cloned()
-            });
+            self.fakes.with(|f| f.files.insert(of, files));
+            let version = self.version_in(from);
             self.change(|plugins| {
+                // What is there stays off; what is installed anew is on.
+                let was_on = plugins.iter().find(|p| p.name == name);
+                let on = was_on.is_none_or(|p| p.enabled);
                 plugins.retain(|p| p.name != name);
-                plugins.push(own.unwrap_or_else(|| self::own(name, None, "1.0.0", true)));
+                let version = version.as_deref().unwrap_or("1.0.0");
+                plugins.push(own(name, None, version, on));
             });
             self.pass("put_back done").await
         })

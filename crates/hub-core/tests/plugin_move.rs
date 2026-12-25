@@ -698,8 +698,10 @@ fn stop_at(kind: &'static str, on: bool, cut: &str, fails: bool) {
     let moved = if on { vec![ours(true)] } else { off };
     // The user's own is back: whether it is moved then is all the same.
     let has = hub.has();
-    let is_back = fails && has == [users(on)] && hub.fake.files(kind, "jira") == some_files();
-    assert!(has == moved || is_back, "{what}: {has:?}");
+    // It is on then, too, and is moved so.
+    let is_back = fails && has == [users(true)] && hub.fake.files(kind, "jira") == some_files();
+    let is_moved = has == moved || (fails && has == [ours(true)]);
+    assert!(is_moved || is_back, "{what}: {has:?}");
     assert_eq!(hub.row(), None, "{what}");
     hub.assert_backup(None);
     assert_eq!(jobs(&hub.c, &hub.cookie).is_empty(), !is_back, "{what}");
@@ -852,6 +854,32 @@ impl Three {
 
     fn row(&self) -> Value {
         row(&list(&self.c, &self.cookie), "jira")
+    }
+
+    /// Writes down that the user's own is to be moved in the agent, which did not have the Hub's.
+    fn put_row(&self, at: usize, on: bool) {
+        let from = if at == 2 { "" } else { "qa" };
+        let sql = "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
+                   VALUES (?1, 'jira', ?2, ?3, 0, NULL)";
+        let db = self.c.db();
+        db.execute(sql, (&self.ids[at], on, from)).unwrap();
+    }
+
+    /// Leaves what a move leaves that could not read the agent's list: a row that says `on`, and
+    /// the plugin in the store.
+    fn fake_failed_list(&self, at: usize, on: bool) {
+        self.install();
+        self.put_row(at, on);
+    }
+
+    /// Starts the core again and waits for what it goes on with, which it tries once.
+    fn go_on(&mut self) {
+        self.c.restart();
+        self.cookie = sign_in(&self.c);
+        wait_until("the start to go on", || {
+            let jobs = jobs(&self.c, &self.cookie);
+            jobs.iter().all(|job| job["state"] == "failed")
+        });
     }
 
     fn set_in_project(&self) {
@@ -1505,6 +1533,348 @@ fn removing_leaves_a_newer_own_copy() {
         }
         assert_eq!(&hub.fake.files("agy", "jira"), left);
     }
+}
+
+#[test]
+fn a_move_goes_by_what_the_user_has_now() {
+    // Turned on, or replaced by a newer one that is, since the move failed.
+    for has_backup in [true, false] {
+        let mut hub = Three::new(&[("agy", false)]);
+        hub.fake
+            .set_files("agy", "jira", files_of("1.0.0", "the first"));
+        if has_backup {
+            hub.fake.break_own("agy", None);
+            hub.fake.fail("agy", "install_copy", "agy said no");
+            hub.fake.fail("agy", "put_back", "nor this");
+            failures(hub.move_in(&[2]));
+        } else {
+            hub.fake_failed_list(2, false);
+        }
+        hub.fake.reset("agy");
+        let newer = files_of("5.0.0", "another one, which is newer");
+        hub.fake.put("agy", own("jira", None, "5.0.0", true));
+        hub.fake.set_files("agy", "jira", newer);
+        if has_backup {
+            hub.go_on();
+        } else {
+            assert_eq!(hub.move_in(&[2]), None);
+        }
+        // Without a backup the store had it already.
+        let version = if has_backup { "3.0.0" } else { "2.0.0" };
+        assert_eq!(hub.has("agy"), [format!("ours {version} true")]);
+        assert_eq!(hub.count("plugin_pending"), 0);
+    }
+
+    // Turned off since.
+    for kind in ["claude", "codex"] {
+        let at = KINDS.iter().position(|k| *k == kind).unwrap();
+        let hub = Three::new(&[(kind, false)]);
+        hub.fake_failed_list(at, true);
+        // Neither the request nor the first try of the job can see that.
+        hub.fake.fail_times(kind, "list", "it cannot be read", 2);
+        let path = format!("{INSTALLED}/jira/agents/{}/settle", hub.ids[at]);
+        let r = browser(&hub.c, &hub.cookie, "POST", &path, Some("{}"));
+        assert_eq!(ended(&hub.c, &hub.cookie, &started(&r)), None);
+        assert!(hub.has(kind)[0].starts_with("ours "), "{kind}");
+        assert!(hub.has(kind)[0].ends_with(" false"), "{kind}");
+    }
+}
+
+#[test]
+fn a_second_try_goes_by_the_first() {
+    // The user's own was off, and is on once it was put back.
+    let hub = Three::new(&[("agy", false)]);
+    hub.fake.break_own("agy", None);
+    hub.fake.fail_times("agy", "install_copy", "agy said no", 1);
+    let before = hub.changes().len();
+    assert_eq!(hub.move_in(&[2]), None);
+    assert_eq!(
+        of_agy(&hub, before),
+        [
+            "agy back_up jira",
+            "agy install_copy jira",
+            "agy put_back jira",
+            "agy back_up jira",
+            "agy install_copy jira",
+            "agy set_on jira false"
+        ]
+    );
+    assert_eq!(hub.has("agy"), [""; 0]);
+
+    // The first try finds a row that says otherwise.
+    let hub = Three::new(&[("agy", false)]);
+    hub.install();
+    hub.put_row(2, true);
+    hub.fake.break_own("agy", None);
+    hub.fake.fail_times("agy", "install_copy", "agy said no", 1);
+    let r = browser(&hub.c, &hub.cookie, "POST", &settle_path(&hub), Some("{}"));
+    assert_eq!(ended(&hub.c, &hub.cookie, &started(&r)), None);
+    assert_eq!(hub.has("agy"), [""; 0]);
+}
+
+#[test]
+fn a_switch_during_a_move_has_the_last_word() {
+    for on in [true, false] {
+        // Beside the user's own, and with that only in the backup.
+        let hub = Three::new(&[("codex", !on)]);
+        hub.install();
+        let ours = Found {
+            version: Some("2.0.0".into()),
+            ..found("jira", true, !on)
+        };
+        hub.fake.put("codex", ours);
+        for at in [1, 2] {
+            hub.put_row(at, !on);
+        }
+        for (rel, text) in files_of("1.0.0", "the first") {
+            write(&hub.backup(), &rel, &text);
+        }
+        for at in [1, 2] {
+            let path = format!("{INSTALLED}/jira/agents/{}", hub.ids[at]);
+            let body = json!({ "on": on }).to_string();
+            let r = browser(&hub.c, &hub.cookie, "PUT", &path, Some(&body));
+            assert_eq!(ended(&hub.c, &hub.cookie, &started(&r)), None);
+        }
+        assert_eq!(hub.has("codex"), [format!("ours 2.0.0 {on}")]);
+        let agy: &[&str] = if on { &["ours 2.0.0 true"] } else { &[] };
+        assert_eq!(hub.has("agy"), agy);
+        assert_eq!(hub.count("plugin_pending"), 0);
+    }
+}
+
+/// How the backup in agy is next to the user's own there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Backup {
+    None,
+    Same,
+    /// Of another version.
+    Older,
+    /// Of the same version, with other content.
+    Whole,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Action {
+    TryAgain,
+    Restart,
+    MoveAgain,
+    Remove,
+}
+
+/// Where a move that is not finished can be. `own` and `ours` are whether that copy is on.
+#[derive(Debug, Clone, Copy)]
+struct Cell {
+    at: usize,
+    own: Option<bool>,
+    ours: Option<bool>,
+    row: bool,
+    backup: Backup,
+    action: Action,
+    installs: bool,
+}
+
+impl Cell {
+    fn all() -> Vec<Cell> {
+        let states = [Some(true), Some(false), None];
+        let backups = [Backup::None, Backup::Same, Backup::Older, Backup::Whole];
+        let actions = [
+            Action::TryAgain,
+            Action::Restart,
+            Action::MoveAgain,
+            Action::Remove,
+        ];
+        let mut cells = Vec::new();
+        for at in [1, 2] {
+            for (own, ours) in states.iter().flat_map(|a| states.map(|b| (*a, b))) {
+                for backup in backups {
+                    for row in [true, false] {
+                        for action in actions {
+                            for installs in [true, false] {
+                                cells.push(Cell {
+                                    at,
+                                    own,
+                                    ours,
+                                    row,
+                                    backup,
+                                    action,
+                                    installs,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        cells.retain(Cell::can_be);
+        cells
+    }
+
+    fn is_by_name(&self) -> bool {
+        self.at == 2
+    }
+
+    fn can_be(&self) -> bool {
+        let is_by_name = self.is_by_name();
+        // It has one plugin of a name.
+        let has_both = is_by_name && self.own.is_some() && self.ours.is_some();
+        // Only such an agent has backups.
+        let has_none_to_have = !is_by_name && self.backup != Backup::None;
+        // Without the user's own there is nothing the backup could differ from.
+        let differs_from_nothing =
+            self.own.is_none() && [Backup::Older, Backup::Whole].contains(&self.backup);
+        // Such a request is refused, as there is nothing to move.
+        let is_refused = self.action == Action::MoveAgain && self.own.is_none();
+        !(has_both || has_none_to_have || differs_from_nothing || is_refused)
+    }
+
+    /// The files of the user's own, wherever they are whole.
+    fn own_files(&self) -> Files {
+        match self.backup {
+            Backup::Older => files_of("5.0.0", "another one, which is newer"),
+            _ => files_of("1.0.0", "the first"),
+        }
+    }
+
+    fn set_up(&self, hub: &Three) {
+        let kind = KINDS[self.at];
+        hub.fake.reset(kind);
+        hub.c
+            .db()
+            .execute("DELETE FROM plugin_pending", [])
+            .unwrap();
+        let _ = fs::remove_dir_all(plugins_dir(&hub.c, "backup"));
+        if !store(&hub.c).join("plugins/jira").exists() {
+            hub.install();
+        }
+        let from = (!self.is_by_name()).then_some("qa");
+        if let Some(on) = self.own {
+            let version = if self.backup == Backup::Older {
+                "5.0.0"
+            } else {
+                "1.0.0"
+            };
+            hub.fake.put(kind, own("jira", from, version, on));
+            let files = match self.backup {
+                Backup::Whole => files_of("1.0.0", "broken"),
+                _ => self.own_files(),
+            };
+            hub.fake.set_files(kind, "jira", files);
+        }
+        if let Some(on) = self.ours {
+            hub.fake.put(
+                kind,
+                Found {
+                    version: Some("2.0.0".into()),
+                    packed: Marker::read(&store(&hub.c).join("plugins/jira")),
+                    ..found("jira", true, on)
+                },
+            );
+        }
+        if self.backup != Backup::None {
+            for (rel, text) in files_of("1.0.0", "the first") {
+                write(&hub.backup(), &rel, &text);
+            }
+        }
+        hub.put_row(self.at, self.row);
+        if !self.installs {
+            hub.fake.fail(kind, "install_copy", "it said no");
+            hub.fake.break_own(kind, Some(files_of("1.0.0", "broken")));
+        }
+    }
+
+    /// Whether it worked.
+    fn act(&self, hub: &mut Three) -> bool {
+        let id = &hub.ids[self.at];
+        let r = match self.action {
+            Action::Restart => {
+                hub.go_on();
+                return jobs(&hub.c, &hub.cookie).is_empty();
+            }
+            Action::TryAgain => {
+                let path = format!("{INSTALLED}/jira/agents/{id}/settle");
+                browser(&hub.c, &hub.cookie, "POST", &path, Some("{}"))
+            }
+            Action::MoveAgain => hub.post(&[self.at]),
+            Action::Remove => {
+                let path = format!("{INSTALLED}/jira");
+                browser(&hub.c, &hub.cookie, "DELETE", &path, None)
+            }
+        };
+        ended(&hub.c, &hub.cookie, &started(&r)).is_none()
+    }
+
+    fn check(&self, hub: &mut Three) {
+        self.set_up(hub);
+        let worked = self.act(hub);
+        let kind = KINDS[self.at];
+        let has = hub.fake.plugins(kind);
+        let own = has.iter().find(|p| !p.ours);
+        let ours = has.iter().find(|p| p.ours);
+        let is_backed_up = hub.backup().exists();
+        let what = format!("{self:?}: worked {worked}, {has:?}, backed up {is_backed_up}");
+
+        // The user's own is the backup when what is in the agent is not whole, and as the row
+        // says then; the Hub's goes by the row too.
+        let is_in_agent = self.own.is_some() && self.backup != Backup::Whole;
+        let is_to_be_on = match self.own {
+            Some(on) if is_in_agent && self.ours.is_none() => on,
+            _ => self.row,
+        };
+        if is_in_agent && self.own == Some(true) {
+            assert!(!has.is_empty() || is_backed_up, "none left: {what}");
+        }
+        if !is_to_be_on {
+            assert!(ours.is_none_or(|p| !p.enabled), "turned on: {what}");
+            // Put back from the backup, it cannot be turned off again.
+            let was_off = is_in_agent && self.own == Some(false);
+            assert!(
+                !was_off || own.is_none_or(|p| !p.enabled),
+                "turned on: {what}"
+            );
+        }
+        let had_own = self.own.is_some() || self.backup != Backup::None;
+        if !worked && had_own {
+            assert!(own.is_some() || is_backed_up, "lost: {what}");
+        }
+        // Whatever is in the agent is whole.
+        if own.is_some() && self.is_by_name() {
+            assert_eq!(hub.fake.files(kind, "jira"), self.own_files(), "{what}");
+        }
+
+        let is_left = hub.count("plugin_pending") > 0;
+        if self.action == Action::Remove {
+            assert!(worked && ours.is_none() && !is_left, "{what}");
+            assert_eq!(own.is_some(), had_own, "{what}");
+            // Two versions of the user's own: both are kept.
+            assert_eq!(is_backed_up, self.backup == Backup::Older, "{what}");
+        } else if worked {
+            let is_not_installed = self.is_by_name() && !is_to_be_on;
+            assert!(own.is_none() && !is_left && !is_backed_up, "{what}");
+            assert_eq!(ours.is_none(), is_not_installed, "{what}");
+            assert!(ours.is_none_or(|p| p.enabled == is_to_be_on), "{what}");
+        } else {
+            // A start tries once, and puts back what is not whole.
+            let puts_back = self.action == Action::Restart && self.is_by_name();
+            assert!(!self.installs || puts_back, "{what}");
+        }
+    }
+}
+
+/// Every place a move that is not finished can be at, and everything that can happen then.
+#[test]
+fn every_way_a_move_goes_on() {
+    let cells = Cell::all();
+    std::thread::scope(|s| {
+        for part in cells.chunks(cells.len().div_ceil(6)) {
+            s.spawn(move || {
+                let mut hub = Three::new(&[]);
+                hub.install();
+                for cell in part {
+                    cell.check(&mut hub);
+                }
+            });
+        }
+    });
 }
 
 #[test]
