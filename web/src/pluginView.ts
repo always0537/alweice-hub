@@ -133,6 +133,12 @@ export function installChoice(plugin: Plugin, agents: PluginAgent[]): InstallCho
 export const stateIn = (plugin: Plugin, agent: string): PluginState =>
   plugin.agents.find((a) => a.id === agent)?.state ?? 'off'
 
+/** What is still to be done in one agent: its row there says so, and why. */
+export function leftIn(plugin: Plugin, agent: string) {
+  const { old = null, pending = null } = plugin.agents.find((a) => a.id === agent) ?? {}
+  return { old, pending, isBehind: old !== null || pending !== null }
+}
+
 /**
  * What to say of `agent` about the plugin; `null` when there is nothing. `isWhy`: it is why the
  * plugin cannot be installed, so an agent that is not available says so.

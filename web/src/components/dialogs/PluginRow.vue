@@ -14,6 +14,7 @@ import {
   jobsOf,
   jobText,
   keyOf,
+  leftIn,
   type PluginsContext,
   updateFailureText,
   updateText,
@@ -85,6 +86,10 @@ const doing = computed<{ kind: Change; text: string } | null>(() => {
   if (context.updates.asking.has(keyOf(plugin))) return { kind: 'update', text }
   return busy.value ? { kind: asked.value, text } : null
 })
+/** One of the agents is brought to what the Hub has. */
+const isSettling = computed(() =>
+  jobsOf(context, plugin).some((job) => job.kind === 'settle' && isUnfinished(job)),
+)
 /** What the button for `kind` says while that goes on. */
 const doingOf = (kind: Change) => (doing.value?.kind === kind ? doing.value.text : null)
 
@@ -134,10 +139,14 @@ const jobFailure = computed(() => {
   // The row says why by itself.
   if (error.code === 'CANT_INSTALL' || error.code === 'NO_AGENTS') return null
   if (error.code === 'SAME_NAME' && plugin.install === 'same_name') return null
+  // Of what an update left undone the agents say why themselves.
+  const told =
+    kind === 'update' ? failures.filter((f) => !leftIn(plugin, f.agent).isBehind) : failures
+  if (failures.length > 0 && told.length === 0) return null
   const said =
-    failures.length > 0
+    told.length > 0
       ? {
-          text: failures
+          text: told
             .map((f) => texts.pluginChangeFailed(nameOf(f.agent), f.message))
             .join('\n'),
           detail: null,
@@ -289,7 +298,7 @@ const failure = computed(() => {
         :plugin="plugin"
         :agent="agent"
         :context="context"
-        :blocked="doing !== null"
+        :blocked="doing !== null || isSettling"
       />
     </ul>
     <PluginFailure

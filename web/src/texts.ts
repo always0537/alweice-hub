@@ -169,6 +169,10 @@ export const texts = {
     `The new version adds ${counted(n, 'MCP server', 'MCP servers')}.`,
   pluginInUse: 'Some of its files are in use. End the conversations that use it, then try again.',
   couldntUpdatePlugin: (why: string) => `Couldn't update it: ${why}`,
+  // An agent that has not got what the Hub has.
+  stillOnVersion: (version: string) => `Still on ${version}`,
+  stillHasEarlier: 'Still has the earlier content',
+  ownCopyLeft: 'Your own copy is still installed.',
   /** Where the machine's Hub knows about projects (PRD-54). */
   pluginsPerProject: 'A project can have its own setting: type /plugins in a conversation.',
   pluginSkills: (n: number) => counted(n, 'skill', 'skills'),

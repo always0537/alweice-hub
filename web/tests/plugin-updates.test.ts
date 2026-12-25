@@ -1,11 +1,12 @@
 // The plugins dialog (PRD-55): looking for newer plugins, updating them, and agents that are behind.
 import { describe, expect, it } from 'vitest'
 import type { MachineView } from '../src/api'
-import type { Installable, Plugin, PluginJob, PluginUpdate } from '../src/plugins'
+import type { AgentPlugin, Installable, Plugin, PluginJob, PluginUpdate } from '../src/plugins'
 import { texts } from '../src/texts'
 import { answer, calls, error, later, settle } from './harness'
 import {
   accepted,
+  agentIn,
   answerHub,
   change,
   changes,
@@ -32,6 +33,7 @@ import {
   sent,
   states,
   switchesIn,
+  switchOf,
   textOf,
   two,
   usePlugins,
@@ -357,5 +359,179 @@ describe('updating plugins', () => {
       expect(failureIn('jira') + failureIn('chat')).toBe('')
       expect(asked()).toHaveLength(3)
     })
+  })
+})
+
+const settleKey = (id: string) => `POST /api/plugins/installed/jira/agents/${id}/settle`
+const settling = (over: Partial<PluginJob> = {}) =>
+  job({ kind: 'settle', plugin: 'jira', marketplace: 'M1', agent: 'A1', step: 'updating', ...over })
+/** `jira` installed, with what is `left` to be done in A1. */
+const leaving = (left: Partial<AgentPlugin>, version = '1.13.0') =>
+  installed('jira', {
+    version,
+    agents: [
+      { id: 'A1', state: 'on', ...left },
+      { id: 'A2', state: 'on', old: null, pending: null },
+    ],
+  })
+const inAgent = (id: string, test: string) =>
+  agentIn('jira', id)
+    .findAll(`[data-test=${test}]`)
+    .map((n) => n.text())
+const again = (id: string) => agentIn('jira', id).find<HTMLElement>('[data-test=plugin-settle]')
+
+describe('an agent that is behind', () => {
+  it.each<[string, Partial<AgentPlugin>, string[], string[]]>([
+    ['an older version', { old: { version: '1.12.1' } }, ['Still on 1.12.1'], []],
+    ['nobody knows which', { old: { version: null } }, ['Still has the earlier content'], []],
+    [
+      'and why',
+      { old: { version: '1.12.1' }, pending: { ownLeft: false, error: '<b>locked</b>' } },
+      ['Still on 1.12.1'],
+      ['<b>locked</b>'],
+    ],
+    [
+      'and no reason',
+      { old: { version: '1.12.1' }, pending: { ownLeft: false, error: null } },
+      ['Still on 1.12.1'],
+      [],
+    ],
+    [
+      "the user's own copy",
+      { pending: { ownLeft: true, error: 'locked' } },
+      ['Your own copy is still installed.'],
+      ['locked'],
+    ],
+    [
+      "the user's own copy, and an older version",
+      { old: { version: '1.12.1' }, pending: { ownLeft: true, error: null } },
+      ['Your own copy is still installed.', 'Still on 1.12.1'],
+      [],
+    ],
+    [
+      'it cannot use the plugin',
+      { state: 'cant_use', old: { version: '1.12.1' } },
+      ['Still on 1.12.1'],
+      [],
+    ],
+  ])('says so: %s', async (_, left, said, why) => {
+    await openPlugins({ agents: two, plugins: [leaving(left)] })
+    expect(inAgent('A1', 'plugin-left')).toEqual(said)
+    expect(inAgent('A1', 'plugin-left-why')).toEqual(why)
+    expect(again('A1').text()).toBe('Try again')
+    expect(again('A1').attributes('aria-disabled')).toBeUndefined()
+    expect(inAgent('A2', 'plugin-left')).toEqual([])
+    expect(again('A2').exists()).toBe(false)
+  })
+
+  it('has one Try again when switching it failed too', async () => {
+    const turnOff = { kind: 'turn_off', plugin: 'jira', marketplace: 'M1', agent: 'A1' } as const
+    const jobs = [
+      failed('AGENTS_FAILED', '', { ...turnOff, failures: [{ agent: 'A1', message: 'locked' }] }),
+    ]
+    const buttons = () => agentIn('jira', 'A1').findAll('button:not([role=switch])')
+    await openPlugins({
+      agents: two,
+      plugins: [leaving({ pending: { ownLeft: false, error: 'locked' } })],
+      jobs,
+    })
+    expect(buttons().map((b) => b.attributes('data-test'))).toEqual(['plugin-settle'])
+    expect(agentIn('jira', 'A1').text().split('locked')).toHaveLength(2)
+    await change(true, { plugins: [leaving({ old: { version: '1.12.1' } })] })
+    expect(buttons().map((b) => b.attributes('data-test'))).toEqual(['plugin-try-again'])
+    expect(inAgent('A1', 'plugin-left')).toEqual(['Still on 1.12.1'])
+  })
+})
+
+describe('tries an agent again', () => {
+  const old = { old: { version: '1.12.1' } }
+
+  it('settles it', async () => {
+    await openPlugins({ agents: two, plugins: [leaving(old)] })
+    const asked = later()
+    answer(settleKey('A1'), asked.reply)
+    again('A1').element.focus()
+    await again('A1').trigger('click')
+    await again('A1').trigger('click')
+    await settle()
+    expect(changes().map((c) => [`${c.method} ${c.path}`, c.body])).toEqual([
+      [settleKey('A1'), '{}'],
+    ])
+    expect(again('A1').text()).toBe('Waiting…')
+    hub.jobs = [settling()]
+    answerHub()
+    asked.give(accepted())
+    await settle()
+    expect(again('A1').text()).toBe('Updating…')
+    for (const id of ['A1', 'A2']) expect(switchOf('jira', id).element.disabled).toBe(true)
+
+    await change(true, { jobs: [], plugins: [leaving({ old: null, pending: null })] })
+    expect(again('A1').exists()).toBe(false)
+    expect(document.activeElement).toBe(agentIn('jira', 'A1').element)
+    for (const id of ['A1', 'A2']) expect(switchOf('jira', id).element.disabled).toBe(false)
+  })
+
+  it('says why that failed', async () => {
+    const failures = [{ agent: 'A1', message: 'locked' }]
+    await openPlugins({
+      agents: two,
+      plugins: [leaving({ ...old, pending: { ownLeft: false, error: null } })],
+      jobs: [settling()],
+    })
+    await change(true, {
+      jobs: [
+        settling({
+          state: 'failed',
+          step: null,
+          error: { code: 'AGENTS_FAILED', message: '' },
+          failures,
+        }),
+      ],
+    })
+    expect(inAgent('A1', 'plugin-left-why')).toEqual(['locked'])
+    expect(again('A1').text()).toBe('Try again')
+    expect(has('plugin-failure')).toBe(false)
+  })
+
+  it('says why it was refused', async () => {
+    await openPlugins({ agents: two, plugins: [leaving(old)] })
+    answer(settleKey('A1'), error(409, 'UNAVAILABLE', 'CLI not found.'))
+    calls.length = 0
+    await again('A1').trigger('click')
+    await settle()
+    expect(sent('GET /api/plugins')).toHaveLength(1)
+    expect(inAgent('A1', 'plugin-left-why')).toEqual(['CLI not found.'])
+    expect(again('A1').text()).toBe('Try again')
+  })
+})
+
+describe('says why once', () => {
+  const failures = [
+    { agent: 'A1', message: 'first' },
+    { agent: 'A2', message: 'second' },
+  ]
+  const jobs = [
+    failed('AGENTS_FAILED', '', { kind: 'update', plugin: 'jira', marketplace: 'M1', failures }),
+  ]
+
+  it.each<[string, Partial<AgentPlugin>, string]>([
+    ['as the list says', { pending: { ownLeft: false, error: 'the list said' } }, 'the list said'],
+    ['as the job says', { pending: { ownLeft: false, error: null } }, 'first'],
+    ['of an older one', { old: { version: '1.12.1' } }, 'first'],
+  ])('beside the switch of an agent that is behind: %s', async (_, left, why) => {
+    await openPlugins({ agents: two, plugins: [leaving(left)], jobs })
+    expect(inAgent('A1', 'plugin-left-why')).toEqual([why])
+    expect(inAgent('A2', 'plugin-left-why')).toEqual([])
+    expect(inRow('jira', 'plugin-failure')).toEqual(["Couldn't change agent-A2: second"])
+  })
+
+  it('and nothing below when every agent says it', async () => {
+    await openPlugins({
+      agents: two,
+      plugins: [leaving({ old: { version: '1.12.1' } })],
+      jobs: jobs.map((job) => ({ ...job, failures: failures.slice(0, 1) })),
+    })
+    expect(inAgent('A1', 'plugin-left-why')).toEqual(['first'])
+    expect(has('plugin-failure')).toBe(false)
   })
 })
