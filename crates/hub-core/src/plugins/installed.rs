@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use hub_agent::plugins::Marker;
 use hub_agent::quota::mask;
+use rusqlite::Connection;
 
 use super::agents::{Asked, Change, agents, ask_agents, ask_to_remove, change};
 use super::folder::same_name;
@@ -21,6 +22,7 @@ use super::list::{
 use super::market::{Entry, Source, read_marketplace};
 use super::marketplaces::{self, Row};
 use super::package::{self, Installed};
+use super::pending;
 use super::projects;
 use super::service::{AgentFailure, Failure, Inner, Plugins, Refused, Run, Task};
 use crate::error::ApiError;
@@ -225,7 +227,7 @@ fn install_in_store(
     }
     // What an earlier plugin of this name left: every project starts with the default.
     let db = &inner.settings.db;
-    db.call_blocking(|c| projects::forget(c, &name))
+    db.call_blocking(|c| forget(c, &name))
         .map_err(|e| inner.internal(e))?;
     pack(inner, ready).map_err(|why| because(&why))?;
     // The plugin is installed all the same: they are made again when they are needed.
@@ -352,14 +354,22 @@ pub(super) async fn remove(run: &Run, marketplace: &str, plugin: &str) -> Result
         changed.store(true, Ordering::SeqCst);
         // The plugin is gone all the same; installing one of this name forgets them again.
         let db = &remover.settings.db;
-        if let Err(e) = db.call_blocking(|c| projects::forget(c, &plugin)) {
-            let line = format!("Couldn't forget the projects' settings of {plugin}: {e}");
+        if let Err(e) = db.call_blocking(|c| forget(c, &plugin)) {
+            let line = format!("Couldn't forget what was set for {plugin}: {e}");
             remover.settings.log.error(&line);
         }
         remover.switch_folders().remove(&plugin);
         Ok::<_, String>(())
     });
     unpacked.await?.map_err(|why| because(&why))
+}
+
+/// Forgets what is set for the projects, and what the agents were still to become.
+fn forget(c: &mut Connection, plugin: &str) -> rusqlite::Result<()> {
+    let tx = c.transaction()?;
+    projects::forget(&tx, plugin)?;
+    pending::forget(&tx, plugin)?;
+    tx.commit()
 }
 
 /// Whether the store has `plugin` from the marketplace with the id `marketplace`.

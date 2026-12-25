@@ -17,6 +17,7 @@ mod list;
 pub mod market;
 mod marketplaces;
 pub mod package;
+mod pending;
 mod project_view;
 pub(crate) mod projects;
 pub(crate) mod service;
