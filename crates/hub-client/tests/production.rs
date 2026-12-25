@@ -2,7 +2,7 @@
 //! A release build (no `test-hooks`) ignores every test switch: with the sidecar files next to
 //! the executable and `HUB_TEST_RELEASE_BASE` set, the latest-version address, the update key
 //! and the download base are still the built-in ones. `cargo xtask ci` runs this file in its
-//! `cargo test (release build)` step; with `test-hooks` it has no tests.
+//! `rust tests (release build)` step; with `test-hooks` it has no tests.
 
 use std::path::PathBuf;
 use std::process::Command;
