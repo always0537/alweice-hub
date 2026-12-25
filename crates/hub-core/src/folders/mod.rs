@@ -97,17 +97,25 @@ pub struct Project {
     /// The same for every folder of the project.
     pub key: String,
     pub name: String,
-    /// The root of the work tree the folder is in, spelled as the folder is.
+    /// The root of the work tree the folder is in, spelled as the folder is; the folder itself
+    /// when it was reached through a link into the work tree. The link is not resolved because
+    /// agy looks upwards along the path it is given and does not resolve it either.
     pub top: PathBuf,
 }
 
 impl Project {
     fn in_repo(cwd: &Path, repo: &RepoView, subpath: Option<&str>) -> Project {
-        let levels = subpath.map_or(0, |s| s.split('/').count());
+        let below: Vec<&str> = subpath.map_or_else(Vec::new, |s| s.split('/').collect());
+        let is_top = |top: &&Path| {
+            let mut same = top.to_path_buf();
+            same.extend(&below);
+            hub_platform::dir_key(&same) == hub_platform::dir_key(cwd)
+        };
+        let top = cwd.ancestors().nth(below.len()).filter(is_top);
         Project {
             key: repo.key.clone(),
             name: repo.name.clone(),
-            top: cwd.ancestors().nth(levels).unwrap_or(cwd).to_path_buf(),
+            top: top.unwrap_or(cwd).to_path_buf(),
         }
     }
 

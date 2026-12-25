@@ -7,6 +7,7 @@ use hub_platform::testing::write_failing_cli;
 
 use super::probe::tests::{git, repo, sh, worktree};
 use super::*;
+use crate::plugins::folder::tests::link;
 use crate::store;
 
 const EVERY: Duration = Duration::from_millis(50);
@@ -596,7 +597,22 @@ async fn one_project_for_a_repo() {
     let deep = wt.join("a").join("b");
     std::fs::create_dir_all(&deep).unwrap();
     let (folders, told) = polling(tmp.path());
-    let all = [(&r, &r), (&web, &r), (&wt, &wt), (&deep, &wt)];
+    // Links, to a folder in the repo and to its root.
+    std::fs::create_dir(web.join("sub")).unwrap();
+    let (inner, whole) = (tmp.path().join("x/y/inner"), tmp.path().join("whole"));
+    assert!(link(&web, &inner));
+    assert!(link(&r, &whole));
+    let (under_inner, under_whole) = (inner.join("sub"), whole.join("web"));
+    let all = [
+        (&r, &r),
+        (&web, &r),
+        (&wt, &wt),
+        (&deep, &wt),
+        (&inner, &inner),
+        (&under_inner, &under_inner),
+        (&whole, &whole),
+        (&under_whole, &whole),
+    ];
     let first = project(&folders, &r).await;
     assert_eq!(first.name, "r");
     for (cwd, top) in all {
@@ -623,6 +639,19 @@ async fn one_project_for_a_repo() {
         };
         assert_eq!(folders.project_of(cwd).await.unwrap(), expected);
     }
+}
+
+#[test]
+fn the_top_is_found_in_any_case_the_system_ignores() {
+    let repo = main_known("main").repo.unwrap();
+    let cwd = Path::new("/r").join("Web").join("Sub");
+    let top = |subpath: &str| Project::in_repo(&cwd, &repo, Some(subpath)).top;
+    assert_eq!(top("Web/Sub"), Path::new("/r"));
+    let ignores_case = hub_platform::dir_key(Path::new("A")) == "a";
+    let expected = if ignores_case { Path::new("/r") } else { &cwd };
+    assert_eq!(top("web/sub"), expected);
+    assert_eq!(top("other/Sub"), cwd);
+    assert_eq!(top("a/b/c/d/e"), cwd);
 }
 
 #[tokio::test(flavor = "multi_thread")]
