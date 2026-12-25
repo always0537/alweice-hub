@@ -343,6 +343,14 @@ impl FakePlugins {
         });
     }
 
+    /// Removes the Hub's plugin `name` from `kind`.
+    pub fn with_only_own(&self, kind: &str, name: &str) {
+        self.with(|f| {
+            let plugins = f.plugins.get_mut(kind).unwrap();
+            plugins.retain(|p| p.name != name || !p.ours);
+        });
+    }
+
     pub fn plugins(&self, kind: &str) -> Vec<Found> {
         self.with(|f| f.plugins.get(kind).cloned().unwrap_or_default())
     }

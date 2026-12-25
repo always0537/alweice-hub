@@ -420,6 +420,21 @@ fn a_move_that_fails_side_by_side() {
     assert_eq!(hub.has(), [ours(false)]);
     assert_eq!(hub.row(), None);
 
+    // Nobody can tell whether it is gone.
+    hub.fake
+        .put(BESIDE, own("jira", Some("qa"), "1.0.0", false));
+    hub.fake.with_only_own(BESIDE, "jira");
+    hub.put_row(false, false);
+    hub.fake.fail(BESIDE, "set_on", "codex said no");
+    let held = hub.fake.hold(BESIDE, "remove");
+    let job = hub.try_again();
+    wait_until("the removal", || hub.fake.has_waited(BESIDE, "remove"));
+    hub.fake.fail(BESIDE, "list", "it cannot be read");
+    held.add_permits(9);
+    assert!(ended(&hub.c, &hub.cookie, &job).is_some());
+    assert_eq!(hub.has(), [users(false)]);
+    assert_eq!(hub.row().as_deref(), Some("0 qa 0"));
+
     // The Hub's was there before.
     let hub_with_both = Hub::new(BESIDE, true);
     hub_with_both.put_row(true, true);
