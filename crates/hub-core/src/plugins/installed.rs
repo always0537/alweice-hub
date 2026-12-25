@@ -443,7 +443,7 @@ async fn download(run: &Run, row: Row, entry: Entry) -> Result<Ready, Failure> {
     run.downloading();
     // A job can come here twice.
     let repo = run.work.join(new_hex_id());
-    let commit = marketplaces::download(run, url, rev.as_ref(), &repo).await?;
+    let commit = marketplaces::download(inner, url, rev.as_ref(), &repo, &run.work).await?;
     let dir = folder_of(&repo, path.as_deref().unwrap_or_default());
 
     let (db, id, at) = (

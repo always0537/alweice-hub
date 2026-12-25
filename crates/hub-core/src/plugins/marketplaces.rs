@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io;
-use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 
@@ -106,6 +107,19 @@ pub(super) fn url(c: &Connection, id: &str) -> rusqlite::Result<Option<String>> 
     .optional()
 }
 
+/// What git downloads the marketplace `id` from, and the commit it is at.
+pub(super) fn address_and_commit(
+    c: &Connection,
+    id: &str,
+) -> rusqlite::Result<Option<(String, String)>> {
+    c.query_row(
+        "SELECT url, commit_id FROM plugin_marketplaces WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
 fn has_name(c: &Connection, name: &str) -> rusqlite::Result<bool> {
     c.query_row(
         "SELECT EXISTS (SELECT 1 FROM plugin_marketplaces WHERE name = ?1)",
@@ -142,25 +156,36 @@ fn already_added(name: &str) -> Failure {
     Failure::new("ALREADY_ADDED", &message)
 }
 
-/// Downloads the repository at `url` to `dir` for a job; the commit.
+/// Downloads the repository at `url` to `dir`, a new folder in `work`; the commit.
 pub(super) async fn download(
-    run: &Run,
+    inner: &Inner,
     url: &str,
     rev: Option<&Rev>,
     dir: &Path,
+    work: &Path,
 ) -> Result<String, Failure> {
     let failed = |message: String| Failure::new("DOWNLOAD_FAILED", &message);
-    let git = run.inner.settings.git.as_deref();
+    let git = inner.settings.git.as_deref();
     let git = git.ok_or_else(|| failed(GIT_NOT_FOUND.to_string()))?;
-    let done = git::download(git, url, rev, dir, &run.work).await;
+    let done = git::download(git, url, rev, dir, work).await;
     done.map_err(failed)
 }
 
-/// Downloads the marketplace at `url` to `dir`; its commit and what it offers.
-async fn fetch(run: &Run, url: &str, dir: &Path) -> Result<(String, Marketplace), Failure> {
-    let commit = download(run, url, None, dir).await?;
-    let dir = dir.to_path_buf();
-    let read = run.inner.blocking(move || read_marketplace(&dir)).await?;
+/// A marketplace that was downloaded and is not in its place yet.
+pub(super) struct Fetched {
+    dir: PathBuf,
+    /// A free name beside it.
+    old: PathBuf,
+    commit: String,
+    marketplace: Marketplace,
+}
+
+/// Downloads the marketplace at `url` to a new folder in `work`.
+pub(super) async fn fetch(inner: &Inner, url: &str, work: &Path) -> Result<Fetched, Failure> {
+    let dir = work.join("new");
+    let commit = download(inner, url, None, &dir, work).await?;
+    let there = dir.clone();
+    let read = inner.blocking(move || read_marketplace(&there)).await?;
     let marketplace = read.map_err(|e| {
         let code = match e {
             MarketError::Missing => "NOT_A_MARKETPLACE",
@@ -168,7 +193,12 @@ async fn fetch(run: &Run, url: &str, dir: &Path) -> Result<(String, Marketplace)
         };
         Failure::new(code, &why_not_read(e))
     })?;
-    Ok((commit, marketplace))
+    Ok(Fetched {
+        dir,
+        old: work.join("old"),
+        commit,
+        marketplace,
+    })
 }
 
 pub(super) fn why_not_read(e: MarketError) -> String {
@@ -181,8 +211,12 @@ pub(super) fn why_not_read(e: MarketError) -> String {
 /// The job that adds the marketplace at `address`.
 pub(super) async fn add(run: &Run, address: &Address) -> Result<(), Failure> {
     let inner = &run.inner;
-    let from = run.work.join("new");
-    let (commit, Marketplace { name, .. }) = fetch(run, &address.url, &from).await?;
+    let Fetched {
+        dir: from,
+        commit,
+        marketplace: Marketplace { name, .. },
+        ..
+    } = fetch(inner, &address.url, &run.work).await?;
 
     let shelf = inner.write_shelf().await;
     let id = ulid::Ulid::new().to_string();
@@ -227,25 +261,40 @@ pub(super) async fn refresh(run: &Run, id: &str) -> Result<(), Failure> {
         // Removed just before the job was made.
         return Ok(());
     };
-    let new = run.work.join("new");
-    let (commit, _) = fetch(run, &url, &new).await?;
+    let new = fetch(inner, &url, &run.work).await?;
+    replace(inner, id, new, None, &run.changed).await
+}
 
+/// Puts `new` in the place of the marketplace `id`, and sets `changed`. A check says which commit
+/// it was `at` when it started to download, and changes nothing when that is not so any more, or
+/// the marketplace is gone; a refresh has `None`.
+pub(super) async fn replace(
+    inner: &Arc<Inner>,
+    id: &str,
+    new: Fetched,
+    at: Option<String>,
+    changed: &Arc<AtomicBool>,
+) -> Result<(), Failure> {
     let shelf = inner.write_shelf().await;
-    let current = inner.marketplaces().join(id);
-    let old = run.work.join("old");
-    let db = inner.settings.db.clone();
-    let now = inner.settings.clock.now();
-    let id = id.to_string();
-    let changed = run.changed.clone();
+    let (id, changed, replacer) = (id.to_string(), changed.clone(), inner.clone());
     let swapped = inner.blocking(move || {
         let _shelf = shelf;
-        swap(&new, &current, &old, || {
+        let db = &replacer.settings.db;
+        let now = replacer.settings.clock.now();
+        if let Some(at) = &at {
+            let there = db.call_blocking(|c| address_and_commit(c, &id))?;
+            if there.is_none_or(|(_, commit)| commit != *at) {
+                return Ok(());
+            }
+        }
+        let current = replacer.marketplaces().join(&id);
+        swap(&new.dir, &current, &new.old, || {
             db.call_blocking(|c| {
                 let tx = c.transaction()?;
                 tx.execute(
                     "UPDATE plugin_marketplaces SET commit_id = ?2, refreshed_at = ?3
                      WHERE id = ?1",
-                    params![id, commit, now],
+                    params![id, new.commit, now],
                 )?;
                 // Also at the same commit: the repositories its plugins are kept in can have
                 // changed.
@@ -253,9 +302,11 @@ pub(super) async fn refresh(run: &Run, id: &str) -> Result<(), Failure> {
                 tx.commit()
             })
             .map(|()| changed.store(true, Ordering::SeqCst))
-        })
+        })?;
+        replacer.lock().checks.downloaded(&id, at.is_none());
+        Ok(())
     });
-    swapped.await?.map_err(|e| inner.internal(e))
+    swapped.await?.map_err(|e: String| inner.internal(e))
 }
 
 /// Puts the folder `new` in the place of `current`, which goes to `old`, and then calls `keep`.

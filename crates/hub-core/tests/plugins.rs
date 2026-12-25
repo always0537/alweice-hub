@@ -13,7 +13,7 @@ use std::time::Duration;
 use common::live::wait_until;
 use common::machines::{browser, connect_route, route_to, with_token};
 use common::plugins::{
-    INSTALLED, JOBS, LIST, MARKETPLACES, Repo, SKILL, VIA, add, agent, assert_error, core,
+    CHECK, INSTALLED, JOBS, LIST, MARKETPLACES, Repo, SKILL, VIA, add, agent, assert_error, core,
     core_with, core_with_agents, core_with_waiting_git, ended, events, file_url, found, gate,
     install, job, jobs, list, marketplaces, names_in, open, plugins_dir, post_marketplace, refresh,
     row, sent, started, states, store, waiting_git,
@@ -48,6 +48,7 @@ fn requests() -> Vec<(&'static str, &'static str, Option<&'static str>, u16)> {
     vec![
         ("GET", LIST, None, 200),
         ("GET", JOBS, None, 200),
+        ("POST", CHECK, Some("{}"), 202),
         // Allowed, and then refused: the test starts no download.
         ("POST", MARKETPLACES, Some(r#"{"url":"-x"}"#), 400),
         (
@@ -187,6 +188,7 @@ fn another_machines_plugins() {
     for (method, path, body) in [
         ("GET", "/api/plugins", None),
         ("GET", "/api/plugins/jobs", None),
+        ("POST", CHECK, Some("{}")),
         ("POST", "/api/plugins/marketplaces", Some("{}")),
         ("POST", "/api/plugins/marketplaces/x/refresh", Some("{}")),
         ("DELETE", "/api/plugins/marketplaces/x", None),
@@ -230,7 +232,7 @@ fn another_machines_plugins() {
         .iter()
         .filter(|s| s.path.contains("lugins"))
         .count();
-    assert_eq!(asked, 10);
+    assert_eq!(asked, 11);
 }
 
 #[test]
@@ -775,6 +777,7 @@ fn the_whole_list() {
             "outside": [{ "agent": ids[0], "name": "jenkins", "marketplace": "elsewhere",
                           "version": "1.0.0", "enabled": true }],
             "jobs": [failed],
+            "checks": [],
         })
     );
 }
@@ -784,7 +787,7 @@ fn nothing_is_there() {
     let (mut c, cookie) = core();
     let empty = |git: bool| {
         json!({ "git": git, "agents": [], "marketplaces": [], "plugins": [], "outside": [],
-                "jobs": [] })
+                "jobs": [], "checks": [] })
     };
     assert_eq!(list(&c, &cookie), empty(true));
     agent(&c, "claude", "A", None);

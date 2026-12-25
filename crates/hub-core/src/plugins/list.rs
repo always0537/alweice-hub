@@ -22,7 +22,7 @@ use super::inspect::{self, inspect};
 use super::market::{Entry, Source, read_marketplace};
 use super::marketplaces::{self, Row, why_not_read};
 use super::package::{self, Installed};
-use super::service::{Inner, Plugins};
+use super::service::{Inner, Plugins, Progress};
 
 /// What was found in the plugins of a marketplace at one commit, by the plugin's name.
 #[derive(Default)]
@@ -45,7 +45,8 @@ pub(crate) struct List {
     marketplaces: Vec<MarketplaceView>,
     plugins: Vec<PluginView>,
     outside: Vec<OutsideView>,
-    jobs: Vec<Value>,
+    #[serde(flatten)]
+    progress: Progress,
 }
 
 #[derive(Serialize)]
@@ -192,7 +193,7 @@ impl Plugins {
             plugins,
             outside: outside(&agents, &installed),
             agents: agents.into_iter().map(|agent| agent.view).collect(),
-            jobs: self.jobs(),
+            progress: self.progress(),
         })
     }
 }

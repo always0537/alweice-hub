@@ -25,6 +25,7 @@ use crate::sessions::SessionError;
 
 pub(crate) const LIST_PATH: &str = "/api/plugins";
 pub(crate) const JOBS_PATH: &str = "/api/plugins/jobs";
+pub(crate) const CHECK_PATH: &str = "/api/plugins/check";
 pub(crate) const MARKETPLACES_PATH: &str = "/api/plugins/marketplaces";
 pub(crate) const MARKETPLACE_PATH: &str = "/api/plugins/marketplaces/{id}";
 pub(crate) const REFRESH_PATH: &str = "/api/plugins/marketplaces/{id}/refresh";
@@ -38,6 +39,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(LIST_PATH, get(list))
         .route(JOBS_PATH, get(jobs))
+        .route(CHECK_PATH, post(check))
         .route(MARKETPLACES_PATH, post(add_marketplace))
         .route(MARKETPLACE_PATH, delete(remove_marketplace))
         .route(REFRESH_PATH, post(refresh_marketplace))
@@ -91,7 +93,7 @@ async fn list(
     }
 }
 
-/// `GET /api/plugins/jobs`: `{"jobs":[…]}`. Asks no agent and reads no marketplace, so the web
+/// `GET /api/plugins/jobs`: `{"jobs":[…],"checks":[…]}`. Asks no agent and reads no marketplace, so the web
 /// app can call it as often as it hears of a change.
 async fn jobs(
     State(state): State<Arc<AppState>>,
@@ -101,7 +103,24 @@ async fn jobs(
     if let Err(e) = allow_browser(auth.as_deref(), &headers) {
         return e.into_response();
     }
-    Json(json!({ "jobs": state.plugins.jobs() })).into_response()
+    Json(state.plugins.progress()).into_response()
+}
+
+/// `POST /api/plugins/check` with `{}`: see [`super::checks`]. `202` without a body, also when
+/// there is nothing to check.
+async fn check(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Err(e) = allow_browser(auth.as_deref(), &headers).and_then(|()| object(body)) {
+        return e.into_response();
+    }
+    match state.plugins.check().await {
+        Ok(()) => StatusCode::ACCEPTED.into_response(),
+        Err(refused) => refusal(&state, refused),
+    }
 }
 
 /// `POST /api/plugins/marketplaces` with `{"url":"owner/repo"}`.

@@ -7,13 +7,17 @@
 mod common;
 
 use std::fs;
+use std::time::Duration;
 
-use common::machines::browser;
+use common::live::wait_until;
+use common::machines::{browser, connect_to, eventually, with_token};
 use common::plugins::{
-    INSTALLED, Repo, SKILL, add, core_with_agents, ended, install as put_in_store, list,
-    marketplaces, plugins_dir, refresh, row, started, store, write,
+    CHECK, INSTALLED, JOBS, MARKETPLACES, NotedGit, Repo, SKILL, VIA, add, assert_error, core,
+    core_with_agents, core_with_agents_and, ended, events, install as put_in_store, jobs, list,
+    marketplaces, names_in, plugins_dir, refresh, row, sent, started, states, store, write,
 };
-use common::{TestCore, sign_in};
+use common::{JSON, Resp, START, TestCore, next, sign_in, try_connect};
+use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
 
 const MCP: &str = r#"{"mcpServers":{"one":{"command":"x"}}}"#;
@@ -292,4 +296,365 @@ fn a_plugin_packed_before_there_were_ids() {
     for (path, text) in markers {
         assert_eq!(fs::read_to_string(path).unwrap(), text);
     }
+}
+
+const DAY: i64 = 24 * 60 * 60;
+
+/// Moves the clock; the cookie of a browser signed in then, as the one before is locked.
+fn later(c: &TestCore, secs: i64) -> String {
+    c.clock.advance(secs);
+    sign_in(c)
+}
+
+fn post_check(c: &TestCore, cookie: &str) -> Resp {
+    browser(c, cookie, "POST", CHECK, Some("{}"))
+}
+
+/// Asks for a check, as opening the window does.
+fn check(c: &TestCore, cookie: &str) {
+    let r = post_check(c, cookie);
+    assert_eq!((r.status, r.body.as_str()), (202, ""));
+}
+
+fn checks(c: &TestCore, cookie: &str) -> Value {
+    let r = browser(c, cookie, "GET", JOBS, None);
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["checks"].clone()
+}
+
+/// Waits until nothing is checked any more; what could not be.
+fn when_checked(c: &TestCore, cookie: &str) -> Value {
+    let mut now = Value::Null;
+    eventually(Duration::from_secs(30), "the checks to end", || {
+        now = checks(c, cookie);
+        let mut all = now.as_array().unwrap().iter();
+        all.all(|check| check["checking"] == false)
+    });
+    now
+}
+
+fn check_all(c: &TestCore, cookie: &str) -> Value {
+    check(c, cookie);
+    when_checked(c, cookie)
+}
+
+/// A core with one agent and a [`NotedGit`].
+fn noted() -> (TestCore, String, NotedGit) {
+    let mut git = None;
+    let (c, cookie, _, _) = core_with_agents_and(&["claude"], |c| {
+        let noted = NotedGit::new(c);
+        c.git = Some(noted.path.clone());
+        git = Some(noted);
+    });
+    (c, cookie, git.unwrap())
+}
+
+#[test]
+fn checks_after_a_day() {
+    let (c, cookie, git) = noted();
+    let repo = market(&c, &["jira"]);
+    let id = add(&c, &cookie, &repo.url());
+    install(&c, &cookie, &id, "jira");
+    let commit = repo.commit(&[(&at("jira", MANIFEST), &manifest("2.0.0"))]);
+    let before = marketplaces(&c);
+    let runs = git.runs();
+    let told = || {
+        let mut told = sent(&c, &mut events(&c));
+        told.retain(|e| e["type"] == "plugins.changed");
+        told.len()
+    };
+
+    let cookie = later(&c, DAY);
+    let events = told();
+    assert_eq!(check_all(&c, &cookie), json!([]));
+    assert_eq!(git.runs(), runs);
+    assert_eq!(told(), events);
+    assert_eq!(marketplaces(&c), before);
+    assert_eq!(update(&c, &cookie, "jira"), Value::Null);
+
+    let cookie = later(&c, 1);
+    assert_eq!(check_all(&c, &cookie), json!([]));
+    let after = &marketplaces(&c)[0];
+    assert_eq!(after["commit"], commit);
+    assert_eq!(after["refreshed"], START + DAY + 1);
+    let listed = list(&c, &cookie);
+    let refreshed_at = &listed["marketplaces"][0]["refreshedAt"];
+    assert_eq!(refreshed_at, "2027-01-16T08:00:01Z");
+    assert_eq!(row(&listed, "jira")["update"], newer(json!("2.0.0")));
+    assert_eq!(git.downloads("qa"), 2);
+    assert!(names_in(&plugins_dir(&c, "work")).is_empty());
+}
+
+#[test]
+fn does_not_hold_up_the_jobs() {
+    let (c, cookie, git) = noted();
+    let repo = market(&c, &["jira", "other"]);
+    let id = add(&c, &cookie, &repo.url());
+    let agent = list(&c, &cookie)["agents"][0]["id"].clone();
+    let cookie = later(&c, DAY + 1);
+    git.hold();
+    check(&c, &cookie);
+    let checking = json!([{ "marketplace": id, "checking": true, "error": null }]);
+    assert_eq!(checks(&c, &cookie), checking);
+    assert_eq!(list(&c, &cookie)["checks"], checking);
+    assert!(jobs(&c, &cookie).is_empty());
+
+    install(&c, &cookie, &id, "jira");
+    let path = format!("{INSTALLED}/jira/agents/{}", agent.as_str().unwrap());
+    let r = browser(&c, &cookie, "PUT", &path, Some(r#"{"on":false}"#));
+    assert_eq!(ended(&c, &cookie, &started(&r)), None);
+    assert_eq!(states(&list(&c, &cookie), "jira"), ["off"]);
+
+    // Asked for again, it is still the same check.
+    wait_until("git to run", || git.runs().len() > 3);
+    let runs = git.runs();
+    check(&c, &cookie);
+    assert_eq!(checks(&c, &cookie), checking);
+    assert_eq!(git.runs(), runs);
+    git.go();
+    assert_eq!(when_checked(&c, &cookie), json!([]));
+    assert_eq!(git.downloads("qa"), 2);
+}
+
+#[test]
+fn a_check_that_fails() {
+    let (c, cookie, git) = noted();
+    let repo = Repo::market(&c, "qa-Zq81", &offering(&["jira"]), &[]);
+    repo.commit(&[("jira/skills/a/SKILL.md", SKILL)]);
+    let id = add(&c, &cookie, &repo.url());
+    let before = marketplaces(&c);
+    let away = repo.dir.with_extension("away");
+    fs::rename(&repo.dir, &away).unwrap();
+    let downloads = || git.downloads("qa-Zq81");
+
+    let cookie = later(&c, DAY + 1);
+    let failed = check_all(&c, &cookie);
+    let error = failed[0]["error"].as_str().unwrap();
+    assert_ne!(error, "");
+    let expected = json!([{ "marketplace": id, "checking": false, "error": error }]);
+    assert_eq!(failed, expected);
+    let listed = list(&c, &cookie);
+    assert_eq!(listed["checks"], expected);
+    assert_eq!(row(&listed, "jira")["install"], "yes");
+    assert_eq!(marketplaces(&c), before);
+    assert_eq!(downloads(), 2);
+    let log = fs::read_to_string(c.data_dir().join("logs").join("core.log")).unwrap();
+    assert!(!log.contains("Zq81"), "{log}");
+
+    let cookie = later(&c, 3_599);
+    assert_eq!(check_all(&c, &cookie), expected);
+    assert_eq!(downloads(), 2);
+    let cookie = later(&c, 1);
+    assert_eq!(check_all(&c, &cookie)[0]["marketplace"], id.as_str());
+    assert_eq!(downloads(), 3);
+
+    fs::rename(&away, &repo.dir).unwrap();
+    let cookie = later(&c, 3_600);
+    assert_eq!(check_all(&c, &cookie), json!([]));
+    assert_eq!(downloads(), 4);
+
+    // A refresh by hand does not wait for the hour to pass.
+    fs::rename(&repo.dir, &away).unwrap();
+    let cookie = later(&c, DAY + 1);
+    assert_eq!(check_all(&c, &cookie).as_array().unwrap().len(), 1);
+    fs::rename(&away, &repo.dir).unwrap();
+    git.hold();
+    let job = started(&refresh(&c, &cookie, &id));
+    assert_eq!(checks(&c, &cookie), json!([]));
+    git.go();
+    assert_eq!(ended(&c, &cookie, &job), None);
+    assert_eq!(checks(&c, &cookie), json!([]));
+    assert_eq!(downloads(), 6);
+}
+
+#[test]
+fn a_check_that_comes_too_late() {
+    let (c, cookie, git) = noted();
+    let repo = market(&c, &["jira"]);
+    let id = add(&c, &cookie, &repo.url());
+    let cookie = later(&c, DAY + 1);
+    git.hold();
+    let runs = git.runs().len();
+    check(&c, &cookie);
+    wait_until("git to run", || git.runs().len() > runs);
+    git.let_new_ones_run();
+    let commit = repo.commit(&[("README.md", "refreshed")]);
+    refreshed(&c, &cookie, &id);
+    let now = marketplaces(&c);
+    assert_eq!(now[0]["commit"], commit);
+    // What the check gets is newer still; it does not matter which is.
+    repo.commit(&[("README.md", "checked")]);
+    git.go();
+    assert_eq!(when_checked(&c, &cookie), json!([]));
+    assert_eq!(git.downloads("qa"), 3);
+    assert_eq!(marketplaces(&c), now);
+    let folder = plugins_dir(&c, "marketplaces").join(&id);
+    assert_eq!(
+        fs::read_to_string(folder.join("README.md")).unwrap(),
+        "refreshed"
+    );
+
+    // Removed.
+    let cookie = later(&c, DAY + 1);
+    git.hold();
+    let runs = git.runs().len();
+    check(&c, &cookie);
+    wait_until("git to run", || git.runs().len() > runs);
+    let path = format!("{MARKETPLACES}/{id}");
+    assert_eq!(browser(&c, &cookie, "DELETE", &path, None).status, 204);
+    assert_eq!(checks(&c, &cookie), json!([]));
+    git.go();
+    let work = plugins_dir(&c, "work");
+    wait_until("the check to end", || names_in(&work).is_empty());
+    assert_eq!(git.downloads("qa"), 4);
+    assert_eq!(checks(&c, &cookie), json!([]));
+    assert!(marketplaces(&c).is_empty());
+    assert!(names_in(&plugins_dir(&c, "marketplaces")).is_empty());
+}
+
+#[test]
+fn a_check_that_is_cut_short() {
+    let (mut c, cookie) = core();
+    let id = add(&c, &cookie, &market(&c, &["jira"]).url());
+    let before = marketplaces(&c);
+    let git = NotedGit::new(&c);
+    git.hold();
+    c.git = Some(git.path.clone());
+    c.plugin_job_limit = Some(Duration::from_secs(1));
+    c.restart();
+    let cookie = later(&c, DAY + 1);
+    assert_eq!(
+        check_all(&c, &cookie),
+        json!([{ "marketplace": id, "checking": false, "error": "This took too long." }])
+    );
+    assert!(names_in(&plugins_dir(&c, "work")).is_empty());
+
+    // The core stops while git runs.
+    let script = CliScript {
+        grandchild: true,
+        stay_after_eof: true,
+        ..CliScript::default()
+    };
+    let endless = write_recording_cli(c.dir.path(), "git", &script).unwrap();
+    c.git = Some(endless.clone());
+    c.plugin_job_limit = None;
+    c.restart();
+    let cookie = sign_in(&c);
+    check(&c, &cookie);
+    let mut pids = Vec::new();
+    wait_until("git to start", || {
+        let Ok(run) = read_recording(&endless) else {
+            return false;
+        };
+        pids = vec![Some(run.pid), run.grandchild_pid];
+        run.grandchild_pid.is_some()
+    });
+    c.git = Some(git.path.clone());
+    let runs = git.runs();
+    c.restart();
+    let platform = hub_platform::native();
+    wait_until("git to end", || {
+        pids.iter().flatten().all(|pid| !platform.is_alive(*pid))
+    });
+    // Nobody has opened the window since.
+    let cookie = sign_in(&c);
+    list(&c, &cookie);
+    assert_eq!(checks(&c, &cookie), json!([]));
+    assert_eq!(git.runs(), runs);
+    assert!(names_in(&plugins_dir(&c, "work")).is_empty());
+    assert_eq!(marketplaces(&c), before);
+}
+
+#[test]
+fn tells_when_a_round_starts_and_ends() {
+    let (mut c, cookie) = core();
+    let names = ["one-Zq81", "two-Zq81"];
+    let repos = names.map(|name| {
+        let json = json!({ "name": name, "plugins": [] });
+        Repo::market(&c, name, &json, &[])
+    });
+    for repo in &repos {
+        add(&c, &cookie, &repo.url());
+    }
+    // The events start anew.
+    c.restart();
+    let cookie = later(&c, DAY + 1);
+    let mut socket = events(&c);
+    check(&c, &cookie);
+    let mut told = Vec::new();
+    while told
+        .last()
+        .is_none_or(|e: &Value| e["data"]["done"] != true)
+    {
+        told.push(next(&mut socket));
+        told.retain(|e| e["type"] == "plugins.changed");
+    }
+    assert_eq!(checks(&c, &cookie), json!([]));
+    told.extend(sent(&c, &mut socket));
+    told.retain(|e| e["type"] == "plugins.changed");
+    let data: Vec<&Value> = told.iter().map(|e| &e["data"]).collect();
+    assert_eq!(data, [&json!({ "done": false }), &json!({ "done": true })]);
+    for marketplace in marketplaces(&c) {
+        assert_eq!(marketplace["refreshed"], START + DAY + 1);
+    }
+}
+
+#[test]
+fn refused_checks_start_nothing() {
+    let (c, cookie, git) = noted();
+    add(&c, &cookie, &market(&c, &["jira"]).url());
+    let cookie = later(&c, DAY + 1);
+    let locked = sign_in(&c);
+    let r = browser(&c, &locked, "POST", "/api/lock", Some("{}"));
+    assert_eq!(r.status, 204, "{}", r.body);
+    let runs = git.runs();
+    let bearer = c.bearer();
+    let token = ("Authorization", bearer.as_str());
+    let send = |auth: &[(&str, &str)]| {
+        let mut headers = auth.to_vec();
+        headers.push(JSON);
+        c.req("POST", CHECK, &headers, Some("{}"))
+    };
+    assert_error(&send(&[]), 401, "UNAUTHORIZED");
+    assert_error(&send(&[token]), 403, "BROWSER_ONLY");
+    assert_error(&send(&[("Cookie", &locked)]), 423, "LOCKED");
+    for body in ["[]", "x", "1"] {
+        let r = browser(&c, &cookie, "POST", CHECK, Some(body));
+        assert_error(&r, 400, "BAD_REQUEST");
+    }
+    assert_eq!(checks(&c, &cookie), json!([]));
+    assert_eq!(git.runs(), runs);
+
+    assert_eq!(send(&[token, VIA]).status, 202);
+    assert_eq!(when_checked(&c, &cookie), json!([]));
+    assert_eq!(git.downloads("qa"), 2);
+}
+
+#[test]
+fn on_another_machine() {
+    let (a, cookie, on_a) = noted();
+    let (b, b_cookie, on_b) = noted();
+    let repo = market(&b, &["jira"]);
+    add(&a, &cookie, &repo.url());
+    add(&b, &b_cookie, &repo.url());
+    let (cookie, b_cookie) = (later(&a, DAY + 1), later(&b, DAY + 1));
+    let bearer = a.bearer();
+    let auth = [("Authorization", bearer.as_str())];
+    let mut socket = try_connect(&a, "since=0&m=", &auth).unwrap();
+    connect_to(&a, "m1", &b);
+    while next(&mut socket)["type"] != "machine.resync" {}
+    let runs = on_a.runs();
+
+    let there = "/api/machines/m1/api/plugins/check";
+    assert_error(
+        &with_token(&a, "POST", there, Some("{}")),
+        403,
+        "BROWSER_ONLY",
+    );
+    assert_eq!(on_b.downloads("qa"), 1);
+    let r = browser(&a, &cookie, "POST", there, Some("{}"));
+    assert_eq!((r.status, r.body.as_str()), (202, ""));
+    assert_eq!(when_checked(&b, &b_cookie), json!([]));
+    assert_eq!(on_b.downloads("qa"), 2);
+    assert_eq!(on_a.runs(), runs);
 }
