@@ -5,17 +5,22 @@ import { SLOW_TIMEOUT_MS, TIMEOUT_MS } from '../src/api'
 import { startEvents, stopEvents } from '../src/events'
 import {
   addMarketplace,
+  checkPlugins,
   followPlugins,
   installPlugin,
   listPluginJobs,
   listPlugins,
+  type MarketplaceCheck,
+  movePlugin,
   type PluginJob,
   type PluginList,
   type PluginsFollowed,
   refreshMarketplace,
   removeMarketplace,
   removePlugin,
+  settlePlugin,
   switchPlugin,
+  updatePlugin,
 } from '../src/plugins'
 import { session } from '../src/session'
 import { texts } from '../src/texts'
@@ -93,6 +98,28 @@ describe('calls', () => {
         undefined,
         other,
       ],
+      [() => checkPlugins(m), 'POST', '/api/plugins/check', {}, other],
+      [
+        () => updatePlugin(m, 'a/b c'),
+        'POST',
+        '/api/plugins/installed/a%2Fb%20c/update',
+        {},
+        SLOW_TIMEOUT_MS,
+      ],
+      [
+        () => settlePlugin(m, 'a/b c', 'A1'),
+        'POST',
+        '/api/plugins/installed/a%2Fb%20c/agents/A1/settle',
+        {},
+        SLOW_TIMEOUT_MS,
+      ],
+      [
+        () => movePlugin(m, 'M1', 'a/b c', ['A1', 'A2']),
+        'POST',
+        '/api/plugins/move',
+        { marketplace: 'M1', plugin: 'a/b c', agents: ['A1', 'A2'] },
+        SLOW_TIMEOUT_MS,
+      ],
     ]
     const timer = vi.spyOn(globalThis, 'setTimeout')
     for (const [call, method, path, body, timeout] of cases) {
@@ -101,7 +128,9 @@ describe('calls', () => {
           ? { status: 200, body: { ...listed().body, jobs: [job('J1')] } }
           : path.endsWith('/marketplaces/M1')
             ? { status: 204 }
-            : accepted
+            : path.endsWith('/check')
+              ? { status: 202 }
+              : accepted
       answer(`${method} ${prefix}${path}`, reply)
       timer.mockClear()
       const got = await call()
@@ -208,6 +237,50 @@ describe('following a machine', () => {
       changed(true, 'm1')
       await flushPromises()
       expect(asked()).toEqual(['GET /api/machines/m1/api/plugins'])
+    })
+  })
+
+  describe('checks', () => {
+    const check = (over: Partial<MarketplaceCheck> = {}): MarketplaceCheck => ({
+      marketplace: 'M1',
+      checking: true,
+      error: null,
+      ...over,
+    })
+    const progress = (...checks: MarketplaceCheck[]) => ({ status: 200, body: { jobs: [], checks } })
+
+    it('are read with the list, and with the jobs alone', async () => {
+      answer(LIST, listed({ checks: [check()] }))
+      const state = await follow()
+      expect(state.checks).toEqual([check()])
+      const failed = check({ checking: false, error: 'fatal: no' })
+      answer(JOBS, progress(failed))
+      changed(false)
+      await flushPromises()
+      expect(asked()).toEqual([JOBS])
+      expect(state.checks).toEqual([failed])
+    })
+
+    it('are none for a Hub that does not say', async () => {
+      answer(LIST, listed({ checks: [check()] }), listed())
+      const state = await follow()
+      answer(JOBS, jobsAre())
+      changed(false)
+      await flushPromises()
+      expect(state.checks).toEqual([])
+      changed(true)
+      await flushPromises()
+      expect(state.checks).toEqual([])
+    })
+
+    it('do not go on for ever when the list cannot be read', async () => {
+      answer(LIST, listed({ checks: [check()] }), 'network-error')
+      const state = await follow()
+      answer(JOBS, progress())
+      changed(true)
+      await flushPromises()
+      expect(asked()).toEqual([LIST, JOBS])
+      expect(state.checks).toEqual([])
     })
   })
 

@@ -281,6 +281,15 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   ) {
     reply = { status: 200, body: { run: 'R', signIns: [] } }
   }
+  // The plugins dialog asks for a check of the marketplaces when it opens (PRD-55): taken, unless
+  // a test says.
+  if (
+    reply === undefined &&
+    method === 'POST' &&
+    /^(\/api\/machines\/[^/]+)?\/api\/plugins\/check$/.test(path)
+  ) {
+    reply = { status: 202 }
+  }
   if (reply === undefined) throw new Error(`no answer for ${method} ${path}`)
   if (reply === 'network-error') return Promise.reject(new TypeError('Failed to fetch'))
   if (reply === 'redirect') {

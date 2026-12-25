@@ -112,6 +112,8 @@ describe('texts', () => {
       waiting: 'Waiting…',
       downloading: 'Downloading…',
       installing: 'Installing…',
+      updating: 'Updating…',
+      moving: 'Moving…',
       removing: 'Removing…',
     })
   })
