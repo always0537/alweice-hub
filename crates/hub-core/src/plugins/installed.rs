@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use hub_agent::plugins::Marker;
+use hub_agent::quota::mask;
 
 use super::agents::{Asked, Change, agents, ask_agents, ask_to_remove, change};
 use super::folder::same_name;
@@ -212,7 +213,19 @@ pub(super) async fn install(run: &Run, marketplace: &str, plugin: &str) -> Resul
         let db = &packer.settings.db;
         db.call_blocking(|c| projects::forget(c, &entry.name))
             .map_err(|e| packer.internal(e))?;
-        pack(&packer, row, &entry, ready).map_err(|why| because(&why))
+        pack(&packer, row, &entry, ready).map_err(|why| because(&why))?;
+        // The plugin is installed all the same: they are made again when they are needed.
+        let made = packer.folder_driver().and_then(|driver| match driver {
+            Some(driver) => packer.switch_folders().make(&entry.name, driver.get()),
+            None => Ok(()),
+        });
+        if let Err(why) = made {
+            packer
+                .settings
+                .log
+                .error(&format!("plugins: {}", mask(&why)));
+        }
+        Ok::<_, Failure>(())
     });
     packed.await??;
 
@@ -300,6 +313,7 @@ pub(super) async fn remove(run: &Run, marketplace: &str, plugin: &str) -> Result
             let line = format!("Couldn't forget the projects' settings of {plugin}: {e}");
             remover.settings.log.error(&line);
         }
+        remover.switch_folders().remove(&plugin);
         Ok::<_, String>(())
     });
     unpacked.await?.map_err(|why| because(&why))

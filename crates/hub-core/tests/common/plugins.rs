@@ -185,6 +185,12 @@ struct Fakes {
     held: HashMap<String, Arc<Semaphore>>,
     /// The kind, and the MCP server it does not load.
     unusable: HashSet<(String, String)>,
+    /// The kinds that are given folders in place of plugin switches.
+    with_folders: HashSet<String>,
+    /// The `final_dir` of every `convert`.
+    converted: Vec<PathBuf>,
+    /// By kind, what a project's own files turn off.
+    excluded: HashMap<String, Vec<String>>,
 }
 
 impl FakePlugins {
@@ -242,6 +248,22 @@ impl FakePlugins {
     /// `kind` does not load the MCP server `server`.
     pub fn cannot_use(&self, kind: &str, server: &str) {
         self.with(|f| f.unusable.insert((kind.into(), server.into())));
+    }
+
+    /// `kind` is given folders in place of plugin switches.
+    pub fn use_folders(&self, kind: &str) {
+        self.with(|f| f.with_folders.insert(kind.into()));
+    }
+
+    /// Where each converted plugin was to be, in order.
+    pub fn converted(&self) -> Vec<PathBuf> {
+        self.with(|f| f.converted.clone())
+    }
+
+    /// Every project's own files turn off `names` in `kind`.
+    pub fn exclude(&self, kind: &str, names: &[&str]) {
+        let names = names.iter().map(|name| name.to_string()).collect();
+        self.with(|f| f.excluded.insert(kind.into(), names));
     }
 }
 
@@ -361,6 +383,29 @@ impl PluginDriver for FakeDriver {
             self.change(|plugins| plugins.retain(|p| p.name != name || !p.ours));
             Ok(())
         })
+    }
+
+    fn uses_folders(&self) -> bool {
+        self.fakes.with(|f| f.with_folders.contains(&self.kind))
+    }
+
+    /// Notes the call, and writes a `plugin.json` even when it is to fail.
+    fn convert(&self, dir: &Path, final_dir: &Path) -> Result<(), PluginError> {
+        let name = dir.file_name().unwrap().to_str().unwrap();
+        fs::write(dir.join("plugin.json"), "{}").unwrap();
+        self.fakes.with(|f| {
+            f.calls.push(format!("{} convert {name}", self.kind));
+            f.converted.push(final_dir.to_path_buf());
+            match f.failing.get(&format!("{} convert", self.kind)) {
+                Some(message) => Err(PluginError::new(message)),
+                None => Ok(()),
+            }
+        })
+    }
+
+    fn excluded(&self, _cwd: &Path, _top: &Path) -> Vec<String> {
+        let excluded = self.fakes.with(|f| f.excluded.get(&self.kind).cloned());
+        excluded.unwrap_or_default()
     }
 }
 

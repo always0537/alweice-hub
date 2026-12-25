@@ -18,3 +18,4 @@ mod marketplaces;
 pub mod package;
 mod projects;
 pub(crate) mod service;
+mod switch_folders;
