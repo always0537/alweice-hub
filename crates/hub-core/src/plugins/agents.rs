@@ -162,6 +162,10 @@ pub(super) enum Change {
     Install,
     On,
     Off,
+    /// Installed as the store holds it now, on or off.
+    Copy,
+    /// On or off as it is installed now.
+    Set(bool),
     /// Not installed.
     Remove,
 }
@@ -184,6 +188,8 @@ pub(super) async fn change(
         Change::Install => driver.turn_on(ctx, hub, name, true).await,
         Change::On => driver.turn_on(ctx, hub, name, false).await,
         Change::Off => driver.turn_off(ctx, hub, name).await,
+        Change::Copy => driver.install_copy(ctx, hub, name).await,
+        Change::Set(on) => driver.set_on(ctx, hub, name, on).await,
         Change::Remove => driver.remove(ctx, hub, name).await,
     };
     changed.map_err(|e| e.message)

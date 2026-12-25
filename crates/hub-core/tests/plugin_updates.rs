@@ -7,14 +7,21 @@
 mod common;
 
 use std::fs;
+use std::path::PathBuf;
+use std::time::Duration;
 
-use common::machines::browser;
+use common::live::wait_until;
+use common::machines::{browser, eventually};
 use common::plugins::{
-    INSTALLED, Repo, SKILL, add, core, core_with_agents, ended, install as put_in_store, list,
-    names_in, row, started, store, write,
+    FakePlugins, INSTALLED, NotedGit, Repo, SKILL, add, assert_error, core, core_with_agents,
+    core_with_agents_and, ended, gate, install as put_in_store, job, jobs, list, marketplaces,
+    names_in, plugins_dir, refresh, row, started, states, store, waiting_git, write,
 };
-use common::{TestCore, sign_in};
+use common::{Resp, TestCore, sign_in};
+use hub_agent::plugins::Marker;
 use serde_json::{Value, json};
+
+const MCP: &str = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
 
 /// A marketplace called `qa` offering each of `plugins` from the folder of its name.
 fn offering(plugins: &[&str]) -> Value {
@@ -55,6 +62,153 @@ fn pending(c: &TestCore) -> Vec<String> {
         .unwrap();
     let rows = rows.query_map([], |r| r.get(0)).unwrap();
     rows.map(Result::unwrap).collect()
+}
+
+fn post(c: &TestCore, cookie: &str, path: &str) -> Resp {
+    browser(
+        c,
+        cookie,
+        "POST",
+        &format!("{INSTALLED}/{path}"),
+        Some("{}"),
+    )
+}
+
+/// Asks for an update of the plugin; how that failed.
+fn update(c: &TestCore, cookie: &str, plugin: &str) -> Option<Value> {
+    let id = started(&post(c, cookie, &format!("{plugin}/update")));
+    ended(c, cookie, &id)
+}
+
+fn switch(c: &TestCore, cookie: &str, plugin: &str, agent: &str, on: bool) {
+    let path = format!("{INSTALLED}/{plugin}/agents/{agent}");
+    let body = json!({ "on": on }).to_string();
+    let id = started(&browser(c, cookie, "PUT", &path, Some(&body)));
+    assert_eq!(ended(c, cookie, &id), None);
+}
+
+/// Three agents, `A` to `C`: one that keeps no copy, one where a copy that is installed is on,
+/// and one with folders and without off. `jira` 1 is installed in all of them.
+struct Hub {
+    c: TestCore,
+    cookie: String,
+    fake: FakePlugins,
+    ids: Vec<String>,
+    repo: Repo,
+    market: String,
+    version: usize,
+}
+
+const KINDS: [&str; 3] = ["claude", "codex", "agy"];
+
+impl Hub {
+    fn new() -> Hub {
+        let (c, cookie, fake, ids) = core_with_agents(&KINDS);
+        fake.turn_on_copies("codex");
+        fake.have_no_off("agy");
+        let repo = Repo::market(&c, "qa", &offering(&["jira"]), &[]);
+        let mut hub = Hub {
+            c,
+            cookie,
+            fake,
+            ids,
+            repo,
+            market: String::new(),
+            version: 0,
+        };
+        hub.commit(&[]);
+        hub.market = add(&hub.c, &hub.cookie, &hub.repo.url());
+        install(&hub.c, &hub.cookie, &hub.market, "jira");
+        hub
+    }
+
+    fn commit(&mut self, more: &[(&str, &str)]) {
+        self.version += 1;
+        let manifest = json!({ "version": format!("{}.0.0", self.version) }).to_string();
+        let skill = format!("{SKILL}{}", self.version);
+        let mut files = vec![
+            ("jira/.claude-plugin/plugin.json", manifest.as_str()),
+            ("jira/skills/a/SKILL.md", skill.as_str()),
+        ];
+        files.extend(more);
+        self.repo.commit(&files);
+    }
+
+    /// The marketplace has another version now, with these files too.
+    fn offer_newer(&mut self, more: &[(&str, &str)]) {
+        self.commit(more);
+        let job = started(&refresh(&self.c, &self.cookie, &self.market));
+        assert_eq!(ended(&self.c, &self.cookie, &job), None);
+    }
+
+    fn restart(&mut self) {
+        self.c.restart();
+        self.cookie = sign_in(&self.c);
+    }
+
+    fn switch(&self, agent: usize, on: bool) {
+        switch(&self.c, &self.cookie, "jira", &self.ids[agent], on);
+    }
+
+    fn update(&self) -> Option<Value> {
+        update(&self.c, &self.cookie, "jira")
+    }
+
+    fn states(&self) -> Vec<String> {
+        states(&list(&self.c, &self.cookie), "jira")
+    }
+
+    fn packed(&self) -> Marker {
+        Marker::read(&store(&self.c).join("plugins/jira")).unwrap()
+    }
+
+    /// The version of the skill in the store.
+    fn in_store(&self) -> String {
+        let skill = store(&self.c).join("plugins/jira/skills/a/SKILL.md");
+        let text = fs::read_to_string(skill).unwrap();
+        text.strip_prefix(SKILL).unwrap().to_string()
+    }
+
+    /// Whether the copy of `kind` is what the store holds, and whether it is on; `None` without
+    /// one.
+    fn copy(&self, kind: &str) -> Option<(bool, bool)> {
+        let plugins = self.fake.plugins(kind);
+        let own = plugins.iter().find(|p| p.name == "jira" && p.ours)?;
+        Some((own.packed == Some(self.packed()), own.enabled))
+    }
+
+    /// The folder of the projects that have it on.
+    fn folder(&self) -> PathBuf {
+        plugins_dir(&self.c, "projects/on/jira/.agents/plugins/jira")
+    }
+
+    fn has_new_folder(&self) -> bool {
+        Marker::read(&self.folder()) == Some(self.packed())
+    }
+
+    /// Every call that changed an agent since the first `before` calls.
+    fn changes(&self, before: usize) -> Vec<String> {
+        let mut calls = self.fake.calls().split_off(before);
+        calls.retain(|call| !call.ends_with(" list"));
+        calls
+    }
+
+    fn pending(&self) -> Vec<String> {
+        pending(&self.c)
+    }
+
+    /// The reason kept for the agent.
+    fn why(&self, agent: usize) -> Option<String> {
+        let sql = "SELECT error FROM plugin_pending WHERE agent_id = ?1";
+        let id = &self.ids[agent];
+        self.c.db().query_row(sql, [id], |r| r.get(0)).unwrap()
+    }
+}
+
+fn failures(failed: &Option<Value>) -> &Value {
+    let failed = failed.as_ref().unwrap();
+    assert_eq!(failed["error"]["code"], "AGENTS_FAILED", "{failed}");
+    &failed["failures"]
 }
 
 #[test]
@@ -101,4 +255,452 @@ fn removing_a_plugin_forgets_what_was_left() {
     fake.mend("codex", "remove");
     assert_eq!(uninstall(&c, &cookie, "jira"), None);
     assert_eq!(pending(&c), [other.as_str()]);
+}
+
+#[test]
+fn updates_every_agent() {
+    let mut hub = Hub::new();
+    assert_eq!(hub.copy("codex"), Some((true, true)));
+    hub.offer_newer(&[]);
+    let calls = hub.fake.calls().len();
+    let id = started(&post(&hub.c, &hub.cookie, "JIRA/update"));
+    assert_eq!(ended(&hub.c, &hub.cookie, &id), None);
+
+    assert_eq!(hub.in_store(), "2");
+    let packed = hub.packed();
+    assert_eq!(marketplaces(&hub.c)[0]["commit"], packed.commit.as_str());
+    assert_eq!(
+        (&*packed.plugin, &packed.marketplace),
+        ("jira", &hub.market)
+    );
+    assert_eq!(hub.copy("codex"), Some((true, true)));
+    assert_eq!(hub.copy("agy"), Some((true, true)));
+    assert!(hub.has_new_folder());
+    assert_eq!(
+        hub.changes(calls),
+        [
+            "codex install_copy jira",
+            "codex set_on jira true",
+            "agy convert jira",
+            "agy install_copy jira",
+            "agy set_on jira true",
+        ]
+    );
+    assert!(hub.pending().is_empty());
+    let listed = list(&hub.c, &hub.cookie);
+    assert_eq!(states(&listed, "jira"), ["on", "on", "on"]);
+    let row = row(&listed, "jira");
+    assert_eq!(row["update"], Value::Null);
+    assert_eq!(row["version"], "2.0.0");
+    assert_eq!(names_in(&store(&hub.c)), [".claude-plugin", "plugins"]);
+    assert!(names_in(&plugins_dir(&hub.c, "work")).is_empty());
+}
+
+#[test]
+fn what_was_off_stays_off() {
+    let mut hub = Hub::new();
+    hub.switch(0, false);
+    hub.switch(1, false);
+    let set = "INSERT INTO project_plugins (agent_id, project_key, plugin, is_on)
+               VALUES (?1, ?2, 'jira', ?3)";
+    for (agent, on) in [(0, true), (1, true), (2, false)] {
+        hub.c.db().execute(set, (&hub.ids[agent], "p", on)).unwrap();
+    }
+    let rows = |hub: &Hub| -> String {
+        let sql = "SELECT group_concat(agent_id || project_key || plugin || is_on, ' ')
+                   FROM (SELECT * FROM project_plugins ORDER BY agent_id)";
+        hub.c.db().query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let before = rows(&hub);
+    hub.offer_newer(&[]);
+    assert_eq!(hub.update(), None);
+    assert_eq!(hub.in_store(), "2");
+    assert_eq!(hub.states(), ["off", "off", "on"]);
+    assert_eq!(hub.copy("codex"), Some((true, false)));
+    assert_eq!(rows(&hub), before);
+    assert!(hub.pending().is_empty());
+}
+
+#[test]
+fn the_folders_are_updated_too() {
+    let mut hub = Hub::new();
+    hub.switch(2, false);
+    assert_eq!(hub.copy("agy"), None);
+    hub.offer_newer(&[]);
+    let calls = hub.fake.calls().len();
+    assert_eq!(hub.update(), None);
+    assert!(hub.has_new_folder());
+    assert_eq!(hub.copy("agy"), None);
+    let of_agy = |hub: &Hub| {
+        let mut changes = hub.changes(calls);
+        changes.retain(|call| call.starts_with("agy "));
+        changes
+    };
+    assert_eq!(of_agy(&hub), ["agy convert jira"]);
+
+    hub.switch(2, true);
+    hub.offer_newer(&[]);
+    assert!(hub.has_new_folder());
+    assert_eq!(hub.update(), None);
+    assert_eq!(hub.in_store(), "3");
+    assert!(hub.has_new_folder());
+    assert_eq!(hub.copy("agy"), Some((true, true)));
+
+    // It cannot be made: the agent waits for it.
+    hub.offer_newer(&[]);
+    hub.fake.fail("agy", "convert", "agy cannot have it");
+    let failed = hub.update();
+    let expected = json!([{ "agent": hub.ids[2], "message": "agy cannot have it" }]);
+    assert_eq!(failures(&failed), &expected);
+    assert_eq!(hub.pending(), [format!("{} jira 1", hub.ids[2])]);
+    assert_eq!(hub.why(2).as_deref(), Some("agy cannot have it"));
+    assert_eq!(hub.copy("codex"), Some((true, true)));
+}
+
+/// `jira` in a repository of its own, installed in one agent, and a newer one that was found.
+fn far_and_newer(configure: impl FnOnce(&mut TestCore)) -> (TestCore, String, FakePlugins, Repo) {
+    let (c, cookie, fake, _) = core_with_agents_and(&["codex"], configure);
+    fake.turn_on_copies("codex");
+    let far = Repo::new(&c, "far", &[("skills/a/SKILL.md", SKILL)]);
+    let source = json!({ "source": "url", "url": far.url() });
+    let offered = json!({ "name": "qa", "plugins": [{ "name": "jira", "source": source }] });
+    let market = add(&c, &cookie, &Repo::market(&c, "qa", &offered, &[]).url());
+    install(&c, &cookie, &market, "jira");
+    far.commit(&[("skills/a/SKILL.md", "2")]);
+    refresh_and_check(&c, &cookie, &market);
+    assert_eq!(
+        row(&list(&c, &cookie), "jira")["update"]["blocked"],
+        Value::Null
+    );
+    (c, cookie, fake, far)
+}
+
+/// Downloads the marketplace again, and waits for the check of what is kept elsewhere.
+fn refresh_and_check(c: &TestCore, cookie: &str, market: &str) {
+    let job = started(&refresh(c, cookie, market));
+    assert_eq!(ended(c, cookie, &job), None);
+    eventually(Duration::from_secs(30), "the check to end", || {
+        let listed = list(c, cookie);
+        let row = row(&listed, "jira");
+        listed["checks"] == json!([]) && (!row["update"].is_null() || !row["updateError"].is_null())
+    });
+}
+
+fn far_skill(c: &TestCore) -> String {
+    fs::read_to_string(store(c).join("plugins/jira/skills/a/SKILL.md")).unwrap()
+}
+
+#[test]
+fn updates_that_are_refused() {
+    let (c, cookie, fake, _) = core_with_agents(&["claude"]);
+    let far = Repo::new(&c, "far", &[("skills/a/SKILL.md", SKILL)]);
+    let mut offered = offering(&["same", "gone", "hooked", "away"]);
+    offered["plugins"][3]["source"] = json!({ "source": "url", "url": far.url() });
+    let files = ["same", "gone", "hooked"].map(|name| format!("{name}/skills/a/SKILL.md"));
+    let files = files.each_ref().map(|path| (path.as_str(), SKILL));
+    let repo = Repo::market(&c, "qa", &offered, &files);
+    let market = add(&c, &cookie, &repo.url());
+    for name in ["same", "gone", "hooked", "away"] {
+        install(&c, &cookie, &market, name);
+    }
+    offered["plugins"].as_array_mut().unwrap().remove(1);
+    repo.commit(&[("gone/x.md", "x"), ("hooked/hooks/hooks.json", "{}")]);
+    repo.offer(&offered);
+    let job = started(&refresh(&c, &cookie, &market));
+    assert_eq!(ended(&c, &cookie, &job), None);
+    eventually(Duration::from_secs(30), "the check to end", || {
+        let count = "SELECT count(*) FROM plugin_checks";
+        let count: i64 = c.db().query_row(count, [], |r| r.get(0)).unwrap();
+        count == 1 && list(&c, &cookie)["checks"] == json!([])
+    });
+    // As when nobody has looked yet.
+    c.db().execute("DELETE FROM plugin_checks", []).unwrap();
+
+    let calls = fake.calls();
+    let no_update = "There is no update for this plugin.";
+    for (name, status, code, message) in [
+        ("none", 404, "NOT_FOUND", "Not found."),
+        ("same", 409, "NO_UPDATE", no_update),
+        ("gone", 409, "NO_UPDATE", no_update),
+        ("away", 409, "NO_UPDATE", no_update),
+        (
+            "hooked",
+            409,
+            "CANT_INSTALL",
+            "This plugin can't be installed.",
+        ),
+    ] {
+        let r = post(&c, &cookie, &format!("{name}/update"));
+        assert_error(&r, status, code);
+        assert_eq!(r.json()["error"]["message"], message, "{name}");
+    }
+    for body in ["[]", "1", "{"] {
+        let path = format!("{INSTALLED}/same/update");
+        let r = browser(&c, &cookie, "POST", &path, Some(body));
+        assert_error(&r, 400, "BAD_REQUEST");
+    }
+    assert!(jobs(&c, &cookie).is_empty());
+    assert_eq!(fake.calls(), calls);
+}
+
+#[test]
+fn an_update_is_a_job() {
+    let mut hub = Hub::new();
+    hub.offer_newer(&[]);
+    let held = hub.fake.hold("codex", "install_copy");
+    let id = started(&post(&hub.c, &hub.cookie, "jira/update"));
+    wait_until("codex to be asked", || {
+        hub.fake.calls().contains(&"codex install_copy jira".into())
+    });
+    assert_eq!(
+        jobs(&hub.c, &hub.cookie),
+        [json!({
+            "id": id, "kind": "update", "plugin": "jira", "marketplace": hub.market,
+            "agent": null, "url": null, "state": "running", "step": "updating",
+            "error": null, "failures": [],
+        })]
+    );
+    // The store has the new one by now.
+    assert_eq!(started(&post(&hub.c, &hub.cookie, "jira/update")), id);
+    held.add_permits(9);
+    assert_eq!(ended(&hub.c, &hub.cookie, &id), None);
+    let r = post(&hub.c, &hub.cookie, "jira/update");
+    assert_error(&r, 409, "NO_UPDATE");
+
+    let mut git = None;
+    let (c, cookie, fake, _far) = far_and_newer(|c| {
+        let noted = NotedGit::new(c);
+        c.git = Some(noted.path.clone());
+        git = Some(noted);
+    });
+    let git = git.unwrap();
+    git.hold();
+    let held = fake.hold("codex", "install_copy");
+    let id = started(&post(&c, &cookie, "jira/update"));
+    let step = || job(&c, &cookie, &id).unwrap()["step"].clone();
+    assert_eq!(step(), "downloading");
+    git.go();
+    wait_until("codex to be asked", || {
+        fake.calls().contains(&"codex install_copy jira".into())
+    });
+    assert_eq!(step(), "updating");
+    held.add_permits(9);
+    assert_eq!(ended(&c, &cookie, &id), None);
+    assert_eq!(far_skill(&c), "2");
+    assert_eq!(row(&list(&c, &cookie), "jira")["update"], Value::Null);
+}
+
+#[test]
+fn an_update_that_ends_early() {
+    let (mut c, cookie, fake, far) = far_and_newer(|_| {});
+    let before = fake.plugins("codex");
+    let is_as_before = |c: &TestCore, cookie: &str| {
+        assert_eq!(far_skill(c), SKILL);
+        assert_eq!(fake.plugins("codex"), before);
+        assert!(pending(c).is_empty());
+        assert_eq!(states(&list(c, cookie), "jira"), ["on"]);
+        assert!(names_in(&plugins_dir(c, "work")).is_empty());
+    };
+    let code = |failed: Option<Value>| failed.unwrap()["error"]["code"].clone();
+
+    let away = c.dir.path().join("away");
+    fs::rename(&far.dir, &away).unwrap();
+    assert_eq!(code(update(&c, &cookie, "jira")), "DOWNLOAD_FAILED");
+    is_as_before(&c, &cookie);
+    fs::rename(&away, &far.dir).unwrap();
+
+    c.git = Some(waiting_git(&c, &gate(&c)));
+    c.plugin_job_limit = Some(Duration::from_secs(1));
+    c.restart();
+    let cookie = sign_in(&c);
+    assert_eq!(code(update(&c, &cookie, "jira")), "TIMED_OUT");
+    is_as_before(&c, &cookie);
+    c.git = None;
+    c.plugin_job_limit = None;
+    c.restart();
+    let cookie = sign_in(&c);
+
+    far.commit(&[("agents/x.md", "x")]);
+    assert_eq!(code(update(&c, &cookie, "jira")), "CANT_INSTALL");
+    is_as_before(&c, &cookie);
+    let update = row(&list(&c, &cookie), "jira")["update"].clone();
+    assert_eq!(update["blocked"], "extras");
+    assert_eq!(update["extras"], json!(["agents"]));
+}
+
+#[test]
+fn an_update_clears_the_failed_check() {
+    let (c, cookie, _, far) = far_and_newer(|_| {});
+    let found = "SELECT result FROM plugin_checks";
+    let found: String = c.db().query_row(found, [], |r| r.get(0)).unwrap();
+    let away = c.dir.path().join("away");
+    fs::rename(&far.dir, &away).unwrap();
+    let market = marketplaces(&c)[0].clone();
+    refresh_and_check(&c, &cookie, market["id"].as_str().unwrap());
+    let error = || row(&list(&c, &cookie), "jira")["updateError"].clone();
+    let why = error();
+    assert!(why.is_string());
+    // What an earlier check found, for there to be an update.
+    c.db()
+        .execute(
+            "INSERT INTO plugin_checks (marketplace_id, plugin, commit_id, result)
+             VALUES (?1, 'jira', ?2, ?3)",
+            [
+                market["id"].as_str().unwrap(),
+                market["commit"].as_str().unwrap(),
+                &found,
+            ],
+        )
+        .unwrap();
+
+    let failed = update(&c, &cookie, "jira").unwrap();
+    assert_eq!(failed["error"]["code"], "DOWNLOAD_FAILED");
+    assert_eq!(error(), why);
+    fs::rename(&away, &far.dir).unwrap();
+    assert_eq!(update(&c, &cookie, "jira"), None);
+    assert_eq!(error(), Value::Null);
+    assert_eq!(far_skill(&c), "2");
+}
+
+/// Only Windows keeps a folder with an open file in it from being moved.
+#[cfg(windows)]
+#[test]
+fn a_plugin_in_use_is_left_alone() {
+    let mut hub = Hub::new();
+    hub.switch(1, false);
+    // Left from an earlier time: it stays as it is, too.
+    put_pending(&hub.c, &hub.ids[1], "jira", true);
+    hub.offer_newer(&[("jira/.mcp.json", MCP)]);
+    hub.fake.cannot_use("codex", "odd");
+    let left = hub.pending();
+    let before = KINDS.map(|kind| hub.fake.plugins(kind));
+    let calls = hub.fake.calls().len();
+    let open = fs::File::open(store(&hub.c).join("plugins/jira/skills/a/SKILL.md")).unwrap();
+    let failed = hub.update().unwrap();
+    assert_eq!(
+        failed["error"],
+        json!({
+            "code": "IN_USE",
+            "message": "Some of its files are in use. End the conversations that use it, \
+                        then try again.",
+        })
+    );
+    assert_eq!(hub.in_store(), "1");
+    assert_eq!(names_in(&store(&hub.c)), [".claude-plugin", "plugins"]);
+    assert_eq!(KINDS.map(|kind| hub.fake.plugins(kind)), before);
+    assert_eq!(hub.changes(calls), [""; 0]);
+    assert_eq!(hub.pending(), left);
+
+    drop(open);
+    assert_eq!(hub.update(), None);
+    assert_eq!(hub.in_store(), "2");
+    assert!(hub.pending().is_empty());
+}
+
+#[test]
+fn an_agent_that_cannot_use_the_new_one() {
+    let mut hub = Hub::new();
+    hub.offer_newer(&[("jira/.mcp.json", MCP)]);
+    hub.fake.cannot_use("claude", "odd");
+    hub.fake.cannot_use("codex", "odd");
+    assert_eq!(hub.update(), None);
+    assert_eq!(hub.in_store(), "2");
+    assert_eq!(hub.states(), ["off", "off", "on"]);
+    assert_eq!(hub.copy("codex"), Some((true, false)));
+    assert_eq!(hub.copy("agy"), Some((true, true)));
+    assert!(hub.pending().is_empty());
+}
+
+#[test]
+fn one_agent_does_not_stop_the_rest() {
+    let mut hub = Hub::new();
+    hub.offer_newer(&[]);
+    hub.fake.fail_times(
+        "codex",
+        "install_copy",
+        "codex said no to me@example.com",
+        2,
+    );
+    let failed = hub.update();
+    let why = "codex said no to [email]";
+    let expected = json!([{ "agent": hub.ids[1], "message": why }]);
+    assert_eq!(failures(&failed), &expected);
+    let message = &failed.as_ref().unwrap()["error"]["message"];
+    assert_eq!(message, "Couldn't change B");
+    assert_eq!(hub.in_store(), "2");
+    assert_eq!(hub.copy("codex"), Some((false, true)));
+    assert_eq!(hub.copy("agy"), Some((true, true)));
+    assert_eq!(hub.pending(), [format!("{} jira 1", hub.ids[1])]);
+    assert_eq!(hub.why(1).as_deref(), Some(why));
+
+    hub.offer_newer(&[]);
+    hub.fake.fail_times("codex", "install_copy", "no", 1);
+    assert_eq!(hub.update(), None);
+    assert_eq!(hub.copy("codex"), Some((true, true)));
+    assert!(hub.pending().is_empty());
+
+    // Nobody knows whether it is on there: nothing is written down. One that keeps no copy has
+    // the new one all the same.
+    hub.offer_newer(&[]);
+    hub.fake.fail("claude", "list", "claude cannot be read");
+    hub.fake.fail("codex", "list", "codex cannot be read");
+    let failed = hub.update();
+    let expected = json!([{ "agent": hub.ids[1], "message": "codex cannot be read" }]);
+    assert_eq!(failures(&failed), &expected);
+    assert_eq!(hub.in_store(), "4");
+    assert_eq!(hub.copy("agy"), Some((true, true)));
+    assert!(hub.pending().is_empty());
+}
+
+/// Where an update of an agent can be cut off: before and after its copy is installed, and once
+/// it is off again.
+const CUTS: [&str; 3] = ["install_copy", "install_copy done", "set_on done"];
+
+#[test]
+fn an_update_goes_on_after_a_failure() {
+    for cut in CUTS {
+        let mut hub = Hub::new();
+        hub.switch(1, false);
+        hub.offer_newer(&[]);
+        hub.fake.fail_times("codex", cut, "no", 1);
+        assert_eq!(hub.update(), None, "{cut}");
+        assert_eq!(hub.copy("codex"), Some((true, false)), "{cut}");
+        assert!(hub.pending().is_empty(), "{cut}");
+    }
+}
+
+#[test]
+fn each_agent_has_its_own_time() {
+    let mut hub = Hub::new();
+    hub.switch(1, false);
+    hub.offer_newer(&[]);
+    hub.c.plugin_job_limit = Some(Duration::from_secs(5));
+    hub.c.plugin_settle_limit = Some(Duration::from_secs(3));
+    hub.restart();
+    // Twice three seconds: longer than a job may take.
+    hub.fake.hold("codex", "install_copy");
+    let failed = hub.update();
+    let why = "This took too long.";
+    let expected = json!([{ "agent": hub.ids[1], "message": why }]);
+    assert_eq!(failures(&failed), &expected);
+    assert_eq!(hub.copy("agy"), Some((true, true)));
+    assert_eq!(hub.pending(), [format!("{} jira 0", hub.ids[1])]);
+    assert_eq!(hub.why(1).as_deref(), Some(why));
+}
+
+#[test]
+fn a_removed_plugin_does_not_come_back() {
+    let mut hub = Hub::new();
+    hub.offer_newer(&[]);
+    let folder = store(&hub.c);
+    let marker = fs::read_to_string(folder.join("plugins/jira/.alweice-hub.json")).unwrap();
+    assert_eq!(hub.update(), None);
+    // It could not be deleted.
+    write(&folder, ".old-jira/.alweice-hub.json", &marker);
+    write(&folder, ".old-jira/skills/a/SKILL.md", SKILL);
+    assert_eq!(uninstall(&hub.c, &hub.cookie, "jira"), None);
+    hub.restart();
+    assert_eq!(row(&list(&hub.c, &hub.cookie), "jira")["installed"], false);
+    assert_eq!(names_in(&folder), [".claude-plugin", "plugins"]);
+    assert!(names_in(&folder.join("plugins")).is_empty());
 }

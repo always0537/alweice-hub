@@ -1,9 +1,5 @@
 //! What a plugin is still to become in an agent, in the `plugin_pending` table (ADR-55-4). A row
 //! is written before the agent is changed and deleted once the agent is so.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "updating a plugin writes and reads them")
-)]
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -36,6 +32,10 @@ fn read(r: &Row) -> rusqlite::Result<Pending> {
 }
 
 /// Every one, in the order they were written.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "a start goes on with what was left")
+)]
 pub(super) fn all(c: &Connection) -> rusqlite::Result<Vec<Pending>> {
     let mut rows = c.prepare(&format!("{SELECT} ORDER BY rowid"))?;
     rows.query_map([], read)?.collect()
@@ -44,6 +44,12 @@ pub(super) fn all(c: &Connection) -> rusqlite::Result<Vec<Pending>> {
 pub(super) fn find(c: &Connection, agent: &str, plugin: &str) -> rusqlite::Result<Option<Pending>> {
     let sql = format!("{SELECT} WHERE agent_id = ?1 AND plugin = ?2");
     c.query_row(&sql, [agent, plugin], read).optional()
+}
+
+/// Those of `plugin`, in every agent.
+pub(super) fn of_plugin(c: &Connection, plugin: &str) -> rusqlite::Result<Vec<Pending>> {
+    let mut rows = c.prepare(&format!("{SELECT} WHERE plugin = ?1 ORDER BY rowid"))?;
+    rows.query_map([plugin], read)?.collect()
 }
 
 /// Leaves one that is there for the agent and the plugin as it is, and writes none for an agent
@@ -105,6 +111,20 @@ pub(super) fn done(c: &Connection, agent: &str, plugin: &str) -> rusqlite::Resul
 pub(super) fn forget(c: &Connection, plugin: &str) -> rusqlite::Result<()> {
     c.execute("DELETE FROM plugin_pending WHERE plugin = ?1", [plugin])?;
     Ok(())
+}
+
+/// Leaves the rows of `plugin` as they were when `before` was read.
+pub(super) fn restore(
+    c: &mut Connection,
+    plugin: &str,
+    before: &[Pending],
+) -> rusqlite::Result<()> {
+    let tx = c.transaction()?;
+    forget(&tx, plugin)?;
+    for row in before {
+        add(&tx, row)?;
+    }
+    tx.commit()
 }
 
 #[cfg(test)]

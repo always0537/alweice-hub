@@ -201,6 +201,10 @@ pub struct TestHooks {
     /// core in-process.
     #[cfg(feature = "test-hooks")]
     pub plugin_job_limit: Option<Duration>,
+    /// How long an update may take in each agent; `None` is 4 minutes. Only for tests that run
+    /// the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub plugin_settle_limit: Option<Duration>,
     /// How long a failed one is kept; `None` is 10 minutes. Only for tests that run the core
     /// in-process.
     #[cfg(feature = "test-hooks")]
@@ -390,6 +394,15 @@ impl TestHooks {
             return limit;
         }
         plugins::service::LIMIT
+    }
+
+    /// How long an update of a plugin may take in each agent.
+    fn plugin_settle_limit(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(limit) = self.plugin_settle_limit {
+            return limit;
+        }
+        plugins::service::SETTLE_LIMIT
     }
 
     /// How long a failed job of the plugins is kept.
@@ -1142,6 +1155,7 @@ pub async fn serve(
             log: log.clone(),
             git: config.hooks.git(),
             limit: config.hooks.plugin_job_limit(),
+            settle_limit: config.hooks.plugin_settle_limit(),
             keep: config.hooks.plugin_job_keep(),
             publish: Arc::new(move |kind: &str, data: serde_json::Value| {
                 if let Some(sessions) = bus.upgrade() {

@@ -29,7 +29,7 @@ use super::address::Address;
 use super::folder::same_name;
 use super::list::{Inspected, PackedIds};
 use super::switch_folders::SwitchFolders;
-use super::{checks, installed, marketplaces, package};
+use super::{checks, installed, marketplaces, package, updates};
 use crate::clock::Clock;
 use crate::error::ApiError;
 use crate::files::manage::place::children;
@@ -40,6 +40,12 @@ use crate::store;
 
 /// How long one job may take, from when it starts to run.
 pub(crate) const LIMIT: Duration = Duration::from_secs(5 * 60);
+
+/// How long bringing one agent to what it is to become may take: an update has the same again for
+/// each agent, on top of [`LIMIT`].
+pub(crate) const SETTLE_LIMIT: Duration = Duration::from_secs(4 * 60);
+
+pub(super) const TOO_LONG: &str = "This took too long.";
 
 /// How long a failed job is kept.
 pub(crate) const KEEP: Duration = Duration::from_secs(10 * 60);
@@ -93,6 +99,8 @@ pub(crate) struct Settings {
     pub git: Option<PathBuf>,
     /// [`LIMIT`] but in tests.
     pub limit: Duration,
+    /// [`SETTLE_LIMIT`] but in tests.
+    pub settle_limit: Duration,
     /// [`KEEP`] but in tests.
     pub keep: Duration,
     pub publish: Publish,
@@ -112,6 +120,7 @@ pub(crate) enum Refused {
     /// The plugin of this name that is installed is another marketplace's.
     SameName,
     CantInstall,
+    NoUpdate,
     NoAgents,
     /// The agent would not load one of the plugin's MCP servers.
     CantUse,
@@ -170,7 +179,7 @@ impl Failure {
     }
 
     fn timed_out() -> Failure {
-        Failure::new("TIMED_OUT", "This took too long.")
+        Failure::new("TIMED_OUT", TOO_LONG)
     }
 
     fn internal() -> Failure {
@@ -199,6 +208,13 @@ pub(super) enum Task {
         /// Whether it is kept in another repository.
         is_far: bool,
     },
+    /// Puts what the marketplace has now in the place of an installed plugin, in the store and in
+    /// every agent.
+    Update {
+        marketplace: String,
+        plugin: String,
+        is_far: bool,
+    },
     /// Turns an installed plugin on or off in one agent.
     Switch {
         marketplace: String,
@@ -216,6 +232,7 @@ pub(super) enum Task {
 
 const DOWNLOADING: &str = "downloading";
 const INSTALLING: &str = "installing";
+const UPDATING: &str = "updating";
 
 impl Task {
     fn kind(&self) -> &'static str {
@@ -223,6 +240,7 @@ impl Task {
             Task::Add(_) => "add_marketplace",
             Task::Refresh(_) => "refresh",
             Task::Install { .. } => "install",
+            Task::Update { .. } => "update",
             Task::Switch { on: true, .. } => "turn_on",
             Task::Switch { on: false, .. } => "turn_off",
             Task::Remove { .. } => "remove",
@@ -235,6 +253,7 @@ impl Task {
             (Task::Add(a), Task::Add(b)) => a.key == b.key,
             (Task::Refresh(a), Task::Refresh(b)) => a == b,
             (Task::Install { .. }, Task::Install { .. })
+            | (Task::Update { .. }, Task::Update { .. })
             | (Task::Remove { .. }, Task::Remove { .. }) => self.has_plugin_of(other),
             (Task::Switch { agent: a, .. }, Task::Switch { agent: b, .. }) => {
                 a == b && self.has_plugin_of(other)
@@ -256,6 +275,7 @@ impl Task {
             Task::Add(_) => None,
             Task::Refresh(id) => Some(id),
             Task::Install { marketplace, .. }
+            | Task::Update { marketplace, .. }
             | Task::Switch { marketplace, .. }
             | Task::Remove { marketplace, .. } => Some(marketplace),
         }
@@ -265,6 +285,7 @@ impl Task {
         match self {
             Task::Add(_) | Task::Refresh(_) => None,
             Task::Install { plugin, .. }
+            | Task::Update { plugin, .. }
             | Task::Switch { plugin, .. }
             | Task::Remove { plugin, .. } => Some(plugin),
         }
@@ -280,8 +301,12 @@ impl Task {
     /// What a job does first.
     fn first_step(&self) -> &'static str {
         match self {
-            Task::Add(_) | Task::Refresh(_) | Task::Install { is_far: true, .. } => DOWNLOADING,
+            Task::Add(_)
+            | Task::Refresh(_)
+            | Task::Install { is_far: true, .. }
+            | Task::Update { is_far: true, .. } => DOWNLOADING,
             Task::Install { .. } => INSTALLING,
+            Task::Update { .. } => UPDATING,
             Task::Switch { .. } => "changing",
             Task::Remove { .. } => "removing",
         }
@@ -504,6 +529,9 @@ impl Plugins {
             }
             if let Task::Refresh(id)
             | Task::Install {
+                marketplace: id, ..
+            }
+            | Task::Update {
                 marketplace: id, ..
             } = &task
                 && held.removing.contains(id)
@@ -792,6 +820,11 @@ impl Run {
         self.at_step(INSTALLING);
     }
 
+    /// [`Run::installing`] for an update.
+    pub fn updating(&self) {
+        self.at_step(UPDATING);
+    }
+
     fn at_step(&self, step: &'static str) {
         {
             let mut held = self.inner.lock();
@@ -821,6 +854,15 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
         work: work.clone(),
         changed: Arc::default(),
     };
+    if let Task::Update {
+        marketplace,
+        plugin,
+        ..
+    } = &task
+    {
+        turn.result = updates::update(&run, marketplace, plugin).await;
+        return;
+    }
     let changed = run.changed.clone();
     turn.result = in_time(&inner, &work, &changed, async {
         match task {
@@ -831,6 +873,8 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
                 plugin,
                 ..
             } => installed::install(&run, &marketplace, &plugin).await,
+            // It keeps its own time.
+            Task::Update { .. } => Ok(()),
             Task::Switch {
                 marketplace,
                 plugin,
@@ -950,3 +994,6 @@ pub(super) fn swap(
             }
         })
 }
+
+#[cfg(test)]
+mod tests;

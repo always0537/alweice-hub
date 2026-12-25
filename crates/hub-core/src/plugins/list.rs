@@ -82,13 +82,19 @@ struct PluginView {
 /// What the marketplace has in place of the installed plugin.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Update {
+pub(super) struct Update {
     version: Option<String>,
     /// Why it cannot be installed.
     blocked: Option<Install>,
     extras: Vec<String>,
     /// How many MCP servers it has that the installed one does not.
     adds_mcp_servers: usize,
+}
+
+impl Update {
+    pub fn can_install(&self) -> bool {
+        self.blocked.is_none()
+    }
 }
 
 #[derive(Serialize)]
@@ -307,7 +313,7 @@ fn log_unreadable(inner: &Inner, plugin: &str, marketplace: &str, why: &str) {
 
 /// What the marketplace `row` has in place of the installed `own`; `None` when that is the same,
 /// or nobody has looked. `content` is what is in the entry's plugin. Blocks.
-fn update(
+pub(super) fn update(
     inner: &Inner,
     row: &Row,
     entry: &Entry,
