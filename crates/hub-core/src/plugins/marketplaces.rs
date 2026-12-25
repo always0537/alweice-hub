@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 
 use super::address::Address;
+use super::checks;
 use super::git;
 use super::list::Checked;
 use super::market::{MarketError, Marketplace, Rev, read_marketplace};
@@ -65,6 +66,21 @@ pub(super) fn checks(
                 .entry(row.get(0)?)
                 .or_default()
                 .insert(row.get(1)?, checked);
+        }
+    }
+    Ok(found)
+}
+
+/// What was found in the plugins of the marketplace `id`, at whatever commit that was.
+fn all_checks(c: &Connection, id: &str) -> rusqlite::Result<HashMap<String, Checked>> {
+    let mut rows =
+        c.prepare("SELECT plugin, result FROM plugin_checks WHERE marketplace_id = ?1")?;
+    let read = |r: &rusqlite::Row| Ok((r.get(0)?, r.get::<_, String>(1)?));
+    let mut found = HashMap::new();
+    for row in rows.query_map([id], read)? {
+        let (plugin, result) = row?;
+        if let Ok(checked) = serde_json::from_str(&result) {
+            found.insert(plugin, checked);
         }
     }
     Ok(found)
@@ -288,9 +304,11 @@ pub(super) async fn replace(
             }
         }
         let current = replacer.marketplaces().join(&id);
+        let mut before = HashMap::new();
         swap(&new.dir, &current, &new.old, || {
             db.call_blocking(|c| {
                 let tx = c.transaction()?;
+                before = all_checks(&tx, &id)?;
                 tx.execute(
                     "UPDATE plugin_marketplaces SET commit_id = ?2, refreshed_at = ?3
                      WHERE id = ?1",
@@ -303,8 +321,7 @@ pub(super) async fn replace(
             })
             .map(|()| changed.store(true, Ordering::SeqCst))
         })?;
-        replacer.lock().checks.downloaded(&id, at.is_none());
-        Ok(())
+        checks::downloaded(&replacer, &id, before, at.is_none())
     });
     swapped.await?.map_err(|e: String| inner.internal(e))
 }

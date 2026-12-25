@@ -10,7 +10,7 @@ use std::fs;
 use std::time::Duration;
 
 use common::live::wait_until;
-use common::machines::{browser, connect_to};
+use common::machines::{browser, connect_to, eventually};
 use common::plugins::{
     FakePlugins, INSTALLED, MARKETPLACES, Repo, SKILL, add, agent, assert_error, core_with,
     core_with_agents, default_dir, ended, file_url, found, gate, install as put_in_store, job,
@@ -609,11 +609,16 @@ fn a_refresh_forgets_what_was_found() {
     assert_eq!(installed["installed"], true);
     assert_eq!(installed["install"], "yes");
 
-    // What is installed stays as it is.
+    // What is installed stays as it is, and is looked into again.
     assert_eq!(refresh(), None);
-    let listed = list(&c, &cookie);
+    let mut listed = Value::Null;
+    eventually(Duration::from_secs(20), "the check to end", || {
+        listed = list(&c, &cookie);
+        listed["checks"] == json!([])
+    });
     let now = row(&listed, "far");
-    assert_eq!(now["install"], "unchecked");
+    assert_eq!(now["install"], "yes");
+    assert_eq!(now["update"], Value::Null);
     for field in ["installed", "version", "skills", "mcpServers", "agents"] {
         assert_eq!(now[field], installed[field], "{field}");
     }

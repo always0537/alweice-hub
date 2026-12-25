@@ -658,3 +658,254 @@ fn on_another_machine() {
     assert_eq!(on_b.downloads("qa"), 2);
     assert_eq!(on_a.runs(), runs);
 }
+
+/// The marketplace `qa` with each of these plugins in a repository of its own, named after it,
+/// and what is in each `source` besides the address.
+fn far_market(c: &TestCore, plugins: &[(&str, Value)]) -> (Repo, Vec<Repo>) {
+    let repos: Vec<Repo> = plugins
+        .iter()
+        .map(|(name, _)| Repo::new(c, name, &[("skills/a/SKILL.md", SKILL)]))
+        .collect();
+    (Repo::market(c, "qa", &far(&repos, plugins), &[]), repos)
+}
+
+fn far(repos: &[Repo], plugins: &[(&str, Value)]) -> Value {
+    let plugin = |(repo, (name, more)): (&Repo, &(&str, Value))| {
+        let mut source = json!({ "source": "url", "url": repo.url() });
+        let fields = source.as_object_mut().unwrap();
+        fields.extend(more.as_object().unwrap().clone());
+        json!({ "name": name, "source": source })
+    };
+    let plugins: Vec<Value> = repos.iter().zip(plugins).map(plugin).collect();
+    json!({ "name": "qa", "plugins": plugins })
+}
+
+#[test]
+fn checks_a_plugin_kept_elsewhere() {
+    let (c, cookie, git) = noted();
+    let (repo, far) = far_market(&c, &[("near", json!({})), ("away", json!({}))]);
+    let id = add(&c, &cookie, &repo.url());
+    install(&c, &cookie, &id, "near");
+    assert_eq!(update(&c, &cookie, "near"), Value::Null);
+
+    // Nothing new.
+    let cookie = later(&c, DAY + 1);
+    assert_eq!(check_all(&c, &cookie), json!([]));
+    assert_eq!(git.downloads("near"), 2);
+    assert_eq!(update(&c, &cookie, "near"), Value::Null);
+
+    for repo in &far {
+        repo.commit(&[(MANIFEST, &manifest("2.0.0")), (".mcp.json", MCP)]);
+    }
+    let cookie = later(&c, DAY + 1);
+    assert_eq!(check_all(&c, &cookie), json!([]));
+    let listed = list(&c, &cookie);
+    let expected =
+        json!({ "version": "2.0.0", "blocked": null, "extras": [], "addsMcpServers": 1 });
+    assert_eq!(row(&listed, "near")["update"], expected);
+    assert_eq!(row(&listed, "near")["updateError"], Value::Null);
+    assert_eq!(row(&listed, "away")["install"], "unchecked");
+    assert_eq!((git.downloads("near"), git.downloads("away")), (3, 0));
+    assert!(names_in(&plugins_dir(&c, "work")).is_empty());
+
+    // One that cannot be installed, for a reason that is not packed.
+    far[0].commit(&[("hooks/hooks.json", "{}")]);
+    let cookie = later(&c, DAY + 1);
+    assert_eq!(check_all(&c, &cookie), json!([]));
+    let blocked = update(&c, &cookie, "near");
+    assert_eq!(blocked["blocked"], "extras");
+    assert_eq!(blocked["extras"], json!(["hooks"]));
+
+    // One that cannot be packed.
+    fs::remove_dir_all(far[0].dir.join("hooks")).unwrap();
+    far[0].commit(&[
+        (MANIFEST, r#"{"skills":"./more"}"#),
+        ("more/a/SKILL.md", SKILL),
+    ]);
+    let cookie = later(&c, DAY + 1);
+    assert_eq!(check_all(&c, &cookie), json!([]));
+    assert_eq!(update(&c, &cookie, "near")["blocked"], "unreadable");
+}
+
+#[test]
+fn a_refresh_during_a_check_goes_on_from_there() {
+    let (c, cookie, git) = noted();
+    let (repo, far) = far_market(&c, &[("far", json!({}))]);
+    let id = add(&c, &cookie, &repo.url());
+    install(&c, &cookie, &id, "far");
+    far[0].commit(&[(MANIFEST, &manifest("2.0.0"))]);
+    let cookie = later(&c, DAY + 1);
+    git.hold_only("/repos/qa");
+    check(&c, &cookie);
+    wait_until("the download to start", || git.downloads("qa") == 2);
+    git.let_new_ones_run();
+    refreshed(&c, &cookie, &id);
+    let now = marketplaces(&c);
+    // The check still waits, and what the refresh left to do waits for it.
+    let checking = json!([{ "marketplace": id, "checking": true, "error": null }]);
+    assert_eq!(checks(&c, &cookie), checking);
+    assert_eq!(git.downloads("far"), 1);
+    fs::rename(&repo.dir, repo.dir.with_extension("away")).unwrap();
+    git.go();
+    // That it failed does not matter any more.
+    assert_eq!(when_checked(&c, &cookie), json!([]));
+    assert_eq!(marketplaces(&c), now);
+    assert_eq!(git.downloads("far"), 2);
+    assert_eq!(update(&c, &cookie, "far"), newer(json!("2.0.0")));
+}
+
+#[test]
+fn a_pinned_plugin() {
+    let (c, cookie, git) = noted();
+    let repo = Repo::new(&c, "far", &[("skills/a/SKILL.md", SKILL)]);
+    let first = common::plugins::sh(&repo.dir, &["rev-parse", "HEAD"]);
+    let second = repo.commit(&[("x.md", "x")]);
+    let offer = |sha: &str, description: &str| {
+        let source = json!({ "source": "url", "url": repo.url(), "sha": sha });
+        let plugin = json!({ "name": "far", "source": source, "description": description });
+        json!({ "name": "qa", "plugins": [plugin] })
+    };
+    let market = Repo::market(&c, "qa", &offer(&first, "One"), &[]);
+    let id = add(&c, &cookie, &market.url());
+    install(&c, &cookie, &id, "far");
+    assert_eq!(git.downloads("far"), 1);
+
+    // The same commit of the marketplace, another one, and by hand.
+    for by_hand in [false, false, true] {
+        let cookie = later(&c, DAY + 1);
+        if by_hand {
+            refreshed(&c, &cookie, &id);
+            when_checked(&c, &cookie);
+        } else {
+            assert_eq!(check_all(&c, &cookie), json!([]));
+        }
+        let now = row(&list(&c, &cookie), "far");
+        assert_eq!(now["install"], "yes");
+        assert_eq!(now["update"], Value::Null);
+        assert_eq!(git.downloads("far"), 1);
+        market.commit(&[("README.md", "x")]);
+    }
+
+    market.offer(&offer(&first, "Two"));
+    let cookie = later(&c, DAY + 1);
+    assert_eq!(check_all(&c, &cookie), json!([]));
+    assert_eq!(git.downloads("far"), 2);
+    // The description is packed too.
+    assert_eq!(update(&c, &cookie, "far"), newer(Value::Null));
+
+    market.offer(&offer(&second, "Two"));
+    let cookie = later(&c, DAY + 1);
+    assert_eq!(check_all(&c, &cookie), json!([]));
+    assert_eq!(git.downloads("far"), 3);
+    assert_eq!(update(&c, &cookie, "far"), newer(Value::Null));
+}
+
+#[test]
+fn checks_what_was_never_checked() {
+    let (c, cookie, git) = noted();
+    let (repo, far) = far_market(&c, &[("far", json!({}))]);
+    let id = add(&c, &cookie, &repo.url());
+    install(&c, &cookie, &id, "far");
+    far[0].commit(&[("x.md", "x")]);
+    // Known already.
+    assert_eq!(check_all(&c, &cookie), json!([]));
+    assert_eq!((git.downloads("qa"), git.downloads("far")), (1, 1));
+
+    let old = json!({ "extras": [], "version": null, "skills": 1, "mcp": {},
+                      "claudeOnlyText": false });
+    let old = old.to_string();
+    let changes = [
+        "DELETE FROM plugin_checks WHERE ?1 <> ''",
+        "UPDATE plugin_checks SET result = ?1",
+    ];
+    for (at, change) in changes.into_iter().enumerate() {
+        c.db().execute(change, [&old]).unwrap();
+        assert_eq!(update(&c, &cookie, "far"), Value::Null);
+        git.hold();
+        check(&c, &cookie);
+        let checking = json!([{ "marketplace": id, "checking": true, "error": null }]);
+        assert_eq!(checks(&c, &cookie), checking);
+        git.go();
+        assert_eq!(when_checked(&c, &cookie), json!([]));
+        assert_eq!((git.downloads("qa"), git.downloads("far")), (1, 2 + at));
+        assert_eq!(update(&c, &cookie, "far"), newer(Value::Null));
+    }
+}
+
+#[test]
+fn a_plugin_elsewhere_that_cannot_be_checked() {
+    let (c, cookie, git) = noted();
+    let (repo, far) = far_market(&c, &[("far", json!({}))]);
+    let id = add(&c, &cookie, &repo.url());
+    install(&c, &cookie, &id, "far");
+    let before = row(&list(&c, &cookie), "far");
+    let away = far[0].dir.with_extension("away");
+    fs::rename(&far[0].dir, &away).unwrap();
+    let error = |cookie: &str| {
+        // The marketplace itself is fine.
+        assert_eq!(check_all(&c, cookie), json!([]));
+        let now = row(&list(&c, cookie), "far");
+        for field in ["installed", "version", "skills", "mcpServers", "agents"] {
+            assert_eq!(now[field], before[field], "{field}");
+        }
+        now["updateError"].clone()
+    };
+
+    let cookie = later(&c, DAY + 1);
+    let gone = error(&cookie);
+    assert_ne!(gone.as_str().unwrap(), "");
+    assert_eq!(git.downloads("far"), 2);
+    assert_eq!(update(&c, &cookie, "far"), Value::Null);
+    let cookie = later(&c, 3_599);
+    assert_eq!(error(&cookie), gone);
+    assert_eq!(git.downloads("far"), 2);
+
+    fs::rename(&away, &far[0].dir).unwrap();
+    far[0].commit(&[(MANIFEST, "{")]);
+    let cookie = later(&c, 1);
+    let broken = error(&cookie);
+    let broken = broken.as_str().unwrap();
+    assert!(broken.contains("plugin.json is not valid JSON"), "{broken}");
+    assert_eq!(git.downloads("far"), 3);
+
+    far[0].commit(&[(MANIFEST, &manifest("2.0.0"))]);
+    let cookie = later(&c, 3_600);
+    assert_eq!(error(&cookie), Value::Null);
+    assert_eq!(update(&c, &cookie, "far"), newer(json!("2.0.0")));
+    assert_eq!((git.downloads("qa"), git.downloads("far")), (2, 4));
+}
+
+#[test]
+fn a_refresh_checks_the_rest() {
+    let (c, cookie, git) = noted();
+    let (repo, far) = far_market(&c, &[("far", json!({}))]);
+    let id = add(&c, &cookie, &repo.url());
+    install(&c, &cookie, &id, "far");
+    let away = far[0].dir.with_extension("away");
+    fs::rename(&far[0].dir, &away).unwrap();
+    let cookie = later(&c, DAY + 1);
+    check_all(&c, &cookie);
+    let error = || row(&list(&c, &cookie), "far")["updateError"].clone();
+    assert_ne!(error(), Value::Null);
+    fs::rename(&away, &far[0].dir).unwrap();
+    far[0].commit(&[(MANIFEST, &manifest("2.0.0"))]);
+
+    git.hold_only("/repos/qa");
+    let job = started(&refresh(&c, &cookie, &id));
+    assert_eq!(error(), Value::Null);
+    git.go();
+    assert_eq!(ended(&c, &cookie, &job), None);
+    assert_eq!(when_checked(&c, &cookie), json!([]));
+    assert_eq!(update(&c, &cookie, "far"), newer(json!("2.0.0")));
+
+    // The job does not wait for it.
+    far[0].commit(&[(MANIFEST, &manifest("3.0.0"))]);
+    git.hold_only("/repos/far");
+    refreshed(&c, &cookie, &id);
+    let checking = json!([{ "marketplace": id, "checking": true, "error": null }]);
+    assert_eq!(checks(&c, &cookie), checking);
+    assert!(jobs(&c, &cookie).is_empty());
+    git.go();
+    assert_eq!(when_checked(&c, &cookie), json!([]));
+    assert_eq!(update(&c, &cookie, "far"), newer(json!("3.0.0")));
+}

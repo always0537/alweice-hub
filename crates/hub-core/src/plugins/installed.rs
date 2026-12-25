@@ -5,9 +5,9 @@
 //! switch that is off, and does not undo it. Nothing here writes an agent's files: that is for
 //! the drivers ([`super::agents`]).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use hub_agent::plugins::Marker;
 use hub_agent::quota::mask;
@@ -433,37 +433,11 @@ fn look_up(inner: &Inner, marketplace: &str, plugin: &str) -> Result<Option<Want
     }
 }
 
-/// Downloads the plugin `entry` from the repository it is in, and keeps what was found in it for
-/// the list, also when it cannot be installed.
 async fn download(run: &Run, row: Row, entry: Entry) -> Result<Ready, Failure> {
-    let inner = &run.inner;
-    let Source::Git { url, path, rev } = &entry.source else {
-        return Err(ApiError::cant_install_plugin().into());
-    };
     run.downloading();
-    // A job can come here twice.
-    let repo = run.work.join(new_hex_id());
-    let commit = marketplaces::download(inner, url, rev.as_ref(), &repo, &run.work).await?;
-    let dir = folder_of(&repo, path.as_deref().unwrap_or_default());
-
-    let (db, id, at) = (
-        inner.settings.db.clone(),
-        row.id.clone(),
-        row.commit.clone(),
-    );
-    let (there, looked_for, at_commit) = (dir.clone(), entry.clone(), commit.clone());
-    let looked = inner.blocking(move || {
-        let entry = &looked_for;
-        let found = match inspect(&there, entry) {
-            Ok(found) => found,
-            Err(why) => return Ok(Err(why)),
-        };
-        let check = Checked::new(&there, entry, &entry.name, &found, at_commit);
-        db.call_blocking(|c| marketplaces::keep_check(c, &id, &entry.name, &at, &check))?;
-        Ok::<_, String>(Ok(found))
-    });
-    let found = looked.await?.map_err(|e| inner.internal(e))?;
-    let found = Arc::new(found.map_err(|why| because(&why))?);
+    let kept = Arc::default();
+    let Downloaded { dir, found, commit } =
+        look_elsewhere(&run.inner, &row, &entry, &entry.name, &run.work, &kept).await?;
     if !found.can_install() {
         return Err(ApiError::cant_install_plugin().into());
     }
@@ -472,9 +446,54 @@ async fn download(run: &Run, row: Row, entry: Entry) -> Result<Ready, Failure> {
         row,
         entry,
         dir,
-        found,
+        found: Arc::new(found),
         commit,
     })
+}
+
+/// A plugin that is kept outside its marketplace.
+pub(super) struct Downloaded {
+    dir: PathBuf,
+    found: Found,
+    /// Of its own repository.
+    commit: String,
+}
+
+/// Downloads the plugin `entry` of the marketplace `row` from the repository it is in to a new
+/// folder in `work`, and keeps what was found in it for the list, also when it cannot be
+/// installed; `kept` is set then. `name` is the one it is installed under, or will be.
+pub(super) async fn look_elsewhere(
+    inner: &Arc<Inner>,
+    row: &Row,
+    entry: &Entry,
+    name: &str,
+    work: &Path,
+    kept: &Arc<AtomicBool>,
+) -> Result<Downloaded, Failure> {
+    let Source::Git { url, path, rev } = &entry.source else {
+        return Err(ApiError::cant_install_plugin().into());
+    };
+    // A job can come here twice.
+    let repo = work.join(new_hex_id());
+    let commit = marketplaces::download(inner, url, rev.as_ref(), &repo, work).await?;
+    let dir = folder_of(&repo, path.as_deref().unwrap_or_default());
+
+    let (id, at, name) = (row.id.clone(), row.commit.clone(), name.to_string());
+    let (looker, entry, kept) = (inner.clone(), entry.clone(), kept.clone());
+    let looked = inner.blocking(move || {
+        let found = match inspect(&dir, &entry) {
+            Ok(found) => found,
+            Err(why) => return Ok(Err(why)),
+        };
+        let check = Checked::new(&dir, &entry, &name, &found, commit.clone());
+        let db = &looker.settings.db;
+        db.call_blocking(|c| marketplaces::keep_check(c, &id, &entry.name, &at, &check))?;
+        kept.store(true, Ordering::SeqCst);
+        looker.lock().checks.forget_errors(&id, Some(&name));
+        Ok::<_, String>(Ok(Downloaded { dir, found, commit }))
+    });
+    let looked = looked.await?.map_err(|e| inner.internal(e))?;
+    looked.map_err(|why| because(&why))
 }
 
 /// Blocks.

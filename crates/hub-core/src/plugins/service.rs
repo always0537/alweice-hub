@@ -458,7 +458,7 @@ impl Plugins {
         if there.map_err(Refused::Internal)?.is_none() {
             return Err(Refused::NotFound);
         }
-        self.0.lock().checks.forget_error(&id);
+        self.0.lock().checks.forget_errors(&id, None);
         self.enqueue(Task::Refresh(id))
     }
 
@@ -735,6 +735,7 @@ struct Turn {
 
 impl Drop for Turn {
     fn drop(&mut self) {
+        let mut checks = false;
         let started = {
             let mut held = self.inner.lock();
             if held.stopping {
@@ -748,7 +749,10 @@ impl Drop for Turn {
             match std::mem::replace(&mut self.result, Ok(())) {
                 Ok(()) => {
                     log.info(&format!("{what} done"));
-                    held.jobs.remove(at);
+                    let job = held.jobs.remove(at);
+                    if let Task::Refresh(marketplace) = &job.task {
+                        checks = checks::start_rest(&self.inner, &mut held, marketplace);
+                    }
                 }
                 Err(why) => {
                     // Not the message: git's can name the address.
@@ -760,7 +764,7 @@ impl Drop for Turn {
             self.inner.start_next(&mut held)
         };
         self.inner.publish(true);
-        if started {
+        if started || checks {
             self.inner.publish(false);
         }
     }

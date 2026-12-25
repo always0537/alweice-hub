@@ -162,6 +162,7 @@ struct Offered {
     /// `Err` says why nobody knows.
     content: Result<Content, Install>,
     update: Option<Update>,
+    update_error: Option<String>,
 }
 
 impl Plugins {
@@ -260,8 +261,12 @@ fn offers(
         let content = content_of(inner, row, &entry, check);
         let own =
             in_store(installed, &entry.name).filter(|plugin| plugin.marker.marketplace == row.id);
+        let is_far = matches!(entry.source, Source::Git { .. });
         Offered {
             marketplace: row.id.clone(),
+            update_error: own
+                .filter(|_| is_far)
+                .and_then(|_| inner.lock().checks.error_of(&row.id, &entry.name)),
             update: own.and_then(|own| update(inner, row, &entry, check, &content, own)),
             name: entry.name,
             description: entry.description,
@@ -488,8 +493,13 @@ impl Checked {
     }
 
     /// Whether it says what is needed to tell if there is a newer one.
-    fn is_whole(&self) -> bool {
+    pub fn is_whole(&self) -> bool {
         self.commit.is_some()
+    }
+
+    /// Whether it was found by `entry` as it is now.
+    pub fn is_of(&self, entry: &Entry) -> bool {
+        self.entry == Some(entry.id())
     }
 }
 
@@ -521,6 +531,7 @@ fn as_offered(plugin: &Installed) -> Offered {
             claude_only_text: plugin.claude_only_text,
         }),
         update: None,
+        update_error: None,
     }
 }
 
@@ -545,7 +556,7 @@ fn view(offered: Offered, installed: &[Installed], agents: &[Asked]) -> PluginVi
         install,
         installed: own.is_some(),
         update: offered.update,
-        update_error: None,
+        update_error: offered.update_error,
         // An installed one is shown as it is, not as a newer one would be.
         version: match own {
             Some(plugin) => plugin.version.clone(),

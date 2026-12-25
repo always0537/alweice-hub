@@ -159,6 +159,8 @@ impl NotedGit {
             format!(
                 "@echo off\r\necho %* >> \"{runs}\"\r\n\
                  if not exist \"{hold}\" goto run\r\n\
+                 set /p what=<\"{hold}\"\r\n\
+                 echo %* | findstr /l /c:\"%what%\" >nul || goto run\r\n\
                  :wait\r\nif exist \"{go}\" goto run\r\n\
                  ping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n\
                  :run\r\n\"{git}\" %*\r\nexit /b %errorlevel%\r\n"
@@ -168,7 +170,8 @@ impl NotedGit {
         let (name, script) = (
             "git",
             format!(
-                "#!/bin/sh\necho \"$*\" >> '{runs}'\nif [ -e '{hold}' ]; then\n\
+                "#!/bin/sh\necho \"$*\" >> '{runs}'\n\
+                 if [ -e '{hold}' ] && echo \"$*\" | grep -qF -e \"$(cat '{hold}')\"; then\n\
                  while [ ! -e '{go}' ]; do sleep 0.1; done\nfi\nexec '{git}' \"$@\"\n"
             ),
         );
@@ -195,8 +198,14 @@ impl NotedGit {
 
     /// Runs that start from now on wait for [`NotedGit::go`].
     pub fn hold(&self) {
+        // In the arguments of every run.
+        self.hold_only("-");
+    }
+
+    /// As [`NotedGit::hold`], for the runs with `text` in their arguments.
+    pub fn hold_only(&self, text: &str) {
         let _ = fs::remove_file(self.dir.join("go"));
-        fs::write(self.dir.join("hold"), "").unwrap();
+        fs::write(self.dir.join("hold"), format!("{text}\n")).unwrap();
     }
 
     /// Runs that start from now on do not wait; those that wait still do.
