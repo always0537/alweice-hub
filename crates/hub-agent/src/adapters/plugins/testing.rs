@@ -10,7 +10,7 @@ use hub_platform::testing::{
 use tempfile::TempDir;
 
 use super::{CHANGE_LIMIT, LIST_LIMIT, too_slow};
-use crate::plugins::{Found, Hub, PluginError};
+use crate::plugins::{Found, Hub, Marker, PluginError};
 use crate::session::AgentCtx;
 use crate::{AgentEnv, AgentKind};
 
@@ -109,11 +109,62 @@ impl Rig {
         driver.remove(self.ctx(), self.hub(), "demo").await
     }
 
+    pub async fn install_copy(&self) -> Result<(), PluginError> {
+        let driver = self.kind.plugins();
+        driver.install_copy(self.ctx(), self.hub(), "demo").await
+    }
+
+    pub async fn set_on(&self, on: bool) -> Result<(), PluginError> {
+        let driver = self.kind.plugins();
+        driver.set_on(self.ctx(), self.hub(), "demo", on).await
+    }
+
+    /// Removes the `demo` of the marketplace `team`.
+    pub async fn remove_own(&self) -> Result<(), PluginError> {
+        let driver = self.kind.plugins();
+        driver
+            .remove_own(self.ctx(), self.hub(), "demo", "team")
+            .await
+    }
+
+    /// Where [`Rig::back_up`] puts `demo`.
+    pub fn backup(&self) -> PathBuf {
+        self.dir.path().join("data/backups/demo")
+    }
+
+    pub async fn back_up(&self) -> Result<(), PluginError> {
+        let driver = self.kind.plugins();
+        driver.back_up(self.ctx(), "demo", &self.backup()).await
+    }
+
+    pub async fn put_back(&self) -> Result<(), PluginError> {
+        let driver = self.kind.plugins();
+        driver
+            .put_back(self.ctx(), self.hub(), "demo", &self.backup())
+            .await
+    }
+
+    /// The Hub's `demo` as it is listed.
+    pub async fn found(&self) -> Option<Found> {
+        let found = self.list().await.unwrap();
+        found.into_iter().find(|p| p.ours && p.name == "demo")
+    }
+
+    /// The plugins called `demo` that are not this Hub's.
+    pub async fn others(&self) -> Vec<Found> {
+        let mut found = self.list().await.unwrap();
+        found.retain(|p| !p.ours && p.name == "demo");
+        found
+    }
+
+    /// The marker of `demo` in the store.
+    pub fn store_marker(&self) -> Marker {
+        Marker::read(&self.store.join("plugins/demo")).unwrap()
+    }
+
     /// Whether the Hub's `demo` is on; `None` when it is not installed.
     pub async fn demo(&self) -> Option<bool> {
-        let found = self.list().await.unwrap();
-        let demo = found.iter().find(|p| p.ours && p.name == "demo");
-        demo.map(|p| p.enabled)
+        self.found().await.map(|p| p.enabled)
     }
 
     /// The arguments of each run since `before` runs, as one text, with `<store>` for the
@@ -160,9 +211,15 @@ async fn gives_up_at<T: std::fmt::Debug>(
     assert_eq!(call.await.unwrap_err(), too_slow(limit));
 }
 
-/// Every call of a kind whose CLI never ends gives up at its limit.
-pub async fn check_limits(kind: &'static dyn AgentKind, lists_with_the_cli: bool) {
+/// Every call of a kind whose CLI never ends gives up at its limit. `prepare` puts into the
+/// account what the calls need to get as far as the CLI.
+pub async fn check_limits(
+    kind: &'static dyn AgentKind,
+    lists_with_the_cli: bool,
+    prepare: impl FnOnce(&Rig),
+) {
     let rig = Rig::new(kind);
+    prepare(&rig);
     let stuck = CliScript {
         stay_after_eof: true,
         ..CliScript::default()
@@ -172,7 +229,14 @@ pub async fn check_limits(kind: &'static dyn AgentKind, lists_with_the_cli: bool
     gives_up_at(CHANGE_LIMIT, rig.turn_on(true)).await;
     if lists_with_the_cli {
         gives_up_at(LIST_LIMIT, rig.list()).await;
-        gives_up_at(CHANGE_LIMIT, rig.turn_off()).await;
-        gives_up_at(CHANGE_LIMIT, rig.remove()).await;
+    }
+    gives_up_at(CHANGE_LIMIT, rig.turn_off()).await;
+    gives_up_at(CHANGE_LIMIT, rig.remove()).await;
+    gives_up_at(CHANGE_LIMIT, rig.install_copy()).await;
+    gives_up_at(CHANGE_LIMIT, rig.set_on(false)).await;
+    if kind.plugins().one_per_name() {
+        gives_up_at(CHANGE_LIMIT, rig.put_back()).await;
+    } else {
+        gives_up_at(CHANGE_LIMIT, rig.remove_own()).await;
     }
 }

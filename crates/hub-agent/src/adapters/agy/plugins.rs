@@ -23,7 +23,7 @@ use crate::adapters::plugins::{
     At, Driver, PluginCli, Ran, known_to_load, listed, reading, run_cli,
 };
 use crate::plugins::{Found, MARKER_FILE, Marker, PluginError};
-use crate::session::PluginSwitches;
+use crate::session::{AgentCtx, PluginSwitches};
 
 #[cfg(test)]
 mod tests;
@@ -48,6 +48,14 @@ struct Listed {
     enabled: bool,
     version: Option<String>,
     path: PathBuf,
+}
+
+impl AgyPlugins {
+    async fn install_from(&self, at: At<'_>, folder: &Path) -> Result<Ran, PluginError> {
+        let (command, run) =
+            run_cli(self, at, &["plugin", "install"], &[folder.as_os_str()]).await?;
+        Ok(Ran::new(command, &run))
+    }
 }
 
 #[async_trait::async_trait]
@@ -75,13 +83,16 @@ impl PluginCli for AgyPlugins {
         let (id, market) = (at.hub.id.to_string(), at.hub.market.to_string());
         reading(move || {
             let found = all.into_iter().map(|plugin| {
-                let ours = Marker::read(&plugin.path).is_some_and(|marker| marker.hub == id);
+                let packed = Marker::read(&plugin.path);
+                let ours = packed.as_ref().is_some_and(|marker| marker.hub == id);
                 Found {
                     name: plugin.name,
                     marketplace: ours.then(|| market.clone()),
                     version: plugin.version,
                     enabled: plugin.enabled,
                     ours,
+                    from_other_hub: packed.is_some() && !ours,
+                    packed,
                     error: None,
                 }
             });
@@ -96,9 +107,7 @@ impl PluginCli for AgyPlugins {
 
     async fn install(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError> {
         let folder = at.hub.store.join("plugins").join(name);
-        let (command, run) =
-            run_cli(self, at, &["plugin", "install"], &[folder.as_os_str()]).await?;
-        Ok(Ran::new(command, &run))
+        self.install_from(at, &folder).await
     }
 
     async fn enable(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError> {
@@ -113,6 +122,25 @@ impl PluginCli for AgyPlugins {
     async fn uninstall(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError> {
         let (command, run) = run_cli(self, at, &["plugin", "uninstall"], &[name.as_ref()]).await?;
         Ok(Ran::new(command, &run))
+    }
+
+    async fn back_up(&self, ctx: AgentCtx<'_>, name: &str, to: &Path) -> Result<(), PluginError> {
+        let from = installed_dir(&ctx.env.home, name);
+        let to = to.to_path_buf();
+        reading(move || copy_whole(&from, &to)).await
+    }
+
+    async fn put_back(&self, at: At<'_>, name: &str, from: &Path) -> Result<(), PluginError> {
+        let ran = self.install_from(at, from).await?;
+        if !ran.ok {
+            return Err(ran.error());
+        }
+        let found = self.list(at).await?;
+        if found.iter().any(|p| p.name == name && !p.ours) {
+            Ok(())
+        } else {
+            Err(ran.error())
+        }
     }
 
     fn uses_folders(&self) -> bool {
@@ -197,11 +225,72 @@ pub(super) fn switched_folders(
     Ok(folders)
 }
 
+/// Where agy keeps the plugin `name` installed for the user.
+fn installed_dir(home: &Path, name: &str) -> PathBuf {
+    Agy.default_dir(home).join("config/plugins").join(name)
+}
+
+/// Copies the folder `from` to `to`, which is there only once all of it is. One already there
+/// is from an earlier call and stays.
+fn copy_whole(from: &Path, to: &Path) -> Result<(), PluginError> {
+    let is_there = || std::fs::symlink_metadata(to).is_ok();
+    if is_there() {
+        return Ok(());
+    }
+    let failed = |e| cannot_copy(from, &e);
+    if !std::fs::symlink_metadata(from).map_err(failed)?.is_dir() {
+        return Err(cannot_copy(from, &"it is not a folder"));
+    }
+    let parent = to.parent().unwrap_or(to);
+    std::fs::create_dir_all(parent).map_err(failed)?;
+    // A new name each time: a copy whose caller gave up waiting goes on until it is done.
+    let temp = parent.join(format!(".tmp-{}", ulid::Ulid::new()));
+    let copied = copy_all(from, &temp)
+        .and_then(|()| hub_platform::rename_no_replace(&temp, to).map_err(failed));
+    if copied.is_err() {
+        let _ = std::fs::remove_dir_all(&temp);
+        if is_there() {
+            return Ok(());
+        }
+    }
+    copied
+}
+
+/// Copies the file or folder `from` to `to`, where nothing is. Follows no link: anything but a
+/// file or a folder is an error.
+fn copy_all(from: &Path, to: &Path) -> Result<(), PluginError> {
+    let failed = |e| cannot_copy(from, &e);
+    let meta = std::fs::symlink_metadata(from).map_err(failed)?;
+    if meta.is_dir() {
+        std::fs::create_dir(to).map_err(failed)?;
+        for entry in std::fs::read_dir(from).map_err(failed)? {
+            let entry = entry.map_err(failed)?;
+            copy_all(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        return Ok(());
+    }
+    if !meta.is_file() {
+        return Err(cannot_copy(from, &"it is a link or a special file"));
+    }
+    // Not `fs::copy`, which on Windows makes a read-only file that cannot be deleted.
+    let mut source = std::fs::File::open(from).map_err(failed)?;
+    let mut target = std::fs::File::create_new(to).map_err(failed)?;
+    if let Some(mode) = hub_platform::unix_mode(&meta) {
+        hub_platform::set_unix_mode(to, mode).map_err(failed)?;
+    }
+    std::io::copy(&mut source, &mut target).map_err(failed)?;
+    Ok(())
+}
+
+fn cannot_copy(path: &Path, why: &dyn std::fmt::Display) -> PluginError {
+    PluginError::new(&format!("cannot copy {}: {why}", path.display()))
+}
+
 /// Whether the plugin `name` installed for the user is surely not from the Hub `hub`: it has no
 /// marker, or another Hub's. One whose marker cannot be read counts as the Hub's, so that
 /// turning it off is not skipped.
 fn is_someone_elses(home: &Path, name: &str, hub: &str) -> bool {
-    let dir = Agy.default_dir(home).join("config/plugins").join(name);
+    let dir = installed_dir(home, name);
     if !dir.is_dir() {
         return false;
     }

@@ -146,6 +146,8 @@ async fn lists_what_is_installed() {
         version: Some("1.0.0".into()),
         enabled: true,
         ours: true,
+        from_other_hub: false,
+        packed: None,
         error: None,
     };
     list(sample("list"));
@@ -168,6 +170,8 @@ async fn lists_what_is_installed() {
         version: version.map(str::to_string),
         enabled,
         ours: false,
+        from_other_hub: false,
+        packed: None,
         error: None,
     };
     assert_eq!(
@@ -182,6 +186,20 @@ async fn lists_what_is_installed() {
             team("bare", None, false),
         ]
     );
+}
+
+#[tokio::test]
+async fn knows_another_hubs_plugins() {
+    let rig = Rig::new(&Claude);
+    let all = [MARKET, "alweice-hub-ffffff", "team"]
+        .map(|market| json!({"id": format!("demo@{market}"), "scope": "user", "enabled": true}));
+    rig.cli(&[StateRule {
+        stdout: json!(all).to_string(),
+        ..StateRule::args(&["plugin", "list", "--json"])
+    }]);
+    let found = rig.list().await.unwrap();
+    let flags: Vec<_> = found.iter().map(|p| (p.ours, p.from_other_hub)).collect();
+    assert_eq!(flags, [(true, false), (false, true), (false, false)]);
 }
 
 #[tokio::test]
@@ -226,7 +244,7 @@ async fn a_list_that_fails() {
 
 #[tokio::test]
 async fn it_gives_up_at_the_limits() {
-    check_limits(&Claude, true).await;
+    check_limits(&Claude, true, |_| ()).await;
 }
 
 #[tokio::test]
@@ -333,7 +351,13 @@ async fn another_source_is_left_alone() {
     assert_eq!(rig.commands(&cli, before), [LIST, LIST]);
 
     // Both are installed: only the Hub's id is ever named.
-    rig.set_state(&["installed", "on"]);
+    let theirs = rig.others().await;
+    rig.set_state(&["installed"]);
+    let before = runs(&cli).len();
+    rig.turn_on(false).await.unwrap();
+    assert_eq!(rig.commands(&cli, before), [ADD_STORE, LIST, ENABLE, LIST]);
+    assert_eq!(rig.demo().await, Some(true));
+    assert_eq!(rig.others().await, theirs);
     let before = runs(&cli).len();
     rig.turn_off().await.unwrap();
     rig.remove().await.unwrap();
@@ -414,6 +438,186 @@ async fn success_is_checked() {
         message(rig.remove().await),
         "claude plugin uninstall had no effect"
     );
+}
+
+#[tokio::test]
+async fn install_copy_takes_the_stores_content() {
+    // Not installed, then installed.
+    let rig = Rig::new(&Claude);
+    let cli = claude(&rig, &[], vec![]);
+    for _ in 0..2 {
+        let before = runs(&cli).len();
+        rig.install_copy().await.unwrap();
+        assert_eq!(rig.commands(&cli, before), [ADD_STORE, INSTALL, LIST]);
+        assert!(rig.found().await.is_some());
+    }
+
+    // Next to the user's own.
+    rig.set_state(&[]);
+    claude(&rig, &[other_demo()], vec![]);
+    let theirs = rig.others().await;
+    assert_eq!(theirs.len(), 1);
+    rig.install_copy().await.unwrap();
+    assert!(rig.found().await.is_some());
+    assert_eq!(rig.others().await, theirs);
+}
+
+#[tokio::test]
+async fn install_copy_that_fails() {
+    let rig = Rig::new(&Claude);
+    for (exit_code, said) in [
+        (1, "not for [email]"),
+        (0, "claude plugin install had no effect: not for [email]"),
+    ] {
+        let first = broken(
+            "install",
+            exit_code,
+            r#"{"message":"not for me@x.example"}"#,
+        );
+        claude(&rig, &[other_demo()], vec![first]);
+        assert_eq!(rig.install_copy().await.unwrap_err().message, said);
+    }
+}
+
+#[tokio::test]
+async fn set_on_leaves_it_so() {
+    let rig = Rig::new(&Claude);
+    let cli = claude(&rig, &[other_demo()], vec![]);
+    let theirs = rig.others().await;
+    for (state, on, commands) in [
+        (&["installed"][..], true, &[LIST, ENABLE, LIST][..]),
+        (&["installed", "on"], false, &[LIST, DISABLE, LIST]),
+        (&["installed", "on"], true, &[LIST]),
+        (&["installed"], false, &[LIST]),
+        (&[], false, &[LIST]),
+    ] {
+        rig.set_state(state);
+        let before = runs(&cli).len();
+        rig.set_on(on).await.unwrap();
+        assert_eq!(rig.commands(&cli, before), commands);
+        assert_eq!(rig.demo().await, (!state.is_empty()).then_some(on));
+        assert_eq!(rig.others().await, theirs);
+    }
+    rig.set_state(&[]);
+    let before = runs(&cli).len();
+    assert_eq!(
+        rig.set_on(true).await.unwrap_err().message,
+        "the Hub's plugin demo is not installed"
+    );
+    assert_eq!(rig.commands(&cli, before), [LIST]);
+
+    for (exit_code, stdout, off, on) in [
+        (1, r#"{"message":"no"}"#, "no", "no"),
+        (
+            0,
+            "",
+            "claude plugin disable had no effect",
+            "claude plugin enable had no effect",
+        ),
+    ] {
+        let first = ["enable", "disable"].map(|verb| broken(verb, exit_code, stdout));
+        claude(&rig, &[], first.to_vec());
+        rig.set_state(&["installed", "on"]);
+        assert_eq!(rig.set_on(false).await.unwrap_err().message, off);
+        rig.set_state(&["installed"]);
+        assert_eq!(rig.set_on(true).await.unwrap_err().message, on);
+    }
+}
+
+const REMOVE_OWN: &str = "plugin uninstall demo@team --scope user --keep-data --json";
+
+fn remove_own() -> StateRule {
+    StateRule::args(&REMOVE_OWN.split(' ').collect::<Vec<_>>())
+}
+
+#[tokio::test]
+async fn remove_own_leaves_the_rest() {
+    let rig = Rig::new(&Claude);
+    rig.set_state(&["own"]);
+    let own = rig.state("own");
+    // The same plugin in a project stays when the user's is removed.
+    let mut in_a_project = other_demo();
+    in_a_project["scope"] = json!("project");
+    let elsewhere = json!({"id": "demo@elsewhere", "scope": "user", "enabled": false});
+    let list = |all: &[Value]| StateRule {
+        stdout: json!(all).to_string(),
+        ..StateRule::args(&["plugin", "list", "--json"])
+    };
+    let rest = [demo(false), in_a_project, elsewhere];
+    let mut all = rest.to_vec();
+    all.push(other_demo());
+    let cli = rig.cli(&[
+        StateRule {
+            exists: vec![own.clone()],
+            ..list(&all)
+        },
+        list(&rest),
+        StateRule {
+            changes: vec![Change::Remove(own)],
+            ..remove_own()
+        },
+    ]);
+    let mut left = rig.list().await.unwrap();
+    assert_eq!(left.len(), 3);
+    left.pop();
+
+    let before = runs(&cli).len();
+    rig.remove_own().await.unwrap();
+    assert_eq!(rig.commands(&cli, before), [LIST, REMOVE_OWN, LIST]);
+    assert_eq!(rig.list().await.unwrap(), left);
+
+    let before = runs(&cli).len();
+    rig.remove_own().await.unwrap();
+    assert_eq!(rig.commands(&cli, before), [LIST]);
+}
+
+#[tokio::test]
+async fn remove_own_that_fails() {
+    let rig = Rig::new(&Claude);
+    for (exit_code, said) in [
+        (1, "not for [email]"),
+        (0, "claude plugin uninstall had no effect: not for [email]"),
+    ] {
+        let rule = StateRule {
+            stdout: r#"{"message":"not for me@x.example"}"#.into(),
+            exit_code,
+            ..remove_own()
+        };
+        claude(&rig, &[other_demo()], vec![rule]);
+        assert_eq!(rig.remove_own().await.unwrap_err().message, said);
+    }
+}
+
+#[test]
+fn saved_data() {
+    let mut rig = Rig::new(&Claude);
+    let has = |rig: &Rig| {
+        let driver = Claude.plugins();
+        driver.has_saved_data(rig.ctx(), "my.plug_in", "odd.mk_1")
+    };
+    let folder = |account: &Path| account.join("plugins/data/my-plug_in-odd-mk_1");
+    let default = Claude.default_dir(&rig.ctx().env.home);
+    assert!(!has(&rig));
+    std::fs::create_dir_all(folder(&default)).unwrap();
+    assert!(!has(&rig));
+    std::fs::write(folder(&default).join("notes.json"), "{}").unwrap();
+    assert!(has(&rig));
+
+    let account = rig.dir.path().join("work-account");
+    rig.account = Some(account.clone());
+    assert!(!has(&rig));
+    std::fs::create_dir_all(folder(&account).join("folder")).unwrap();
+    assert!(has(&rig));
+}
+
+#[tokio::test]
+async fn backups_are_refused() {
+    let rig = Rig::new(&Claude);
+    let cli = claude(&rig, &[other_demo()], vec![]);
+    assert!(rig.back_up().await.is_err());
+    assert!(rig.put_back().await.is_err());
+    assert!(runs(&cli).is_empty());
+    assert!(!rig.backup().exists());
 }
 
 #[tokio::test]

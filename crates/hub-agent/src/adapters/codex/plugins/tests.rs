@@ -9,8 +9,9 @@ use hub_platform::testing::{Change, StateRule};
 
 use super::*;
 use crate::adapters::plugins::testing::{
-    DEMO, MARKET, Rig, assert_same_folder, check_limits, fixture, runs,
+    DEMO, HUB_ID, MARKET, Rig, assert_same_folder, check_limits, fixture, runs,
 };
+use crate::plugins::MARKER_FILE;
 
 const ADD_STORE: &str = "plugin marketplace add <store> --json";
 const REMOVE_STORE: &str = "plugin marketplace remove alweice-hub-a1b2c3 --json";
@@ -42,6 +43,27 @@ fn folder(rig: &Rig) -> PathBuf {
 
 fn copies(rig: &Rig) -> PathBuf {
     folder(rig).join("plugins/cache").join(MARKET).join("demo")
+}
+
+/// Makes the folder `copy` an hour older than one made now.
+fn make_older(copy: &Path) {
+    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+    let ms = hour_ago.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+    hub_platform::set_modified(copy, ms.as_millis() as i64).unwrap();
+}
+
+/// Puts the marker of a packing of `commit` into the plugin folder `dir`.
+fn write_marker(dir: &Path, commit: &str) {
+    let marker = json!({
+        "plugin": "demo",
+        "marketplace": "01JMARKET",
+        "marketplaceName": "qa",
+        "commit": commit,
+        "packedAt": "2026-12-24T16:18:28Z",
+        "hub": HUB_ID,
+    });
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join(MARKER_FILE), marker.to_string()).unwrap();
 }
 
 fn write_config(rig: &Rig, text: &str) {
@@ -148,9 +170,7 @@ async fn lists_what_is_installed() {
     std::fs::create_dir_all(&old).unwrap();
     std::fs::create_dir_all(&new).unwrap();
     std::fs::write(copies(&rig).join("a-file"), "").unwrap();
-    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
-    let ms = hour_ago.duration_since(SystemTime::UNIX_EPOCH).unwrap();
-    hub_platform::set_modified(&old, ms.as_millis() as i64).unwrap();
+    make_older(&old);
     assert_eq!(
         rig.list().await.unwrap(),
         [
@@ -160,6 +180,8 @@ async fn lists_what_is_installed() {
                 version: Some("10.0.0".into()),
                 enabled: true,
                 ours: true,
+                from_other_hub: false,
+                packed: None,
                 error: None,
             },
             Found {
@@ -168,8 +190,68 @@ async fn lists_what_is_installed() {
                 version: None,
                 enabled: false,
                 ours: false,
+                from_other_hub: false,
+                packed: None,
                 error: None,
             },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn reads_the_marker_of_the_copy() {
+    let rig = Rig::new(&Codex);
+    write_config(&rig, &config(Some(true), ""));
+    assert_eq!(rig.found().await.unwrap().packed, None);
+
+    let (old, new) = (copies(&rig).join("2.0.0"), copies(&rig).join("1.0.0"));
+    write_marker(&old, "0a1b2c3");
+    write_marker(&new, "4d5e6f7");
+    make_older(&old);
+    let demo = rig.found().await.unwrap();
+    assert_eq!(demo.version.as_deref(), Some("1.0.0"));
+    let packed = demo.packed.unwrap();
+    assert_eq!((&*packed.commit, &*packed.hub), ("4d5e6f7", HUB_ID));
+
+    // Never the marker of a copy other than the one the version is of.
+    std::fs::write(new.join(MARKER_FILE), "{").unwrap();
+    assert_eq!(rig.found().await.unwrap().packed, None);
+    std::fs::remove_file(new.join(MARKER_FILE)).unwrap();
+    make_older(&old);
+    let demo = rig.found().await.unwrap();
+    assert_eq!(
+        (demo.version.as_deref(), demo.packed),
+        (Some("1.0.0"), None)
+    );
+}
+
+#[tokio::test]
+async fn a_version_the_hub_made_up() {
+    for (folder, version) in [("0.0.0-g2de0088", None), ("0.0.0", Some("0.0.0"))] {
+        let rig = Rig::new(&Codex);
+        write_config(&rig, &config(Some(true), ""));
+        std::fs::create_dir_all(copies(&rig).join(folder)).unwrap();
+        assert_eq!(rig.found().await.unwrap().version.as_deref(), version);
+    }
+}
+
+#[tokio::test]
+async fn knows_another_hubs_plugins() {
+    let rig = Rig::new(&Codex);
+    let rest = "\n[plugins.\"demo@alweice-hub-ffffff\"]\n\n[plugins.\"demo@team\"]\n";
+    write_config(&rig, &config(Some(true), rest));
+    let found = rig.list().await.unwrap();
+    let mut flags: Vec<_> = found
+        .iter()
+        .map(|p| (p.marketplace.as_deref().unwrap(), p.ours, p.from_other_hub))
+        .collect();
+    flags.sort_unstable();
+    assert_eq!(
+        flags,
+        [
+            (MARKET, true, false),
+            ("alweice-hub-ffffff", false, true),
+            ("team", false, false),
         ]
     );
 }
@@ -201,7 +283,11 @@ async fn reads_config_toml() {
 
 #[tokio::test]
 async fn it_gives_up_at_the_limits() {
-    check_limits(&Codex, false).await;
+    // The list is read from here: without either plugin nothing would be asked of the CLI.
+    check_limits(&Codex, false, |rig| {
+        write_config(rig, &config(Some(true), OTHER_DEMO));
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -335,18 +421,20 @@ async fn another_source_is_left_alone() {
     assert!(rig.commands(&cli, before).is_empty());
 
     // Both are installed.
-    write_config(&rig, &config(Some(true), OTHER_DEMO));
-    let others = || async {
-        let found = rig.list().await.unwrap();
-        let mut others = found.into_iter().filter(|p| !p.ours);
-        others.next().map(|p| (p.name, p.enabled))
-    };
+    let theirs = rig.others().await;
+    assert_eq!(theirs.len(), 1);
+    write_config(&rig, &config(Some(false), OTHER_DEMO));
+    let before = runs(&cli).len();
+    rig.turn_on(false).await.unwrap();
+    assert_eq!(rig.commands(&cli, before), [ADD_STORE, SERVER]);
+    assert_eq!(rig.demo().await, Some(true));
+    assert_eq!(rig.others().await, theirs);
     rig.turn_off().await.unwrap();
     assert_eq!(rig.demo().await, Some(false));
-    assert_eq!(others().await, Some(("demo".into(), true)));
+    assert_eq!(rig.others().await, theirs);
     rig.remove().await.unwrap();
     assert_eq!(rig.demo().await, None);
-    assert_eq!(others().await, Some(("demo".into(), true)));
+    assert_eq!(rig.others().await, theirs);
 }
 
 #[tokio::test]
@@ -411,6 +499,166 @@ async fn success_is_checked() {
         message(rig.remove().await),
         "codex plugin remove had no effect"
     );
+}
+
+#[tokio::test]
+async fn install_copy_takes_the_stores_content() {
+    for (demo, rest) in [
+        (None, OTHER_DEMO),
+        (Some(false), OTHER_DEMO),
+        (Some(true), ""),
+    ] {
+        let rig = Rig::new(&Codex);
+        let cli = codex(&rig, demo, rest, vec![]);
+        write_marker(&rig.store.join("plugins/demo"), "4d5e6f7");
+        if demo.is_some() {
+            write_marker(&copies(&rig).join("1.0.0"), "0a1b2c3");
+        }
+        let theirs = rig.others().await;
+        for _ in 0..2 {
+            let before = runs(&cli).len();
+            rig.install_copy().await.unwrap();
+            assert_eq!(rig.commands(&cli, before), [ADD_STORE, ADD]);
+            let found = rig.found().await.unwrap();
+            assert_eq!(found.packed, Some(rig.store_marker()));
+            // As Codex leaves it, also when it was off.
+            assert!(found.enabled);
+            assert_eq!(rig.others().await, theirs);
+        }
+    }
+}
+
+#[tokio::test]
+async fn install_copy_that_fails() {
+    let rig = Rig::new(&Codex);
+    let copy = copies(&rig).join("1.0.0");
+    let add = |exit_code, stderr: &str| StateRule {
+        stderr: stderr.into(),
+        exit_code,
+        ..plugin("add")
+    };
+    let no = "Error: not for me@x.example\n";
+    write_marker(&rig.store.join("plugins/demo"), "4d5e6f7");
+    write_marker(&copy, "0a1b2c3");
+    for (rule, said) in [
+        (add(1, no), "Error: not for [email]"),
+        (add(0, ""), "codex plugin add had no effect"),
+    ] {
+        codex(&rig, Some(true), "", vec![rule]);
+        assert_eq!(rig.install_copy().await.unwrap_err().message, said);
+    }
+
+    // What counts is the content, not how the CLI ended.
+    write_marker(&copy, "4d5e6f7");
+    codex(&rig, Some(true), "", vec![add(1, no)]);
+    rig.install_copy().await.unwrap();
+
+    // Without a marker in the store nothing tells whether the copy is that one.
+    std::fs::remove_file(rig.store.join("plugins/demo").join(MARKER_FILE)).unwrap();
+    codex(&rig, Some(true), "", vec![]);
+    assert!(rig.install_copy().await.is_err());
+}
+
+#[tokio::test]
+async fn set_on_leaves_it_so() {
+    let rig = Rig::new(&Codex);
+    let cli = codex(&rig, None, OTHER_DEMO, vec![]);
+    let theirs = rig.others().await;
+    for (demo, on, commands) in [
+        (Some(false), true, &[SERVER][..]),
+        (Some(true), false, &[SERVER]),
+        (Some(true), true, &[]),
+        (Some(false), false, &[]),
+        (None, false, &[]),
+    ] {
+        write_config(&rig, &config(demo, OTHER_DEMO));
+        let before = runs(&cli).len();
+        rig.set_on(on).await.unwrap();
+        assert_eq!(rig.commands(&cli, before), commands);
+        assert_eq!(rig.demo().await, demo.map(|_| on));
+        assert_eq!(rig.others().await, theirs);
+    }
+    write_config(&rig, &config(None, OTHER_DEMO));
+    let before = runs(&cli).len();
+    assert_eq!(
+        rig.set_on(true).await.unwrap_err().message,
+        "the Hub's plugin demo is not installed"
+    );
+    assert!(rig.commands(&cli, before).is_empty());
+
+    let refused = r#"{"id":{{id}},"error":{"code":-32600,"message":"not for me@x.example"}}"#;
+    for (stdout, said) in [
+        (format!("{refused}\n"), "not for [email]"),
+        (
+            sample("config_write.jsonl"),
+            "codex config/value/write had no effect",
+        ),
+    ] {
+        for on in [true, false] {
+            let rule = StateRule {
+                stdout: stdout.clone(),
+                ..write_line(on)
+            };
+            codex(&rig, Some(!on), "", vec![rule]);
+            assert_eq!(rig.set_on(on).await.unwrap_err().message, said);
+        }
+    }
+}
+
+const REMOVE_OWN: &str = "plugin remove demo@team --json";
+
+#[tokio::test]
+async fn remove_own_leaves_the_rest() {
+    let rig = Rig::new(&Codex);
+    let elsewhere = "\n[plugins.\"demo@elsewhere\"]\nenabled = true\n";
+    let without = config(Some(false), elsewhere);
+    let rule = StateRule {
+        changes: vec![Change::Write(
+            folder(&rig).join("config.toml"),
+            without.clone(),
+        )],
+        ..StateRule::args(&["plugin", "remove", "demo@team", "--json"])
+    };
+    write_config(&rig, &without);
+    let left = rig.list().await.unwrap();
+    assert_eq!(left.len(), 2);
+
+    let rest = format!("{elsewhere}{OTHER_DEMO}");
+    let cli = codex(&rig, Some(false), &rest, vec![rule]);
+    assert_eq!(rig.list().await.unwrap().len(), 3);
+    rig.remove_own().await.unwrap();
+    assert_eq!(rig.commands(&cli, 0), [REMOVE_OWN]);
+    assert_eq!(rig.list().await.unwrap(), left);
+
+    rig.remove_own().await.unwrap();
+    assert_eq!(rig.commands(&cli, 0), [REMOVE_OWN]);
+}
+
+#[tokio::test]
+async fn remove_own_that_fails() {
+    let rig = Rig::new(&Codex);
+    for (exit_code, stderr, said) in [
+        (1, "Error: not for me@x.example\n", "Error: not for [email]"),
+        (0, "", "codex plugin remove had no effect"),
+    ] {
+        let rule = StateRule {
+            stderr: stderr.into(),
+            exit_code,
+            ..StateRule::args(&["plugin", "remove", "demo@team", "--json"])
+        };
+        codex(&rig, Some(true), OTHER_DEMO, vec![rule]);
+        assert_eq!(rig.remove_own().await.unwrap_err().message, said);
+    }
+}
+
+#[tokio::test]
+async fn backups_are_refused() {
+    let rig = Rig::new(&Codex);
+    let cli = codex(&rig, None, OTHER_DEMO, vec![]);
+    assert!(rig.back_up().await.is_err());
+    assert!(rig.put_back().await.is_err());
+    assert!(runs(&cli).is_empty());
+    assert!(!rig.backup().exists());
 }
 
 #[tokio::test]

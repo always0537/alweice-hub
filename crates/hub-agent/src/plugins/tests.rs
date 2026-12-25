@@ -90,4 +90,10 @@ async fn an_unsupported_agent_refuses_everything() {
     assert!(driver.turn_on(ctx, hub, "demo", true).await.is_err());
     assert!(driver.turn_off(ctx, hub, "demo").await.is_err());
     assert!(driver.remove(ctx, hub, "demo").await.is_err());
+    assert!(driver.install_copy(ctx, hub, "demo").await.is_err());
+    assert!(driver.set_on(ctx, hub, "demo", false).await.is_err());
+    assert!(driver.remove_own(ctx, hub, "demo", "team").await.is_err());
+    let backup = Path::new("/backup");
+    assert!(driver.back_up(ctx, "demo", backup).await.is_err());
+    assert!(driver.put_back(ctx, hub, "demo", backup).await.is_err());
 }

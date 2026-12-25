@@ -43,6 +43,11 @@ pub struct Found {
     pub enabled: bool,
     /// Whether this Hub installed it.
     pub ours: bool,
+    /// Whether another Hub installed it. Never so when `ours`.
+    pub from_other_hub: bool,
+    /// The marker in the copy the agent keeps, which says which packing the copy is. `None` when
+    /// there is none to read, and for an agent that keeps no copy.
+    pub packed: Option<Marker>,
     /// What the agent says is wrong with this plugin, on one line.
     pub error: Option<String>,
 }
@@ -97,9 +102,13 @@ pub fn message_of(run: &Finished) -> Option<String> {
 /// runs. `name` is trusted: the caller has checked it is a plugin name.
 ///
 /// An agent that tells plugins apart by name and marketplace can have someone else's plugin of
-/// the same name next to the Hub's: turning on is refused then, the rest only touches the Hub's.
-/// One that goes by name alone has a single plugin of a name, and when that is someone else's
-/// every change is refused.
+/// the same name next to the Hub's: [`turn_on`](PluginDriver::turn_on) then refuses to install
+/// the Hub's, everything else only touches the Hub's. One that goes by name alone
+/// ([`one_per_name`](PluginDriver::one_per_name)) has a single plugin of a name, and when that is
+/// someone else's every change is refused, except by
+/// [`install_copy`](PluginDriver::install_copy), which replaces it.
+///
+/// Every change can be made again: one that is already so, or was cut off halfway, ends the same.
 pub trait PluginDriver: Send + Sync {
     /// Whether the agent is known to load every one of these MCP servers (each name with its
     /// settings in `.mcp.json`). Never touches the disk.
@@ -137,6 +146,96 @@ pub trait PluginDriver: Send + Sync {
         hub: Hub<'a>,
         name: &'a str,
     ) -> BoxFuture<'a, Result<(), PluginError>>;
+
+    /// Whether the agent loads a copy of its own, which stays as it is when the store changes.
+    /// One that does not has what the store holds as soon as a session starts.
+    fn keeps_copy(&self) -> bool {
+        false
+    }
+
+    /// Whether the agent goes by name alone, so that the Hub's plugin and someone else's of the
+    /// same name cannot both be installed.
+    fn one_per_name(&self) -> bool {
+        false
+    }
+
+    /// Leaves the Hub's plugin `name` installed as the store holds it now, whoever else has one
+    /// of that name. Installing may switch it on or leave it off, depending on the agent: the
+    /// caller goes on with [`PluginDriver::set_on`].
+    fn install_copy<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let _ = (ctx, hub, name);
+        not_supported()
+    }
+
+    /// Leaves the Hub's plugin `name` on or off as it is installed now; for an agent without
+    /// off, not installed. One that is not installed is off, and cannot be put on.
+    fn set_on<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+        on: bool,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let _ = (ctx, hub, name, on);
+        not_supported()
+    }
+
+    /// Leaves the user's own plugin `name` from `marketplace` not installed for the user, and
+    /// everything else as it is: the Hub's of that name, one from yet another marketplace, one a
+    /// project has, the marketplace itself and the data the plugin saved. An error for an agent
+    /// with [`PluginDriver::one_per_name`].
+    ///
+    /// Both names come from the agent's list, not from the Hub: the caller has checked them.
+    fn remove_own<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+        marketplace: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let _ = (ctx, hub, name, marketplace);
+        not_supported()
+    }
+
+    /// Whether the plugin `name` from `marketplace` has saved data of its own in the account.
+    /// Only looks whether there is any. Blocks: call it in `spawn_blocking`.
+    fn has_saved_data(&self, ctx: AgentCtx<'_>, name: &str, marketplace: &str) -> bool {
+        let _ = (ctx, name, marketplace);
+        false
+    }
+
+    /// Copies the plugin `name` as the agent has it to `to`, for [`PluginDriver::put_back`]. What
+    /// is called `to` is always whole, so one already there is left as it is. A plugin with
+    /// anything but files and folders in it, a link for example, is an error. Only for an agent
+    /// with [`PluginDriver::one_per_name`].
+    fn back_up<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        name: &'a str,
+        to: &'a Path,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let _ = (ctx, name, to);
+        not_supported()
+    }
+
+    /// Installs the plugin `name` from `from`, the absolute path of what
+    /// [`PluginDriver::back_up`] made, over whatever has its name now. Always installs: the one
+    /// that is listed may not be whole. Only for an agent with [`PluginDriver::one_per_name`].
+    fn put_back<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+        from: &'a Path,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let _ = (ctx, hub, name, from);
+        not_supported()
+    }
 
     /// Whether a project's plugin switches reach the agent as folders
     /// ([`crate::session::PluginSwitches::folders`]). A plugin can then be on in a project
@@ -199,12 +298,13 @@ pub struct Unsupported;
 /// The one [`Unsupported`] driver adapters return.
 pub static UNSUPPORTED: Unsupported = Unsupported;
 
+/// The error of what an agent cannot do.
+pub(crate) fn unsupported() -> PluginError {
+    PluginError::new("plugins are not supported for this agent yet")
+}
+
 fn not_supported<'a, T>() -> BoxFuture<'a, Result<T, PluginError>> {
-    Box::pin(async {
-        Err(PluginError::new(
-            "plugins are not supported for this agent yet",
-        ))
-    })
+    Box::pin(async { Err(unsupported()) })
 }
 
 impl PluginDriver for Unsupported {

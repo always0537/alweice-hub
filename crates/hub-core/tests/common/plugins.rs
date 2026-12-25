@@ -500,6 +500,8 @@ pub fn found(name: &str, ours: bool, enabled: bool) -> Found {
         version: Some("1.0.0".to_string()),
         enabled,
         ours,
+        from_other_hub: false,
+        packed: None,
         error: None,
     }
 }

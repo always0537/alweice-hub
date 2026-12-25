@@ -14,7 +14,7 @@ use hub_platform::Finished;
 use serde_json::Value;
 use tokio::process::Command;
 
-use crate::plugins::{Found, Hub, PluginDriver, PluginError, message_of};
+use crate::plugins::{Found, Hub, Marker, PluginDriver, PluginError, message_of, unsupported};
 use crate::quota::BoxFuture;
 use crate::session::AgentCtx;
 use crate::{AgentKind, cli_not_found_hint};
@@ -74,8 +74,13 @@ impl Ran {
 #[async_trait::async_trait]
 pub(super) trait PluginCli: Send + Sync {
     fn kind(&self) -> &'static dyn AgentKind;
+    /// See [`PluginDriver::keeps_copy`].
+    fn keeps_copy(&self) -> bool {
+        true
+    }
     /// Whether the agent goes by name alone, so that installing replaces someone else's plugin
-    /// of the same name. Installing over a plugin that is off leaves it off in such an agent.
+    /// of the same name. Installing over a plugin that is off leaves it off in such an agent,
+    /// and turning one off uninstalls it.
     fn one_per_name(&self) -> bool {
         false
     }
@@ -91,6 +96,32 @@ pub(super) trait PluginCli: Send + Sync {
     async fn enable(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
     async fn disable(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
     async fn uninstall(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
+    /// Uninstalls the user's own plugin `name` from `marketplace`, keeping the data it saved.
+    /// Never asked of an agent with [`PluginCli::one_per_name`].
+    async fn uninstall_own(
+        &self,
+        at: At<'_>,
+        name: &str,
+        marketplace: &str,
+    ) -> Result<Ran, PluginError> {
+        let _ = (at, name, marketplace);
+        Err(unsupported())
+    }
+    /// See [`PluginDriver::has_saved_data`].
+    fn has_saved_data(&self, ctx: AgentCtx<'_>, name: &str, marketplace: &str) -> bool {
+        let _ = (ctx, name, marketplace);
+        false
+    }
+    /// See [`PluginDriver::back_up`].
+    async fn back_up(&self, ctx: AgentCtx<'_>, name: &str, to: &Path) -> Result<(), PluginError> {
+        let _ = (ctx, name, to);
+        Err(unsupported())
+    }
+    /// See [`PluginDriver::put_back`].
+    async fn put_back(&self, at: At<'_>, name: &str, from: &Path) -> Result<(), PluginError> {
+        let _ = (at, name, from);
+        Err(unsupported())
+    }
     /// See [`PluginDriver::uses_folders`].
     fn uses_folders(&self) -> bool {
         false
@@ -170,13 +201,21 @@ pub(super) fn split_id(id: &str) -> (String, Option<String>) {
     }
 }
 
-/// Runs `work`, which reads files, off the async threads.
+/// Runs `work`, which reads or copies files, off the async threads.
 pub(super) async fn reading<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, PluginError> + Send + 'static,
 ) -> Result<T, PluginError> {
     tokio::task::spawn_blocking(work)
         .await
         .unwrap_or_else(|e| Err(PluginError::new(&e.to_string())))
+}
+
+/// What the marketplace of every Hub is called, before the part that tells Hubs apart.
+const HUB_MARKET: &str = "alweice-hub-";
+
+/// Whether `marketplace` is that of a Hub other than the one whose is `market`.
+pub(super) fn is_other_hubs(marketplace: Option<&str>, market: &str) -> bool {
+    marketplace.is_some_and(|m| m != market && m.starts_with(HUB_MARKET))
 }
 
 /// The id the Hub's plugin `name` has in an agent that tells plugins apart by marketplace.
@@ -254,15 +293,17 @@ async fn turn_on(
 ) -> Result<(), PluginError> {
     cli.add_store(at).await?;
     let found = cli.list(at).await?;
-    refuse_other(&found, name)?;
     let installed = ours(&found, name).is_some();
+    if !installed {
+        refuse_other(&found, name)?;
+    }
     if !reinstall && is_on(&found, name) {
         return Ok(());
     }
     if reinstall || !installed || cli.one_per_name() {
         let again = reinstall && installed;
         let ran = cli.install(at, name).await?;
-        // The list cannot show that the content is still the old one.
+        // Not every agent's list shows that the content is still the old one.
         if again && !ran.ok {
             return Err(ran.error());
         }
@@ -310,6 +351,75 @@ async fn remove(cli: &dyn PluginCli, at: At<'_>, name: &str) -> Result<(), Plugi
     }
     let ran = cli.uninstall(at, name).await?;
     if ours(&cli.list(at).await?, name).is_some() {
+        Err(ran.error())
+    } else {
+        Ok(())
+    }
+}
+
+async fn install_copy(cli: &dyn PluginCli, at: At<'_>, name: &str) -> Result<(), PluginError> {
+    cli.add_store(at).await?;
+    let ran = cli.install(at, name).await?;
+    let found = cli.list(at).await?;
+    let done = match ours(&found, name) {
+        Some(plugin) if cli.keeps_copy() => {
+            let folder = at.hub.store.join("plugins").join(name);
+            let wanted = reading(move || Ok(Marker::read(&folder))).await?;
+            wanted.is_some() && plugin.packed == wanted
+        }
+        plugin => plugin.is_some(),
+    };
+    if done { Ok(()) } else { Err(ran.error()) }
+}
+
+async fn set_on(cli: &dyn PluginCli, at: At<'_>, name: &str, on: bool) -> Result<(), PluginError> {
+    let is_so = |found: &[Found]| match ours(found, name) {
+        Some(plugin) if on => plugin.enabled,
+        Some(plugin) => !plugin.enabled && !cli.one_per_name(),
+        None => !on,
+    };
+    let found = cli.list(at).await?;
+    if cli.one_per_name() {
+        refuse_other(&found, name)?;
+    }
+    if is_so(&found) {
+        return Ok(());
+    }
+    if ours(&found, name).is_none() {
+        return Err(PluginError::new(&format!(
+            "the Hub's plugin {name} is not installed"
+        )));
+    }
+    let ran = if on {
+        cli.enable(at, name).await?
+    } else {
+        cli.disable(at, name).await?
+    };
+    if is_so(&cli.list(at).await?) {
+        Ok(())
+    } else {
+        Err(ran.error())
+    }
+}
+
+async fn remove_own(
+    cli: &dyn PluginCli,
+    at: At<'_>,
+    name: &str,
+    marketplace: &str,
+) -> Result<(), PluginError> {
+    if cli.one_per_name() {
+        return Err(unsupported());
+    }
+    let is_there = |found: &[Found]| {
+        let mut all = found.iter();
+        all.any(|p| p.name == name && p.marketplace.as_deref() == Some(marketplace))
+    };
+    if !is_there(&cli.list(at).await?) {
+        return Ok(());
+    }
+    let ran = cli.uninstall_own(at, name, marketplace).await?;
+    if is_there(&cli.list(at).await?) {
         Err(ran.error())
     } else {
         Ok(())
@@ -377,6 +487,70 @@ impl<C: PluginCli> PluginDriver for Driver<C> {
         name: &'a str,
     ) -> BoxFuture<'a, Result<(), PluginError>> {
         let work = remove(&self.0, At { ctx, hub }, name);
+        Box::pin(within(CHANGE_LIMIT, work))
+    }
+
+    fn keeps_copy(&self) -> bool {
+        self.0.keeps_copy()
+    }
+
+    fn one_per_name(&self) -> bool {
+        self.0.one_per_name()
+    }
+
+    fn install_copy<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let work = install_copy(&self.0, At { ctx, hub }, name);
+        Box::pin(within(CHANGE_LIMIT, work))
+    }
+
+    fn set_on<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+        on: bool,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let work = set_on(&self.0, At { ctx, hub }, name, on);
+        Box::pin(within(CHANGE_LIMIT, work))
+    }
+
+    fn remove_own<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+        marketplace: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let work = remove_own(&self.0, At { ctx, hub }, name, marketplace);
+        Box::pin(within(CHANGE_LIMIT, work))
+    }
+
+    fn has_saved_data(&self, ctx: AgentCtx<'_>, name: &str, marketplace: &str) -> bool {
+        self.0.has_saved_data(ctx, name, marketplace)
+    }
+
+    fn back_up<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        name: &'a str,
+        to: &'a Path,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(within(CHANGE_LIMIT, self.0.back_up(ctx, name, to)))
+    }
+
+    fn put_back<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        name: &'a str,
+        from: &'a Path,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let work = self.0.put_back(At { ctx, hub }, name, from);
         Box::pin(within(CHANGE_LIMIT, work))
     }
 
