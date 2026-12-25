@@ -156,6 +156,21 @@ watch(
     context.updates.refused.delete(keyOf(plugin))
   },
 )
+// What was refused is said until something is asked for later: by Update all, or on another page.
+watch(
+  () => context.updates.asking.has(keyOf(plugin)),
+  (isAsking) => {
+    if (isAsking) refused.value = null
+  },
+)
+watch(
+  () => job.value?.id,
+  (id) => {
+    if (id === undefined) return
+    refused.value = null
+    context.updates.refused.delete(keyOf(plugin))
+  },
+)
 watch(
   () => movable.value.length === 0,
   (isNone) => {

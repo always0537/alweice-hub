@@ -535,3 +535,66 @@ describe('says why once', () => {
     expect(has('plugin-failure')).toBe(false)
   })
 })
+
+describe('says what failed last, not what was refused before', () => {
+  const REMOVE = 'DELETE /api/plugins/installed/jira'
+
+  it('when all are updated after removing one was refused', async () => {
+    await openPlugins({ plugins: [behind('jira'), behind('docs')] })
+    answer(REMOVE, error(500, 'INTERNAL', 'the core said'))
+    await inside('jira', 'plugin-remove')
+    await inside('jira', 'plugin-confirm-remove')
+    expect(failureIn('jira')).toBe('the core saidTry again')
+    answer(UPDATE, accepted())
+    answer('POST /api/plugins/installed/docs/update', 'pending')
+    hub.jobs = [updating()]
+    answerHub()
+    await dialog().get('[data-test=plugin-update-all]').trigger('click')
+    await settle()
+    expect(has('plugin-failure')).toBe(false)
+    await change(true, {
+      jobs: [updating({ state: 'failed', step: null, error: { code: 'IN_USE', message: '' } })],
+    })
+    expect(failureIn('jira')).toBe(`${texts.pluginInUse}Try again`)
+    await inside('jira', 'plugin-try-again')
+    expect([sent(REMOVE).length, sent(UPDATE).length]).toEqual([1, 2])
+  })
+
+  it('when another page updates it after that was refused', async () => {
+    await openPlugins({ plugins: [behind('jira')] })
+    answer(UPDATE, error(500, 'INTERNAL', 'the core said'))
+    await inside('jira', 'plugin-update')
+    await change(false, { jobs: [updating()] })
+    expect(has('plugin-failure')).toBe(false)
+  })
+
+  it('when an agent is switched after settling it was refused', async () => {
+    const jobs = [
+      failed('AGENTS_FAILED', '', {
+        kind: 'turn_off',
+        plugin: 'jira',
+        marketplace: 'M1',
+        agent: 'A1',
+        failures: [{ agent: 'A1', message: 'locked' }],
+      }),
+    ]
+    await openPlugins({
+      agents: two,
+      plugins: [leaving({ pending: { ownLeft: false, error: null } })],
+    })
+    answer(settleKey('A1'), error(500, 'INTERNAL', 'the core said'))
+    await again('A1').trigger('click')
+    await settle()
+    expect(inAgent('A1', 'plugin-left-why')).toEqual(['the core said'])
+    const asked = later()
+    answer('PUT /api/plugins/installed/jira/agents/A1', asked.reply)
+    await switchOf('jira', 'A1').trigger('click')
+    await settle()
+    expect(inAgent('A1', 'plugin-left-why')).toEqual([])
+    hub.jobs = jobs
+    answerHub()
+    asked.give(accepted())
+    await settle()
+    expect(inAgent('A1', 'plugin-left-why')).toEqual(['locked'])
+  })
+})

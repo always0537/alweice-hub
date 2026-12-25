@@ -3,7 +3,7 @@
 // agent said last; a press only shows as going on until the job has ended and the agent was
 // asked again. An agent that has not got what the Hub has says so, with Try again, which settles
 // it.
-import { computed, useTemplateRef } from 'vue'
+import { computed, useTemplateRef, watch } from 'vue'
 import { useKeptFocus } from '../../keptFocus'
 import {
   agentNote,
@@ -71,6 +71,7 @@ let asked = true
 function turn(on: boolean) {
   if (busy.value) return
   asked = on
+  settleRefused.value = null
   void run(() => switchPlugin(context.machine, plugin.name, agent.id, on))
 }
 defineExpose({ agent: computed(() => agent.id), turn })
@@ -109,6 +110,16 @@ function settle() {
   refused.value = null
   void runSettle(() => settlePlugin(context.machine, plugin.name, agent.id))
 }
+
+// What was refused is said until something later is done, also for another page.
+watch(
+  () => jobs.value.filter((job) => job.agent === null || job.agent === agent.id).at(-1)?.id,
+  (id) => {
+    if (id === undefined) return
+    refused.value = null
+    settleRefused.value = null
+  },
+)
 
 /** What the agent has that it should not. */
 const leftovers = computed(() => {
