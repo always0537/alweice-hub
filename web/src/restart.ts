@@ -18,6 +18,7 @@ import {
 import { peekConversation } from './conversations'
 import { moveDraft } from './draft'
 import { isEmpty } from './earlier'
+import { movePictures } from './pendingPictures'
 import { resumeFailure, startResume } from './resume'
 import { addSession, removeSessions, sessionsOf } from './sessions'
 import { texts } from './texts'
@@ -173,6 +174,7 @@ async function replace(m: MachineId, s: Session): Step {
   }
   addSession(added, m)
   moveDraft(`${m}/${s.id}`, `${m}/${added.id}`)
+  movePictures(`${m}/${s.id}`, `${m}/${added.id}`)
   await replaceSessionTab(m, s.id, added.id)
   if (mine !== generation) return ''
   const isShown = ui.dialog === 'projectPlugins' && ui.machine === m && ui.session === s.id

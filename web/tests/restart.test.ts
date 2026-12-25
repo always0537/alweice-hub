@@ -1,9 +1,10 @@
 // Restarting a conversation (PRD-54): what is asked of the core and when, whoever looks on.
 import { flushPromises } from '@vue/test-utils'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ItemsView, Session } from '../src/api'
 import { loadDraft } from '../src/draft'
 import { lockState } from '../src/lock'
+import { addPictures, pendingPictures } from '../src/pendingPictures'
 import { resetRestarts, restartBlock, restartSession, restartState } from '../src/restart'
 import { session } from '../src/session'
 import { sessionsOf } from '../src/sessions'
@@ -14,6 +15,7 @@ import {
   answer,
   calls,
   error,
+  FakeXhr,
   lastSocket,
   later,
   open,
@@ -295,6 +297,25 @@ describe('restarts an empty conversation', () => {
     expect(input().element.value).toBe('half a message')
     expect(loadDraft('local/S1')).toBeNull()
     expect(document.activeElement).toBe(input().element)
+  })
+
+  it('pictures added meanwhile go along, also one still being uploaded', async () => {
+    await shows(EMPTY, { items: [] })
+    vi.stubGlobal('XMLHttpRequest', FakeXhr)
+    const adding = later()
+    answer(NEW, adding.reply)
+    answer(DELETE, { status: 204 })
+    const done = restartSession('local', 'S1')
+    addPictures('local/S1', 'local', [new File(['x'], 'a.png', { type: 'image/png' })])
+    adding.give(ok(S2, 201))
+    await done
+    expect(pendingPictures('local/S1')).toEqual([])
+    expect(pendingPictures('local/S2').map((p) => p.name)).toEqual(['a.png'])
+    // It went on: made ready, or failed as jsdom cannot open it.
+    await vi.waitFor(() => {
+      const [p] = pendingPictures('local/S2')
+      expect(p!.state === 'failed' || p!.content !== null).toBe(true)
+    })
   })
 
   it('a new one cannot be opened: the old one runs on', async () => {
