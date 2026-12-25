@@ -231,6 +231,11 @@ const READ_ELSEWHERE: &[(&str, Reader)] = &[
     ("web/package.json", Reader::Crate("xtask")),
 ];
 
+/// Their tests run the built `alweice-hub` in a container (`hub_exe` in
+/// `crates/hub-ssh/src/testing.rs`). hub-cli depends on them, not they on it, so cargo does not
+/// show that a change to the executable affects them.
+const RUN_THE_EXECUTABLE: &[&str] = &["hub-core", "hub-ssh"];
+
 /// The tests that `changed` (paths relative to the repo root, with `/`) affects. `base_label` is
 /// what they were compared with; `exists` tells whether a path is still in the working folder.
 pub fn select(
@@ -312,6 +317,9 @@ pub fn select(
 
     let mut crates = workspace.with_dependents(&changed_crates);
     crates.extend(also_crates);
+    if crates.contains("hub-cli") {
+        crates.extend(RUN_THE_EXECUTABLE.iter().map(|name| name.to_string()));
+    }
     let has = |name: &str| crates.contains(name);
     let e2e = e2e || has("hub-cli");
     // The crates with `#[ignore]` tests that change real OS settings.
