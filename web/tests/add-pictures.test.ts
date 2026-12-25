@@ -265,6 +265,7 @@ describe('sending (V5)', () => {
     ['/compact', 0],
     ['/resume', 0],
     ['/resume', 1],
+    ['/plugins', 0],
   ])('%s does not go with pictures, and says why (%i to go back to)', async (command, count) => {
     await openS1()
     const cwd = encodeURIComponent(sessionOf('S1').cwd)
@@ -280,6 +281,7 @@ describe('sending (V5)', () => {
     await send()
     expect(find('send-error').text()).toBe('Remove the pictures to run a command.')
     expect(calls.filter((c) => c.method === 'POST' && /S1|import/.test(c.path))).toEqual([])
+    expect(wrapper.find('dialog').exists()).toBe(false)
     expect([typed(), tiles()]).toEqual([command, ['ready']])
     await find('remove-picture').trigger('click')
     await settle()

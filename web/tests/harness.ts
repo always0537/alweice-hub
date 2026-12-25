@@ -602,6 +602,17 @@ export const RESUME: CommandSpec = {
   runs: 'web',
 }
 
+/** The plugins command, which the web app runs; listed only where a test says so, as `RESUME`. */
+export const PLUGINS: CommandSpec = {
+  name: 'plugins',
+  args: '[search]',
+  description: "Choose this project's plugins",
+  label: 'Plugins',
+  noun: 'plugins',
+  cancellable: false,
+  runs: 'web',
+}
+
 // The real timers started during a test: a request's deadline (10 seconds or more, `api.ts`),
 // a reconnect. One left running would fire in a later test of the same file, once the file runs
 // that long (as on a busy machine), and change what that test sees: a request the test left

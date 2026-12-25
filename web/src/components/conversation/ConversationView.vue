@@ -23,8 +23,9 @@
 // above as the reader scrolls near the top (PRD-14). While a compaction runs the
 // Working line says "Compacting conversation…" (PRD-21). Text sent that starts with `/` and names one of
 // the Hub's commands (by the core's list, `commands.ts`) goes to the core as that command, unless the
-// web app runs it itself (`/resume`, which offers the earlier conversations, PRD-48), anything
-// else as a message; a queued command shows as the list says, with a button that cancels it.
+// web app runs it itself (`/resume`, which offers the earlier conversations, PRD-48, and `/plugins`,
+// which opens the plugins of the project, PRD-54), anything else as a message; a queued command
+// shows as the list says, with a button that cancels it.
 // A message sent while the agent works shows as queued until the agent reads it, then stays in the
 // turn running (PRD-49); Send now on any of them makes the agent read them all at once, where the
 // agent can. Why the agent refused one afterwards shows under the field, only in the
@@ -70,7 +71,7 @@ import {
   type MachineId,
   type QueuedPrompt,
 } from '../../api'
-import { parseCommand, parseWebCommand, useCommands } from '../../commands'
+import { parseCommand, parseWebCommand, PLUGINS, useCommands } from '../../commands'
 import {
   markShown,
   openConversation,
@@ -106,7 +107,7 @@ import { session } from '../../session'
 import { removeSessions, sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
 import { touchPrimary } from '../../touch'
-import { ui } from '../../ui'
+import { openProjectPlugins, ui } from '../../ui'
 import { partKey, useInCurrentPart } from '../../workspace/partContext'
 import type { PartId } from '../../workspace/tabs'
 import Icon from '../ui/Icon.vue'
@@ -398,11 +399,23 @@ function showRefusal(conversation: string, reason: string | undefined) {
   if (reason && conversation === shownKey.value) sendError.value = reason
 }
 
+/**
+ * Carries out a command the web app runs, which is never sent. The list of earlier conversations is
+ * open already while `/resume` is typed, and picking one there is what carries that out.
+ */
+function runHere(command: { name: string; args?: string }) {
+  if (command.name !== PLUGINS) return
+  sendError.value = ''
+  clearDraft(shownKey.value)
+  text.value = ''
+  openProjectPlugins(machine.value, id.value, command.args)
+}
+
 async function send() {
-  // One the web app runs is never sent: the list it opens is what carries it out.
   if (!canSend.value) return
   const added = [...pictures.value]
-  if (added.length === 0 && parseWebCommand(text.value, commands.value)) return
+  const here = parseWebCommand(text.value, commands.value)
+  if (added.length === 0 && here) return runHere(here)
   resumedNotice.value = null
   const sessionId = id.value
   const m = machine.value
@@ -421,7 +434,11 @@ async function send() {
       if (at === shownKey.value) sendError.value = texts.removePicturesFirst
       return
     }
-    if (parseWebCommand(typed, list)) return
+    if (parseWebCommand(typed, list)) {
+      // Another conversation may be shown by now: this one keeps it as its draft.
+      if (command && at === shownKey.value) runHere(command)
+      return
+    }
     // A message is sent as it was typed.
     if (command) {
       await sendCommand(sessionId, command, m)

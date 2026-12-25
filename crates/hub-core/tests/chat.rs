@@ -908,6 +908,15 @@ fn commands_are_listed() {
                 "cancellable": false,
                 "runs": "web",
             },
+            {
+                "name": "plugins",
+                "args": "[search]",
+                "description": "Choose this project's plugins",
+                "label": "Plugins",
+                "noun": "plugins",
+                "cancellable": false,
+                "runs": "web",
+            },
         ]})
     );
     let r = c.get("/api/commands");

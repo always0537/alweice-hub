@@ -13,11 +13,11 @@
 // (`SlashMenu`), while the caret is before the first space: the arrow keys select one, Enter or Tab
 // puts `/<name> ` in the field, Escape closes the list until the text changes. Nothing is selected
 // when it opens, so Enter does what it does without the list (sends, or a new line on a phone)
-// unless one was selected. A command the web app itself runs (`/resume`, PRD-48) is not sent: the
-// list of earlier conversations (`EarlierMenu`) is open while it is typed, never together with
-// `SlashMenu`. The view reads and filters it and says when it is open; here the first one is
-// selected whenever it changed, Enter opens the selected one, also on a phone, and Escape closes
-// it. Tab and Shift+Enter are the field's own. While the picked one is being opened the list stays
+// unless one was selected. The commands the web app itself runs are not sent, and `SlashMenu` is
+// closed while one is typed. `/plugins` (PRD-54) is carried out by the view once Enter is pressed;
+// for `/resume` (PRD-48) the list of earlier conversations (`EarlierMenu`) is open while it is typed.
+// The view reads and filters it and says when it is open; here the first one is selected whenever it
+// changed, Enter opens the selected one, also on a phone, and Escape closes it. Tab and Shift+Enter are the field's own. While the picked one is being opened the list stays
 // and the field cannot be typed in: it is emptied once that is done, and words typed meanwhile
 // would be lost.
 // Pictures (PRD-51) are pasted into the field or chosen with the button; the view keeps them and

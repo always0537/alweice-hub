@@ -97,7 +97,7 @@ export function openPlugins(m: MachineId = 'local'): void {
 
 /**
  * Opens the plugins of the project conversation `id` of machine `m` works in (PRD-54), searched
- * for `query`.
+ * for `query`. Once closed, the conversation has the focus.
  */
 export function openProjectPlugins(m: MachineId, id: string, query = ''): void {
   ui.drawer = false
@@ -106,6 +106,7 @@ export function openProjectPlugins(m: MachineId, id: string, query = ''): void {
   ui.machine = m
   ui.session = id
   ui.query = query
+  ui.inputFocus = `${m}/${id}`
 }
 
 /** Closes whichever dialog is open. */

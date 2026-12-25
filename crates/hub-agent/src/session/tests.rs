@@ -1652,6 +1652,18 @@ fn commands_list_resume_for_the_web_app() {
 }
 
 #[test]
+fn commands_list_plugins_for_the_web_app() {
+    let spec = command::find("plugins").unwrap();
+    assert_eq!(spec.args, "[search]");
+    assert_eq!(spec.description, "Choose this project's plugins");
+    assert_eq!(spec.label, "Plugins");
+    assert_eq!(spec.noun, "plugins");
+    assert!(!spec.cancellable);
+    assert!(!spec.exclusive);
+    assert!(matches!(spec.runs, Runs::Web));
+}
+
+#[test]
 fn every_hub_command_has_a_spec() {
     // One example of each variant; a new variant must be added here.
     let examples = [

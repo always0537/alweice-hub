@@ -539,6 +539,68 @@ describe('a restart that fails', () => {
   })
 })
 
+describe('where the focus goes', () => {
+  const input = () => wrapper.get<HTMLTextAreaElement>('[data-test=chat-input]')
+  const close = async () => {
+    await dialog().get(`button[aria-label=${texts.close}]`).trigger('click')
+    await settle()
+  }
+  /** Opened with the command, sent with `how`. */
+  async function openTyped(how: () => Promise<void>) {
+    answer(LIST, listed({ restart: true }))
+    await start()
+    await input().setValue('/plugins')
+    await how()
+    await settle()
+    expect(ui.dialog).toBe('projectPlugins')
+  }
+  const withSend = async () => {
+    const send = wrapper.get<HTMLButtonElement>('[data-test=send]')
+    send.element.focus()
+    await send.trigger('click')
+  }
+
+  it('to the field', async () => {
+    await openTyped(withSend)
+    await close()
+    expect(document.activeElement).toBe(input().element)
+  })
+
+  it('to the field, a new one once restarted', async () => {
+    await openTyped(() => input().trigger('keydown', { key: 'Enter' }))
+    const before = input().element
+    answer(END, { status: 202, body: {} })
+    answer(RESUME, { status: 200, body: S1 })
+    await pressRestart()
+    await sessionNow({ state: 'ended' })
+    await vi.waitFor(() => expect(input().element).not.toBe(before))
+    await close()
+    expect(document.activeElement).toBe(input().element)
+  })
+
+  it('to Resume conversation, once it has ended', async () => {
+    await openTyped(withSend)
+    await sessionNow({ state: 'ended' })
+    await close()
+    expect(document.activeElement).toBe(
+      wrapper.get(`button[aria-label="${texts.resumeConversation}"]`).element,
+    )
+  })
+
+  it('to the field, also after the Plugins dialog', async () => {
+    answer(LIST, listed({ plugins: [] }))
+    await start()
+    await input().setValue('/plugins')
+    await withSend()
+    await settle()
+    answer('GET /api/plugins', 'pending')
+    await press('open-plugins')
+    expect(ui.dialog).toBe('plugins')
+    await close()
+    expect(document.activeElement).toBe(input().element)
+  })
+})
+
 it('forgets the conversation and the search once closed', async () => {
   await openWith()
   ui.query = 'x'

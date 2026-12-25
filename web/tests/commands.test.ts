@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import { Unreachable, type CommandSpec } from '../src/api'
 import { parseCommand, parseWebCommand, resetCommands, useCommands } from '../src/commands'
-import { answer, calls, COMPACT, later, open, RESUME, state, useFakeCore, wrapper } from './harness'
+import { answer, calls, COMPACT, later, open, PLUGINS, RESUME, state, useFakeCore, wrapper } from './harness'
 
 useFakeCore()
 
@@ -111,6 +111,23 @@ describe('useCommands', () => {
     reply.give({ status: 200, body: { commands: [COMPACT] } })
     await read
     expect(commands.value).toBeNull()
+  })
+})
+
+describe('/plugins', () => {
+  // The Hub of another machine can be too old to list it.
+  it.each([
+    ['listed', [COMPACT, RESUME, PLUGINS]],
+    ['not listed', [COMPACT]],
+  ])('is always the web app\'s: %s', (_, list) => {
+    for (const parse of [parseCommand, parseWebCommand]) {
+      expect(parse('/plugins', list)).toEqual({ name: 'plugins' })
+      expect(parse('/plugins  jira \n', list)).toEqual({ name: 'plugins', args: 'jira' })
+      expect(parse('/pluginsx', list)).toBeNull()
+      expect(parse(' /plugins', list)).toBeNull()
+      // Not before the list is read: whether it is the web app's is not asked then.
+      expect(parse('/plugins', null)).toBeNull()
+    }
   })
 })
 
