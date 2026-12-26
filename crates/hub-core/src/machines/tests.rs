@@ -468,6 +468,8 @@ impl Updater for OneRelease {
         None
     }
 
+    fn check(&self) {}
+
     fn is_newer(&self, _: &str, _: &str) -> bool {
         false
     }
