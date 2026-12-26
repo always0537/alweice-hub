@@ -71,6 +71,8 @@ fn sign_in_paths() {
         ("agents/sign-ins", "agents/sign-ins"),
         ("agents/x/sign-in", "agents/x/sign-in"),
         ("agents/x/sign-in/code", "agents/x/sign-in/code"),
+        ("quotas/x/allow-extra", "quotas/x/allow-extra"),
+        ("quotas/x/allow-extra", "quotas/x/allow%2Dextra"),
         ("agents/x/sign-in", "agents/x/sign%2Din"),
         ("agents/sign-ins", "%61gents/sign-ins"),
         // One segment as sent, two once decoded.
@@ -86,6 +88,7 @@ fn sign_in_paths() {
         "agents/x/account",
         "agents/x/sign-in-other",
         "agents/sign-ins-other",
+        "quotas",
         "sessions/x/sign-in",
         "filesystem",
     ] {

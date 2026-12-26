@@ -1050,7 +1050,8 @@ fn put_window(windows: &mut Vec<QuotaWindow>, window: QuotaWindow) {
 /// everything else is the result's. A kept window replaces the result's window of the same id
 /// or goes at the end of its group; the groups the result lacks go first, each with only its
 /// kept windows (and `current`'s label and title). Only a turn tells whether extra usage is being
-/// used, so that stays too, and all of it when the result tells nothing.
+/// used, so that stays too, unless no window of the result is full: the plan can be used again
+/// early (a larger plan, a reset given). All of it stays when the result tells nothing.
 pub(crate) fn merge_query(
     current: Option<&Quota>,
     result: Quota,
@@ -1061,9 +1062,14 @@ pub(crate) fn merge_query(
         return result;
     };
     let mut merged = result;
+    let full = merged
+        .groups
+        .iter()
+        .flat_map(|group| &group.windows)
+        .any(|w| w.used_bp >= 10_000);
     merged.extra = match (merged.extra, current.extra) {
         (Some(read), Some(known)) => Some(ExtraUsage {
-            spending_until: known.spending_until,
+            spending_until: known.spending_until.filter(|_| full),
             ..read
         }),
         (read, known) => read.or(known),

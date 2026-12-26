@@ -2851,6 +2851,10 @@ fn rate_limit_event_tells_the_extra_usage() {
     let bare = json!({"type": "rate_limit_event",
                       "rate_limit_info": top_level("five_hour")});
     assert_eq!(super::stream::extra_of_rate_limit(&bare, &[]), None);
+    // Not used now: that does not tell whether there is any.
+    let mut unused = bare.clone();
+    unused["rate_limit_info"]["isUsingOverage"] = json!(false);
+    assert_eq!(super::stream::extra_of_rate_limit(&unused, &[]), None);
 }
 
 /// A turn recorded from Claude Code 2.1.345 (`turn_rate_limit.jsonl`, trimmed): its

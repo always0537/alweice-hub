@@ -388,8 +388,13 @@ fn work_stops_before_extra_usage_until_the_user_lets_it_go_on() {
     assert_eq!(r.status, 204, "{}", r.body);
     assert_eq!(entry(&c, &agent).unwrap().get("paused"), None);
     assert_eq!(try_prompt(&c, &idle, "plain").0, 202);
-    // The same window again stops nothing.
+    // The same window again stops nothing. The service takes the windows before it stops
+    // anything, so once their time is there the check soon after has been made too.
+    c.clock.advance(5);
     assert_eq!(try_prompt(&c, &idle, "fill").0, 202);
+    wait_until("the window again", || {
+        entry(&c, &agent).unwrap()["updatedAt"] == c.clock.now()
+    });
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(session_of(&c, &idle["id"])["state"], "running");
 }
@@ -414,6 +419,7 @@ fn an_account_without_extra_usage_goes_on() {
     wait_until("the quota", || {
         entry(&c, &agent).is_some_and(|e| e["quota"] != Value::Null)
     });
+    // Whatever stops it would follow at once.
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(session_of(&c, &session["id"])["state"], "running");
     assert_eq!(entry(&c, &agent).unwrap().get("paused"), None);

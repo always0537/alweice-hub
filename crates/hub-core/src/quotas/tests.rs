@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use hub_agent::quota::{MAIN_GROUP, Quota, QuotaGroup, QuotaWindow};
+use hub_agent::quota::{ExtraUsage, MAIN_GROUP, Quota, QuotaGroup, QuotaWindow};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
@@ -160,6 +160,49 @@ fn query_result_keeps_newer_turn_windows() {
     let current = quota(vec![group(MAIN_GROUP, vec![window("7d", 1900)])]);
     let merged = merge_query(Some(&current), result(), t0, &at(after));
     assert_eq!(merged, result());
+}
+
+#[test]
+fn what_is_known_of_extra_usage_is_merged() {
+    let extra = |available, spending_until| {
+        Some(ExtraUsage {
+            available,
+            spending_until,
+        })
+    };
+    let main = |used_bp, extra| Quota {
+        extra,
+        ..quota(vec![group(MAIN_GROUP, vec![window("5h", used_bp)])])
+    };
+
+    // A turn that tells replaces it, one that does not leaves it; it may bring no window.
+    let known = || Some(main(1000, extra(true, None)));
+    let five = [window("5h", 2000)];
+    assert_eq!(merge_turn(known(), &five, None).extra, extra(true, None));
+    let merged = merge_turn(known(), &[], extra(true, Some(9)));
+    assert_eq!(merged.extra, extra(true, Some(9)));
+    assert_eq!(shape(&merged), json!([["main", "5h=1000"]]));
+    assert!(
+        merge_turn(None, &[], extra(true, Some(9)))
+            .groups
+            .is_empty()
+    );
+
+    // A read does not tell whether it is being used: what a turn told stays while a window is
+    // full, and goes once none is.
+    let spending = main(10_000, extra(true, Some(9)));
+    let read = |used_bp, extra| {
+        merge_query(
+            Some(&spending),
+            main(used_bp, extra),
+            Instant::now(),
+            &HashMap::new(),
+        )
+        .extra
+    };
+    assert_eq!(read(10_000, extra(true, None)), extra(true, Some(9)));
+    assert_eq!(read(200, extra(true, None)), extra(true, None));
+    assert_eq!(read(200, None), extra(true, Some(9)));
 }
 
 #[test]

@@ -86,7 +86,7 @@ pub(super) fn quota_of_rate_limit(message: &Value) -> Option<Vec<QuotaWindow>> {
 
 /// What a `rate_limit_event` says of the account's extra usage (PRD-58): `isUsingOverage`,
 /// `overageEnabled` and `overageStatus` of its `rate_limit_info`, as Claude Code 2.1.345 sends
-/// them. `None` without any of them. `windows` are the event's.
+/// them. `None` when they do not tell whether there is any. `windows` are the event's.
 ///
 /// The Hub's own rule: the SDK's types have only the `overageStatus`, which it passes on.
 /// While extra usage is used, the plan can be used again once its full windows have reset. With
@@ -96,11 +96,10 @@ pub(super) fn extra_of_rate_limit(message: &Value, windows: &[QuotaWindow]) -> O
     let info = message.get("rate_limit_info")?.as_object()?;
     let flag = |name: &str| info.get(name).and_then(Value::as_bool);
     let status = info.get("overageStatus").and_then(Value::as_str);
-    let using = flag("isUsingOverage");
-    if using.is_none() && status.is_none() && flag("overageEnabled").is_none() {
+    let using = flag("isUsingOverage") == Some(true);
+    if !using && status.is_none() && flag("overageEnabled").is_none() {
         return None;
     }
-    let using = using == Some(true);
     let refused = status == Some("rejected") || flag("overageEnabled") == Some(false);
     let known = status.is_some() || flag("overageEnabled") == Some(true);
     let spending_until = using.then(|| {
