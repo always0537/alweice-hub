@@ -13,7 +13,7 @@
 // names and has its machines' labels on a line of their own. Under them, the account's e-mail when
 // the core reads one (asked once a page for every row of each machine connected and compatible;
 // none, no line). The logo comes from the kind of agent on its own machine; everything else from
-// the data only. Each window is one line, its name on the left and the percent used and the time
+// the data only. An agent held back before extra usage says so above its windows. Each window is one line, its name on the left and the percent used and the time
 // to its reset (counting down here) on the right, over a bar; the moment of the reset on hover.
 // Not read yet or not readable: a short word instead of the windows; a machine offline or
 // incompatible says so there, with no e-mail. Read before but failing now: the last numbers, the
@@ -44,6 +44,7 @@ import {
   type WindowView,
 } from '../../usage'
 import AgentLogo from '../ui/AgentLogo.vue'
+import ExtraUsageNotice from '../ui/ExtraUsageNotice.vue'
 import Icon from '../ui/Icon.vue'
 import { shownSession } from '../../workspace/tabs'
 
@@ -139,6 +140,7 @@ interface ShownLine {
 }
 interface ShownBlock {
   key: string
+  members: UsageBlock['members']
   /** The first member's machine and agent. */
   machine: MachineId
   agentId: string
@@ -189,6 +191,7 @@ function shownBlock(b: UsageBlock): ShownBlock {
   const q = b.quota
   const block: ShownBlock = {
     key: b.key,
+    members: b.members,
     machine: first.machine,
     agentId: first.agentId,
     kind: kindOf(first.agentId, first.machine),
@@ -308,6 +311,7 @@ const shown = computed(() => drawn.value.map(shownBlock))
         >
           {{ row.email }}
         </div>
+        <ExtraUsageNotice :agents="row.members" class="mb-1.5 text-[11.5px] text-rail-muted" />
         <template v-if="row.lines">
           <template v-for="line in row.lines" :key="line.key">
             <div

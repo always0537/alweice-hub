@@ -86,6 +86,12 @@ pub(super) enum Command {
     End {
         grace: Duration,
     },
+    /// Ends the session as [`Command::End`] does, but as something the user should see: it ends
+    /// with `reason` (PRD-58).
+    Stop {
+        reason: &'static str,
+        grace: Duration,
+    },
     /// Ends the session as [`Command::End`] does, but only when it was opened new (not resumed)
     /// and nothing was said in it; answers whether it did. One command, so no prompt can come between the check and the end.
     EndIfEmpty {
@@ -262,6 +268,8 @@ pub(super) struct Actor {
     usage: Option<Usage>,
     state: SessionState,
     ended_by: EndedBy,
+    /// Why the Hub ended it ([`Command::Stop`]).
+    stopped: Option<&'static str>,
     /// Commands waiting for the agent's answer.
     waits: Vec<Wait>,
     /// Asked to end: commands other than `Items` are refused.
@@ -324,6 +332,7 @@ impl Actor {
             usage: None,
             state: SessionState::Running,
             ended_by: EndedBy::Agent,
+            stopped: None,
             waits: Vec::new(),
             ending: false,
             kill_at: None,
@@ -557,10 +566,13 @@ impl Actor {
                 self.forward(&event);
             }
             // Handed to the quota service, not to the browsers (DESIGN-17 I1, I5).
-            SessionEvent::Quota { windows } => {
-                self.sessions
-                    .quotas()
-                    .observe(&self.agent_id, windows.clone(), self.started_at);
+            SessionEvent::Quota { windows, extra } => {
+                self.sessions.quotas().observe(
+                    &self.agent_id,
+                    windows.clone(),
+                    *extra,
+                    self.started_at,
+                );
             }
             // Kept and told through `session.state`, never forwarded as `session.background`
             // (DESIGN-19 I2).
@@ -724,6 +736,11 @@ impl Actor {
         }
         match command {
             Command::End { grace } => self.end(grace).await,
+            Command::Stop { reason, grace } => {
+                self.end(grace).await;
+                self.ended_by = EndedBy::Agent;
+                self.stopped = Some(reason);
+            }
             Command::EndIfEmpty { reply } => {
                 let empty = self.is_empty();
                 if empty {
@@ -1447,7 +1464,7 @@ impl Actor {
         self.waits.clear();
         self.commands.close();
         let exit_reason = match self.ended_by {
-            EndedBy::Agent => reason,
+            EndedBy::Agent => self.stopped.map(str::to_string).or(reason),
             EndedBy::User => None,
         };
         // The CLI ended by itself with a reason after it had started: a failure to see.

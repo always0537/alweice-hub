@@ -35,6 +35,21 @@ pub struct QuotaWindow {
 #[serde(rename_all = "camelCase")]
 pub struct Quota {
     pub groups: Vec<QuotaGroup>,
+    /// `None` when the agent does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<ExtraUsage>,
+}
+
+/// What an account may use beyond its plan, which costs money (PRD-58). JSON:
+/// `{"available":true,"spendingUntil":null}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtraUsage {
+    /// Work goes on, at a cost, once a window is full.
+    pub available: bool,
+    /// It is being used now: when the plan can be used again (unix seconds).
+    #[serde(default)]
+    pub spending_until: Option<i64>,
 }
 
 /// Windows that share a limit (for example a family of models). `label` is the short name shown
@@ -52,6 +67,9 @@ pub struct QuotaGroup {
 /// The id of the one group of a kind whose turns bring their own windows; the windows of a
 /// turn are merged into this group.
 pub const MAIN_GROUP: &str = "main";
+
+/// How the id of a window that limits only one model begins, in [`MAIN_GROUP`].
+pub const MODEL_WINDOW: &str = "model:";
 
 /// The most characters an error message has ([`mask`] cuts longer ones).
 pub const MESSAGE_CHARS: usize = 160;

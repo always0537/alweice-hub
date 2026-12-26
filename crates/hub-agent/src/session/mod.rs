@@ -10,7 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::AgentEnv;
-use crate::quota::QuotaWindow;
+use crate::quota::{ExtraUsage, QuotaWindow};
 
 pub mod command;
 mod fold;
@@ -201,10 +201,13 @@ pub enum SessionEvent {
     },
     /// The account's quota windows, as the agent reported them:
     /// `{"type":"quota","data":{"windows":[{"id":"5h","label":"5h","usedBp":1500,"resetsAt":1796979600}]}}`
-    /// (see [`QuotaWindow`]). Adds no item; `windows` is never empty. Only a live session sends
-    /// it, when the agent reports its account's quota during a turn.
+    /// (see [`QuotaWindow`]), with `extra` ([`ExtraUsage`]) when the agent tells. Adds no item;
+    /// `windows` is empty only when extra usage is being used. Only a live session sends it, when
+    /// the agent reports its account's quota during a turn.
     Quota {
         windows: Vec<QuotaWindow>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extra: Option<ExtraUsage>,
     },
     /// The work still running in the background, all of it, replacing the list sent before (an
     /// empty list: none): `{"type":"background","data":{"items":[…]}}` (see [`BackgroundItem`]).

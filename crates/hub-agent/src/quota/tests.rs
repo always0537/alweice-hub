@@ -7,6 +7,7 @@ use super::{MAIN_GROUP, MESSAGE_CHARS, Quota, QuotaGroup, QuotaWindow, mask};
 #[test]
 fn quota_serializes_as_designed() {
     let quota = Quota {
+        extra: None,
         groups: vec![QuotaGroup {
             id: MAIN_GROUP.to_string(),
             label: None,

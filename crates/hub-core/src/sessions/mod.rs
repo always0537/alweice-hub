@@ -295,6 +295,8 @@ pub enum SessionError {
     SendNowUnsupported,
     /// The agent cannot be made to read while it compacts.
     Compacting,
+    /// The agent's work is held back so that it does not spend extra usage (PRD-58).
+    QuotaPaused,
     /// Logged, never shown to the user.
     Internal(String),
 }
@@ -332,6 +334,7 @@ impl SessionError {
             SessionError::TaskNotStoppable => "TASK_NOT_STOPPABLE",
             SessionError::SendNowUnsupported => "SEND_NOW_UNSUPPORTED",
             SessionError::Compacting => "COMPACTING",
+            SessionError::QuotaPaused => "QUOTA_PAUSED",
             SessionError::Internal(_) => "INTERNAL",
         }
     }
@@ -354,6 +357,7 @@ impl SessionError {
             | SessionError::TaskNotStoppable
             | SessionError::SendNowUnsupported
             | SessionError::Compacting
+            | SessionError::QuotaPaused
             | SessionError::PictureGone => StatusCode::CONFLICT,
             SessionError::CwdNotAbsolute(_)
             | SessionError::CwdNotFound(_)
@@ -418,6 +422,9 @@ impl fmt::Display for SessionError {
                 f.write_str("This agent can't read messages at once.")
             }
             SessionError::Compacting => f.write_str("The conversation is being compacted."),
+            SessionError::QuotaPaused => f.write_str(
+                "This agent's plan is almost used up, and going on may cost extra. To go on anyway, choose Use extra usage in the Usage panel.",
+            ),
             SessionError::ListFailed(reason)
             | SessionError::AgentStartFailed(reason)
             | SessionError::AgentRejected(reason)

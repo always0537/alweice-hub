@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use crate::quota::QuotaWindow;
+use crate::quota::{ExtraUsage, QuotaWindow};
 
 /// The windows Hub shows, by their length in minutes, in the order they are returned.
 const WINDOWS: [(u64, &str); 2] = [(300, "5h"), (10080, "7d")];
@@ -27,6 +27,17 @@ pub(super) fn windows(value: &Value) -> Vec<QuotaWindow> {
                 .and_then(|w| window(w, label))
         })
         .collect()
+}
+
+/// Whether the account has credits to go on with once a window is full (PRD-58), from the same
+/// value as [`windows`]; `None` when it does not say. Codex does not say when it uses them.
+pub(super) fn extra(value: &Value) -> Option<ExtraUsage> {
+    let credits = value.get("rateLimits")?.get("credits")?.as_object()?;
+    let flag = |name: &str| credits.get(name).and_then(Value::as_bool);
+    Some(ExtraUsage {
+        available: flag("hasCredits")? || flag("unlimited") == Some(true),
+        spending_until: None,
+    })
 }
 
 /// One window; `None` when its `usedPercent` is not a number at least 0.

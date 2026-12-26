@@ -7,7 +7,7 @@ use super::unread::{STOPPED_TO_READ, StepStop};
 use super::{ClaudeLive, background};
 use crate::adapters::claude::tool_details::{tool_call_event, tool_result_event};
 use crate::adapters::claude::transcript::py_strip;
-use crate::quota::QuotaWindow;
+use crate::quota::{ExtraUsage, QuotaWindow};
 use crate::session::{SessionEvent, Trigger, TurnEnd};
 
 /// The context a turn ended with, `(used, size)`, from its `result`: `used` is the sum of
@@ -82,6 +82,43 @@ pub(super) fn quota_of_rate_limit(message: &Value) -> Option<Vec<QuotaWindow>> {
         windows.push(quota_window(id, info)?);
     }
     Some(windows)
+}
+
+/// What a `rate_limit_event` says of the account's extra usage (PRD-58): `isUsingOverage`,
+/// `overageEnabled` and `overageStatus` of its `rate_limit_info`, as Claude Code 2.1.345 sends
+/// them. `None` without any of them. `windows` are the event's.
+///
+/// The Hub's own rule: the SDK's types have only the `overageStatus`, which it passes on.
+/// While extra usage is used, the plan can be used again once its full windows have reset. With
+/// none full, a model's own limit is, whose reset is the top-level `resetsAt` (not when that is
+/// the extra usage's own, the end of its month).
+pub(super) fn extra_of_rate_limit(message: &Value, windows: &[QuotaWindow]) -> Option<ExtraUsage> {
+    let info = message.get("rate_limit_info")?.as_object()?;
+    let flag = |name: &str| info.get(name).and_then(Value::as_bool);
+    let status = info.get("overageStatus").and_then(Value::as_str);
+    let using = flag("isUsingOverage");
+    if using.is_none() && status.is_none() && flag("overageEnabled").is_none() {
+        return None;
+    }
+    let using = using == Some(true);
+    let refused = status == Some("rejected") || flag("overageEnabled") == Some(false);
+    let known = status.is_some() || flag("overageEnabled") == Some(true);
+    let spending_until = using.then(|| {
+        let full = windows.iter().filter(|w| w.used_bp >= 10_000);
+        let own = info.get("rateLimitType").and_then(Value::as_str) == Some("overage");
+        full.filter_map(|w| w.resets_at)
+            .max()
+            .or_else(|| {
+                info.get("resetsAt")
+                    .and_then(Value::as_i64)
+                    .filter(|_| !own)
+            })
+            .or_else(|| windows.iter().filter_map(|w| w.resets_at).min())
+    });
+    Some(ExtraUsage {
+        available: using || (known && !refused),
+        spending_until: spending_until.flatten(),
+    })
 }
 
 /// One window from its `utilization` and `resetsAt` (see [`quota_of_rate_limit`]).
@@ -267,8 +304,12 @@ impl ClaudeLive {
             "system" => self.take_system(message),
             // A sub-agent's too: the quota is the account's, whoever's turn it is.
             "rate_limit_event" => {
-                if let Some(windows) = quota_of_rate_limit(message) {
-                    self.queue.push_back(SessionEvent::Quota { windows });
+                let windows = quota_of_rate_limit(message);
+                let extra = extra_of_rate_limit(message, windows.as_deref().unwrap_or_default());
+                let spending = extra.is_some_and(|e| e.spending_until.is_some());
+                if windows.is_some() || spending {
+                    let windows = windows.unwrap_or_default();
+                    self.queue.push_back(SessionEvent::Quota { windows, extra });
                 }
             }
             "result" => {

@@ -101,7 +101,10 @@ fn is_browser_only(rest: &str) -> bool {
         || under(rest, "plugins")
         || matches!(
             rest.split('/').collect::<Vec<_>>().as_slice(),
-            ["agents", "sign-ins"] | ["agents", _, "sign-in"] | ["agents", _, "sign-in", "code"]
+            ["agents", "sign-ins"]
+                | ["agents", _, "sign-in"]
+                | ["agents", _, "sign-in", "code"]
+                | ["quotas", _, "allow-extra"]
         )
 }
 

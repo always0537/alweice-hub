@@ -16,7 +16,8 @@ use serde_json::{Map, Value};
 use super::{CREDENTIALS_FILE, Claude};
 use crate::adapters::rfc3339;
 use crate::quota::{
-    BoxFuture, MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow, mask,
+    BoxFuture, ExtraUsage, MAIN_GROUP, MODEL_WINDOW, Quota, QuotaError, QuotaGroup, QuotaReader,
+    QuotaWindow, mask,
 };
 use crate::{AgentEnv, dir_path};
 
@@ -233,7 +234,7 @@ fn parse_usage(body: &str) -> Result<Quota, QuotaError> {
                 let used = share(limit, "percent_precise", "percent").ok_or_else(unexpected)?;
                 let resets_at = resets_at(limit).ok_or_else(unexpected)?;
                 windows.push(window(
-                    format!("model:{name}"),
+                    format!("{MODEL_WINDOW}{name}"),
                     name.to_string(),
                     used,
                     resets_at,
@@ -242,16 +243,32 @@ fn parse_usage(body: &str) -> Result<Quota, QuotaError> {
         }
         Some(_) => return Err(unexpected()),
     }
+    let extra = extra_usage(usage);
     if windows.is_empty() {
-        return Ok(Quota { groups: Vec::new() });
+        return Ok(Quota {
+            groups: Vec::new(),
+            extra,
+        });
     }
     Ok(Quota {
+        extra,
         groups: vec![QuotaGroup {
             id: MAIN_GROUP.to_string(),
             label: None,
             title: None,
             windows,
         }],
+    })
+}
+
+/// `extra_usage` of a usage response (PRD-58): there to be used when it `is_enabled` and its own
+/// limit is not reached. `None` when it is missing or says nothing of that.
+fn extra_usage(usage: &Map<String, Value>) -> Option<ExtraUsage> {
+    let extra = usage.get("extra_usage")?.as_object()?;
+    let flag = |name: &str| extra.get(name).and_then(Value::as_bool);
+    Some(ExtraUsage {
+        available: flag("is_enabled")? && flag("spend_limit_reached") != Some(true),
+        spending_until: None,
     })
 }
 

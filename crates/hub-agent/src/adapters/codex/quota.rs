@@ -107,6 +107,7 @@ fn to_quota(result: &Value) -> Result<Quota, QuotaError> {
             title: None,
             windows,
         }],
+        extra: limits::extra(result),
     })
 }
 

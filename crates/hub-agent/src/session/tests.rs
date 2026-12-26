@@ -1461,6 +1461,7 @@ fn quota_event() -> SessionEvent {
                 resets_at: None,
             },
         ],
+        extra: None,
     }
 }
 

@@ -2814,6 +2814,45 @@ fn rate_limit_event_maps_to_windows() {
     }
 }
 
+#[test]
+fn rate_limit_event_tells_the_extra_usage() {
+    let line: Value = serde_json::from_str(RATE_LIMIT_LINE).unwrap();
+    let extra = |change: Value| {
+        let mut line = line.clone();
+        let info = line["rate_limit_info"].as_object_mut().unwrap();
+        for (key, value) in change.as_object().unwrap() {
+            info.insert(key.clone(), value.clone());
+        }
+        let windows = super::stream::quota_of_rate_limit(&line).unwrap_or_default();
+        super::stream::extra_of_rate_limit(&line, &windows).map(|e| (e.available, e.spending_until))
+    };
+    assert_eq!(extra(json!({})), Some((true, None)));
+    assert_eq!(extra(json!({"overageEnabled": false})), Some((false, None)));
+    assert_eq!(
+        extra(json!({"overageStatus": "rejected"})),
+        Some((false, None))
+    );
+    // Used: until the full windows have reset.
+    let full = json!({"five_hour": {"utilization": 1.0, "resetsAt": 1796979600},
+                      "seven_day": {"utilization": 0.5, "resetsAt": 1797109200}});
+    assert_eq!(
+        extra(json!({"isUsingOverage": true, "unifiedWindows": full})),
+        Some((true, Some(1796979600)))
+    );
+    // None full: a model's own limit, whose reset is the top level's.
+    let model = json!({"isUsingOverage": true, "rateLimitType": "seven_day_opus",
+                       "resetsAt": 1797000000});
+    assert_eq!(extra(model), Some((true, Some(1797000000))));
+    // The extra usage's own reset is not the plan's.
+    let own = json!({"isUsingOverage": true, "rateLimitType": "overage",
+                     "resetsAt": 1798761600});
+    assert_eq!(extra(own), Some((true, Some(1796979600))));
+
+    let bare = json!({"type": "rate_limit_event",
+                      "rate_limit_info": top_level("five_hour")});
+    assert_eq!(super::stream::extra_of_rate_limit(&bare, &[]), None);
+}
+
 /// A turn recorded from Claude Code 2.1.345 (`turn_rate_limit.jsonl`, trimmed): its
 /// `rate_limit_event` is one `Quota` before the turn ends.
 #[tokio::test]
@@ -2840,6 +2879,10 @@ async fn live_turn_reports_quota() {
                 window("5h", 2400, Some(1796979600)),
                 window("7d", 8700, Some(1797109200)),
             ],
+            extra: Some(crate::quota::ExtraUsage {
+                available: true,
+                spending_until: None,
+            }),
         }
     );
     assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));

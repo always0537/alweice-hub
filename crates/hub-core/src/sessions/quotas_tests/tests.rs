@@ -259,6 +259,7 @@ fn window(id: &str, used_bp: u64) -> QuotaWindow {
 /// `main: [5h=1000, 7d=2000, model:Fable=0]`.
 fn read_quota() -> Quota {
     Quota {
+        extra: None,
         groups: vec![QuotaGroup {
             id: MAIN_GROUP.to_string(),
             label: None,

@@ -111,6 +111,7 @@ import { touchPrimary } from '../../touch'
 import { openProjectPlugins, ui } from '../../ui'
 import { partKey, useInCurrentPart } from '../../workspace/partContext'
 import type { PartId } from '../../workspace/tabs'
+import ExtraUsageNotice from '../ui/ExtraUsageNotice.vue'
 import Icon from '../ui/Icon.vue'
 import BackgroundDock from './BackgroundDock.vue'
 import ChangedFiles from './ChangedFiles.vue'
@@ -1338,6 +1339,10 @@ const notice = 'self-center text-center text-[13px] text-faint'
         {{ readOnlyText }}
       </p>
       <template v-else>
+        <ExtraUsageNotice
+          :agents="[{ machine, agentId: current.agentId }]"
+          class="mb-2 rounded-xl border border-line bg-surface px-4 py-2.5 text-[13px] text-fg-2"
+        />
         <!-- A new one for another session, so it starts closed there. -->
         <BackgroundDock
           v-if="view !== null && live"

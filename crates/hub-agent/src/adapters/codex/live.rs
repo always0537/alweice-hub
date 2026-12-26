@@ -810,7 +810,8 @@ impl CodexLive {
         if method == "account/rateLimits/updated" {
             let windows = limits::windows(params);
             if !windows.is_empty() {
-                self.queue.push_back(SessionEvent::Quota { windows });
+                let extra = limits::extra(params);
+                self.queue.push_back(SessionEvent::Quota { windows, extra });
             }
         }
     }

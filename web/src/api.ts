@@ -935,6 +935,9 @@ export interface AgentQuota {
   /** Unix seconds of the last read that worked. */
   updatedAt: number | null
   error: QuotaError | null
+  /** Its work is held back so that it does not spend extra usage (PRD-58): until when (unix
+   *  seconds), and whether it had begun to. */
+  paused?: { until: number; spending: boolean }
 }
 
 export interface QuotaList {
@@ -946,6 +949,12 @@ export interface QuotaList {
 export async function getQuotas(m: MachineId = 'local'): Promise<QuotaList> {
   const res = await request('GET', '/api/quotas', undefined, TIMEOUT_MS, { machine: m })
   return (await res.json()) as QuotaList
+}
+
+/** Lets the agent spend extra usage until the reset its work is held back for. */
+export async function allowExtraUsage(agentId: string, m: MachineId = 'local'): Promise<void> {
+  const path = `/api/quotas/${encodeURIComponent(agentId)}/allow-extra`
+  await request('POST', path, {}, TIMEOUT_MS, { machine: m })
 }
 
 /** A session found in an agent's own history for a folder. */

@@ -27,7 +27,10 @@ fn group(id: &str, windows: Vec<QuotaWindow>) -> QuotaGroup {
 }
 
 fn quota(groups: Vec<QuotaGroup>) -> Quota {
-    Quota { groups }
+    Quota {
+        groups,
+        extra: None,
+    }
 }
 
 /// The ids and shares of each group: `[["main", "5h=1500", …], …]`.
@@ -50,7 +53,7 @@ fn shape(quota: &Quota) -> Value {
 #[test]
 fn turn_windows_merge() {
     // No quota yet: the main group alone.
-    let merged = merge_turn(None, &[window("5h", 1500)]);
+    let merged = merge_turn(None, &[window("5h", 1500)], None);
     assert_eq!(
         serde_json::to_value(&merged).unwrap(),
         json!({"groups": [{"id": "main", "label": null, "title": null, "windows": [
@@ -67,7 +70,7 @@ fn turn_windows_merge() {
             window("model:Fable", 300),
         ],
     )]);
-    let merged = merge_turn(Some(current), &[window("5h", 2400)]);
+    let merged = merge_turn(Some(current), &[window("5h", 2400)], None);
     assert_eq!(
         shape(&merged),
         json!([["main", "5h=2400", "7d=8600", "model:Fable=300"]])
@@ -78,17 +81,17 @@ fn turn_windows_merge() {
         MAIN_GROUP,
         vec![window("5h", 1500), window("7d", 8600)],
     )]);
-    let merged = merge_turn(Some(current), &[window("7d", 9000)]);
+    let merged = merge_turn(Some(current), &[window("7d", 9000)], None);
     assert_eq!(shape(&merged), json!([["main", "5h=1500", "7d=9000"]]));
 
     // A window the group lacks goes at its end.
     let current = quota(vec![group(MAIN_GROUP, vec![window("7d", 8600)])]);
-    let merged = merge_turn(Some(current), &[window("5h", 100)]);
+    let merged = merge_turn(Some(current), &[window("5h", 100)], None);
     assert_eq!(shape(&merged), json!([["main", "7d=8600", "5h=100"]]));
 
     // No main group: one goes first.
     let current = quota(vec![group("x", vec![window("5h", 10)])]);
-    let merged = merge_turn(Some(current), &[window("7d", 8600)]);
+    let merged = merge_turn(Some(current), &[window("7d", 8600)], None);
     assert_eq!(shape(&merged), json!([["main", "7d=8600"], ["x", "5h=10"]]));
     assert_eq!(merged.groups[0].label, None);
     assert_eq!(merged.groups[1].label.as_deref(), Some("x label"));

@@ -67,6 +67,7 @@ fn third_party(windows: Vec<QuotaWindow>) -> QuotaGroup {
 /// The quota the fixture holds.
 fn recorded_quota() -> Quota {
     Quota {
+        extra: None,
         groups: vec![
             gemini(vec![
                 w("5h", 30, Some(1796966039)),
@@ -224,6 +225,7 @@ fn usage_output_rules() {
     assert_eq!(
         parse_usage(&line),
         Ok(Quota {
+            extra: None,
             groups: vec![gemini(vec![w("7d", 514, Some(1797382941))])]
         })
     );
@@ -234,7 +236,13 @@ fn usage_output_rules() {
             bucket(v, g, b)["disabled"] = json!(true);
         }
     });
-    assert_eq!(parse_usage(&line), Ok(Quota { groups: Vec::new() }));
+    assert_eq!(
+        parse_usage(&line),
+        Ok(Quota {
+            extra: None,
+            groups: Vec::new()
+        })
+    );
 
     // Windows other than 5h and weekly go; an epoch reset time is none.
     let line = fixture_with(|v| {
@@ -244,6 +252,7 @@ fn usage_output_rules() {
     assert_eq!(
         parse_usage(&line),
         Ok(Quota {
+            extra: None,
             groups: vec![
                 gemini(vec![w("7d", 514, None)]),
                 third_party(vec![w("5h", 0, None), w("7d", 0, None)]),
@@ -268,6 +277,7 @@ fn usage_output_rules() {
         assert_eq!(
             parse_usage(&line),
             Ok(Quota {
+                extra: None,
                 groups: vec![third_party(vec![w("5h", used, None), w("7d", 0, None)])]
             }),
             "{remaining}"
@@ -290,6 +300,7 @@ fn usage_output_rules() {
     assert_eq!(
         parse_usage(&line),
         Ok(Quota {
+            extra: None,
             groups: vec![QuotaGroup {
                 id: "other".to_string(),
                 label: Some("Other Models".to_string()),
@@ -578,6 +589,7 @@ fn classification_order() {
 #[test]
 fn buckets_and_groups_missing_fields_are_dropped() {
     let without_gemini_7d = Ok(Quota {
+        extra: None,
         groups: vec![
             gemini(vec![w("5h", 30, Some(1796966039))]),
             third_party(vec![w("5h", 0, None), w("7d", 0, None)]),
@@ -605,6 +617,7 @@ fn buckets_and_groups_missing_fields_are_dropped() {
     }
 
     let gemini_only = Ok(Quota {
+        extra: None,
         groups: vec![gemini(vec![
             w("5h", 30, Some(1796966039)),
             w("7d", 514, Some(1797382941)),

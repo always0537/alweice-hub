@@ -12,6 +12,12 @@
 //! connected and none of the agent's turns runs (not before the time a `retry_after` asked
 //! for). Only a browser's event socket counts (`AppState::browsers`), not the CLI's.
 //!
+//! An agent about to spend its account's extra usage is held back ([`pause`], PRD-58): its working
+//! sessions are stopped and new work is refused, until the plan resets or the user lets it go on
+//! ([`Quotas::allow_extra`], forgotten when the core stops). So while an agent whose account has
+//! extra usage works, its quota is also read every [`BUSY_EVERY`], browser or not: a turn may
+//! bring none for a long time.
+//!
 //! A read looks at the agent's status first (PRD-17 decision 16): a folder that is gone or an
 //! account not signed in is not read, nor an agent whose CLI is missing when reading needs it.
 //! Once reading says an agent with a sign-in file ([`QuotaReader::sign_in_file`]) is not signed
@@ -28,7 +34,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, SystemTime};
 
 use hub_agent::quota::{
-    BoxFuture, MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow,
+    BoxFuture, ExtraUsage, MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow,
 };
 use hub_agent::{AgentEnv, AgentKind, Status, adapters, dir_path};
 use serde::Serialize;
@@ -36,11 +42,13 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{AbortHandle, JoinError, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior};
 
+use self::pause::{Pause, pause_at};
 use crate::clock::Clock;
 use crate::log::Log;
 use crate::sessions::Sessions;
 
 pub(crate) mod api;
+pub(crate) mod pause;
 #[cfg(feature = "test-hooks")]
 pub(crate) mod script;
 
@@ -55,6 +63,9 @@ pub struct AgentQuotaView {
     pub quota: Option<Quota>,
     pub updated_at: Option<i64>,
     pub error: Option<QuotaErrorView>,
+    /// Why the agent's work is held back; left out while it is not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused: Option<Pause>,
 }
 
 /// JSON: `{"kind":"not_signed_in","hint":"…"}`, `{"kind":"stale"}`, `{"kind":"unavailable","message":"…"}`.
@@ -75,6 +86,7 @@ pub(crate) enum Trigger {
     Start,
     New,
     SignIn,
+    Busy,
 }
 
 impl Trigger {
@@ -87,6 +99,7 @@ impl Trigger {
             Trigger::Start => "start",
             Trigger::New => "new",
             Trigger::SignIn => "sign_in",
+            Trigger::Busy => "busy",
         }
     }
 }
@@ -98,6 +111,9 @@ pub(crate) type ReadOverride =
 
 /// How long an agent idles before its quota is read again (PRD-17 decision 15).
 pub(crate) const IDLE_EVERY: Duration = Duration::from_secs(15 * 60);
+
+/// How long an agent that may spend extra usage works before its quota is read again (PRD-58).
+pub(crate) const BUSY_EVERY: Duration = Duration::from_secs(2 * 60);
 
 /// The start of one read, noted for a test (`TestHooks::quota_starts`; test builds only).
 #[cfg(feature = "test-hooks")]
@@ -146,6 +162,7 @@ enum Message {
     Observe {
         agent_id: String,
         windows: Vec<QuotaWindow>,
+        extra: Option<ExtraUsage>,
         started: Instant,
     },
     /// A turn of one of the agent's sessions ended (or its CLI ended during one).
@@ -177,6 +194,15 @@ struct Entry {
     /// `Some` while reading waits for the sign-in file to change: the time it was last changed
     /// when reading said the account is not signed in (`None` when there was no file).
     hold: Option<Option<SystemTime>>,
+    /// Up to which reset the user let the agent spend extra usage.
+    allowed_until: Option<i64>,
+}
+
+impl Entry {
+    fn update_pause(&mut self, now: i64) {
+        let quota = self.view.quota.as_ref();
+        self.view.paused = quota.and_then(|quota| pause_at(quota, self.allowed_until, now));
+    }
 }
 
 /// What the service holds, behind its lock.
@@ -267,14 +293,72 @@ impl Quotas {
         let _ = self.sender.send(message);
     }
 
-    /// A turn of one of the agent's sessions brought these windows (I1); `started` is a moment
-    /// before that session's CLI was started.
-    pub(crate) fn observe(&self, agent_id: &str, windows: Vec<QuotaWindow>, started: Instant) {
+    /// A turn of one of the agent's sessions brought these windows (I1) and what it said of extra
+    /// usage; `started` is a moment before that session's CLI was started.
+    pub(crate) fn observe(
+        &self,
+        agent_id: &str,
+        windows: Vec<QuotaWindow>,
+        extra: Option<ExtraUsage>,
+        started: Instant,
+    ) {
         self.send(Message::Observe {
             agent_id: agent_id.to_string(),
             windows,
+            extra,
             started,
         });
+    }
+
+    /// Why the agent's work is held back now, if it is.
+    pub(crate) fn paused(&self, agent_id: &str) -> Option<Pause> {
+        let state = self.lock();
+        let paused = state.entries.get(agent_id)?.view.paused;
+        // The next tick takes it off once its time has come.
+        paused.filter(|pause| pause.until > self.clock.now())
+    }
+
+    /// Lets the agent spend extra usage until the reset its work is held back for; `false` when
+    /// it is not held back.
+    pub(crate) fn allow_extra(&self, sessions: &Sessions, agent_id: &str) -> bool {
+        let mut state = self.lock();
+        let Some(entry) = state.entries.get_mut(agent_id) else {
+            return false;
+        };
+        let Some(pause) = entry.view.paused else {
+            return false;
+        };
+        entry.allowed_until = Some(pause.until);
+        entry.update_pause(self.clock.now());
+        publish(sessions, &entry.view);
+        true
+    }
+
+    /// Takes off the pauses whose time has come, and stops the work of every agent held back:
+    /// also work that began since, such as a turn the agent started by itself.
+    fn enforce(&self, sessions: &Sessions) {
+        let now = self.clock.now();
+        let mut paused = Vec::new();
+        for (id, entry) in &mut self.lock().entries {
+            let before = entry.view.paused;
+            entry.update_pause(now);
+            if entry.view.paused != before {
+                publish(sessions, &entry.view);
+            }
+            if let Some(pause) = entry.view.paused {
+                paused.push((id.clone(), pause));
+            }
+        }
+        // Without the service's lock: it takes the sessions' own.
+        for (id, pause) in paused {
+            let stopped = sessions.stop_work(&id, stop_reason(pause));
+            if stopped > 0 {
+                self.log.info(&format!(
+                    "Stopped {stopped} sessions of agent {id}: {}",
+                    stop_reason(pause)
+                ));
+            }
+        }
     }
 
     /// The agent was just signed in anew: its quota is another account's from now on.
@@ -354,8 +438,9 @@ impl Quotas {
             Message::Observe {
                 agent_id,
                 windows,
+                extra,
                 started,
-            } => self.take_windows(sessions, &agent_id, &windows, started),
+            } => self.take_windows(sessions, &agent_id, &windows, extra, started),
             Message::TurnEnded { agent_id } => self.note_turn_end(&agent_id, reads),
             Message::Read { agent_id, trigger } => self.start_read(&agent_id, trigger, reads),
             Message::AccountChanged { agent_id, at } => {
@@ -385,6 +470,8 @@ impl Quotas {
             entry.view.quota = None;
             entry.view.updated_at = None;
             entry.view.error = None;
+            entry.view.paused = None;
+            entry.allowed_until = None;
             publish(sessions, &entry.view);
         }
         self.start_read(agent_id, Trigger::SignIn, reads);
@@ -409,6 +496,30 @@ impl Quotas {
             // Asked without the service's lock: it takes the sessions' own.
             if !sessions.turn_running(&id) {
                 self.start_read(&id, Trigger::Idle, reads);
+            }
+        }
+    }
+
+    /// Reads the quota of every agent that works and may spend extra usage, `every` after the
+    /// last time it was read or a turn brought it.
+    fn read_busy(&self, sessions: &Sessions, every: Duration, reads: &mut Reads) {
+        let now = Instant::now();
+        let due: Vec<String> = self
+            .lock()
+            .entries
+            .iter()
+            .filter(|(_, e)| {
+                let quota = e.view.quota.as_ref();
+                e.reading.is_none()
+                    && quota.is_some_and(|q| q.extra.is_some_and(|x| x.available))
+                    && e.retry_until.is_none_or(|until| until <= now)
+                    && e.last_at.is_none_or(|at| now.duration_since(at) >= every)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            if sessions.working(&id) {
+                self.start_read(&id, Trigger::Busy, reads);
             }
         }
     }
@@ -454,6 +565,7 @@ impl Quotas {
                     quota: None,
                     updated_at: None,
                     error: None,
+                    paused: None,
                 },
                 kind,
                 reader,
@@ -464,6 +576,7 @@ impl Quotas {
                 reading: None,
                 again: None,
                 hold: None,
+                allowed_until: None,
             };
             new.push(agent.id.clone());
             state.entries.insert(agent.id, entry);
@@ -478,9 +591,10 @@ impl Quotas {
         sessions: &Sessions,
         agent_id: &str,
         windows: &[QuotaWindow],
+        extra: Option<ExtraUsage>,
         started: Instant,
     ) {
-        if windows.is_empty() {
+        if windows.is_empty() && extra.is_none() {
             return;
         }
         let mut state = self.lock();
@@ -496,7 +610,7 @@ impl Quotas {
         };
         let before = entry.view.clone();
         let now = Instant::now();
-        entry.view.quota = Some(merge_turn(entry.view.quota.take(), windows));
+        entry.view.quota = Some(merge_turn(entry.view.quota.take(), windows, extra));
         for window in windows {
             entry
                 .turn_windows
@@ -505,6 +619,7 @@ impl Quotas {
         entry.last_at = Some(now);
         entry.view.updated_at = Some(self.clock.now());
         entry.view.error = None;
+        entry.update_pause(self.clock.now());
         if entry.view != before {
             publish(sessions, &entry.view);
         }
@@ -650,6 +765,7 @@ impl Quotas {
                 entry.view.quota = Some(merged);
                 entry.view.updated_at = Some(self.clock.now());
                 entry.view.error = None;
+                entry.update_pause(self.clock.now());
                 "ok".to_string()
             }
             Err(QuotaError::NotSignedIn) => {
@@ -705,6 +821,15 @@ impl Quotas {
         entry
             .kind
             .hint(Status::NotSignedIn, &dir, entry.dir.is_none())
+    }
+}
+
+/// What a session stopped for `pause` ended with.
+fn stop_reason(pause: Pause) -> &'static str {
+    if pause.spending {
+        "stopped, as it began to use extra usage"
+    } else {
+        "stopped before it uses extra usage"
     }
 }
 
@@ -830,7 +955,9 @@ async fn run(
                 message = receiver.recv() => {
                     let Some(message) = message else { return };
                     let Some(sessions) = weak.upgrade() else { return };
-                    sessions.quotas().handle(&sessions, message, &mut reads, seen).await;
+                    let quotas = sessions.quotas();
+                    quotas.handle(&sessions, message, &mut reads, seen).await;
+                    quotas.enforce(&sessions);
                 }
                 changed = browsers.changed() => {
                     // The count is gone only when the core stops.
@@ -845,15 +972,20 @@ async fn run(
                     seen = now;
                 }
                 _ = tick.tick() => {
+                    let Some(sessions) = weak.upgrade() else { return };
+                    let quotas = sessions.quotas();
+                    quotas.enforce(&sessions);
+                    quotas.read_busy(&sessions, BUSY_EVERY.min(idle), &mut reads);
                     // Idle reads only while someone looks.
                     if seen > 0 {
-                        let Some(sessions) = weak.upgrade() else { return };
-                        sessions.quotas().read_idle(&sessions, idle, &mut reads);
+                        quotas.read_idle(&sessions, idle, &mut reads);
                     }
                 }
                 Some(done) = reads.tasks.join_next_with_id() => {
                     let Some(sessions) = weak.upgrade() else { return };
-                    sessions.quotas().finish_read(&sessions, done, &mut reads);
+                    let quotas = sessions.quotas();
+                    quotas.finish_read(&sessions, done, &mut reads);
+                    quotas.enforce(&sessions);
                 }
             }
         }
@@ -868,9 +1000,21 @@ async fn run(
 
 /// The windows of a turn (I1) merged into `quota`: into the [`MAIN_GROUP`] group, a window of
 /// the same id replaced where it is, a new one added at the end of the group. Without that
-/// group, a new one goes first; without a quota, it is the only group.
-pub(crate) fn merge_turn(quota: Option<Quota>, windows: &[QuotaWindow]) -> Quota {
-    let mut quota = quota.unwrap_or(Quota { groups: Vec::new() });
+/// group, a new one goes first; without a quota, it is the only group. `extra` replaces what was
+/// known of extra usage when the turn told it.
+pub(crate) fn merge_turn(
+    quota: Option<Quota>,
+    windows: &[QuotaWindow],
+    extra: Option<ExtraUsage>,
+) -> Quota {
+    let mut quota = quota.unwrap_or(Quota {
+        groups: Vec::new(),
+        extra: None,
+    });
+    quota.extra = extra.or(quota.extra);
+    if windows.is_empty() {
+        return quota;
+    }
     let index = match quota.groups.iter().position(|g| g.id == MAIN_GROUP) {
         Some(index) => index,
         None => {
@@ -905,7 +1049,8 @@ fn put_window(windows: &mut Vec<QuotaWindow>, window: QuotaWindow) {
 /// read `started` (`turn_windows`: (group id, window id) → when) are kept from `current`;
 /// everything else is the result's. A kept window replaces the result's window of the same id
 /// or goes at the end of its group; the groups the result lacks go first, each with only its
-/// kept windows (and `current`'s label and title).
+/// kept windows (and `current`'s label and title). Only a turn tells whether extra usage is being
+/// used, so that stays too, and all of it when the result tells nothing.
 pub(crate) fn merge_query(
     current: Option<&Quota>,
     result: Quota,
@@ -916,6 +1061,13 @@ pub(crate) fn merge_query(
         return result;
     };
     let mut merged = result;
+    merged.extra = match (merged.extra, current.extra) {
+        (Some(read), Some(known)) => Some(ExtraUsage {
+            spending_until: known.spending_until,
+            ..read
+        }),
+        (read, known) => read.or(known),
+    };
     let mut missing: Vec<QuotaGroup> = Vec::new();
     // In `current`'s order, so the result does not depend on the map's.
     for group in &current.groups {
