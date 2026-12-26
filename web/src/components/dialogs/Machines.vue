@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The machines dialog (PRD-33): the other machines the Hub manages, in the order they were added,
+// Machines of Settings (PRD-33): the other machines the Hub manages, in the order they were added,
 // each with how the core's connection to it is, why it is offline and what its user may want to
 // fix. This machine's row, first, has only its version and updates: it cannot be renamed
 // (PRD-33 acceptance 17), reconnected or removed. The list is machinesState, which the
@@ -48,12 +48,9 @@ import {
   type UpdatePlan,
 } from '../../update'
 import Btn from '../ui/Btn.vue'
-import Modal from '../ui/Modal.vue'
 import AddMachine from './AddMachine.vue'
 import MachineProgress from './MachineProgress.vue'
 import UpdateQuestion from './UpdateQuestion.vue'
-
-const emit = defineEmits<{ close: [] }>()
 
 void checkUpdates()
 
@@ -386,6 +383,8 @@ function startAdding() {
 watch(
   () => ui.machinesOpts,
   async (opts) => {
+    // Taken: shown again after a lock, it does not start the fix again.
+    ui.machinesOpts = null
     if (opts?.action === 'add') {
       startAdding()
       return
@@ -413,7 +412,7 @@ const input =
 </script>
 
 <template>
-  <Modal :title="texts.machines" @close="emit('close')">
+  <div data-test="settings-machines">
     <div class="flex flex-col gap-3">
       <AddMachine v-if="adding" @cancel="adding = false" @done="adding = false" />
       <div
@@ -784,5 +783,5 @@ const input =
         {{ texts.addMachine }}
       </Btn>
     </div>
-  </Modal>
+  </div>
 </template>

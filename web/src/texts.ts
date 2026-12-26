@@ -65,6 +65,9 @@ export const texts = {
   passkeyPasswordTitle: 'Enter your password to set up fingerprint unlock',
   passkeySetupFailed: "Couldn't set up fingerprint unlock. Try again.",
   passkeyCheckFailed: "Couldn't verify it's you. Try again or use your password.",
+  // Settings (PRD-62), and its parts' names with `thisDevice`, `plugins`, `machines` and `devices`.
+  settings: 'Settings',
+  agents: 'Agents',
   // The device list (PRD-27).
   devices: 'Devices',
   thisDevice: 'This device',
@@ -838,7 +841,6 @@ export const texts = {
   openConversationList: 'Open conversation list',
   deleteConversation: (title: string) => `Delete “${title}”`,
   conversationDetails: 'Conversation details',
-  done: 'Done',
   justNow: 'just now',
   minutesAgo: (n: number) => `${n}m ago`,
   hoursAgo: (n: number) => `${n}h ago`,

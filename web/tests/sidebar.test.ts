@@ -608,7 +608,7 @@ describe('sidebar', () => {
     expect(settings.attributes('data-tip')).toBe('Agent settings')
     await settings.trigger('click')
     await settle()
-    expect(ui.dialog).toBe('agentSettings')
+    expect([ui.dialog, ui.section]).toEqual(['settings', 'agents'])
     expect(router.currentRoute.value.path).toBe('/')
     closeDialog()
 
@@ -674,7 +674,7 @@ describe('sidebar', () => {
     // Agent settings is a dialog, not a page.
     await byTest('agent-settings').trigger('click')
     await settle()
-    expect(ui.dialog).toBe('agentSettings')
+    expect([ui.dialog, ui.section]).toEqual(['settings', 'agents'])
     expect(router.currentRoute.value.path).toBe('/')
     closeDialog()
   })
@@ -1602,7 +1602,7 @@ describe('machine title row (PRD-33)', () => {
       const fix = rowText('rail-machine-fix')
       expect(fix.text()).toBe(label)
       await fix.trigger('click')
-      expect(ui.dialog).toBe('machines')
+      expect([ui.dialog, ui.section]).toEqual(['settings', 'machines'])
       expect(ui.machinesOpts).toEqual({ machine: 'a', action })
       w.unmount()
       resetSessions()
@@ -1807,7 +1807,7 @@ describe('machine notices (PRD-33)', () => {
         expect(hint.text()).toContain(texts.noReadyAgentOnMachine)
         await hint.get('[data-test=rail-machine-register-agent]').trigger('click')
         expect(hint.get('[data-test=rail-machine-register-agent]').text()).toBe('Register agent')
-        expect(ui.dialog).toBe('agentSettings')
+        expect([ui.dialog, ui.section]).toEqual(['settings', 'agents'])
         expect(ui.machine).toBe('a')
       }
       w.unmount()

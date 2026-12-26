@@ -382,7 +382,8 @@ describe('layout', () => {
     await action().trigger('click')
     await settle()
     // Agent settings opens over the empty state; the address stays.
-    expect(wrapper.get('[role=dialog] h2').text()).toBe('Agent settings')
+    expect(wrapper.get('[role=dialog] h2').text()).toBe('Settings')
+    expect(wrapper.get('[data-test=settings-heading]').text()).toBe('Agents')
     expect(path()).toBe('/')
     reload()
 
@@ -497,7 +498,7 @@ describe('layout', () => {
     await wrapper.get('[data-test=agent-settings]').trigger('click')
     await settle()
     expect(wrapper.findAll('[role=dialog]')).toHaveLength(1)
-    expect(dialogTitle()).toBe('Agent settings')
+    expect(dialogTitle()).toBe('Settings')
     expect(path()).toBe('/')
   })
 

@@ -98,8 +98,9 @@ describe('the device list', () => {
 
     await button.trigger('click')
     await settle()
-    expect(ui.dialog).toBe('devices')
-    expect(title()).toBe('Devices')
+    expect([ui.dialog, ui.section]).toEqual(['settings', 'devices'])
+    expect(title()).toBe('Settings')
+    expect(wrapper.get('[data-test=settings-heading]').text()).toBe('Devices')
     expect(callsTo('GET', '/api/devices')).toHaveLength(1)
     expect(rows()).toHaveLength(1)
   })

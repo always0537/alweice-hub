@@ -436,7 +436,7 @@ describe('details, the ended bar and resuming', () => {
     expect(settings.text()).toBe('Agent settings')
     await settings.trigger('click')
     await settle()
-    expect(ui.dialog).toBe('agentSettings')
+    expect([ui.dialog, ui.section]).toEqual(['settings', 'agents'])
     wrapper.unmount()
 
     // The agent is fine, the folder is not: the core's reason, no way to Agent settings.
@@ -1336,7 +1336,7 @@ describe('a conversation of another machine (PRD-33)', () => {
     await openRemote(viewOf({ session: stuck }), { sessions: [stuck] })
     await byTest('open-agent-settings').trigger('click')
     await settle()
-    expect(ui.dialog).toBe('agentSettings')
+    expect([ui.dialog, ui.section]).toEqual(['settings', 'agents'])
     expect(ui.machine).toBe('a')
   })
 

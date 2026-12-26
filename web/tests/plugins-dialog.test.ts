@@ -62,9 +62,9 @@ describe('the plugins dialog', () => {
     ui.drawer = true
     await press('plugins')
     expect(ui.drawer).toBe(false)
-    expect(ui.dialog).toBe('plugins')
+    expect([ui.dialog, ui.section]).toEqual(['settings', 'plugins'])
     expect(wrapper.findAll('[role=dialog]')).toHaveLength(1)
-    expect(dialog().get('h2').text()).toBe('Plugins')
+    expect(textOf('settings-heading')).toBe('Plugins')
     expect(wrapper.get('[data-test=plugins]').attributes('aria-label')).toBe('Plugins')
     expect(textOf('plugins-trust')).toBe(texts.pluginsTrust)
     expect(textOf('plugins-when')).toBe(texts.pluginsWhen)

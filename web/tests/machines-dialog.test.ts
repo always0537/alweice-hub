@@ -70,8 +70,9 @@ const textsOf = (selector: string) => wrapper.findAll(selector).map((n) => n.tex
 describe('machines dialog (PRD-33)', () => {
   it('the sidebar button opens it in place of another dialog (V1)', async () => {
     await openMachines()
-    expect(ui.dialog).toBe('machines')
-    expect(title()).toBe(texts.machines)
+    expect([ui.dialog, ui.section]).toEqual(['settings', 'machines'])
+    expect(title()).toBe('Settings')
+    expect(wrapper.get('[data-test=settings-heading]').text()).toBe(texts.machines)
     expect(texts.machines).toBe('Machines')
     const btn = wrapper.get('[data-test=machines]')
     expect(btn.attributes('aria-label')).toBe('Machines')
@@ -79,10 +80,10 @@ describe('machines dialog (PRD-33)', () => {
 
     // Devices replaces it, and the Machines button replaces Devices again.
     await wrapper.get('[data-test=devices]').trigger('click')
-    expect(ui.dialog).toBe('devices')
+    expect([ui.dialog, ui.section]).toEqual(['settings', 'devices'])
     await wrapper.get('[data-test=machines]').trigger('click')
     await settle()
-    expect(ui.dialog).toBe('machines')
+    expect([ui.dialog, ui.section]).toEqual(['settings', 'machines'])
     expect(wrapper.findAll('[role=dialog]')).toHaveLength(1)
   })
 
@@ -716,7 +717,7 @@ describe('openMachines (PRD-33)', () => {
     await signedIn('auth_failed', 'password')
     openMachinesAt({ machine: 'a', action: 'password' })
     await settle()
-    expect(ui.dialog).toBe('machines')
+    expect([ui.dialog, ui.section]).toEqual(['settings', 'machines'])
     const field = row('a').get('[data-test=machine-password-input]')
     expect(document.activeElement).toBe(field.element)
     expect(row('b').find('[data-test=machine-password-input]').exists()).toBe(false)
