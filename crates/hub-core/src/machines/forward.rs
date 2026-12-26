@@ -165,6 +165,7 @@ pub(crate) fn request_headers(incoming: &HeaderMap, host: &str, token: &str) -> 
 /// The headers given back: the remote's without the hop-by-hop ones and those that would act on
 /// this core's origin in the browser. A `Location` is one: a `307` makes the browser send the
 /// same request again, signed in, to any route of this core.
+/// `NEL` and its kin would have it report this core's addresses elsewhere.
 pub(crate) fn response_headers(incoming: &HeaderMap) -> HeaderMap {
     without(
         incoming,
@@ -176,6 +177,11 @@ pub(crate) fn response_headers(incoming: &HeaderMap) -> HeaderMap {
             header::CONTENT_SECURITY_POLICY_REPORT_ONLY,
             HeaderName::from_static("clear-site-data"),
             HeaderName::from_static("service-worker-allowed"),
+            HeaderName::from_static("nel"),
+            HeaderName::from_static("report-to"),
+            HeaderName::from_static("reporting-endpoints"),
+            header::STRICT_TRANSPORT_SECURITY,
+            header::ALT_SVC,
         ],
     )
 }

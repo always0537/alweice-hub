@@ -196,6 +196,11 @@ fn what_comes_back_has_no_cookie_and_no_hop_by_hop() {
         ("Refresh", "0;url=/"),
         ("Clear-Site-Data", "\"cookies\""),
         ("Service-Worker-Allowed", "/"),
+        ("NEL", "{}"),
+        ("Report-To", "{}"),
+        ("Reporting-Endpoints", "x"),
+        ("Strict-Transport-Security", "max-age=1"),
+        ("Alt-Svc", "h2"),
         ("Cache-Control", "no-store"),
         ("Content-Type", "text/html; charset=utf-8"),
         ("Content-Length", "5"),
@@ -216,6 +221,11 @@ fn what_comes_back_has_no_cookie_and_no_hop_by_hop() {
         "refresh",
         "clear-site-data",
         "service-worker-allowed",
+        "nel",
+        "report-to",
+        "reporting-endpoints",
+        "strict-transport-security",
+        "alt-svc",
     ] {
         assert!(!out.contains_key(gone), "{gone}: {out:?}");
     }
