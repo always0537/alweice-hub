@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Bytes;
+use base64::Engine;
 use hub_ssh::{Output, Pinned, RemoteCmd, Ssh, SshError, Target};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -2067,12 +2068,18 @@ fn the_forward_puts_back_a_cut_off_update_before_it_starts_the_core() {
             r#""$HOME/.alweice-hub/bin/alweice-hub" update --recover >/dev/null 2>&1; "$HOME/.alweice-hub/bin/alweice-hub" start >/dev/null 2>&1; cat >/dev/null"#
         )
     );
-    assert_eq!(
-        RemoteKind::Windows.hold(),
-        RemoteCmd::powershell(
-            r#"& "$env:USERPROFILE\.alweice-hub\bin\alweice-hub.exe" update --recover *> $null; & "$env:USERPROFILE\.alweice-hub\bin\alweice-hub.exe" start *> $null; [void][Console]::In.ReadToEnd()"#
-        )
-    );
+    let hold = windows_script(&RemoteKind::Windows.hold());
+    let steps = [
+        "$sshd = $null;",
+        r#"& "$env:USERPROFILE\.alweice-hub\bin\alweice-hub.exe" update --recover *> $null;"#,
+        r#"& "$env:USERPROFILE\.alweice-hub\bin\alweice-hub.exe" start *> $null;"#,
+        "$sshd.HasExited",
+    ]
+    .map(|step| {
+        hold.find(step)
+            .unwrap_or_else(|| panic!("no {step} in {hold}"))
+    });
+    assert!(steps.is_sorted(), "{hold}");
 }
 
 #[test]
@@ -2133,16 +2140,93 @@ async fn connecting_opens_the_data_link_before_the_machine_is_connected() {
     h.no_more_calls();
 }
 
+/// The script of a PowerShell remote command.
+fn windows_script(cmd: &RemoteCmd) -> String {
+    let arg = cmd.to_ssh_arg();
+    let encoded = arg.rsplit(' ').next().unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap();
+    let units: Vec<u16> = bytes
+        .chunks(2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    String::from_utf16(&units).unwrap()
+}
+
 #[test]
 fn the_data_link_only_waits_for_its_stdin() {
     assert_eq!(
         RemoteKind::Linux.data_hold().to_ssh_arg(),
         "sh -c 'cat >/dev/null'"
     );
-    assert_eq!(
-        RemoteKind::Windows.data_hold().to_ssh_arg(),
-        RemoteCmd::powershell("[void][Console]::In.ReadToEnd()").to_ssh_arg()
+    let script = windows_script(&RemoteKind::Windows.data_hold());
+    assert!(!script.contains("alweice-hub"), "{script}");
+}
+
+/// Windows' sshd ends without closing the stdin of the command it started. Here a copy of cmd
+/// named `sshd.exe` stands in for it, and this test keeps the stdin open.
+#[cfg(windows)]
+#[test]
+fn on_windows_the_wait_ends_with_stdin_and_with_sshd() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sshd = dir.path().join("sshd.exe");
+    let cmd_exe = std::path::Path::new(&std::env::var_os("SystemRoot").unwrap())
+        .join("System32")
+        .join("cmd.exe");
+    std::fs::copy(cmd_exe, &sshd).unwrap();
+    let wait = windows_script(&RemoteKind::Windows.data_hold());
+    // Says when it has looked for sshd, so sshd is not ended before that.
+    let script = wait.replacen(
+        "$in = ",
+        "[Console]::Out.WriteLine(\"sshd:$($sshd.Name)\"); $in = ",
+        1,
     );
+    assert_ne!(script, wait);
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
+
+    for close_stdin in [true, false] {
+        let mut child = Command::new(&sshd)
+            .args(["/d", "/c", "powershell", "-NoProfile", "-NonInteractive"])
+            .args(["-EncodedCommand", &encoded])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        // The end of stdout is the end of PowerShell: it holds the other end of the pipe.
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = stdout.read_line(&mut line);
+            let _ = tx.send(line);
+            let _ = stdout.read_to_end(&mut Vec::new());
+            let _ = tx.send("ended".to_string());
+        });
+        let found = rx.recv_timeout(Duration::from_secs(60)).unwrap();
+        assert_eq!(found.trim(), "sshd:sshd");
+        assert!(
+            rx.recv_timeout(Duration::from_secs(2)).is_err(),
+            "it did not wait"
+        );
+        if close_stdin {
+            drop(stdin.take());
+        } else {
+            child.kill().unwrap();
+        }
+        let end = rx.recv_timeout(Duration::from_secs(30));
+        drop(stdin);
+        let _ = child.wait();
+        assert_eq!(end.as_deref(), Ok("ended"), "close_stdin: {close_stdin}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
