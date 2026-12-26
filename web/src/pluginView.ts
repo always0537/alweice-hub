@@ -85,6 +85,14 @@ export type InstallChoice =
 
 const isOutside = (state: PluginState) => state === 'outside_on' || state === 'outside_off'
 
+/** Whether an agent has it already: the Hub's, or a copy of the user's own. */
+export const isThere = (plugin: Plugin) =>
+  plugin.installed || plugin.agents.some(({ state }) => isOutside(state))
+
+export const marketplaceNameOf = (plugin: Plugin, { followed }: PluginsContext): string =>
+  followed.state.list?.marketplaces.find(({ id }) => id === plugin.marketplace)?.name ??
+  texts.unknownMarketplace
+
 /** Words that go on a sentence: `texts.cantInstallPlugin`, `texts.cantInstallNewer`. */
 function whyNot(install: Installable, extras: string[]): string {
   switch (install) {

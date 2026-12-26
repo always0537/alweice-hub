@@ -18,6 +18,7 @@ import {
   dialog,
   event,
   failed,
+  goTo,
   has,
   hub,
   inRow,
@@ -321,7 +322,7 @@ describe('the plugins dialog', () => {
       expect(other.text()).toContain('Installed outside the Hub')
       expect(other.find('button').exists()).toBe(false)
     }
-    const last = row('left').element
+    const last = row('jira').element
     expect(last.compareDocumentPosition(others[0]!.element)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
   })
 })
@@ -493,6 +494,7 @@ const switchKey = (name: string, id: string) =>
 describe('changing plugins', () => {
   it('installs a plugin', async () => {
     await openPlugins({ plugins: [installed('docs'), plugin('jira'), plugin('linear')] })
+    await goTo('not-installed')
     const mine = { plugin: 'linear', marketplace: 'M1' }
     const asked = later()
     answer(INSTALL, asked.reply)

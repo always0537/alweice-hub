@@ -26,6 +26,7 @@ import {
   jobText,
   keyOf,
   leftIn,
+  marketplaceNameOf,
   type PluginsContext,
   updateFailureText,
   updateText,
@@ -42,6 +43,7 @@ import {
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 import AgentSwitch from './AgentSwitch.vue'
+import MarketplaceTag from './MarketplaceTag.vue'
 import MoveConfirm from './MoveConfirm.vue'
 import PluginDescription from './PluginDescription.vue'
 import PluginFailure from './PluginFailure.vue'
@@ -284,7 +286,12 @@ const failure = computed(() => {
   >
     <div class="flex items-start gap-3">
       <div class="min-w-0 flex-1">
-        <p class="text-[14px] font-medium break-words" data-test="plugin-name">{{ plugin.name }}</p>
+        <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <p class="min-w-0 text-[14px] font-medium break-words" data-test="plugin-name">
+            {{ plugin.name }}
+          </p>
+          <MarketplaceTag :name="marketplaceNameOf(plugin, context)" />
+        </div>
         <p v-if="facts" class="text-xs break-words text-muted" data-test="plugin-facts">
           {{ facts }}
         </p>

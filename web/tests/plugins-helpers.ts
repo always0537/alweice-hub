@@ -141,6 +141,11 @@ export const has = (test: string) => dialog().find(`[data-test=${test}]`).exists
 export const textOf = (test: string) => dialog().get(`[data-test=${test}]`).text()
 export const row = (name: string) => dialog().get(`[data-test=plugin][data-name="${name}"]`)
 export const rowNames = () => dialog().findAll('[data-test=plugin]').map((r) => r.attributes('data-name'))
+/** The tabs: what is there already, and the rest. */
+export type Side = 'installed' | 'not-installed'
+export const tabOf = (side: Side) => dialog().get<HTMLElement>(`[data-test=plugins-tab-${side}]`)
+export const panelOf = (side: Side) => dialog().get(`[data-test=plugins-panel-${side}]`)
+export const goTo = (side: Side) => press(`plugins-tab-${side}`)
 export const inRow = (name: string, test: string) =>
   row(name)
     .findAll(`[data-test=${test}]`)
