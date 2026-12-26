@@ -571,7 +571,8 @@ export const KINDS = {
 
 /**
  * A session as the core describes it: no marks, and a folder not known yet whose key is the
- * session's `cwd`, unless `over` says otherwise.
+ * session's `cwd`, unless `over` says otherwise. One that runs is its own machine's: for another
+ * machine's to be this Hub's, give it an `owner` that `GET /api/launches` answers.
  */
 export const sessionOf = (id: string, over: Partial<Session> = {}): Session => {
   const cwd = over.cwd ?? '/w'
@@ -585,6 +586,7 @@ export const sessionOf = (id: string, over: Partial<Session> = {}): Session => {
     title: `Title ${id}`,
     updatedAt: 1765000000,
     state: 'ended',
+    owner: (over.state ?? 'ended') === 'ended' ? null : 'self',
     turnRunning: false,
     background: [],
     exitReason: null,
@@ -712,6 +714,7 @@ export function useFakeCore() {
     // What This device, where Settings opens, asks for.
     answer('GET /api/devices', { status: 200, body: { devices: [] } })
     answer('GET /api/sessions', { status: 200, body: { sessions: [], seq: 0, run: 'R' } })
+    answer('GET /api/launches', { status: 200, body: { owners: [] } })
     answer('GET /api/quotas', { status: 200, body: { seq: 0, quotas: [] } })
     // No other machines (PRD-33), unless a test adds some.
     answer('GET /api/machines', { status: 200, body: { machines: [], configHosts: [] } })

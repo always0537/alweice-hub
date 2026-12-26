@@ -632,6 +632,11 @@ export interface Session {
   /** Whether its agent's CLI runs (`waiting`: and waits for an answer). */
   state: SessionState
   /**
+   * The Hub that started it or took it over last (PRD-57): `'self'` is the one of the machine it
+   * runs on, another is named by a SHA-256. `null` once it ended. `isOwn` (sessions.ts) reads it.
+   */
+  owner: string | null
+  /**
    * Whether a turn is under way; only ever true while `state` is `running` or `waiting`. An older
    * core does not send it, and the web app then takes it as `false`.
    */
@@ -972,6 +977,13 @@ export async function listSessions(m: MachineId = 'local'): Promise<SessionList>
   return (await res.json()) as SessionList
 }
 
+/** The `owner` of every running session on the other machines that is this Hub's. */
+export async function getLaunches(): Promise<string[]> {
+  // Quiet: without it only those sessions cannot be acted on.
+  const res = await request('GET', '/api/launches', undefined, TIMEOUT_MS, { quiet: true })
+  return ((await res.json()) as { owners: string[] }).owners
+}
+
 /**
  * Reads a session's conversation: a live session's from the core, an ended one's from the
  * agent's history. `quiet` (for reads in the background): failing to reach the core, a timeout or
@@ -1162,6 +1174,13 @@ export async function resumeSession(
 ): Promise<Session> {
   const body = replaces === undefined ? {} : { replaces }
   const res = await request('POST', sessionPath(id, 'resume'), body, SLOW_TIMEOUT_MS, { machine: m })
+  return (await res.json()) as Session
+}
+
+/** Makes a running session this Hub's; what it does goes on. One that ended is a 409. */
+export async function takeOver(id: string, m: MachineId = 'local'): Promise<Session> {
+  // One still starting answers only once it runs.
+  const res = await request('POST', sessionPath(id, 'take-over'), {}, SLOW_TIMEOUT_MS, { machine: m })
   return (await res.json()) as Session
 }
 
