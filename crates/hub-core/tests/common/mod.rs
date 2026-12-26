@@ -27,6 +27,7 @@ use hub_core::clock::ManualClock;
 use hub_core::server::{RunningServer, ServerConfig, TestHooks, serve};
 use hub_core::store;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
 use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
@@ -734,4 +735,10 @@ pub fn sign_in(c: &TestCore) -> String {
 /// The `Origin` of the core's own pages.
 pub fn origin(c: &TestCore) -> String {
     format!("http://127.0.0.1:{}", c.port)
+}
+
+/// The SHA-256 of `text`, in lowercase hexadecimal.
+pub fn sha256(text: &str) -> String {
+    let hash = Sha256::digest(text.as_bytes());
+    hash.iter().map(|b| format!("{b:02x}")).collect()
 }

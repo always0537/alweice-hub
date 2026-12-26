@@ -18,22 +18,14 @@ use common::live::{
 use common::machines::{browser, connect_route, connect_to, route_to};
 use common::quota::{cli, until};
 use common::remote::{Answer, FakeRemote, Seen, fake_remote, fake_remote_holding};
-use common::{JSON, Resp, Socket, TestCore, origin, sign_in};
+use common::{JSON, Resp, Socket, TestCore, origin, sha256, sign_in};
 use hub_core::machines::Reason;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 const LAUNCH: &str = "x-alweice-launch";
 const ELSEWHERE: &str = "This session was started by another Hub.";
 const ENDED: &str = "This session has ended.";
 const LONG_TURN: u64 = 1_000_000;
-
-fn sha256(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
 
 /// A core on the script driver, with a signed-in browser and an agent. A turn runs until the
 /// session ends.

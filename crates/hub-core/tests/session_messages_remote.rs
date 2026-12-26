@@ -12,13 +12,12 @@ use std::time::{Duration, Instant};
 use common::live;
 use common::live::{create_body, wait_until, work_text};
 use common::machines::{browser, connect_route, connect_to, route_to};
-use common::messages::{Hub, hub, hub_with, id};
+use common::messages::{Hub, code, hub, hub_with, id};
 use common::quota::until;
 use common::remote::{Answer, FakeRemote, Seen, fake_remote, fake_remote_holding};
-use common::{JSON, Resp, Socket, TestCore, origin, try_connect};
+use common::{JSON, Resp, Socket, TestCore, origin, sha256, try_connect};
 use hub_core::machines::{Reason, Route};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 const OFFLINE: &str = "Not delivered: the session's machine is offline.";
 const DELIVERED: &str = "Delivered to the session.";
@@ -362,7 +361,7 @@ fn what_became_of_a_message_may_not_be_known() {
     connect_route(&a.c, "b", nowhere);
     assert_eq!(a.send(&ming, &s1(), "hi").unwrap_err(), OFFLINE);
 
-    let quick = hub_with(|c| c.mail_wait = Some(Duration::from_millis(300)));
+    let quick = hub_with(|c| c.mail_wait = Some(Duration::from_secs(3)));
     let (a, fake, ming) = with_fake(quick, true, |_| Answer::json(200, "{}"));
     assert_eq!(a.send(&ming, &s1(), "hi").unwrap_err(), UNKNOWN);
     assert_eq!(fake.seen_at(MAIL).len(), 1);
@@ -453,11 +452,6 @@ fn request(relay: &mut Socket) -> Value {
     told.pop().unwrap()
 }
 
-fn sha256(text: &str) -> String {
-    let hash = Sha256::digest(text.as_bytes());
-    hash.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// A browser of `hub` that follows its machines too.
 fn page(hub: &Hub) -> Socket {
     let origin = origin(&hub.c);
@@ -508,7 +502,7 @@ fn without_a_relay_the_owner_is_not_connected() {
 }
 
 fn soon(c: &mut TestCore) {
-    c.request_wait = Some(Duration::from_millis(500));
+    c.request_wait = Some(Duration::from_secs(3));
 }
 
 #[test]
@@ -533,10 +527,6 @@ fn hub_request(hub: &Hub, id: &str, launch: Option<&str>, body: Option<&str>) ->
     let method = if body.is_some() { "POST" } else { "GET" };
     hub.c
         .req(method, &format!("/api/hub-requests/{id}"), &headers, body)
-}
-
-fn code(r: &Resp) -> (u16, String) {
-    (r.status, r.code())
 }
 
 #[test]

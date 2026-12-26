@@ -163,3 +163,8 @@ pub fn launch_of(r: &Resp) -> Option<String> {
     let (_, launch) = r.header("x-alweice-launch")?.split_once(':')?;
     Some(launch.to_string())
 }
+
+/// The status and error code of an answer.
+pub fn code(r: &Resp) -> (u16, String) {
+    (r.status, r.code())
+}

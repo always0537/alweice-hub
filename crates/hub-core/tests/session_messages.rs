@@ -6,7 +6,7 @@
 mod common;
 
 use common::live::{self, calls, ev, items, turn_done, wait_until};
-use common::messages::{Hub, hub, id, launch_of};
+use common::messages::{Hub, code, hub, id, launch_of};
 use common::quota::{cli, entry, until};
 use common::{JSON, Resp};
 use hub_agent::session::{Mail, MailFrom};
@@ -448,10 +448,6 @@ impl Hub {
         headers.extend(launch.map(|launch| (LAUNCH, launch)));
         self.c.req("POST", &path, &headers, Some(body))
     }
-}
-
-fn code(r: &Resp) -> (u16, String) {
-    (r.status, r.code())
 }
 
 #[test]
