@@ -5,10 +5,12 @@
 //! ([`tool`]) only find out whether this Hub is that one.
 
 mod received;
+mod remote;
 mod tool;
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
 
 use hub_agent::session::{Mail, MailFrom};
 use serde::Serialize;
@@ -28,7 +30,14 @@ use crate::sessions::{Caller, Reachable, SessionError, Sessions};
 /// The longest text of a message, in bytes.
 pub(crate) const MAX_TEXT: usize = 64 * 1024;
 
+/// How long the Hub a message is for may take: at worst it waits 10 seconds for the session to end
+/// and 30 for it to start again.
+pub(crate) const MAIL_WAIT: Duration = Duration::from_secs(60);
+
+const DELIVERED: &str = "Delivered to the session.";
 const MACHINE_OFFLINE: &str = "the session's machine is offline.";
+const UNKNOWN: &str =
+    "It is not known whether the message was delivered. Do not send it again without checking.";
 const OWNER_AWAY: &str = "The Hub that started this session is not connected.";
 const SEND_OWNER_AWAY: &str = "Not delivered: the Hub that started this session is not connected.";
 
@@ -36,6 +45,8 @@ pub(crate) struct Messages {
     /// What this computer is called.
     machine: String,
     log: Log,
+    /// [`MAIL_WAIT`], or what a test set.
+    mail_wait: Duration,
     /// Set once, after the tools were made: the sessions hold the endpoint that holds the tools,
     /// so this must not keep them alive.
     sessions: OnceLock<Weak<Sessions>>,
@@ -106,10 +117,11 @@ async fn on_machine(machines: &Machines, machine: &MachineView, by: &str) -> Vec
 }
 
 impl Messages {
-    pub(crate) fn new(machine: String, log: Log) -> Messages {
+    pub(crate) fn new(machine: String, log: Log, mail_wait: Duration) -> Messages {
         Messages {
             machine,
             log,
+            mail_wait,
             sessions: OnceLock::new(),
             machines: OnceLock::new(),
         }
@@ -213,9 +225,7 @@ impl Messages {
         if there.state == OFFLINE {
             return Ok(not_delivered(MACHINE_OFFLINE));
         }
-        if there.on.is_some() {
-            return Ok(not_delivered("not between machines yet."));
-        }
+        let on = there.on.clone();
         let from = listed
             .into_iter()
             .find(|s| s.you)
@@ -229,7 +239,10 @@ impl Messages {
             },
             text: text.to_string(),
         };
+        if let (Some(machine), Some(machines)) = (on, self.machines.get()) {
+            return remote::hand_over(machines.clone(), machine, to, mail, self.mail_wait).await;
+        }
         self.sessions()?.deliver(to, mail).await?;
-        Ok(ToolOutcome::Ok("Delivered to the session.".to_string()))
+        Ok(ToolOutcome::Ok(DELIVERED.to_string()))
     }
 }

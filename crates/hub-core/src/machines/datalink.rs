@@ -63,7 +63,9 @@ pub(crate) enum TransferError {
 impl From<NotSent> for TransferError {
     fn from(e: NotSent) -> TransferError {
         match e {
-            NotSent::Unreachable(why) => TransferError::Unreachable(why),
+            NotSent::NotConnected(why) | NotSent::Unreachable(why) => {
+                TransferError::Unreachable(why)
+            }
             NotSent::Invalid => TransferError::Unreachable("not a valid request".to_string()),
             NotSent::Gone(Route::Incompatible) => {
                 TransferError::Unreachable("the machine is no longer compatible".to_string())

@@ -21,7 +21,11 @@ pub struct Hub {
 
 /// A prompt with `long` in it starts a turn that does not end; any other ends at once.
 pub fn hub() -> Hub {
-    let c = live::core();
+    hub_with(|_| {})
+}
+
+pub fn hub_with(configure: impl FnOnce(&mut TestCore)) -> Hub {
+    let c = live::core_with(configure);
     let cookie = sign_in(&c);
     let agent = add_agent(&c, None, "Work");
     let hub = Hub { c, cookie, agent };

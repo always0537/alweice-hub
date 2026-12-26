@@ -389,7 +389,10 @@ pub(crate) async fn forward_get(
 /// What became of a request that got no answer to give back (see [`send_to`]).
 #[derive(Debug)]
 pub(crate) enum NotSent {
-    /// No answer: the connection could not be made or broke off.
+    /// The connection could not be made: the machine's hub got nothing.
+    NotConnected(String),
+    /// The connection broke off before the whole answer: the machine's hub may have done what
+    /// was asked. Also when only the far end of the forward was gone, which looks the same.
     Unreachable(String),
     /// The request could not be put together.
     Invalid,
@@ -407,7 +410,9 @@ impl NotSent {
     /// The answer [`forward`] gives for it.
     fn into_response(self) -> Response {
         match self {
-            NotSent::Unreachable(_) | NotSent::TokenRenewed => ApiError::machine_unreachable(),
+            NotSent::NotConnected(_) | NotSent::Unreachable(_) | NotSent::TokenRenewed => {
+                ApiError::machine_unreachable()
+            }
             NotSent::Invalid => ApiError::not_found(),
             NotSent::Gone(Route::Incompatible) => ApiError::machine_incompatible(),
             NotSent::Gone(_) | NotSent::HubMissing => ApiError::machine_offline(),
@@ -582,10 +587,13 @@ async fn send_upload(
 /// Sends `req` to the remote it names. Only an answer that may be an auth error is read whole
 /// (those are small); every other body is streamed.
 async fn exchange(http: &HttpClient, req: axum::http::Request<Body>) -> Result<Tried, NotSent> {
-    let resp = http
-        .request(req)
-        .await
-        .map_err(|e| NotSent::Unreachable(e.to_string()))?;
+    let resp = http.request(req).await.map_err(|e| {
+        if e.is_connect() {
+            NotSent::NotConnected(e.to_string())
+        } else {
+            NotSent::Unreachable(e.to_string())
+        }
+    })?;
     let (parts, incoming) = resp.into_parts();
     let launch = parts.headers.get(LAUNCH_HEADER).cloned();
     let headers = response_headers(&parts.headers);

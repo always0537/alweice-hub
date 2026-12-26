@@ -81,7 +81,7 @@ use crate::web::WebFiles;
 pub const BODY_LIMIT: usize = 64 * 1024;
 
 /// The same where a message of an agent comes in: in JSON its 64 KB may take six times as much.
-const MESSAGE_BODY_LIMIT: usize = 1024 * 1024;
+pub(crate) const MESSAGE_BODY_LIMIT: usize = 1024 * 1024;
 
 pub const CSP: &str =
     "default-src 'self'; img-src 'self' https: data: blob:; frame-ancestors 'none'";
@@ -260,6 +260,10 @@ pub struct TestHooks {
     /// Only for tests that run the core in-process.
     #[cfg(feature = "test-hooks")]
     pub relay_pong_timeout: Option<Duration>,
+    /// How long the Hub a message is for may take; `None` is 60 seconds. Only for tests that run
+    /// the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub mail_wait: Option<Duration>,
     /// The update batch a core carries on after its restart waits for a permit of this once the
     /// result of its own update has been taken over, so a test can connect the machines first.
     /// Only for tests that run the core in-process.
@@ -494,6 +498,14 @@ impl TestHooks {
             return grace;
         }
         crate::events::RELAY_GRACE
+    }
+
+    fn mail_wait(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(wait) = self.mail_wait {
+            return wait;
+        }
+        crate::messages::MAIL_WAIT
     }
 
     /// What carrying on an update batch after a restart waits for, when a test set it.
@@ -993,7 +1005,11 @@ pub async fn serve(
         config.clock.clone(),
         config.hooks.picture_save_fail(),
     ));
-    let messages = Arc::new(Messages::new(config.computer_name.clone(), log.clone()));
+    let messages = Arc::new(Messages::new(
+        config.computer_name.clone(),
+        log.clone(),
+        config.hooks.mail_wait(),
+    ));
     let agent_mcp = Arc::new(AgentMcp::new(
         config.data_dir.clone(),
         addr.port(),
