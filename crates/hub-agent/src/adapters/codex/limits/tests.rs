@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::windows;
+use super::{extra, windows};
 use crate::quota::QuotaWindow;
 
 fn window(id: &str, used_bp: u64, resets_at: Option<i64>) -> QuotaWindow {
@@ -89,4 +89,20 @@ fn empty_and_updated_shapes() {
             window("7d", 0, Some(1797816488))
         ]
     );
+}
+
+#[test]
+fn credits_are_extra_usage() {
+    let with = |credits: Value| {
+        let mut limits = rate_limits();
+        limits["rateLimits"]["credits"] = credits;
+        extra(&limits).map(|e| e.available)
+    };
+    assert_eq!(extra(&rate_limits()).map(|e| e.available), Some(false));
+    assert_eq!(with(json!({"hasCredits": true})), Some(true));
+    assert_eq!(
+        with(json!({"hasCredits": false, "unlimited": true})),
+        Some(true)
+    );
+    assert_eq!(with(Value::Null), None);
 }

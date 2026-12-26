@@ -290,6 +290,7 @@ fn usage_to_quota(usage: &Map<String, Value>) -> Result<Quota, QuotaError> {
         .and_then(Value::as_array)
         .ok_or_else(|| fail("unexpected usage output"))?;
     Ok(Quota {
+        extra: None,
         groups: groups
             .iter()
             .filter_map(Value::as_object)

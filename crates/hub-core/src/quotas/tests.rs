@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use hub_agent::quota::{MAIN_GROUP, Quota, QuotaGroup, QuotaWindow};
+use hub_agent::quota::{ExtraUsage, MAIN_GROUP, Quota, QuotaGroup, QuotaWindow};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
@@ -27,7 +27,10 @@ fn group(id: &str, windows: Vec<QuotaWindow>) -> QuotaGroup {
 }
 
 fn quota(groups: Vec<QuotaGroup>) -> Quota {
-    Quota { groups }
+    Quota {
+        groups,
+        extra: None,
+    }
 }
 
 /// The ids and shares of each group: `[["main", "5h=1500", …], …]`.
@@ -50,7 +53,7 @@ fn shape(quota: &Quota) -> Value {
 #[test]
 fn turn_windows_merge() {
     // No quota yet: the main group alone.
-    let merged = merge_turn(None, &[window("5h", 1500)]);
+    let merged = merge_turn(None, &[window("5h", 1500)], None);
     assert_eq!(
         serde_json::to_value(&merged).unwrap(),
         json!({"groups": [{"id": "main", "label": null, "title": null, "windows": [
@@ -67,7 +70,7 @@ fn turn_windows_merge() {
             window("model:Fable", 300),
         ],
     )]);
-    let merged = merge_turn(Some(current), &[window("5h", 2400)]);
+    let merged = merge_turn(Some(current), &[window("5h", 2400)], None);
     assert_eq!(
         shape(&merged),
         json!([["main", "5h=2400", "7d=8600", "model:Fable=300"]])
@@ -78,17 +81,17 @@ fn turn_windows_merge() {
         MAIN_GROUP,
         vec![window("5h", 1500), window("7d", 8600)],
     )]);
-    let merged = merge_turn(Some(current), &[window("7d", 9000)]);
+    let merged = merge_turn(Some(current), &[window("7d", 9000)], None);
     assert_eq!(shape(&merged), json!([["main", "5h=1500", "7d=9000"]]));
 
     // A window the group lacks goes at its end.
     let current = quota(vec![group(MAIN_GROUP, vec![window("7d", 8600)])]);
-    let merged = merge_turn(Some(current), &[window("5h", 100)]);
+    let merged = merge_turn(Some(current), &[window("5h", 100)], None);
     assert_eq!(shape(&merged), json!([["main", "7d=8600", "5h=100"]]));
 
     // No main group: one goes first.
     let current = quota(vec![group("x", vec![window("5h", 10)])]);
-    let merged = merge_turn(Some(current), &[window("7d", 8600)]);
+    let merged = merge_turn(Some(current), &[window("7d", 8600)], None);
     assert_eq!(shape(&merged), json!([["main", "7d=8600"], ["x", "5h=10"]]));
     assert_eq!(merged.groups[0].label, None);
     assert_eq!(merged.groups[1].label.as_deref(), Some("x label"));
@@ -157,6 +160,49 @@ fn query_result_keeps_newer_turn_windows() {
     let current = quota(vec![group(MAIN_GROUP, vec![window("7d", 1900)])]);
     let merged = merge_query(Some(&current), result(), t0, &at(after));
     assert_eq!(merged, result());
+}
+
+#[test]
+fn what_is_known_of_extra_usage_is_merged() {
+    let extra = |available, spending_until| {
+        Some(ExtraUsage {
+            available,
+            spending_until,
+        })
+    };
+    let main = |used_bp, extra| Quota {
+        extra,
+        ..quota(vec![group(MAIN_GROUP, vec![window("5h", used_bp)])])
+    };
+
+    // A turn that tells replaces it, one that does not leaves it; it may bring no window.
+    let known = || Some(main(1000, extra(true, None)));
+    let five = [window("5h", 2000)];
+    assert_eq!(merge_turn(known(), &five, None).extra, extra(true, None));
+    let merged = merge_turn(known(), &[], extra(true, Some(9)));
+    assert_eq!(merged.extra, extra(true, Some(9)));
+    assert_eq!(shape(&merged), json!([["main", "5h=1000"]]));
+    assert!(
+        merge_turn(None, &[], extra(true, Some(9)))
+            .groups
+            .is_empty()
+    );
+
+    // A read does not tell whether it is being used: what a turn told stays while a window is
+    // full, and goes once none is.
+    let spending = main(10_000, extra(true, Some(9)));
+    let read = |used_bp, extra| {
+        merge_query(
+            Some(&spending),
+            main(used_bp, extra),
+            Instant::now(),
+            &HashMap::new(),
+        )
+        .extra
+    };
+    assert_eq!(read(10_000, extra(true, None)), extra(true, Some(9)));
+    assert_eq!(read(200, extra(true, None)), extra(true, None));
+    assert_eq!(read(200, None), extra(true, Some(9)));
 }
 
 #[test]

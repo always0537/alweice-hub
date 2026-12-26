@@ -10,7 +10,9 @@ use tempfile::TempDir;
 use super::{CODEX_QUOTA, read_with};
 use crate::adapters::codex::Codex;
 use crate::adapters::codex::tests::{early_exit_codex, wait_gone};
-use crate::quota::{MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow};
+use crate::quota::{
+    ExtraUsage, MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow,
+};
 use crate::{AgentEnv, AgentKind};
 
 /// The `result` of Codex 0.149.1's `initialize` response.
@@ -115,8 +117,15 @@ fn window(id: &str, used_bp: u64, resets_at: i64) -> QuotaWindow {
     }
 }
 
+/// The recorded answer's extra usage.
+const EXTRA: Option<ExtraUsage> = Some(ExtraUsage {
+    available: false,
+    spending_until: None,
+});
+
 fn main_group(windows: Vec<QuotaWindow>) -> Quota {
     Quota {
+        extra: EXTRA,
         groups: vec![QuotaGroup {
             id: MAIN_GROUP.to_string(),
             label: None,
@@ -167,7 +176,10 @@ async fn reads_only_what_codex_gives() {
     ));
     assert_eq!(
         fake.read(None).await,
-        Ok(main_group(vec![window("7d", 1250, 1_797_800_000)]))
+        Ok(Quota {
+            extra: None,
+            ..main_group(vec![window("7d", 1250, 1_797_800_000)])
+        })
     );
 }
 

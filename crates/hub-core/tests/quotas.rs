@@ -288,3 +288,139 @@ fn agents_follow_the_session_list() {
     assert_eq!(sent[1]["data"]["agentId"], a.as_str());
     assert_eq!(sent[1]["data"]["quota"], main_5h(2400));
 }
+
+// ---- held back before extra usage (PRD-58) ----
+
+/// When the 5h window of [`nearly_full`] resets, by the core's clock.
+fn reset_of(c: &TestCore) -> i64 {
+    c.clock.now() + 3600
+}
+
+/// A turn's quota event: 5h used `used_bp`, on an account with extra usage or not.
+fn nearly_full(c: &TestCore, used_bp: u64, available: bool) -> Value {
+    ev(
+        "quota",
+        json!({"windows": [{"id": "5h", "label": "5h", "usedBp": used_bp, "resetsAt": reset_of(c)}],
+               "extra": {"available": available, "spendingUntil": null}}),
+    )
+}
+
+/// The script of session `agent_session_id`: its prompt `fill` brings 5h at `used_bp` and never
+/// ends its turn; any other ends at once.
+fn write_filling(c: &TestCore, agent_session_id: &str, used_bp: u64, available: bool) {
+    let steps = json!([nearly_full(c, used_bp, available)]);
+    write_script(
+        c,
+        live(
+            json!({ "agentSessionId": agent_session_id }),
+            json!({"prompts": [{"match": "fill", "steps": steps}, {"steps": [turn_done()]}]}),
+        ),
+    );
+}
+
+/// An agent's session that has said `plain`, then another whose turn fills the 5h window.
+fn idle_and_filling(c: &TestCore, agent: &str) -> (Value, Value) {
+    let idle = create(c, agent, "plain");
+    write_filling(c, S1, 9600, true);
+    (idle, create(c, agent, "fill"))
+}
+
+fn session_of(c: &TestCore, id: &Value) -> Value {
+    let list = get(c, "/api/sessions").json();
+    let sessions = list["sessions"].as_array().unwrap();
+    sessions.iter().find(|s| s["id"] == *id).cloned().unwrap()
+}
+
+fn try_prompt(c: &TestCore, session: &Value, text: &str) -> (u16, String) {
+    let path = format!("/api/sessions/{}/prompts", session["id"].as_str().unwrap());
+    let r = send(c, "POST", &path, Some(&json!({ "text": text }).to_string()));
+    (
+        r.status,
+        if r.status < 300 {
+            String::new()
+        } else {
+            r.code()
+        },
+    )
+}
+
+#[test]
+fn work_stops_before_extra_usage_until_the_user_lets_it_go_on() {
+    let c = core_with(|c| write_filling(c, AS, 9600, true));
+    let agent = add_agent(&c, None, "work");
+    let (idle, busy) = idle_and_filling(&c, &agent);
+
+    // No browser is connected. The working one ends, and says why; the idle one stays.
+    wait_until("the session to end", || {
+        session_of(&c, &busy["id"])["state"] == "ended"
+    });
+    assert_eq!(
+        session_of(&c, &busy["id"])["exitReason"],
+        "stopped before it uses extra usage"
+    );
+    assert_eq!(session_of(&c, &idle["id"])["state"], "running");
+    assert_eq!(
+        entry(&c, &agent).unwrap()["paused"],
+        json!({"until": reset_of(&c), "spending": false})
+    );
+
+    // Nothing new starts.
+    let refused = (409, "QUOTA_PAUSED".to_string());
+    assert_eq!(try_prompt(&c, &idle, "plain"), refused);
+    let folder = c.home().display().to_string();
+    let body = json!({"agentId": agent, "cwd": folder, "text": "plain"}).to_string();
+    let r = send(&c, "POST", "/api/sessions", Some(&body));
+    assert_eq!((r.status, r.code()), refused);
+
+    // Only a browser may let it go on.
+    c.set_password(PASSWORD);
+    let path = format!("/api/quotas/{agent}/allow-extra");
+    let r = send(&c, "POST", &path, Some("{}"));
+    assert_eq!((r.status, r.code().as_str()), (403, "BROWSER_ONLY"));
+    let cookie = common::sign_in(&c);
+    let origin = common::origin(&c);
+    let headers = [
+        ("Cookie", cookie.as_str()),
+        ("Origin", &origin),
+        common::JSON,
+    ];
+    let r = c.req("POST", &path, &headers, Some("{}"));
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(entry(&c, &agent).unwrap().get("paused"), None);
+    assert_eq!(try_prompt(&c, &idle, "plain").0, 202);
+    // The same window again stops nothing. The service takes the windows before it stops
+    // anything, so once their time is there the check soon after has been made too.
+    c.clock.advance(5);
+    assert_eq!(try_prompt(&c, &idle, "fill").0, 202);
+    wait_until("the window again", || {
+        entry(&c, &agent).unwrap()["updatedAt"] == c.clock.now()
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(session_of(&c, &idle["id"])["state"], "running");
+}
+
+#[test]
+fn a_reset_lets_work_go_on() {
+    let c = core_with(|c| write_filling(c, AS, 9600, true));
+    let agent = add_agent(&c, None, "work");
+    let (idle, _) = idle_and_filling(&c, &agent);
+    wait_until("the pause", || {
+        entry(&c, &agent).is_some_and(|e| e.get("paused").is_some())
+    });
+    c.clock.advance(3601);
+    assert_eq!(try_prompt(&c, &idle, "plain").0, 202);
+}
+
+#[test]
+fn an_account_without_extra_usage_goes_on() {
+    let c = core_with(|c| write_filling(c, AS, 9900, false));
+    let agent = add_agent(&c, None, "work");
+    let session = create(&c, &agent, "fill");
+    wait_until("the quota", || {
+        entry(&c, &agent).is_some_and(|e| e["quota"] != Value::Null)
+    });
+    // Whatever stops it would follow at once.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(session_of(&c, &session["id"])["state"], "running");
+    assert_eq!(entry(&c, &agent).unwrap().get("paused"), None);
+}

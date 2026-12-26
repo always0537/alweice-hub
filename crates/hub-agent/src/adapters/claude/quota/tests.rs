@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 
 use super::{CLAUDE_QUOTA, USAGE_URL, credentials, read_with, retry_after_seconds};
 use crate::AgentEnv;
-use crate::quota::{MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow};
+use crate::quota::{
+    ExtraUsage, MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow,
+};
 
 /// A token no real account has; long enough that `mask` would hide it.
 const TOKEN: &str = "test-token-not-real-0123456789abcdef";
@@ -34,8 +36,15 @@ fn w(id: &str, label: &str, used_bp: u64, resets_at: Option<i64>) -> QuotaWindow
     }
 }
 
+/// The recorded answer's extra usage.
+const EXTRA: Option<ExtraUsage> = Some(ExtraUsage {
+    available: true,
+    spending_until: None,
+});
+
 fn main_group(windows: Vec<QuotaWindow>) -> Quota {
     Quota {
+        extra: EXTRA,
         groups: vec![QuotaGroup {
             id: MAIN_GROUP.to_string(),
             label: None,
@@ -265,7 +274,28 @@ fn usage_response_variants() {
         v["seven_day"] = Value::Null;
         v["limits"] = json!([v["limits"][0].clone(), v["limits"][1].clone()]);
     });
-    assert_eq!(read_body(200, &body), Ok(Quota { groups: Vec::new() }));
+    assert_eq!(
+        read_body(200, &body),
+        Ok(Quota {
+            extra: EXTRA,
+            groups: Vec::new()
+        })
+    );
+
+    // Extra usage: off, used up, or not told.
+    for (change, available) in [
+        (json!({"is_enabled": false}), Some(false)),
+        (json!({"spend_limit_reached": true}), Some(false)),
+        (json!({"is_enabled": null}), None),
+    ] {
+        let body = fixture_with(|v| {
+            for (key, value) in change.as_object().unwrap() {
+                v["extra_usage"][key] = value.clone();
+            }
+        });
+        let extra = read_body(200, &body).unwrap().extra;
+        assert_eq!(extra.map(|e| e.available), available, "{change}");
+    }
 
     // No precise share: the rounded one.
     let body = fixture_with(|v| {

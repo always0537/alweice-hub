@@ -89,6 +89,12 @@ pub(super) struct Handle {
     pub ended: watch::Receiver<()>,
 }
 
+impl Handle {
+    fn works(&self) -> bool {
+        self.turn_running || !self.background.is_empty()
+    }
+}
+
 pub(super) struct Started {
     pub live: Box<dyn LiveSession>,
     /// A moment just before the start: the CLI may have read its account at any time after it.
@@ -188,6 +194,52 @@ impl Sessions {
             Entry::Running(handle) => handle.agent_id == agent_id && handle.turn_running,
             Entry::Starting { .. } => false,
         })
+    }
+
+    /// Whether one of the agent's sessions works now: a turn, or something in its background.
+    pub(crate) fn working(&self, agent_id: &str) -> bool {
+        self.live().entries.values().any(|entry| match entry {
+            Entry::Running(handle) => handle.agent_id == agent_id && handle.works(),
+            Entry::Starting { .. } => false,
+        })
+    }
+
+    /// Ends every session of the agent that works, each with `reason` as why (PRD-58); how many.
+    /// The CLI itself is ended, not only its turn: work in its background would go on, and start
+    /// turns when it is done. Idle sessions stay.
+    pub(crate) fn stop_work(&self, agent_id: &str, reason: &'static str) -> usize {
+        let mut stopped = 0;
+        for entry in self.live().entries.values_mut() {
+            if let Entry::Running(handle) = entry
+                && handle.agent_id == agent_id
+                && !handle.ending
+                && handle.works()
+            {
+                handle.ending = true;
+                let grace = SHUTDOWN_GRACE;
+                let _ = handle.commands.send(Command::Stop { reason, grace });
+                stopped += 1;
+            }
+        }
+        stopped
+    }
+
+    /// An error while the agent's work is held back (PRD-58).
+    fn refuse_paused(&self, agent_id: &str) -> Result<(), SessionError> {
+        match self.quotas.paused(agent_id) {
+            Some(_) => Err(SessionError::QuotaPaused),
+            None => Ok(()),
+        }
+    }
+
+    /// [`Sessions::refuse_paused`] of session `id`'s agent, when it runs.
+    fn refuse_paused_session(&self, id: &str) -> Result<(), SessionError> {
+        let agent_id = match self.live().entries.get(id) {
+            Some(Entry::Running(handle)) => handle.agent_id.clone(),
+            Some(Entry::Starting { agent_id, .. }) => agent_id.clone(),
+            None => return Ok(()),
+        };
+        self.refuse_paused(&agent_id)
     }
 
     /// The running session's handle once any start in progress is over; `None` when it does
@@ -386,6 +438,9 @@ impl Sessions {
         }
         let env = self.env()?;
         let agent = self.usable_agent(env, agent_id).await?;
+        if !text.trim().is_empty() {
+            self.refuse_paused(&agent.id)?;
+        }
         let folder: PathBuf = self.working_folder(env, cwd).await?;
         let id = ulid::Ulid::new().to_string();
         let guard = self
@@ -530,6 +585,7 @@ impl Sessions {
         if is_blank && pictures.is_empty() {
             return Err(SessionError::EmptyPrompt);
         }
+        self.refuse_paused_session(id)?;
         // Blank text beside pictures would show as an empty message.
         let text = if is_blank { "" } else { text }.to_string();
         let prompt = self.with_attachments(&text, pictures).await?;
@@ -580,6 +636,7 @@ impl Sessions {
     /// (`p<n>`). Run with the agent's `run_command` once no turn runs and no prompt is unread;
     /// an `exclusive` one already queued or running is `CommandPending`.
     pub async fn command(&self, id: &str, cmd: HubCommand) -> Result<String, SessionError> {
+        self.refuse_paused_session(id)?;
         self.ask(id, |reply| Command::Run { cmd, reply }).await
     }
 

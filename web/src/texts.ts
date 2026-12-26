@@ -959,6 +959,11 @@ export const texts = {
   // The agents' quota above the sidebar's footer (PRD-17).
   usagePanel: 'Usage',
   usageCurrent: 'Current',
+  extraUsagePaused: (time: string) =>
+    `Stopped before using extra usage, which costs money. The plan resets ${time}.`,
+  extraUsageSpending: (time: string) =>
+    `Stopped: it began to use extra usage, which costs money. The plan resets ${time}.`,
+  useExtraUsage: 'Use extra usage',
   usageNotSignedIn: 'Not signed in',
   usageUnavailable: 'Unavailable',
   usageStale: 'updates when this account runs again',

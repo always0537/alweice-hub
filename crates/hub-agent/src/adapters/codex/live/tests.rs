@@ -568,7 +568,7 @@ fn brief(event: &SessionEvent) -> String {
             tool_call_id, ok, ..
         } => format!("result {tool_call_id} {ok}"),
         SessionEvent::Usage { used, size } => format!("usage {used}/{size}"),
-        SessionEvent::Quota { windows } => format!(
+        SessionEvent::Quota { windows, .. } => format!(
             "quota {}",
             windows
                 .iter()
