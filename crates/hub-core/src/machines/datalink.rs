@@ -278,7 +278,6 @@ impl TransferClient {
             headers: &none,
             extra,
             body,
-            page_host: None,
         };
         Ok(send_to(&self.machines, &self.id, first, Some(&self.base), &out).await?)
     }
@@ -308,7 +307,7 @@ impl TransferClient {
         );
         // The body is a stream, so the client library cannot know its length.
         headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
-        Ok(send_once(&self.machines, &self.id, &to, req).await?)
+        Ok(send_once(&self.machines, &self.id, req).await?)
     }
 
     /// The data link with the route's `Host` and token as they are now: a token read again since

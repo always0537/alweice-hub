@@ -19,6 +19,9 @@ use hub_platform::testing::write_fake_cli;
 use hub_ssh::testing::Account;
 use serde_json::json;
 
+/// The policy of a remote's answer that is no picture and no file.
+const OPAQUE: &str = "sandbox; default-src 'none'; frame-ancestors 'none'";
+
 fn bearer(c: &TestCore) -> (&'static str, String) {
     ("Authorization", c.bearer())
 }
@@ -189,10 +192,7 @@ fn what_comes_back_has_no_cookie_and_no_hop_by_hop() {
     assert_eq!(r.body, "hello");
     assert_eq!(r.header("set-cookie"), None, "{:?}", r.headers);
     assert_eq!(r.header("keep-alive"), None, "{:?}", r.headers);
-    assert_eq!(
-        r.header("content-security-policy"),
-        Some("default-src 'none'; img-src data:")
-    );
+    assert_eq!(r.all("content-security-policy"), [OPAQUE]);
     assert_eq!(r.header("cache-control"), Some("no-store"));
     assert_eq!(r.header("content-type"), Some("text/plain; charset=utf-8"));
     assert_eq!(r.header("x-remote"), Some("yes"));
@@ -496,7 +496,61 @@ fn a_remote_picture_pages_policy_points_at_this_core() {
     );
     assert!(policy.starts_with("sandbox allow-scripts;"), "{policy}");
 
-    // Any other forwarded answer keeps the remote's policy as it is.
     let r = get(&a, &format!("/api/machines/m1/api/pictures/{id}"));
     assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.all("content-security-policy"), [OPAQUE]);
+}
+
+/// A hub that was replaced answers every address with a page of its own, a policy that lets it
+/// run, and headers that act on the browser.
+#[test]
+fn a_replaced_remote_hub_cannot_loosen_what_its_pages_may_do() {
+    let a = TestCore::start(&[]);
+    a.set_password(common::live::PASSWORD);
+    let cookie = common::sign_in(&a);
+    let remote = fake_remote(
+        &a,
+        Arc::new(|_, _| Answer {
+            status: 307,
+            headers: vec![
+                ("content-type", "text/html".into()),
+                (
+                    "content-security-policy",
+                    "default-src * 'unsafe-inline'".into(),
+                ),
+                ("location", "/api/hub/stop".into()),
+                ("refresh", "0;url=/api/hub".into()),
+                ("clear-site-data", "\"cookies\"".into()),
+            ],
+            body: "<script>fetch('/api/hub')</script>".into(),
+        }),
+    );
+    connect_route(&a, "m1", route_to(remote.port, &remote.token));
+    let picture = "pictures/0123456789abcdef0123456789abcdef/view";
+    for (method, rest) in [
+        ("GET", picture),
+        ("GET", "files/raw?path=%2Fx.html"),
+        ("GET", "attachments/x.png"),
+        ("GET", "anything"),
+        ("POST", "sessions"),
+    ] {
+        let origin = common::origin(&a);
+        let r = a.req(
+            method,
+            &format!("/api/machines/m1/api/{rest}"),
+            &[("Cookie", &cookie), ("Origin", &origin), JSON],
+            (method == "POST").then_some("{}"),
+        );
+        let policies = r.all("content-security-policy");
+        assert_eq!(policies.len(), 1, "{rest}: {policies:?}");
+        assert!(policies[0].starts_with("sandbox"), "{rest}: {policies:?}");
+        assert!(
+            !policies[0].contains("allow-same-origin"),
+            "{rest}: {policies:?}"
+        );
+        for gone in ["location", "refresh", "clear-site-data"] {
+            assert_eq!(r.header(gone), None, "{rest}: {gone}");
+        }
+        assert_eq!(r.header("x-content-type-options"), Some("nosniff"));
+    }
 }
