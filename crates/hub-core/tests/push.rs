@@ -420,9 +420,9 @@ fn the_device_list_says_who_has_notifications() {
 fn a_done_conversation_is_pushed() {
     let c = live::core();
     let service = PushService::start();
-    let (_, browser) = turned_on(&c, &service, "a");
+    let (cookie, browser) = turned_on(&c, &service, "a");
     let agent = add_agent(&c, None, "Work");
-    let id = done_session(&c, &agent);
+    let id = page_done_session(&c, &cookie, &agent);
     let got = service.next();
     assert_eq!(got.name, "a");
     assert_eq!(
@@ -441,9 +441,9 @@ fn a_done_conversation_is_pushed() {
 fn needs_you_is_pushed() {
     let c = live::core();
     let service = PushService::start();
-    let (_, browser) = turned_on(&c, &service, "a");
+    let (cookie, browser) = turned_on(&c, &service, "a");
     let agent = add_agent(&c, None, "Work");
-    let id = session(&c, &agent, json!([request("r1")]));
+    let id = page_session(&c, &cookie, &agent, json!([request("r1")]));
     let got = service.next();
     assert_eq!(
         kind_and_session(&got, &browser),
@@ -456,10 +456,10 @@ fn needs_you_is_pushed() {
 fn failed_is_pushed() {
     let c = live::core();
     let service = PushService::start();
-    let (_, browser) = turned_on(&c, &service, "a");
+    let (cookie, browser) = turned_on(&c, &service, "a");
     let agent = add_agent(&c, None, "Work");
     let error = ev("turn_ended", json!({"reason": "error", "message": "boom"}));
-    let id = session(&c, &agent, json!([error]));
+    let id = page_session(&c, &cookie, &agent, json!([error]));
     let got = service.next();
     assert_eq!(kind_and_session(&got, &browser), ("failed".to_string(), id));
 }
@@ -468,10 +468,10 @@ fn failed_is_pushed() {
 fn every_device_gets_one() {
     let c = live::core();
     let service = PushService::start();
-    let (_, a) = turned_on(&c, &service, "a");
+    let (cookie, a) = turned_on(&c, &service, "a");
     let (_, b) = turned_on(&c, &service, "b");
     let agent = add_agent(&c, None, "Work");
-    let id = done_session(&c, &agent);
+    let id = page_done_session(&c, &cookie, &agent);
     let mut got = [service.next(), service.next()];
     got.sort_by(|x, y| x.name.cmp(&y.name));
     assert_eq!(got[0].name, "a");
@@ -481,7 +481,7 @@ fn every_device_gets_one() {
     assert_eq!(kind_and_session(&got[1], &b), done);
 
     // One each: the next event's two are the next two requests.
-    let next = done_session(&c, &agent);
+    let next = page_done_session(&c, &cookie, &agent);
     for _ in 0..2 {
         let got = service.next();
         let browser = if got.name == "a" { &a } else { &b };
@@ -497,9 +497,9 @@ fn a_slow_service_does_not_hold_others() {
     service.answer("a", 201, delay);
     // `a` comes first in the list of subscriptions (they are in endpoint order).
     turned_on(&c, &service, "a");
-    let (_, b) = turned_on(&c, &service, "b");
+    let (cookie, b) = turned_on(&c, &service, "b");
     let agent = add_agent(&c, None, "Work");
-    let id = done_session(&c, &agent);
+    let id = page_done_session(&c, &cookie, &agent);
     let first = service.next();
     let second = service.next();
     let (slow, quick) = if first.name == "a" {
@@ -527,7 +527,7 @@ fn a_signed_out_device_gets_nothing() {
     assert_eq!(r.status, 204, "{}", r.body);
     let agent = add_agent(&c, None, "Work");
     for _ in 0..2 {
-        let id = done_session(&c, &agent);
+        let id = page_done_session(&c, &b_cookie, &agent);
         // Only `b`: the next request is its, each time.
         let got = service.next();
         assert_eq!(got.name, "b");
@@ -547,10 +547,10 @@ fn setting_the_password_cuts_everyone_off() {
     turned_on(&c, &service, "b");
     // Every sign-in ends, as `alweice-hub password set` does it, straight in the database.
     c.set_password(PASSWORD);
-    let (_, browser) = turned_on(&c, &service, "c");
+    let (cookie, browser) = turned_on(&c, &service, "c");
     let agent = add_agent(&c, None, "Work");
     for _ in 0..2 {
-        let id = done_session(&c, &agent);
+        let id = page_done_session(&c, &cookie, &agent);
         let got = service.next();
         assert_eq!(got.name, "c");
         assert_eq!(kind_and_session(&got, &browser).1, id);
@@ -566,16 +566,17 @@ fn setting_the_password_cuts_everyone_off() {
 fn a_restart_does_not_push_again() {
     let mut c = live::core();
     let service = PushService::start();
-    let (_, browser) = turned_on(&c, &service, "a");
+    let (cookie, browser) = turned_on(&c, &service, "a");
     let agent = add_agent(&c, None, "Work");
-    let before = done_session(&c, &agent);
+    let before = page_done_session(&c, &cookie, &agent);
     assert_eq!(kind_and_session(&service.next(), &browser).1, before);
 
     // Stopped as the Hub stops, then started again: the subscription is still saved (the
     // device is locked now, which does not stop its notifications).
     c.shutdown_sessions();
     c.restart();
-    let after = done_session(&c, &agent);
+    let cookie = sign_in(&c);
+    let after = page_done_session(&c, &cookie, &agent);
     let got = service.next();
     assert_eq!(
         kind_and_session(&got, &browser),
@@ -588,8 +589,9 @@ fn a_restart_does_not_push_again() {
 fn nothing_to_push_to() {
     let c = live::core();
     let service = PushService::start();
+    let cookie = sign_in(&c);
     let agent = add_agent(&c, None, "Work");
-    let quiet = done_session(&c, &agent);
+    let quiet = page_done_session(&c, &cookie, &agent);
     wait_until("the first session done", || {
         list(&c)
             .iter()
@@ -597,7 +599,7 @@ fn nothing_to_push_to() {
     });
     // The notifier takes the notices in order: once a later one is pushed, it is past this.
     let (_, browser) = turned_on(&c, &service, "a");
-    let id = done_session(&c, &agent);
+    let id = page_done_session(&c, &cookie, &agent);
     let got = service.next();
     assert_eq!(kind_and_session(&got, &browser).1, id);
     let log =

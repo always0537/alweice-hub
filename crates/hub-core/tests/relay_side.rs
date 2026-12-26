@@ -1,11 +1,12 @@
 //! A core as the remote end of another Hub's relay (DESIGN-34 C1): every notice goes on the
-//! bus as `session.notice`; a socket with the token and `relay=1` counts as a relay, and its
-//! `viewers` message holds a browser for the quota service; while a relay is there (and for the
-//! grace after the last one, `TestCore::relay_grace`) this core pushes none of its own notices.
-//! A relay answering no ping is closed. The push services are the fakes of `common::push`.
-//! "No notice" is shown with a separator: after what must give nothing, a new session that
-//! ends well, whose notice is the next one on the socket. What the quota service must not read
-//! is watched for a while ([`QUIET`]): no later event is sure to come to tell it apart.
+//! bus as `session.notice`, with whose the session is; this core pushes those of its own
+//! sessions only, relayed or not (PRD-57). A socket with the token and `relay=1` counts as a
+//! relay, and its `viewers` message holds a browser for the quota service, kept for the grace
+//! after the last relay (`TestCore::relay_grace`). A relay answering no ping is closed. The push
+//! services are the fakes of `common::push`. "No notice" is shown with a separator: after what
+//! must give nothing, a new session that ends well, whose notice is the next one on the socket.
+//! What the quota service must not read is watched for a while ([`QUIET`]): no later event is
+//! sure to come to tell it apart.
 
 #![cfg(feature = "test-hooks")]
 
@@ -14,7 +15,10 @@ mod common;
 use std::time::Duration;
 
 use common::live::{self, add_agent, ev, request, send, wait_until};
-use common::push::{PushService, done_session, kind_and_session, listed_title, session, turned_on};
+use common::push::{
+    PushService, done_session, kind_and_session, listed_title, page_done_session, page_session,
+    session, turned_on,
+};
 use common::quota::{
     IDLE, QUIET, browser, cli, close, first_session, idle_lines, quota, quota_core, quota_lines,
     until, wait_lines, write_quotas,
@@ -76,13 +80,24 @@ fn title(c: &TestCore, id: &str) -> Value {
     if title.is_null() { json!("") } else { title }
 }
 
-/// Checks that `notice` is the `session.notice` of `kind` about `id`.
+/// The `owner` `GET /api/sessions` gives for session `id`.
+fn owner(c: &TestCore, id: &str) -> Value {
+    live::list(c)
+        .into_iter()
+        .find(|s| s["id"] == id)
+        .unwrap_or_else(|| panic!("{id} is not listed"))["owner"]
+        .clone()
+}
+
+/// Checks that `notice` is the `session.notice` of `kind` about `id`, which still has the owner
+/// it had then.
 fn assert_notice(c: &TestCore, notice: &Value, kind: &str, id: &str) {
     assert!(notice["seq"].as_u64().unwrap() > 0, "{notice}");
     assert_eq!(
         notice,
         &json!({"machine": "local", "seq": notice["seq"], "type": "session.notice",
-                "session": id, "data": {"kind": kind, "title": title(c, id)}})
+                "session": id,
+                "data": {"kind": kind, "title": title(c, id), "owner": owner(c, id)}})
     );
 }
 
@@ -104,6 +119,41 @@ fn each_notice_is_an_event() {
     let error = ev("turn_ended", json!({"reason": "error", "message": "boom"}));
     let failed = session(&c, &agent, json!([error]));
     assert_notice(&c, &next_notice(&mut socket), "failed", &failed);
+}
+
+#[test]
+fn a_notice_says_whose_the_session_was_then() {
+    let c = live::core();
+    let cookie = sign_in(&c);
+    let agent = add_agent(&c, None, "Work");
+    let mut socket = cli(&c);
+    let error = ev("turn_ended", json!({"reason": "error", "message": "boom"}));
+
+    let id = page_session(&c, &cookie, &agent, json!([error]));
+    let own = next_notice(&mut socket);
+    assert_notice(&c, &own, "failed", &id);
+    assert_eq!(own["data"]["owner"], "self");
+
+    // Another Hub takes it over, and it fails again.
+    let r = send(
+        &c,
+        "POST",
+        &format!("/api/sessions/{id}/take-over"),
+        Some("{}"),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    let taken = r.json()["owner"].clone();
+    assert_ne!(taken, "self");
+    let r = send(
+        &c,
+        "POST",
+        &format!("/api/sessions/{id}/prompts"),
+        Some(r#"{"text":"again"}"#),
+    );
+    assert_eq!(r.status, 202, "{}", r.body);
+    let others = next_notice(&mut socket);
+    assert_notice(&c, &others, "failed", &id);
+    assert_eq!(others["data"]["owner"], taken);
 }
 
 #[test]
@@ -267,50 +317,35 @@ fn viewers_from_others_are_dropped() {
     assert_eq!(quota_lines(&c), connected);
 }
 
-/// What a push says, decrypted by `browser`: its kind, session and title.
-fn pushed(got: &common::push::Got, browser: &hub_core::push_testing::TestBrowser) -> Value {
-    let payload = got.payload(browser);
-    json!([payload["kind"], payload["session"], payload["title"]])
-}
-
 #[test]
-fn a_relay_pushes_instead_and_the_grace_holds() {
-    let grace = Duration::from_secs(2);
-    let c = live::core_with(|c| c.relay_grace = Some(grace));
+fn a_relay_does_not_hold_this_cores_own_pushes() {
+    let c = live::core();
     let service = PushService::start();
-    let (_, browser) = turned_on(&c, &service, "a");
+    let (cookie, browser) = turned_on(&c, &service, "a");
     let agent = add_agent(&c, None, "Work");
     let mut socket = relay(&c);
 
-    // A relay is there: the event goes out, the push does not.
+    // Another Hub's: the event goes out, no push does.
     let x = done_session(&c, &agent);
     assert_eq!(next_notice(&mut socket)["session"], x);
 
-    // In the grace: held until it ends, then the first push the service gets.
-    let closed = std::time::Instant::now();
-    close(socket);
-    let y = done_session(&c, &agent);
+    let y = page_done_session(&c, &cookie, &agent);
     let got = service.next();
     assert_eq!(kind_and_session(&got, &browser), ("done".to_string(), y));
-    assert!(got.at >= closed + grace, "{:?}", got.at - closed);
+    assert_eq!(c.relays(), 1);
 }
 
 #[test]
-fn a_relay_back_in_the_grace_takes_over() {
-    let c = quota_core(|c| c.relay_grace = Some(Duration::from_secs(10)));
-    let agent = add_agent(&c, None, "work");
-    write_quotas(&c, json!({ &agent: {"quota": quota(1500)} }));
-    first_session(&c, &agent);
-    let service = PushService::start();
-    let (_, browser) = turned_on(&c, &service, "a");
+fn a_relay_back_in_the_grace_keeps_the_browser() {
+    let (c, agent) = agent_core(|c| c.relay_grace = Some(Duration::from_secs(10)));
     let mut socket = relay(&c);
     viewers(&mut socket, 1);
     let connected = vec![format!("quota {agent} claude connect ok")];
     assert_eq!(wait_lines(&c, 1), connected);
 
-    // Gone; within the 10 seconds a notice is held and a new relay comes.
     close(socket);
-    let x = done_session(&c, &agent);
+    wait_count("relays", 0, || c.relays());
+    assert_eq!(c.browsers(), 1);
     let mut socket = relay(&c);
     // The browser moved to it: never 0, so not read again. A fixed wait: nothing would come.
     assert_eq!(c.browsers(), 1);
@@ -319,47 +354,23 @@ fn a_relay_back_in_the_grace_takes_over() {
     assert_eq!(quota_lines(&c), connected);
     viewers(&mut socket, 0);
     wait_count("browsers", 0, || c.browsers());
-
-    // X was dropped: the first push is Z, held in the next grace.
-    close(socket);
-    let z = done_session(&c, &agent);
-    let got = service.next();
-    assert_eq!(kind_and_session(&got, &browser), ("done".to_string(), z));
-    assert_ne!(got.payload(&browser)["session"], x);
 }
 
 #[test]
-fn past_the_grace_this_core_pushes_and_lets_go() {
-    let c = quota_core(|c| {
-        c.relay_grace = Some(Duration::from_secs(10));
+fn past_the_grace_the_browser_is_let_go() {
+    let (c, _) = agent_core(|c| {
+        c.relay_grace = Some(Duration::from_secs(5));
         c.quota_idle = Some(IDLE);
     });
-    let agent = add_agent(&c, None, "work");
-    write_quotas(&c, json!({ &agent: {"quota": quota(1500)} }));
-    first_session(&c, &agent);
-    let service = PushService::start();
-    let (_, browser) = turned_on(&c, &service, "a");
     let mut socket = relay(&c);
     viewers(&mut socket, 1);
     wait_lines(&c, 1);
 
     close(socket);
-    let a = done_session(&c, &agent);
-    let b = done_session(&c, &agent);
-    // Each push is sent on its own: they may come in either order.
-    let mut got = vec![
-        pushed(&service.next(), &browser),
-        pushed(&service.next(), &browser),
-    ];
-    got.sort_by_key(|p| p[1].as_str().unwrap().to_string());
-    let mut expected = vec![
-        json!(["done", a, title(&c, &a)]),
-        json!(["done", b, title(&c, &b)]),
-    ];
-    expected.sort_by_key(|p| p[1].as_str().unwrap().to_string());
-    assert_eq!(got, expected);
+    wait_count("relays", 0, || c.relays());
+    assert_eq!(c.browsers(), 1);
 
-    // The browser is let go: no idle read after that (one that had started may end).
+    // No idle read after it is let go (one that had started may end).
     wait_count("browsers", 0, || c.browsers());
     std::thread::sleep(IDLE);
     let before = idle_lines(&c);

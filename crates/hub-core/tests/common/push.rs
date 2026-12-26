@@ -16,7 +16,7 @@ use hub_core::push_testing::TestBrowser;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::live::{self, create, list, on_prompt, turn_done, write_script};
+use super::live::{self, create, create_body, list, on_prompt, turn_done, work_text, write_script};
 use super::{JSON, Resp, TestCore, sign_in};
 
 /// How long a test waits for the push service to get a request.
@@ -208,7 +208,22 @@ pub fn turned_on(c: &TestCore, service: &PushService, name: &str) -> (String, Te
     (cookie, browser)
 }
 
-/// Starts a session whose turn makes `steps`; its id.
+/// Starts a session from the web app (`cookie`), which makes it this core's own; its turn makes
+/// `steps`. Its id.
+pub fn page_session(c: &TestCore, cookie: &str, agent: &str, steps: Value) -> String {
+    write_script(c, new_ids(steps));
+    let body = create_body(agent, &work_text(c), "Fix login bug");
+    let r = with_cookie(c, "POST", "/api/sessions", cookie, Some(&body));
+    assert_eq!(r.status, 201, "{}", r.body);
+    r.json()["id"].as_str().unwrap().to_string()
+}
+
+/// [`page_session`] whose turn ends well.
+pub fn page_done_session(c: &TestCore, cookie: &str, agent: &str) -> String {
+    page_session(c, cookie, agent, json!([turn_done()]))
+}
+
+/// Starts a session with the token, which makes it another Hub's; its turn makes `steps`. Its id.
 pub fn session(c: &TestCore, agent: &str, steps: Value) -> String {
     write_script(c, new_ids(steps));
     create(c, agent, "Fix login bug")["id"]
@@ -217,7 +232,7 @@ pub fn session(c: &TestCore, agent: &str, steps: Value) -> String {
         .to_string()
 }
 
-/// Starts a session whose turn ends well; its id.
+/// [`session`] whose turn ends well.
 pub fn done_session(c: &TestCore, agent: &str) -> String {
     session(c, agent, json!([turn_done()]))
 }

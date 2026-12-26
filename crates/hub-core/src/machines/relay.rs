@@ -18,7 +18,8 @@
 //!
 //! The socket says it is a relay (`relay=1`, DESIGN-34 I2), and tells the remote whether any
 //! browser looks at this core (`viewers`): the remote then reads its quotas as if one looked at
-//! it, and leaves pushing its notices to this core.
+//! it. Of the remote's notices, those of the sessions that are this Hub's (PRD-57) are pushed
+//! here.
 //!
 //! What starts and ends the tasks is this core's own bus: `machine.state` (and
 //! `machine.removed`). The same task keeps the machine's session list for the forwarding
@@ -43,6 +44,7 @@ use super::cache::{self, Coalesced};
 use super::forward::is_auth_error;
 use super::{MachineId, MachineState, Machines, Reason, Route};
 use crate::events::EVENTS_PATH;
+use crate::launches::Launches;
 use crate::push::notifier::RemoteNotice;
 use crate::sessions::{NoticeKind, Sessions};
 
@@ -259,7 +261,7 @@ impl RemoteSubscription {
 struct Inner {
     buffers: Mutex<Buffers>,
     machines: Machines,
-    /// Where the remotes' `session.notice`s go to be pushed (the notifier).
+    /// Where the `session.notice`s of this Hub's sessions go to be pushed (the notifier).
     notices: UnboundedSender<RemoteNotice>,
     /// `AppState::browsers`: how many browsers look at this core, for `viewers`.
     browsers: watch::Receiver<usize>,
@@ -278,8 +280,9 @@ pub struct Relay {
 }
 
 impl Relay {
-    /// Starts following `sessions`' bus for the machines' states; the remotes' notices go to
-    /// `notices`, and each remote is told whether `browsers` (this core's) is above 0.
+    /// Starts following `sessions`' bus for the machines' states; the notices of this
+    /// Hub's sessions go to `notices`, and each remote is told whether `browsers` (this core's)
+    /// is above 0.
     /// `capacity`: how far a subscriber may fall behind, as on the bus.
     pub(crate) fn start(
         machines: Machines,
@@ -502,7 +505,9 @@ impl Relay {
                         return;
                     };
                     match message {
-                        Message::Text(text) => self.take(id, &text, period, &mut announced, list),
+                        Message::Text(text) => {
+                            self.take(id, &text, period, &mut announced, list).await;
+                        }
                         Message::Close(_) => return,
                         _ => {}
                     }
@@ -525,7 +530,7 @@ impl Relay {
     }
 
     /// One text message of the remote's socket.
-    fn take(
+    async fn take(
         &self,
         id: &str,
         text: &str,
@@ -570,9 +575,10 @@ impl Relay {
                     session: event["session"].as_str().map(str::to_string),
                     data: event.get("data").cloned().unwrap_or(Value::Null),
                 };
-                // Passed on to the browsers as any other event; pushed as well when it is new.
+                // Passed on to the browsers as any other event; pushed as well when it is new and
+                // this Hub's.
                 if kind == NOTICE && period.cut.is_new(seq) {
-                    self.notify(&relayed);
+                    self.notify(&relayed).await;
                 }
                 locked(&self.inner.buffers).push(relayed);
                 if cache::changes_the_list(kind) {
@@ -583,13 +589,15 @@ impl Relay {
         }
     }
 
-    /// Gives the notifier a new `session.notice` of the remote, or logs why it does not.
-    fn notify(&self, event: &RemoteEvent) {
-        match remote_notice(event) {
-            Ok(notice) => {
+    /// Gives the notifier a new `session.notice` of the remote when it is about a session of
+    /// this Hub's, or logs what is wrong with it.
+    async fn notify(&self, event: &RemoteEvent) {
+        match own_notice(self.inner.machines.launches(), event).await {
+            Ok(Some(notice)) => {
                 // The notifier gone: the core is stopping.
                 let _ = self.inner.notices.send(notice);
             }
+            Ok(None) => {}
             Err(e) => self.inner.machines.inner.log.error(&e),
         }
     }
@@ -610,7 +618,7 @@ enum OpenError {
 }
 
 /// Opens `ws://<forward>/api/events?since=<since>&run=<run>&relay=1` as the remote expects it:
-/// its `Host` and token. `relay=1` tells it a Hub relays it, which pushes its notices.
+/// its `Host` and token. `relay=1` tells it a Hub relays it.
 async fn open(
     base: &str,
     host: &str,
@@ -722,6 +730,20 @@ impl Cut {
     fn is_new(&self, seq: u64) -> bool {
         self.at.is_some_and(|at| seq > at)
     }
+}
+
+/// [`remote_notice`], when the session was this Hub's as the remote gave the notice (its
+/// `data.owner`); `None` when it was the remote's own or another Hub's, which pushes it.
+async fn own_notice(
+    launches: &Launches,
+    event: &RemoteEvent,
+) -> Result<Option<RemoteNotice>, String> {
+    let notice = remote_notice(event)?;
+    let Some(owner) = event.data["owner"].as_str() else {
+        return Ok(None);
+    };
+    let own = launches.owns(&notice.machine, &notice.session, owner).await;
+    Ok(own.then_some(notice))
 }
 
 /// A remote's `session.notice`, checked (DESIGN-34 I1): `data.kind` one of the three, and

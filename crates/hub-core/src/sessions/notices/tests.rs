@@ -46,6 +46,7 @@ fn notice(id: &str, kind: NoticeKind) -> Notice {
     Notice {
         session: id.to_string(),
         kind,
+        owner: Some("self".to_string()),
     }
 }
 

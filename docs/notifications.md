@@ -29,9 +29,11 @@ from here; to cut a device off, remove it from **Settings** › **Devices** (thi
 
 ## Conversations on other machines
 
-The conversations on the other machines added to this Hub (the ones under **Settings** ›
-**Machines**) notify too: this Hub sends their notifications to every device that turned
-notifications on here. The other machine needs nothing turned on for this.
+Conversations on the other machines added to this Hub (the ones under **Settings** ›
+**Machines**) notify too. Each conversation notifies from one Hub only: the one it was started
+from, or the one that took it over since. Every device that turned notifications on at that Hub
+gets them, and no other device does. So for a conversation you started from here on another
+machine, turn notifications on here; that machine needs nothing turned on for this.
 
 - The notification says the machine after what happened, for example `Needs you · dev-box`. It
   uses the machine's name at the moment the notification shows; renaming the machine later does
@@ -41,6 +43,11 @@ notifications on here. The other machine needs nothing turned on for this.
 In these cases such a notification does not come, does not come again, or comes late, and
 nothing is broken:
 
+- **The conversation belongs to another Hub:** it was started from that machine's own Hub or from
+  another one, or was taken over there. It notifies the devices turned on at that Hub.
+- **The Hub the conversation belongs to is off, or not connected to the machine:** the
+  conversation does not notify at all. No other Hub sends its notifications instead, not even the
+  one on the machine it runs on.
 - **The machine is offline**, or the sidebar says its version doesn't match this Hub's: nothing
   comes from it until it is connected again.
 - **After reconnecting to the machine, or after this Hub restarts**, nothing shows again for what
@@ -49,12 +56,6 @@ nothing is broken:
   meanwhile still shows, only a little later.
 - **The Alweice Hub on that machine is too old:** its conversations do not notify. Update Alweice
   Hub on that machine.
-- **A device that turned notifications on at that machine's own Hub address** (before it was
-  added here) gets nothing from that machine while this Hub is connected to it: each thing
-  notifies once, from here. While this Hub is not connected to it (offline, shut down, or removed
-  from **Settings** › **Machines**), that machine notifies by itself again as before. When the
-  network drops suddenly, it may take up to about 35 seconds before that machine notifies by
-  itself again.
 
 ## What it needs
 

@@ -1,6 +1,8 @@
 use serde_json::json;
 
 use super::*;
+use crate::auth::sha256_hex;
+use crate::launches::tests::launches;
 use crate::push::notifier::RemoteNotice;
 use crate::sessions::NoticeKind;
 
@@ -265,6 +267,36 @@ fn an_unknown_kind_or_odd_data_is_dropped_and_logged_without_the_title() {
         nowhere,
         "Dropped a notice from machine m1: no session for kind \"done\"."
     );
+}
+
+#[tokio::test]
+async fn only_a_notice_of_this_hubs_session_is_taken() {
+    let (_dir, launches, _) = launches();
+    launches.keep(&"m1".to_string(), "S:ours").await;
+    let ours = sha256_hex("ours");
+    let from = |machine: &str, session: &str, owner: Value| {
+        let data = json!({"kind": "done", "title": "x", "owner": owner});
+        RemoteEvent {
+            machine: machine.to_string(),
+            ..notice_event(Some(session), data)
+        }
+    };
+    let event = from("m1", "S", json!(ours));
+    let taken = own_notice(&launches, &event).await.unwrap();
+    assert_eq!(taken, Some(remote_notice(&event).unwrap()));
+
+    for event in [
+        from("m1", "S", json!("self")),
+        from("m1", "S", json!(sha256_hex("another"))),
+        // The launch itself is no owner.
+        from("m1", "S", json!("ours")),
+        from("m1", "S", Value::Null),
+        from("m2", "S", json!(ours)),
+        from("m1", "S2", json!(ours)),
+    ] {
+        let taken = own_notice(&launches, &event).await;
+        assert_eq!(taken, Ok(None), "{event:?}");
+    }
 }
 
 // ---- when a remote core that stopped answering is checked ----

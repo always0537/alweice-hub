@@ -6,6 +6,7 @@
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::Sessions;
+use super::owner::OWN;
 
 /// What a notice tells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +42,16 @@ impl NoticeKind {
 pub(crate) struct Notice {
     pub session: String,
     pub kind: NoticeKind,
+    /// `SessionView::owner` as it was then: by the time the notice is read another Hub may have
+    /// taken the session over, or it has ended.
+    pub owner: Option<String>,
+}
+
+impl Notice {
+    /// Whether the session was this Hub's own.
+    pub(crate) fn is_own(&self) -> bool {
+        self.owner.as_deref() == Some(OWN)
+    }
 }
 
 impl Sessions {
@@ -59,6 +70,7 @@ impl Sessions {
             let _ = notices.send(Notice {
                 session: id.to_string(),
                 kind,
+                owner: self.owner_label(id),
             });
         }
     }

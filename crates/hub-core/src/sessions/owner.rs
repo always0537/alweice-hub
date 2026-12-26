@@ -7,6 +7,7 @@
 
 use std::fmt;
 
+use super::live::Entry;
 use super::{SessionError, Sessions};
 use crate::agent_mcp::new_key;
 use crate::auth::{same_secret, sha256_hex};
@@ -16,7 +17,7 @@ use crate::auth::{same_secret, sha256_hex};
 pub(crate) const LAUNCH_HEADER: &str = "x-alweice-launch";
 
 /// What `owner` says of a session of this Hub's own.
-const OWN: &str = "self";
+pub(super) const OWN: &str = "self";
 
 /// The secret one start or take-over gives the Hub that asked for it.
 #[derive(Clone)]
@@ -98,6 +99,14 @@ impl Owner {
 }
 
 impl Sessions {
+    /// `owner` in the view of session `id` now; `None` when it does not run.
+    pub(super) fn owner_label(&self, id: &str) -> Option<String> {
+        match self.live().entries.get(id)? {
+            Entry::Running(handle) => Some(handle.owner.label()),
+            Entry::Starting { owner, .. } => Some(owner.label()),
+        }
+    }
+
     /// Whether `caller` may talk to session `id`, once any start of it is over. One that does not
     /// run is not refused here: whatever is asked of it says so itself.
     pub(crate) async fn may_talk(&self, id: &str, caller: &Caller) -> Result<(), SessionError> {
