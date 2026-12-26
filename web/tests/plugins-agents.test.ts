@@ -6,8 +6,6 @@ import {
   accepted,
   agent,
   answerHub,
-  change,
-  changes,
   chipOf,
   chipsIn,
   hub,
@@ -99,27 +97,24 @@ const lines = (id: string) => notesOf('jira', id).map((note) => note.text())
 
 describe('what the Hub installs by itself', () => {
   const filling = job({ kind: 'settle', step: 'updating' })
-  const waits = { pending: { ownLeft: false, error: null } }
 
-  it('is busy, and says nothing', async () => {
-    await openPlugins({ agents: two, plugins: [leaving(waits)], jobs: [filling] })
-    expect(switchOf('jira', 'A1').attributes('aria-busy')).toBe('true')
-    expect(isOff(switchOf('jira', 'A1'))).toBe(true)
-    expect(lines('A1')).toEqual([])
-    await switchOf('jira', 'A1').trigger('click')
-    expect(changes()).toEqual([])
-    // The other one is not waited for.
-    expect(switchOf('jira', 'A2').attributes('aria-busy')).toBeUndefined()
-    expect(isOff(switchOf('jira', 'A2'))).toBe(false)
-
-    await change(true, { jobs: [], plugins: [leaving({})] })
+  it('is off meanwhile, and can be turned on', async () => {
+    // The core says nothing is pending where a job is about to do it.
+    await openPlugins({ agents: two, plugins: [leaving({})], jobs: [filling] })
+    expect(switchOf('jira', 'A1').attributes('aria-checked')).toBe('false')
     expect(switchOf('jira', 'A1').attributes('aria-busy')).toBeUndefined()
     expect(isOff(switchOf('jira', 'A1'))).toBe(false)
+    expect(lines('A1')).toEqual([])
+    const TURN = 'PUT /api/plugins/installed/jira/agents/A1'
+    answer(TURN, 'pending')
+    await switchOf('jira', 'A1').trigger('click')
+    await settle()
+    expect(sent(TURN).map((call) => call.body)).toEqual(['{"on":true}'])
   })
 
-  it('has Try again when that job is over', async () => {
+  it('has Try again where it was not tried and no job is about to', async () => {
+    const waits = { pending: { ownLeft: false, error: null } }
     await openPlugins({ agents: two, plugins: [leaving(waits)] })
-    expect(switchOf('jira', 'A1').attributes('aria-busy')).toBeUndefined()
     expect(lines('A1')).toEqual(['agent-A1', 'Try again'])
   })
 

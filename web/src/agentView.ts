@@ -33,13 +33,6 @@ export function viewAgent(
   const turn = context.turns.of(plugin, id)
   const lastTurn = own.filter(isTurn).at(-1)
 
-  // The Hub installs what is missing by itself, in one job for all plugins.
-  const isFilling =
-    pending !== null &&
-    pending.error === null &&
-    context.followed.state.jobs.some(
-      (job) => job.kind === 'settle' && job.plugin === null && isUnfinished(job),
-    )
   const lastSettle = own.filter((job) => job.kind === 'settle').at(-1)
   const isAsked = context.settles.isAsking(plugin, id)
   /** What Try again says while the agent is settled; `null` when it is not. */
@@ -115,23 +108,20 @@ export function viewAgent(
     whyLeft,
     settleText: hasSettle ? (settling ?? texts.tryAgain) : null,
   }
-  const said = isFilling
-    ? { note: null, failure: null, left: [], whyLeft: null, settleText: null }
-    : notes
   return {
     id,
     name,
     isOwn: isOutside(state),
     isOn: (canSwitch ? turn.on : null) ?? (state === 'on' || state === 'outside_on'),
-    busy: busy || isFilling,
-    canPress: canSwitch && canChange && !isFilling && !isTurnedElsewhere,
+    busy,
+    canPress: canSwitch && canChange && !isTurnedElsewhere,
     canSettle: canChange && !busy,
-    ...said,
+    ...notes,
     hasNotes:
-      said.note !== null ||
-      said.failure !== null ||
-      said.left.length > 0 ||
-      said.whyLeft !== null ||
-      said.settleText !== null,
+      notes.note !== null ||
+      notes.failure !== null ||
+      notes.left.length > 0 ||
+      notes.whyLeft !== null ||
+      notes.settleText !== null,
   }
 }
