@@ -489,7 +489,9 @@ fn reason_error(reason: Reason) -> ApiError {
 /// What the `hub` step ends with when the remote core could not be reached through a forward.
 fn open_error(e: OpenError) -> ApiError {
     match e {
-        OpenError::Offline { reason, .. } => reason_error(reason),
+        OpenError::Offline { reason, .. } | OpenError::NotChecked { reason, .. } => {
+            reason_error(reason)
+        }
         OpenError::Unofficial { .. } => ApiError::unofficial_hub(),
         OpenError::Abandoned => ApiError::unreachable(),
     }
@@ -910,7 +912,8 @@ impl Job {
                 hub_id
             }
             Err(e) => {
-                if let OpenError::Offline { detail, .. } = &e {
+                if let OpenError::Offline { detail, .. } | OpenError::NotChecked { detail, .. } = &e
+                {
                     self.log_failure("reaching the remote hub", detail);
                 }
                 return Err(open_error(e).into());
