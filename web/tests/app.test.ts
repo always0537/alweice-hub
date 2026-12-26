@@ -18,6 +18,7 @@ import {
   sessionOf,
   settle,
   signIn,
+  signOut,
   state,
   useFakeCore,
   wrapper,
@@ -117,12 +118,12 @@ describe('login form', () => {
 })
 
 describe('signed in', () => {
-  it('/ shows the empty state, the sidebar and Sign out', async () => {
+  it('/ shows the empty state and the sidebar', async () => {
     answer('GET /api/auth/state', state(true, true))
     await open('/')
     expect(router.currentRoute.value.path).toBe('/')
     expect(wrapper.find('[data-test=empty]').exists()).toBe(true)
-    expect(wrapper.get('[data-test=sign-out]').attributes('aria-label')).toBe('Sign out')
+    expect(wrapper.find('[data-test=settings]').exists()).toBe(true)
   })
 
   it('/login goes to /', async () => {
@@ -135,8 +136,7 @@ describe('signed in', () => {
     answer('GET /api/auth/state', state(true, true))
     answer('POST /api/auth/logout', { status: 204 })
     await open('/')
-    await wrapper.get('[data-test=sign-out]').trigger('click')
-    await settle()
+    await signOut()
     const post = calls.find((c) => c.method === 'POST')!
     expect(post.path).toBe('/api/auth/logout')
     expect(post.headers['Content-Type']).toBe('application/json')
@@ -151,8 +151,7 @@ describe('signed out by the core', () => {
     answer('GET /api/auth/state', state(true, true))
     answer('POST /api/auth/logout', error(401, 'UNAUTHORIZED', 'Sign in first.'))
     await open('/')
-    await wrapper.get('[data-test=sign-out]').trigger('click')
-    await settle()
+    await signOut()
     expect(router.currentRoute.value.path).toBe('/login')
     expect(wrapper.find('[data-test=signed-out]').text()).toBe('Signed out. Please sign in again.')
   })
@@ -242,8 +241,7 @@ describe('the core cannot be reached', () => {
     answer('GET /api/auth/state', state(true, true))
     answer('POST /api/auth/logout', 'network-error')
     await open('/')
-    await wrapper.get('[data-test=sign-out]').trigger('click')
-    await settle()
+    await signOut()
     expect(wrapper.find('[data-test=unreachable]').exists()).toBe(true)
   })
 })
@@ -382,7 +380,8 @@ describe('layout', () => {
     await action().trigger('click')
     await settle()
     // Agent settings opens over the empty state; the address stays.
-    expect(wrapper.get('[role=dialog] h2').text()).toBe('Agent settings')
+    expect(wrapper.get('[role=dialog] h2').text()).toBe('Settings')
+    expect(wrapper.get('[data-test=settings-heading]').text()).toBe('Agents')
     expect(path()).toBe('/')
     reload()
 
@@ -491,13 +490,13 @@ describe('layout', () => {
     await open('/')
     const dialogTitle = () => wrapper.get('[role=dialog] h2').text()
 
-    // One dialog at a time: Agent settings takes the place of New conversation.
+    // One dialog at a time: Settings takes the place of New conversation.
     await wrapper.get('[data-test=new-session]').trigger('click')
     await settle()
-    await wrapper.get('[data-test=agent-settings]').trigger('click')
+    await wrapper.get('[data-test=settings]').trigger('click')
     await settle()
     expect(wrapper.findAll('[role=dialog]')).toHaveLength(1)
-    expect(dialogTitle()).toBe('Agent settings')
+    expect(dialogTitle()).toBe('Settings')
     expect(path()).toBe('/')
   })
 

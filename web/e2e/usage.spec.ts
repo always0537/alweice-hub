@@ -141,7 +141,7 @@ test('usage rows follow the conversations', async ({ page }) => {
   writeQuotaScript({ [id]: { quota: CLAUDE } })
 
   // No conversation of the agent yet: no panel.
-  await expect(sidebarOf(page).getByTestId('agent-settings')).toBeVisible()
+  await expect(sidebarOf(page).getByTestId('settings')).toBeVisible()
   await expect(panelOf(page)).toHaveCount(0)
 
   // A conversation, on the address: folded, its agent's row, read as soon as it appears.
@@ -161,11 +161,11 @@ test('usage rows follow the conversations', async ({ page }) => {
   // Right above the footer, outside the list's scrolling.
   const place = await panelOf(page).evaluate((el) => ({
     inScroll: el.closest('.overflow-y-auto') !== null,
-    footerNext: el.nextElementSibling?.querySelector('[data-test=agent-settings]') !== null,
+    footerNext: el.nextElementSibling?.querySelector('[data-test=settings]') !== null,
   }))
   expect(place).toEqual({ inScroll: false, footerNext: true })
   const panelBox = (await panelOf(page).boundingBox())!
-  const footerBox = (await sidebarOf(page).getByTestId('agent-settings').boundingBox())!
+  const footerBox = (await sidebarOf(page).getByTestId('settings').boundingBox())!
   expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(footerBox.y)
   expect(footerBox.y - (panelBox.y + panelBox.height)).toBeLessThan(16)
 

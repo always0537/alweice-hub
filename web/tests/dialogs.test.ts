@@ -11,6 +11,7 @@ import {
   KINDS,
   later,
   open,
+  openSection,
   router,
   sessionOf,
   settle,
@@ -47,6 +48,7 @@ async function signedInWith(...sessions: Session[]) {
 const dialog = () => wrapper.find('[role=dialog]')
 const dialogs = () => wrapper.findAll('[role=dialog]')
 const title = () => document.getElementById(dialog().attributes('aria-labelledby')!)?.textContent
+const section = () => wrapper.find('[data-test=settings-heading]').text()
 const inDialog = (text: string) => {
   const found = dialog()
     .findAll('button')
@@ -56,7 +58,6 @@ const inDialog = (text: string) => {
 }
 
 describe('Agent settings', () => {
-  /** Opens Agent settings from the sidebar's button. */
   async function openSettings(...sessions: Session[]) {
     await signedInWith(...sessions)
     openAgentSettings()
@@ -72,7 +73,7 @@ describe('Agent settings', () => {
   it('agent settings opens with every part', async () => {
     await openSettings()
     expect(dialogs()).toHaveLength(1)
-    expect(title()).toBe('Agent settings')
+    expect([title(), section()]).toEqual(['Settings', 'Agents'])
     const scan = dialog().find('[data-test=scan]')
     expect(scan.find('h3').text()).toBe('Detected CLIs')
     expect(scan.findAll('button').map((b) => b.text())).toContain('Scan again')
@@ -83,8 +84,8 @@ describe('Agent settings', () => {
     )
     expect(inDialog('Refresh').exists()).toBe(true)
 
-    // Done, Escape and the backdrop each close it.
-    await inDialog('Done').trigger('click')
+    // The X, Escape and the backdrop each close it.
+    await wrapper.get('[aria-label=Close]').trigger('click')
     await settle()
     expect(dialog().exists()).toBe(false)
     expect(ui.dialog).toBe('none')
@@ -436,7 +437,7 @@ describe('Agent settings', () => {
     await settle()
     expect(dialogs()).toHaveLength(1)
     expect(addFolder().element.value).toBe('/h/.claude')
-    expect(title()).toBe('Agent settings')
+    expect([title(), section()]).toEqual(['Settings', 'Agents'])
 
     // Cancel in the picker leaves the field as it was.
     answer('GET /api/dirs?path=%2Fh%2F.claude', {
@@ -696,7 +697,7 @@ describe('New conversation', () => {
     await inDialog('Agent settings').trigger('click')
     await settle()
     expect(dialogs()).toHaveLength(1)
-    expect(title()).toBe('Agent settings')
+    expect([title(), section()]).toEqual(['Settings', 'Agents'])
     expect(router.currentRoute.value.path).toBe('/')
   })
 
@@ -1243,10 +1244,9 @@ describe('opening the dialogs', () => {
     closeDialog()
     await settle()
 
-    // Agent settings, from the sidebar: a dialog over the page, the address stays.
-    await aside().find('[data-test=agent-settings]').trigger('click')
-    await settle()
-    expect(title()).toBe('Agent settings')
+    // Agents, from the sidebar's Settings: a dialog over the page, the address stays.
+    await openSection('agents')
+    expect([title(), section()]).toEqual(['Settings', 'Agents'])
     expect(wrapper.find('[data-test=add-form]').exists()).toBe(true)
     expect(router.currentRoute.value.path).toBe('/')
     closeDialog()
@@ -1260,7 +1260,7 @@ describe('opening the dialogs', () => {
     await wrapper.find('[data-test=empty-action]').trigger('click')
     await settle()
     expect(dialogs()).toHaveLength(1)
-    expect(title()).toBe('Agent settings')
+    expect([title(), section()]).toEqual(['Settings', 'Agents'])
     expect(router.currentRoute.value.path).toBe('/')
   })
 
@@ -1270,7 +1270,7 @@ describe('opening the dialogs', () => {
     await open('/agents')
     expect(router.currentRoute.value.path).toBe('/')
     expect(dialogs()).toHaveLength(1)
-    expect(title()).toBe('Agent settings')
+    expect([title(), section()]).toEqual(['Settings', 'Agents'])
     expect(wrapper.find('[data-test=empty]').exists()).toBe(true)
     closeDialog()
     await settle()
@@ -1279,7 +1279,7 @@ describe('opening the dialogs', () => {
     await router.push('/agents')
     await settle()
     expect(router.currentRoute.value.path).toBe('/')
-    expect(title()).toBe('Agent settings')
+    expect([title(), section()]).toEqual(['Settings', 'Agents'])
 
     // Still a route of its own, not the catch-all's.
     const route = router.resolve('/agents')

@@ -39,6 +39,7 @@ import {
   router,
   sessionOf,
   settle,
+  signOut,
   state,
   useFakeCore,
   wrapper,
@@ -560,8 +561,7 @@ describe('what is kept of it (V11, V12)', () => {
     expect(pinned.value).toBe(true)
     expect(where()).toEqual(loc('/w/x'))
 
-    await wrapper.get('[data-test=sign-out]').trigger('click')
-    await settle()
+    await signOut()
     expect(pinned.value).toBe(false)
     expect(both()).toEqual([null, null])
   })

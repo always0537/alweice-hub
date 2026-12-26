@@ -8,6 +8,7 @@ import {
   rowsOf,
   sidebarOf,
   signIn,
+  signOut,
   test,
   writeScript,
 } from './helpers'
@@ -153,7 +154,7 @@ test('locked, only the main window is there until it is unlocked; signed out, no
   await expectParts(back, ['Beta'])
 
   const closed = back.waitForEvent('close')
-  await sidebarOf(again).getByTestId('sign-out').click()
+  await signOut(again)
   await closed
   await expect(again).toHaveURL(/\/login$/)
   expect(await recordsIn(again)).toEqual([])

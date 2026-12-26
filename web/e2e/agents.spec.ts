@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test'
-import { openAgentSettings, sidebarOf, signIn, test } from './helpers'
+import { closeSettings, openAgentSettings, sidebarOf, signIn, test } from './helpers'
 
 // `cargo xtask e2e` gives the core a temporary home folder with an empty `.claude` and a PATH
 // holding only a fake `claude` that reports version 9.9.9.
@@ -78,8 +78,7 @@ test('scan, add, rename and remove an agent', async ({ page }) => {
   )
   await expect(none).toBeVisible()
   await expect(dialog.getByRole('button', { name: 'Add', exact: true })).toBeFocused()
-  await dialog.getByRole('button', { name: 'Done' }).click()
-  await expect(dialog).toBeHidden()
+  await closeSettings(page)
   await page.reload()
   dialog = await openAgentSettings(page)
   await expect(none).toBeVisible()
@@ -92,7 +91,8 @@ test('scan, add, rename and remove an agent', async ({ page }) => {
 test('the old agents address opens Agent settings', async ({ page }) => {
   await signIn(page)
   await page.goto('/agents')
-  await expect(page.getByRole('dialog', { name: 'Agent settings' })).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Settings', exact: true })).toBeVisible()
+  await expect(page.getByTestId('settings-heading')).toHaveText('Agents')
   await expect(page).toHaveURL(/\/$/)
   await expect(page.getByRole('dialog')).toHaveCount(1)
 })

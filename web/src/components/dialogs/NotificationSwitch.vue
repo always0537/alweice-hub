@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// This device's notifications switch in the device list (PRD-25 decision 29): Turn on
+// This device's notifications switch, in This device of Settings (PRD-25 decision 29): Turn on
 // notifications or Turn off, or why they can't be turned on here. Nothing is asked of the browser
 // until a button is pressed (acceptance 12). `switched` once a switch went through, so that the
 // list is read again.

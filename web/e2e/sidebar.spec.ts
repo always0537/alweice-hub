@@ -7,8 +7,10 @@ import {
   addExisting as addEarlier,
   removeAgents,
   rowsOf,
+  setTheme,
   sidebarOf,
   signIn,
+  signOut,
   startConversation,
   test,
   work,
@@ -199,11 +201,8 @@ test('theme is kept', async ({ browser }) => {
     await signIn(page)
     const html = page.locator('html')
     await expect(html).toHaveAttribute('data-theme', 'monokai')
-    const theme = sidebarOf(page).getByRole('button', { name: 'Color theme' })
-    await expect(theme).toHaveAttribute('data-tip', 'Light')
-    await theme.click()
+    await setTheme(page, 'Light')
     await expect(html).toHaveAttribute('data-theme', 'light')
-    await expect(theme).toHaveAttribute('data-tip', 'Monokai')
     await page.reload()
     await expect(html).toHaveAttribute('data-theme', 'light')
 
@@ -276,9 +275,8 @@ test('focus is visible and nothing moves when asked', async ({ page }) => {
     card,
     sidebar.getByTestId('delete-session'),
     sidebar.getByTestId('pin-session'),
-    sidebar.getByTestId('agent-settings'),
-    sidebar.getByTestId('theme'),
-    sidebar.getByTestId('sign-out'),
+    sidebar.getByTestId('settings'),
+    sidebar.getByTestId('lock-now'),
     sidebar.getByRole('separator'),
   ]
   // Start just before the sidebar's first button.
@@ -318,9 +316,7 @@ test('signing out stays signed out on back', async ({ page }) => {
   await expect(page.getByTestId('item')).toHaveCount(1)
 
   // 18.
-  const signOut = sidebarOf(page).getByRole('button', { name: 'Sign out' })
-  await expect(signOut).toHaveAttribute('data-tip', 'Sign out')
-  await signOut.click()
+  await signOut(page)
   await expect(page).toHaveURL(/\/login$/)
   await page.goBack()
   await expect(page).toHaveURL(/\/login$/)

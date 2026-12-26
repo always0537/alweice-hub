@@ -49,6 +49,7 @@ import {
   router,
   sessionOf,
   settle,
+  signOut,
   state,
   useFakeCore,
   wrapper,
@@ -709,8 +710,7 @@ describe('kept in this browser (V24)', () => {
   it('signing out forgets every part, and leaving the page writes none back', async () => {
     answer('POST /api/auth/logout', { status: 204 })
     await two()
-    await wrapper.get('[data-test=sign-out]').trigger('click')
-    await settle()
+    await signOut()
     window.dispatchEvent(new Event('pagehide'))
     window.dispatchEvent(new Event('beforeunload'))
     await settle()

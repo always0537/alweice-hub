@@ -6,9 +6,12 @@ import { join } from 'node:path'
 import { expect, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import {
   addAgent,
+  closeSettings,
+  openSettings,
   removeAgents,
   sidebarOf,
   signIn,
+  signOut,
   startConversation,
   test,
   work,
@@ -181,39 +184,31 @@ async function rename(page: Page, name: string) {
   expect(res.ok()).toBe(true)
 }
 
-/** Opens Devices from the sidebar; answers the dialog. */
-async function openDevices(page: Page) {
-  await sidebarOf(page).getByTestId('devices').click()
-  const dialog = page.getByRole('dialog', { name: 'Devices' })
-  await expect(dialog).toBeVisible()
-  return dialog
-}
-
-async function closeDevices(page: Page) {
-  await page.keyboard.press('Escape')
-  await expect(page.getByRole('dialog', { name: 'Devices' })).toBeHidden()
-}
-
-const thisRow = (page: Page) =>
-  page.getByTestId('device').filter({ has: page.getByTestId('device-this') })
 const rowOf = (page: Page, name: string) =>
   page.getByTestId('device').filter({ has: page.getByTestId('device-name').getByText(name, { exact: true }) })
 
-/** Turns notifications on in this device's row and waits for the test notice to arrive. */
+/** Turns notifications on in This device and waits for the test notice to arrive. */
 async function turnOn(d: Device) {
   const before = d.pushes()
-  await openDevices(d.page)
-  await thisRow(d.page).getByTestId('notifications-turn-on').click()
-  await expect(thisRow(d.page).getByTestId('device-notifications')).toHaveText('Notifications on')
+  await openSettings(d.page, 'thisDevice')
+  await d.page.getByTestId('notifications-turn-on').click()
+  await expect(d.page.getByTestId('notifications-turn-off')).toBeEnabled()
   await expect.poll(() => d.pushes(), pushed).toBe(before + 1)
-  await closeDevices(d.page)
+  await closeSettings(d.page)
+}
+
+async function turnOff(d: Device) {
+  await openSettings(d.page, 'thisDevice')
+  await d.page.getByTestId('notifications-turn-off').click()
+  await expect(d.page.getByTestId('notifications-turn-on')).toBeVisible()
+  await closeSettings(d.page)
 }
 
 /** What `seer`'s Devices says of `d`. */
 async function seenFrom(seer: Page, d: Device, expected: string) {
-  await openDevices(seer)
+  await openSettings(seer, 'devices')
   await expect(rowOf(seer, d.name).getByTestId('device-notifications')).toHaveText(expected)
-  await closeDevices(seer)
+  await closeSettings(seer)
 }
 
 /** Has a new conversation's first turn end, from `page` (the agent must be there). */
@@ -240,19 +235,19 @@ const asked = (page: Page) =>
 test('turning on sends a test and shows on everywhere', async ({ browser }) => {
   const a = await device(browser, 'e2e notify on A')
   const b = await device(browser, 'e2e notify on B')
-  // Signing in, opening the Hub and opening Devices ask nothing (PRD-25 acceptance 12): only the
+  // Signing in, opening the Hub and opening Settings ask nothing (PRD-25 acceptance 12): only the
   // button does.
-  await openDevices(a.page)
-  await expect(thisRow(a.page).getByTestId('device-notifications')).toHaveText('Notifications off')
-  await expect(thisRow(a.page).getByTestId('notifications-turn-on')).toBeVisible()
+  await seenFrom(a.page, a, 'Notifications off')
+  await openSettings(a.page, 'thisDevice')
+  await expect(a.page.getByTestId('notifications-turn-on')).toBeVisible()
   expect(await asked(a.page)).toBe(0)
-  await closeDevices(a.page)
+  await closeSettings(a.page)
   await turnOn(a)
   expect(await asked(a.page)).toBe(1)
-  await openDevices(a.page)
-  await expect(thisRow(a.page).getByTestId('device-notifications')).toHaveText('Notifications on')
-  await expect(thisRow(a.page).getByTestId('notifications-turn-off')).toHaveText('Turn off')
-  await closeDevices(a.page)
+  await openSettings(a.page, 'thisDevice')
+  await expect(a.page.getByTestId('notifications-turn-off')).toHaveText('Turn off')
+  await closeSettings(a.page)
+  await seenFrom(a.page, a, 'Notifications on')
   await seenFrom(b.page, a, 'Notifications on')
 })
 
@@ -263,11 +258,8 @@ test('turning off stops the pushes', async ({ browser }) => {
   await addAgent(b.page, '~/.claude-e2e', AGENT)
   await turnOn(a)
   await turnOn(b)
-  await openDevices(a.page)
-  await thisRow(a.page).getByTestId('notifications-turn-off').click()
-  await expect(thisRow(a.page).getByTestId('device-notifications')).toHaveText('Notifications off')
-  await expect(thisRow(a.page).getByTestId('notifications-turn-on')).toBeVisible()
-  await closeDevices(a.page)
+  await turnOff(a)
+  await seenFrom(a.page, a, 'Notifications off')
   await seenFrom(b.page, a, 'Notifications off')
   await onlyTo(b, a, () => turnEnds(b.page))
 })
@@ -281,7 +273,7 @@ test('a signed-out device gets nothing, and signing in again connects by itself'
   await addAgent(b.page, '~/.claude-e2e', AGENT)
   await turnOn(a)
   await turnOn(b)
-  await sidebarOf(a.page).getByRole('button', { name: 'Sign out' }).click()
+  await signOut(a.page)
   await expect(a.page).toHaveURL(/\/login$/)
   // Signed out, the browser still remembers turning them on and keeps its subscription; the core
   // sends it nothing.
@@ -293,12 +285,18 @@ test('a signed-out device gets nothing, and signing in again connects by itself'
   ).toEqual(['on', '1'])
   await onlyTo(b, a, () => turnEnds(b.page))
   // The same browser signs in again: connected without pressing anything.
+  // It is a new device now, without the name given above.
   await signIn(a.page)
-  await openDevices(a.page)
-  await expect(thisRow(a.page).getByTestId('device-notifications')).toHaveText('Notifications on')
-  await closeDevices(a.page)
+  await openSettings(a.page, 'devices')
+  await expect(
+    a.page
+      .getByTestId('device')
+      .filter({ has: a.page.getByTestId('device-this') })
+      .getByTestId('device-notifications'),
+  ).toHaveText('Notifications on')
+  await closeSettings(a.page)
   await onlyTo(a, b, async () => {
-    await sidebarOf(b.page).getByRole('button', { name: 'Sign out' }).click()
+    await signOut(b.page)
     await expect(b.page).toHaveURL(/\/login$/)
     await turnEnds(a.page)
   })
@@ -323,13 +321,13 @@ test('a dropped subscription stays stopped', async ({ browser }) => {
   for (let i = 0; i < 2; i++) {
     await a.page.reload()
     await expect(sidebarOf(a.page)).toBeVisible()
-    await openDevices(a.page)
-    await expect(thisRow(a.page).getByTestId('notifications-stopped')).toHaveText(
+    await openSettings(a.page, 'thisDevice')
+    await expect(a.page.getByTestId('notifications-stopped')).toHaveText(
       'Notifications stopped on this device.',
     )
-    await expect(thisRow(a.page).getByTestId('device-notifications')).toHaveText('Notifications off')
-    await expect(thisRow(a.page).getByTestId('notifications-turn-on')).toBeVisible()
-    await closeDevices(a.page)
+    await expect(a.page.getByTestId('notifications-turn-on')).toBeVisible()
+    await closeSettings(a.page)
+    await seenFrom(a.page, a, 'Notifications off')
   }
   await seenFrom(b.page, a, 'Notifications off')
 })
@@ -342,17 +340,14 @@ test('off stays off even if the browser kept the subscription', async ({ browser
   await turnOn(a)
   await turnOn(b)
   await a.page.evaluate(() => localStorage.setItem('__e2eUnsubscribeFails', '1'))
-  await openDevices(a.page)
-  await thisRow(a.page).getByTestId('notifications-turn-off').click()
-  await expect(thisRow(a.page).getByTestId('device-notifications')).toHaveText('Notifications off')
-  await closeDevices(a.page)
+  await turnOff(a)
   // The browser still has it.
   expect(await a.page.evaluate(() => localStorage.getItem('__e2eFakePushSub'))).toBe('1')
   await a.page.reload()
   await expect(sidebarOf(a.page)).toBeVisible()
-  await openDevices(a.page)
-  await expect(thisRow(a.page).getByTestId('device-notifications')).toHaveText('Notifications off')
-  await expect(thisRow(a.page).getByTestId('notifications-turn-on')).toBeVisible()
-  await closeDevices(a.page)
+  await openSettings(a.page, 'thisDevice')
+  await expect(a.page.getByTestId('notifications-turn-on')).toBeVisible()
+  await closeSettings(a.page)
+  await seenFrom(a.page, a, 'Notifications off')
   await onlyTo(b, a, () => turnEnds(b.page))
 })

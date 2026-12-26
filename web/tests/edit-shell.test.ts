@@ -36,6 +36,7 @@ import {
   lastSocket,
   later as replyLater,
   open as openApp,
+  openSection,
   router,
   sessionOf,
   state,
@@ -484,7 +485,7 @@ describe('unsaved words about to be lost', () => {
     typeAtEnd(doc, 'c')
     await wait(1000)
     expect((await kept()).size).toBe(1)
-    await press('machines')
+    await openSection('machines')
     await press('machine-remove')
     expect(el('machine-remove-unsaved').text()).toBe(
       'Unsaved text in 1 file on this machine will be deleted.',

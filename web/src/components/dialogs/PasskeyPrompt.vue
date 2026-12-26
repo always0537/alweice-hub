@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Asked once, right after signing in on a device that can use fingerprint unlock and has none
 // (PRD-27 decision 9): Set up runs the browser's window and saves the passkey; Not now (or closing)
-// does not ask again, the device list can set it up later. Within a minute of signing in no
+// does not ask again, This device of Settings can set it up later. Within a minute of signing in no
 // password is needed; after that the core asks for it (`PASSWORD_REQUIRED`) and the dialog turns
 // into a password field.
 import { nextTick, ref, useTemplateRef } from 'vue'

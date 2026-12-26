@@ -6,10 +6,10 @@ this page says how, what it needs, and why a device may stop getting them.
 
 ## Turn them on or off
 
-On the device you want notifications on, open the Hub, choose **Devices** in the sidebar, and
-in the row marked **This device** choose **Turn on notifications**. Allow notifications when the
+On the device you want notifications on, open the Hub, choose **Settings** at the bottom of the
+sidebar, and under **This device** choose **Turn on notifications**. Allow notifications when the
 browser asks. A notification saying `Notifications are on for this device.` shows at once: that
-is how you know it works. To stop them on that device, choose **Turn off** in the same row.
+is how you know it works. To stop them on that device, choose **Turn off** in the same place.
 
 There is one switch per device. Once on, the device gets all three kinds:
 
@@ -23,15 +23,15 @@ conversation on another machine, the word is followed by that machine's name (fo
 that has that conversation open in front of you shows nothing; and when you open a conversation
 on a device, its notifications on that device go away.
 
-Each row of **Devices** says whether that device has notifications on (`Notifications on` or
-`Notifications off`). You cannot turn another device's notifications off from here; to cut a
-device off, remove it from **Devices** (this signs it out).
+Each row of **Settings** › **Devices** says whether that device has notifications on
+(`Notifications on` or `Notifications off`). You cannot turn another device's notifications off
+from here; to cut a device off, remove it from **Settings** › **Devices** (this signs it out).
 
 ## Conversations on other machines
 
-The conversations on the other machines added to this Hub (the ones under **Machines**) notify
-too: this Hub sends their notifications to every device that turned notifications on here. The
-other machine needs nothing turned on for this.
+The conversations on the other machines added to this Hub (the ones under **Settings** ›
+**Machines**) notify too: this Hub sends their notifications to every device that turned
+notifications on here. The other machine needs nothing turned on for this.
 
 - The notification says the machine after what happened, for example `Needs you · dev-box`. It
   uses the machine's name at the moment the notification shows; renaming the machine later does
@@ -52,8 +52,9 @@ nothing is broken:
 - **A device that turned notifications on at that machine's own Hub address** (before it was
   added here) gets nothing from that machine while this Hub is connected to it: each thing
   notifies once, from here. While this Hub is not connected to it (offline, shut down, or removed
-  from **Machines**), that machine notifies by itself again as before. When the network drops
-  suddenly, it may take up to about 35 seconds before that machine notifies by itself again.
+  from **Settings** › **Machines**), that machine notifies by itself again as before. When the
+  network drops suddenly, it may take up to about 35 seconds before that machine notifies by
+  itself again.
 
 ## What it needs
 
@@ -79,7 +80,7 @@ there:
 1. Open the Hub in Safari, tap **Share**, then **Add to Home Screen**.
 2. Open Alweice Hub from the Home Screen icon and sign in again: the Home Screen Hub does not
    share its sign-in with Safari.
-3. Turn notifications on in **Devices** as above.
+3. Turn notifications on in **Settings** › **This device** as above.
 
 > Not verified on a device yet: the following have not been checked on an iPhone. A newer
 > notification of the same conversation may not replace the older one, and opening the
@@ -98,9 +99,9 @@ is needed; the Hub makes the key it identifies itself with the first time it nee
 ## When a device stops getting them
 
 Notifications go with the device's sign-in: whatever signs the device out stops them too, for
-example signing out on it, or removing it from **Devices** on another device. Changing the Hub's
-password (`alweice-hub password set`) and 5 wrong passwords on the lock screen sign devices out
-as well (see [docs/security.md](security.md) for how sign-ins end).
+example signing out on it, or removing it from **Settings** › **Devices** on another device.
+Changing the Hub's password (`alweice-hub password set`) and 5 wrong passwords on the lock screen
+sign devices out as well (see [docs/security.md](security.md) for how sign-ins end).
 
 One of these comes without warning: a device that has not opened the Hub for 30 days is signed
 out, and the Hub does not tell you beforehand. Open the Hub on each device you want
@@ -116,11 +117,12 @@ itself: there is no need to turn them on again.
   closed.
 - **Do Not Disturb or Focus.** The system's Do Not Disturb or Focus mode holds notifications
   back, and the Hub cannot tell.
-- **Blocked in the browser.** When the browser blocks the Hub's notifications, **Devices** says
+- **Blocked in the browser.** When the browser blocks the Hub's notifications, **Settings** ›
+  **This device** says
   `Notifications are blocked for this site. Allow them in your browser's site settings, then try again.`
   Allow them again in the browser's settings for the Hub's site.
-- **The push service ended the subscription.** The device's row then says
-  `Notifications stopped on this device.`; choose **Turn on notifications** again.
+- **The push service ended the subscription.** On that device, **Settings** › **This device**
+  then says `Notifications stopped on this device.`; choose **Turn on notifications** again.
 - **A conversation on another machine.** See
   [Conversations on other machines](#conversations-on-other-machines) for when those do not come.
 - **Sending failed.** Why a notification could not be sent is written only to the Hub's log

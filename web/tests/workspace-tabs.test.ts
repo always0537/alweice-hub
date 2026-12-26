@@ -33,6 +33,7 @@ import {
   router,
   sessionOf,
   settle,
+  signOut,
   state,
   useFakeCore,
   wrapper,
@@ -683,8 +684,7 @@ describe('kept in this browser', () => {
     answer('POST /api/auth/logout', { status: 204 })
     await threeOpen()
     expect(own()).not.toBeNull()
-    await wrapper.get('[data-test=sign-out]').trigger('click')
-    await settle()
+    await signOut()
     expect(path()).toBe('/login')
     expect(own()).toBeNull()
     expect(last()).toBeNull()
@@ -700,8 +700,7 @@ describe('kept in this browser', () => {
   it('being signed out by the core forgets them too', async () => {
     answer('POST /api/auth/logout', error(401, 'UNAUTHORIZED', 'Sign in first.'))
     await threeOpen()
-    await wrapper.get('[data-test=sign-out]').trigger('click')
-    await settle()
+    await signOut()
     expect(path()).toBe('/login')
     expect(own()).toBeNull()
     expect(last()).toBeNull()

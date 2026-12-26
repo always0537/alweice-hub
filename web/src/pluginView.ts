@@ -2,7 +2,7 @@
 // what each agent has of it, what a job does and why one failed.
 import { reactive, ref } from 'vue'
 import { ApiError, type MachineId } from './api'
-import { machineOf, machinesState } from './machines'
+import { machineOf, machineReady, machinesState } from './machines'
 import {
   type Installable,
   type OutsidePlugin,
@@ -13,6 +13,7 @@ import {
   type PluginsFollowed,
   type PluginsSupport,
   type PluginState,
+  pluginsSupport,
   updatePlugin,
 } from './plugins'
 import { session } from './session'
@@ -49,6 +50,16 @@ export function insteadOfPlugins(m: MachineId, support: PluginsSupport): string 
     default:
       return null
   }
+}
+
+/**
+ * What is said in place of machine `m`'s agents; `null` when they can be asked for, also of a Hub
+ * too old for the plugins.
+ */
+export function insteadOfAgents(m: MachineId): string | null {
+  if (machineReady(m)) return null
+  if (machineOf(m) === null) return texts.loading
+  return insteadOfPlugins(m, pluginsSupport(m))
 }
 
 /** Two of these differ for two plugins of one marketplace: the core takes no account of case. */

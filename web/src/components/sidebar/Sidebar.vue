@@ -5,30 +5,22 @@
 // them all. A project with a single workspace has no workspace layer. The order, the grouping,
 // the counts and the status lights all come from the tree `buildTree` (model.ts) works out; the
 // sidebar does not sort or count anything itself. Search with the view options sits above the
-// list; Agent settings, Devices, Machines, Plugins, the theme, Lock now and Sign out below, and the
-// agents' quota (`UsagePanel`) sits above the footer, outside the list's scrolling. The address is
-// the only "selected": the sidebar never keeps its own.
+// list; Settings and Lock now below, and the agents' quota (`UsagePanel`) sits above the footer,
+// outside the list's scrolling. The address is the only "selected": the sidebar never keeps its own.
 //
 // With other machines (PRD-33) the machines come first: this one, then the others in the order
 // they were added, each with its title row and its own tree (`buildMachines`) under it. Without
 // any, the list is this machine's tree alone, as it always was.
 import { computed, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import type { MachineId, Session } from '../../api'
 import { lockNow } from '../../lock'
 import { useNow } from '../../now'
 import { machineOf, machinesState } from '../../machines'
 import { sessionsOf, sessionsState, shownSessions } from '../../sessions'
-import { signOut } from '../../signOut'
 import { texts } from '../../texts'
 import { useTheme } from '../../theme'
-import {
-  openAgentSettings,
-  openDevices,
-  openMachines,
-  openNewConversation,
-  openPlugins,
-} from '../../ui'
+import { openNewConversation, openSettings } from '../../ui'
 import { clampWidth, SIDEBAR_WIDTH } from '../../useSidebarLayout'
 import markColor from '../../assets/alweice-mark-small.svg'
 import markWhite from '../../assets/alweice-mark-white.svg'
@@ -47,7 +39,6 @@ const width = defineModel<number>('width', { required: true })
 const emit = defineEmits<{ collapse: [] }>()
 
 const route = useRoute()
-const router = useRouter()
 const theme = useTheme()
 
 const selected = computed(() => shownSession(route))
@@ -154,9 +145,6 @@ watch(
 
 // Deleting, after asking.
 const deleting = ref<{ session: Session; machine: MachineId } | null>(null)
-
-const nextTheme = computed(() => (theme.value === 'monokai' ? 'light' : 'monokai'))
-const toggleTheme = () => (theme.value = nextTheme.value)
 
 // Resizing: drag the handle, or use the arrow keys, Home and End; a double click resets it.
 const resizing = ref(false)
@@ -341,56 +329,15 @@ const footBtn =
 
     <UsagePanel />
 
-    <div class="flex items-center gap-0.5 border-t border-rail-line px-2.5 py-2">
+    <div class="flex items-center justify-between border-t border-rail-line px-2.5 py-2">
       <button
         type="button"
-        :class="footBtn"
-        :aria-label="texts.agentSettings"
-        :data-tip="texts.agentSettings"
-        data-test="agent-settings"
-        @click="openAgentSettings()"
+        class="inline-flex h-8 items-center gap-2 rounded-md px-2 text-[13px] text-rail-muted transition-colors duration-100 hover:bg-rail-raise hover:text-rail-fg motion-reduce:transition-none"
+        data-test="settings"
+        @click="openSettings()"
       >
         <Icon name="settings" />
-      </button>
-      <button
-        type="button"
-        :class="footBtn"
-        :aria-label="texts.devices"
-        :data-tip="texts.devices"
-        data-test="devices"
-        @click="openDevices()"
-      >
-        <Icon name="devices" />
-      </button>
-      <button
-        type="button"
-        :class="footBtn"
-        :aria-label="texts.machines"
-        :data-tip="texts.machines"
-        data-test="machines"
-        @click="openMachines()"
-      >
-        <Icon name="server" />
-      </button>
-      <button
-        type="button"
-        :class="footBtn"
-        :aria-label="texts.plugins"
-        :data-tip="texts.plugins"
-        data-test="plugins"
-        @click="openPlugins()"
-      >
-        <Icon name="plug" />
-      </button>
-      <button
-        type="button"
-        :class="footBtn"
-        :aria-label="texts.colorTheme"
-        :data-tip="texts.themeName[nextTheme]"
-        data-test="theme"
-        @click="toggleTheme"
-      >
-        <Icon :name="theme === 'monokai' ? 'sun' : 'moon'" />
+        {{ texts.settings }}
       </button>
       <button
         type="button"
@@ -401,16 +348,6 @@ const footBtn =
         @click="lockNow()"
       >
         <Icon name="lock" />
-      </button>
-      <button
-        type="button"
-        :class="footBtn"
-        :aria-label="texts.signOut"
-        :data-tip="texts.signOut"
-        data-test="sign-out"
-        @click="signOut(router)"
-      >
-        <Icon name="signOut" />
       </button>
     </div>
     <div

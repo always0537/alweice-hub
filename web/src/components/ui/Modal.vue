@@ -5,7 +5,12 @@ import { onBeforeUnmount, onMounted, useId, useTemplateRef } from 'vue'
 import { texts } from '../../texts'
 import Icon from './Icon.vue'
 
-const { title, wide = false } = defineProps<{ title: string; wide?: boolean }>()
+// `panes`: larger, always of the same size, and what is in it does its own scrolling (Settings).
+const {
+  title,
+  wide = false,
+  panes = false,
+} = defineProps<{ title: string; wide?: boolean; panes?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 defineSlots<{ default(): unknown; footer?(): unknown }>()
 
@@ -44,7 +49,8 @@ function onBackdrop(e: MouseEvent) {
   <dialog
     ref="dialog"
     class="m-auto max-h-[min(720px,90dvh)] w-[min(var(--w),calc(100vw-24px))] flex-col overflow-hidden rounded-xl border border-line bg-surface p-0 text-fg shadow-drawer open:flex backdrop:bg-scrim"
-    :style="{ '--w': wide ? '760px' : '480px' }"
+    :class="panes && 'h-[min(720px,90dvh)]'"
+    :style="{ '--w': panes ? '880px' : wide ? '760px' : '480px' }"
     role="dialog"
     :aria-labelledby="titleId"
     @cancel.prevent="emit('close')"
@@ -63,7 +69,10 @@ function onBackdrop(e: MouseEvent) {
         <Icon name="close" />
       </button>
     </header>
-    <div class="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-4">
+    <div
+      class="min-h-0 flex-1"
+      :class="panes ? 'flex max-md:flex-col' : 'scroll-thin overflow-y-auto px-5 py-4'"
+    >
       <slot />
     </div>
     <footer

@@ -46,18 +46,19 @@ use:
 ## Delete old fingerprint unlock entries
 
 Each time you sign in to the Hub again on a device (after signing out, after 30 days without
-using it, after it was removed from **Devices**, or after the Hub's password changed), the Hub
-counts it as a new device, and fingerprint unlock has to be set up again. The passkey set up
-before stays in the device's passkey store: the Hub no longer accepts it and never uses it to
+using it, after it was removed from **Settings** › **Devices**, or after the Hub's password
+changed), the Hub counts it as a new device, and fingerprint unlock has to be set up again. The
+passkey set up before stays in the device's passkey store: the Hub no longer accepts it and never uses it to
 unlock, it only takes up a place in the list. You can delete it.
 
 Each one is named `Alweice Hub (<device name>)`, where the device name is the one the device had
-on the Hub's **Devices** list when fingerprint unlock was set up (for example
+on the Hub's **Settings** › **Devices** list when fingerprint unlock was set up (for example
 `Alweice Hub (Chrome on Windows)`). If the device shows **Fingerprint on** in the list, the
 newest entry is the one in use; the others are old. If you delete the one in use by mistake,
 fingerprint unlock stops working on that device, but the Hub still offers it on the lock screen:
-choose **Use password instead**. To get fingerprint unlock back, remove the device in
-**Devices** (this signs it out), sign in on it again and choose **Set up** when the Hub asks.
+choose **Use password instead**. To get fingerprint unlock back, remove the device in the Hub's
+**Settings** › **Devices** (this signs it out), sign in on it again and choose **Set up** when the
+Hub asks.
 
 Where passkeys are deleted depends on where the device keeps them; follow the one you use:
 

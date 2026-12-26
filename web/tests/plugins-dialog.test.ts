@@ -5,7 +5,7 @@ import type { OutsidePlugin, Plugin } from '../src/plugins'
 import { textLines } from '../src/textLines'
 import { texts } from '../src/texts'
 import { ui } from '../src/ui'
-import { answer, calls, error, lastSocket, later, settle, setScreenWidth, wrapper } from './harness'
+import { answer, calls, error, lastSocket, later, openSection, settle, setScreenWidth, wrapper } from './harness'
 import {
   accepted,
   agent,
@@ -58,14 +58,12 @@ describe('the plugins dialog', () => {
     setScreenWidth(320)
     answerHub()
     await start()
-    await press('machines')
     ui.drawer = true
-    await press('plugins')
+    await openSection('plugins')
     expect(ui.drawer).toBe(false)
-    expect(ui.dialog).toBe('plugins')
+    expect([ui.dialog, ui.section]).toEqual(['settings', 'plugins'])
     expect(wrapper.findAll('[role=dialog]')).toHaveLength(1)
-    expect(dialog().get('h2').text()).toBe('Plugins')
-    expect(wrapper.get('[data-test=plugins]').attributes('aria-label')).toBe('Plugins')
+    expect(textOf('settings-heading')).toBe('Plugins')
     expect(textOf('plugins-trust')).toBe(texts.pluginsTrust)
     expect(textOf('plugins-when')).toBe(texts.pluginsWhen)
   })
@@ -74,7 +72,7 @@ describe('the plugins dialog', () => {
     const first = later()
     await start()
     answer(LIST, first.reply)
-    await press('plugins')
+    await openSection('plugins')
     expect(textOf('plugins-loading')).toBe('Loading plugins…')
     first.give(error(500, 'INTERNAL', 'Something went wrong; see logs/core.log.'))
     await settle()
@@ -352,7 +350,7 @@ describe('marketplaces', () => {
     // It goes on without the dialog, which can be closed.
     await dialog().get('button[aria-label=Close]').trigger('click')
     expect(wrapper.find('[role=dialog]').exists()).toBe(false)
-    await press('plugins')
+    await openSection('plugins')
     expect(has('marketplace-adding')).toBe(true)
     await change(true, { jobs: [], marketplaces: [market('M1')], plugins: [plugin('jira')] })
     expect(has('marketplace-adding')).toBe(false)
@@ -531,7 +529,7 @@ describe('changing plugins', () => {
     expect(document.activeElement).toBe(li)
 
     await dialog().get('button[aria-label=Close]').trigger('click')
-    await press('plugins')
+    await openSection('plugins')
     expect(rowNames()).toEqual(['docs', 'linear', 'jira'])
   })
 

@@ -603,46 +603,36 @@ describe('sidebar', () => {
 
   it('sidebar footer buttons', async () => {
     await mountSidebar('/', [sessionOf('S1')])
-    const settings = byTest('agent-settings')
-    expect(settings.attributes('aria-label')).toBe('Agent settings')
-    expect(settings.attributes('data-tip')).toBe('Agent settings')
+    const settings = byTest('settings')
+    expect(settings.text()).toBe('Settings')
     await settings.trigger('click')
     await settle()
-    expect(ui.dialog).toBe('agentSettings')
+    expect([ui.dialog, ui.section]).toEqual(['settings', 'thisDevice'])
     expect(router.currentRoute.value.path).toBe('/')
     closeDialog()
+  })
 
-    const theme = byTest('theme')
+  it('the mark goes by the theme', async () => {
+    await mountSidebar('/', [sessionOf('S1')])
+    const theme = useTheme()
     const logo = () => byTest('brand-logo')
-    expect(theme.attributes('aria-label')).toBe('Color theme')
-    expect(theme.attributes('data-tip')).toBe('Light')
     // The white mark on the dark Monokai rail, the gradient one on Light; decorative either way.
     expect(logo().attributes('src')).toContain('alweice-mark-white')
     expect(logo().attributes('alt')).toBe('')
-    await theme.trigger('click')
-    expect(document.documentElement.dataset.theme).toBe('light')
-    expect(theme.attributes('data-tip')).toBe('Monokai')
+    theme.value = 'light'
+    await settle()
     expect(logo().attributes('src')).toContain('alweice-mark-small')
-    await theme.trigger('click')
-    expect(document.documentElement.dataset.theme).toBe('monokai')
+    theme.value = 'monokai'
+    await settle()
     expect(logo().attributes('src')).toContain('alweice-mark-white')
   })
 
   it('lock now button', async () => {
     session.signedIn = true
     await mountSidebar('/', [sessionOf('S1')])
-    // In the footer's one row, after the theme, before Sign out.
-    const footer = w.get('[data-test=sign-out]').element.parentElement!
+    const footer = w.get('[data-test=settings]').element.parentElement!
     const order = [...footer.querySelectorAll('button')].map((b) => b.dataset.test)
-    expect(order).toEqual([
-      'agent-settings',
-      'devices',
-      'machines',
-      'plugins',
-      'theme',
-      'lock-now',
-      'sign-out',
-    ])
+    expect(order).toEqual(['settings', 'lock-now'])
     const lock = w.get('[data-test=lock-now]')
     expect(lock.attributes('aria-label')).toBe('Lock now')
     expect(lock.attributes('data-tip')).toBe('Lock now')
@@ -669,13 +659,6 @@ describe('sidebar', () => {
     await inFolder.trigger('click')
     expect(ui.dialog).toBe('newConversation')
     expect(ui.preset).toEqual({ cwd: 'D:\\work\\repo' })
-    closeDialog()
-
-    // Agent settings is a dialog, not a page.
-    await byTest('agent-settings').trigger('click')
-    await settle()
-    expect(ui.dialog).toBe('agentSettings')
-    expect(router.currentRoute.value.path).toBe('/')
     closeDialog()
   })
 
@@ -1602,7 +1585,7 @@ describe('machine title row (PRD-33)', () => {
       const fix = rowText('rail-machine-fix')
       expect(fix.text()).toBe(label)
       await fix.trigger('click')
-      expect(ui.dialog).toBe('machines')
+      expect([ui.dialog, ui.section]).toEqual(['settings', 'machines'])
       expect(ui.machinesOpts).toEqual({ machine: 'a', action })
       w.unmount()
       resetSessions()
@@ -1807,7 +1790,7 @@ describe('machine notices (PRD-33)', () => {
         expect(hint.text()).toContain(texts.noReadyAgentOnMachine)
         await hint.get('[data-test=rail-machine-register-agent]').trigger('click')
         expect(hint.get('[data-test=rail-machine-register-agent]').text()).toBe('Register agent')
-        expect(ui.dialog).toBe('agentSettings')
+        expect([ui.dialog, ui.section]).toEqual(['settings', 'agents'])
         expect(ui.machine).toBe('a')
       }
       w.unmount()

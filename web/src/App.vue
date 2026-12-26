@@ -9,13 +9,10 @@ import {
   watch,
 } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import AgentSettings from './components/dialogs/AgentSettings.vue'
-import Devices from './components/dialogs/Devices.vue'
-import Machines from './components/dialogs/Machines.vue'
 import NewConversation from './components/dialogs/NewConversation.vue'
 import PasskeyPrompt from './components/dialogs/PasskeyPrompt.vue'
-import Plugins from './components/dialogs/Plugins.vue'
 import ProjectPlugins from './components/dialogs/ProjectPlugins.vue'
+import Settings from './components/dialogs/Settings.vue'
 import CloseQuestion from './components/files/CloseQuestion.vue'
 import LocalUpdating from './components/LocalUpdating.vue'
 import LockScreen from './components/LockScreen.vue'
@@ -159,12 +156,14 @@ watch(
   },
   { immediate: true },
 )
-// Signing out (also from the lock screen) forgets what this page knew about notifications, and the
-// sign-ins to the agents' accounts and the conversations being restarted, which locking must keep.
+// Signing out (also from the lock screen) closes the dialog, which would be open again after signing
+// in (PRD-62), and forgets what this page knew about notifications, the sign-ins to the agents'
+// accounts and the conversations being restarted, which locking must keep.
 watch(
   () => session.signedIn,
   (signedIn) => {
     if (signedIn) return
+    closeDialog()
     resetNotifications()
     resetSignIns()
     resetRestarts()
@@ -225,8 +224,8 @@ onMounted(async () => {
     </main>
     <RightPanel v-if="sides" />
 
+    <Settings v-if="ui.dialog === 'settings'" @close="closeDialog()" />
     <!-- A new one for another machine (PRD-33). -->
-    <AgentSettings v-if="ui.dialog === 'agentSettings'" :key="ui.machine" @close="closeDialog()" />
     <NewConversation
       v-else-if="ui.dialog === 'newConversation'"
       :key="ui.machine"
@@ -234,9 +233,6 @@ onMounted(async () => {
       @close="closeDialog()"
     />
     <PasskeyPrompt v-else-if="ui.dialog === 'passkeyPrompt'" @close="closeDialog()" />
-    <Devices v-else-if="ui.dialog === 'devices'" @close="closeDialog()" />
-    <Machines v-else-if="ui.dialog === 'machines'" @close="closeDialog()" />
-    <Plugins v-else-if="ui.dialog === 'plugins'" @close="closeDialog()" />
     <ProjectPlugins
       v-else-if="ui.dialog === 'projectPlugins' && ui.session !== null"
       :key="`${ui.machine}/${ui.session}`"

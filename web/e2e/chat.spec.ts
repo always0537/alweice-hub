@@ -5,6 +5,7 @@ import {
   addAgent,
   addExisting,
   callsIn,
+  closeSettings,
   endShown,
   freshLog,
   home,
@@ -197,8 +198,8 @@ test('starting a session: the form and its errors', async ({ page }) => {
   await expect(dialog.getByTestId('no-available-agents')).toContainText('No available agents.')
   await dialog.getByTestId('no-available-agents').getByRole('button', { name: 'Agent settings' }).click()
   await expect(page.getByRole('dialog')).toHaveCount(1)
-  await expect(page.getByRole('dialog', { name: 'Agent settings' })).toBeVisible()
-  await page.getByRole('dialog').getByRole('button', { name: 'Done' }).click()
+  await expect(page.getByRole('dialog', { name: 'Settings', exact: true })).toBeVisible()
+  await closeSettings(page)
   await expect(page.getByRole('dialog')).toHaveCount(0)
 
   // 2. Start needs a working folder.

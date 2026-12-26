@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { MachineView } from '../src/api'
 import type { AgentPlugin, Installable, Plugin, PluginJob, PluginUpdate } from '../src/plugins'
 import { texts } from '../src/texts'
-import { answer, calls, error, later, settle } from './harness'
+import { answer, calls, error, later, openSection, settle } from './harness'
 import {
   accepted,
   agentIn,
@@ -26,7 +26,6 @@ import {
   openWith,
   pick,
   plugin,
-  press,
   remote,
   row,
   rowNames,
@@ -62,7 +61,7 @@ describe('looking for newer plugins', () => {
     await change(false)
     expect(sent(CHECK)).toHaveLength(2)
     await dialog().get('button[aria-label=Close]').trigger('click')
-    await press('plugins')
+    await openSection('plugins')
     expect(sent(CHECK)).toHaveLength(3)
   })
 

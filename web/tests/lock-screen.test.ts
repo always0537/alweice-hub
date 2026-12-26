@@ -22,6 +22,7 @@ import {
   sessionOf,
   setTouchPrimary,
   settle,
+  signOut,
   sockets,
   state,
   useFakeCore,
@@ -488,8 +489,7 @@ describe('the draft', () => {
     // Signed out: all of them, and the text left in the field is not written back.
     await byTest('chat-input').setValue('unsent')
     answer('POST /api/auth/logout', { status: 204 })
-    await byTest('sign-out').trigger('click')
-    await settle()
+    await signOut()
     expect(router.currentRoute.value.path).toBe('/login')
     expect(localStorage.getItem('alweice-draft-v2')).toBe(null)
     wrapper.unmount()

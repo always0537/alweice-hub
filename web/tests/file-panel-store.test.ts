@@ -33,6 +33,7 @@ import {
   router,
   sessionOf,
   settle,
+  signOut,
   state,
   useFakeCore,
   wrapper,
@@ -375,8 +376,7 @@ describe('signing out (V5)', () => {
     signedInWith([S1])
     await open('/sessions/S1')
     setRoot(panes.main, '/w/p/src')
-    await wrapper.get('[data-test=sign-out]').trigger('click')
-    await settle()
+    await signOut()
     expect(sessionStorage.getItem(PANEL_KEY)).toBe(null)
     expect(localStorage.getItem(PANEL_LAST_KEY)).toBe(null)
     expect(panelState.owner).toBe(null)
@@ -402,8 +402,7 @@ describe('signing out (V5)', () => {
     signedInWith([S1])
     await open('/sessions/S1')
     setRoot(panes.main, '/w/p/src')
-    await wrapper.get('[data-test=sign-out]').trigger('click')
-    await settle()
+    await signOut()
     expect(sessionStorage.getItem(PANEL_KEY)).toBe(null)
     expect(localStorage.getItem(PANEL_LAST_KEY)).toBe(null)
     expect(where()).toBe(null)

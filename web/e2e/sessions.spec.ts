@@ -4,6 +4,7 @@ import { expect, type Page } from '@playwright/test'
 import {
   addAgent,
   addExisting,
+  closeSettings,
   openAgentSettings,
   openDetails,
   openNewConversation,
@@ -72,9 +73,9 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
   await expect(sidebar.getByText('No agents registered yet.')).toBeVisible()
   await expect(page.getByTestId('empty-title')).toHaveText('No agents registered yet')
   await page.getByTestId('empty-action').filter({ hasText: 'Agent settings' }).click()
-  await expect(page.getByRole('dialog', { name: 'Agent settings' })).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Settings', exact: true })).toBeVisible()
   await expect(page).toHaveURL(/\/$/)
-  await page.getByRole('dialog').getByRole('button', { name: 'Done' }).click()
+  await closeSettings(page)
 
   // 2. One signed-in agent and one that is not.
   await addAgent(page, '~/.claude-e2e', AGENT)
@@ -83,7 +84,7 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
   await expect(
     settings.getByTestId('agent').filter({ hasText: AGENT }).getByTestId('status'),
   ).toHaveText('Ready')
-  await settings.getByRole('button', { name: 'Done' }).click()
+  await closeSettings(page)
   await expect(sidebar.getByText('No conversations on this machine yet')).toBeVisible()
   await page.goto('/')
   await expect(page.getByTestId('empty-title')).toHaveText('No conversations yet')

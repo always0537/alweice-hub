@@ -25,6 +25,7 @@ import {
   sessionOf,
   setScreenWidth,
   settle,
+  signOut,
   state,
   useFakeCore,
   wrapper,
@@ -576,7 +577,7 @@ describe('the list shown last (V9)', () => {
     answer('POST /api/auth/logout', { status: 204 })
     await start()
     await add('/w/x')
-    await click('[data-test=sign-out]')
+    await signOut()
     expect(activePane.value).toBe(MAIN)
     expect(sessionStorage.getItem(PANES_KEY)).toBe(null)
     expect(localStorage.getItem(PANES_LAST_KEY)).toBe(null)

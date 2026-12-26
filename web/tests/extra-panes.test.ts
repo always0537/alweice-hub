@@ -39,6 +39,7 @@ import {
   router,
   sessionOf,
   settle,
+  signOut,
   state,
   useFakeCore,
   wrapper,
@@ -386,8 +387,7 @@ describe('kept for the window (V10, V11)', () => {
     await two()
     await lockAndUnlock()
     expect(places()).toEqual([X, R])
-    await wrapper.get('[data-test=sign-out]').trigger('click')
-    await settle()
+    await signOut()
     expect(ids()).toEqual([])
     expect(both()).toEqual([null, null])
   })

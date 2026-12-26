@@ -1,4 +1,4 @@
-import { expect, signIn, test } from './helpers'
+import { expect, openSettings, signIn, test } from './helpers'
 
 // The plugins dialog (PRD-53, PRD-55) on a narrow screen: that nothing in it is wider than the
 // screen, and that every control can be reached, only a real layout shows. What there is to show
@@ -127,8 +127,7 @@ test('everything fits a narrow screen and can be pressed', async ({ page }) => {
   await signIn(page)
   await page.setViewportSize({ width: 320, height: 640 })
   await page.getByRole('button', { name: 'Open conversation list' }).click()
-  await page.getByTestId('plugins').click()
-  const dialog = page.getByRole('dialog', { name: 'Plugins' })
+  const dialog = await openSettings(page, 'plugins')
   await expect(dialog.getByTestId('plugin')).toHaveCount(3)
 
   const expectToFit = async () => {

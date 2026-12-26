@@ -45,6 +45,7 @@ export const iconPaths = {
   // Two arrows meeting at a line: the conversation pressed together (PRD-21).
   compact: '<path d="M8 2v4.5M5.5 4L8 6.5 10.5 4M8 14V9.5M5.5 12L8 9.5l2.5 2.5M3 8h10"/>',
   layers: '<path d="M8 2.5L14 5.5L8 8.5L2 5.5z"/><path d="M2 8.5l6 3 6-3"/><path d="M2 11.5l6 3 6-3"/>',
+  screen: '<rect x="2" y="2.5" width="12" height="8.5" rx="1.2"/><path d="M8 11v2.5M5.5 13.5h5"/>',
   // A screen and a phone: the signed-in devices (PRD-27).
   devices: '<path d="M9 11H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8.5a1 1 0 0 1 1 1v1.5"/><path d="M4.5 13.5H9"/><rect x="11" y="7" width="3.5" height="6.5" rx=".8"/>',
   // A plug: two prongs, its body and the cord.

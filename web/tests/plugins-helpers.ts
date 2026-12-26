@@ -10,7 +10,7 @@ import type {
   PluginAgent,
   PluginJob,
 } from '../src/plugins'
-import { answer, calls, lastSocket, open, settle, state, useFakeCore, wrapper } from './harness'
+import { answer, calls, lastSocket, open, openSection, settle, state, useFakeCore, wrapper } from './harness'
 
 export const LIST = 'GET /api/plugins'
 export const JOBS = 'GET /api/plugins/jobs'
@@ -133,7 +133,7 @@ export async function openPlugins(over: Partial<Hub> = {}) {
   Object.assign(hub, over)
   answerHub()
   await start()
-  await press('plugins')
+  await openSection('plugins')
 }
 
 export const dialog = () => wrapper.get('[role=dialog]')
