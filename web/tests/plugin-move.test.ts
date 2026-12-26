@@ -7,6 +7,7 @@ import {
   accepted,
   agent,
   answerHub,
+  canInstall,
   change,
   changes,
   chipsIn,
@@ -90,6 +91,45 @@ describe('offers to move a plugin', () => {
     expect(inRow('docs', 'plugin-move')).toEqual(['Move to Hub'])
     expect(inRow('plain', 'plugin-move')).toEqual([])
     expect(inRow('plain', 'plugin-not-moved')).toEqual([])
+  })
+
+  it.each<[string, string[] | undefined, string[]]>([
+    ['no other agent gets it', [], []],
+    ['another agent gets it too', ['A2'], []],
+    ['an older Hub does not say', undefined, ['Install']],
+  ])('and Install only on an older Hub: %s', async (_, others, install) => {
+    await openPlugins({
+      agents: two,
+      plugins: [theirs(toMove([own('A1')], { others }), { agents: states('outside_on', 'off') })],
+    })
+    expect(inRow('jira', 'plugin-move')).toEqual(['Move to Hub'])
+    expect(inRow('jira', 'plugin-install')).toEqual(install)
+  })
+
+  it('and Install where no copy can be moved', async () => {
+    const elsewhere = own('A1', { blocked: 'other_source', from: 'team-tools' })
+    await openPlugins({
+      agents: two,
+      plugins: [
+        theirs(toMove([elsewhere], { others: ['A2'] }), { agents: states('outside_on', 'off') }),
+      ],
+    })
+    expect(button().exists()).toBe(false)
+    expect(canInstall('jira')).toBe(true)
+    expect(inRow('jira', 'plugin-not-moved')).toEqual(["Can't move: add team-tools first."])
+  })
+
+  it('and says that it is being installed, as another page asked', async () => {
+    await openPlugins({
+      agents: two,
+      plugins: [
+        theirs(toMove([own('A1')], { others: ['A2'] }), { agents: states('outside_on', 'off') }),
+      ],
+      jobs: [job({ plugin: 'jira', marketplace: 'M1', step: 'installing' })],
+    })
+    expect(inRow('jira', 'plugin-install')).toEqual([])
+    expect(inRow('jira', 'plugin-doing')).toEqual(['Installing…'])
+    expect(button().attributes('aria-disabled')).toBe('true')
   })
 
   it.each([false, true])('or says why not: installed %s', async (isInstalled) => {

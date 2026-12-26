@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // A plugin a marketplace offers, or one that is installed: Install, or the agents' switches,
 // Update when there is a newer one, and Remove; Move to Hub where agents have a copy of the user's
-// own. Removing and moving ask first, in the row. The button pressed says what its job does; the
-// row stays in its place whatever becomes of the plugin (PluginManager).
+// own, instead of Install (`installChoice`). Removing and moving ask first, in the row. The button
+// pressed says what its job does; the row stays in its place whatever becomes of the plugin
+// (PluginManager).
 import {
   type ComponentPublicInstance,
   computed,

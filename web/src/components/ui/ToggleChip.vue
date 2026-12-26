@@ -37,6 +37,11 @@ function press() {
   >
     <span class="relative inline-grid size-4 shrink-0 place-items-center" aria-hidden="true">
       <Icon v-if="on" name="check" :size="busy ? 9 : 14" data-test="chip-check" />
+      <span
+        v-else-if="!busy"
+        class="size-3 rounded-full border-[1.5px] border-current"
+        data-test="chip-empty"
+      />
       <!-- Where nothing may move, a ring with a gap that stands still. -->
       <span
         v-if="busy"

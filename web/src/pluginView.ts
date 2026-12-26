@@ -148,6 +148,11 @@ export function installChoice(plugin: Plugin, agents: PluginAgent[]): InstallCho
     // It is why the user's own copy cannot be moved, too: `cantMove` says so.
     return { button: 'none', why: cantMove(plugin) ? null : cantInstall(plugin) }
   }
+  // Moving installs it in the other agents, too. An older Hub, which does not say `others`, moves
+  // only the copies: there Install is the way to the other agents.
+  if (plugin.move?.others !== undefined && plugin.move.agents.some(canMove)) {
+    return { button: 'none', why: null }
+  }
   if (agents.length === 0) return { button: 'disabled', why: texts.pluginsNeedAgent }
   const states = agents
     .filter((agent) => agent.available)
