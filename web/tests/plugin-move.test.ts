@@ -6,10 +6,10 @@ import { answer, calls, error, later, settle } from './harness'
 import {
   accepted,
   agent,
-  agentIn,
   answerHub,
   change,
   changes,
+  chipsIn,
   dialog,
   failed,
   has,
@@ -17,6 +17,7 @@ import {
   inRow,
   inside,
   installed,
+  isOff,
   job,
   listed,
   machine,
@@ -85,7 +86,7 @@ describe('offers to move a plugin', () => {
     })
     expect(inRow('jira', 'plugin-move')).toEqual(['Move to Hub'])
     expect(inRow('jira', 'plugin-not-moved')).toEqual([])
-    expect(button().element.parentElement!.textContent).toContain('agent-A2')
+    expect(chipsIn('jira')).toEqual(['agent-A1: your copy · On', 'agent-A2: your copy · Off'])
     expect(inRow('docs', 'plugin-move')).toEqual(['Move to Hub'])
     expect(inRow('plain', 'plugin-move')).toEqual([])
     expect(inRow('plain', 'plugin-not-moved')).toEqual([])
@@ -128,7 +129,7 @@ describe('offers to move a plugin', () => {
         }),
       ],
     })
-    expect(agentIn('jira', 'A1').text().split("can't use")).toHaveLength(2)
+    expect(row('jira').text().split("can't use")).toHaveLength(2)
   })
 
   it('says that it is being moved', async () => {
@@ -145,7 +146,7 @@ describe('offers to move a plugin', () => {
     await change(true, { plugins: [installed('jira', { agents: states('on', 'off') })] })
     expect(inRow('jira', 'plugin-moving')).toEqual(['Moving…'])
     expect(row('jira').get('[data-test=plugin-remove]').text()).toBe('Remove')
-    for (const one of switchesIn('jira')) expect(one.attributes('disabled')).toBeDefined()
+    for (const one of switchesIn('jira')) expect(isOff(one)).toBe(true)
   })
 })
 
@@ -357,8 +358,8 @@ describe('a move that fails', () => {
       jobs: [failedMove('AGENTS_FAILED', '', { failures })],
     })
     expect(has('plugin-failure')).toBe(false)
-    expect(inRow('jira', 'plugin-left')).toEqual(['Your own copy is still installed.'])
-    expect(inRow('jira', 'plugin-left-why')).toEqual(['locked'])
+    expect(inRow('jira', 'plugin-left')).toEqual(['agent-A1: Your own copy is still installed.'])
+    expect(inRow('jira', 'plugin-left-why')).toEqual(['agent-A1: locked'])
   })
 
   it('before any agent: tries the ones asked for again', async () => {
@@ -480,7 +481,7 @@ it('a Hub that cannot move plugins', async () => {
   await pick('box-a')
   expect(rowNames()).toEqual(['docs', 'jira'])
   expect(switchesIn('docs')).toHaveLength(2)
-  expect(inRow('jira', 'plugin-agent-note')).toEqual(['agent-A1 · Installed outside the Hub · On'])
+  expect(chipsIn('jira')).toEqual(['agent-A1: your copy · On'])
   for (const test of ['plugin-move', 'plugin-not-moved', 'plugin-update', 'plugin-settle']) {
     expect(has(test)).toBe(false)
   }

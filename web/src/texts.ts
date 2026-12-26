@@ -252,6 +252,9 @@ export const texts = {
   pluginsNeedAgent: 'Add an agent in Agent settings first.',
   pluginOutsideEverywhere: 'Already installed outside the Hub in every agent.',
   // A plugin in one agent.
+  pluginAgents: (name: string) => `${name} in your agents`,
+  yourCopy: (agent: string, isOn: boolean) => `${agent}: your copy · ${isOn ? 'On' : 'Off'}`,
+  ofAgent: (agent: string, what: string) => `${agent}: ${what}`,
   pluginOutside: 'Installed outside the Hub',
   pluginOn: 'On',
   pluginOff: 'Off',
@@ -280,6 +283,7 @@ export const texts = {
   marketplaceHasPlugins: (names: string) => `Remove these plugins first: ${names}`,
   removeMarketplaceConfirm: (name: string, machine: string) => `Remove "${name}" from ${machine}?`,
   gitNotInstalled: (machine: string) => `Git isn't installed on ${machine}.`,
+  couldntInstallIn: (agent: string, why: string) => `Couldn't install it in ${agent}: ${why}`,
   pluginChangeFailed: (agent: string, why: string) => `Couldn't change ${agent}: ${why}`,
   removePluginConfirm: (name: string, machine: string) =>
     `Remove "${name}" from every agent on ${machine}?`,

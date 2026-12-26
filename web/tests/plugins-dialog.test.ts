@@ -9,12 +9,14 @@ import { answer, calls, error, lastSocket, later, openSection, settle, setScreen
 import {
   accepted,
   agent,
-  agentIn,
+  agentsIn,
   answerHub,
   asked,
   canInstall,
   change,
   changes,
+  chipOf,
+  chipsIn,
   dialog,
   event,
   failed,
@@ -25,12 +27,15 @@ import {
   inside,
   install,
   installed,
+  isOff,
   job,
   LIST,
   listed,
   machine,
   market,
   marketRow,
+  noteOf,
+  notesOf,
   openPlugins,
   openWith,
   pick,
@@ -308,10 +313,8 @@ describe('the plugins dialog', () => {
       ],
       outside: [found('JIRA'), found('left'), found('mine'), found('theirs', { enabled: false })],
     })
-    expect(inRow('jira', 'plugin-agent-note')).toEqual([
-      'agent-A1 · Installed outside the Hub · On',
-      'agent-A2 · Installed outside the Hub · Off',
-    ])
+    expect(chipsIn('jira')).toEqual(['agent-A1: your copy · On', 'agent-A2: your copy · Off'])
+    expect(inRow('jira', 'plugin-agent-note')).toEqual([])
     expect(inRow('left', 'plugin-agent-note')).toEqual(['agent-A1 · Installed outside the Hub'])
     expect(canInstall('left')).toBe(true)
 
@@ -639,17 +642,17 @@ describe('changing plugins', () => {
     })
     expect(switchOf('jira', 'A2').attributes('aria-busy')).toBeUndefined()
     expect(switchOf('jira', 'A2').attributes('aria-checked')).toBe('true')
-    const failure = agentIn('jira', 'A2').get('[data-test=plugin-failure]')
+    const failure = noteOf('jira', 'A2', 'plugin-failure')
     expect(failure.get('p').text()).toBe("Couldn't change agent-A2: <b>locked</b>")
-    expect(agentIn('jira', 'A1').find('[data-test=plugin-failure]').exists()).toBe(false)
+    expect(notesOf('jira', 'A1')).toHaveLength(0)
     hub.jobs = []
     hub.plugins = [installed('jira', { agents: states('on', 'off') })]
     answerHub()
     failure.get<HTMLElement>('button').element.focus()
     await failure.get('button').trigger('click')
     await settle()
-    // The button pressed is gone; the focus stays with its agent.
-    expect(document.activeElement).toBe(agentIn('jira', 'A2').element)
+    // The button pressed is gone; the focus stays with the agents.
+    expect(document.activeElement).toBe(agentsIn('jira'))
     expect(sent(OFF)).toHaveLength(2)
     expect(JSON.parse(sent(OFF)[1]!.body!)).toEqual({ on: false })
     expect(switchOf('jira', 'A2').attributes('aria-checked')).toBe('false')
@@ -660,16 +663,16 @@ describe('changing plugins', () => {
     answer(switchKey('jira', 'A1'), error(500, 'INTERNAL', 'the core said'))
     await switchOf('jira', 'A1').trigger('click')
     await settle()
-    expect(agentIn('jira', 'A1').get('[data-test=plugin-failure] p').text()).toBe(
+    expect(noteOf('jira', 'A1', 'plugin-failure').get('p').text()).toBe(
       "Couldn't change agent-A1: the core said",
     )
     expect(switchOf('jira', 'A1').attributes('aria-checked')).toBe('true')
-    const again = agentIn('jira', 'A1').get<HTMLElement>('[data-test=plugin-try-again]')
+    const again = noteOf('jira', 'A1', 'plugin-try-again')
     answer(switchKey('jira', 'A1'), 'pending')
     again.element.focus()
     await again.trigger('click')
     await settle()
-    expect(document.activeElement).toBe(agentIn('jira', 'A1').element)
+    expect(document.activeElement).toBe(agentsIn('jira'))
     expect(sent(switchKey('jira', 'A1')).map((c) => c.body)).toEqual([
       '{"on":false}',
       '{"on":false}',
@@ -697,13 +700,18 @@ describe('changing plugins', () => {
         plugin('docs'),
       ],
     })
-    const noteOf = (id: string) => agentIn('jira', id).get('[data-test=plugin-agent-note]').text()
-    expect(noteOf('A1')).toBe("agent-A1 can't use this plugin's MCP server.")
-    expect(noteOf('A2')).toBe("agent-A2 isn't available: CLI not found.")
-    expect(noteOf('A3')).toBe("agent-A3 isn't available: It timed out.")
-    expect(noteOf('A4')).toBe('agent-A4 · Installed outside the Hub · On')
-    for (const id of ['A1', 'A2', 'A3']) expect(switchOf('jira', id).element.disabled).toBe(true)
-    expect(agentIn('jira', 'A4').find('[role=switch]').exists()).toBe(false)
+    const said = (id: string) => notesOf('jira', id).map((note) => note.text())
+    expect(said('A1')).toEqual(["agent-A1 can't use this plugin's MCP server."])
+    expect(said('A2')).toEqual(["agent-A2 isn't available: CLI not found."])
+    expect(said('A3')).toEqual(["agent-A3 isn't available: It timed out."])
+    expect(said('A4')).toEqual([])
+    for (const id of ['A1', 'A2', 'A3']) {
+      expect(isOff(switchOf('jira', id))).toBe(true)
+      await switchOf('jira', id).trigger('click')
+    }
+    expect(changes()).toEqual([])
+    expect(chipOf('jira', 'A4').text()).toBe('agent-A4: your copy · On')
+    expect(chipOf('jira', 'A4').find('[role=switch]').exists()).toBe(false)
     expect(switchesIn('docs')).toHaveLength(0)
   })
 
@@ -729,7 +737,7 @@ describe('changing plugins', () => {
     await inside('jira', 'plugin-confirm-remove')
     expect(sent(REMOVE)).toHaveLength(1)
     expect(row('jira').get('[data-test=plugin-remove]').text()).toBe('Removing…')
-    for (const one of switchesIn('jira')) expect(one.attributes('disabled')).toBeDefined()
+    for (const one of switchesIn('jira')) expect(isOff(one)).toBe(true)
 
     await change(true, {
       plugins: [installed('jira', { agents: states('off', 'on') }), plugin('docs')],

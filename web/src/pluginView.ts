@@ -1,8 +1,9 @@
 // What the plugins dialog (PRD-53) says of what the core sent: whether a plugin can be installed,
 // what each agent has of it, what a job does and why one failed.
-import { reactive, ref } from 'vue'
+import { reactive, ref, watch } from 'vue'
 import { ApiError, type MachineId } from './api'
 import { machineOf, machineReady, machinesState } from './machines'
+import type { PluginTurns } from './pluginTurns'
 import {
   type Installable,
   type OutsidePlugin,
@@ -28,6 +29,9 @@ export interface PluginsContext {
   /** The machine's Hub can look for newer plugins, update and move them. */
   hasUpdates: boolean
   updates: PluginUpdates
+  turns: PluginTurns
+  /** Bringing single agents to what the Hub has. */
+  settles: AgentRequests
 }
 
 /** The machine's name inside a sentence; empty while it is not known. */
@@ -193,16 +197,13 @@ export function whyOutside(found: OutsidePlugin, context: PluginsContext): strin
 
 /**
  * What to say of `agent` about the plugin; `null` when there is nothing. `isWhy`: it is why the
- * plugin cannot be installed, so an agent that is not available says so.
+ * plugin cannot be installed, so an agent that is not available says so. A copy of the user's own
+ * shows as one (AgentSwitches).
  */
 export function agentNote(plugin: Plugin, agent: PluginAgent, isWhy = false): string | null {
   switch (stateIn(plugin, agent.id)) {
     case 'cant_use':
       return texts.pluginCantUse(agent.name)
-    case 'outside_on':
-      return `${agent.name} · ${texts.pluginOutside} · ${texts.pluginOn}`
-    case 'outside_off':
-      return `${agent.name} · ${texts.pluginOutside} · ${texts.pluginOff}`
     case 'leftover':
       return `${agent.name} · ${texts.pluginOutside}`
     case 'unavailable':
@@ -369,6 +370,56 @@ export function usePluginUpdates(context: () => PluginsContext) {
     for (const plugin of wanted) await send(plugin)
   }
   return { asking, refused, ask }
+}
+
+export type AgentRequests = ReturnType<typeof useAgentRequests>
+
+/**
+ * One kind of request about a plugin in a single agent, and why some were refused. For all the
+ * rows together, as the updates are.
+ */
+export function useAgentRequests(context: () => PluginsContext, followed: PluginsFollowed) {
+  const asking = reactive(new Set<string>())
+  const refused = reactive(new Map<string, string>())
+  const keyIn = (plugin: Plugin, agent: string) => `${keyOf(plugin)}\n${agent}`
+
+  // What was refused is said until something later is done, also on another page.
+  watch(
+    () => followed.state.jobs,
+    (jobs, before) => {
+      for (const job of jobs.filter(({ id }) => !before.some((old) => old.id === id))) {
+        const about = `${pluginKey(job.marketplace, job.plugin)}\n`
+        for (const key of [...refused.keys()]) {
+          if (job.agent === null ? key.startsWith(about) : key === about + job.agent) {
+            refused.delete(key)
+          }
+        }
+      }
+    },
+  )
+
+  async function ask(plugin: Plugin, agent: string, send: () => Promise<string>) {
+    const key = keyIn(plugin, agent)
+    if (asking.has(key)) return
+    asking.add(key)
+    refused.delete(key)
+    try {
+      await followed.started(await send())
+    } catch (e) {
+      await takeRefusal(e, followed, (error) => {
+        refused.set(key, failureText(error, context().machineName).text)
+      })
+    } finally {
+      asking.delete(key)
+    }
+  }
+  return {
+    keyIn,
+    ask,
+    isAsking: (plugin: Plugin, agent: string) => asking.has(keyIn(plugin, agent)),
+    refusedOf: (plugin: Plugin, agent: string) => refused.get(keyIn(plugin, agent)) ?? null,
+    forget: (plugin: Plugin, agent: string) => void refused.delete(keyIn(plugin, agent)),
+  }
 }
 
 /** For a button that waits: `aria-disabled`, as a disabled one would lose the focus. */

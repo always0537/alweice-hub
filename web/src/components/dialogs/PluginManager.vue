@@ -20,9 +20,11 @@ import {
   keyOf,
   marketplaceNameOf,
   type PluginsContext,
+  useAgentRequests,
   usePluginUpdates,
   whyOutside,
 } from '../../pluginView'
+import { usePluginTurns } from '../../pluginTurns'
 import { checkPlugins, followPlugins, type Plugin, pluginsSupport } from '../../plugins'
 import { projectPluginsSupport } from '../../projectPlugins'
 import { texts } from '../../texts'
@@ -43,12 +45,16 @@ onBeforeUnmount(followed.stop)
 const state = followed.state
 const updatesSupport = computed(() => pluginsSupport(machine, 'plugin-updates'))
 const updates = usePluginUpdates(() => context.value)
+const turns = usePluginTurns(() => context.value, followed)
+const settles = useAgentRequests(() => context.value, followed)
 const context = computed<PluginsContext>(() => ({
   machine,
   machineName,
   followed,
   hasUpdates: updatesSupport.value === 'ok',
   updates,
+  turns,
+  settles,
 }))
 
 // Nothing waits for it, and what is here can be used without it.

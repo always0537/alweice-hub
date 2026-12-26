@@ -6,7 +6,7 @@ import { texts } from '../src/texts'
 import { answer, calls, error, later, openSection, settle } from './harness'
 import {
   accepted,
-  agentIn,
+  agentsIn,
   answerHub,
   change,
   changes,
@@ -17,11 +17,14 @@ import {
   inRow,
   inside,
   installed,
+  isOff,
   job,
   listed,
   machine,
   market,
   marketRow,
+  noteOf,
+  notesOf,
   openPlugins,
   openWith,
   pick,
@@ -213,7 +216,7 @@ describe('updating plugins', () => {
     expect(button('jira').text()).toBe('Updating…')
     expect(row('jira').get('[data-test=plugin-remove]').text()).toBe('Remove')
     expect(row('jira').get('[data-test=plugin-remove]').attributes('aria-disabled')).toBe('true')
-    for (const one of switchesIn('jira')) expect(one.attributes('disabled')).toBeDefined()
+    for (const one of switchesIn('jira')) expect(isOff(one)).toBe(true)
     // The store has it, and the agents do not yet.
     const plugins = [installed('jira', { agents: states('on', 'off') }), behind('docs')]
     await change(true, { plugins })
@@ -400,10 +403,12 @@ const leaving = (left: Partial<AgentPlugin>, version = '1.13.0') =>
     ],
   })
 const inAgent = (id: string, test: string) =>
-  agentIn('jira', id)
-    .findAll(`[data-test=${test}]`)
-    .map((n) => n.text())
-const again = (id: string) => agentIn('jira', id).find<HTMLElement>('[data-test=plugin-settle]')
+  notesOf('jira', id)
+    .filter((note) => note.attributes('data-test') === test)
+    .map((note) => note.text())
+const again = (id: string) => noteOf('jira', id, 'plugin-settle')
+/** By its agent, as every line under the switches is. */
+const ofA1 = (...lines: string[]) => lines.map((line) => `agent-A1: ${line}`)
 
 describe('an agent that is behind', () => {
   it.each<[string, Partial<AgentPlugin>, string[], string[]]>([
@@ -441,12 +446,11 @@ describe('an agent that is behind', () => {
     ],
   ])('says so: %s', async (_, left, said, why) => {
     await openPlugins({ agents: two, plugins: [leaving(left)] })
-    expect(inAgent('A1', 'plugin-left')).toEqual(said)
-    expect(inAgent('A1', 'plugin-left-why')).toEqual(why)
+    expect(inAgent('A1', 'plugin-left')).toEqual(ofA1(...said))
+    expect(inAgent('A1', 'plugin-left-why')).toEqual(ofA1(...why))
     expect(again('A1').text()).toBe('Try again')
     expect(again('A1').attributes('aria-disabled')).toBeUndefined()
-    expect(inAgent('A2', 'plugin-left')).toEqual([])
-    expect(again('A2').exists()).toBe(false)
+    expect(notesOf('jira', 'A2')).toHaveLength(0)
   })
 
   it('has one Try again when switching it failed too', async () => {
@@ -454,17 +458,17 @@ describe('an agent that is behind', () => {
     const jobs = [
       failed('AGENTS_FAILED', '', { ...turnOff, failures: [{ agent: 'A1', message: 'locked' }] }),
     ]
-    const buttons = () => agentIn('jira', 'A1').findAll('button:not([role=switch])')
+    const buttons = () => row('jira').findAll('[data-test=plugin-agent-notes][data-id=A1] button')
     await openPlugins({
       agents: two,
       plugins: [leaving({ pending: { ownLeft: false, error: 'locked' } })],
       jobs,
     })
     expect(buttons().map((b) => b.attributes('data-test'))).toEqual(['plugin-settle'])
-    expect(agentIn('jira', 'A1').text().split('locked')).toHaveLength(2)
+    expect(row('jira').text().split('locked')).toHaveLength(2)
     await change(true, { plugins: [leaving({ old: { version: '1.12.1' } })] })
     expect(buttons().map((b) => b.attributes('data-test'))).toEqual(['plugin-try-again'])
-    expect(inAgent('A1', 'plugin-left')).toEqual(['Still on 1.12.1'])
+    expect(inAgent('A1', 'plugin-left')).toEqual(ofA1('Still on 1.12.1'))
   })
 })
 
@@ -488,12 +492,12 @@ describe('tries an agent again', () => {
     asked.give(accepted())
     await settle()
     expect(again('A1').text()).toBe('Updating…')
-    for (const id of ['A1', 'A2']) expect(switchOf('jira', id).element.disabled).toBe(true)
+    for (const id of ['A1', 'A2']) expect(isOff(switchOf('jira', id))).toBe(true)
 
     await change(true, { jobs: [], plugins: [leaving({ old: null, pending: null })] })
     expect(again('A1').exists()).toBe(false)
-    expect(document.activeElement).toBe(agentIn('jira', 'A1').element)
-    for (const id of ['A1', 'A2']) expect(switchOf('jira', id).element.disabled).toBe(false)
+    expect(document.activeElement).toBe(agentsIn('jira'))
+    for (const id of ['A1', 'A2']) expect(isOff(switchOf('jira', id))).toBe(false)
   })
 
   it('says why that failed', async () => {
@@ -513,7 +517,7 @@ describe('tries an agent again', () => {
         }),
       ],
     })
-    expect(inAgent('A1', 'plugin-left-why')).toEqual(['locked'])
+    expect(inAgent('A1', 'plugin-left-why')).toEqual(ofA1('locked'))
     expect(again('A1').text()).toBe('Try again')
     expect(has('plugin-failure')).toBe(false)
   })
@@ -525,7 +529,7 @@ describe('tries an agent again', () => {
     await again('A1').trigger('click')
     await settle()
     expect(sent('GET /api/plugins')).toHaveLength(1)
-    expect(inAgent('A1', 'plugin-left-why')).toEqual(['CLI not found.'])
+    expect(inAgent('A1', 'plugin-left-why')).toEqual(ofA1('CLI not found.'))
     expect(again('A1').text()).toBe('Try again')
   })
 })
@@ -545,7 +549,7 @@ describe('says why once', () => {
     ['of an older one', { old: { version: '1.12.1' } }, 'first'],
   ])('beside the switch of an agent that is behind: %s', async (_, left, why) => {
     await openPlugins({ agents: two, plugins: [leaving(left)], jobs })
-    expect(inAgent('A1', 'plugin-left-why')).toEqual([why])
+    expect(inAgent('A1', 'plugin-left-why')).toEqual(ofA1(why))
     expect(inAgent('A2', 'plugin-left-why')).toEqual([])
     expect(inRow('jira', 'plugin-failure')).toEqual(["Couldn't change agent-A2: second"])
   })
@@ -556,7 +560,7 @@ describe('says why once', () => {
       plugins: [leaving({ old: { version: '1.12.1' } })],
       jobs: jobs.map((job) => ({ ...job, failures: failures.slice(0, 1) })),
     })
-    expect(inAgent('A1', 'plugin-left-why')).toEqual(['first'])
+    expect(inAgent('A1', 'plugin-left-why')).toEqual(ofA1('first'))
     expect(has('plugin-failure')).toBe(false)
   })
 })
@@ -610,7 +614,7 @@ describe('says what failed last, not what was refused before', () => {
     answer(settleKey('A1'), error(500, 'INTERNAL', 'the core said'))
     await again('A1').trigger('click')
     await settle()
-    expect(inAgent('A1', 'plugin-left-why')).toEqual(['the core said'])
+    expect(inAgent('A1', 'plugin-left-why')).toEqual(ofA1('the core said'))
     const asked = later()
     answer('PUT /api/plugins/installed/jira/agents/A1', asked.reply)
     await switchOf('jira', 'A1').trigger('click')
@@ -620,6 +624,6 @@ describe('says what failed last, not what was refused before', () => {
     answerHub()
     asked.give(accepted())
     await settle()
-    expect(inAgent('A1', 'plugin-left-why')).toEqual(['locked'])
+    expect(inAgent('A1', 'plugin-left-why')).toEqual(ofA1('locked'))
   })
 })
