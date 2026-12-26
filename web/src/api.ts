@@ -1370,6 +1370,14 @@ export async function startUpdate(body: {
   return (await res.json()) as { local: boolean; machines: MachineId[] }
 }
 
+/**
+ * Has this machine look for the latest release now; back once it has, found or not. What it knows
+ * then is in `GET /api/machines`.
+ */
+export async function checkForUpdate(): Promise<void> {
+  await request('POST', '/api/update/check', undefined, SLOW_TIMEOUT_MS, { quiet: true })
+}
+
 // Managing the other machines. These are the local core's own endpoints (`/api/machines/<id>/…`
 // without a further `/api`), so none of them takes a machine.
 

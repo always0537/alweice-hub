@@ -29,6 +29,7 @@ import {
 } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import {
+  checkForUpdate,
   getHubInfo,
   listAgents,
   listMachines,
@@ -445,9 +446,30 @@ function refreshUpdatesSoon() {
   }, REFRESH_UPDATES_MS)
 }
 
+let checkingUpdates = false
+
+/**
+ * Has the core look for a new release now, not at its next regular check, then reads the versions
+ * and updates again (PRD-61). Not while one is under way; a failure changes nothing.
+ */
+export async function checkUpdates(): Promise<void> {
+  if (checkingUpdates) return
+  checkingUpdates = true
+  const mine = generation
+  try {
+    await checkForUpdate()
+    if (mine === generation) refreshUpdatesSoon()
+  } catch {
+    // What was found before stays.
+  } finally {
+    checkingUpdates = false
+  }
+}
+
 function stopRefreshingUpdates() {
   clearTimeout(refreshTimer)
   refreshTimer = undefined
+  checkingUpdates = false
 }
 
 function onMachine(e: MachineEvent) {

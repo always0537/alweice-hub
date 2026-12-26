@@ -216,3 +216,104 @@ fn without_a_test_latest_url_nothing_is_checked() {
     assert!(!s.update_file().exists());
     assert!(!s.log().contains("Update check failed"), "{}", s.log());
 }
+
+/// Signs in to the core of `s` and returns the `Cookie` header.
+fn sign_in(s: &Setup) -> String {
+    const PASSWORD: &str = "correct horse battery";
+    let set = common::password_set(&s.d.path(), &format!("{PASSWORD}\n{PASSWORD}\n"));
+    assert!(set.status.success(), "{}", text(&set.stderr));
+    let r = common::http(
+        s.core.port,
+        "POST",
+        "/api/auth/login",
+        &[("Content-Type", "application/json")],
+        Some(&serde_json::json!({ "password": PASSWORD }).to_string()),
+    );
+    let set = r.headers("set-cookie");
+    assert!(!set.is_empty(), "{} {}", r.status, r.body);
+    set[0].split(';').next().unwrap().to_string()
+}
+
+/// Asks for a check as the browser does; back once it is done.
+fn check_now(s: &Setup, cookie: &str) {
+    let headers = [("Content-Type", "application/json"), ("Cookie", cookie)];
+    let r = common::http(
+        s.core.port,
+        "POST",
+        "/api/update/check",
+        &headers,
+        Some("{}"),
+    );
+    assert_eq!(r.status, 204, "{}", r.body);
+}
+
+/// `latest` of `GET /api/machines`.
+fn latest_listed(s: &Setup, cookie: &str) -> serde_json::Value {
+    let headers = [("Cookie", cookie)];
+    let r = common::http(s.core.port, "GET", "/api/machines", &headers, None);
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["latest"].clone()
+}
+
+#[test]
+fn a_check_asked_for_finds_a_release_made_since_the_last_one() {
+    let server = FakeRelease::start();
+    server.put_latest("0.4.0");
+    let s = Setup::start(
+        &[
+            ("test-latest-url", &server.latest_url()),
+            ("test-check-delay", "0"),
+        ],
+        |_, _| {},
+    );
+    assert!(
+        wait_for(Duration::from_secs(10), || latest_in(&s.update_file())
+            .as_deref()
+            == Some("0.4.0")),
+        "no update.json; log: {}",
+        s.log()
+    );
+    let cookie = sign_in(&s);
+    server.put_latest("0.5.0");
+    assert_eq!(latest_listed(&s, &cookie), "0.4.0");
+    check_now(&s, &cookie);
+    assert_eq!(latest_listed(&s, &cookie), "0.5.0");
+}
+
+#[test]
+fn a_check_asked_for_that_fails_keeps_what_was_found() {
+    // Nothing put at /latest.json: the fake server answers 404.
+    let server = FakeRelease::start();
+    let s = Setup::start(
+        &[
+            ("test-latest-url", &server.latest_url()),
+            ("test-check-delay", "3600"),
+        ],
+        |d, _| fs::write(d.path().join("update.json"), r#"{"latest":"0.3.5"}"#).unwrap(),
+    );
+    let cookie = sign_in(&s);
+    check_now(&s, &cookie);
+    assert_eq!(server.requests(), ["/latest.json"]);
+    assert_eq!(latest_listed(&s, &cookie), "0.3.5");
+    assert!(s.log().contains("Update check failed: "), "{}", s.log());
+}
+
+#[test]
+fn update_check_off_does_not_check_when_asked_to() {
+    let server = FakeRelease::start();
+    server.put_latest("0.4.0");
+    let s = Setup::start(
+        &[
+            ("test-latest-url", &server.latest_url()),
+            ("test-check-delay", "3600"),
+        ],
+        |_, _| {},
+    );
+    let cookie = sign_in(&s);
+    let off = ["config", "set", "update-check", "off"];
+    let out = hub_at(&s.exe, &s.d.path(), &off).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    check_now(&s, &cookie);
+    assert!(server.requests().is_empty(), "{:?}", server.requests());
+    assert!(!s.update_file().exists());
+}

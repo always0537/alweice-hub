@@ -16,6 +16,7 @@ import {
   calls,
   error,
   lastSocket,
+  later,
   open,
   sessionOf,
   settle,
@@ -262,6 +263,52 @@ const failedResult = (message: string): UpdateResult => ({
   rollbackFailed: false,
 })
 
+describe('looking for a new release (PRD-61)', () => {
+  const checks = () => calls.filter((c) => c.path === '/api/update/check')
+  const hasButton = () => row('a').find('[data-test=machine-update]').exists()
+  const passSecond = async () => {
+    await vi.advanceTimersByTimeAsync(1000)
+    await flush()
+  }
+
+  it('opening the dialog has the core look; what it finds shows, without holding it up', async () => {
+    const check = later()
+    answer('POST /api/update/check', check.reply)
+    await openDialog([machine('a')], { latest: '0.8.0' })
+    expect(checks()).toHaveLength(1)
+    expect(hasButton()).toBe(false)
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    answer('GET /api/machines', machineList([machine('a', { hasUpdate: true })]))
+    check.give({ status: 204 })
+    await flush()
+    await passSecond()
+    expect(hasButton()).toBe(true)
+  })
+
+  it('Reconnect has it look again, for a release made while the dialog was open', async () => {
+    // The check on opening fails, so it leaves no real timer behind.
+    answer('POST /api/update/check', 'network-error', { status: 204 })
+    await openDialog([machine('a')], { latest: '0.8.0' })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    answer('POST /api/machines/a/connect', { status: 202, body: {} })
+    answer('GET /api/machines', machineList([machine('a', { hasUpdate: true })]))
+    await row('a').get('[data-test=machine-reconnect]').trigger('click')
+    await flush()
+    expect(checks()).toHaveLength(2)
+    await passSecond()
+    expect(hasButton()).toBe(true)
+  })
+
+  it('a check that fails changes nothing and says nothing', async () => {
+    answer('POST /api/update/check', 'network-error')
+    await openDialog([machine('a', { hasUpdate: true })])
+    expect(hasButton()).toBe(true)
+    expect(session.phase).toBe('ready')
+    expect(wrapper.find('[data-test=machine-error]').exists()).toBe(false)
+  })
+})
+
 describe('asking before an update (PRD35-S5)', () => {
   it('names the Hub that restarts and the conversations it ends (V11)', async () => {
     const states = ['running', 'running', 'waiting', 'ended'] as const
@@ -492,6 +539,8 @@ describe('a batch summary (PRD35-S5)', () => {
   it('leaves out a machine whose connection was lost while it updated', async () => {
     const batch = { id: 'B1', local: false, machines: ['a', 'b'], started: true }
     const running = { update: { status: 'running' } as UpdateResult }
+    // No read under way from opening the dialog: its timer would be a real one.
+    answer('POST /api/update/check', 'network-error')
     await openDialog([machine('a', running), machine('b', running)], { batch })
     expect(batchText()).toBe('Updating…')
     const lost = [

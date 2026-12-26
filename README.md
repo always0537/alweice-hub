@@ -130,8 +130,9 @@ alweice-hub update
 
 When a newer release is out, `alweice-hub status` ends with
 `New version <version> is available. Run: alweice-hub update`. The core checks for the
-latest release within a minute of starting and every 6 hours after that; `status` shows
-what it found last, also while the core is not running. To stop checking (an offline
+latest release within a minute of starting, every 6 hours after that, and when you open
+Machines in the web app or click Reconnect there; `status` shows what it found last, also
+while the core is not running. To stop checking (an offline
 machine, or one that should not reach the internet), run
 `alweice-hub config set update-check off`: `status` stops showing the line at once, and
 after `alweice-hub restart` the core stops checking.

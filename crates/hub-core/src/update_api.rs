@@ -1,5 +1,5 @@
 //! Updating hubs from the browser (PRD-35 C4): which machines have a newer version, the update
-//! batch, and `POST /api/update`.
+//! batch, `POST /api/update`, and `POST /api/update/check` (PRD-61).
 //!
 //! A remote machine is updated only by a hub at least as new (decision 10), so a batch with
 //! remote machines updates this machine first when it is behind. That update stops the core
@@ -48,12 +48,15 @@ use crate::server::AppState;
 mod tests;
 
 pub const UPDATE_PATH: &str = "/api/update";
+pub const CHECK_PATH: &str = "/api/update/check";
 
 /// The result of a machine that was to be updated after this one but was not connected.
 pub const NOT_CONNECTED: &str = "This machine was not connected after the local update.";
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
-    Router::new().route(UPDATE_PATH, post(update))
+    Router::new()
+        .route(UPDATE_PATH, post(update))
+        .route(CHECK_PATH, post(check))
 }
 
 /// What one `POST /api/update` set out to update.
@@ -370,6 +373,20 @@ fn start_remotes(state: &AppState, ids: &[MachineId]) {
             Err(UpdateRefused::Offline) => not_started(state, id, NOT_CONNECTED),
             Err(UpdateRefused::Running) => not_started(state, id, ALREADY_UPDATING),
         }
+    }
+}
+
+/// `POST /api/update/check`: looks for the latest release now instead of at the next regular
+/// check; 204 once done, also when it failed (`GET /api/machines` then has what was found last).
+/// Only a signed-in browser.
+async fn check(State(state): State<Arc<AppState>>, auth: Option<Extension<Auth>>) -> Response {
+    if let Err(resp) = browser_sign_in(auth) {
+        return resp;
+    }
+    let updater = state.config.updater.clone();
+    match tokio::task::spawn_blocking(move || updater.check()).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => state.internal("check for a new version", e).into_response(),
     }
 }
 
