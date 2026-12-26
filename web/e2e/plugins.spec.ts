@@ -185,7 +185,7 @@ test('everything fits a narrow screen and can be pressed', async ({ page }) => {
     ...(await dialog.getByTestId('plugin-remove').all()),
     ...(await dialog.getByTestId('plugin-update').all()),
     ...(await dialog.getByTestId('plugin-settle').all()),
-    dialog.getByTestId('plugins-panel-installed').getByTestId('plugin-install'),
+    dialog.getByTestId('plugin-move'),
     ...(await switches.all()),
   ]) {
     await control.click({ trial: true })
