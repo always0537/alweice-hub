@@ -111,12 +111,24 @@ export const texts = {
     start_failed: "Alweice Hub didn't start",
     ssh_missing: 'No ssh on this computer',
     disconnected: 'Disconnected',
+    unofficial: "Alweice Hub on it isn't an official release",
   } as Record<string, string | undefined>,
   machineOs: { linux: 'Linux', windows: 'Windows' } satisfies Record<MachineView['os'], string>,
-  machineWarning: (w: MachineWarning) =>
-    w.kind === 'linger'
-      ? `If this computer disconnects, the machine's Alweice Hub and conversations stop. To keep them running, run: sudo loginctl enable-linger ${w.user}`
-      : "If this computer disconnects, the machine's Alweice Hub and conversations stop: it runs inside this computer's SSH session.",
+  // One a newer core names that this list lacks is not shown.
+  machineWarning: (w: MachineWarning): string | null => {
+    switch (w.kind) {
+      case 'linger':
+        return `If this computer disconnects, the machine's Alweice Hub and conversations stop. To keep them running, run: sudo loginctl enable-linger ${w.user}`
+      case 'session_bound':
+        return "If this computer disconnects, the machine's Alweice Hub and conversations stop: it runs inside this computer's SSH session."
+      case 'unofficial':
+        return "Alweice Hub on this machine isn't an official release. You chose to connect anyway."
+      case 'unchecked':
+        return "Couldn't check whether Alweice Hub on this machine is an official release. Reconnect to try again."
+      default:
+        return null
+    }
+  },
   reconnect: 'Reconnect',
   enterPassword: 'Enter password again',
   enterPasswordFor: (who: string) => `Password for ${who}`,
@@ -127,6 +139,9 @@ export const texts = {
     "This machine's host key changed. Someone may be pretending to be it. Accept the new key only if you know why it changed.",
   acceptHostKey: 'Accept the new key',
   checkingMachine: 'Checking…',
+  trustBuild: 'Connect anyway',
+  trustBuildWarning:
+    "The Alweice Hub program running on this machine isn't an official release. It may be damaged, or someone may have replaced it. Connect only if you put it there yourself; otherwise install Alweice Hub on that machine again.",
   removeMachineConfirm: (name: string) =>
     `Remove "${name}"? Alweice Hub on it keeps running and is not uninstalled.`,
   /** Under it when files there have words that are not saved. */

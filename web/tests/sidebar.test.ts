@@ -1591,6 +1591,7 @@ describe('machine title row (PRD-33)', () => {
       ['password', 'Enter password again'],
       ['redeploy', 'Redeploy'],
       ['accept_host_key', 'Check the new host key'],
+      ['trust_build', 'Connect anyway'],
     ] as const
     for (const [action, label] of cases) {
       closeDialog()

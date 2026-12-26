@@ -259,6 +259,7 @@ pub fn test_row(id: &str) -> hub_core::machines::MachineRow {
         dedupe_key: format!("hub-{id}"),
         os: "linux".to_string(),
         created_at: 1,
+        trusted_build: None,
     }
 }
 

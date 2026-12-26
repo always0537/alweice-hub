@@ -3,10 +3,12 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use hub_client::release::{self, ReleaseError, Sha256Sums};
+use hub_client::version::Version;
 use hub_core::clock::SystemClock;
-use hub_core::self_update::{StartFailure, UpdateResult, Updater};
+use hub_core::self_update::{Release, StartFailure, UpdateResult, Updater};
 use hub_core::server::TestHooks;
 use hub_core::startup::{self, ServeOptions, StartError};
 use hub_platform::Platform;
@@ -21,6 +23,8 @@ use crate::{manage, paths, update_check};
 struct InstalledUpdater {
     platform: Arc<dyn Platform>,
     data_dir: PathBuf,
+    /// Held while checksums are downloaded: machines of one version ask for the same files.
+    asking: Mutex<()>,
 }
 
 impl InstalledUpdater {
@@ -29,6 +33,9 @@ impl InstalledUpdater {
         hub_core::config::load(&self.data_dir).is_ok_and(|c| c.update_check)
     }
 }
+
+/// The signed checksums of the releases remote machines run (PRD-59), a folder per version.
+const RELEASE_SUMS_DIR: &str = "release-sums";
 
 impl Updater for InstalledUpdater {
     fn latest(&self) -> Option<String> {
@@ -92,6 +99,34 @@ impl Updater for InstalledUpdater {
 
     fn clear(&self) {
         let _ = std::fs::remove_file(self.data_dir.join(update_result::FILE));
+    }
+
+    fn release(&self, version: &str) -> Release {
+        let Some(key) = release::update_public_key() else {
+            return Release::Off;
+        };
+        let Some(version) = Version::parse(version) else {
+            return Release::NotReleased(format!("{version} is not a release's version"));
+        };
+        let _one = self.asking.lock().unwrap_or_else(|p| p.into_inner());
+        let cache = self.data_dir.join(RELEASE_SUMS_DIR);
+        let sums = release::base_url()
+            .and_then(|base| release::release_sums_from(&base, Some(key), &version, &cache));
+        release_of(sums)
+    }
+}
+
+/// What asking for a release's signed checksums tells: a release that is not there or not signed
+/// by us holds a machine back, one that could not be asked only warns.
+fn release_of(sums: Result<Sha256Sums, ReleaseError>) -> Release {
+    match sums {
+        Ok(sums) => Release::Hashes(release::executable_hashes(&sums)),
+        Err(
+            e @ (ReleaseError::Status { status: 404, .. }
+            | ReleaseError::Signature(_)
+            | ReleaseError::Sums(_)),
+        ) => Release::NotReleased(e.to_string()),
+        Err(e) => Release::Unavailable(e.to_string()),
     }
 }
 
@@ -253,6 +288,7 @@ pub fn run(port: Option<u16>, web_dir: Option<PathBuf>, data_dir: Option<PathBuf
             updater: Arc::new(InstalledUpdater {
                 platform: platform.clone(),
                 data_dir: data_dir.clone(),
+                asking: Mutex::default(),
             }),
         };
         // Listen for Ctrl+C before core.json exists and the address is printed.
@@ -286,3 +322,6 @@ pub fn run(port: Option<u16>, web_dir: Option<PathBuf>, data_dir: Option<PathBuf
         }
     })
 }
+
+#[cfg(test)]
+mod tests;

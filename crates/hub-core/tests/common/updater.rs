@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use hub_core::self_update::{StartFailure, UpdateResult, Updater};
+use hub_core::self_update::{Release, StartFailure, UpdateResult, Updater};
 
 #[derive(Default)]
 pub struct FakeUpdater {
@@ -20,6 +20,7 @@ pub struct FakeUpdater {
     result_delay: Mutex<Duration>,
     starts: Mutex<usize>,
     clears: Mutex<usize>,
+    release: Mutex<Option<Release>>,
 }
 
 impl FakeUpdater {
@@ -47,6 +48,10 @@ impl FakeUpdater {
 
     pub fn set_result_delay(&self, delay: Duration) {
         *self.result_delay.lock().unwrap() = delay;
+    }
+
+    pub fn set_release(&self, release: Release) {
+        *self.release.lock().unwrap() = Some(release);
     }
 
     pub fn starts(&self) -> usize {
@@ -102,5 +107,11 @@ impl Updater for FakeUpdater {
     fn clear(&self) {
         *self.clears.lock().unwrap() += 1;
         self.results.lock().unwrap().clear();
+    }
+
+    /// `Off` unless [`FakeUpdater::set_release`] says otherwise.
+    fn release(&self, _: &str) -> Release {
+        let release = self.release.lock().unwrap().clone();
+        release.unwrap_or(Release::Off)
     }
 }

@@ -20,6 +20,7 @@ fn view(state: MachineState, remote_version: Option<&str>) -> MachineView {
         remote_version: remote_version.map(str::to_string),
         remote_api: Some(API_VERSION),
         features: Vec::new(),
+        held_build: None,
     }
 }
 

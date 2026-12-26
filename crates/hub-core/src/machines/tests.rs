@@ -448,19 +448,58 @@ pub(super) fn row(id: &str, created_at: i64) -> MachineRow {
         dedupe_key: format!("hub-{id}"),
         os: "linux".into(),
         created_at,
+        trusted_build: None,
     }
 }
 
 pub(super) fn harness(rows: Vec<MachineRow>) -> Harness {
-    harness_of(rows, false)
+    harness_of(rows, false, None)
+}
+
+/// A harness that checks what runs on the remote against `release`.
+fn harness_with_release(rows: Vec<MachineRow>, release: Release) -> Harness {
+    harness_of(rows, false, Some(Arc::new(OneRelease(release))))
+}
+
+struct OneRelease(Release);
+
+impl Updater for OneRelease {
+    fn latest(&self) -> Option<String> {
+        None
+    }
+
+    fn check(&self) {}
+
+    fn is_newer(&self, _: &str, _: &str) -> bool {
+        false
+    }
+
+    fn start(&self) -> Result<(), crate::self_update::StartFailure> {
+        unreachable!()
+    }
+
+    fn result(&self) -> Option<UpdateResult> {
+        None
+    }
+
+    fn clear(&self) {}
+
+    fn release(&self, version: &str) -> Release {
+        assert_eq!(version, "0.8.0");
+        self.0.clone()
+    }
 }
 
 /// A harness whose connections open a data link too: the test answers that forward as well.
 pub(super) fn harness_with_data_links(rows: Vec<MachineRow>) -> Harness {
-    harness_of(rows, true)
+    harness_of(rows, true, None)
 }
 
-fn harness_of(rows: Vec<MachineRow>, data_links: bool) -> Harness {
+fn harness_of(
+    rows: Vec<MachineRow>,
+    data_links: bool,
+    releases: Option<Arc<dyn Updater>>,
+) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let conn = crate::store::open(dir.path()).unwrap();
     for r in &rows {
@@ -498,6 +537,7 @@ fn harness_of(rows: Vec<MachineRow>, data_links: bool) -> Harness {
             }),
             start_wait: START_WAIT,
             data_links,
+            releases,
         },
     );
     Harness {
@@ -2351,4 +2391,164 @@ async fn disconnect_while_the_data_link_opens_closes_both() {
         ]
     );
     h.no_more_calls();
+}
+
+// ---- the program that runs there (PRD-59) ----
+
+const OURS: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const OTHER: &str = "ff23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn official() -> Release {
+    Release::Hashes(vec!["00".repeat(32), OURS.to_string()])
+}
+
+#[test]
+fn a_build_is_one_sha256() {
+    assert_eq!(rules::build_of(&format!("{OURS}\r\n")), OURS);
+    assert_eq!(rules::build_of(&format!("{OURS}\n{OURS}\n")), OURS);
+    for bad in [
+        String::new(),
+        "unknown\n".to_string(),
+        format!("{OURS}\n{OTHER}\n"),
+        format!("{OURS}\nunknown\n"),
+        OURS.to_uppercase(),
+        OURS[1..].to_string(),
+    ] {
+        assert_eq!(rules::build_of(&bad), rules::UNKNOWN_BUILD, "{bad}");
+    }
+}
+
+#[test]
+fn a_build_is_judged_by_the_release_then_by_the_users_choice() {
+    use rules::{Build, UNKNOWN_BUILD, judge};
+    let gone = Release::NotReleased("404".into());
+    let down = Release::Unavailable("no network".into());
+    for (build, release, trusted, want) in [
+        (OURS, official(), None, Build::Official),
+        (OTHER, official(), None, Build::Unofficial),
+        (OTHER, official(), Some(OTHER), Build::Trusted),
+        (OTHER, official(), Some(OURS), Build::Unofficial),
+        (UNKNOWN_BUILD, official(), None, Build::Unofficial),
+        (
+            UNKNOWN_BUILD,
+            official(),
+            Some(UNKNOWN_BUILD),
+            Build::Trusted,
+        ),
+        (OURS, gone.clone(), None, Build::Unofficial),
+        (OTHER, gone, Some(OTHER), Build::Trusted),
+        (OTHER, down.clone(), None, Build::Unchecked),
+        (OTHER, down.clone(), Some(OTHER), Build::Trusted),
+        // The remote not answering is no excuse because the network is down too.
+        (UNKNOWN_BUILD, down, None, Build::Unofficial),
+        (OTHER, Release::Off, None, Build::Official),
+    ] {
+        assert_eq!(judge(build, &release, trusted), want, "{build} {release:?}");
+    }
+}
+
+/// Connects `m1`, whose check finds `build`; returns the forward's control.
+async fn connect_finding(h: &mut Harness, build: &str) -> ForwardControl {
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
+    let control = h.up_to_forward(4100).await;
+    h.after_forward(
+        &status_json(Some("hub-m1"), json!(true), false),
+        "tok-1",
+        API_VERSION,
+    )
+    .await;
+    h.answer_exec("7800", ok(&format!("{build}\n"))).await;
+    task.await.unwrap();
+    control
+}
+
+#[tokio::test]
+async fn an_official_program_connects() {
+    let mut h = harness_with_release(vec![row("m1", 1)], official());
+    connect_finding(&mut h, OURS).await;
+    let view = h.view("m1");
+    assert_eq!(view.state, MachineState::Connected);
+    assert_eq!((view.warnings, view.held_build), (Vec::new(), None));
+}
+
+#[tokio::test]
+async fn another_program_is_held_until_the_user_chooses_it() {
+    let mut h = harness_with_release(vec![row("m1", 1)], official());
+    let mut control = connect_finding(&mut h, OTHER).await;
+    control.wait_closed().await;
+    let view = h.view("m1");
+    assert_eq!(
+        (view.state, view.reason, view.held_build.as_deref()),
+        (MachineState::Offline, Some(Reason::Unofficial), Some(OTHER))
+    );
+    assert_eq!(view.actions, ["trust_build"]);
+    assert_eq!(h.machines.route(&"m1".to_string()), Route::Offline);
+    let last = h.events.lock().unwrap().last().unwrap().1.clone();
+    assert_eq!(
+        (&last["reason"], &last["heldBuild"]),
+        (&json!("unofficial"), &json!(OTHER))
+    );
+
+    h.machines.set_trusted_build(&"m1".to_string(), OTHER);
+    connect_finding(&mut h, OTHER).await;
+    let view = h.view("m1");
+    assert_eq!(view.state, MachineState::Connected);
+    assert_eq!(view.warnings, [json!({"kind": "unofficial"})]);
+    assert_eq!(view.held_build, None);
+}
+
+#[tokio::test]
+async fn a_release_that_cannot_be_asked_connects_with_a_warning() {
+    let release = Release::Unavailable("no network".into());
+    let mut h = harness_with_release(vec![row("m1", 1)], release);
+    connect_finding(&mut h, OTHER).await;
+    let view = h.view("m1");
+    assert_eq!(view.state, MachineState::Connected);
+    assert_eq!(view.warnings, [json!({"kind": "unchecked"})]);
+}
+
+#[tokio::test]
+async fn a_program_replaced_while_connected_is_held_once_its_core_restarts() {
+    let mut h = harness_with_release(vec![row("m1", 1)], official());
+    let mut control = connect_finding(&mut h, OURS).await;
+    h.machines.reread_after_restart(&"m1".to_string());
+    h.after_forward(
+        &status_json(Some("hub-m1"), json!(true), false),
+        "tok-2",
+        API_VERSION,
+    )
+    .await;
+    h.answer_exec("7800", ok(OTHER)).await;
+    control.wait_closed().await;
+    let view = h.view("m1");
+    assert_eq!(
+        (view.state, view.reason, view.held_build.as_deref()),
+        (MachineState::Offline, Some(Reason::Unofficial), Some(OTHER))
+    );
+}
+
+#[tokio::test]
+async fn a_check_that_fails_after_a_restart_is_told() {
+    let mut h = harness_with_release(vec![row("m1", 1)], official());
+    connect_finding(&mut h, OURS).await;
+    h.machines.reread_after_restart(&"m1".to_string());
+    h.after_forward(
+        &status_json(Some("hub-m1"), json!(true), false),
+        "tok-2",
+        API_VERSION,
+    )
+    .await;
+    h.answer_exec("7800", Err(SshError::Timeout)).await;
+    let machines = h.machines.clone();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while machines.list()[0].warnings.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a warning");
+    let view = h.view("m1");
+    assert_eq!(view.state, MachineState::Connected);
+    assert_eq!(view.warnings, [json!({"kind": "unchecked"})]);
 }

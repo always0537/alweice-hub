@@ -26,6 +26,21 @@ pub trait Updater: Send + Sync {
     fn result(&self) -> Option<UpdateResult>;
     /// Deletes the result file; a missing file is fine.
     fn clear(&self);
+    /// What is known of the official release `version` (PRD-59). May go to the network.
+    fn release(&self, version: &str) -> Release;
+}
+
+/// See [`Updater::release`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Release {
+    /// The SHA-256 of its executables (lowercase hex), from its signed checksums.
+    Hashes(Vec<String>),
+    /// There is no such release, or its checksums are not signed by us; why.
+    NotReleased(String),
+    /// It could not be asked; why.
+    Unavailable(String),
+    /// This build has no release key (test builds): nothing is checked.
+    Off,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

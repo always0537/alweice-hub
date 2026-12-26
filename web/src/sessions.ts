@@ -423,6 +423,7 @@ const MACHINE_STATE_KEYS = [
   'remoteVersion',
   'remoteApi',
   'features',
+  'heldBuild',
 ] as const
 
 // The versions and updates are only in `GET /api/machines` (PRD-35 I4): read it again after a

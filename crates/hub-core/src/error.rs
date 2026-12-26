@@ -601,6 +601,24 @@ impl ApiError {
         )
     }
 
+    /// The program a remote machine's hub runs is not the official release it says it is.
+    pub fn unofficial_hub() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "UNOFFICIAL_HUB",
+            "Alweice Hub on this machine isn't an official release.",
+        )
+    }
+
+    /// Another program than the one the user was asked about runs on the machine by now.
+    pub fn build_changed() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "BUILD_CHANGED",
+            "The program on this machine changed. Reconnect to check it again.",
+        )
+    }
+
     /// The hub being added is the one answering.
     pub fn self_hub() -> ApiError {
         Self::new(

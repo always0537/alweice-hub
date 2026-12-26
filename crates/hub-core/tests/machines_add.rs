@@ -18,6 +18,7 @@ use common::{Socket, TestCore, files_under, next, read_message, sign_in, try_con
 use hub_client::testing::fake_release::FakeRelease;
 use hub_client::testing::scripts::{render_scripts, sha256sums};
 use hub_core::machines::{MachineState, Reason};
+use hub_core::self_update;
 use hub_ssh::testing::{Account, PASSWORD, Sshd};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{self, Message};
@@ -1298,4 +1299,56 @@ fn a_data_folder_that_was_there_is_kept_when_a_job_fails_after_installing() {
         "test -e ~/.alweice-hub/kept && test ! -e ~/.alweice-hub/bin/alweice-hub",
     );
     assert!(!remote_hub_runs(&r.sshd));
+}
+
+/// PRD-59, over real SSH: a hub that is no official release is added offline, connects once the
+/// user chose its program, and needs no choice when its program is the official one.
+#[test]
+fn a_hub_that_is_no_official_release_is_added_offline() {
+    let Some(mut r) = rig(true) else {
+        return;
+    };
+    let cookie = ready(&mut r, "");
+    r.c.updater
+        .set_release(self_update::Release::Hashes(vec!["0".repeat(64)]));
+    let id = add_ok(&r, &cookie, &r.sshd.target(Account::Key), "box", None);
+    let view = r.view(&id);
+    assert_eq!(
+        (view.state, view.reason),
+        (MachineState::Offline, Some(Reason::Unofficial))
+    );
+    let exe = sh_ok(
+        &r.sshd,
+        Account::Key,
+        "sha256sum ~/.alweice-hub/bin/alweice-hub",
+    );
+    let exe = exe.split(' ').next().unwrap().to_string();
+    assert_eq!(view.held_build.as_deref(), Some(exe.as_str()));
+
+    let resp = browser(
+        &r.c,
+        &cookie,
+        "POST",
+        &format!("/api/machines/{id}/trust-build"),
+        Some(&json!({ "build": exe }).to_string()),
+    );
+    assert_eq!(resp.status, 202, "{}", resp.body);
+    let connected = |r: &Rig| {
+        let view = r.wait_state(&id, MachineState::Connected, CONNECT_WITHIN);
+        view.warnings.iter().any(|w| w["kind"] == "unofficial")
+    };
+    assert!(connected(&r));
+    // The choice is kept.
+    r.c.restart();
+    assert!(connected(&r));
+
+    // Another account's program on the same port at another address is not the hub.
+    let port = r.sshd.hub_status(Account::Key)["port"].as_u64().unwrap();
+    let other = format!("/usr/sbin/sshd -o ListenAddress=$(hostname -i | cut -d' ' -f1):{port}");
+    sh_ok(&r.sshd, Account::Root, &other);
+    r.c.updater
+        .set_release(self_update::Release::Hashes(vec![exe]));
+    r.disconnect(&id, Reason::Disconnected);
+    r.connect(&id);
+    assert!(!connected(&r));
 }

@@ -479,6 +479,7 @@ fn reason_error(reason: Reason) -> ApiError {
         Reason::HostKeyChanged => ApiError::host_key_mismatch(),
         Reason::HostKeyUnknown => ApiError::host_key_unknown(),
         Reason::SshMissing => ApiError::ssh_missing(),
+        Reason::Unofficial => ApiError::unofficial_hub(),
         Reason::Unreachable | Reason::HubMissing | Reason::StartFailed | Reason::Disconnected => {
             ApiError::unreachable()
         }
@@ -488,7 +489,10 @@ fn reason_error(reason: Reason) -> ApiError {
 /// What the `hub` step ends with when the remote core could not be reached through a forward.
 fn open_error(e: OpenError) -> ApiError {
     match e {
-        OpenError::Offline { reason, .. } => reason_error(reason),
+        OpenError::Offline { reason, .. } | OpenError::NotChecked { reason, .. } => {
+            reason_error(reason)
+        }
+        OpenError::Unofficial { .. } => ApiError::unofficial_hub(),
         OpenError::Abandoned => ApiError::unreachable(),
     }
 }
@@ -558,6 +562,9 @@ struct Job {
     /// The forward the `hub` step opened, until it becomes the machine's connection. In a
     /// mutex only so that the job is `Sync` (the forward is `Send` only) and its future `Send`.
     opened: Mutex<Option<Opened>>,
+    /// The program found there, when it is not official: the machine is added offline, for the
+    /// user to decide (PRD-59).
+    held: Option<String>,
     /// The machine this job put on the list, until the job is done.
     added: Option<MachineId>,
 }
@@ -574,6 +581,7 @@ impl Job {
             fresh: false,
             had_data: false,
             opened: Mutex::new(None),
+            held: None,
             added: None,
         }
     }
@@ -888,20 +896,33 @@ impl Job {
     async fn hub(&mut self, p: &Pinned, kind: RemoteKind) -> Result<Option<String>, Stop> {
         self.step(Step::Hub)?;
         let machines = self.state.machines.clone();
-        let opened = self
-            .or_cancel(machines.open(p, os_name(kind)))
-            .await?
-            .map_err(|e| {
-                if let OpenError::Offline { detail, .. } = &e {
+        let hub_id = match self.or_cancel(machines.open(p, os_name(kind))).await? {
+            Ok(opened) => {
+                let hub_id = opened.hub_id.clone();
+                *self.opened.get_mut().unwrap_or_else(|p| p.into_inner()) = Some(opened);
+                hub_id
+            }
+            Err(OpenError::Unofficial {
+                build,
+                hub_id,
+                detail,
+            }) => {
+                self.log_failure("checking the remote hub", &detail);
+                self.held = Some(build);
+                hub_id
+            }
+            Err(e) => {
+                if let OpenError::Offline { detail, .. } | OpenError::NotChecked { detail, .. } = &e
+                {
                     self.log_failure("reaching the remote hub", detail);
                 }
-                open_error(e)
-            })?;
+                return Err(open_error(e).into());
+            }
+        };
         let hub_id = match self.state.config.hooks.add_hub_id() {
             Some(id) => Some(id.to_string()),
-            None => opened.hub_id.clone(),
+            None => hub_id,
         };
-        *self.opened.get_mut().unwrap_or_else(|p| p.into_inner()) = Some(opened);
         if let Some(hold) = self.state.config.hooks.add_hold()
             && let Ok(permit) = self.or_cancel(hold.acquire()).await?
         {
@@ -919,7 +940,8 @@ impl Job {
         Ok(hub_id)
     }
 
-    /// The `connect_hub` step: the machine's row, then the forward becomes its connection.
+    /// The `connect_hub` step: the machine's row, then the forward becomes its connection
+    /// (or, with a program that is not official, the machine stays offline).
     async fn connect_hub(
         &mut self,
         add: &Add,
@@ -938,6 +960,7 @@ impl Job {
             dedupe_key: key,
             os: os_name(kind).to_string(),
             created_at: self.state.config.clock.now(),
+            trusted_build: None,
         };
         let stored = row.clone();
         let written = self
@@ -970,12 +993,16 @@ impl Job {
             .into());
         }
         self.added = Some(row.id.clone());
-        let Some(opened) = self.take_opened() else {
-            return Err(self.state.internal("add a machine", "no forward").into());
-        };
+        let (opened, held) = (self.take_opened(), self.held.take());
         let machines = &self.state.machines;
         machines.insert(row.clone());
-        machines.attach(&row.id, opened).await;
+        match (opened, held) {
+            (Some(opened), _) => machines.attach(&row.id, opened).await,
+            (None, Some(build)) => machines.hold(&row.id, build).await,
+            (None, None) => {
+                return Err(self.state.internal("add a machine", "no forward").into());
+            }
+        }
         // Cancelled meanwhile: nobody has heard of the machine yet; the clean-up takes it off.
         if self.is_cancelled() {
             return Err(Stop::cancelled());

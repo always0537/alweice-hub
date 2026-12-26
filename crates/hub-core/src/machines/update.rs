@@ -319,7 +319,7 @@ impl Machines {
             }
             Some(Ended::Answered(result)) => self.after_update(id, generation, result).await,
             Some(Ended::FromFile(result)) => {
-                self.end_offline(id, generation, result, Reason::StartFailed)
+                self.end_offline(id, generation, result, Reason::StartFailed, None)
                     .await;
             }
         }
@@ -527,12 +527,22 @@ impl Machines {
                 self.inner.emit_update(id, &result);
             }
             Err(OpenError::Abandoned) => {}
-            Err(OpenError::Offline { reason, detail }) => {
+            Err(
+                OpenError::Offline { reason, detail } | OpenError::NotChecked { reason, detail },
+            ) => {
                 self.inner.log.info(&format!(
                     "Couldn't connect to machine {} again after its update: {detail}",
                     reach.row.name
                 ));
-                self.end_offline(id, generation, result, reason).await;
+                self.end_offline(id, generation, result, reason, None).await;
+            }
+            Err(OpenError::Unofficial { build, detail, .. }) => {
+                self.inner.log.info(&format!(
+                    "Machine {} goes offline after its update: {detail}",
+                    reach.row.name
+                ));
+                self.end_offline(id, generation, result, Reason::Unofficial, Some(build))
+                    .await;
             }
         }
     }
@@ -550,9 +560,8 @@ impl Machines {
                 .await;
         }
         let p = pinned_of(&reach.row).map_err(ssh_failed)?;
-        let kind = RemoteKind::of(&reach.row.os);
         let through = self
-            .through(&p, kind, reach.remote_port, reach.local_port, wanted)
+            .through(&p, &reach.row, reach.remote_port, reach.local_port, wanted)
             .await?;
         Ok(Reread {
             token: Some(through.token),
@@ -571,6 +580,7 @@ impl Machines {
         generation: u64,
         result: UpdateResult,
         reason: Reason,
+        held: Option<String>,
     ) {
         {
             let mut table = self.inner.table();
@@ -583,7 +593,7 @@ impl Machines {
             // Set first: going offline forgets an update that still runs.
             entry.update = Some(result.clone());
         }
-        self.disconnect(id, reason).await;
+        self.take_offline(id, reason, held).await;
         self.inner.emit_update(id, &result);
     }
 }

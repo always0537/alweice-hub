@@ -68,6 +68,7 @@ const FIXES: [Fix, string][] = [
   ['password', texts.enterPassword],
   ['redeploy', texts.redeploy],
   ['accept_host_key', texts.checkHostKey],
+  ['trust_build', texts.trustBuild],
 ]
 /** The first fix the core offers, with its button's text. */
 const fix = computed(() => FIXES.find(([action]) => view?.actions.includes(action)) ?? null)
