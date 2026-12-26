@@ -10,7 +10,7 @@
 // no agent behind and both scripts empty.
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { test as base, expect, request, type APIResponse, type Page } from '@playwright/test'
+import { test as base, expect, request, type APIResponse, type Locator, type Page } from '@playwright/test'
 
 /** One element of the cores file (`cargo xtask e2e` writes it). */
 interface Core {
@@ -128,17 +128,55 @@ export async function endShown(page: Page) {
   await expect(page.getByTestId('ended')).toBeVisible()
 }
 
-/** Opens Agent settings with the sidebar's button; answers the dialog. */
-export async function openAgentSettings(page: Page) {
-  await sidebarOf(page).getByTestId('agent-settings').click()
-  const dialog = page.getByRole('dialog', { name: 'Agent settings' })
-  await expect(dialog).toBeVisible()
+/** Opens Settings with the sidebar's button, at `section`; answers the dialog. */
+export async function openSettings(
+  page: Page,
+  section: 'thisDevice' | 'agents' | 'plugins' | 'machines' | 'devices',
+) {
+  await sidebarOf(page).getByTestId('settings').click()
+  const dialog = page.getByRole('dialog', { name: 'Settings', exact: true })
+  await dialog.getByTestId(`settings-nav-${section}`).click()
   return dialog
 }
 
+export async function closeSettings(page: Page) {
+  const dialog = page.getByRole('dialog', { name: 'Settings', exact: true })
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await expect(dialog).toBeHidden()
+}
+
+export const openAgentSettings = (page: Page) => openSettings(page, 'agents')
+
+export async function signOut(page: Page) {
+  const dialog = await openSettings(page, 'thisDevice')
+  await dialog.getByRole('button', { name: 'Sign out' }).click()
+}
+
+/** Picks the theme in Settings, then closes it. */
+export async function setTheme(page: Page, name: 'Dark' | 'Light') {
+  const dialog = await openSettings(page, 'thisDevice')
+  await dialog.getByRole('button', { name, exact: true }).click()
+  await closeSettings(page)
+}
+
+/** Presses Tab until `stop` has the focus; then the focus must be seen on it. */
+export async function tabTo(page: Page, stop: Locator) {
+  let reached = false
+  for (let i = 0; i < 40 && !reached; i++) {
+    await page.keyboard.press('Tab')
+    reached = await stop.evaluate((el) => el === document.activeElement)
+  }
+  expect(reached, `Tab reaches ${stop}`).toBe(true)
+  const shown = await stop.evaluate((el) => {
+    const style = getComputedStyle(el)
+    return style.outlineStyle !== 'none' || style.boxShadow !== 'none'
+  })
+  expect(shown, `focus shows on ${stop}`).toBe(true)
+}
+
 /**
- * Registers a Claude agent in Agent settings (opened with the sidebar's button), then closes it
- * with Done; an empty folder is the default one.
+ * Registers a Claude agent in Agents of Settings (opened with the sidebar's button), then closes
+ * it; an empty folder is the default one.
  */
 export async function addAgent(page: Page, folder: string, name: string) {
   const dialog = await openAgentSettings(page)
@@ -148,8 +186,7 @@ export async function addAgent(page: Page, folder: string, name: string) {
   await form.getByLabel('Name').fill(name)
   await form.getByRole('button', { name: 'Add', exact: true }).click()
   await expect(dialog.getByTestId('agent').getByTestId('name').filter({ hasText: name })).toHaveCount(1)
-  await dialog.getByRole('button', { name: 'Done' }).click()
-  await expect(dialog).toBeHidden()
+  await closeSettings(page)
 }
 
 /** Opens New conversation with the sidebar's + (or `opener`); answers the dialog. */

@@ -30,7 +30,7 @@ const LISTED = [
   { id: 'fingerprint', label: texts.fingerprintUnlock },
 ] as const
 
-const row = 'flex gap-x-4 gap-y-2 px-3.5 py-3 max-md:flex-col md:items-start'
+const row = 'flex gap-x-4 gap-y-2 px-3.5 py-3 max-md:flex-col md:items-baseline'
 const label = 'text-[13px] leading-[30px] font-medium md:w-36 md:shrink-0'
 const line = 'text-[13px] leading-[30px]'
 </script>

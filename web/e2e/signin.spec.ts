@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { expect, type Page } from '@playwright/test'
-import { password, test } from './helpers'
+import { password, signOut, test } from './helpers'
 
 async function signIn(page: Page) {
   await page.goto('/login')
@@ -41,7 +41,7 @@ test('sign in, stay signed in across reloads and browser restarts, sign out', as
   await again.goto('/')
   await expect(sidebarOf(again)).toBeVisible()
 
-  await sidebarOf(again).getByRole('button', { name: 'Sign out' }).click()
+  await signOut(again)
   await expect(again).toHaveURL(/\/login$/)
   await expect(again.getByLabel('Password')).toBeVisible()
   expect(await signedIn(again)).toBe(false)

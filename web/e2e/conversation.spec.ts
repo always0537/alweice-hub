@@ -4,6 +4,7 @@ import {
   addAgent,
   addExisting,
   callsIn,
+  closeSettings,
   endShown,
   freshLog,
   openAgentSettings,
@@ -11,8 +12,10 @@ import {
   openNewConversation,
   removeAgents,
   rowsOf,
+  setTheme,
   sidebarOf,
   signIn,
+  tabTo,
   test,
   work,
   writeScript,
@@ -449,7 +452,7 @@ test('both themes use V1 colors everywhere', async ({ page, browser }) => {
     // The two dialogs.
     const settings = await openAgentSettings(page)
     await inThemeColors(page, [[settings, '--surface']])
-    await settings.getByRole('button', { name: 'Done' }).click()
+    await closeSettings(page)
     const start = await openNewConversation(page)
     await inThemeColors(page, [[start, '--surface']])
     await start.getByRole('button', { name: 'Cancel' }).click()
@@ -577,9 +580,8 @@ test('inline code is colored in both themes', async ({ page }) => {
   await neighboursUnchanged(monokai)
   await inThemeColors(page, [[page.locator('body'), '--bg']])
 
-  // Switched from the sidebar, without reloading: the colors follow at once.
-  const themeButton = sidebarOf(page).getByRole('button', { name: 'Color theme' })
-  await themeButton.click()
+  // Switched in Settings, without reloading: the colors follow at once.
+  await setTheme(page, 'Light')
   await expect(html).toHaveAttribute('data-theme', 'light')
   const light = await variables()
   await inlineCodeIn(replyCode, light)
@@ -587,7 +589,7 @@ test('inline code is colored in both themes', async ({ page }) => {
   await neighboursUnchanged(light)
   await inThemeColors(page, [[page.locator('body'), '--bg']])
 
-  await themeButton.click()
+  await setTheme(page, 'Dark')
   await expect(html).toHaveAttribute('data-theme', 'monokai')
   const back = await variables()
   await expect(replyCode.first()).toHaveCSS('color', back['--code-inline']!)
@@ -595,21 +597,6 @@ test('inline code is colored in both themes', async ({ page }) => {
   await contentOf(page).getByTestId('request').getByRole('button', { name: 'Approve' }).click()
   await expect(contentOf(page).getByTestId('request')).toHaveCount(0)
 })
-
-/** Presses Tab until `stop` has the focus; then the focus must be seen on it. */
-async function tabTo(page: Page, stop: Locator) {
-  let reached = false
-  for (let i = 0; i < 40 && !reached; i++) {
-    await page.keyboard.press('Tab')
-    reached = await stop.evaluate((el) => el === document.activeElement)
-  }
-  expect(reached, `Tab reaches ${stop}`).toBe(true)
-  const shown = await stop.evaluate((el) => {
-    const style = getComputedStyle(el)
-    return style.outlineStyle !== 'none' || style.boxShadow !== 'none'
-  })
-  expect(shown, `focus shows on ${stop}`).toBe(true)
-}
 
 test('narrow, focus and reduced motion in the conversation', async ({ page }) => {
   writeScript({
@@ -659,7 +646,7 @@ test('narrow, focus and reduced motion in the conversation', async ({ page }) =>
   await tabTo(page, page.getByRole('dialog').getByRole('button', { name: 'Cancel' }))
   await page.keyboard.press('Escape')
   await openAgentSettings(page)
-  await tabTo(page, page.getByRole('dialog').getByRole('button', { name: 'Done' }))
+  await tabTo(page, page.getByTestId('settings-nav-agents'))
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
 

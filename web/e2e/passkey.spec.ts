@@ -5,7 +5,7 @@
 // cookie belongs to the host it was made at. The page's own requests reach the core (which
 // listens on 127.0.0.1) however `localhost` resolves; Node's requests are not used here.
 import { expect } from '@playwright/test'
-import { coreUrl, password, sidebarOf, test } from './helpers'
+import { closeSettings, coreUrl, openSettings, password, sidebarOf, signOut, test } from './helpers'
 
 const url = coreUrl.replace('127.0.0.1', 'localhost')
 
@@ -39,12 +39,10 @@ test('register a passkey, lock, unlock with it', async ({ browser }) => {
     await expect(prompt).toBeHidden()
 
     // The device list says so too.
-    await sidebarOf(page).getByTestId('devices').click()
-    const devices = page.getByRole('dialog', { name: 'Devices' })
+    const devices = await openSettings(page, 'devices')
     const mine = devices.getByTestId('device').filter({ hasText: 'This device' })
     await expect(mine.getByTestId('device-passkey')).toHaveText('Fingerprint on')
-    await devices.getByRole('button', { name: 'Close' }).click()
-    await expect(devices).toBeHidden()
+    await closeSettings(page)
 
     await sidebarOf(page).getByTestId('lock-now').click()
     await expect(page.getByTestId('lock-screen')).toBeVisible()
@@ -56,7 +54,7 @@ test('register a passkey, lock, unlock with it', async ({ browser }) => {
     await expect(page).toHaveURL(url + '/')
 
     // No sign-in left behind for the next spec of this worker.
-    await sidebarOf(page).getByTestId('sign-out').click()
+    await signOut(page)
     await expect(page).toHaveURL(url + '/login')
   } finally {
     await context.close()

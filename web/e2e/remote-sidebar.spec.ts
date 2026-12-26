@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { APIResponse } from '@playwright/test'
-import { coreUrl, dataDir, expect, sidebarOf, signIn, test } from './helpers'
+import { coreUrl, dataDir, expect, openSettings, sidebarOf, signIn, test } from './helpers'
 import { containerUnavailable, REMOTE_E2E, Sshd } from './sshd'
 
 // Adding a machine in the browser and seeing it in the sidebar (PRD-33): what only a real browser
@@ -53,8 +53,8 @@ test('a machine added in the browser shows in the sidebar, connected', async ({ 
   sshd = await Sshd.start(dataDir)
   await signIn(page)
 
-  // The machines dialog's add flow: target, Next, the host key and a name, Add.
-  await page.getByTestId('machines').click()
+  // The add flow of Machines: target, Next, the host key and a name, Add.
+  await openSettings(page, 'machines')
   await page.getByTestId('machine-add').click()
   await page.getByTestId('add-machine-target').fill(sshd.target)
   await page.getByTestId('add-machine-next').click()
