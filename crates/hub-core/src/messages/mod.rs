@@ -3,6 +3,7 @@
 //! [`Messages`] acts for a session as the Hub that owns it, whoever passed the call on: the tools
 //! ([`tool`]) only find out whether this Hub is that one.
 
+mod received;
 mod tool;
 
 use std::sync::{Arc, OnceLock, Weak};
@@ -11,6 +12,7 @@ use hub_agent::session::{Mail, MailFrom};
 use serde::Serialize;
 use serde_json::Value;
 
+pub(crate) use received::Received;
 pub(crate) use tool::{ListSessions, SendMessage};
 
 use crate::agent_mcp::ToolOutcome;
@@ -19,7 +21,7 @@ use crate::log::Log;
 use crate::sessions::{Caller, Reachable, SessionError, Sessions};
 
 /// The longest text of a message, in bytes.
-const MAX_TEXT: usize = 64 * 1024;
+pub(crate) const MAX_TEXT: usize = 64 * 1024;
 
 const OWNER_AWAY: &str = "The Hub that started this session is not connected.";
 const SEND_OWNER_AWAY: &str = "Not delivered: the Hub that started this session is not connected.";

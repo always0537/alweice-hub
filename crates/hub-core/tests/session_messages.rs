@@ -1,5 +1,5 @@
-//! Mail between sessions (PRD-57): handed to a running or an ended session, where it shows, and
-//! the tools an agent sends it with.
+//! Mail between sessions (PRD-57): handed to a running or an ended session, where it shows, the
+//! tools an agent sends it with, and another Hub handing it in.
 
 #![cfg(feature = "test-hooks")]
 
@@ -558,4 +558,189 @@ fn the_tools_are_allowed_without_asking() {
     let guide = std::fs::read_to_string(guide).unwrap();
     assert!(!guide.contains("send_message"), "{guide}");
     assert_eq!(hub.listed(&session)["state"], "running");
+}
+
+// ---- handed in by another Hub ----
+
+const LAUNCH: &str = "x-alweice-launch";
+
+fn mail_body(mail_id: &str, text: &str) -> String {
+    json!({"id": mail_id, "from": shown(text)["from"], "text": text}).to_string()
+}
+
+fn new_id() -> String {
+    ulid::Ulid::new().to_string()
+}
+
+impl Hub {
+    /// Hands `body` in with the token, showing `launch`.
+    fn hand_in(&self, session: &Value, launch: Option<&str>, body: &str) -> Resp {
+        let path = format!("/api/sessions/{}/mail", id(session));
+        let bearer = self.c.bearer();
+        let mut headers = vec![("Authorization", bearer.as_str()), JSON];
+        headers.extend(launch.map(|launch| (LAUNCH, launch)));
+        self.c.req("POST", &path, &headers, Some(body))
+    }
+
+    /// Starts a session with the token; it and its launch.
+    fn start_launched(&self) -> (Value, String) {
+        let bearer = self.c.bearer();
+        let headers = [("Authorization", bearer.as_str()), JSON];
+        let body = create_body(&self.agent, &work_text(&self.c), "");
+        let r = self.c.req("POST", "/api/sessions", &headers, Some(&body));
+        assert_eq!(r.status, 201, "{}", r.body);
+        let launch = launch_of(&r).expect("a launch");
+        (r.json(), launch)
+    }
+}
+
+/// The launch an answer gives.
+fn launch_of(r: &Resp) -> Option<String> {
+    let (_, launch) = r.header(LAUNCH)?.split_once(':')?;
+    Some(launch.to_string())
+}
+
+fn code(r: &Resp) -> (u16, String) {
+    (r.status, r.code())
+}
+
+#[test]
+fn another_hub_hands_a_mail_to_its_running_session() {
+    let hub = hub();
+    let (session, launch) = hub.start_launched();
+    let r = hub.hand_in(&session, Some(&launch), &mail_body(&new_id(), TEXT));
+    assert_eq!((r.status, r.body.as_str()), (200, "{}"));
+    assert_eq!(r.header(LAUNCH), None);
+    assert_eq!(
+        hub.given(&session),
+        [("prompt".to_string(), mail(TEXT).to_prompt())]
+    );
+}
+
+#[test]
+fn another_hub_gets_the_launch_of_a_session_started_for_its_mail() {
+    let hub = hub();
+    let session = hub.start("");
+    hub.end(&session);
+    hub.script(json!({}), json!({}), &[&session]);
+    let r = hub.hand_in(&session, None, &mail_body(&new_id(), TEXT));
+    assert_eq!((r.status, r.body.as_str()), (200, "{}"));
+    assert_eq!(hub.given(&session).len(), 1);
+    let value = r.header(LAUNCH).unwrap();
+    assert!(value.starts_with(&format!("{}:", id(&session))), "{value}");
+    // It is the caller's now: the launch lets it talk on.
+    let launch = launch_of(&r).unwrap();
+    let r = hub.hand_in(&session, Some(&launch), &mail_body(&new_id(), "more"));
+    assert_eq!(r.status, 200, "{}", r.body);
+
+    // Started, but the agent did not take it: the caller must still learn whose it is.
+    hub.end(&session);
+    let refused = json!({"prompts": [{"error": {"kind": "rejected", "message": "too busy"}}]});
+    hub.script(json!({}), refused, &[&session]);
+    let r = hub.hand_in(&session, None, &mail_body(&new_id(), TEXT));
+    assert_eq!(code(&r), (424, "AGENT_REJECTED".to_string()));
+    let launch = launch_of(&r).expect("a launch");
+    hub.script(json!({}), json!({}), &[]);
+    let r = hub.hand_in(&session, Some(&launch), &mail_body(&new_id(), TEXT));
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
+#[test]
+fn a_mail_that_may_not_be_handed_in_changes_nothing() {
+    let hub = hub();
+    let own = hub.start("");
+    let (elsewhere, _) = hub.start_launched();
+    let body = mail_body(&new_id(), TEXT);
+    let r = hub.post(&own, "mail", &body);
+    assert_eq!(code(&r), (403, "TOKEN_REQUIRED".to_string()));
+
+    let wrong = "0".repeat(64);
+    for (session, launch) in [
+        (&own, None),
+        (&own, Some(wrong.as_str())),
+        (&elsewhere, None),
+        (&elsewhere, Some(&wrong)),
+    ] {
+        let r = hub.hand_in(session, launch, &mail_body(&new_id(), TEXT));
+        assert_eq!(code(&r), (409, "STARTED_ELSEWHERE".to_string()));
+        assert_eq!(r.header(LAUNCH), None);
+    }
+    let gone = json!({"id": "01NOPE"});
+    let r = hub.hand_in(&gone, None, &body);
+    assert_eq!(code(&r), (404, "SESSION_NOT_FOUND".to_string()));
+
+    let from = shown(TEXT)["from"].clone();
+    let long = "a".repeat(64 * 1024 + 1);
+    for bad in [
+        "not json".to_string(),
+        "[]".to_string(),
+        json!({"from": from, "text": "hi"}).to_string(),
+        json!({"id": "x", "from": from, "text": "hi"}).to_string(),
+        json!({"id": new_id(), "text": "hi"}).to_string(),
+        json!({"id": new_id(), "from": {"title": "t"}, "text": "hi"}).to_string(),
+        json!({"id": new_id(), "from": from}).to_string(),
+        mail_body(&new_id(), " "),
+        mail_body(&new_id(), &long),
+    ] {
+        let r = hub.hand_in(&own, None, &bad);
+        assert_eq!(code(&r), (400, "BAD_REQUEST".to_string()), "{bad:.80}");
+    }
+    assert_eq!(hub.given(&own), []);
+    assert_eq!(hub.given(&elsewhere), []);
+
+    hub.end(&own);
+    let error = json!({"error": {"kind": "protocol", "message": "boom"}});
+    hub.script(error, json!({}), &[&own]);
+    let r = hub.hand_in(&own, None, &mail_body(&new_id(), TEXT));
+    let resumed = hub.post(&own, "resume", "{}");
+    assert_eq!(code(&r), (424, "AGENT_START_FAILED".to_string()));
+    assert_eq!((r.status, &r.body), (resumed.status, &resumed.body));
+    assert_eq!(r.header(LAUNCH), None);
+}
+
+#[test]
+fn the_same_mail_again_gets_the_same_answer() {
+    let hub = hub();
+    let session = hub.start("");
+    hub.end(&session);
+    // Slow enough that the second comes while the first is being handed over.
+    hub.script(json!({"delayMs": 500}), json!({}), &[&session]);
+    let starts = hub.starts();
+    let body = mail_body(&new_id(), TEXT);
+    let hand_in = || hub.hand_in(&session, None, &body);
+    let (path, bearer) = (
+        format!("/api/sessions/{}/mail", id(&session)),
+        hub.c.bearer(),
+    );
+    let port = hub.c.port;
+    let (first, second) = std::thread::scope(|scope| {
+        let send = || {
+            let headers = [("Authorization", bearer.as_str()), JSON];
+            common::req(port, "POST", &path, &headers, Some(&body))
+        };
+        let first = scope.spawn(send);
+        let second = scope.spawn(send);
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    let third = hand_in();
+    assert_eq!(first.status, 200, "{}", first.body);
+    let launch = launch_of(&first).expect("a launch");
+    for again in [second, third] {
+        assert_eq!((again.status, &again.body), (first.status, &first.body));
+        assert_eq!(launch_of(&again).as_ref(), Some(&launch));
+    }
+    assert_eq!(hub.starts(), starts + 1);
+    assert_eq!(hub.given(&session).len(), 1);
+
+    // A failure is kept too: whoever sends it again must not find it delivered.
+    let id_of_failed = new_id();
+    let body = mail_body(&id_of_failed, TEXT);
+    let refused = json!({"prompts": [{"error": {"kind": "rejected", "message": "too busy"}}]});
+    hub.turn(&session, false);
+    hub.script(json!({}), refused, &[]);
+    let r = hub.hand_in(&session, Some(&launch), &body);
+    assert_eq!(code(&r), (424, "AGENT_REJECTED".to_string()));
+    hub.script(json!({}), json!({}), &[]);
+    let r = hub.hand_in(&session, Some(&launch), &body);
+    assert_eq!(code(&r), (424, "AGENT_REJECTED".to_string()));
 }

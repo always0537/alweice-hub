@@ -44,7 +44,7 @@ mod view;
 
 use bus::Bus;
 pub use bus::{BusEvent, DEFAULT_CAPACITY as BUS_CAPACITY, Subscription};
-pub(crate) use mail::Reachable;
+pub(crate) use mail::{Delivered, Reachable};
 pub(crate) use notices::{Notice, NoticeKind};
 pub(crate) use owner::{Caller, LAUNCH_HEADER, Launch};
 pub use recent::RecentFolder;

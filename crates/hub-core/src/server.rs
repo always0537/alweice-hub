@@ -54,7 +54,7 @@ use crate::machines::datalink::DataLinks;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
 use crate::machines::{self, Machines};
-use crate::messages::{ListSessions, Messages, SendMessage};
+use crate::messages::{ListSessions, Messages, Received, SendMessage};
 use crate::passkey::{self, Challenges};
 use crate::pictures::{self, RenderHtml};
 #[cfg(feature = "test-hooks")]
@@ -566,6 +566,8 @@ pub struct AppState {
     pub(crate) agent_mcp: Arc<AgentMcp>,
     /// The session list.
     pub(crate) sessions: Arc<Sessions>,
+    /// The mails other Hubs handed in lately (PRD-57).
+    pub(crate) received: Received,
     /// Turns true when the server stops; the event sockets then close (they outlive the HTTP
     /// connection they came from, so the graceful shutdown does not end them).
     pub(crate) closing: watch::Receiver<bool>,
@@ -660,6 +662,7 @@ async fn body_limit(req: Request, next: Next) -> Response {
 
 fn takes_messages(path: &str) -> bool {
     path == agent_mcp::MCP_PATH
+        || (path.starts_with(sessions_api::SESSIONS_PATH) && path.ends_with("/mail"))
 }
 
 /// The body extractors answer 413 in plain text; give it the API's error body.
@@ -1234,6 +1237,7 @@ pub async fn serve(
             log,
             db,
             sessions: sessions.clone(),
+            received: Received::default(),
             agent_mcp: agent_mcp.clone(),
             web,
             config,

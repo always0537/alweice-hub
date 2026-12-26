@@ -215,6 +215,7 @@ fn this_cores_own_routes_are_not_forwarded() {
         ("DELETE", "devices/x"),
         ("POST", "passkey/x"),
         ("POST", "push/x"),
+        ("POST", "sessions/x/mail"),
     ] {
         let (k, v) = bearer(&a);
         let path = format!("/api/machines/m1/api/{rest}");

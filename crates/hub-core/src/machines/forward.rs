@@ -74,10 +74,14 @@ fn under(rest: &str, prefix: &str) -> bool {
 /// encrypted with this core's key, whatever machine it names), `files/view-token*` and
 /// `files/view-text` (an html preview's token is this core's, checked by this core when the
 /// preview reads, and the text handed in for it is kept with it), `transfers*` (the queue of
-/// transfers is only this core's, PRD-39 I11), `launches` (which sessions are this core's), nor a
-/// path with a `.` or `..` segment, which could name one of those once resolved.
+/// transfers is only this core's, PRD-39 I11), `launches` (which sessions are this core's),
+/// `sessions/<id>/mail` (only a Hub says which session a mail is from, never a page), nor a path with a `.` or `..` segment, which could name one of those once resolved.
 pub(crate) fn is_forwarded(rest: &str) -> bool {
-    if rest.split('/').any(|s| s == "." || s == "..") {
+    let segments: Vec<&str> = rest.split('/').collect();
+    if segments.iter().any(|s| *s == "." || *s == "..") {
+        return false;
+    }
+    if matches!(segments.as_slice(), ["sessions", _, "mail", ..]) {
         return false;
     }
     let refused = [
