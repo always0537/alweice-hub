@@ -74,8 +74,8 @@ fn under(rest: &str, prefix: &str) -> bool {
 /// encrypted with this core's key, whatever machine it names), `files/view-token*` and
 /// `files/view-text` (an html preview's token is this core's, checked by this core when the
 /// preview reads, and the text handed in for it is kept with it), `transfers*` (the queue of
-/// transfers is only this core's, PRD-39 I11), nor a path with a `.` or `..` segment, which
-/// could name one of those once resolved.
+/// transfers is only this core's, PRD-39 I11), `launches` (which sessions are this core's), nor a
+/// path with a `.` or `..` segment, which could name one of those once resolved.
 pub(crate) fn is_forwarded(rest: &str) -> bool {
     if rest.split('/').any(|s| s == "." || s == "..") {
         return false;
@@ -93,6 +93,7 @@ pub(crate) fn is_forwarded(rest: &str) -> bool {
         "files/view-token",
         "files/view-text",
         "transfers",
+        "launches",
     ];
     !(refused.iter().any(|p| under(rest, p))
         || rest.starts_with("unlock")

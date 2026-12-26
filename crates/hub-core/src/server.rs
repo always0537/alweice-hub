@@ -693,6 +693,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(push::api::routes())
         .merge(machines::api::routes())
         .merge(machines::forward::routes())
+        .merge(crate::launches::routes())
         .merge(update_api::routes())
         .merge(crate::transfers::api::routes())
         .fallback(fallback)

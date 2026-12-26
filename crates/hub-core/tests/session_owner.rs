@@ -19,6 +19,7 @@ use common::machines::{browser, connect_route, connect_to, route_to};
 use common::quota::{cli, until};
 use common::remote::{Answer, FakeRemote, Seen, fake_remote, fake_remote_holding};
 use common::{JSON, Resp, Socket, TestCore, origin, sign_in};
+use hub_core::machines::Reason;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -696,4 +697,146 @@ fn a_session_taken_over_is_no_longer_ours() {
     assert_eq!(b.take_over(By::Page, &s.id).status, 200);
     let r = through(&a, "POST", &path(&s.id, "prompts"), TWO);
     assert_error(&r, 409, "STARTED_ELSEWHERE", ELSEWHERE);
+}
+
+// ---- which sessions are still ours ----
+
+fn owners(a: &Hub) -> Vec<String> {
+    let r = a.ask(By::Page, "GET", "/api/launches", None);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json().as_object().unwrap().len(), 1, "{}", r.body);
+    serde_json::from_value(r.json()["owners"].clone()).unwrap()
+}
+
+/// How many `launches.changed` of A come before the event `mark`, which this sends.
+fn changes(a: &Hub, events: &mut Socket, mark: &str) -> usize {
+    a.c.sessions().publish(mark, None, json!({}));
+    let seen = until(events, |e| e["type"] == mark);
+    let changed: Vec<&Value> = seen
+        .iter()
+        .filter(|e| e["type"] == "launches.changed")
+        .collect();
+    for e in &changed {
+        assert_eq!((&e["session"], &e["data"]), (&Value::Null, &json!({})));
+    }
+    changed.len()
+}
+
+#[test]
+fn a_session_the_remote_took_over_is_forgotten() {
+    let (a, b) = (hub(), hub());
+    connect_to(&a.c, "m1", &b.c);
+    let taken = start_through(&a, &b, "");
+    let ours = start_through(&a, &b, "");
+    let launch = kept(&a, &ours.id);
+    assert_eq!(b.take_over(By::Page, &taken.id).status, 200);
+    wait_until("the launch to go", || kept(&a, &taken.id).is_none());
+    assert_eq!(kept(&a, &ours.id), launch);
+}
+
+#[test]
+fn what_happened_while_the_machine_was_away_is_found_out_later() {
+    let (a, b) = (hub(), hub());
+    connect_to(&a.c, "m1", &b.c);
+    let taken = start_through(&a, &b, "");
+    let ours = start_through(&a, &b, "");
+    let machines = a.c.machines();
+    a.c.rt
+        .block_on(machines.disconnect(&"m1".to_string(), Reason::Disconnected));
+    assert_eq!(b.take_over(By::Page, &taken.id).status, 200);
+    // Longer than two reads of the list are apart.
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(kept(&a, &taken.id).is_some());
+    assert!(kept(&a, &ours.id).is_some());
+
+    connect_to(&a.c, "m1", &b.c);
+    wait_until("the launch to go", || kept(&a, &taken.id).is_none());
+    let r = through(&a, "POST", &path(&ours.id, "prompts"), TWO);
+    assert_eq!(r.status, 202, "{}", r.body);
+}
+
+#[test]
+fn the_page_is_told_which_sessions_are_ours() {
+    let (a, b) = (hub(), hub());
+    let r = a.c.get("/api/launches");
+    assert_eq!((r.status, r.code().as_str()), (401, "UNAUTHORIZED"));
+    assert!(owners(&a).is_empty());
+    connect_to(&a.c, "m1", &b.c);
+    let mut events = cli(&a.c);
+
+    let s = start_through(&a, &b, "");
+    let t = start_through(&a, &b, "");
+    let ours = |a: &Hub| {
+        let mut now = owners(a);
+        now.sort();
+        now
+    };
+    let mut both = [&s, &t].map(|s| s.view["owner"].as_str().unwrap().to_string());
+    both.sort();
+    assert_eq!(ours(&a), both);
+    assert_eq!(changes(&a, &mut events, "added"), 2);
+
+    b.end(&s.id);
+    wait_until("the launch to go", || kept(&a, &s.id).is_none());
+    b.script(json!({}), &[&s]);
+    assert_eq!(ours(&a), [t.view["owner"].as_str().unwrap()]);
+    until(&mut events, |e| e["type"] == "launches.changed");
+    assert_eq!(changes(&a, &mut events, "forgotten"), 0);
+
+    // Another launch for the same session.
+    assert_eq!(b.take_over(By::Page, &t.id).status, 200);
+    let r = through(&a, "POST", &path(&t.id, "take-over"), Some("{}"));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(ours(&a), [r.json()["owner"].as_str().unwrap()]);
+    assert!(changes(&a, &mut events, "replaced") >= 1);
+
+    let r = a.ask(By::Page, "DELETE", "/api/machines/m1", None);
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert!(ours(&a).is_empty());
+    assert_eq!(kept(&a, &t.id), None);
+    assert_eq!(changes(&a, &mut events, "removed"), 1);
+}
+
+#[test]
+fn a_launch_is_nowhere_to_be_read() {
+    let (a, b) = (hub(), hub());
+    connect_to(&a.c, "m1", &b.c);
+    let mut events = [cli(&a.c), cli(&b.c)];
+    let mut answers = String::new();
+    let mut launches = Vec::new();
+
+    let s = start_through(&a, &b, "");
+    launches.push(kept(&a, &s.id).unwrap());
+    b.end(&s.id);
+    b.script(json!({}), &[&s]);
+    for rest in ["resume", "take-over"] {
+        if rest == "take-over" {
+            assert_eq!(b.take_over(By::Page, &s.id).status, 200);
+        }
+        let r = through(&a, "POST", &path(&s.id, rest), Some("{}"));
+        assert_eq!(r.status, 200, "{}", r.body);
+        answers.push_str(&r.body);
+        launches.push(kept(&a, &s.id).unwrap());
+    }
+    for path in ["/api/sessions".to_string(), path(&s.id, "items")] {
+        answers.push_str(&through(&a, "GET", &path, None).body);
+    }
+    answers.push_str(&a.ask(By::Page, "GET", "/api/launches", None).body);
+    assert!(answers.contains(&sha256(launches.last().unwrap())));
+
+    let mut told = String::new();
+    for (hub, socket) in [&a, &b].into_iter().zip(&mut events) {
+        hub.c.sessions().publish("mark", None, json!({}));
+        for e in until(socket, |e| e["type"] == "mark") {
+            told.push_str(&e.to_string());
+        }
+        let log = hub.c.data_dir().join("logs").join("core.log");
+        told.push_str(&std::fs::read_to_string(log).unwrap_or_default());
+    }
+    assert!(told.contains(&sha256(&launches[2])));
+    launches.dedup();
+    assert_eq!(launches.len(), 3);
+    for launch in &launches {
+        assert!(!answers.contains(launch) && !told.contains(launch));
+    }
 }

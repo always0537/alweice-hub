@@ -33,6 +33,7 @@ fn this_cores_own_routes_are_not_forwarded() {
         "transfers",
         "transfers/plan",
         "transfers/01JF/cancel",
+        "launches",
     ] {
         assert!(!is_forwarded(rest), "{rest}");
     }

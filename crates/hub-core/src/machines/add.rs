@@ -1026,13 +1026,7 @@ impl Job {
         if let Some(id) = self.added.take() {
             let machines = &self.state.machines;
             machines.disconnect(&id, Reason::Disconnected).await;
-            let row_id = id.clone();
-            let deleted = self
-                .state
-                .db
-                .call(move |c| c.execute("DELETE FROM machines WHERE id = ?1", [row_id]))
-                .await;
-            if let Err(e) = deleted {
+            if let Err(e) = machines.launches().delete_machine(&id).await {
                 self.log_failure("taking the machine off the list", &e);
             }
             machines.remove(&id);

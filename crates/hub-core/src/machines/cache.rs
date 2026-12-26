@@ -3,6 +3,7 @@
 //! the machine connects and again after the remote's list changes; a burst of changes is one
 //! read at most every [`EVERY`].
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,6 +11,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
+use serde::Deserialize;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
@@ -69,9 +71,22 @@ impl Drop for Coalesced {
     }
 }
 
+/// Whose each session of a machine's list is.
+#[derive(Deserialize)]
+struct Owners {
+    sessions: Vec<Owned>,
+}
+
+#[derive(Deserialize)]
+struct Owned {
+    id: String,
+    owner: Option<String>,
+}
+
 impl Machines {
-    /// Reads the machine's `GET /api/sessions` and stores the answer as it is. A machine that is
-    /// not up, or an answer that is not `200`, leaves the stored list as it was.
+    /// Reads the machine's `GET /api/sessions`, stores the answer as it is, and forgets the
+    /// launches of the sessions that are not this Hub's any more by it. A machine that is
+    /// not up, or an answer that is not `200`, leaves both as they were.
     pub(crate) async fn read_session_list(&self, id: &MachineId) {
         let Route::Up { base, host, token } = self.route(id) else {
             return;
@@ -83,6 +98,7 @@ impl Machines {
         let Ok(request) = request else {
             return;
         };
+        let before = self.launches().of_machine(id).await;
         let read = async {
             let resp = self.http().request(request).await.ok()?;
             if resp.status() != StatusCode::OK {
@@ -94,6 +110,10 @@ impl Machines {
         let Ok(Some(list)) = tokio::time::timeout(READ_TIMEOUT, read).await else {
             return;
         };
+        if let Ok(Owners { sessions }) = serde_json::from_str(&list) {
+            let owners: HashMap<_, _> = sessions.into_iter().map(|s| (s.id, s.owner)).collect();
+            self.launches().settle(id, before, &owners).await;
+        }
         let row_id = id.clone();
         let stored = self
             .inner

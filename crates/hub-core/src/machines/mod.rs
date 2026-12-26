@@ -631,7 +631,7 @@ impl Machines {
                 remote: setup.remote,
                 ssh: setup.ssh,
                 http: setup.http,
-                launches: Launches::new(setup.db.clone(), setup.log.clone()),
+                launches: Launches::new(setup.db.clone(), setup.log.clone(), setup.publish.clone()),
                 db: setup.db,
                 log: setup.log,
                 publish: setup.publish,
