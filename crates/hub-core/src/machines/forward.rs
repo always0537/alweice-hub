@@ -389,13 +389,12 @@ pub(crate) async fn send_to(
     }
 }
 
-/// Sends `req`, whose body cannot be sent again, to machine `id` at `to`, once. When the
+/// Sends `req`, whose body cannot be sent again, to machine `id`, once. When the
 /// remote's sign-in turns it away, the machine's token is read again for the next request
 /// ([`NotSent::TokenRenewed`]), or the machine goes offline when it cannot be.
 pub(crate) async fn send_once(
     machines: &Machines,
     id: &MachineId,
-    to: &Target,
     req: axum::http::Request<Body>,
 ) -> Result<Response, NotSent> {
     match exchange(machines.http(), req).await? {
@@ -497,7 +496,7 @@ async fn send_upload(
         out.headers_mut()
             .insert(header::CONTENT_LENGTH, len.clone());
     }
-    send_once(&state.machines, id, &to, out)
+    send_once(&state.machines, id, out)
         .await
         .unwrap_or_else(NotSent::into_response)
 }
