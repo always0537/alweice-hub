@@ -1438,7 +1438,7 @@ fn installed_since(version: &str, files: &Files) -> Three {
 /// The calls that changed agy since the first `before`.
 fn of_agy(hub: &Three, before: usize) -> Vec<String> {
     let mut calls = hub.changes().split_off(before);
-    calls.retain(|call| !call.contains("convert"));
+    calls.retain(|call| call.starts_with("agy ") && !call.contains("convert"));
     calls
 }
 
@@ -1770,6 +1770,15 @@ impl Cell {
                 },
             );
         }
+        // The others lack nothing, or a start would go on to install it there.
+        for other in ["claude", "codex"]
+            .into_iter()
+            .filter(|other| *other != kind)
+        {
+            if !hub.fake.plugins(other).iter().any(|p| p.ours) {
+                hub.fake.put(other, found("jira", true, true));
+            }
+        }
         if self.backup != Backup::None {
             for (rel, text) in files_of("1.0.0", "the first") {
                 write(&hub.backup(), &rel, &text);
@@ -1920,7 +1929,8 @@ fn removing_calls_a_move_off() {
 
         hub.c.restart();
         hub.cookie = sign_in(&hub.c);
-        assert!(jobs(&hub.c, &hub.cookie).is_empty());
+        // It may give codex what that lacks.
+        wait_until("no job", || jobs(&hub.c, &hub.cookie).is_empty());
         assert_eq!(hub.has("claude"), has, "{failing}");
     }
 }

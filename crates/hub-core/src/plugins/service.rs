@@ -29,8 +29,9 @@ use super::address::Address;
 use super::backups::Backups;
 use super::folder::same_name;
 use super::list::{Inspected, PackedIds};
+use super::pending::Pending;
 use super::switch_folders::SwitchFolders;
-use super::{checks, installed, marketplaces, moves, package, pending, updates};
+use super::{checks, fill, installed, marketplaces, moves, package, pending, updates};
 use crate::clock::Clock;
 use crate::error::ApiError;
 use crate::files::manage::place::children;
@@ -231,6 +232,8 @@ pub(super) enum Task {
     },
     /// Does what was left undone when the core stopped.
     GoOn,
+    /// Installs the plugins that agents lack, turned off; with how that failed so far.
+    Fill(Vec<AgentFailure>),
     /// Turns an installed plugin on or off in one agent.
     Switch {
         marketplace: String,
@@ -259,7 +262,7 @@ impl Task {
             Task::Install { .. } => "install",
             Task::Update { .. } => "update",
             Task::Move { .. } => "move",
-            Task::Settle { .. } | Task::GoOn => "settle",
+            Task::Settle { .. } | Task::GoOn | Task::Fill(_) => "settle",
             Task::Switch { on: true, .. } => "turn_on",
             Task::Switch { on: false, .. } => "turn_off",
             Task::Remove { .. } => "remove",
@@ -271,6 +274,7 @@ impl Task {
         match (self, other) {
             (Task::Add(a), Task::Add(b)) => a.key == b.key,
             (Task::Refresh(a), Task::Refresh(b)) => a == b,
+            (Task::Fill(_), Task::Fill(_)) => true,
             (Task::Install { .. }, Task::Install { .. })
             | (Task::Update { .. }, Task::Update { .. })
             | (Task::Remove { .. }, Task::Remove { .. }) => self.has_plugin_of(other),
@@ -295,7 +299,7 @@ impl Task {
     /// The id of the marketplace it is about.
     fn marketplace(&self) -> Option<&str> {
         match self {
-            Task::Add(_) | Task::GoOn => None,
+            Task::Add(_) | Task::GoOn | Task::Fill(_) => None,
             Task::Refresh(id) => Some(id),
             Task::Install { marketplace, .. }
             | Task::Update { marketplace, .. }
@@ -308,7 +312,7 @@ impl Task {
 
     fn plugin(&self) -> Option<&str> {
         match self {
-            Task::Add(_) | Task::Refresh(_) | Task::GoOn => None,
+            Task::Add(_) | Task::Refresh(_) | Task::GoOn | Task::Fill(_) => None,
             Task::Install { plugin, .. }
             | Task::Update { plugin, .. }
             | Task::Move { plugin, .. }
@@ -325,15 +329,17 @@ impl Task {
         }
     }
 
-    /// Whether it can bring `plugin` in an agent to what that is to become.
-    pub fn settles(&self, plugin: &str) -> bool {
+    /// Whether it can bring the plugin of `row` in the agent to what that is to become.
+    pub fn settles(&self, row: &Pending) -> bool {
         match self {
             Task::GoOn => true,
+            // What failed is not tried again by it.
+            Task::Fill(_) => row.error.is_none(),
             Task::Update { plugin: of, .. }
             | Task::Move { plugin: of, .. }
             | Task::Settle { plugin: of, .. }
             | Task::Switch { plugin: of, .. }
-            | Task::Remove { plugin: of, .. } => same_name(of, plugin),
+            | Task::Remove { plugin: of, .. } => same_name(of, &row.plugin),
             Task::Add(_) | Task::Refresh(_) | Task::Install { .. } => false,
         }
     }
@@ -347,7 +353,7 @@ impl Task {
             | Task::Update { is_far: true, .. }
             | Task::Move { is_far: true, .. } => DOWNLOADING,
             Task::Install { .. } => INSTALLING,
-            Task::Update { .. } | Task::Settle { .. } | Task::GoOn => UPDATING,
+            Task::Update { .. } | Task::Settle { .. } | Task::GoOn | Task::Fill(_) => UPDATING,
             Task::Move { .. } => MOVING,
             Task::Switch { .. } => "changing",
             Task::Remove { .. } => "removing",
@@ -402,6 +408,7 @@ pub(super) struct Held {
     /// In the order they were asked for; one that worked is gone.
     jobs: Vec<Job>,
     pub checks: checks::State,
+    pub fill: fill::State,
     /// The tasks of the running job and the round of checks, and those not seen ending yet.
     pub tasks: JoinSet<()>,
     /// The ids of the marketplaces being removed: no job of theirs starts.
@@ -432,6 +439,22 @@ impl Held {
         let is_same = |job: &&Job| job.task.has_target_of(task) && !job.is_over();
         let last = self.jobs.iter().rfind(is_same)?;
         (last.task.kind() == task.kind()).then(|| last.id.clone())
+    }
+
+    /// Whether a job waits. Then [`Task::Fill`], which runs, goes on after those that do, with
+    /// `failures`.
+    pub fn fill_later(&mut self, failures: &[AgentFailure]) -> bool {
+        let mut jobs = self.jobs.iter();
+        let is_awaited = jobs.any(|job| matches!(job.state, State::Waiting));
+        if is_awaited {
+            // Not by `enqueue`: to that the one that runs is enough.
+            self.jobs.push(Job {
+                id: ulid::Ulid::new().to_string(),
+                task: Task::Fill(failures.to_vec()),
+                state: State::Waiting,
+            });
+        }
+        is_awaited
     }
 
     /// What waits or runs.
@@ -503,6 +526,7 @@ impl Plugins {
                 plugins.0.internal(e);
             }
         }
+        plugins.fill();
         Ok(plugins)
     }
 
@@ -601,6 +625,10 @@ impl Plugins {
                 return Err(Refused::NotFound);
             }
             if let Some(id) = held.unfinished(&task) {
+                let is_running =
+                    |job: &Job| job.id == id && matches!(job.state, State::Running { .. });
+                held.fill.after_job |=
+                    matches!(task, Task::Fill(_)) && held.jobs.iter().any(is_running);
                 return Ok(id);
             }
             held.forget_failures(&task);
@@ -845,6 +873,11 @@ impl Drop for Turn {
             };
             let log = &self.inner.settings.log;
             let what = format!("plugin job {} {}", self.id, held.jobs[at].task.kind());
+            if matches!(held.jobs[at].task, Task::Fill(_))
+                && std::mem::take(&mut held.fill.after_job)
+            {
+                fill::start(&self.inner, &mut held);
+            }
             match std::mem::replace(&mut self.result, Ok(())) {
                 Ok(()) => {
                     log.info(&format!("{what} done"));
@@ -960,6 +993,10 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
             turn.result = updates::go_on(&inner).await;
             return;
         }
+        Task::Fill(failures) => {
+            turn.result = fill::fill(&inner, failures.clone()).await;
+            return;
+        }
         Task::Switch {
             plugin, agent, on, ..
         } => {
@@ -980,7 +1017,11 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
                 plugin,
                 ..
             } => installed::install(&run, &marketplace, &plugin).await,
-            Task::Update { .. } | Task::Move { .. } | Task::Settle { .. } | Task::GoOn => Ok(()),
+            Task::Update { .. }
+            | Task::Move { .. }
+            | Task::Settle { .. }
+            | Task::GoOn
+            | Task::Fill(_) => Ok(()),
             Task::Switch {
                 marketplace,
                 plugin,

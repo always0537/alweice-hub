@@ -39,6 +39,17 @@ async fn no_update_or_move_while_its_marketplace_is_removed() {
     let first = plugins.enqueue(to_move(&["a"])).unwrap();
     assert_ne!(plugins.enqueue(to_move(&["a", "b"])).unwrap(), first);
     assert_eq!(plugins.enqueue(to_move(&["a"])).unwrap(), first);
-    assert!(to_move(&["a"]).settles("JIRA"));
+    let row = |error: Option<&str>| Pending {
+        agent: "a".into(),
+        plugin: "JIRA".into(),
+        is_on: false,
+        own: None,
+        had_ours: false,
+        error: error.map(str::to_string),
+    };
+    assert!(to_move(&["a"]).settles(&row(Some("no"))));
+    // Filling leaves what failed for its user to try again.
+    assert!(Task::Fill(Vec::new()).settles(&row(None)));
+    assert!(!Task::Fill(Vec::new()).settles(&row(Some("no"))));
     plugins.shutdown().await;
 }

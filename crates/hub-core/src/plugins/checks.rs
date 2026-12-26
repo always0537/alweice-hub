@@ -202,8 +202,8 @@ pub(super) fn start_rest(inner: &Arc<Inner>, held: &mut Held, marketplace: &str)
 }
 
 impl Plugins {
-    /// Starts to check what nobody has checked for a while, unless that goes on already. Does
-    /// not wait for it.
+    /// Starts to check what nobody has checked for a while, unless that goes on already, and to
+    /// look for agents that lack a plugin ([`super::fill`]). Does not wait for either.
     pub(crate) async fn check(&self) -> Result<(), Refused> {
         let shelf = self.0.read_shelf().await;
         let inner = self.0.clone();
@@ -215,7 +215,9 @@ impl Plugins {
         });
         started
             .await
-            .map_err(|e| Refused::Internal(e.to_string()))?
+            .map_err(|e| Refused::Internal(e.to_string()))??;
+        self.fill();
+        Ok(())
     }
 }
 

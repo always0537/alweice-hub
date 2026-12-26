@@ -658,7 +658,8 @@ fn a_restart_during_an_install() {
     c.restart();
     let cookie = sign_in(&c);
     held.add_permits(9);
-    assert!(jobs(&c, &cookie).is_empty());
+    // The start may give the others what they lack, which leaves it off.
+    wait_until("no job", || jobs(&c, &cookie).is_empty());
     let listed = list(&c, &cookie);
     assert_eq!(row(&listed, "jira")["installed"], true);
     assert_eq!(states(&listed, "jira"), ["on", "off", "off"]);
@@ -872,8 +873,11 @@ fn a_new_agent_starts_off() {
     install_jira(&c, &cookie, &market);
     write_fake_cli(&c.bin(), "codex", "1.0.0").unwrap();
     let new = agent(&c, "codex", "B", None);
+    wait_until("codex to get it", || {
+        changes(&fake).last().unwrap() == "codex set_on jira false"
+    });
+    wait_until("no job", || jobs(&c, &cookie).is_empty());
     assert_eq!(states(&list(&c, &cookie), "jira"), ["on", "off"]);
-    assert_eq!(changes(&fake).len(), 1);
     let id = started(&switch(&c, &cookie, "jira", &new, true));
     assert_eq!(ended(&c, &cookie, &id), None);
     assert_eq!(states(&list(&c, &cookie), "jira"), ["on", "on"]);

@@ -106,7 +106,7 @@ impl Hub {
     fn new() -> Hub {
         let (c, cookie, fake, ids) = core_with_agents(&KINDS);
         fake.turn_on_copies("codex");
-        fake.have_no_off("agy");
+        fake.have_one_per_name("agy");
         let repo = Repo::market(&c, "qa", &offering(&["jira"]), &[]);
         let mut hub = Hub {
             c,
@@ -885,8 +885,11 @@ fn the_start_goes_on_with_what_was_left() {
     let mut hub = Hub::new();
     let calls = hub.fake.calls().len();
     hub.restart();
+    // Each agent is asked once, whether it lacks a plugin.
+    wait_until("the look", || hub.fake.calls().len() >= calls + 3);
     assert!(jobs(&hub.c, &hub.cookie).is_empty());
-    assert_eq!(hub.fake.calls().len(), calls);
+    assert_eq!(hub.fake.calls().len(), calls + 3);
+    assert!(hub.changes(calls).is_empty());
 
     put_pending(&hub.c, &hub.ids[1], "jira", false);
     put_pending(&hub.c, &hub.ids[2], "jira", true);

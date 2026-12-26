@@ -112,7 +112,7 @@ async fn jobs(
     Json(state.plugins.progress()).into_response()
 }
 
-/// `POST /api/plugins/check` with `{}`: see [`super::checks`]. `202` without a body, also when
+/// `POST /api/plugins/check` with `{}`: see [`super::checks`] and [`super::fill`]. `202` without a body, also when
 /// there is nothing to check.
 async fn check(
     State(state): State<Arc<AppState>>,

@@ -10,7 +10,7 @@ pub(super) struct Pending {
     pub plugin: String,
     pub is_on: bool,
     /// The marketplace of the user's own copy that is to go, which is empty for an agent that
-    /// goes by name alone; `None` when the Hub's copy is updated.
+    /// goes by name alone; `None` when the Hub's copy is updated or installed.
     pub own: Option<String>,
     /// Whether the agent had the Hub's copy when this was written.
     pub had_ours: bool,

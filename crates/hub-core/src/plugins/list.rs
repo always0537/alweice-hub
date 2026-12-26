@@ -282,7 +282,7 @@ async fn left_undone(inner: &Inner) -> Result<Vec<Pending>, String> {
     // Before the rows are read: a job that ends in between has deleted its rows by then.
     let tasks = inner.lock().unfinished_tasks();
     let mut left = inner.settings.db.call(|c| pending::all(c)).await?;
-    left.retain(|row| !tasks.iter().any(|task| task.settles(&row.plugin)));
+    left.retain(|row| !tasks.iter().any(|task| task.settles(row)));
     Ok(left)
 }
 
