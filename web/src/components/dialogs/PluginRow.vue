@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// A plugin a marketplace offers, or one that is installed: Install, or a switch for every agent,
+// A plugin a marketplace offers, or one that is installed: Install, or the agents' switches,
 // Update when there is a newer one, and Remove; Move to Hub where agents have a copy of the user's
 // own. Removing and moving ask first, in the row. The button pressed says what its job does; the
 // row stays in its place whatever becomes of the plugin (PluginManager).
@@ -26,12 +26,13 @@ import {
   jobText,
   keyOf,
   leftIn,
+  marketplaceNameOf,
   type PluginsContext,
   updateFailureText,
   updateText,
   usePluginRequest,
   waitingButton,
-  whyNotMoved,
+  whyNoneMoved,
 } from '../../pluginView'
 import {
   installPlugin,
@@ -41,7 +42,8 @@ import {
 } from '../../plugins'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
-import AgentSwitch from './AgentSwitch.vue'
+import AgentSwitches from './AgentSwitches.vue'
+import MarketplaceTag from './MarketplaceTag.vue'
 import MoveConfirm from './MoveConfirm.vue'
 import PluginDescription from './PluginDescription.vue'
 import PluginFailure from './PluginFailure.vue'
@@ -72,21 +74,12 @@ const isWhy = computed(() => choice.value?.button === 'disabled')
 
 /** The agents whose own copy the Hub's can take the place of. */
 const movable = computed(() => (plugin.move?.agents ?? []).filter(canMove).map((own) => own.id))
-/** By agent, why its own copy stays: said in the row only while there is nothing to move. */
-const unmoved = computed(() => {
-  const own = movable.value.length === 0 ? (plugin.move?.agents ?? []) : []
-  return new Map(own.map((one) => [one.id, whyNotMoved(one, context)]))
-})
 const notes = computed(() =>
   plugin.installed
     ? []
     : agents.value
-        .map((agent) => ({
-          id: agent.id,
-          text: agentNote(plugin, agent, isWhy.value),
-          why: unmoved.value.get(agent.id) ?? null,
-        }))
-        .filter(({ id, text, why }) => text !== null || why !== null || id === movable.value[0]),
+        .map((agent) => ({ id: agent.id, text: agentNote(plugin, agent, isWhy.value) }))
+        .filter(({ text }) => text !== null),
 )
 
 /** The last job that changes it. */
@@ -212,8 +205,6 @@ async function backToMoveButton(done: () => void) {
   moveButton?.focus()
 }
 
-const switches = useTemplateRef<InstanceType<typeof AgentSwitch>[]>('switches')
-
 const nameOf = (agent: string) => agents.value.find((a) => a.id === agent)?.name ?? agent
 
 const jobFailure = computed(() => {
@@ -254,9 +245,7 @@ const jobFailure = computed(() => {
   if (!plugin.installed) return { ...said, retry: install }
   // It is installed all the same: what is left is to turn it on where that failed.
   const turnOn = () => {
-    for (const one of switches.value ?? []) {
-      if (failures.some((f) => f.agent === one.agent)) one.turn(true)
-    }
+    for (const { agent } of failures) context.turns.turn(plugin, agent, true)
   }
   return { ...said, retry: failures.length > 0 ? turnOn : undefined }
 })
@@ -284,7 +273,12 @@ const failure = computed(() => {
   >
     <div class="flex items-start gap-3">
       <div class="min-w-0 flex-1">
-        <p class="text-[14px] font-medium break-words" data-test="plugin-name">{{ plugin.name }}</p>
+        <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <p class="min-w-0 text-[14px] font-medium break-words" data-test="plugin-name">
+            {{ plugin.name }}
+          </p>
+          <MarketplaceTag :name="marketplaceNameOf(plugin, context)" />
+        </div>
         <p v-if="facts" class="text-xs break-words text-muted" data-test="plugin-facts">
           {{ facts }}
         </p>
@@ -386,52 +380,35 @@ const failure = computed(() => {
     <p v-if="choice?.why" class="text-xs break-words text-fg-2" data-test="plugin-why">
       {{ choice.why }}
     </p>
-    <div
+    <p
       v-for="note in notes"
       :key="note.id"
-      class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-fg-2"
+      class="text-xs break-words text-fg-2"
+      data-test="plugin-agent-note"
     >
-      <p v-if="note.text" class="min-w-0 break-words" data-test="plugin-agent-note">
-        {{ note.text }}
-      </p>
-      <p v-if="note.why" class="w-full break-words" data-test="plugin-not-moved">{{ note.why }}</p>
-      <Btn
-        v-if="note.id === movable[0] && asking !== 'move'"
-        :ref="holdMoveButton"
-        size="sm"
-        :class="waitingButton"
-        :aria-disabled="doing !== null || undefined"
-        data-test="plugin-move"
-        @click="ask('move')"
-      >
-        {{ doingOf('move') ?? texts.moveToHub }}
-      </Btn>
-    </div>
-    <ul v-if="plugin.installed && agents.length > 0" class="flex flex-col gap-2">
-      <AgentSwitch
-        v-for="agent in agents"
-        ref="switches"
-        :key="agent.id"
-        :plugin="plugin"
-        :agent="agent"
-        :context="context"
-        :blocked="doing !== null || isSettling"
-        :why-not-moved="unmoved.get(agent.id)"
-      >
-        <Btn
-          v-if="agent.id === movable[0] && asking !== 'move'"
-          :ref="holdMoveButton"
-          size="sm"
-          class="self-start"
-          :class="waitingButton"
-          :aria-disabled="doing !== null || undefined"
-          data-test="plugin-move"
-          @click="ask('move')"
-        >
-          {{ doingOf('move') ?? texts.moveToHub }}
-        </Btn>
-      </AgentSwitch>
-    </ul>
+      {{ note.text }}
+    </p>
+    <AgentSwitches :plugin="plugin" :context="context" :blocked="doing !== null || isSettling" />
+    <p
+      v-for="why in whyNoneMoved(plugin, context)"
+      :key="why"
+      class="text-xs break-words text-fg-2"
+      data-test="plugin-not-moved"
+    >
+      {{ why }}
+    </p>
+    <Btn
+      v-if="movable.length > 0 && asking !== 'move'"
+      :ref="holdMoveButton"
+      size="sm"
+      class="self-start"
+      :class="waitingButton"
+      :aria-disabled="doing !== null || undefined"
+      data-test="plugin-move"
+      @click="ask('move')"
+    >
+      {{ doingOf('move') ?? texts.moveToHub }}
+    </Btn>
     <p
       v-if="doingOf('move') && movable.length === 0"
       class="text-xs text-muted"

@@ -171,6 +171,11 @@ export const texts = {
     `${machine} runs Hub ${version}. Update it in Machines to manage its plugins.`,
   searchPlugins: 'Search plugins',
   noPluginsMatch: (query: string) => `No plugins match "${query}".`,
+  installedPlugins: (n: number) => `Installed (${n})`,
+  notInstalledPlugins: (n: number) => `Not installed (${n})`,
+  noPluginsInstalled: 'No plugins are installed.',
+  everyPluginInstalled: 'Every plugin is installed.',
+  unknownMarketplace: 'Unknown marketplace',
   addMarketplace: 'Add a marketplace',
   marketplacePlaceholder: 'owner/repo or Git address',
   pluginsTrust: 'Only install plugins you trust. They can run programs on this machine.',
@@ -211,12 +216,27 @@ export const texts = {
   moveNotChecked:
     "Not checked yet. The Hub downloads and checks it first, and moves nothing if it can't be installed.",
   couldntMovePlugin: (agent: string, why: string) => `Couldn't move it in ${agent}: ${why}`,
-  // Why a copy cannot be moved.
-  installedFrom: (marketplace: string) => `Installed from ${marketplace}.`,
-  installedFromElsewhere: (marketplace: string) =>
-    `Installed from ${marketplace}. Add that marketplace here to move it.`,
-  installedFromUnknown: 'Add the marketplace it came from to move it.',
-  installedByOtherHub: 'Installed by another Alweice Hub.',
+  /** An agent that has no copy yet and gets the Hub's too. */
+  alsoInstalls: (agent: string, version: string | null) =>
+    `${agent}: installs ${version ?? 'it'}, on`,
+  /** Why a copy cannot be moved, as sentences: where others can. */
+  staysBecause: {
+    from: (marketplace: string) => `Installed from ${marketplace}.`,
+    fromElsewhere: (marketplace: string) =>
+      `Installed from ${marketplace}. Add that marketplace here to move it.`,
+    fromUnknown: 'Add the marketplace it came from to move it.',
+    otherHub: 'Installed by another Alweice Hub.',
+    cantUse: (agent: string) => `${agent} can't use this plugin's MCP server.`,
+  },
+  cantMovePlugin: (why: string) => `Can't move: ${why}`,
+  /** The same for `cantMovePlugin`, which also takes why a plugin cannot be installed. */
+  cantMoveBecause: {
+    from: (marketplace: string) => `it was installed from ${marketplace}.`,
+    fromElsewhere: (marketplace: string) => `add ${marketplace} first.`,
+    fromUnknown: 'add the marketplace it came from first.',
+    otherHub: 'it was installed by another Alweice Hub.',
+    cantUse: (agent: string) => `${agent} can't use its MCP server.`,
+  },
   /** Where the machine's Hub knows about projects (PRD-54). */
   pluginsPerProject: 'A project can have its own setting: type /plugins in a conversation.',
   pluginSkills: (n: number) => counted(n, 'skill', 'skills'),
@@ -230,7 +250,7 @@ export const texts = {
   pluginNotChecked: 'Not checked yet',
   cantInstallPlugin: (why: string) => `Can't install: ${why}`,
   cantInstallNewer: (why: string) => `A newer version can't be installed: ${why}`,
-  // Why a plugin cannot be installed, for the two above.
+  // Why a plugin cannot be installed, for the two above and `cantMovePlugin`.
   /** `extras`: what else is in it, in the core's words. */
   pluginExtras: (extras: string[]) => {
     const others = extras.filter((extra) => extra !== 'shared files')
@@ -244,9 +264,12 @@ export const texts = {
   pluginSource: "this source type isn't supported.",
   pluginUnreadable: "couldn't read this plugin.",
   pluginSameName: (name: string) => `Another plugin named "${name}" is installed.`,
+  pluginSameNameToo: (name: string) => `another plugin named "${name}" is installed.`,
   pluginsNeedAgent: 'Add an agent in Agent settings first.',
-  pluginOutsideEverywhere: 'Already installed outside the Hub in every agent.',
   // A plugin in one agent.
+  pluginAgents: (name: string) => `${name} in your agents`,
+  yourCopy: (agent: string, isOn: boolean) => `${agent}: your copy · ${isOn ? 'On' : 'Off'}`,
+  ofAgent: (agent: string, what: string) => `${agent}: ${what}`,
   pluginOutside: 'Installed outside the Hub',
   pluginOn: 'On',
   pluginOff: 'Off',
@@ -275,6 +298,7 @@ export const texts = {
   marketplaceHasPlugins: (names: string) => `Remove these plugins first: ${names}`,
   removeMarketplaceConfirm: (name: string, machine: string) => `Remove "${name}" from ${machine}?`,
   gitNotInstalled: (machine: string) => `Git isn't installed on ${machine}.`,
+  couldntInstallIn: (agent: string, why: string) => `Couldn't install it in ${agent}: ${why}`,
   pluginChangeFailed: (agent: string, why: string) => `Couldn't change ${agent}: ${why}`,
   removePluginConfirm: (name: string, machine: string) =>
     `Remove "${name}" from every agent on ${machine}?`,

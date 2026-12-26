@@ -6,10 +6,10 @@ import { answer, calls, error, later, settle } from './harness'
 import {
   accepted,
   agent,
-  agentIn,
   answerHub,
   change,
   changes,
+  chipsIn,
   dialog,
   failed,
   has,
@@ -17,6 +17,7 @@ import {
   inRow,
   inside,
   installed,
+  isOff,
   job,
   listed,
   machine,
@@ -85,7 +86,7 @@ describe('offers to move a plugin', () => {
     })
     expect(inRow('jira', 'plugin-move')).toEqual(['Move to Hub'])
     expect(inRow('jira', 'plugin-not-moved')).toEqual([])
-    expect(button().element.parentElement!.textContent).toContain('agent-A2')
+    expect(chipsIn('jira')).toEqual(['agent-A1: your copy · On', 'agent-A2: your copy · Off'])
     expect(inRow('docs', 'plugin-move')).toEqual(['Move to Hub'])
     expect(inRow('plain', 'plugin-move')).toEqual([])
     expect(inRow('plain', 'plugin-not-moved')).toEqual([])
@@ -112,11 +113,41 @@ describe('offers to move a plugin', () => {
     })
     expect(button().exists()).toBe(false)
     expect(inRow('jira', 'plugin-not-moved')).toEqual([
-      'Installed from team-tools. Add that marketplace here to move it.',
-      'Installed from market-M2.',
-      'Installed by another Alweice Hub.',
-      "agent-A4 can't use this plugin's MCP server.",
+      "Can't move: add team-tools first.",
+      "Can't move: it was installed from market-M2.",
+      "Can't move: it was installed by another Alweice Hub.",
+      "Can't move: agent-A4 can't use its MCP server.",
     ])
+  })
+
+  it('or says why not: once when it is the same in every agent', async () => {
+    const elsewhere = { blocked: 'other_source', from: 'team-tools' } as const
+    await openPlugins({
+      agents: two,
+      plugins: [theirs(toMove([own('A1', elsewhere), own('A2', elsewhere)]))],
+    })
+    expect(inRow('jira', 'plugin-not-moved')).toEqual(["Can't move: add team-tools first."])
+    expect(inRow('jira', 'plugin-why')).toEqual([])
+  })
+
+  it.each<[string, Partial<Plugin>, string]>([
+    ['it has more', { install: 'extras', extras: ['agents'] }, 'it also has agents.'],
+    ['it needs settings', { install: 'settings' }, 'it needs settings.'],
+    ['its name is taken', { install: 'same_name' }, 'another plugin named "jira" is installed.'],
+  ])('or says why not: as it cannot be installed: %s', async (_, over, why) => {
+    await openPlugins({
+      agents: two,
+      plugins: [
+        plugin('jira', { agents: states('outside_on', 'off'), move: null, ...over }),
+        plugin('docs', { move: null, ...over }),
+      ],
+    })
+    expect(inRow('jira', 'plugin-not-moved')).toEqual([`Can't move: ${why}`])
+    expect(inRow('jira', 'plugin-why')).toEqual([])
+    expect(button().exists()).toBe(false)
+    // Without a copy of the user's own it is as it was.
+    expect(inRow('docs', 'plugin-not-moved')).toEqual([])
+    expect(inRow('docs', 'plugin-why')).toHaveLength(1)
   })
 
   it('and says so once where the agent cannot use the plugin', async () => {
@@ -128,7 +159,7 @@ describe('offers to move a plugin', () => {
         }),
       ],
     })
-    expect(agentIn('jira', 'A1').text().split("can't use")).toHaveLength(2)
+    expect(row('jira').text().split("can't use")).toHaveLength(2)
   })
 
   it('says that it is being moved', async () => {
@@ -145,7 +176,7 @@ describe('offers to move a plugin', () => {
     await change(true, { plugins: [installed('jira', { agents: states('on', 'off') })] })
     expect(inRow('jira', 'plugin-moving')).toEqual(['Moving…'])
     expect(row('jira').get('[data-test=plugin-remove]').text()).toBe('Remove')
-    for (const one of switchesIn('jira')) expect(one.attributes('disabled')).toBeDefined()
+    for (const one of switchesIn('jira')) expect(isOff(one)).toBe(true)
   })
 })
 
@@ -208,6 +239,23 @@ describe('asks before it moves', () => {
     expect(confirm().get('[data-test=plugin-move-unchecked]').text()).toBe(
       "Not checked yet. The Hub downloads and checks it first, and moves nothing if it can't be installed.",
     )
+  })
+
+  it.each<[string, string[] | undefined, string | null, string[][]]>([
+    ['two', ['A2', 'A3'], '1.13.0', [['agent-A2: installs 1.13.0, on'], ['agent-A3: installs 1.13.0, on']]],
+    ['one, and nobody knows the version', ['A3'], null, [['agent-A3: installs it, on']]],
+    ['none', [], '1.13.0', []],
+    ['an older Hub does not say', undefined, '1.13.0', []],
+  ])('says which other agents get it too: %s', async (_, others, version, said) => {
+    await openPlugins({
+      agents: [...two, agent('A3')],
+      plugins: [theirs(toMove([own('A1')], { version, others }))],
+    })
+    await inside('jira', 'plugin-move')
+    expect(outcomes().slice(1)).toEqual(said)
+    answer(MOVE, 'pending')
+    await inside('jira', 'plugin-confirm-move')
+    expect(bodies()).toEqual([{ marketplace: 'M1', plugin: 'jira', agents: ['A1'] }])
   })
 
   it('and sends nothing until Move is pressed', async () => {
@@ -357,8 +405,8 @@ describe('a move that fails', () => {
       jobs: [failedMove('AGENTS_FAILED', '', { failures })],
     })
     expect(has('plugin-failure')).toBe(false)
-    expect(inRow('jira', 'plugin-left')).toEqual(['Your own copy is still installed.'])
-    expect(inRow('jira', 'plugin-left-why')).toEqual(['locked'])
+    expect(inRow('jira', 'plugin-left')).toEqual(['agent-A1: Your own copy is still installed.'])
+    expect(inRow('jira', 'plugin-left-why')).toEqual(['agent-A1: locked'])
   })
 
   it('before any agent: tries the ones asked for again', async () => {
@@ -455,12 +503,12 @@ it('why the others cannot be moved', async () => {
   })
   const why = dialog()
     .findAll('[data-test=outside-plugin]')
-    .map((one) => one.findAll('[data-test=outside-why]').map((line) => line.text()))
+    .map((one) => one.findAll('[data-test=plugin-not-moved]').map((line) => line.text()))
   expect(why).toEqual([
-    ['Installed from team-tools. Add that marketplace here to move it.'],
-    ['Installed from market-M1.'],
-    ['Add the marketplace it came from to move it.'],
-    ['Installed by another Alweice Hub.'],
+    ["Can't move: add team-tools first."],
+    ["Can't move: it was installed from market-M1."],
+    ["Can't move: add the marketplace it came from first."],
+    ["Can't move: it was installed by another Alweice Hub."],
     [],
   ])
 })
@@ -471,6 +519,7 @@ it('a Hub that cannot move plugins', async () => {
   hub.plugins = [
     plugin('jira', { agents: states('outside_on', 'off') }),
     installed('docs', { agents: states('on', 'off') }),
+    plugin('stuck', { install: 'settings', agents: states('outside_on', 'off') }),
   ]
   hub.outside = [
     { agent: 'A1', name: 'mine', marketplace: 'team-tools', version: null, enabled: true },
@@ -478,12 +527,12 @@ it('a Hub that cannot move plugins', async () => {
   const { checks: _, ...body } = listed().body
   answer(`GET ${remote('a')}/plugins`, { status: 200, body })
   await pick('box-a')
-  expect(rowNames()).toEqual(['docs', 'jira'])
+  expect(rowNames()).toEqual(['docs', 'jira', 'stuck'])
   expect(switchesIn('docs')).toHaveLength(2)
-  expect(inRow('jira', 'plugin-agent-note')).toEqual(['agent-A1 · Installed outside the Hub · On'])
+  expect(chipsIn('jira')).toEqual(['agent-A1: your copy · On'])
   for (const test of ['plugin-move', 'plugin-not-moved', 'plugin-update', 'plugin-settle']) {
     expect(has(test)).toBe(false)
   }
   expect(dialog().findAll('[data-test=outside-plugin]')).toHaveLength(1)
-  expect(has('outside-why')).toBe(false)
+  expect(inRow('stuck', 'plugin-why')).toEqual(["Can't install: it needs settings."])
 })

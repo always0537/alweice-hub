@@ -1,8 +1,9 @@
 // What the plugins dialog (PRD-53) says of what the core sent: whether a plugin can be installed,
 // what each agent has of it, what a job does and why one failed.
-import { reactive, ref } from 'vue'
+import { reactive, ref, watch } from 'vue'
 import { ApiError, type MachineId } from './api'
 import { machineOf, machineReady, machinesState } from './machines'
+import type { PluginTurns } from './pluginTurns'
 import {
   type Installable,
   type OutsidePlugin,
@@ -28,6 +29,9 @@ export interface PluginsContext {
   /** The machine's Hub can look for newer plugins, update and move them. */
   hasUpdates: boolean
   updates: PluginUpdates
+  turns: PluginTurns
+  /** Bringing single agents to what the Hub has. */
+  settles: AgentRequests
 }
 
 /** The machine's name inside a sentence; empty while it is not known. */
@@ -81,11 +85,24 @@ export type InstallChoice =
   | { button: 'ready'; why: null }
   /** `why` is `null` when the reason is each agent's own (`agentNote`). */
   | { button: 'disabled'; why: string | null }
-  | { button: 'none'; why: string }
+  /** `why` is `null` when it is said elsewhere, or shows by itself. */
+  | { button: 'none'; why: string | null }
 
-const isOutside = (state: PluginState) => state === 'outside_on' || state === 'outside_off'
+/** The agent has a copy that is not the Hub's, and not the Hub's to switch. */
+export const isOutside = (state: PluginState) => state === 'outside_on' || state === 'outside_off'
 
-/** Words that go on a sentence: `texts.cantInstallPlugin`, `texts.cantInstallNewer`. */
+/** Whether an agent has it already: the Hub's, or a copy of the user's own. */
+export const isThere = (plugin: Plugin) =>
+  plugin.installed || plugin.agents.some(({ state }) => isOutside(state))
+
+export const marketplaceNameOf = (plugin: Plugin, { followed }: PluginsContext): string =>
+  followed.state.list?.marketplaces.find(({ id }) => id === plugin.marketplace)?.name ??
+  texts.unknownMarketplace
+
+/**
+ * Words that go on a sentence: `texts.cantInstallPlugin`, `texts.cantInstallNewer`,
+ * `texts.cantMovePlugin`.
+ */
 function whyNot(install: Installable, extras: string[]): string {
   switch (install) {
     case 'extras':
@@ -116,28 +133,27 @@ export function updateText({ version, update }: Plugin): string | null {
     : texts.updateAvailable
 }
 
-function cantInstall(plugin: Plugin): string | null {
-  switch (plugin.install) {
-    case 'yes':
-    case 'unchecked':
-      return null
-    case 'same_name':
-      return texts.pluginSameName(plugin.name)
-    default:
-      return texts.cantInstallPlugin(whyNot(plugin.install, plugin.extras))
-  }
+/** For a plugin that is not installed. */
+const canInstall = ({ install }: Plugin) => install === 'yes' || install === 'unchecked'
+
+function cantInstall({ name, install, extras }: Plugin): string {
+  return install === 'same_name'
+    ? texts.pluginSameName(name)
+    : texts.cantInstallPlugin(whyNot(install, extras))
 }
 
 /** For a plugin that is not installed. */
 export function installChoice(plugin: Plugin, agents: PluginAgent[]): InstallChoice {
-  const why = cantInstall(plugin)
-  if (why !== null) return { button: 'none', why }
+  if (!canInstall(plugin)) {
+    // It is why the user's own copy cannot be moved, too: `cantMove` says so.
+    return { button: 'none', why: cantMove(plugin) ? null : cantInstall(plugin) }
+  }
   if (agents.length === 0) return { button: 'disabled', why: texts.pluginsNeedAgent }
   const states = agents
     .filter((agent) => agent.available)
     .map((agent) => stateIn(plugin, agent.id))
   if (states.length > 0 && states.every(isOutside)) {
-    return { button: 'none', why: texts.pluginOutsideEverywhere }
+    return { button: 'none', why: null }
   }
   const canTake = states.some((state) => state === 'off' || state === 'leftover')
   return canTake ? { button: 'ready', why: null } : { button: 'disabled', why: null }
@@ -154,47 +170,79 @@ export function leftIn(plugin: Plugin, agent: string) {
 
 export const canMove = (own: OwnCopy) => own.blocked === null
 
+type MoveWords = typeof texts.cantMoveBecause | typeof texts.staysBecause
+
 /** Why a copy from `marketplace`, which is no plugin the Hub offers, cannot be moved. */
-function whyFrom(marketplace: string | null, { followed }: PluginsContext): string {
-  if (marketplace === null) return texts.installedFromUnknown
+function whyFrom(
+  marketplace: string | null,
+  { followed }: PluginsContext,
+  words: MoveWords,
+): string {
+  if (marketplace === null) return words.fromUnknown
   const isHere = followed.state.list?.marketplaces.some((known) => known.name === marketplace)
-  return isHere ? texts.installedFrom(marketplace) : texts.installedFromElsewhere(marketplace)
+  return isHere ? words.from(marketplace) : words.fromElsewhere(marketplace)
 }
 
-/** Why the user's own copy in an agent cannot be moved; `null` when it can. */
-export function whyNotMoved(own: OwnCopy, context: PluginsContext): string | null {
+/** Why the user's own copy in an agent cannot be moved, in `words`; `null` when it can. */
+export function whyNotMoved(
+  own: OwnCopy,
+  context: PluginsContext,
+  words: MoveWords,
+): string | null {
   switch (own.blocked) {
     case null:
       return null
     case 'other_hub':
-      return texts.installedByOtherHub
+      return words.otherHub
     case 'cant_use': {
       const agents = context.followed.state.list?.agents
-      return texts.pluginCantUse(agents?.find((agent) => agent.id === own.id)?.name ?? own.id)
+      return words.cantUse(agents?.find((agent) => agent.id === own.id)?.name ?? own.id)
     }
     default:
-      return whyFrom(own.from, context)
+      return whyFrom(own.from, context, words)
   }
+}
+
+/**
+ * Whether an agent has a copy of the user's own and none can be moved. Not of a Hub too old to say
+ * anything of moving.
+ */
+export function cantMove({ move, agents }: Plugin): boolean {
+  if (move === undefined || move?.agents.some(canMove)) return false
+  return move !== null || agents.some(({ state }) => isOutside(state))
+}
+
+/** Why the user's own copies cannot be moved, each reason once; none when one can be. */
+export function whyNoneMoved(plugin: Plugin, context: PluginsContext): string[] {
+  if (!cantMove(plugin)) return []
+  const { name, install, extras, installed, move } = plugin
+  if (!installed && !canInstall(plugin)) {
+    const why = install === 'same_name' ? texts.pluginSameNameToo(name) : whyNot(install, extras)
+    return [texts.cantMovePlugin(why)]
+  }
+  const words = texts.cantMoveBecause
+  const whys = (move?.agents ?? []).map((own) => whyNotMoved(own, context, words))
+  const said = whys.length > 0 ? whys : [words.fromUnknown]
+  return [...new Set(said)].filter((why) => why !== null).map(texts.cantMovePlugin)
 }
 
 /** The same for one no row of the Hub's plugins is about; an older Hub does not say. */
 export function whyOutside(found: OutsidePlugin, context: PluginsContext): string | null {
-  if (found.kind === 'other_hub') return texts.installedByOtherHub
-  return found.kind === 'own' ? whyFrom(found.marketplace, context) : null
+  const words = texts.cantMoveBecause
+  if (found.kind === 'other_hub') return texts.cantMovePlugin(words.otherHub)
+  if (found.kind !== 'own') return null
+  return texts.cantMovePlugin(whyFrom(found.marketplace, context, words))
 }
 
 /**
  * What to say of `agent` about the plugin; `null` when there is nothing. `isWhy`: it is why the
- * plugin cannot be installed, so an agent that is not available says so.
+ * plugin cannot be installed, so an agent that is not available says so. A copy of the user's own
+ * shows as one (AgentSwitches).
  */
 export function agentNote(plugin: Plugin, agent: PluginAgent, isWhy = false): string | null {
   switch (stateIn(plugin, agent.id)) {
     case 'cant_use':
       return texts.pluginCantUse(agent.name)
-    case 'outside_on':
-      return `${agent.name} · ${texts.pluginOutside} · ${texts.pluginOn}`
-    case 'outside_off':
-      return `${agent.name} · ${texts.pluginOutside} · ${texts.pluginOff}`
     case 'leftover':
       return `${agent.name} · ${texts.pluginOutside}`
     case 'unavailable':
@@ -287,7 +335,7 @@ const OUT_OF_DATE = new Set([
 const AGENT_CHANGED = new Set(['CANT_USE', 'OUTSIDE', 'UNAVAILABLE'])
 
 /** After the core refused a request: `say` gets what to say of it, when there is something. */
-async function takeRefusal(
+export async function takeRefusal(
   e: unknown,
   followed: PluginsFollowed,
   say: (error: ApiError) => void,
@@ -361,6 +409,64 @@ export function usePluginUpdates(context: () => PluginsContext) {
     for (const plugin of wanted) await send(plugin)
   }
   return { asking, refused, ask }
+}
+
+/** For what is kept about a plugin in one agent. */
+export const agentKey = (plugin: Plugin, agent: string) => `${keyOf(plugin)}\n${agent}`
+
+/**
+ * Tells of each new job, also one of another page, with whether it is about what has an
+ * `agentKey`: what was refused before is of no interest then.
+ */
+export function onNewJobs(
+  followed: PluginsFollowed,
+  tell: (isAbout: (key: string) => boolean) => void,
+) {
+  watch(
+    () => followed.state.jobs,
+    (jobs, before) => {
+      for (const job of jobs.filter(({ id }) => !before.some((old) => old.id === id))) {
+        const about = `${pluginKey(job.marketplace, job.plugin)}\n`
+        tell((key) => (job.agent === null ? key.startsWith(about) : key === about + job.agent))
+      }
+    },
+  )
+}
+
+export type AgentRequests = ReturnType<typeof useAgentRequests>
+
+/**
+ * One kind of request about a plugin in a single agent, and why some were refused. For all the
+ * rows together, as the updates are.
+ */
+export function useAgentRequests(context: () => PluginsContext, followed: PluginsFollowed) {
+  const asking = reactive(new Set<string>())
+  const refused = reactive(new Map<string, string>())
+  onNewJobs(followed, (isAbout) => {
+    for (const key of [...refused.keys()].filter(isAbout)) refused.delete(key)
+  })
+
+  async function ask(plugin: Plugin, agent: string, send: () => Promise<string>) {
+    const key = agentKey(plugin, agent)
+    if (asking.has(key)) return
+    asking.add(key)
+    refused.delete(key)
+    try {
+      await followed.started(await send())
+    } catch (e) {
+      await takeRefusal(e, followed, (error) => {
+        refused.set(key, failureText(error, context().machineName).text)
+      })
+    } finally {
+      asking.delete(key)
+    }
+  }
+  return {
+    ask,
+    isAsking: (plugin: Plugin, agent: string) => asking.has(agentKey(plugin, agent)),
+    refusedOf: (plugin: Plugin, agent: string) => refused.get(agentKey(plugin, agent)) ?? null,
+    forget: (plugin: Plugin, agent: string) => void refused.delete(agentKey(plugin, agent)),
+  }
 }
 
 /** For a button that waits: `aria-disabled`, as a disabled one would lose the focus. */

@@ -1,7 +1,8 @@
+import type { Locator, Page } from '@playwright/test'
 import { expect, openSettings, signIn, test } from './helpers'
 
-// The plugins dialog (PRD-53, PRD-55) on a narrow screen: that nothing in it is wider than the
-// screen, and that every control can be reached, only a real layout shows. What there is to show
+// The plugins page (PRD-53, PRD-55, PRD-63): that nothing in it is wider than the screen, that every
+// control can be reached, and that the focus shows, only a real layout and keyboard tell. What there is to show
 // is a fixed list the page is given in place of the core's (`page.route`): nothing is downloaded
 // and no agent is asked.
 
@@ -87,8 +88,15 @@ const list = {
         version: newer,
         unchecked: true,
         agents: [own('A2', { blocked: 'other_source', from: long('team') }), own('A3')],
+        others: ['A1'],
       },
     }),
+    plugin(long('stuck'), false, 'First line.', {
+      install: 'extras',
+      extras: ['agents'],
+      agents: [{ id: 'A3', state: 'outside_off', old: null, pending: null }],
+    }),
+    plugin(long('new'), false, 'First line.'),
   ],
   outside: [
     {
@@ -117,27 +125,37 @@ const list = {
   ],
 }
 
-test('everything fits a narrow screen and can be pressed', async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 800 })
+const NARROW = { width: 320, height: 640 }
+const DESKTOP = { width: 1280, height: 800 }
+
+/** The page open on `list`, on a screen of this size. */
+async function open(page: Page, size: typeof NARROW): Promise<Locator> {
+  await page.setViewportSize(DESKTOP)
   await page.route('**/api/plugins', (route) => route.fulfill({ json: list }))
   await page.route('**/api/plugins/jobs', (route) =>
     route.fulfill({ json: { jobs: list.jobs, checks: list.checks } }),
   )
   await page.route('**/api/plugins/check', (route) => route.fulfill({ status: 202 }))
   await signIn(page)
-  await page.setViewportSize({ width: 320, height: 640 })
-  await page.getByRole('button', { name: 'Open conversation list' }).click()
+  await page.setViewportSize(size)
+  if (size === NARROW) await page.getByRole('button', { name: 'Open conversation list' }).click()
   const dialog = await openSettings(page, 'plugins')
-  await expect(dialog.getByTestId('plugin')).toHaveCount(3)
+  await expect(dialog.getByTestId('plugin')).toHaveCount(5)
+  return dialog
+}
 
-  const expectToFit = async () => {
-    const widths = await dialog.getByTestId('plugin-manager').evaluate((el) => {
-      let box = el.parentElement!
-      while (getComputedStyle(box).overflowY !== 'auto') box = box.parentElement!
-      return [box, document.documentElement].map((e) => [e.scrollWidth, e.clientWidth] as const)
-    })
-    for (const [content, shown] of widths) expect(content).toBeLessThanOrEqual(shown)
-  }
+async function expectNoSideways(dialog: Locator) {
+  const widths = await dialog.getByTestId('plugin-manager').evaluate((el) => {
+    let box = el.parentElement!
+    while (getComputedStyle(box).overflowY !== 'auto') box = box.parentElement!
+    return [box, document.documentElement].map((e) => [e.scrollWidth, e.clientWidth] as const)
+  })
+  for (const [content, shown] of widths) expect(content).toBeLessThanOrEqual(shown)
+}
+
+test('everything fits a narrow screen and can be pressed', async ({ page }) => {
+  const dialog = await open(page, NARROW)
+  const expectToFit = () => expectNoSideways(dialog)
   await expectToFit()
 
   // Only the description longer than two lines is cut.
@@ -167,10 +185,13 @@ test('everything fits a narrow screen and can be pressed', async ({ page }) => {
     ...(await dialog.getByTestId('plugin-remove').all()),
     ...(await dialog.getByTestId('plugin-update').all()),
     ...(await dialog.getByTestId('plugin-settle').all()),
-    dialog.getByTestId('plugin-install'),
+    dialog.getByTestId('plugins-panel-installed').getByTestId('plugin-install'),
     ...(await switches.all()),
   ]) {
     await control.click({ trial: true })
+  }
+  for (const one of await switches.all()) {
+    expect((await one.boundingBox())!.height).toBeGreaterThanOrEqual(32)
   }
 
   await dialog.getByTestId('plugin-move').click()
@@ -179,3 +200,52 @@ test('everything fits a narrow screen and can be pressed', async ({ page }) => {
   await dialog.getByTestId('plugin-cancel-move').click({ trial: true })
   await dialog.getByTestId('plugin-confirm-move').click({ trial: true })
 })
+
+for (const size of [NARROW, DESKTOP]) {
+  test(`the keyboard reaches the tabs and the agents: ${size.width}px wide`, async ({ page }) => {
+    const dialog = await open(page, size)
+    await page.route('**/api/plugins/installed/*/agents/*', () => {
+      // Never answered: what a press shows does not wait for it.
+    })
+    await expectNoSideways(dialog)
+
+    const ring = (el: Locator) => el.evaluate((e) => getComputedStyle(e).boxShadow)
+    /** Goes on with Tab until `el` has the focus, which has to show. */
+    async function tabTo(el: Locator) {
+      const before = await ring(el)
+      for (let i = 0; i < 30; i++) {
+        await page.keyboard.press('Tab')
+        if (await el.evaluate((e) => e === document.activeElement)) break
+      }
+      await expect(el).toBeFocused()
+      await expect.poll(() => ring(el)).not.toBe(before)
+      await expect(el).toBeInViewport({ ratio: 1 })
+    }
+    const installed = dialog.getByTestId('plugins-tab-installed')
+    const others = dialog.getByTestId('plugins-tab-not-installed')
+    await dialog.getByTestId('plugin-search').focus()
+    await tabTo(installed)
+    await page.keyboard.press('ArrowRight')
+    await expect(others).toBeFocused()
+    await expect(others).toHaveAttribute('aria-selected', 'true')
+    await expect(dialog.getByTestId('plugins-panel-not-installed')).toBeVisible()
+    await expect(dialog.getByTestId('plugins-panel-installed')).toBeHidden()
+    await expectNoSideways(dialog)
+    await page.keyboard.press('ArrowLeft')
+    await expect(installed).toBeFocused()
+
+    const row = dialog.getByTestId('plugin').nth(1)
+    const [first, second] = [row.getByRole('switch').nth(0), row.getByRole('switch').nth(1)]
+    await tabTo(first)
+    const place = await second.boundingBox()
+    await page.keyboard.press('Space')
+    await expect(first).toHaveAttribute('aria-checked', 'false')
+    await expect(first).toHaveAttribute('aria-busy', 'true')
+    await expect(first).toBeFocused()
+    // The ones after it do not move.
+    expect(await second.boundingBox()).toEqual(place)
+    await page.keyboard.press('Space')
+    await expect(first).toHaveAttribute('aria-checked', 'true')
+    await expectNoSideways(dialog)
+  })
+}

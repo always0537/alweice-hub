@@ -141,6 +141,11 @@ export const has = (test: string) => dialog().find(`[data-test=${test}]`).exists
 export const textOf = (test: string) => dialog().get(`[data-test=${test}]`).text()
 export const row = (name: string) => dialog().get(`[data-test=plugin][data-name="${name}"]`)
 export const rowNames = () => dialog().findAll('[data-test=plugin]').map((r) => r.attributes('data-name'))
+/** The tabs: what is there already, and the rest. */
+export type Side = 'installed' | 'not-installed'
+export const tabOf = (side: Side) => dialog().get<HTMLElement>(`[data-test=plugins-tab-${side}]`)
+export const panelOf = (side: Side) => dialog().get(`[data-test=plugins-panel-${side}]`)
+export const goTo = (side: Side) => press(`plugins-tab-${side}`)
 export const inRow = (name: string, test: string) =>
   row(name)
     .findAll(`[data-test=${test}]`)
@@ -163,10 +168,26 @@ export const inside = async (name: string, test: string) => {
   await row(name).get(`[data-test=${test}]`).trigger('click')
   await settle()
 }
-export const agentIn = (name: string, id: string) =>
+/** An agent in the line of them. */
+export const chipOf = (name: string, id: string) =>
   row(name).get(`[data-test=plugin-agent][data-id=${id}]`)
 export const switchOf = (name: string, id: string) =>
-  agentIn(name, id).get<HTMLButtonElement>('[role=switch]')
+  chipOf(name, id).get<HTMLButtonElement>('[role=switch]')
+export const chipsIn = (name: string) =>
+  row(name)
+    .findAll('[data-test=plugin-agent]')
+    .map((chip) => chip.text())
+/** What is said of an agent under the line; empty when there is nothing. */
+export const notesOf = (name: string, id: string) =>
+  row(name).findAll(`[data-test=plugin-agent-notes][data-id=${id}] [data-test]`)
+export const noteOf = (name: string, id: string, test: string) =>
+  row(name).find<HTMLElement>(
+    `[data-test=plugin-agent-notes][data-id=${id}] [data-test=${test}]`,
+  )
+/** Has the focus after what had it in the notes is gone. */
+export const agentsIn = (name: string) => row(name).get('[data-test=plugin-agents]').element
+export const isOff = (one: { attributes: (name: string) => string | undefined }) =>
+  one.attributes('aria-disabled') === 'true'
 export const switchesIn = (name: string) => row(name).findAll('[role=switch]')
 export const two = [agent('A1'), agent('A2')]
 export const states = (a: Plugin['agents'][0]['state'], b: Plugin['agents'][0]['state']) => [

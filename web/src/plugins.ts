@@ -101,6 +101,8 @@ export interface PluginMove {
   /** Nobody has looked into the plugin yet. */
   unchecked: boolean
   agents: OwnCopy[]
+  /** The ids of the agents without a copy that get it too, turned on; an older Hub does not say. */
+  others?: string[]
 }
 
 /** An older Hub does not say `update`, `updateError` and `move`. */
@@ -161,6 +163,8 @@ export interface PluginJob {
   error: { code: string; message: string } | null
   failures: { agent: string; message: string }[]
 }
+
+export const isTurn = ({ kind }: PluginJob) => kind === 'turn_on' || kind === 'turn_off'
 
 /** A marketplace that is being checked for newer plugins, or could not be. */
 export interface MarketplaceCheck {
@@ -280,6 +284,10 @@ export interface PluginsRead {
   list: PluginList | null
   /** Newer than `list.jobs`. */
   jobs: PluginJob[]
+  /** The ids of those that worked, kept in `jobs` until what they changed is read. */
+  ended: string[]
+  /** Which reading of everything `list` is from: they are numbered as they begin. */
+  shown: number
   /** Newer than `list.checks`. */
   checks: MarketplaceCheck[]
   /** Why there is no list. */
@@ -295,17 +303,19 @@ export function followPlugins(m: MachineId) {
   const state = reactive<PluginsRead>({
     list: null,
     jobs: [],
+    ended: [],
+    shown: 0,
     checks: [],
     error: null,
     outdated: false,
   })
   let wanted: 'jobs' | 'all' | null = null
+  /** Reads the jobs before everything, which takes longer. */
+  let jobsFirst = false
   let reading: Promise<void> | null = null
   let stopped = false
   /** How many readings of everything have begun. */
   let wholes = 0
-  /** Jobs that ended, still in `state.jobs` until what they changed is read. */
-  let ended = new Set<string>()
 
   /** Resolves once a reading that began after this call is in `state`. */
   function read(what: 'jobs' | 'all'): Promise<void> {
@@ -319,18 +329,22 @@ export function followPlugins(m: MachineId) {
     while (wanted !== null && !stopped) {
       const what = wanted
       wanted = null
-      if (what === 'all') await readAll()
-      else await readJobs()
+      if (what === 'jobs' || jobsFirst) {
+        jobsFirst = false
+        await readJobs()
+        if (what === 'all') wanted = 'all'
+      } else await readAll()
     }
     reading = null
   }
 
   async function readAll() {
-    wholes++
+    const number = ++wholes
     try {
       const list = await listPlugins(m)
       if (stopped) return
       state.list = list
+      state.shown = number
       state.checks = list.checks ?? []
       state.error = null
       state.outdated = false
@@ -342,7 +356,7 @@ export function followPlugins(m: MachineId) {
       state.jobs = list.jobs
     } catch (e) {
       if (stopped) return
-      state.jobs = state.jobs.filter((job) => !ended.has(job.id))
+      state.jobs = state.jobs.filter((job) => !state.ended.includes(job.id))
       // Whether the rest still go on is not known either. This comes to an end: a job found to
       // have ended is let go of above when everything fails to be read once more, and what the
       // checks do is read with the jobs.
@@ -355,7 +369,7 @@ export function followPlugins(m: MachineId) {
         state.error = e instanceof ApiError ? e.message : texts.unreachable
       }
     }
-    ended = new Set()
+    state.ended = []
   }
 
   async function readJobs() {
@@ -368,7 +382,7 @@ export function followPlugins(m: MachineId) {
     if (stopped) return
     state.checks = progress.checks ?? []
     keepEnded(progress.jobs)
-    if (ended.size > 0) wanted = 'all'
+    if (state.ended.length > 0) wanted = 'all'
   }
 
   /**
@@ -379,7 +393,7 @@ export function followPlugins(m: MachineId) {
     const gone = state.jobs.filter(
       (old) => old.state !== 'failed' && !jobs.some((job) => job.id === old.id),
     )
-    ended = new Set(gone.map((job) => job.id))
+    state.ended = gone.map((job) => job.id)
     state.jobs = [...jobs, ...gone]
   }
 
@@ -400,7 +414,10 @@ export function followPlugins(m: MachineId) {
   const stops = [
     onAgentEvent((e) => {
       if (e.type !== 'plugins.changed' || e.machine !== m) return
-      void read(e.data?.done === true ? 'all' : 'jobs')
+      const isDone = e.data?.done === true
+      // A switch only waits to hear that its job is over: it shows already what that did.
+      if (isDone) jobsFirst = state.jobs.some((job) => isTurn(job) && job.state !== 'failed')
+      void read(isDone ? 'all' : 'jobs')
     }),
     onResync(() => {
       if (m === 'local') void read('all')
@@ -415,5 +432,6 @@ export function followPlugins(m: MachineId) {
   }
 
   void read('all')
-  return { state, read, started, retry, stop }
+  /** `nextReading`: the number of the next reading of everything to begin. */
+  return { state, read, started, retry, stop, nextReading: () => wholes + 1 }
 }
