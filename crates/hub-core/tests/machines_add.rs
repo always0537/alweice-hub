@@ -1342,6 +1342,10 @@ fn a_hub_that_is_no_official_release_is_added_offline() {
     r.c.restart();
     assert!(connected(&r));
 
+    // Another account's program on the same port at another address is not the hub.
+    let port = r.sshd.hub_status(Account::Key)["port"].as_u64().unwrap();
+    let other = format!("/usr/sbin/sshd -o ListenAddress=$(hostname -i | cut -d' ' -f1):{port}");
+    sh_ok(&r.sshd, Account::Root, &other);
     r.c.updater
         .set_release(self_update::Release::Hashes(vec![exe]));
     r.disconnect(&id, Reason::Disconnected);

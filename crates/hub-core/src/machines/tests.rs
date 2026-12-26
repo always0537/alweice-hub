@@ -2525,3 +2525,28 @@ async fn a_program_replaced_while_connected_is_held_once_its_core_restarts() {
         (MachineState::Offline, Some(Reason::Unofficial), Some(OTHER))
     );
 }
+
+#[tokio::test]
+async fn a_check_that_fails_after_a_restart_is_told() {
+    let mut h = harness_with_release(vec![row("m1", 1)], official());
+    connect_finding(&mut h, OURS).await;
+    h.machines.reread_after_restart(&"m1".to_string());
+    h.after_forward(
+        &status_json(Some("hub-m1"), json!(true), false),
+        "tok-2",
+        API_VERSION,
+    )
+    .await;
+    h.answer_exec("7800", Err(SshError::Timeout)).await;
+    let machines = h.machines.clone();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while machines.list()[0].warnings.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a warning");
+    let view = h.view("m1");
+    assert_eq!(view.state, MachineState::Connected);
+    assert_eq!(view.warnings, [json!({"kind": "unchecked"})]);
+}

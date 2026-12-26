@@ -277,6 +277,7 @@ fn only_a_refused_sign_in_or_a_changed_host_key_is_not_connected_again() {
     for (reason, why) in [
         (Some(Reason::AuthFailed), Why::OfflineUntilConnected),
         (Some(Reason::HostKeyChanged), Why::OfflineUntilConnected),
+        (Some(Reason::Unofficial), Why::OfflineUntilConnected),
         (Some(Reason::Disconnected), Why::Offline),
         (Some(Reason::Unreachable), Why::Offline),
         (Some(Reason::Timeout), Why::Offline),

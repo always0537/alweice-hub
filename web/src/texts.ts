@@ -124,7 +124,7 @@ export const texts = {
       case 'unofficial':
         return "Alweice Hub on this machine isn't an official release. You chose to connect anyway."
       case 'unchecked':
-        return "Couldn't check that Alweice Hub on this machine is an official release: the release site can't be reached."
+        return "Couldn't check whether Alweice Hub on this machine is an official release. Reconnect to try again."
       default:
         return null
     }

@@ -76,7 +76,9 @@ impl From<Why> for LinkError {
 /// The [`Why`] of a machine offline for `reason`.
 fn offline_for(reason: Option<Reason>) -> Why {
     match reason {
-        Some(Reason::AuthFailed | Reason::HostKeyChanged) => Why::OfflineUntilConnected,
+        Some(Reason::AuthFailed | Reason::HostKeyChanged | Reason::Unofficial) => {
+            Why::OfflineUntilConnected
+        }
         _ => Why::Offline,
     }
 }
