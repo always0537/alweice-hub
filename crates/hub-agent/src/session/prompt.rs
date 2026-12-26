@@ -164,7 +164,7 @@ fn is_only_pictures(mut rest: &str) -> bool {
 }
 
 /// `text` without the mark at its end that says it was cut, and the white space before that.
-fn without_cut_mark(text: &str) -> &str {
+pub(super) fn without_cut_mark(text: &str) -> &str {
     text.strip_suffix('…')
         .or_else(|| text.strip_suffix("..."))
         .unwrap_or(text)

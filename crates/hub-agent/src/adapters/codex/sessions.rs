@@ -10,7 +10,7 @@ use super::server::ShortLived;
 use super::{history, live, rename};
 use crate::session::{
     AgentCtx, DriverError, ExistingSession, Item, LiveSession, Renamed, SessionDriver, StartSpec,
-    Transcript, title_without_pictures, valid_session_id,
+    Transcript, title_as_written, valid_session_id,
 };
 
 /// The sources of the conversations listed: everything but subagents' (`subAgent…`), which
@@ -59,7 +59,7 @@ async fn list_threads(codex: &mut ShortLived, cwd: &str) -> Result<Vec<Value>, D
 
 /// A conversation's title and whether the user gave it: Codex never names a conversation
 /// itself, so a `name` is the user's (typed in a terminal or given in the Hub); without one, the
-/// `preview` (its first message, without the lines of its pictures). `None` when it has neither.
+/// `preview` (its first message, [`title_as_written`]). `None` when it has neither.
 fn title_of(thread: &Value) -> Option<(String, bool)> {
     let text = |key: &str| {
         thread
@@ -70,7 +70,7 @@ fn title_of(thread: &Value) -> Option<(String, bool)> {
     };
     text("name")
         .map(|name| (name, true))
-        .or_else(|| text("preview").map(|preview| (title_without_pictures(&preview), false)))
+        .or_else(|| text("preview").map(|preview| (title_as_written(&preview), false)))
 }
 
 /// A conversation's last change in unix seconds; `None` when it is not an integer.

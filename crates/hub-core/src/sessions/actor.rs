@@ -1396,7 +1396,7 @@ impl Actor {
         self.publish("session.user_message", data);
         self.sessions.sent(&self.id).await;
         self.folder
-            .push_prompt(&queued.text, queued.pictures.clone(), true, mid_turn);
+            .push_prompt(&queued.text, queued.pictures.clone(), None, true, mid_turn);
     }
 
     /// Drops a prompt or command the agent will not get: `session.prompt_dropped`, and for a
@@ -1409,7 +1409,7 @@ impl Actor {
         self.publish("session.prompt_dropped", data);
         if queued.command.is_none() {
             self.folder
-                .push_prompt(&queued.text, queued.pictures, false, false);
+                .push_prompt(&queued.text, queued.pictures, None, false, false);
         }
     }
 

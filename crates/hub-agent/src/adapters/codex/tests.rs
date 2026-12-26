@@ -25,6 +25,7 @@ pub(super) fn saved_conversation() -> (Value, Vec<Item>) {
         sent: true,
         mid_turn: false,
         pictures: Vec::new(),
+        mail: None,
     };
     let assistant = |id: &str, text: &str| Item::Assistant {
         text: text.to_string(),

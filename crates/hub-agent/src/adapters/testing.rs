@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::session::{Picture, PluginSwitches, Prompt, with_pictures};
+use crate::session::{Item, Mail, MailFrom, Picture, PluginSwitches, Prompt, with_pictures};
 
 /// Waits for every pid to be gone. The fakes sleep for 60 seconds or wait for stdin, so one
 /// gone within 10 was ended.
@@ -89,4 +89,51 @@ pub fn with_two_pictures(typed: &str) -> Prompt {
         text: with_pictures(typed, &[picture_path("01"), picture_path("02")]),
         pictures: vec![picture("image/png", "AAAA"), picture("image/jpeg", "BBBB")],
     }
+}
+
+/// Of each user item: its text, whether it was read in a turn, and the title of the session that
+/// sent it.
+pub fn user_items(items: &[Item]) -> Vec<(&str, bool, Option<&str>)> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Item::User {
+                text,
+                mid_turn,
+                mail,
+                ..
+            } => {
+                if let Some(mail) = mail {
+                    assert_eq!(mail.text, *text);
+                    assert_eq!(mail.from.session, "01MB0000000000000000000000");
+                    assert_eq!(mail.from.agent, "Codex");
+                    assert_eq!(mail.from.machine, "OFFICE-PC");
+                }
+                let from = mail.as_ref().map(|mail| mail.from.title.as_str());
+                Some((text.as_str(), *mid_turn, from))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The recorded mail to an idle agent: its sender's title and its text.
+pub const IDLE_MAIL: (&str, &str) = (
+    "修 \"登入\"\n第二行",
+    "測試跑完了嗎？\n\n  第二段 \"引號\" <b>x</b>\n- a\n- b\n(No tools are needed: just reply OK.)",
+);
+/// The recorded mail to a busy agent, and what the user sent right after it.
+pub const BUSY_MAIL: (&str, &str) = ("修登入", "忙碌時的信\n\n第二段，請在回答裡寫 APPLE。");
+pub const AFTER_BUSY_MAIL: &str = "Also include the word BANANA.\nThis is the user's second line.";
+
+/// A mail as an agent is given it.
+pub fn mail_prompt(text: &str) -> String {
+    let from = MailFrom {
+        session: "01MB0000000000000000000000".to_string(),
+        title: "修登入".to_string(),
+        agent: "Codex".to_string(),
+        machine: "OFFICE-PC".to_string(),
+    };
+    let text = text.to_string();
+    Mail { from, text }.to_prompt()
 }
