@@ -812,9 +812,40 @@ fn a_switch_that_fails() {
     );
     assert_eq!(failed["agent"], ids[1].as_str());
     assert_eq!(states(&list(&c, &cookie), "jira"), ["on", "on"]);
-    // Something new with the plugin, also in another agent: the failure is old then.
-    let again = started(&switch(&c, &cookie, "jira", &ids[0], false));
+    // A switch in another agent leaves it, one in the same agent makes it old.
+    let other = started(&switch(&c, &cookie, "jira", &ids[0], false));
+    assert_eq!(ended(&c, &cookie, &other), None);
+    assert_eq!(jobs(&c, &cookie), [failed]);
+    fake.mend("codex", "turn_off");
+    let held = fake.hold("codex", "turn_off");
+    let again = started(&switch(&c, &cookie, "jira", &ids[1], false));
+    let shown = jobs(&c, &cookie);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0]["id"], again.as_str());
+    held.add_permits(1);
     assert_eq!(ended(&c, &cookie, &again), None);
+}
+
+#[test]
+fn a_switch_makes_only_its_agents_failure_old() {
+    let (c, cookie, fake, ids) = core_with_agents(&["claude", "codex"]);
+    let market = add_jira(&c, &cookie, "qa");
+    for kind in ["claude", "codex"] {
+        fake.fail_times(kind, "turn_on", "it said no", 1);
+    }
+    let id = started(&install(&c, &cookie, &market, "jira"));
+    let failed = ended(&c, &cookie, &id).unwrap();
+    assert_eq!(failed["error"]["message"], "Couldn't change A, B");
+    let switch_on = |agent: usize| {
+        let id = started(&switch(&c, &cookie, "jira", &ids[agent], true));
+        assert_eq!(ended(&c, &cookie, &id), None);
+    };
+    switch_on(0);
+    let left = job(&c, &cookie, &id).unwrap();
+    assert_eq!(left["error"]["message"], "Couldn't change B");
+    let why = json!([{ "agent": ids[1], "message": "it said no" }]);
+    assert_eq!(left["failures"], why);
+    switch_on(1);
     assert!(jobs(&c, &cookie).is_empty());
 }
 

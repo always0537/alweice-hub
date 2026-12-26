@@ -398,6 +398,29 @@ impl Job {
         })
     }
 
+    /// Drops why it failed in the agent with the id `agent`; whether nothing else is left of it.
+    fn forget_failure_in(&mut self, agent: &str) -> bool {
+        let State::Failed { why, .. } = &mut self.state else {
+            return false;
+        };
+        if self.task.agent() == Some(agent) {
+            return true;
+        }
+        let mut rest = why.failures.clone();
+        rest.retain(|failure| failure.agent != agent);
+        if rest.len() == why.failures.len() {
+            return false;
+        }
+        // Its message names the agents.
+        match Failure::in_agents(rest) {
+            Ok(()) => true,
+            Err(left) => {
+                *why = left;
+                false
+            }
+        }
+    }
+
     fn is_over(&self) -> bool {
         matches!(self.state, State::Failed { .. })
     }
@@ -463,8 +486,14 @@ impl Held {
         unfinished.map(|job| job.task.clone()).collect()
     }
 
-    /// Drops what failed before `task`, which is about the same or about the same plugin.
+    /// Drops what failed before `task`, which is about the same or about the same plugin. A switch
+    /// is about one agent: why others failed stays, as they can be pressed one right after another.
     fn forget_failures(&mut self, task: &Task) {
+        if let Task::Switch { agent, .. } = task {
+            self.jobs
+                .retain_mut(|job| !job.task.has_plugin_of(task) || !job.forget_failure_in(agent));
+            return;
+        }
         self.jobs.retain(|job| {
             !(job.is_over() && (job.task.has_target_of(task) || job.task.has_plugin_of(task)))
         });
