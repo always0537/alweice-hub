@@ -80,6 +80,10 @@ impl Updater for Fake {
         *self.clears.lock().unwrap() += 1;
         self.calls.lock().unwrap().push("clear");
     }
+
+    fn release(&self, _: &str) -> Release {
+        Release::Off
+    }
 }
 
 fn done() -> UpdateResult {

@@ -19,7 +19,7 @@ export type UiDialog =
 /** Where the machines dialog opens (PRD-33): at a machine's fix, or at adding one. */
 export interface MachinesOpts {
   machine?: MachineId
-  action?: 'password' | 'redeploy' | 'accept_host_key' | 'add'
+  action?: 'password' | 'redeploy' | 'accept_host_key' | 'trust_build' | 'add'
 }
 
 export const ui = reactive({

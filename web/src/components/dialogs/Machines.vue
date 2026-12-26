@@ -20,6 +20,7 @@ import {
   connectMachine,
   probeHostKey,
   redeployMachine,
+  trustBuild,
   removeMachine,
   renameMachine,
   type HostKeyProbe,
@@ -80,7 +81,7 @@ function sayFailed(id: string, e: unknown) {
 }
 
 // What a row has open below it.
-type Panel = { id: string; kind: 'remove' | 'password' | 'hostKey' }
+type Panel = { id: string; kind: 'remove' | 'password' | 'hostKey' | 'trust' }
 const panel = ref<Panel | null>(null)
 const isOpen = (id: string, kind: Panel['kind']) =>
   panel.value?.id === id && panel.value.kind === kind
@@ -252,6 +253,28 @@ async function confirmHostKey(m: MachineView) {
   }
 }
 
+// A program that is no official release: connect to that very one only when asked (PRD-59).
+const trust = reactive({ busy: false, build: '', error: '' })
+
+function askTrust(m: MachineView) {
+  openPanel(m.id, 'trust')
+  Object.assign(trust, { busy: false, build: m.heldBuild ?? '', error: '' })
+}
+
+async function confirmTrust(m: MachineView) {
+  if (trust.busy) return
+  trust.busy = true
+  trust.error = ''
+  try {
+    await trustBuild(m.id, trust.build)
+    if (isOpen(m.id, 'trust')) closePanel()
+  } catch (e) {
+    if (isOpen(m.id, 'trust')) trust.error = failure(e) ?? ''
+  } finally {
+    trust.busy = false
+  }
+}
+
 // Installing the Hub again: the job's progress under the row until it is done.
 const redeploys = reactive<Record<string, string>>({})
 
@@ -378,6 +401,7 @@ watch(
     if (opts?.action === 'password') await startPassword(m)
     else if (opts?.action === 'redeploy') await redeploy(m)
     else if (opts?.action === 'accept_host_key') await checkHostKey(m)
+    else if (opts?.action === 'trust_build') askTrust(m)
   },
   { immediate: true },
 )
@@ -535,12 +559,12 @@ const input =
             </p>
           </div>
           <p
-            v-for="(w, i) in m.warnings"
+            v-for="(text, i) in m.warnings.map(texts.machineWarning).filter((t) => t !== null)"
             :key="i"
             class="text-xs text-fg-2"
             data-test="machine-warning"
           >
-            {{ texts.machineWarning(w) }}
+            {{ text }}
           </p>
           <p v-if="errors[m.id]" class="text-xs text-error" role="alert" data-test="machine-error">
             {{ errors[m.id] }}
@@ -602,6 +626,14 @@ const input =
               @click="checkHostKey(m)"
             >
               {{ texts.checkHostKey }}
+            </Btn>
+            <Btn
+              v-if="m.actions.includes('trust_build')"
+              size="sm"
+              data-test="machine-trust"
+              @click="askTrust(m)"
+            >
+              {{ texts.trustBuild }}
             </Btn>
             <Btn
               size="sm"
@@ -722,6 +754,24 @@ const input =
                 @click="confirmHostKey(m)"
               >
                 {{ texts.acceptHostKey }}
+              </Btn>
+            </div>
+          </div>
+          <div
+            v-if="isOpen(m.id, 'trust')"
+            class="flex flex-col gap-2 rounded-lg border border-error-border bg-error-tint px-3 py-2.5"
+            data-test="machine-trust-panel"
+          >
+            <p class="text-[13px]" data-test="machine-trust-warning">{{ texts.trustBuildWarning }}</p>
+            <p v-if="trust.error" class="text-xs text-error" role="alert" data-test="machine-trust-error">
+              {{ trust.error }}
+            </p>
+            <div class="flex justify-end gap-2">
+              <Btn size="sm" variant="quiet" data-test="machine-trust-cancel" @click="closePanel">
+                {{ texts.cancel }}
+              </Btn>
+              <Btn size="sm" :disabled="trust.busy" data-test="machine-trust-accept" @click="confirmTrust(m)">
+                {{ texts.trustBuild }}
               </Btn>
             </div>
           </div>

@@ -26,6 +26,7 @@ fn view(id: &str, os: &str) -> MachineView {
         remote_version: Some("1.0.0".to_string()),
         remote_api: Some(crate::API_VERSION),
         features: crate::hub::FEATURES.iter().map(|f| f.to_string()).collect(),
+        held_build: None,
     }
 }
 

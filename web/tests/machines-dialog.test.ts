@@ -165,6 +165,7 @@ describe('machines dialog texts (PRD-33)', () => {
       start_failed: "Alweice Hub didn't start",
       ssh_missing: 'No ssh on this computer',
       disconnected: 'Disconnected',
+      unofficial: "Alweice Hub on it isn't an official release",
     })
   })
 })
@@ -283,6 +284,43 @@ describe('managing a machine (PRD-33)', () => {
     expect(btn().attributes('disabled')).toBeDefined()
     await send('machine.state', stateEvent('a', { state: 'connected' }))
     expect(btn().attributes('disabled')).toBeUndefined()
+  })
+
+  it('connects to a program that is no official release only after a warning (PRD-59)', async () => {
+    const held = { ...offline('unofficial', ['trust_build']), heldBuild: 'ab12' }
+    await openMachines([machine('a', held)])
+    expect(row('a').get('[data-test=machine-reason]').text()).toBe(
+      "Alweice Hub on it isn't an official release",
+    )
+    const get = (name: string) => row('a').get(`[data-test=machine-trust${name}]`)
+    await get('').trigger('click')
+    expect(get('-warning').text()).toContain('someone may have replaced it')
+    await get('-cancel').trigger('click')
+    expect(row('a').find('[data-test=machine-trust-panel]').exists()).toBe(false)
+    expect(callsTo('/api/machines/a')).toEqual([])
+
+    answer('POST /api/machines/a/trust-build', error(409, 'BUILD_CHANGED', 'It changed.'))
+    await get('').trigger('click')
+    await get('-accept').trigger('click')
+    await settle()
+    expect(get('-error').text()).toBe('It changed.')
+    answer('POST /api/machines/a/trust-build', { status: 202, body: {} })
+    await get('-accept').trigger('click')
+    await settle()
+    expect(callsTo('/api/machines/a')).toEqual([
+      'POST /api/machines/a/trust-build {"build":"ab12"}',
+      'POST /api/machines/a/trust-build {"build":"ab12"}',
+    ])
+    expect(row('a').find('[data-test=machine-trust-panel]').exists()).toBe(false)
+
+    await send(
+      'machine.state',
+      stateEvent('a', { state: 'connected', warnings: [{ kind: 'unofficial' }, { kind: 'newer' as 'linger' }] }),
+    )
+    const warnings = row('a').findAll('[data-test=machine-warning]')
+    expect(warnings.map((w) => w.text())).toEqual([
+      "Alweice Hub on this machine isn't an official release. You chose to connect anyway.",
+    ])
   })
 
   it('takes the password again after a failed sign-in (V7)', async () => {

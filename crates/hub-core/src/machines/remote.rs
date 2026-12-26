@@ -156,6 +156,25 @@ impl RemoteKind {
         }
     }
 
+    /// Prints the SHA-256 of the program that listens on `port` there, a line per listener
+    /// (PRD-59). It looks for the process itself instead of asking the hub, which may be the one
+    /// that was replaced, and at the program that runs, not the file where it was installed.
+    ///
+    /// Linux: `/proc/<pid>/exe` is the running program even when its file was replaced since.
+    /// Windows knows only the path it was started from; a program that runs cannot be opened for
+    /// writing, so a file that can be is another one put there since.
+    pub(crate) fn running_build(self, port: u16) -> RemoteCmd {
+        match self {
+            RemoteKind::Linux => RemoteCmd::sh(
+                r#"h=$(printf ":%04X" {port}); for i in $(awk -v h="$h" '$4 == "0A" && substr($2, length($2) - 4) == h { print $10 }' /proc/net/tcp); do p=$(ls -l /proc/[0-9]*/fd 2>/dev/null | awk -v s="socket:[$i]" '/^\/proc\// { split($0, a, "/"); p = a[3] } $NF == s { print p; exit }'); if [ -n "$p" ]; then s=$(sha256sum "/proc/$p/exe") && echo "${s%% *}" || echo unknown; else echo unknown; fi; done; exit 0"#,
+            ),
+            RemoteKind::Windows => RemoteCmd::powershell(
+                r#"$ids = @(netstat -ano -p TCP | ForEach-Object { $f = -split $_; if ($f.Count -eq 5 -and $f[2] -eq '0.0.0.0:0' -and ($f[1] -eq '127.0.0.1:{port}' -or $f[1] -eq '0.0.0.0:{port}')) { $f[4] } } | Select-Object -Unique); foreach ($i in $ids) { try { $path = (Get-Process -Id $i -ErrorAction Stop).Path; $runs = $false; try { [IO.File]::Open($path, 'Open', 'ReadWrite', 'ReadWrite, Delete').Dispose() } catch { $runs = $true }; if (-not $runs) { 'unknown'; continue }; $s = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete'); try { ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($s)) -replace '-').ToLower() } finally { $s.Dispose() } } catch { 'unknown' } }; exit 0"#,
+            ),
+        }
+        .port("port", port)
+    }
+
     /// Prints the remote hub's update result file (PRD-35), for when its core does not answer.
     /// No file is a failure (sh) or nothing printed (PowerShell).
     pub(crate) fn update_result(self) -> RemoteCmd {

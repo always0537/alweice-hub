@@ -290,7 +290,7 @@ fn db_rows(c: &TestCore) -> i64 {
 }
 
 /// The writes of the machine routes besides renaming, with a body each takes.
-fn other_writes(id: &str) -> [(&'static str, String, &'static str); 4] {
+fn other_writes(id: &str) -> [(&'static str, String, &'static str); 5] {
     [
         ("DELETE", format!("/api/machines/{id}"), "{}"),
         ("POST", format!("/api/machines/{id}/connect"), "{}"),
@@ -299,6 +299,11 @@ fn other_writes(id: &str) -> [(&'static str, String, &'static str); 4] {
             "POST",
             format!("/api/machines/{id}/host-key"),
             r#"{"probe":"01JF0000000000000000000000"}"#,
+        ),
+        (
+            "POST",
+            format!("/api/machines/{id}/trust-build"),
+            r#"{"build":"unknown"}"#,
         ),
     ]
 }
@@ -885,4 +890,15 @@ fn a_connected_machine_lists_the_features_of_its_core() {
             "plugin-updates"
         ])
     );
+}
+
+#[test]
+fn only_the_program_that_is_held_can_be_chosen() {
+    let c = core_with_machine();
+    let cookie = sign_in(&c);
+    let path = "/api/machines/m/trust-build";
+    let r = browser(&c, &cookie, "POST", path, Some(r#"{"build":"unknown"}"#));
+    assert_eq!((r.status, r.code()), (409, "BUILD_CHANGED".into()));
+    let r = browser(&c, &cookie, "POST", path, Some("{}"));
+    assert_eq!((r.status, r.code()), (400, "BAD_REQUEST".into()));
 }

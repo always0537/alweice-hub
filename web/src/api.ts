@@ -1256,7 +1256,7 @@ export type MachineState = 'connected' | 'connecting' | 'offline'
 
 /** Something about a machine its user may want to fix (`user`: whose account it concerns). */
 export interface MachineWarning {
-  kind: 'linger' | 'session_bound'
+  kind: 'linger' | 'session_bound' | 'unofficial' | 'unchecked'
   user?: string
 }
 
@@ -1280,6 +1280,8 @@ export interface MachineView {
   /** What its Hub can do beyond its API version (`files`: PRD-37; `files-manage`: PRD-38);
    *  missing from a core older than that list. */
   features?: string[]
+  /** The program found there while `reason` is `unofficial`, for `trustBuild` (PRD-59). */
+  heldBuild?: string
 }
 
 export interface HubInfo {
@@ -1417,6 +1419,11 @@ export async function probeHostKey(id: string): Promise<HostKeyProbe> {
 /** Trusts the host key `probe` read from now on. */
 export async function acceptHostKey(id: string, probe: string): Promise<void> {
   await request('POST', machineAt(id, '/host-key'), { probe })
+}
+
+/** Connects to the machine though its program `build` is no official release, from now on. */
+export async function trustBuild(id: string, build: string): Promise<void> {
+  await request('POST', machineAt(id, '/trust-build'), { build })
 }
 
 /** What the core found at an SSH target, for adding it as a machine. */

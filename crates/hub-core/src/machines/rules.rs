@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use super::Reason;
 use crate::API_VERSION;
+use crate::self_update::Release;
 
 /// The fields of the remote `status --json` the connection uses. Fields an older remote does
 /// not print read as "not known": no `hubId`, not bound to the session, linger unknown.
@@ -56,6 +57,51 @@ pub(crate) fn warnings(linger: Option<bool>, bound_to_session: bool, user: &str)
     out
 }
 
+/// The build of a program that could not be read.
+pub(crate) const UNKNOWN_BUILD: &str = "unknown";
+
+/// The one program [`super::RemoteKind::running_build`] found on the port, or [`UNKNOWN_BUILD`]:
+/// nothing found, several different ones, or anything but a SHA-256.
+pub(crate) fn build_of(stdout: &str) -> String {
+    let mut found: Vec<&str> = stdout.split_whitespace().collect();
+    found.dedup();
+    match found.as_slice() {
+        [hash]
+            if hash.len() == 64
+                && hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+        {
+            hash.to_string()
+        }
+        _ => UNKNOWN_BUILD.to_string(),
+    }
+}
+
+/// How the program a remote hub runs stands to its official release (PRD-59).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Build {
+    Official,
+    /// Not official, but the one the user chose to connect to.
+    Trusted,
+    /// The release could not be asked.
+    Unchecked,
+    Unofficial,
+}
+
+/// What `build` is, given what is known of the release the remote says it is; `trusted` is the
+/// machine's `trusted_build`.
+pub(crate) fn judge(build: &str, release: &Release, trusted: Option<&str>) -> Build {
+    match release {
+        Release::Off => Build::Official,
+        Release::Hashes(hashes) if hashes.iter().any(|h| h == build) => Build::Official,
+        _ if trusted == Some(build) => Build::Trusted,
+        // What runs there cannot be read: not a matter of the network.
+        Release::Unavailable(_) if build != UNKNOWN_BUILD => Build::Unchecked,
+        _ => Build::Unofficial,
+    }
+}
+
 /// Whether the remote ran a command that is not there: the remote hub's executable is gone.
 /// sh says 127; PowerShell names the exception.
 fn command_not_found(e: &SshError) -> bool {
@@ -100,6 +146,7 @@ pub(crate) fn actions(reason: Option<Reason>) -> Vec<String> {
         Some(Reason::AuthFailed) => "password",
         Some(Reason::HostKeyChanged) => "accept_host_key",
         Some(Reason::HubMissing) => "redeploy",
+        Some(Reason::Unofficial) => "trust_build",
         _ => return Vec::new(),
     };
     vec![action.to_string()]

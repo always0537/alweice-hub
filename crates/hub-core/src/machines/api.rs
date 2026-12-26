@@ -37,6 +37,7 @@ pub const MACHINE_PATH: &str = "/api/machines/{id}";
 pub const CONNECT_PATH: &str = "/api/machines/{id}/connect";
 pub const HOST_KEY_PROBE_PATH: &str = "/api/machines/{id}/host-key/probe";
 pub const HOST_KEY_PATH: &str = "/api/machines/{id}/host-key";
+pub const TRUST_BUILD_PATH: &str = "/api/machines/{id}/trust-build";
 
 /// A machine name is 1 to this many characters (Unicode scalar values), without the spaces
 /// around it.
@@ -49,6 +50,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(CONNECT_PATH, post(connect))
         .route(HOST_KEY_PROBE_PATH, post(check_host_key))
         .route(HOST_KEY_PATH, post(accept_host_key))
+        .route(TRUST_BUILD_PATH, post(trust_build))
         .merge(super::add::routes())
 }
 
@@ -336,4 +338,48 @@ async fn accept_host_key(
     let machines = state.machines.clone();
     tokio::spawn(async move { machines.connect(&id).await });
     Json(json!({})).into_response()
+}
+
+/// `POST /api/machines/{id}/trust-build` with `{"build": "..."}`: the program that keeps the
+/// machine offline as `unofficial` (its `heldBuild`) is the user's choice from now on, and the
+/// machine connects in the background. Another program there is held again. `409 BUILD_CHANGED`
+/// when that is no longer the one held.
+async fn trust_build(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    Path(id): Path<MachineId>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Err(resp) = browser_sign_in(auth) {
+        return resp;
+    }
+    let build = match object(body).and_then(|b| string_field(&b, "build").map(str::to_string)) {
+        Ok(build) => build,
+        Err(e) => return e.into_response(),
+    };
+    let Some(view) = state.machines.get(&id) else {
+        return ApiError::machine_not_found().into_response();
+    };
+    if view.held_build.as_deref() != Some(build.as_str()) {
+        return ApiError::build_changed().into_response();
+    }
+    let (row_id, stored) = (id.clone(), build.clone());
+    let written = state
+        .db
+        .call(move |c| {
+            c.execute(
+                "UPDATE machines SET trusted_build = ?1 WHERE id = ?2",
+                params![stored, row_id],
+            )
+        })
+        .await;
+    match written {
+        Ok(0) => return ApiError::machine_not_found().into_response(),
+        Ok(_) => {}
+        Err(e) => return state.internal("store a machine's build", e).into_response(),
+    }
+    state.machines.set_trusted_build(&id, &build);
+    let machines = state.machines.clone();
+    tokio::spawn(async move { machines.connect(&id).await });
+    (StatusCode::ACCEPTED, Json(json!({}))).into_response()
 }
