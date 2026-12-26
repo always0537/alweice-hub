@@ -398,7 +398,7 @@ pub(crate) async fn send_once(
     to: &Target,
     req: axum::http::Request<Body>,
 ) -> Result<Response, NotSent> {
-    match exchange(machines.http(), to, req).await? {
+    match exchange(machines.http(), req).await? {
         Tried::Answer(resp) => Ok(resp),
         Tried::AuthError if machines.refresh_token(id).await => Err(NotSent::TokenRenewed),
         Tried::AuthError => Err(hub_missing(machines, id).await),
@@ -458,7 +458,7 @@ async fn send(http: &HttpClient, to: &Target, out: &Outgoing<'_>) -> Result<Trie
         .map_err(|_| NotSent::Invalid)?;
     *req.headers_mut() = request_headers(out.headers, &to.host, &to.token);
     req.headers_mut().extend(out.extra.clone());
-    exchange(http, to, req).await
+    exchange(http, req).await
 }
 
 /// A `PUT` of `rest`, one of [`STREAMED`] (ADR-38-3): the body goes on as it comes, never read
@@ -502,13 +502,9 @@ async fn send_upload(
         .unwrap_or_else(NotSent::into_response)
 }
 
-/// Sends `req` to the remote at `to`. Only an answer that may be an auth error is read whole
+/// Sends `req` to the remote it names. Only an answer that may be an auth error is read whole
 /// (those are small); every other body is streamed.
-async fn exchange(
-    http: &HttpClient,
-    to: &Target,
-    req: axum::http::Request<Body>,
-) -> Result<Tried, NotSent> {
+async fn exchange(http: &HttpClient, req: axum::http::Request<Body>) -> Result<Tried, NotSent> {
     let resp = http
         .request(req)
         .await
