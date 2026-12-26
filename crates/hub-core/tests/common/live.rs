@@ -154,14 +154,12 @@ const LAUNCH: &str = "x-alweice-launch";
 /// The launches given in this process, by session. The ids are ULIDs: no two cores share one.
 static LAUNCHES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
-/// The launch remembered for the session `path` is about.
 fn launch_for(path: &str) -> Option<String> {
     let id = path.strip_prefix("/api/sessions/")?.split('/').next()?;
     let launches = LAUNCHES.lock().unwrap_or_else(PoisonError::into_inner);
     launches.as_ref()?.get(id).cloned()
 }
 
-/// Remembers the launch `r` gives, if any.
 fn remember_launch(r: &Resp) {
     if let Some((id, launch)) = r.header(LAUNCH).and_then(|v| v.split_once(':')) {
         LAUNCHES

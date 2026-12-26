@@ -114,7 +114,6 @@ fn is_browser_only(rest: &str) -> bool {
         )
 }
 
-/// The session the remote's `/api/<rest>` is about.
 fn session_of(rest: &str) -> Option<&str> {
     match rest.split('/').collect::<Vec<_>>().as_slice() {
         ["sessions", id, ..] => Some(id),
