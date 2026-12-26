@@ -9,12 +9,16 @@ mod common;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use common::live;
 use common::live::{create_body, wait_until, work_text};
 use common::machines::{browser, connect_route, connect_to, route_to};
 use common::messages::{Hub, hub, hub_with, id};
+use common::quota::until;
 use common::remote::{Answer, FakeRemote, Seen, fake_remote, fake_remote_holding};
+use common::{JSON, Resp, Socket, TestCore, origin, try_connect};
 use hub_core::machines::{Reason, Route};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const OFFLINE: &str = "Not delivered: the session's machine is offline.";
 const DELIVERED: &str = "Delivered to the session.";
@@ -34,7 +38,12 @@ struct World {
 
 /// Each session is titled as it is called here.
 fn world() -> World {
-    let (a, b, c) = (hub(), hub(), hub());
+    world_with(|_| {})
+}
+
+/// `configure`: B's core.
+fn world_with(configure: impl FnOnce(&mut TestCore)) -> World {
+    let (a, b, c) = (hub(), hub_with(configure), hub());
     connect_to(&a.c, "b", &b.c);
     connect_to(&a.c, "c", &c.c);
     let world = World {
@@ -55,6 +64,7 @@ fn world() -> World {
             ("z", "box-c", "running"),
         ],
     );
+    world.wait_relays(1);
     world
 }
 
@@ -110,6 +120,11 @@ impl World {
             std::thread::sleep(Duration::from_millis(50));
             last = seen(hub, by);
         }
+    }
+
+    /// Waits until `n` relays are connected to B.
+    fn wait_relays(&self, n: usize) {
+        wait_until("the relays", || self.b.c.relays() == n);
     }
 
     fn disconnect(&self, m: &str) {
@@ -377,4 +392,341 @@ fn a_message_and_a_take_over_of_one_session_go_out_one_at_a_time() {
     });
     let shown = fake.seen_at(TAKE_OVER);
     assert_eq!(shown[0].header(LAUNCH), Some("of-the-mail"));
+}
+
+// ---- asked for on another machine ----
+
+const AWAY: &str = "The Hub that started this session is not connected.";
+const SEND_AWAY: &str = "Not delivered: the Hub that started this session is not connected.";
+const NO_ANSWER: &str = "The Hub that started this session did not answer.";
+
+/// The list as `by` on `hub` gets it, without which one is asking.
+fn list_for_anyone(hub: &Hub, by: &Value) -> Vec<Value> {
+    let mut all = list(hub, by);
+    for s in &mut all {
+        let you = s["id"] == by["id"];
+        assert_eq!(s["you"], you);
+        s["you"] = Value::Null;
+    }
+    all
+}
+
+#[test]
+fn a_session_on_another_machine_uses_the_tools_as_its_owner() {
+    let w = world();
+    let whole = list_for_anyone(&w.a, &w.ming);
+    assert_eq!(whole.len(), 3);
+    assert_eq!(list_for_anyone(&w.b, &w.x), whole);
+    assert_eq!(list_for_anyone(&w.c, &w.z), whole);
+
+    assert_eq!(w.b.send(&w.x, &w.ming, "to ming").unwrap(), DELIVERED);
+    assert_eq!(w.b.send(&w.x, &w.z, "to z").unwrap(), DELIVERED);
+    let sent = |text: &str| [(from(&w.x, "box-b"), text.to_string())];
+    assert_eq!(mails(&w.a, &w.ming), sent("to ming"));
+    assert_eq!(mails(&w.c, &w.z), sent("to z"));
+    // A refusal is an error there too.
+    let told = w.b.send(&w.x, &w.x, "hi").unwrap_err();
+    assert_eq!(told, "Not delivered: that is this session.");
+}
+
+#[test]
+fn a_session_of_the_machines_own_sees_only_that_machine() {
+    let w = world();
+    let own = (
+        "y".to_string(),
+        "TEST-PC".to_string(),
+        "running".to_string(),
+    );
+    assert_eq!(seen(&w.b, &w.y), [own]);
+}
+
+/// A relay of `hub` that is only this test: it reads and does nothing.
+fn relay(hub: &Hub) -> Socket {
+    let auth = hub.c.bearer();
+    let headers = [("Authorization", auth.as_str())];
+    try_connect(&hub.c, "since=0&relay=1", &headers).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+/// The next `hub.request` a relay is told, whole.
+fn request(relay: &mut Socket) -> Value {
+    let mut told = until(relay, |e| e["type"] == "hub.request");
+    told.pop().unwrap()
+}
+
+fn sha256(text: &str) -> String {
+    let hash = Sha256::digest(text.as_bytes());
+    hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A browser of `hub` that follows its machines too.
+fn page(hub: &Hub) -> Socket {
+    let origin = origin(&hub.c);
+    let headers = [("Cookie", hub.cookie.as_str()), ("Origin", origin.as_str())];
+    try_connect(&hub.c, "since=0&m=", &headers).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+#[test]
+fn only_the_owner_gets_to_know_what_is_asked() {
+    let w = world();
+    let d = hub();
+    connect_to(&d.c, "b", &w.b.c);
+    w.wait_relays(2);
+    let mut spy = relay(&w.b);
+    w.wait_relays(3);
+    let mut pages = [page(&w.a), page(&w.b)];
+
+    assert_eq!(w.b.send(&w.x, &w.ming, "a secret").unwrap(), DELIVERED);
+    assert_eq!(mails(&w.a, &w.ming).len(), 1);
+    let told = request(&mut spy);
+    let x = live::list(&w.b.c)
+        .into_iter()
+        .find(|s| s["id"] == w.x["id"]);
+    let id = told["data"]["id"].as_str().unwrap();
+    let whole = json!({"type": "hub.request", "data": {"id": id, "owner": x.unwrap()["owner"]}});
+    assert_eq!(told, whole);
+
+    // After it on B's socket to A, and on both pages.
+    w.b.c.sessions().publish("mark", None, json!({}));
+    for page in &mut pages {
+        let told = until(page, |e| e["type"] == "mark");
+        assert!(told.iter().all(|e| e["type"] != "hub.request"), "{told:?}");
+    }
+}
+
+#[test]
+fn without_a_relay_the_owner_is_not_connected() {
+    let w = world();
+    w.disconnect("b");
+    w.wait_relays(0);
+    let asked = Instant::now();
+    assert_eq!(
+        w.b.tool(&w.x, "list_sessions", json!({})).unwrap_err(),
+        AWAY
+    );
+    assert_eq!(w.b.send(&w.x, &w.ming, "hi").unwrap_err(), SEND_AWAY);
+    assert!(asked.elapsed() < Duration::from_secs(10));
+}
+
+fn soon(c: &mut TestCore) {
+    c.request_wait = Some(Duration::from_millis(500));
+}
+
+#[test]
+fn a_request_nobody_fetches_was_surely_not_done() {
+    let w = world_with(soon);
+    let d = hub();
+    connect_to(&d.c, "b", &w.b.c);
+    w.wait_relays(2);
+    w.disconnect("b");
+    w.wait_relays(1);
+    assert_eq!(w.b.send(&w.x, &w.ming, "hi").unwrap_err(), SEND_AWAY);
+    let told = w.b.tool(&w.x, "list_sessions", json!({})).unwrap_err();
+    assert_eq!(told, NO_ANSWER);
+    assert_eq!(mails(&w.a, &w.ming), []);
+}
+
+/// `/api/hub-requests/<id>` of `hub` with the token and `launch`.
+fn hub_request(hub: &Hub, id: &str, launch: Option<&str>, body: Option<&str>) -> Resp {
+    let auth = hub.c.bearer();
+    let mut headers = vec![("Authorization", auth.as_str()), JSON];
+    headers.extend(launch.map(|launch| (LAUNCH, launch)));
+    let method = if body.is_some() { "POST" } else { "GET" };
+    hub.c
+        .req(method, &format!("/api/hub-requests/{id}"), &headers, body)
+}
+
+fn code(r: &Resp) -> (u16, String) {
+    (r.status, r.code())
+}
+
+#[test]
+fn a_request_fetched_but_not_answered_may_have_been_done() {
+    let b = hub_with(soon);
+    let (x, launch) = b.start_launched();
+    let mut relay = relay(&b);
+    wait_until("the relay", || b.c.relays() == 1);
+    let ming = json!({"id": "01MB"});
+    let mut unanswered = |tool: &str, args: Value| {
+        std::thread::scope(|scope| {
+            let calling = scope.spawn(|| b.tool(&x, tool, args.clone()));
+            let told = request(&mut relay);
+            assert_eq!(told["data"]["owner"], sha256(&launch));
+            let id = told["data"]["id"].as_str().unwrap().to_string();
+            let r = hub_request(&b, &id, Some(&launch), None);
+            assert_eq!(r.status, 200, "{}", r.body);
+            let whole = json!({"session": x["id"], "tool": tool, "args": args});
+            assert_eq!(r.json(), whole);
+            let told = calling.join().unwrap().unwrap_err();
+            let late = hub_request(&b, &id, Some(&launch), Some(r#"{"ok":true,"text":"t"}"#));
+            assert_eq!(code(&late), (404, "NOT_FOUND".to_string()));
+            told
+        })
+    };
+    let args = json!({"session": ming["id"], "text": "hi"});
+    assert_eq!(unanswered("send_message", args), UNKNOWN);
+    assert_eq!(unanswered("list_sessions", json!({})), NO_ANSWER);
+}
+
+#[test]
+fn a_request_is_only_for_who_shows_the_launch() {
+    let b = hub();
+    let (x, launch) = b.start_launched();
+    let (_, other) = b.start_launched();
+    let mut relay = relay(&b);
+    wait_until("the relay", || b.c.relays() == 1);
+    let answer = r#"{"ok":false,"text":"no"}"#;
+    std::thread::scope(|scope| {
+        let calling = scope.spawn(|| b.tool(&x, "list_sessions", json!({})));
+        let id = request(&mut relay)["data"]["id"].clone();
+        let id = id.as_str().unwrap();
+        let path = format!("/api/hub-requests/{id}");
+        let elsewhere = (409, "STARTED_ELSEWHERE".to_string());
+        for body in [None, Some(answer)] {
+            let method = if body.is_some() { "POST" } else { "GET" };
+            let r = browser(&b.c, &b.cookie, method, &path, body);
+            assert_eq!(code(&r), (403, "TOKEN_REQUIRED".to_string()));
+            for launch in [None, Some(other.as_str())] {
+                assert_eq!(code(&hub_request(&b, id, launch, body)), elsewhere);
+            }
+            for gone in ["01JF9QZZZZZZZZZZZZZZZZZZZZ", "nothing"] {
+                let r = hub_request(&b, gone, Some(&launch), body);
+                assert_eq!(code(&r), (404, "NOT_FOUND".to_string()));
+            }
+        }
+        for bad in ["[]", r#"{"ok":true}"#, r#"{"text":"t"}"#] {
+            let r = hub_request(&b, id, Some(&launch), Some(bad));
+            assert_eq!(code(&r), (400, "BAD_REQUEST".to_string()), "{bad}");
+        }
+        let r = hub_request(&b, id, Some(&launch), Some(answer));
+        assert_eq!((r.status, r.body.as_str()), (200, "{}"));
+        assert_eq!(calling.join().unwrap().unwrap_err(), "no");
+    });
+}
+
+#[test]
+fn a_request_is_not_passed_on_to_a_machine() {
+    let w = world();
+    let path = "/api/machines/b/api/hub-requests/01JF9QZZZZZZZZZZZZZZZZZZZZ";
+    for (method, body) in [("GET", None), ("POST", Some("{}"))] {
+        let r = browser(&w.a.c, &w.a.cookie, method, path, body);
+        assert_eq!(code(&r), (404, "NOT_FORWARDED".to_string()));
+    }
+}
+
+#[test]
+fn a_request_open_when_the_owner_comes_back_is_said_again() {
+    let w = world();
+    let mut spy = relay(&w.b);
+    w.wait_relays(2);
+    w.disconnect("b");
+    w.wait_relays(1);
+    std::thread::scope(|scope| {
+        let sending = scope.spawn(|| w.b.send(&w.x, &w.ming, "hi"));
+        request(&mut spy);
+        connect_to(&w.a.c, "b", &w.b.c);
+        assert_eq!(sending.join().unwrap().unwrap(), DELIVERED);
+    });
+    assert_eq!(mails(&w.a, &w.ming).len(), 1);
+}
+
+/// X sends to Z, which has ended and takes a while to start; `meanwhile` runs once Z starts.
+/// Whatever happens to B's relay then, X must learn it was delivered, and Z get it once.
+fn sent_while(meanwhile: impl FnOnce(&World)) {
+    let w = world();
+    w.c.end(&w.z);
+    let ended = [
+        ("ming", "TEST-PC", "running"),
+        ("x", "box-b", "running"),
+        ("z", "box-c", "ended"),
+    ];
+    w.wait_list(&w.a, &w.ming, &ended);
+    w.c.script(json!({"delayMs": 1500}), json!({}), &[&w.z]);
+    let starts = w.c.starts();
+    std::thread::scope(|scope| {
+        let sending = scope.spawn(|| w.b.send(&w.x, &w.z, "hi"));
+        wait_until("the start", || w.c.starts() == starts + 1);
+        meanwhile(&w);
+        assert_eq!(sending.join().unwrap().unwrap(), DELIVERED);
+    });
+    assert_eq!(w.c.starts(), starts + 1);
+    // Messages to one session wait for each other: a second "hi" would come before this.
+    assert_eq!(w.a.send(&w.ming, &w.z, "last").unwrap(), DELIVERED);
+    let texts: Vec<_> = mails(&w.c, &w.z)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(texts, ["hi", "last"]);
+}
+
+#[test]
+fn a_request_said_again_while_it_is_done_is_done_once() {
+    sent_while(|w| {
+        w.disconnect("b");
+        w.wait_relays(0);
+        connect_to(&w.a.c, "b", &w.b.c);
+        w.wait_relays(1);
+        assert_eq!(mails(&w.c, &w.z), [], "done before it was said again");
+    });
+}
+
+#[test]
+fn an_answer_lost_with_the_relay_is_handed_in_later() {
+    sent_while(|w| {
+        w.disconnect("b");
+        w.wait_relays(0);
+        wait_until("the message", || mails(&w.c, &w.z).len() == 1);
+        // Nothing outside A shows that it tried to answer. Too short a wait only makes the test
+        // weaker: it passes either way.
+        std::thread::sleep(Duration::from_millis(500));
+        connect_to(&w.a.c, "b", &w.b.c);
+    });
+}
+
+#[test]
+fn the_tools_go_with_the_session_to_who_takes_it_over() {
+    let w = world();
+    let d = hub();
+    connect_to(&d.c, "b", &w.b.c);
+    w.wait_relays(2);
+    let path = format!("/api/machines/b/api/sessions/{}/take-over", id(&w.x));
+    let r = browser(&d.c, &d.cookie, "POST", &path, Some("{}"));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let own = d.start("own");
+    let ds = [("own", "TEST-PC", "running"), ("x", "box-b", "running")];
+    w.wait_list(&d, &own, &ds);
+    assert_eq!(list_for_anyone(&w.b, &w.x), list_for_anyone(&d, &own));
+    let without_x = [("ming", "TEST-PC", "running"), ("z", "box-c", "running")];
+    w.wait_list(&w.a, &w.ming, &without_x);
+}
+
+#[test]
+fn a_session_its_machine_took_back_meanwhile_is_no_longer_ours() {
+    let w = world();
+    w.disconnect("b");
+    w.wait_relays(0);
+    assert_eq!(w.b.post(&w.x, "take-over", "{}").status, 200);
+    connect_to(&w.a.c, "b", &w.b.c);
+    w.wait_relays(1);
+    let own = [("x", "TEST-PC", "running"), ("y", "TEST-PC", "running")];
+    w.wait_list(&w.b, &w.x, &own);
+    let without_x = [("ming", "TEST-PC", "running"), ("z", "box-c", "running")];
+    w.wait_list(&w.a, &w.ming, &without_x);
+}
+
+#[test]
+fn a_long_list_comes_whole() {
+    let w = world();
+    let folder = "a folder with a long name/".repeat(8);
+    let many: Vec<Value> = (0..500)
+        .map(|n| {
+            json!({"id": format!("S{n:03}"), "title": "t", "agentName": "Fake", "cwd": folder,
+                "updatedAt": 1, "owner": null})
+        })
+        .collect();
+    let many = json!({ "sessions": many }).to_string();
+    assert!(many.len() > 100 * 1024);
+    let fake = fake_remote(&w.a.c, Arc::new(move |_, _| Answer::json(200, &many)));
+    connect_route(&w.a.c, "many", route_to(fake.port, &fake.token));
+    wait_until("the long list", || list(&w.a, &w.ming).len() == 503);
+    assert_eq!(list_for_anyone(&w.b, &w.x), list_for_anyone(&w.a, &w.ming));
 }

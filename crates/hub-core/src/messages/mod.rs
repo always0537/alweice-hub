@@ -1,11 +1,14 @@
 //! Messages between sessions (PRD-57 I4): what the tools `list_sessions` and `send_message` do,
 //! for the sessions of this machine and of the machines registered here.
 //!
-//! [`Messages`] acts for a session as the Hub that owns it, whoever passed the call on: the tools
-//! ([`tool`]) only find out whether this Hub is that one.
+//! [`Messages`] acts for a session as the Hub that owns it, whoever passed the call on: an agent of
+//! this machine ([`tool`]), or the Hub of another machine whose session is this Hub's
+//! ([`remote`]). What an agent here calls for another Hub's session goes to that Hub
+//! ([`requests`]).
 
-mod received;
+mod once;
 mod remote;
+pub(crate) mod requests;
 mod tool;
 
 use std::collections::HashMap;
@@ -15,8 +18,10 @@ use std::time::Duration;
 use hub_agent::session::{Mail, MailFrom};
 use serde::Serialize;
 use serde_json::Value;
+use ulid::Ulid;
 
-pub(crate) use received::Received;
+use once::Once;
+use requests::{Requests, Unanswered};
 pub(crate) use tool::{ListSessions, SendMessage};
 
 use crate::agent_mcp::ToolOutcome;
@@ -25,7 +30,11 @@ use crate::error::ApiError;
 use crate::log::Log;
 use crate::machines::cache::KnownSession;
 use crate::machines::{MachineId, MachineView, Machines, Route};
-use crate::sessions::{Caller, Reachable, SessionError, Sessions};
+use crate::relays::Relays;
+use crate::sessions::{Delivered, Reachable, SessionError, Sessions};
+
+/// The mails another Hub handed in lately (PRD-57 I5).
+pub(crate) type Received = Once<Ulid, Delivered>;
 
 /// The longest text of a message, in bytes.
 pub(crate) const MAX_TEXT: usize = 64 * 1024;
@@ -34,11 +43,15 @@ pub(crate) const MAX_TEXT: usize = 64 * 1024;
 /// and 30 for it to start again.
 pub(crate) const MAIL_WAIT: Duration = Duration::from_secs(60);
 
+const LIST_SESSIONS: &str = "list_sessions";
+const SEND_MESSAGE: &str = "send_message";
+
 const DELIVERED: &str = "Delivered to the session.";
 const MACHINE_OFFLINE: &str = "the session's machine is offline.";
 const UNKNOWN: &str =
     "It is not known whether the message was delivered. Do not send it again without checking.";
 const OWNER_AWAY: &str = "The Hub that started this session is not connected.";
+const NO_ANSWER: &str = "The Hub that started this session did not answer.";
 const SEND_OWNER_AWAY: &str = "Not delivered: the Hub that started this session is not connected.";
 
 pub(crate) struct Messages {
@@ -47,6 +60,9 @@ pub(crate) struct Messages {
     log: Log,
     /// [`MAIL_WAIT`], or what a test set.
     mail_wait: Duration,
+    requests: Requests,
+    /// What was done for the `hub.request`s of the machines.
+    handled: Once<(MachineId, Ulid), ToolOutcome>,
     /// Set once, after the tools were made: the sessions hold the endpoint that holds the tools,
     /// so this must not keep them alive.
     sessions: OnceLock<Weak<Sessions>>,
@@ -117,11 +133,20 @@ async fn on_machine(machines: &Machines, machine: &MachineView, by: &str) -> Vec
 }
 
 impl Messages {
-    pub(crate) fn new(machine: String, log: Log, mail_wait: Duration) -> Messages {
+    /// `request_wait`: [`requests::REQUEST_WAIT`], or what a test set.
+    pub(crate) fn new(
+        machine: String,
+        log: Log,
+        relays: Relays,
+        mail_wait: Duration,
+        request_wait: Duration,
+    ) -> Messages {
         Messages {
             machine,
             log,
             mail_wait,
+            requests: Requests::new(relays, request_wait),
+            handled: Once::default(),
             sessions: OnceLock::new(),
             machines: OnceLock::new(),
         }
@@ -142,11 +167,40 @@ impl Messages {
             .ok_or(SessionError::ShuttingDown)
     }
 
-    /// Whether session `id`, which runs here, is this Hub's own.
-    async fn owns(&self, id: &str) -> bool {
-        match self.sessions() {
-            Ok(sessions) => sessions.may_talk(id, &Caller::Here).await.is_ok(),
-            Err(_) => false,
+    pub(crate) fn requests(&self) -> &Requests {
+        &self.requests
+    }
+
+    /// `tool` called with `args` by the agent of session `by`, which runs here: done here when the
+    /// session is this Hub's own, and by the Hub that owns it otherwise.
+    async fn call(&self, by: &str, tool: &'static str, args: Value) -> ToolOutcome {
+        let owner = match self.sessions() {
+            Ok(sessions) => sessions.owner_elsewhere(by).await,
+            // It says so itself.
+            Err(_) => None,
+        };
+        let Some(owner) = owner else {
+            return self.handle(by, tool, &args).await;
+        };
+        let why = match self.requests.ask(owner, by, tool, args).await {
+            Ok(outcome) => return outcome,
+            Err(why) => why,
+        };
+        let text = match (tool, why) {
+            (SEND_MESSAGE, Unanswered::Taken) => UNKNOWN,
+            (SEND_MESSAGE, _) => SEND_OWNER_AWAY,
+            (_, Unanswered::NoRelay) => OWNER_AWAY,
+            _ => NO_ANSWER,
+        };
+        ToolOutcome::Err(text.to_string())
+    }
+
+    /// Does `tool` for session `by`, which is this Hub's own, here or on a machine.
+    async fn handle(&self, by: &str, tool: &str, args: &Value) -> ToolOutcome {
+        match tool {
+            LIST_SESSIONS => self.list(by).await,
+            SEND_MESSAGE => self.send(by, args).await,
+            _ => ToolOutcome::Err(format!("Unknown tool: {tool}")),
         }
     }
 
@@ -186,7 +240,7 @@ impl Messages {
     }
 
     /// `list_sessions` called by session `by`.
-    pub(crate) async fn list(&self, by: &str) -> ToolOutcome {
+    async fn list(&self, by: &str) -> ToolOutcome {
         match self.listed(by).await {
             Ok(sessions) => {
                 // Strings and booleans always serialize.
@@ -197,7 +251,7 @@ impl Messages {
     }
 
     /// `send_message` called by session `by` with `args`.
-    pub(crate) async fn send(&self, by: &str, args: &Value) -> ToolOutcome {
+    async fn send(&self, by: &str, args: &Value) -> ToolOutcome {
         let field = |key: &str| args.get(key).and_then(Value::as_str);
         let (Some(to), Some(text)) = (field("session"), field("text")) else {
             return not_delivered("\"session\" and \"text\" must be strings.");

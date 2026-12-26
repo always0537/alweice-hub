@@ -245,6 +245,9 @@ pub struct TestCore {
     pub relay_pong_timeout: Option<Duration>,
     /// `TestHooks::mail_wait` (with the `test-hooks` feature only). Takes effect on `restart()`.
     pub mail_wait: Option<Duration>,
+    /// `TestHooks::request_wait` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub request_wait: Option<Duration>,
     /// `TestHooks::version` (with the `test-hooks` feature only): the version `GET /api/hub`
     /// reports. Takes effect on `restart()`.
     pub version: Option<String>,
@@ -323,6 +326,7 @@ impl TestCore {
             relay_grace: None,
             relay_pong_timeout: None,
             mail_wait: None,
+            request_wait: None,
             version: None,
             install_base: None,
             add_hub_id: None,
@@ -405,6 +409,7 @@ impl TestCore {
             relay_grace: self.relay_grace,
             relay_pong_timeout: self.relay_pong_timeout,
             mail_wait: self.mail_wait,
+            request_wait: self.request_wait,
             version: self.version.clone(),
             install_base: self.install_base.clone(),
             add_hub_id: self.add_hub_id.clone(),

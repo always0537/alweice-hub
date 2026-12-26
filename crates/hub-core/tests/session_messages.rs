@@ -5,8 +5,8 @@
 
 mod common;
 
-use common::live::{self, calls, create_body, ev, items, turn_done, wait_until, work_text};
-use common::messages::{Hub, hub, id};
+use common::live::{self, calls, ev, items, turn_done, wait_until};
+use common::messages::{Hub, hub, id, launch_of};
 use common::quota::{cli, entry, until};
 use common::{JSON, Resp};
 use hub_agent::session::{Mail, MailFrom};
@@ -448,23 +448,6 @@ impl Hub {
         headers.extend(launch.map(|launch| (LAUNCH, launch)));
         self.c.req("POST", &path, &headers, Some(body))
     }
-
-    /// Starts a session with the token; it and its launch.
-    fn start_launched(&self) -> (Value, String) {
-        let bearer = self.c.bearer();
-        let headers = [("Authorization", bearer.as_str()), JSON];
-        let body = create_body(&self.agent, &work_text(&self.c), "");
-        let r = self.c.req("POST", "/api/sessions", &headers, Some(&body));
-        assert_eq!(r.status, 201, "{}", r.body);
-        let launch = launch_of(&r).expect("a launch");
-        (r.json(), launch)
-    }
-}
-
-/// The launch an answer gives.
-fn launch_of(r: &Resp) -> Option<String> {
-    let (_, launch) = r.header(LAUNCH)?.split_once(':')?;
-    Some(launch.to_string())
 }
 
 fn code(r: &Resp) -> (u16, String) {

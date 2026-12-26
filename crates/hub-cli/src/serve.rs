@@ -190,6 +190,7 @@ fn hooks() -> TestHooks {
         relay_grace: None,
         relay_pong_timeout: None,
         mail_wait: None,
+        request_wait: None,
         carry_on_hold: None,
     }
 }

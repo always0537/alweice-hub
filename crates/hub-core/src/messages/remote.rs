@@ -1,15 +1,20 @@
-//! What this Hub asks the Hub of one of its machines about a session of its own there.
+//! What this Hub asks the Hub of one of its machines about a session of its own there, and what
+//! that Hub asks this one for the session's agent (`hub.request`, see [`super::requests`]).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use hub_agent::session::Mail;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use ulid::Ulid;
 
-use super::{DELIVERED, MACHINE_OFFLINE, UNKNOWN, not_delivered};
+use super::requests::{REQUEST_WAIT, REQUESTS_PATH};
+use super::{DELIVERED, MACHINE_OFFLINE, Messages, UNKNOWN, not_delivered};
 use crate::agent_mcp::ToolOutcome;
+use crate::auth::sha256_hex;
 use crate::machines::forward::{NotSent, Outgoing, Target, send_to};
 use crate::machines::{MachineId, Machines, Route};
 use crate::server::MESSAGE_BODY_LIMIT;
@@ -92,5 +97,79 @@ fn outcome(answer: Result<(StatusCode, Bytes), NotSent>) -> ToolOutcome {
         }
         Err(NotSent::Unreachable(_)) => ToolOutcome::Err(UNKNOWN.to_string()),
         Err(_) => not_delivered(MACHINE_OFFLINE),
+    }
+}
+
+/// What `GET /api/hub-requests/{id}` gives.
+#[derive(Deserialize)]
+struct Request {
+    session: String,
+    tool: String,
+    args: Value,
+}
+
+impl Messages {
+    /// `machine` said on its relay that it has a request: `data` of `hub.request`. Does it in its own
+    /// task when it is for this Hub; the caller goes on reading the machine's events.
+    pub(crate) fn requested(self: &Arc<Self>, machine: &str, data: &Value) {
+        let id = data["id"]
+            .as_str()
+            .and_then(|id| Ulid::from_string(id).ok());
+        let (Some(id), Some(owner)) = (id, data["owner"].as_str()) else {
+            return;
+        };
+        let (this, machine, owner) = (self.clone(), machine.to_string(), owner.to_string());
+        tokio::spawn(async move { this.answer(machine, id, &owner).await });
+    }
+
+    async fn answer(self: Arc<Self>, machine: MachineId, id: Ulid, owner: &str) {
+        let Some(machines) = self.machines.get() else {
+            return;
+        };
+        let launches = machines.launches().of_machine(&machine).await;
+        let own = launches
+            .into_iter()
+            .find(|(_, launch)| sha256_hex(launch) == owner);
+        let Some((session, _)) = own else {
+            return;
+        };
+        let path = format!("{REQUESTS_PATH}/{id}");
+        // After this long the other Hub has stopped waiting too.
+        let within = |asking| tokio::time::timeout(REQUEST_WAIT, asking);
+        // Fetched each time it is asked for, and only what comes of it kept: a fetch that failed
+        // must not stand in the way of the next.
+        let fetching = ask(machines, &machine, &session, Method::GET, &path, None);
+        let Ok(Ok((StatusCode::OK, body))) = within(fetching).await else {
+            return;
+        };
+        let Ok(request) = serde_json::from_slice::<Request>(&body) else {
+            return;
+        };
+        // The launch is for this one session: the machine has no say about any other.
+        if request.session != session {
+            return;
+        }
+        let this = self.clone();
+        let handle = || async move {
+            this.handle(&request.session, &request.tool, &request.args)
+                .await
+        };
+        let done = self.handled.once((machine.clone(), id), handle).await;
+        let (ok, text) = match done {
+            Some(ToolOutcome::Ok(text)) => (true, text),
+            Some(ToolOutcome::Err(text)) => (false, text),
+            None => return,
+        };
+        let body = Some(json!({"ok": ok, "text": text}));
+        let answering = ask(machines, &machine, &session, Method::POST, &path, body);
+        match within(answering).await {
+            // Gone: it was answered already, or nobody waits any more.
+            Ok(Ok((StatusCode::OK | StatusCode::NOT_FOUND, _))) => {}
+            Ok(Ok((status, _))) => self.log.error(&format!(
+                "messages: machine {machine} did not take an answer: {status}"
+            )),
+            // It asks again once its relay is back.
+            Ok(Err(_)) | Err(_) => {}
+        }
     }
 }

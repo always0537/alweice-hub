@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{Messages, OWNER_AWAY, SEND_OWNER_AWAY};
+use super::{LIST_SESSIONS, Messages, SEND_MESSAGE};
 use crate::agent_mcp::{AgentTool, ToolContext, ToolError, ToolOutcome, ToolPrep};
 
 const NOTHING: ToolPrep = ToolPrep {
@@ -20,7 +20,7 @@ pub(crate) struct SendMessage(pub(crate) Arc<Messages>);
 #[async_trait::async_trait]
 impl AgentTool for ListSessions {
     fn name(&self) -> &'static str {
-        "list_sessions"
+        LIST_SESSIONS
     }
 
     fn description(&self) -> &'static str {
@@ -39,18 +39,15 @@ impl AgentTool for ListSessions {
         Ok(NOTHING)
     }
 
-    async fn call(&self, ctx: &ToolContext, _args: Value) -> ToolOutcome {
-        if !self.0.owns(&ctx.session).await {
-            return ToolOutcome::Err(OWNER_AWAY.to_string());
-        }
-        self.0.list(&ctx.session).await
+    async fn call(&self, ctx: &ToolContext, args: Value) -> ToolOutcome {
+        self.0.call(&ctx.session, LIST_SESSIONS, args).await
     }
 }
 
 #[async_trait::async_trait]
 impl AgentTool for SendMessage {
     fn name(&self) -> &'static str {
-        "send_message"
+        SEND_MESSAGE
     }
 
     fn description(&self) -> &'static str {
@@ -77,9 +74,6 @@ impl AgentTool for SendMessage {
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> ToolOutcome {
-        if !self.0.owns(&ctx.session).await {
-            return ToolOutcome::Err(SEND_OWNER_AWAY.to_string());
-        }
-        self.0.send(&ctx.session, &args).await
+        self.0.call(&ctx.session, SEND_MESSAGE, args).await
     }
 }

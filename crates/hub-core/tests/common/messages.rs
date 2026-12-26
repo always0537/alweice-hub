@@ -103,6 +103,17 @@ impl Hub {
         call_names(&self.c).iter().filter(|c| *c == "start").count()
     }
 
+    /// Starts a session with the token; it and its launch.
+    pub fn start_launched(&self) -> (Value, String) {
+        let bearer = self.c.bearer();
+        let headers = [("Authorization", bearer.as_str()), JSON];
+        let body = create_body(&self.agent, &work_text(&self.c), "");
+        let r = self.c.req("POST", "/api/sessions", &headers, Some(&body));
+        assert_eq!(r.status, 201, "{}", r.body);
+        let launch = launch_of(&r).expect("a launch");
+        (r.json(), launch)
+    }
+
     /// The key the session's agent was started with last.
     pub fn key(&self, session: &Value) -> String {
         let guide = format!("{}.md", id(session));
@@ -145,4 +156,10 @@ impl Hub {
 
 pub fn id(session: &Value) -> &str {
     session["id"].as_str().unwrap()
+}
+
+/// The launch an answer gives.
+pub fn launch_of(r: &Resp) -> Option<String> {
+    let (_, launch) = r.header("x-alweice-launch")?.split_once(':')?;
+    Some(launch.to_string())
 }

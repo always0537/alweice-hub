@@ -74,7 +74,8 @@ fn under(rest: &str, prefix: &str) -> bool {
 /// `files/view-text` (an html preview's token is this core's, checked by this core when the
 /// preview reads, and the text handed in for it is kept with it), `transfers*` (the queue of
 /// transfers is only this core's, PRD-39 I11), `launches` (which sessions are this core's),
-/// `sessions/<id>/mail` (only a Hub says which session a mail is from, never a page), nor a path with a `.` or `..` segment, which could name one of those once resolved.
+/// `sessions/<id>/mail` (only a Hub says which session a mail is from, never a page),
+/// `hub-requests/*` (what an agent there asked this Hub, and the answer), nor a path with a `.` or `..` segment, which could name one of those once resolved.
 pub(crate) fn is_forwarded(rest: &str) -> bool {
     let segments: Vec<&str> = rest.split('/').collect();
     if segments.iter().any(|s| *s == "." || *s == "..") {
@@ -97,6 +98,7 @@ pub(crate) fn is_forwarded(rest: &str) -> bool {
         "files/view-text",
         "transfers",
         "launches",
+        "hub-requests",
     ];
     !(refused.iter().any(|p| under(rest, p))
         || rest.starts_with("unlock")
