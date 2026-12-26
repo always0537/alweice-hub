@@ -17,7 +17,7 @@ const NOTES: [&str; 3] = [
 const NAME: &str = "[Alweice Hub] ";
 
 /// Who sent a mail. JSON, in this order:
-/// `{"session":"01MB…","title":"Fix sign-in","agent":"Codex","machine":"OFFICE-PC"}`.
+/// `{"session":"01MB…","title":"Fix sign-in","agent":"Work","machine":"OFFICE-PC"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailFrom {
     /// The session's id in the Hub.

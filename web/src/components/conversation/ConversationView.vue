@@ -1318,6 +1318,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
                 :key="q.queueId"
                 :text="q.text"
                 :pictures="q.pictures"
+                :mail="q.mail"
                 :spec="specOf(q)"
                 :agent-name="current.agentName"
                 :deferred="q.deferred"

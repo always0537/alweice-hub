@@ -784,14 +784,28 @@ export interface ToolItem {
   picture?: { id: string | null; path: string; title: string | null }
 }
 
+/** A message another session sent (PRD-57): from which one, and its text as that one wrote it. */
+export interface Mail {
+  from: {
+    session: string
+    /** Empty for a session without a title. */
+    title: string
+    /** The name the user gave the agent. */
+    agent: string
+    machine: string
+  }
+  text: string
+}
+
 /** One entry of a conversation. */
 export type Item =
   /**
    * `sent: false` when the prompt never reached the agent; `midTurn: true` when the agent read it
    * while it worked, in the turn already running (PRD-49). `pictures`: the ids of those sent with
-   * it (PRD-51); missing when there are none.
+   * it (PRD-51); missing when there are none. `mail`: only when another session sent it, not the
+   * user; `text` is then the mail's.
    */
-  | { type: 'user'; text: string; sent?: boolean; midTurn?: boolean; pictures?: string[] }
+  | { type: 'user'; text: string; sent?: boolean; midTurn?: boolean; pictures?: string[]; mail?: Mail }
   | { type: 'assistant'; text: string; messageId?: string }
   /** The agent's thinking, the pieces in a row joined; only a live conversation has it. */
   | { type: 'thinking'; text: string; messageId?: string }
@@ -848,6 +862,8 @@ export interface QueuedPrompt {
   deferred?: boolean
   /** The ids of its pictures (PRD-51); missing when there are none. */
   pictures?: string[]
+  /** Only when another session sent it (PRD-57). */
+  mail?: Mail
 }
 
 /**
