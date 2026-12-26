@@ -6,13 +6,19 @@
 
 mod common;
 
+use std::io::Write;
+use std::net::TcpStream;
+use std::sync::Arc;
+use std::time::Duration;
+
 use common::live::{
     self, add_agent, assert_error, call_names, create_body, delay, live, on_prompt, wait_until,
     work_text, write_script,
 };
-use common::machines::browser;
+use common::machines::{browser, connect_route, connect_to, route_to};
 use common::quota::{cli, until};
-use common::{JSON, Resp, Socket, TestCore, sign_in};
+use common::remote::{Answer, FakeRemote, Seen, fake_remote, fake_remote_holding};
+use common::{JSON, Resp, Socket, TestCore, origin, sign_in};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -349,4 +355,182 @@ fn an_ended_session_has_no_owner() {
     assert_eq!(b.owner(&s.id), Value::Null);
     let items = live::items(&b.c, &s.id);
     assert_eq!(items["session"].get("owner"), Some(&Value::Null));
+}
+
+// ---- the Hub that asks through a machine ----
+
+fn on_m1(path: &str) -> String {
+    format!("/api/machines/m1{path}")
+}
+
+/// What A's page asks of its machine `m1`. No answer to a browser has a launch.
+fn through(a: &Hub, method: &str, path: &str, body: Option<&str>) -> Resp {
+    let r = a.ask(By::Page, method, &on_m1(path), body);
+    assert_eq!(r.header(LAUNCH), None, "{method} {path}");
+    r
+}
+
+/// A new session on B, asked for by A's page.
+fn start_through(a: &Hub, b: &Hub, text: &str) -> Started {
+    let body = create_body(&b.agent, &work_text(&b.c), text);
+    a.started(&through(a, "POST", "/api/sessions", Some(&body)), 201)
+}
+
+/// The launch `hub` keeps for the session on its machine `m1`.
+fn kept(hub: &Hub, id: &str) -> Option<String> {
+    let db = hub.c.db();
+    let mut rows = db
+        .prepare("SELECT launch FROM started WHERE machine_id = 'm1' AND session_id = ?1")
+        .unwrap();
+    let mut found = rows
+        .query_map([id], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap);
+    found.next()
+}
+
+/// Sends A's page's request and goes away once `sent` holds, before any answer.
+fn ask_and_leave(a: &Hub, path: &str, body: &str, sent: impl FnMut() -> bool) {
+    let request = format!(
+        "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nCookie: {}\r\nOrigin: {}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        on_m1(path),
+        a.c.port,
+        a.cookie,
+        origin(&a.c),
+        body.len()
+    );
+    let mut socket = TcpStream::connect(("127.0.0.1", a.c.port)).unwrap();
+    socket.write_all(request.as_bytes()).unwrap();
+    wait_until("the request to get there", sent);
+    drop(socket);
+    // Time for A to notice.
+    std::thread::sleep(Duration::from_millis(300));
+}
+
+fn is_take_over(seen: &Seen) -> bool {
+    seen.path.ends_with("/take-over")
+}
+
+/// A fake `m1` of `a` that gives the launch `n<how many it gave before>` for session `S1` to
+/// each take-over, once the test lets it go.
+fn fake_giving_launches(a: &Hub) -> FakeRemote {
+    let fake = fake_remote_holding(
+        &a.c,
+        is_take_over,
+        Arc::new(|seen, before| {
+            let mut answer = Answer::json(200, r#"{"id":"S1"}"#);
+            if is_take_over(seen) {
+                answer.headers.push((LAUNCH, format!("S1:n{before}")));
+            }
+            answer
+        }),
+    );
+    connect_route(&a.c, "m1", route_to(fake.port, &fake.token));
+    fake
+}
+
+#[test]
+fn a_launch_from_a_machine_is_kept_here_and_not_given_to_the_browser() {
+    let (a, b) = (hub(), hub());
+    connect_to(&a.c, "m1", &b.c);
+
+    let s = start_through(&a, &b, "");
+    let first = kept(&a, &s.id).expect("the launch of a new session");
+    assert_eq!(s.view["owner"], sha256(&first));
+
+    b.end(&s.id);
+    b.script(json!({}), &[&s]);
+    let r = through(&a, "POST", &path(&s.id, "resume"), Some("{}"));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let second = kept(&a, &s.id).expect("the launch of a resumed session");
+    assert_ne!(second, first);
+    assert_eq!(r.json()["owner"], sha256(&second));
+
+    let own = b.start(By::Page, "");
+    let r = through(&a, "POST", &path(&own.id, "take-over"), Some("{}"));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let third = kept(&a, &own.id).expect("the launch of a session taken over");
+    assert_eq!(b.owner(&own.id), sha256(&third));
+}
+
+#[test]
+fn every_request_about_a_session_shows_its_launch() {
+    let a = hub();
+    let fake = fake_remote(
+        &a.c,
+        Arc::new(|seen, _| {
+            let mut answer = Answer::json(424, "{}");
+            if seen.path == "/api/sessions" && seen.method == "POST" {
+                answer.headers.push((LAUNCH, "S1:the-launch".to_string()));
+            }
+            answer
+        }),
+    );
+    connect_route(&a.c, "m1", route_to(fake.port, &fake.token));
+    through(&a, "POST", &path("S1", "prompts"), Some("{}"));
+    // Kept whatever the status of the answer.
+    let r = through(&a, "POST", "/api/sessions", Some("{}"));
+    assert_eq!(r.status, 424, "{}", r.body);
+
+    for (method, rest, shown) in [
+        ("POST", "S1/interrupt", Some("the-launch")),
+        ("DELETE", "S1/queue/p1", Some("the-launch")),
+        ("POST", "S1/resume", Some("the-launch")),
+        ("GET", "S1/items", Some("the-launch")),
+        ("POST", "S2/interrupt", None),
+    ] {
+        let at = format!("/api/sessions/{rest}");
+        through(&a, method, &at, (method != "GET").then_some("{}"));
+        let seen = fake.seen_at(&at);
+        assert_eq!(seen.last().unwrap().header(LAUNCH), shown, "{at}");
+    }
+    let before = fake.seen_at("/api/sessions/S1/prompts");
+    assert_eq!(before[0].header(LAUNCH), None);
+}
+
+#[test]
+fn a_browser_that_leaves_does_not_lose_the_launch() {
+    let (a, b) = (hub(), hub());
+    connect_to(&a.c, "m1", &b.c);
+    b.script(json!({"delayMs": 1500}), &[]);
+    let body = create_body(&b.agent, &work_text(&b.c), "");
+    ask_and_leave(&a, "/api/sessions", &body, || b.starts() == 1);
+    assert!(live::list(&b.c).is_empty(), "it started before A was left");
+    wait_until("the session", || !live::list(&b.c).is_empty());
+    let id = live::list(&b.c)[0]["id"].as_str().unwrap().to_string();
+    wait_until("its launch", || kept(&a, &id).is_some());
+    assert_eq!(b.owner(&id), sha256(&kept(&a, &id).unwrap()));
+
+    let a = hub();
+    let fake = fake_giving_launches(&a);
+    let at = path("S1", "take-over");
+    ask_and_leave(&a, &at, "{}", || fake.seen_at(&at).len() == 1);
+    assert_eq!(kept(&a, "S1"), None);
+    fake.let_one_go();
+    wait_until("the launch", || kept(&a, "S1").as_deref() == Some("n0"));
+}
+
+#[test]
+fn take_overs_of_one_session_go_out_one_at_a_time() {
+    let a = hub();
+    let fake = fake_giving_launches(&a);
+    let at = path("S1", "take-over");
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                let r = through(&a, "POST", &at, Some("{}"));
+                assert_eq!(r.status, 200, "{}", r.body);
+            });
+        }
+        wait_until("the first", || fake.seen_at(&at).len() == 1);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(fake.seen_at(&at).len(), 1);
+        fake.let_one_go();
+        wait_until("the second", || fake.seen_at(&at).len() == 2);
+        fake.let_one_go();
+    });
+    let seen = fake.seen_at(&at);
+    assert_eq!(seen[0].header(LAUNCH), None);
+    assert_eq!(seen[1].header(LAUNCH), Some("n0"));
 }

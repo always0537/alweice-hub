@@ -17,6 +17,7 @@ mod folders;
 pub mod guard;
 pub mod hub;
 mod ids;
+mod launches;
 mod lock;
 pub mod log;
 pub mod machines;

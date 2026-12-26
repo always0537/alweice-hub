@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::Response;
+use tokio::sync::Semaphore;
 
 use super::TestCore;
 
@@ -51,9 +52,16 @@ pub struct FakeRemote {
     pub port: u16,
     pub token: String,
     seen: Arc<Mutex<Vec<Seen>>>,
+    /// One permit lets one held answer go.
+    gate: Arc<Semaphore>,
 }
 
 impl FakeRemote {
+    /// Lets one held request have its answer ([`fake_remote_holding`]).
+    pub fn let_one_go(&self) {
+        self.gate.add_permits(1);
+    }
+
     pub fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
@@ -66,11 +74,20 @@ impl FakeRemote {
 
 /// Starts a fake remote in `c`'s runtime.
 pub fn fake_remote(c: &TestCore, respond: Respond) -> FakeRemote {
+    fake_remote_holding(c, |_| false, respond)
+}
+
+/// [`fake_remote`], where a request for which `held` is true is noted at once but answered only
+/// when the test lets it go ([`FakeRemote::let_one_go`]).
+pub fn fake_remote_holding(c: &TestCore, held: fn(&Seen) -> bool, respond: Respond) -> FakeRemote {
+    let gate = Arc::new(Semaphore::new(0));
+    let entry = gate.clone();
     let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
     let noted = seen.clone();
     let app = axum::Router::new().fallback(move |req: Request| {
         let noted = noted.clone();
         let respond = respond.clone();
+        let gate = entry.clone();
         async move {
             let (parts, body) = req.into_parts();
             let body = axum::body::to_bytes(body, 1 << 20)
@@ -93,6 +110,9 @@ pub fn fake_remote(c: &TestCore, respond: Respond) -> FakeRemote {
                 all.push(seen.clone());
                 before
             };
+            if held(&seen) {
+                gate.acquire().await.unwrap().forget();
+            }
             let answer = respond(&seen, before);
             let mut resp = Response::new(Body::from(answer.body));
             *resp.status_mut() = StatusCode::from_u16(answer.status).unwrap();
@@ -117,6 +137,7 @@ pub fn fake_remote(c: &TestCore, respond: Respond) -> FakeRemote {
         port,
         token: "fake-remote-token".to_string(),
         seen,
+        gate,
     }
 }
 
