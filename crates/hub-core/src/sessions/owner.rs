@@ -7,6 +7,7 @@
 
 use std::fmt;
 
+use super::{SessionError, Sessions};
 use crate::agent_mcp::new_key;
 use crate::auth::{same_secret, sha256_hex};
 
@@ -92,6 +93,21 @@ impl Owner {
         match self {
             Owner::Here => None,
             Owner::Elsewhere(launch) => Some(launch.clone()),
+        }
+    }
+}
+
+impl Sessions {
+    /// Whether `caller` may talk to session `id`, once any start of it is over. One that does not
+    /// run is not refused here: whatever is asked of it says so itself.
+    pub(crate) async fn may_talk(&self, id: &str, caller: &Caller) -> Result<(), SessionError> {
+        match self.settle(id).await {
+            Some(handle) if !handle.owner.is(caller) => Err(if handle.ending {
+                SessionError::SessionEnded
+            } else {
+                SessionError::StartedElsewhere
+            }),
+            _ => Ok(()),
         }
     }
 }

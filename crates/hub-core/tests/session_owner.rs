@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::live::{
-    self, add_agent, assert_error, call_names, create_body, delay, live, on_prompt, wait_until,
-    work_text, write_script,
+    self, add_agent, assert_error, call_names, create_body, delay, ev, live, on_prompt, request,
+    wait_until, work_text, write_script,
 };
 use common::machines::{browser, connect_route, connect_to, route_to};
 use common::quota::{cli, until};
@@ -533,4 +533,167 @@ fn take_overs_of_one_session_go_out_one_at_a_time() {
     let seen = fake.seen_at(&at);
     assert_eq!(seen[0].header(LAUNCH), None);
     assert_eq!(seen[1].header(LAUNCH), Some("n0"));
+}
+
+// ---- who may talk to it ----
+
+/// Every request that says something to the agent of session `id`, in an order in which each
+/// has something to do in a turn of [`busy_script`], with the status it then gets.
+fn talking(id: &str) -> [(&'static str, String, Option<&'static str>, u16); 9] {
+    [
+        ("PUT", path(id, "model"), Some(r#"{"model":"fast"}"#), 200),
+        ("PUT", path(id, "mode"), Some(r#"{"mode":"plan"}"#), 200),
+        ("POST", path(id, "background/b1/stop"), Some("{}"), 202),
+        (
+            "POST",
+            path(id, "requests/g1-r1"),
+            Some(r#"{"optionId":"allow"}"#),
+            204,
+        ),
+        ("POST", path(id, "prompts"), Some(r#"{"text":"two"}"#), 202),
+        (
+            "POST",
+            path(id, "commands"),
+            Some(r#"{"name":"compact"}"#),
+            202,
+        ),
+        ("DELETE", path(id, "queue/p3"), None, 204),
+        ("POST", path(id, "send-now"), Some("{}"), 202),
+        ("POST", path(id, "interrupt"), Some("{}"), 202),
+    ]
+}
+
+/// A turn with a request open and work in the background, which does not end.
+fn busy_script(hub: &Hub) {
+    let steps = json!([
+        ev(
+            "background",
+            json!({"items": [
+                {"id": "b1", "kind": "shell", "description": "", "startedAt": null, "stoppable": true}
+            ]})
+        ),
+        request("r1"),
+    ]);
+    let mut rest = on_prompt(steps);
+    rest["addPrompts"] = json!([{"read": "never"}]);
+    write_script(
+        &hub.c,
+        live(json!({"agentSessionId": null, "canSendNow": true}), rest),
+    );
+}
+
+#[test]
+fn only_the_owner_talks_to_a_session() {
+    let b = hub();
+    busy_script(&b);
+    let own = b.start(By::Page, "hi");
+    let other = b.start(By::Token(None), "hi");
+    let wrong = "0".repeat(64);
+    for (s, owner, strangers) in [
+        (
+            &own,
+            By::Page,
+            vec![By::Token(None), By::Token(Some(other.launch()))],
+        ),
+        (
+            &other,
+            By::Token(Some(other.launch())),
+            vec![By::Page, By::Token(None), By::Token(Some(&wrong))],
+        ),
+    ] {
+        wait_until("the request", || {
+            b.listed(&s.id).unwrap()["state"] == "waiting"
+        });
+        let calls = call_names(&b.c);
+        for by in strangers {
+            for (method, path, body, _) in talking(&s.id) {
+                let r = b.ask(by, method, &path, body);
+                assert_eq!(r.status, 409, "{method} {path}: {}", r.body);
+                assert_error(&r, 409, "STARTED_ELSEWHERE", ELSEWHERE);
+            }
+        }
+        assert_eq!(call_names(&b.c), calls, "the agent got something");
+        for (method, path, body, status) in talking(&s.id) {
+            let r = b.ask(owner, method, &path, body);
+            assert_eq!(r.status, status, "{method} {path}: {}", r.body);
+        }
+    }
+}
+
+#[test]
+fn what_is_wrong_with_the_request_itself_comes_first() {
+    let b = hub();
+    let s = b.start(By::Page, "");
+    let r = b.ask(By::Token(None), "POST", &path(&s.id, "prompts"), Some("{}"));
+    assert_eq!((r.status, r.code().as_str()), (400, "BAD_REQUEST"));
+    let body = r#"{"name":"nothing"}"#;
+    let r = b.ask(
+        By::Token(None),
+        "POST",
+        &path(&s.id, "commands"),
+        Some(body),
+    );
+    assert_eq!((r.status, r.code().as_str()), (400, "UNKNOWN_COMMAND"));
+}
+
+#[test]
+fn anyone_does_what_says_nothing_to_the_agent() {
+    let b = hub();
+    let own = b.start(By::Page, "");
+    let other = b.start(By::Token(None), "");
+    b.script(json!({}), &[&own, &other]);
+    for (s, by) in [(&own, By::Token(None)), (&other, By::Page)] {
+        let whole = format!("/api/sessions/{}", s.id);
+        for (method, path, body, status) in [
+            ("GET", path(&s.id, "items"), None, 200),
+            ("PUT", path(&s.id, "pin"), Some(r#"{"pinned":true}"#), 200),
+            ("PUT", path(&s.id, "title"), Some(r#"{"title":"T"}"#), 200),
+            ("POST", path(&s.id, "seen"), Some("{}"), 204),
+            ("POST", path(&s.id, "end"), Some("{}"), 202),
+            ("DELETE", whole, None, 204),
+        ] {
+            let r = b.ask(by, method, &path, body);
+            assert_eq!(r.status, status, "{method} {path}: {}", r.body);
+        }
+        assert!(b.listed(&s.id).is_none());
+    }
+}
+
+#[test]
+fn an_ended_session_says_so_to_anyone() {
+    let b = hub();
+    let s = b.start(By::Token(None), "");
+    b.end(&s.id);
+    for by in [By::Page, By::Token(None), By::Token(Some(s.launch()))] {
+        for (method, path, body, _) in talking(&s.id) {
+            let r = b.ask(by, method, &path, body);
+            assert_error(&r, 409, "SESSION_ENDED", ENDED);
+        }
+    }
+}
+
+const TWO: Option<&str> = Some(r#"{"text":"two"}"#);
+
+#[test]
+fn a_session_goes_on_being_ours_after_a_restart() {
+    let (mut a, b) = (hub(), hub());
+    connect_to(&a.c, "m1", &b.c);
+    let s = start_through(&a, &b, "hi");
+    a.c.restart();
+    a.cookie = sign_in(&a.c);
+    connect_to(&a.c, "m1", &b.c);
+    let r = through(&a, "POST", &path(&s.id, "prompts"), TWO);
+    assert_eq!(r.status, 202, "{}", r.body);
+}
+
+#[test]
+fn a_session_taken_over_is_no_longer_ours() {
+    let (a, b) = (hub(), hub());
+    connect_to(&a.c, "m1", &b.c);
+    let s = start_through(&a, &b, "hi");
+    let r = through(&a, "POST", &path(&s.id, "prompts"), TWO);
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(b.take_over(By::Page, &s.id).status, 200);
+    let r = through(&a, "POST", &path(&s.id, "prompts"), TWO);
+    assert_error(&r, 409, "STARTED_ELSEWHERE", ELSEWHERE);
 }
