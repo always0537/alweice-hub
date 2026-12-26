@@ -19,6 +19,25 @@ pub(crate) fn http_client() -> HttpClient {
     Client::builder(TokioExecutor::new()).build_http()
 }
 
+/// Finds the sshd process this shell runs under, for [`windows_wait`]. Five steps up are enough:
+/// between them is only the remote's default shell.
+macro_rules! windows_find_sshd {
+    () => {
+        r#"$sshd = $null; try { $id = $PID; for ($i = 0; ($i -lt 5) -and -not $sshd; $i++) { $p = [wmi]"Win32_Process.Handle=$id"; if ($p.Name -like 'sshd*') { $s = Get-Process -Id $id -ErrorAction Stop; [void]$s.Handle; $sshd = $s } else { $id = $p.ParentProcessId } } } catch { }; "#
+    };
+}
+
+/// Waits until the connection ends: stdin closes, or the sshd process found by
+/// [`windows_find_sshd`] is gone. stdin alone is not enough: Windows' sshd does not close it for
+/// the command, neither when the client does nor when the connection is lost, and one
+/// PowerShell would be left behind per connection. Without an sshd process (another SSH server)
+/// only stdin is left.
+macro_rules! windows_wait {
+    () => {
+        r#"$in = [Console]::OpenStandardInput().CopyToAsync([IO.Stream]::Null); while (-not $in.Wait(1000)) { if ($sshd -and $sshd.HasExited) { exit 0 } }"#
+    };
+}
+
 /// The remote hub's file layout. Always its default data folder: the hub reaches a remote hub
 /// only there (ADR-33-4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,33 +168,40 @@ impl RemoteKind {
     }
 
     /// The forward's remote command: starts the core when it is not running, then waits until
-    /// its stdin closes, which is when the forward ends. Not a `sleep` loop: without a terminal
-    /// a lost connection sends it no SIGHUP, and one would be left behind per connection.
+    /// its stdin closes, which is when the forward ends (Windows: [`windows_wait`]). Not a `sleep`
+    /// loop: without a terminal a lost connection sends it no SIGHUP, and one would be left behind
+    /// per connection.
     ///
     /// `update --recover` first (PRD-35, ADR-35-1): a remote core that lived only as long as
     /// the last forward (no linger, or bound to the login session) may have been ended in the
     /// middle of swapping versions; this puts the old one back before it starts. Its output and
     /// exit code are dropped: whether a core then answers is what the steps after the forward
     /// find out, as before.
+    ///
+    /// Windows looks for sshd first: the connection may be gone by the time the core is started.
     pub(crate) fn hold(self) -> RemoteCmd {
         match self {
             RemoteKind::Linux => RemoteCmd::sh(
                 r#""$HOME/.alweice-hub/bin/alweice-hub" update --recover >/dev/null 2>&1; "$HOME/.alweice-hub/bin/alweice-hub" start >/dev/null 2>&1; cat >/dev/null"#,
             ),
-            RemoteKind::Windows => RemoteCmd::powershell(
-                r#"& "$env:USERPROFILE\.alweice-hub\bin\alweice-hub.exe" update --recover *> $null; & "$env:USERPROFILE\.alweice-hub\bin\alweice-hub.exe" start *> $null; [void][Console]::In.ReadToEnd()"#,
-            ),
+            RemoteKind::Windows => RemoteCmd::powershell(concat!(
+                windows_find_sshd!(),
+                r#"& "$env:USERPROFILE\.alweice-hub\bin\alweice-hub.exe" update --recover *> $null; & "$env:USERPROFILE\.alweice-hub\bin\alweice-hub.exe" start *> $null; "#,
+                windows_wait!()
+            )),
         }
     }
 }
 
 impl RemoteKind {
-    /// The data link's remote command (ADR-39-1): only waits until its stdin closes, as the
-    /// end of [`RemoteKind::hold`] does. It starts nothing: the connection's forward did.
+    /// The data link's remote command (ADR-39-1): only waits until the connection ends, as
+    /// the end of [`RemoteKind::hold`] does. It starts nothing: the connection's forward did.
     pub(crate) fn data_hold(self) -> RemoteCmd {
         match self {
             RemoteKind::Linux => RemoteCmd::sh("cat >/dev/null"),
-            RemoteKind::Windows => RemoteCmd::powershell("[void][Console]::In.ReadToEnd()"),
+            RemoteKind::Windows => {
+                RemoteCmd::powershell(concat!(windows_find_sshd!(), windows_wait!()))
+            }
         }
     }
 }
