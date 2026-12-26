@@ -18,7 +18,7 @@ fn auth_state_without_password() {
     assert_eq!(
         r.json(),
         serde_json::json!({
-            "api": 1,
+            "api": hub_core::API_VERSION,
             "passwordSet": false,
             "signedIn": false,
             "locked": null,

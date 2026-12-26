@@ -2,7 +2,7 @@
 // device does with it: setting up fingerprint unlock, and notifications (PRD-25). The browser's passkeys are
 // tests/credentials.ts' stand-in; its notifications and push subscription are stand-ins below.
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Device, DeviceInfo } from '../src/api'
+import { API_VERSION, type Device, type DeviceInfo } from '../src/api'
 import { lockState } from '../src/lock'
 import { notificationState, STORAGE_KEY } from '../src/notifications'
 import { session } from '../src/session'
@@ -69,7 +69,7 @@ const listOf = (...devices: Device[]) => ({ status: 200, body: { devices } })
 
 /** Signed in on `/` on `device` (the auth state's), Settings open at `section`. */
 async function openAt(section: SettingsSection, device: Partial<DeviceInfo> = {}) {
-  answer('GET /api/auth/state', state(true, true, 1, { device: { ...DEVICE, ...device } }))
+  answer('GET /api/auth/state', state(true, true, API_VERSION, { device: { ...DEVICE, ...device } }))
   await open('/')
   openSettings(section)
   await settle()
@@ -756,7 +756,7 @@ describe('notifications', () => {
   it('never asks on its own', async () => {
     canNotify()
     const noPasskey = { device: { ...DEVICE, passkeyAvailable: 'use_localhost' as const } }
-    answer('GET /api/auth/state', state(true, false), state(true, true, 1, noPasskey))
+    answer('GET /api/auth/state', state(true, false), state(true, true, API_VERSION, noPasskey))
     answer('POST /api/auth/login', { status: 204 })
     answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
     await open('/login')

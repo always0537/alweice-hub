@@ -100,8 +100,8 @@ impl Sessions {
             .iter()
             .zip(&facts)
             .map(|(row, facts)| {
-                let (state, turn_running, background, exit_reason) = self.state_of(&row.id);
-                row.view(state, turn_running, background, exit_reason, facts)
+                let (state, turn_running, background, exit_reason, owner) = self.state_of(&row.id);
+                row.view(state, turn_running, background, exit_reason, owner, facts)
             })
             .collect())
     }
@@ -127,6 +127,7 @@ impl Row {
         turn_running: bool,
         background: Vec<BackgroundItem>,
         exit_reason: Option<String>,
+        owner: Option<String>,
         facts: &Facts,
     ) -> SessionView {
         SessionView {
@@ -149,6 +150,7 @@ impl Row {
             attention: self.attention.as_deref().and_then(Attention::from_db),
             pinned_at: self.pinned_at,
             last_sent_at: self.last_sent_at,
+            owner,
             folder: facts.folder.clone(),
         }
     }

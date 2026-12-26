@@ -33,6 +33,7 @@ fn this_cores_own_routes_are_not_forwarded() {
         "transfers",
         "transfers/plan",
         "transfers/01JF/cancel",
+        "launches",
     ] {
         assert!(!is_forwarded(rest), "{rest}");
     }
@@ -155,6 +156,7 @@ fn what_goes_out_has_the_remote_token_and_host_only() {
         ("Accept", "application/json"),
         ("X-Bar", "2"),
         ("X-Alweice-Via", "browser"),
+        ("X-Alweice-Launch", "the-browsers"),
     ]);
     let out = request_headers(&incoming, "127.0.0.1:9000", "remote-token");
     assert_eq!(out[header::HOST], "127.0.0.1:9000");
@@ -177,6 +179,7 @@ fn what_goes_out_has_the_remote_token_and_host_only() {
         "proxy-authorization",
         "content-length",
         "x-alweice-via",
+        "x-alweice-launch",
     ] {
         assert!(!out.contains_key(gone), "{gone}: {out:?}");
     }
@@ -204,6 +207,7 @@ fn what_comes_back_has_no_cookie_and_no_hop_by_hop() {
         ("Reporting-Endpoints", "x"),
         ("Strict-Transport-Security", "max-age=1"),
         ("Alt-Svc", "h2"),
+        ("X-Alweice-Launch", "S1:secret"),
         ("Cache-Control", "no-store"),
         ("Content-Type", "text/html; charset=utf-8"),
         ("Content-Length", "5"),
@@ -229,6 +233,7 @@ fn what_comes_back_has_no_cookie_and_no_hop_by_hop() {
         "reporting-endpoints",
         "strict-transport-security",
         "alt-svc",
+        "x-alweice-launch",
     ] {
         assert!(!out.contains_key(gone), "{gone}: {out:?}");
     }
@@ -236,6 +241,27 @@ fn what_comes_back_has_no_cookie_and_no_hop_by_hop() {
     assert_eq!(out[header::CONTENT_TYPE], "text/html; charset=utf-8");
     assert_eq!(out[header::CONTENT_LENGTH], "5");
     assert_eq!(out["x-content-type-options"], "nosniff");
+}
+
+#[test]
+fn starts_and_take_overs_give_launches() {
+    for rest in ["sessions", "sessions/S1/resume", "sessions/S1/take-over"] {
+        assert!(is_launch(&Method::POST, rest), "{rest}");
+        assert!(!is_launch(&Method::GET, rest), "{rest}");
+    }
+    for rest in [
+        "sessions/import",
+        "sessions/S1",
+        "sessions/S1/prompts",
+        "sessions/S1/resume/x",
+        "agents/S1/resume",
+    ] {
+        assert!(!is_launch(&Method::POST, rest), "{rest}");
+    }
+    assert_eq!(session_of("sessions/S1"), Some("S1"));
+    assert_eq!(session_of("sessions/S1/queue/p1"), Some("S1"));
+    assert_eq!(session_of("sessions"), None);
+    assert_eq!(session_of("agents/A1/sessions"), None);
 }
 
 #[test]

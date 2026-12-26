@@ -19,9 +19,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::actor::{self, Command, Snapshot};
+use super::owner::Owner;
 use super::{
-    DRIVER_TIMEOUT, SessionError, SessionState, SessionView, Sessions, TIMEOUT_REASON, db,
-    driver_reason, off_db,
+    Caller, DRIVER_TIMEOUT, Launch, SessionError, SessionState, SessionView, Sessions,
+    TIMEOUT_REASON, db, driver_reason, off_db,
 };
 use crate::agent_mcp::LaunchTicket;
 use crate::attachments;
@@ -64,6 +65,7 @@ pub(super) enum Entry {
     /// replaced or removed; waiters wait for that.
     Starting {
         agent_id: String,
+        owner: Owner,
         done: watch::Receiver<()>,
     },
     Running(Handle),
@@ -73,6 +75,8 @@ pub(super) enum Entry {
 #[derive(Clone)]
 pub(super) struct Handle {
     pub agent_id: String,
+    /// Whose it is; changed by the actor (`TakeOver`).
+    pub owner: Owner,
     pub commands: mpsc::UnboundedSender<Command>,
     /// `Running` or `Waiting`; set by the actor.
     pub state: SessionState,
@@ -131,6 +135,7 @@ pub(super) struct Counters {
 pub(super) struct StartGuard<'a> {
     sessions: &'a Sessions,
     id: String,
+    owner: Owner,
     armed: bool,
     _done: watch::Sender<()>,
 }
@@ -160,11 +165,17 @@ impl Sessions {
     }
 
     /// Whether the session runs, whether a turn of it runs, the work running in its background,
-    /// and why it ended when its CLI ended by itself.
+    /// why it ended when its CLI ended by itself, and whose it is (`SessionView::owner`).
     pub(super) fn state_of(
         &self,
         id: &str,
-    ) -> (SessionState, bool, Vec<BackgroundItem>, Option<String>) {
+    ) -> (
+        SessionState,
+        bool,
+        Vec<BackgroundItem>,
+        Option<String>,
+        Option<String>,
+    ) {
         let live = self.live();
         match live.entries.get(id) {
             Some(Entry::Running(handle)) => (
@@ -172,8 +183,15 @@ impl Sessions {
                 handle.turn_running,
                 handle.background.clone(),
                 None,
+                Some(handle.owner.label()),
             ),
-            Some(Entry::Starting { .. }) => (SessionState::Running, false, Vec::new(), None),
+            Some(Entry::Starting { owner, .. }) => (
+                SessionState::Running,
+                false,
+                Vec::new(),
+                None,
+                Some(owner.label()),
+            ),
             None => (
                 SessionState::Ended,
                 false,
@@ -182,6 +200,7 @@ impl Sessions {
                     .get(id)
                     .filter(|e| e.by == EndedBy::Agent)
                     .and_then(|e| e.exit_reason.clone()),
+                None,
             ),
         }
     }
@@ -256,13 +275,14 @@ impl Sessions {
         }
     }
 
-    /// Registers a session as starting (one more start for its generation); `None` when it
-    /// already starts or runs. While its agent is being removed it is `removing` (K36); while it
+    /// Registers a session as starting for `owner` (one more start for its generation); `None` when
+    /// it already starts or runs. While its agent is being removed it is `removing` (K36); while it
     /// is being deleted, `SessionNotFound`.
     pub(super) fn register_start(
         &self,
         id: &str,
         agent_id: &str,
+        owner: Owner,
         removing: SessionError,
     ) -> Result<Option<StartGuard<'_>>, SessionError> {
         let (sender, receiver) = watch::channel(());
@@ -283,6 +303,7 @@ impl Sessions {
             id.to_string(),
             Entry::Starting {
                 agent_id: agent_id.to_string(),
+                owner: owner.clone(),
                 done: receiver,
             },
         );
@@ -290,6 +311,7 @@ impl Sessions {
         Ok(Some(StartGuard {
             sessions: self,
             id: id.to_string(),
+            owner,
             armed: true,
             _done: sender,
         }))
@@ -379,6 +401,7 @@ impl Sessions {
                 id.clone(),
                 Entry::Running(Handle {
                     agent_id: agent_id.to_string(),
+                    owner: guard.owner.clone(),
                     commands: commands.clone(),
                     state: SessionState::Running,
                     turn_running: false,
@@ -412,19 +435,37 @@ impl Sessions {
     }
 
     /// Starts a new session in `cwd` and sends it `text` (K22, K114); an empty `text` only
-    /// starts it, and the first prompt sent later titles it. Run in its own task, so a caller
-    /// that goes away does not leave half a session.
+    /// starts it, and the first prompt sent later titles it. The session is this Hub's own.
     pub async fn create(
         &self,
         agent_id: &str,
         cwd: &str,
         text: &str,
     ) -> Result<SessionView, SessionError> {
+        self.create_as(agent_id, cwd, text, Caller::Here)
+            .await
+            .map(|(view, _)| view)
+    }
+
+    /// [`Sessions::create`] for `caller`, whose the session is, with the launch it gets. Run in
+    /// its own task, so a caller that goes away does not leave half a session.
+    pub(crate) async fn create_as(
+        &self,
+        agent_id: &str,
+        cwd: &str,
+        text: &str,
+        caller: Caller,
+    ) -> Result<(SessionView, Option<Launch>), SessionError> {
         let this = self.clone();
         let (agent_id, cwd, text) = (agent_id.to_string(), cwd.to_string(), text.to_string());
-        tokio::spawn(async move { this.create_now(&agent_id, &cwd, &text).await })
-            .await
-            .map_err(db::internal)?
+        tokio::spawn(async move {
+            let owner = caller.new_owner();
+            let launch = owner.launch();
+            let view = this.create_now(&agent_id, &cwd, &text, owner).await?;
+            Ok((view, launch))
+        })
+        .await
+        .map_err(db::internal)?
     }
 
     async fn create_now(
@@ -432,6 +473,7 @@ impl Sessions {
         agent_id: &str,
         cwd: &str,
         text: &str,
+        owner: Owner,
     ) -> Result<SessionView, SessionError> {
         if self.live().shutting_down {
             return Err(SessionError::ShuttingDown);
@@ -444,7 +486,7 @@ impl Sessions {
         let folder: PathBuf = self.working_folder(env, cwd).await?;
         let id = ulid::Ulid::new().to_string();
         let guard = self
-            .register_start(&id, &agent.id, SessionError::AgentNotFound)?
+            .register_start(&id, &agent.id, owner, SessionError::AgentNotFound)?
             .ok_or_else(|| SessionError::Internal("a new session id is taken".to_string()))?;
         // Dropped on every way out before the actor holds it, which revokes its key.
         let launch = self.prepare_launch(&id, &folder);
@@ -489,7 +531,15 @@ impl Sessions {
         // Before the actor runs: a turn's windows it sends must find the agent tracked.
         self.quotas.sessions_changed();
         let facts = self.facts_of(&row).await?;
-        let view = row.view(SessionState::Running, false, Vec::new(), None, &facts);
+        let owner = Some(guard.owner.label());
+        let view = row.view(
+            SessionState::Running,
+            false,
+            Vec::new(),
+            None,
+            owner,
+            &facts,
+        );
         let commands = self.run_actor(guard, &agent.id, started, launch, "session.added", &view);
         // After `session.added`: its folder's first `session.patch` must not come before it.
         self.folders.track(&view.id, &folder);
@@ -560,6 +610,31 @@ impl Sessions {
         commands.send(Command::ListExisting { reply }).ok()?;
         // A session that ends meanwhile drops the reply.
         answer.await.ok()?
+    }
+
+    /// Makes a running session `caller`'s and sends `session.updated`; answers the session with
+    /// the launch the caller gets. One that is the caller's already is answered as it is.
+    pub(crate) async fn take_over(
+        &self,
+        id: &str,
+        caller: Caller,
+    ) -> Result<(SessionView, Option<Launch>), SessionError> {
+        self.ask(id, |reply| Command::TakeOver { caller, reply })
+            .await
+    }
+
+    /// Sends `session.updated` with `view`. A take-over may have come since the view was made: the
+    /// owner is read again under the lock the event goes out under, so no event with the one
+    /// before follows the take-over's.
+    pub(super) fn publish_updated(&self, view: &mut SessionView) {
+        let live = self.live();
+        if view.state != SessionState::Ended
+            && let Some(Entry::Running(handle)) = live.entries.get(&view.id)
+        {
+            view.owner = Some(handle.owner.label());
+        }
+        let data = serde_json::to_value(&*view).unwrap_or_default();
+        self.publish("session.updated", Some(&view.id), data);
     }
 
     /// A running session's content as its actor holds it; `None` when it does not run.
@@ -807,18 +882,40 @@ impl Sessions {
     ///
     /// Once it runs, the session `replaces` is taken off the list if it is still empty (see
     /// [`Sessions::replace`]). That is not waited for, and goes on when the caller goes away; a
-    /// resume that failed replaces nothing.
+    /// resume that failed replaces nothing. The session is this Hub's own.
     pub async fn resume(
         &self,
         id: &str,
         replaces: Option<&str>,
     ) -> Result<SessionView, SessionError> {
+        self.resume_as(id, replaces, Caller::Here)
+            .await
+            .map(|(view, _)| view)
+    }
+
+    /// [`Sessions::resume`] for `caller`, whose the session is once it was started, with the
+    /// launch it gets. One that runs already and is not the caller's is `StartedElsewhere`; it
+    /// runs all the same, so `replaces` is taken off the list then too.
+    pub(crate) async fn resume_as(
+        &self,
+        id: &str,
+        replaces: Option<&str>,
+        caller: Caller,
+    ) -> Result<(SessionView, Option<Launch>), SessionError> {
         let this = self.clone();
         let (id, replaces) = (id.to_string(), replaces.map(str::to_string));
         tokio::spawn(async move {
-            let view = this.resume_now(&id).await?;
-            if let Some(replaces) = replaces {
-                let (agent_id, cwd) = (view.agent_id.clone(), view.cwd.clone());
+            let resumed = this.resume_now(&id, &caller).await;
+            let runs_at = match &resumed {
+                Ok((view, _)) => Some((view.agent_id.clone(), view.cwd.clone())),
+                Err(SessionError::StartedElsewhere) => this
+                    .place_of(&id)
+                    .await
+                    .ok()
+                    .map(|(agent_id, cwd)| (agent_id, cwd.to_string_lossy().into_owned())),
+                Err(_) => None,
+            };
+            if let (Some(replaces), Some((agent_id, cwd))) = (replaces, runs_at) {
                 tokio::spawn(async move {
                     if replaces == id {
                         return;
@@ -829,7 +926,7 @@ impl Sessions {
                     }
                 });
             }
-            Ok(view)
+            resumed
         })
         .await
         .map_err(db::internal)?
@@ -875,7 +972,11 @@ impl Sessions {
         Ok(())
     }
 
-    async fn resume_now(&self, id: &str) -> Result<SessionView, SessionError> {
+    async fn resume_now(
+        &self,
+        id: &str,
+        caller: &Caller,
+    ) -> Result<(SessionView, Option<Launch>), SessionError> {
         loop {
             if self.live().shutting_down {
                 return Err(SessionError::ShuttingDown);
@@ -896,7 +997,10 @@ impl Sessions {
                     wait_ended(handle).await;
                     continue;
                 }
-                return self.view(row).await;
+                if !handle.owner.is(caller) {
+                    return Err(SessionError::StartedElsewhere);
+                }
+                return Ok((self.view(row).await?, None));
             }
             let env = self.env()?;
             let facts = self.facts_of(&row).await?;
@@ -908,8 +1012,10 @@ impl Sessions {
             if !facts.cwd_ok {
                 return Err(SessionError::ResumeCwdNotFound(row.cwd.clone()));
             }
+            let owner = caller.new_owner();
+            let new_launch = owner.launch();
             let Some(guard) =
-                self.register_start(id, &row.agent_id, SessionError::SessionNotFound)?
+                self.register_start(id, &row.agent_id, owner, SessionError::SessionNotFound)?
             else {
                 // Another start or a run got there first: answer that one.
                 continue;
@@ -942,7 +1048,14 @@ impl Sessions {
                 return Err(e);
             }
             self.folders.track(&row.id, Path::new(&row.cwd));
-            let view = row.view(SessionState::Running, false, Vec::new(), None, &facts);
+            let view = row.view(
+                SessionState::Running,
+                false,
+                Vec::new(),
+                None,
+                Some(guard.owner.label()),
+                &facts,
+            );
             self.run_actor(
                 guard,
                 &row.agent_id,
@@ -951,7 +1064,7 @@ impl Sessions {
                 "session.updated",
                 &view,
             );
-            return Ok(view);
+            return Ok((view, new_launch));
         }
     }
 

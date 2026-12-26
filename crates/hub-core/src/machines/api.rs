@@ -159,12 +159,7 @@ async fn remove(
     }
     // A connected machine says it went offline (`disconnected`) just before `machine.removed`.
     state.machines.disconnect(&id, Reason::Disconnected).await;
-    let row_id = id.clone();
-    let deleted = state
-        .db
-        .call(move |c| c.execute("DELETE FROM machines WHERE id = ?1", [row_id]))
-        .await;
-    match deleted {
+    match state.machines.launches().delete_machine(&id).await {
         Ok(0) => return ApiError::machine_not_found().into_response(),
         Ok(_) => {}
         Err(e) => return state.internal("remove a machine", e).into_response(),

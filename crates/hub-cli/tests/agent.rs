@@ -182,7 +182,10 @@ fn another_core_version_is_refused() {
         for mut stream in listener.incoming().flatten() {
             let mut buf = [0u8; 4096];
             let _ = std::io::Read::read(&mut stream, &mut buf);
-            let body = r#"{"api":2,"passwordSet":true,"signedIn":false}"#;
+            let body = format!(
+                r#"{{"api":{},"passwordSet":true,"signedIn":false}}"#,
+                hub_client::API_VERSION + 1
+            );
             let _ = write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

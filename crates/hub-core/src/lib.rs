@@ -17,6 +17,7 @@ mod folders;
 pub mod guard;
 pub mod hub;
 mod ids;
+mod launches;
 mod lock;
 pub mod log;
 pub mod machines;
@@ -42,4 +43,4 @@ mod webauthn;
 
 /// The API version `GET /api/auth/state` reports. Goes up by one when the API changes in a way
 /// older web apps cannot follow.
-pub const API_VERSION: u32 = 1;
+pub const API_VERSION: u32 = 2;

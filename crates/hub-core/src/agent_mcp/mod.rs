@@ -247,7 +247,7 @@ impl fmt::Debug for LaunchTicket {
 }
 
 /// 32 random bytes as 64 lowercase hexadecimal characters.
-fn new_key() -> String {
+pub(crate) fn new_key() -> String {
     rand::random::<[u8; 32]>()
         .iter()
         .map(|b| format!("{b:02x}"))

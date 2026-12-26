@@ -42,7 +42,7 @@ fn serve_prints_the_address_and_writes_core_json() {
     assert_eq!(
         r.json(),
         serde_json::json!({
-            "api": 1,
+            "api": hub_client::API_VERSION,
             "passwordSet": false,
             "signedIn": false,
             "locked": null,

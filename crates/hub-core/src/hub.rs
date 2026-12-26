@@ -46,7 +46,7 @@ pub const FEATURES: &[&str] = &[
     "plugin-updates",
 ];
 
-/// `{"api":1,"version":"0.3.0","pid":1234,"os":"linux","features":["files"]}`, with a sign-in
+/// `{"api":2,"version":"0.3.0","pid":1234,"os":"linux","features":["files"]}`, with a sign-in
 /// cookie or the token.
 pub(crate) async fn info(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let os = match hub_platform::host_os() {

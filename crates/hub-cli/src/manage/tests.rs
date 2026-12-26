@@ -133,7 +133,7 @@ fn json_fields() {
     assert_eq!(
         status_json(&s),
         serde_json::json!({
-            "version": "0.3.0", "api": 1, "running": false, "pid": null,
+            "version": "0.3.0", "api": hub_client::API_VERSION, "running": false, "pid": null,
             "runningVersion": null, "port": 7800, "autostart": true, "linger": null,
             "webInstalled": false, "hubId": null, "boundToSession": false
         })

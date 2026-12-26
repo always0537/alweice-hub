@@ -53,10 +53,9 @@ impl Sessions {
         let (row, written) = self
             .with_db(move |conn| db::rename(conn, &key, &stored, now))
             .await?;
-        let view = self.view(row).await?;
+        let mut view = self.view(row).await?;
         if written {
-            let data = serde_json::to_value(&view).unwrap_or_default();
-            self.publish("session.updated", Some(&view.id), data);
+            self.publish_updated(&mut view);
             self.write_back(id, name);
         }
         Ok(view)

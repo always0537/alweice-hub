@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { watch } from 'vue'
-import { page, type Session } from '../src/api'
+import { API_VERSION, page, type Session } from '../src/api'
 import { lockNow, lockState, resetLock } from '../src/lock'
 import { resetSession, session } from '../src/session'
 import { resetSessions } from '../src/sessions'
@@ -102,7 +102,7 @@ describe('login form', () => {
   it('signs in with a JSON POST and lands on the conversations', async () => {
     // A device that can't use fingerprint unlock here: no question after signing in (PRD-27).
     const noPasskey = { device: { ...DEVICE, passkeyAvailable: 'use_localhost' as const } }
-    answer('GET /api/auth/state', state(true, false), state(true, true, 1, noPasskey))
+    answer('GET /api/auth/state', state(true, false), state(true, true, API_VERSION, noPasskey))
     answer('POST /api/auth/login', { status: 204 })
     await open('/login')
     await signIn('the password')
@@ -206,9 +206,9 @@ describe('the core cannot be reached', () => {
   it('goes on where it was once the core answers again, without Loading…', async () => {
     const cases = [
       { auth: state(true, true), shows: 'empty', path: '/', phase: 'ready' },
-      { auth: state(true, true, 1, { locked: true }), shows: 'lock-screen', path: '/', phase: 'ready' },
+      { auth: state(true, true, API_VERSION, { locked: true }), shows: 'lock-screen', path: '/', phase: 'ready' },
       { auth: state(true, false), shows: 'login', path: '/login', phase: 'ready' },
-      { auth: state(true, true, 2), shows: 'mismatch', path: '/', phase: 'mismatch' },
+      { auth: state(true, true, API_VERSION + 1), shows: 'mismatch', path: '/', phase: 'mismatch' },
     ]
     for (const { auth, shows, path, phase } of cases) {
       answer('GET /api/auth/state', state(true, true))
@@ -263,7 +263,7 @@ describe('a sign-in proxy in front of the core', () => {
 
 describe('version mismatch', () => {
   it('does not offer to sign in', async () => {
-    answer('GET /api/auth/state', state(true, false, 2))
+    answer('GET /api/auth/state', state(true, false, API_VERSION + 1))
     await open('/login')
     expect(wrapper.text()).toContain(
       "This web app doesn't match the running core. Rebuild or reinstall so they are the same version.",

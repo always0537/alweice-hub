@@ -39,7 +39,7 @@ export function machinePath(m: MachineId, path: string): string {
 }
 
 /** The API version this web app was built for; `GET /api/auth/state` must report the same. */
-export const API_VERSION = 1
+export const API_VERSION = 2
 
 export class ApiError extends Error {
   constructor(

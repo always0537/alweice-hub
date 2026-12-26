@@ -10,6 +10,7 @@ use hub_ssh::testing::{Account, Sshd};
 use hub_ssh::{Ssh, parse_target};
 use serde_json::Value;
 
+use super::live;
 use super::{JSON, Resp, TestCore, askpass_exe, next, origin, try_connect};
 
 /// How long a connection may take: ssh, the remote core starting, the reads through it.
@@ -57,14 +58,9 @@ pub fn browser(c: &TestCore, cookie: &str, method: &str, path: &str, body: Optio
     c.req(method, path, &headers, body)
 }
 
-/// The same with the CLI's token.
+/// The same with the CLI's token ([`live::send`]).
 pub fn with_token(c: &TestCore, method: &str, path: &str, body: Option<&str>) -> Resp {
-    let bearer = c.bearer();
-    let mut headers = vec![("Authorization", bearer.as_str())];
-    if method != "GET" {
-        headers.push(JSON);
-    }
-    c.req(method, path, &headers, body)
+    live::send(c, method, path, body)
 }
 
 pub fn free_port() -> u16 {

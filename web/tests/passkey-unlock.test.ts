@@ -1,7 +1,7 @@
 // The lock screen's Unlock with fingerprint (PRD-27, I8): App fills LockScreen's `passkey` slot.
 // The browser's passkeys are tests/credentials.ts' stand-in.
 import { describe, expect, it } from 'vitest'
-import type { DeviceInfo } from '../src/api'
+import { API_VERSION, type DeviceInfo } from '../src/api'
 import { lockState } from '../src/lock'
 import { session } from '../src/session'
 import { texts } from '../src/texts'
@@ -26,8 +26,8 @@ async function openLocked(device: Partial<DeviceInfo> = {}) {
   const on = { ...WITH_PASSKEY, ...device }
   answer(
     'GET /api/auth/state',
-    state(true, true, 1, { locked: true, device: on }),
-    state(true, true, 1, { device: on }),
+    state(true, true, API_VERSION, { locked: true, device: on }),
+    state(true, true, API_VERSION, { device: on }),
   )
   await open('/')
   expect(wrapper.find('[data-test=lock-screen]').exists()).toBe(true)

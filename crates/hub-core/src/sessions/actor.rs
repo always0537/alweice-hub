@@ -29,7 +29,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::live::{Counters, END_GRACE, EndedBy, EndedInfo, Entry};
-use super::{NoticeKind, Queued, SessionError, SessionState, Sessions, Usage, db};
+use super::{
+    Caller, Launch, NoticeKind, Queued, SessionError, SessionState, SessionView, Sessions, Usage,
+    db,
+};
 use crate::agent_mcp::LaunchTicket;
 
 /// What a running session is asked to do.
@@ -104,6 +107,12 @@ pub(super) enum Command {
     },
     ListExisting {
         reply: ListSender,
+    },
+    /// Makes the session the caller's; answers it with the launch the caller got, if any. A turn
+    /// running goes on.
+    TakeOver {
+        caller: Caller,
+        reply: oneshot::Sender<Result<(SessionView, Option<Launch>), SessionError>>,
     },
     /// The content as it is now.
     Items {
@@ -709,10 +718,7 @@ impl Actor {
             Err(e) => Err(e),
         };
         match view {
-            Ok(view) => self.publish(
-                "session.updated",
-                serde_json::to_value(view).unwrap_or_default(),
-            ),
+            Ok(mut view) => self.sessions.publish_updated(&mut view),
             Err(e) => self
                 .sessions
                 .log
@@ -781,10 +787,43 @@ impl Actor {
             Command::SetMode { mode, reply } => self.set_mode(mode, reply).await,
             Command::Rename { title, reply } => self.rename(title, reply).await,
             Command::ListExisting { reply } => self.list_existing(reply).await,
+            Command::TakeOver { caller, reply } => {
+                let _ = reply.send(self.take_over(&caller).await);
+            }
             Command::Items { reply } => {
                 let _ = reply.send(self.snapshot());
             }
         }
+    }
+
+    async fn take_over(
+        &mut self,
+        caller: &Caller,
+    ) -> Result<(SessionView, Option<Launch>), SessionError> {
+        let key = self.id.clone();
+        let row = self
+            .sessions
+            .with_db(move |conn| db::find(conn, &key))
+            .await?
+            .ok_or(SessionError::SessionNotFound)?;
+        let mut view = self.sessions.view(row).await?;
+        let launch = {
+            let mut live = self.sessions.live();
+            let Some(Entry::Running(handle)) = live.entries.get_mut(&self.id) else {
+                return Err(SessionError::SessionEnded);
+            };
+            // Its end was asked for after this command was sent.
+            if handle.ending {
+                return Err(SessionError::SessionEnded);
+            }
+            if handle.owner.is(caller) {
+                return Ok((view, None));
+            }
+            handle.owner = caller.new_owner();
+            handle.owner.launch()
+        };
+        self.sessions.publish_updated(&mut view);
+        Ok((view, launch))
     }
 
     async fn set_model(
@@ -1483,6 +1522,7 @@ impl Actor {
                     false,
                     Vec::new(),
                     exit_reason.clone(),
+                    None,
                     &facts,
                 )),
                 Err(e) => {

@@ -1,7 +1,7 @@
 // Editing while the file's machine or the Hub cannot be reached (PRD-40): typing goes on, what is
 // unsaved waits, and it is compared with the disk before it is saved.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { MachineView } from '../src/api'
+import { API_VERSION, type MachineView } from '../src/api'
 import { resetKeepalive } from '../src/files/edit/api'
 import { type EditDoc, openEdit } from '../src/files/edit/edits'
 import { machinesState } from '../src/machines'
@@ -380,7 +380,7 @@ describe('the Hub that cannot be reached', () => {
     const [file, doc] = await opened('local')
     file.loseSaves('unwritten')
     typeAtEnd(doc, 'c')
-    answer(AUTH, state(true, true, 1, { locked: true }))
+    answer(AUTH, state(true, true, API_VERSION, { locked: true }))
     await wait(1000)
     file.loseSaves(null)
     await wait(20_000)

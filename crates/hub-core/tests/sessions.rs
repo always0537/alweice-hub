@@ -241,6 +241,7 @@ fn list_sessions() {
                 "id",
                 "kindName",
                 "lastSentAt",
+                "owner",
                 "pinnedAt",
                 "resumable",
                 "state",

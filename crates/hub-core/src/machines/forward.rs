@@ -18,6 +18,10 @@
 //! (`PUT files/upload`, ADR-38-3), a save (`PUT files/edit`) and a picture for an agent
 //! (`PUT attachments`): they may be large, so they are passed on as they come, with their `Content-Length`, and sent once only ([`send_upload`]).
 //!
+//! A session is talked to only by the Hub that started it or took it over (PRD-57). The remote
+//! gives this core a launch for each it starts or takes over: it is kept here (`launches`), goes
+//! out with every request about that session, and never reaches the browser.
+//!
 //! Every answer that is not the remote's own comes with this core's error body and never as
 //! `502` or `504` (a proxy in front of this core replaces their body) or a bare 5xx (the web app
 //! takes those for this core being unreachable). A remote that fails is `424`. The remote's
@@ -43,6 +47,7 @@ use crate::error::ApiError;
 use crate::files::upload::idle_limited;
 use crate::lock;
 use crate::server::{AppState, BODY_LIMIT};
+use crate::sessions::LAUNCH_HEADER;
 
 /// The `<rest>` of each request streamed when it is a `PUT` ([`send_upload`]).
 const STREAMED: [&str; 3] = ["files/upload", "files/edit", "attachments"];
@@ -69,8 +74,8 @@ fn under(rest: &str, prefix: &str) -> bool {
 /// encrypted with this core's key, whatever machine it names), `files/view-token*` and
 /// `files/view-text` (an html preview's token is this core's, checked by this core when the
 /// preview reads, and the text handed in for it is kept with it), `transfers*` (the queue of
-/// transfers is only this core's, PRD-39 I11), nor a path with a `.` or `..` segment, which
-/// could name one of those once resolved.
+/// transfers is only this core's, PRD-39 I11), `launches` (which sessions are this core's), nor a
+/// path with a `.` or `..` segment, which could name one of those once resolved.
 pub(crate) fn is_forwarded(rest: &str) -> bool {
     if rest.split('/').any(|s| s == "." || s == "..") {
         return false;
@@ -88,6 +93,7 @@ pub(crate) fn is_forwarded(rest: &str) -> bool {
         "files/view-token",
         "files/view-text",
         "transfers",
+        "launches",
     ];
     !(refused.iter().any(|p| under(rest, p))
         || rest.starts_with("unlock")
@@ -105,6 +111,22 @@ fn is_browser_only(rest: &str) -> bool {
                 | ["agents", _, "sign-in"]
                 | ["agents", _, "sign-in", "code"]
                 | ["quotas", _, "allow-extra"]
+        )
+}
+
+fn session_of(rest: &str) -> Option<&str> {
+    match rest.split('/').collect::<Vec<_>>().as_slice() {
+        ["sessions", id, ..] => Some(id),
+        _ => None,
+    }
+}
+
+/// Whether the request starts a session or takes one over, so its answer may give a launch.
+fn is_launch(method: &Method, rest: &str) -> bool {
+    method == Method::POST
+        && matches!(
+            rest.split('/').collect::<Vec<_>>().as_slice(),
+            ["sessions"] | ["sessions", _, "resume" | "take-over"]
         )
 }
 
@@ -140,9 +162,10 @@ fn without(headers: &HeaderMap, drop: &[HeaderName]) -> HeaderMap {
 }
 
 /// The headers sent to the remote hub: the browser's (or CLI's) without this core's sign-in,
-/// `Origin`, `Referer`, the hop-by-hop ones and any `X-Alweice-Via` (only this core says a
-/// request is a browser's), with the remote's `Host` and token. The body is sent whole, so its
-/// length is the client library's to set (an upload puts its own back, [`send_upload`]).
+/// `Origin`, `Referer`, the hop-by-hop ones and any `X-Alweice-Via` (only this core says a request
+/// is a browser's) and `X-Alweice-Launch` (only this core has launches), with the remote's `Host`
+/// and token. The body is sent whole, so its length is the client library's to set (an upload puts
+/// its own back, [`send_upload`]).
 pub(crate) fn request_headers(incoming: &HeaderMap, host: &str, token: &str) -> HeaderMap {
     let mut out = without(
         incoming,
@@ -154,6 +177,7 @@ pub(crate) fn request_headers(incoming: &HeaderMap, host: &str, token: &str) -> 
             header::HOST,
             header::CONTENT_LENGTH,
             HeaderName::from_static(VIA_HEADER),
+            HeaderName::from_static(LAUNCH_HEADER),
         ],
     );
     if let Ok(host) = HeaderValue::from_str(host) {
@@ -165,8 +189,8 @@ pub(crate) fn request_headers(incoming: &HeaderMap, host: &str, token: &str) -> 
     out
 }
 
-/// The headers given back: the remote's without the hop-by-hop ones and those that would act on
-/// this core's origin in the browser. A `Location` is one: a `307` makes the browser send the
+/// The headers given back: the remote's without the hop-by-hop ones, the launch, which is for this
+/// core only, and those that would act on this core's origin in the browser. A `Location` is one: a `307` makes the browser send the
 /// same request again, signed in, to any route of this core.
 /// `NEL` and its kin would have it report this core's addresses elsewhere.
 pub(crate) fn response_headers(incoming: &HeaderMap) -> HeaderMap {
@@ -185,6 +209,7 @@ pub(crate) fn response_headers(incoming: &HeaderMap) -> HeaderMap {
             HeaderName::from_static("reporting-endpoints"),
             header::STRICT_TRANSPORT_SECURITY,
             header::ALT_SVC,
+            HeaderName::from_static(LAUNCH_HEADER),
         ],
     )
 }
@@ -278,16 +303,49 @@ async fn pass_on(state: &AppState, id: MachineId, rest: String, req: Request) ->
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
     let path = format!("/api/{raw}{query}");
-    let out = Outgoing {
-        method: &parts.method,
-        path: &path,
-        headers: &parts.headers,
-        extra,
-        body,
+    let launches = is_launch(&parts.method, &rest);
+    let machines = state.machines.clone();
+    let sending = async move {
+        let session = session_of(&rest);
+        let turn = match session {
+            Some(session) if launches => Some(machines.launches().turn(&id, session).await),
+            _ => None,
+        };
+        // Read only now: the one before may have got another.
+        if let Some(session) = session
+            && let Some(launch) = machines.launches().get(&id, session).await
+            && let Ok(launch) = HeaderValue::from_str(&launch)
+        {
+            extra.insert(LAUNCH_HEADER, launch);
+        }
+        let first = match turn {
+            None => first,
+            // The machine may have connected again while this one waited.
+            Some(_) => match machines.route(&id) {
+                Route::Up { base, host, token } => Target { base, host, token },
+                gone => return NotSent::Gone(gone).into_response(),
+            },
+        };
+        let out = Outgoing {
+            method: &parts.method,
+            path: &path,
+            headers: &parts.headers,
+            extra,
+            body,
+        };
+        send_to(&machines, &id, first, None, &out)
+            .await
+            .unwrap_or_else(NotSent::into_response)
     };
-    send_to(&state.machines, &id, first, None, &out)
-        .await
-        .unwrap_or_else(NotSent::into_response)
+    if !launches {
+        return sending.await;
+    }
+    // In its own task: a browser that goes away meanwhile (a phone switching apps) must not lose
+    // the launch of a session that starts all the same.
+    match tokio::spawn(sending).await {
+        Ok(resp) => resp,
+        Err(e) => state.internal("pass on a session start", e).into_response(),
+    }
 }
 
 /// `GET /api/<rest>` of machine `id`, sent by this core itself rather than passed on from a
@@ -366,7 +424,7 @@ pub(crate) async fn send_to(
     out: &Outgoing<'_>,
 ) -> Result<Response, NotSent> {
     match send(machines.http(), &first, out).await? {
-        Tried::Answer(resp) => return Ok(resp),
+        Tried::Answer(resp, launch) => return Ok(kept(machines, id, resp, launch).await),
         Tried::AuthError => {}
     }
     // The remote core restarted with a new token, or its hub is gone: the request was turned
@@ -387,7 +445,7 @@ pub(crate) async fn send_to(
         gone => return Err(NotSent::Gone(gone)),
     };
     match send(machines.http(), &again, out).await? {
-        Tried::Answer(resp) => Ok(resp),
+        Tried::Answer(resp, launch) => Ok(kept(machines, id, resp, launch).await),
         Tried::AuthError => Err(hub_missing(machines, id).await),
     }
 }
@@ -401,10 +459,23 @@ pub(crate) async fn send_once(
     req: axum::http::Request<Body>,
 ) -> Result<Response, NotSent> {
     match exchange(machines.http(), req).await? {
-        Tried::Answer(resp) => Ok(resp),
+        Tried::Answer(resp, launch) => Ok(kept(machines, id, resp, launch).await),
         Tried::AuthError if machines.refresh_token(id).await => Err(NotSent::TokenRenewed),
         Tried::AuthError => Err(hub_missing(machines, id).await),
     }
+}
+
+/// `resp`, once the launch it came with is kept.
+async fn kept(
+    machines: &Machines,
+    id: &MachineId,
+    resp: Response,
+    launch: Option<HeaderValue>,
+) -> Response {
+    if let Some(launch) = launch.as_ref().and_then(|l| l.to_str().ok()) {
+        machines.launches().keep(id, launch).await;
+    }
+    resp
 }
 
 /// Where one try goes: `base` (`http://127.0.0.1:<port>`) with the remote's `Host` and token.
@@ -426,8 +497,9 @@ pub(crate) struct Outgoing<'a> {
 }
 
 enum Tried {
-    /// To give to the client as it is.
-    Answer(Response),
+    /// To give to the client as it is, and the launch the remote gave with it, whatever its
+    /// status.
+    Answer(Response, Option<HeaderValue>),
     /// The remote's sign-in turned it away ([`is_auth_error`]).
     AuthError,
 }
@@ -512,6 +584,7 @@ async fn exchange(http: &HttpClient, req: axum::http::Request<Body>) -> Result<T
         .await
         .map_err(|e| NotSent::Unreachable(e.to_string()))?;
     let (parts, incoming) = resp.into_parts();
+    let launch = parts.headers.get(LAUNCH_HEADER).cloned();
     let headers = response_headers(&parts.headers);
     let body = match parts.status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::LOCKED => {
@@ -528,7 +601,7 @@ async fn exchange(http: &HttpClient, req: axum::http::Request<Body>) -> Result<T
     let mut answer = Response::new(body);
     *answer.status_mut() = parts.status;
     *answer.headers_mut() = headers;
-    Ok(Tried::Answer(answer))
+    Ok(Tried::Answer(answer, launch))
 }
 
 /// `GET api/sessions` of a machine that is offline or incompatible (`flag`): the list as last

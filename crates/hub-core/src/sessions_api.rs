@@ -3,14 +3,16 @@
 //! Hub's command list. Every route sits behind the sign-in gate. Status codes, error codes and
 //! messages all come from [`SessionError`].
 
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
-use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use hub_agent::session::Answer;
@@ -18,10 +20,13 @@ use hub_agent::session::command::{self, COMMANDS, Runs};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::auth::Auth;
 use crate::body::{object, string_field};
 use crate::error::ApiError;
 use crate::server::AppState;
-use crate::sessions::{MAX_GRAPHEMES, SessionError, graphemes, normalize};
+use crate::sessions::{
+    Caller, LAUNCH_HEADER, Launch, MAX_GRAPHEMES, SessionError, SessionView, graphemes, normalize,
+};
 
 pub const SESSIONS_PATH: &str = "/api/sessions";
 pub const IMPORT_PATH: &str = "/api/sessions/import";
@@ -38,6 +43,7 @@ pub const MODEL_PATH: &str = "/api/sessions/{id}/model";
 pub const MODE_PATH: &str = "/api/sessions/{id}/mode";
 pub const END_PATH: &str = "/api/sessions/{id}/end";
 pub const RESUME_PATH: &str = "/api/sessions/{id}/resume";
+pub const TAKE_OVER_PATH: &str = "/api/sessions/{id}/take-over";
 pub const PIN_PATH: &str = "/api/sessions/{id}/pin";
 pub const SEEN_PATH: &str = "/api/sessions/{id}/seen";
 pub const TITLE_PATH: &str = "/api/sessions/{id}/title";
@@ -63,6 +69,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(MODE_PATH, put(set_mode))
         .route(END_PATH, post(end))
         .route(RESUME_PATH, post(resume))
+        .route(TAKE_OVER_PATH, post(take_over))
         .route(PIN_PATH, put(set_pinned))
         .route(SEEN_PATH, post(seen))
         .route(TITLE_PATH, put(rename))
@@ -80,6 +87,41 @@ impl AppState {
             other => ApiError::new(other.status(), other.code(), other.to_string()).into_response(),
         }
     }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Caller {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Caller, Infallible> {
+        Ok(match parts.extensions.get::<Auth>() {
+            Some(Auth::Cookie { .. }) => Caller::Here,
+            Some(Auth::Bearer) | None => Caller::Elsewhere(
+                parts
+                    .headers
+                    .get(LAUNCH_HEADER)
+                    .and_then(|v| v.to_str().ok())
+                    .map(Launch::from_header),
+            ),
+        })
+    }
+}
+
+/// The refusal to send when the session is not the caller's to talk to. Every route that says
+/// something to the agent asks this first, after its body was read.
+async fn may_talk(state: &AppState, id: &str, caller: &Caller) -> Result<(), Response> {
+    state
+        .sessions
+        .may_talk(id, caller)
+        .await
+        .map_err(|e| state.session_error("talk to session", e))
+}
+
+/// The answer to a start or a take-over: the session, and the launch the caller got.
+fn launched(status: StatusCode, (session, launch): (SessionView, Option<Launch>)) -> Response {
+    let header = launch
+        .and_then(|l| HeaderValue::from_str(&format!("{}:{}", session.id, l.as_str())).ok())
+        .map(|value| [(LAUNCH_HEADER, value)]);
+    (status, header, Json(session)).into_response()
 }
 
 /// `?cwd=<folder>` of `GET /api/agents/{id}/existing-sessions`.
@@ -110,9 +152,10 @@ async fn list(State(state): State<Arc<AppState>>) -> Response {
 }
 
 /// `POST /api/sessions` with `{"agentId": "...", "cwd": "...", "text": "..."}`: starts the
-/// agent's CLI in `cwd` and sends it `text`.
+/// agent's CLI in `cwd` and sends it `text`. The session is the caller's ([`launched`]).
 async fn create(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let fields = object(body).and_then(|body| {
@@ -125,8 +168,12 @@ async fn create(
         Ok(f) => f,
         Err(e) => return e.into_response(),
     };
-    match state.sessions.create(&agent_id, &cwd, &text).await {
-        Ok(session) => (StatusCode::CREATED, Json(session)).into_response(),
+    match state
+        .sessions
+        .create_as(&agent_id, &cwd, &text, caller)
+        .await
+    {
+        Ok(created) => launched(StatusCode::CREATED, created),
         Err(e) => state.session_error("create session", e),
     }
 }
@@ -239,6 +286,7 @@ fn pictures_of(body: &Map<String, Value>) -> Result<Vec<String>, ApiError> {
 /// read it.
 async fn prompt(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
@@ -250,6 +298,9 @@ async fn prompt(
         Ok(f) => f,
         Err(e) => return e.into_response(),
     };
+    if let Err(refused) = may_talk(&state, &id, &caller).await {
+        return refused;
+    }
     match state.sessions.prompt(&id, &text, &pictures).await {
         Ok(queue_id) => {
             (StatusCode::ACCEPTED, Json(json!({ "queueId": queue_id }))).into_response()
@@ -261,11 +312,15 @@ async fn prompt(
 /// `POST /api/sessions/{id}/interrupt` with `{}`: answered once the agent stopped the turn.
 async fn interrupt(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Err(e) = object(body) {
         return e.into_response();
+    }
+    if let Err(refused) = may_talk(&state, &id, &caller).await {
+        return refused;
     }
     match state.sessions.interrupt(&id).await {
         Ok(()) => (StatusCode::ACCEPTED, Json(json!({}))).into_response(),
@@ -277,11 +332,15 @@ async fn interrupt(
 /// that was unread, at the latest after 10 seconds.
 async fn send_now(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Err(e) = object(body) {
         return e.into_response();
+    }
+    if let Err(refused) = may_talk(&state, &id, &caller).await {
+        return refused;
     }
     match state.sessions.send_now(&id).await {
         Ok(()) => (StatusCode::ACCEPTED, Json(json!({}))).into_response(),
@@ -293,11 +352,15 @@ async fn send_now(
 /// it; the work leaves the list with a later `session.state` (PRD-20 I3).
 async fn stop_task(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     Path((id, task_id)): Path<(String, String)>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Err(e) = object(body) {
         return e.into_response();
+    }
+    if let Err(refused) = may_talk(&state, &id, &caller).await {
+        return refused;
     }
     match state.sessions.stop_task(&id, &task_id).await {
         Ok(()) => (StatusCode::ACCEPTED, Json(json!({}))).into_response(),
@@ -323,6 +386,7 @@ fn answer_of(body: &Map<String, Value>) -> Result<Answer, ApiError> {
 /// `POST /api/sessions/{id}/requests/{requestId}` with an answer.
 async fn answer(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     Path((id, request_id)): Path<(String, String)>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
@@ -330,6 +394,9 @@ async fn answer(
         Ok(answer) => answer,
         Err(e) => return e.into_response(),
     };
+    if let Err(refused) = may_talk(&state, &id, &caller).await {
+        return refused;
+    }
     match state.sessions.answer(&id, &request_id, answer).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => state.session_error("answer request", e),
@@ -339,6 +406,7 @@ async fn answer(
 /// `PUT /api/sessions/{id}/model` with `{"model": "..."}`: answered once the agent switched.
 async fn set_model(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
@@ -346,6 +414,9 @@ async fn set_model(
         Ok(model) => model,
         Err(e) => return e.into_response(),
     };
+    if let Err(refused) = may_talk(&state, &id, &caller).await {
+        return refused;
+    }
     match state.sessions.set_model(&id, &model).await {
         Ok(model) => Json(json!({ "model": model })).into_response(),
         Err(e) => state.session_error("switch model", e),
@@ -355,6 +426,7 @@ async fn set_model(
 /// `PUT /api/sessions/{id}/mode` with `{"mode": "..."}`: answered once the agent switched.
 async fn set_mode(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
@@ -362,6 +434,9 @@ async fn set_mode(
         Ok(mode) => mode,
         Err(e) => return e.into_response(),
     };
+    if let Err(refused) = may_talk(&state, &id, &caller).await {
+        return refused;
+    }
     match state.sessions.set_mode(&id, &mode).await {
         Ok(mode) => Json(json!({ "mode": mode })).into_response(),
         Err(e) => state.session_error("switch mode", e),
@@ -385,11 +460,13 @@ async fn end(
 }
 
 /// `POST /api/sessions/{id}/resume` with `{"replaces": "<session id>"}`: the CLI is started again
-/// on the session; one that runs (or starts) is answered as it is. `replaces` (optional) is a
-/// session to take off the list once this one runs, if it is still empty; the answer does not
-/// wait for that or tell of it (`session.removed` does).
+/// on the session, which is the caller's then ([`launched`]); one that runs (or starts) is answered
+/// as it is when it is the caller's, else `409 STARTED_ELSEWHERE`. `replaces` (optional) is a
+/// session to take off the list once this one runs, if it is still empty; the answer does not wait
+/// for that or tell of it (`session.removed` does).
 async fn resume(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
@@ -402,9 +479,30 @@ async fn resume(
         Ok(replaces) => replaces,
         Err(e) => return e.into_response(),
     };
-    match state.sessions.resume(&id, replaces.as_deref()).await {
-        Ok(session) => Json(session).into_response(),
+    match state
+        .sessions
+        .resume_as(&id, replaces.as_deref(), caller)
+        .await
+    {
+        Ok(resumed) => launched(StatusCode::OK, resumed),
         Err(e) => state.session_error("resume session", e),
+    }
+}
+
+/// `POST /api/sessions/{id}/take-over` with `{}`: a running session is the caller's from now on
+/// ([`launched`]), and what it does goes on.
+async fn take_over(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Err(e) = object(body) {
+        return e.into_response();
+    }
+    match state.sessions.take_over(&id, caller).await {
+        Ok(taken) => launched(StatusCode::OK, taken),
+        Err(e) => state.session_error("take session over", e),
     }
 }
 
@@ -516,6 +614,7 @@ fn args_of(body: &Map<String, Value>) -> Result<Option<String>, ApiError> {
 /// the list, or of a command the web app runs, is a 400 whether the session exists or not.
 async fn run_command(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
@@ -531,6 +630,9 @@ async fn run_command(
     let Some(Runs::Agent(build)) = command::find(&name).map(|spec| spec.runs) else {
         return state.session_error("run command", SessionError::UnknownCommand);
     };
+    if let Err(refused) = may_talk(&state, &id, &caller).await {
+        return refused;
+    }
     match state.sessions.command(&id, build(args)).await {
         Ok(queue_id) => {
             (StatusCode::ACCEPTED, Json(json!({ "queueId": queue_id }))).into_response()
@@ -543,8 +645,12 @@ async fn run_command(
 /// body is not read.
 async fn cancel_queued(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     Path((id, queue_id)): Path<(String, String)>,
 ) -> Response {
+    if let Err(refused) = may_talk(&state, &id, &caller).await {
+        return refused;
+    }
     match state.sessions.cancel_queued(&id, &queue_id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => state.session_error("cancel queued", e),

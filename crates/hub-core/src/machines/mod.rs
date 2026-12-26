@@ -43,6 +43,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::launches::Launches;
 use crate::log::Log;
 use crate::server::Db;
 
@@ -469,6 +470,7 @@ struct Inner {
     start_wait: Duration,
     data_links: bool,
     releases: Option<Arc<dyn Updater>>,
+    launches: Launches,
     /// Per machine, fired once its attempt of [`Machines::connect_all`] is over.
     first_tries: Mutex<HashMap<MachineId, CancellationToken>>,
 }
@@ -629,6 +631,7 @@ impl Machines {
                 remote: setup.remote,
                 ssh: setup.ssh,
                 http: setup.http,
+                launches: Launches::new(setup.db.clone(), setup.log.clone(), setup.publish.clone()),
                 db: setup.db,
                 log: setup.log,
                 publish: setup.publish,
@@ -653,6 +656,11 @@ impl Machines {
     /// The core's HTTP client for the forwards.
     pub(crate) fn http(&self) -> &HttpClient {
         &self.inner.http
+    }
+
+    /// The sessions this Hub started or took over on the machines.
+    pub(crate) fn launches(&self) -> &Launches {
+        &self.inner.launches
     }
 
     /// Every machine, oldest first.

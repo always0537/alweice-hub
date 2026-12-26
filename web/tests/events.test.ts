@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { API_VERSION } from '../src/api'
 import { lockState } from '../src/lock'
 import { session } from '../src/session'
 import {
@@ -210,7 +211,7 @@ describe('a locked device (PRD-27)', () => {
   it('closed before hello: locked', async () => {
     await signedIn()
     const reads = stateReads()
-    answer('GET /api/auth/state', state(true, true, 1, { locked: true }))
+    answer('GET /api/auth/state', state(true, true, API_VERSION, { locked: true }))
     lastSocket().serverClose(1006)
     await vi.advanceTimersByTimeAsync(0)
     expect(stateReads()).toBe(reads + 1)
