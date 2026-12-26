@@ -569,10 +569,13 @@ export const KINDS = {
   ],
 }
 
+/** The `owner` of a session this Hub started on another machine, for tests that need one. */
+export const LAUNCH = 'a'.repeat(64)
+
 /**
  * A session as the core describes it: no marks, and a folder not known yet whose key is the
  * session's `cwd`, unless `over` says otherwise. One that runs is its own machine's: for another
- * machine's to be this Hub's, give it an `owner` that `GET /api/launches` answers.
+ * machine's to be this Hub's, give it an `owner` that `GET /api/launches` answers (`LAUNCH`).
  */
 export const sessionOf = (id: string, over: Partial<Session> = {}): Session => {
   const cwd = over.cwd ?? '/w'

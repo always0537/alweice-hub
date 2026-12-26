@@ -27,6 +27,7 @@ import {
   unfold,
   useFakeCore,
   wrapper,
+  LAUNCH,
 } from './harness'
 
 useFakeCore()
@@ -1103,23 +1104,28 @@ describe('a conversation of another machine (PRD-33)', () => {
   }
   const remote = (path: string) => `/api/machines/a/api${path}`
 
-  /** Signed in with machine `a`, whose S1 (running) is open on `/m/a/sessions/S1`. */
+  /** Signed in with machine `a`, whose S1 (running, this Hub's) is open on `/m/a/sessions/S1`. */
   async function openRemote(
-    view: unknown = viewOf(),
+    view: ReturnType<typeof viewOf> = viewOf(),
     list: Record<string, unknown> = {},
     machine: Record<string, unknown> = {},
   ) {
     answer('GET /api/auth/state', state(true, true))
+    const s = sessionOf('S1', { state: 'running', owner: LAUNCH })
     answer('GET /api/machines', {
       status: 200,
       body: { machines: [{ ...box, ...machine }], configHosts: [] },
     })
     answer(`GET ${remote('/sessions')}`, {
       status: 200,
-      body: { sessions: [sessionOf('S1', { state: 'running' })], seq: 4, run: 'Ra', ...list },
+      body: { sessions: [s], seq: 4, run: 'Ra', ...list },
     })
+    answer('GET /api/launches', { status: 200, body: { owners: [LAUNCH] } })
     answer(`GET ${remote('/agents')}`, { status: 200, body: { agents: [agent] } })
-    answer(`GET ${remote('/sessions/S1/items')}`, { status: 200, body: view })
+    answer(`GET ${remote('/sessions/S1/items')}`, {
+      status: 200,
+      body: { ...view, session: { ...view.session, owner: view.session.owner && LAUNCH } },
+    })
     await open('/m/a/sessions/S1')
     lastSocket().serverOpen()
     lastSocket().serverSend({
@@ -1290,11 +1296,15 @@ describe('a conversation of another machine (PRD-33)', () => {
     const scrollTo = vi.spyOn(Element.prototype, 'scrollTo')
     answer(`GET ${remote('/sessions')}`, {
       status: 200,
-      body: { sessions: [sessionOf('S1', { state: 'running' })], seq: 4, run: 'Ra' },
+      body: {
+        sessions: [sessionOf('S1', { state: 'running', owner: LAUNCH })],
+        seq: 4,
+        run: 'Ra',
+      },
     })
     answer(`GET ${remote('/sessions/S1/items')}`, {
       status: 200,
-      body: viewOf({ items: [{ type: 'user', text: 'there' }] }),
+      body: viewOf({ items: [{ type: 'user', text: 'there' }] }, { owner: LAUNCH }),
     })
     lastSocket().serverSend(machineEvent(1, 'machine.state', { id: 'a', state: 'connected' }))
     lastSocket().serverSend(machineEvent(2, 'machine.resync', { id: 'a' }))

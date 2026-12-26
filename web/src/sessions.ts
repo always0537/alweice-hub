@@ -40,6 +40,7 @@ import {
   listMachines,
   listSessions,
   markSeen,
+  onStartedElsewhere,
   type Agent,
   type MachineId,
   type MachineList,
@@ -167,8 +168,12 @@ const owners = shallowRef<ReadonlySet<string> | null>(null)
 let ownersAsked = 0
 let ownersTaken = 0
 
-/** Reads `owners` again; failing, those read before stay. Never rejects. */
-async function loadOwners(): Promise<void> {
+/**
+ * Reads `owners` again; failing, those read before stay. Never rejects. Waited for before a session
+ * this window just started is put on the list: with the owners from before, it would show as
+ * another Hub's.
+ */
+export async function loadOwners(): Promise<void> {
   const mine = ++ownersAsked
   try {
     const read = await getLaunches()
@@ -362,11 +367,11 @@ export async function startSessions(): Promise<void> {
 
 /**
  * Loads the lists and whether there are agents again, e.g. after adding or removing an agent;
- * for another machine `m`, only its own.
+ * for another machine `m`, only its own (and which of its sessions are this Hub's).
  */
 export async function reloadSessions(m: MachineId = 'local'): Promise<void> {
   if (m === 'local') return startSessions()
-  if (lists.has(m)) await loadList(m)
+  if (lists.has(m)) await Promise.all([loadList(m), loadOwners()])
 }
 
 /**
@@ -611,6 +616,9 @@ onAgentEvent((e) => {
   // Another machine's own is about the machines that one manages.
   if (e.type === 'launches.changed' && e.machine === 'local' && eventsStarted) void loadOwners()
 })
+onStartedElsewhere((m) => {
+  if (eventsStarted) void reloadSessions(m)
+})
 
 /**
  * Loads the list once signed in and unlocked (also when the core answers again after "Can't
@@ -754,6 +762,19 @@ function putSession(s: Session, m: MachineId): void {
 export function replaceSession(s: Session, m: MachineId = 'local'): void {
   const old = lists.get(m)?.sessions?.find((o) => o.id === s.id)
   if (old) putInPlace(withMarksOf(s, old), m)
+}
+
+/**
+ * Puts the core's answer to resuming session `s` or taking it over in place of the old one, once it
+ * is known to be this Hub's. An event that came while that was read is newer than the answer, and
+ * wins.
+ */
+export async function replaceStarted(s: Session, m: MachineId): Promise<void> {
+  const meta = metas.get(m)
+  const newest = () => meta?.changedAt.get(s.id) ?? meta?.listSeq
+  const before = newest()
+  await loadOwners()
+  if (metas.get(m) === meta && newest() === before) replaceSession(s, m)
 }
 
 /**

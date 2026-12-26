@@ -8,7 +8,7 @@
 
 import { reactive, watch } from 'vue'
 import { ApiError, resumeSession, type MachineId } from './api'
-import { removeSessions, replaceSession, sessionsOf } from './sessions'
+import { removeSessions, replaceStarted, sessionsOf } from './sessions'
 import { texts } from './texts'
 
 export interface ResumeState {
@@ -96,11 +96,11 @@ export function startResume(
   kept.going = going
   kept.state.resuming = true
   resumeSession(id, m, replaces).then(
-    (resumed) => {
+    async (resumed) => {
       // Signed out since: the list this would change is another sign-in's.
       if (kept.going !== going) return
-      replaceSession(resumed, m)
-      end(kept, true)
+      await replaceStarted(resumed, m)
+      if (kept.going === going) end(kept, true)
     },
     (e: unknown) => {
       if (kept.going !== going) return

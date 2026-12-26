@@ -10,7 +10,9 @@
 // - 401 other than a wrong password → signed out, back to /login with a notice (its own one
 //   after too many wrong passwords on the lock screen);
 // - 423 LOCKED (this device is locked) → the handler registered with `onLocked` is told (the page
-//   shows the lock screen), then an ApiError as in the next case;
+//   shows the lock screen), then an ApiError as in the last case;
+// - 409 STARTED_ELSEWHERE (another Hub took the conversation over, PRD-57) → the handler
+//   registered with `onStartedElsewhere` is told, then an ApiError as in the last case;
 // - a redirect, or a 401 or 403 without the core's error body → a sign-in proxy in front of the
 //   core (Cloudflare Access, for example) wants the browser to sign in again: the page loads
 //   again so the browser can follow it there (see `proxySignIn`);
@@ -88,6 +90,16 @@ let lockedHandler: (() => void) | null = null
  */
 export function onLocked(handler: () => void): void {
   lockedHandler = handler
+}
+
+let startedElsewhereHandler: ((m: MachineId) => void) | null = null
+
+/**
+ * Who is told when a call about a conversation of machine `m` is refused as it is another Hub's:
+ * sessions.ts, which this module cannot import. Replaces the handler registered before.
+ */
+export function onStartedElsewhere(handler: (m: MachineId) => void): void {
+  startedElsewhereHandler = handler
 }
 
 /** The core's error in `body`, `{"error":{"code","message"}}`, or `null` when it is none. */
@@ -261,6 +273,7 @@ export async function request(
   }
   if (!err) err = new ApiError(res.status, '', res.statusText)
   reactToApiError(err)
+  if (err.code === 'STARTED_ELSEWHERE') startedElsewhereHandler?.(machine)
   throw err
 }
 

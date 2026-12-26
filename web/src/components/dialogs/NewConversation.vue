@@ -19,7 +19,7 @@ import {
   listRecentFolders,
   type Agent,
 } from '../../api'
-import { addSession } from '../../sessions'
+import { addSession, loadOwners } from '../../sessions'
 import { texts } from '../../texts'
 import { openAgentSettings, ui } from '../../ui'
 import { openSession } from '../../workspace/tabs'
@@ -121,6 +121,7 @@ async function send() {
   try {
     // No first message: the conversation opens and you write in it.
     const added = await createSession(agentId.value, folder.value, '', machine)
+    await loadOwners()
     addSession(added, machine)
     emit('close')
     openSession(machine, added.id)

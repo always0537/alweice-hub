@@ -2,7 +2,8 @@
 // One conversation, as in V1: nothing on top (the narrow-screen bar with the title is the
 // workspace's, NarrowBar.vue, outside this view), the conversation, and below it the
 // composer while it runs (the background card and the Tasks card above it) or the ended bar while
-// it doesn't. The
+// it doesn't; one that runs but is another Hub's (PRD-57) is only read, with the bar to take it
+// over in the composer's place. The
 // conversation comes from this tab's conversation cache (`conversations.ts`), which reads it and
 // applies its events; one the cache holds already shows without waiting (PRD-14). Reading it
 // again (a reconnect, Resume) happens in the background, with the conversation left on screen.
@@ -66,6 +67,7 @@ import {
   sendPrompt,
   setMode,
   setModel,
+  takeOver,
   type CommandSpec,
   type ItemsView,
   type MachineId,
@@ -105,7 +107,7 @@ import { restartState, takeNoteBelow } from '../../restart'
 import { resumeState, startResume } from '../../resume'
 import { isRunning } from '../../update'
 import { session } from '../../session'
-import { removeSessions, sessionsOf } from '../../sessions'
+import { isOwn, removeSessions, replaceStarted, sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
 import { touchPrimary } from '../../touch'
 import { openProjectPlugins, ui } from '../../ui'
@@ -122,6 +124,7 @@ import { foldControlKey, type FoldControl } from './fold'
 import MoreMenu from './MoreMenu.vue'
 import QueuedItem from './QueuedItem.vue'
 import RequestCard from './RequestCard.vue'
+import TakeOverBar from './TakeOverBar.vue'
 import { backToBlock, topBlock, type TopBlock } from './place'
 import { isScrolledUp, pictureScrollKey } from './scroll'
 import { STOP_WAIT_MS } from './stop'
@@ -153,6 +156,14 @@ provide(
   computed(() => ({ machine: machine.value, cwd: current.value?.cwd ?? null })),
 )
 const live = computed(() => current.value !== null && current.value.state !== 'ended')
+// Whether it is this Hub's; `null` while that is not known yet.
+const own = computed(() => (current.value ? isOwn(current.value, machine.value) : null))
+// Runs and is this Hub's: it can be talked to.
+const talks = computed(() => live.value && own.value === true)
+const viewOnly = computed(() => live.value && !talks.value)
+// Being resumed from here: it may run before the core said that it is this Hub's.
+const startingHere = computed(() => resumeState(machine.value, id.value).resuming)
+const elsewhere = computed(() => live.value && own.value === false && !startingHere.value)
 // Its machine cannot be reached now, or runs a Hub whose API differs: read-only.
 const machineOffline = computed(
   () => machine.value !== 'local' && sessionsOf(machine.value).offline,
@@ -213,6 +224,7 @@ function resetPage() {
   leftOut.value = false
   switchError.value = ''
   endError.value = ''
+  takeOverError.value = ''
   sendNowError.value = null
   sendNowFocus = null
   resumedNotice.value = null
@@ -331,7 +343,7 @@ const canSend = computed(
 
 const pictures = computed(() => pendingPictures(shownKey.value))
 const picturesTaken = computed(
-  () => view.value !== null && live.value && !readOnly.value && takesPictures(machine.value),
+  () => view.value !== null && talks.value && !readOnly.value && takesPictures(machine.value),
 )
 /** Some were left out as they were added last. */
 const leftOut = ref(false)
@@ -472,7 +484,7 @@ const earlier = useEarlier({
   shownKey,
   text,
   commands,
-  writable: computed(() => view.value !== null && live.value && !readOnly.value),
+  writable: computed(() => view.value !== null && talks.value && !readOnly.value),
   error: sendError,
 })
 
@@ -508,7 +520,7 @@ const sendNowError = ref<{ queueId: string; message: string } | null>(null)
 /** The queued messages with the button. */
 const sendNowIds = computed(() => {
   const v = view.value
-  if (!v?.canSendNow || !live.value || readOnly.value || compacting.value) return []
+  if (!v?.canSendNow || !talks.value || readOnly.value || compacting.value) return []
   return v.queued.filter((q) => !q.command && !q.deferred).map((q) => q.queueId)
 })
 
@@ -577,6 +589,11 @@ function isFocusHere(): boolean {
  */
 function focusAfterWait() {
   if (isFocusHere()) composer.value?.focus()
+}
+
+/** As `focusAfterWait`, on a wide screen only: on a phone the keyboard would cover the conversation. */
+function focusOnWide() {
+  if (window.matchMedia('(min-width: 768px)').matches) focusAfterWait()
 }
 
 /**
@@ -682,6 +699,46 @@ async function end() {
   }
 }
 
+// Taking over a conversation that runs but is another Hub's (PRD-57).
+/** The conversations it was pressed in here, until the answer is in place. */
+const takeOverPressed = reactive(new Set<string>())
+const takeOverError = ref('')
+
+async function pressTakeOver() {
+  const sessionId = id.value
+  const m = machine.value
+  const at = shownKey.value
+  if (takeOverPressed.has(at)) return
+  takeOverError.value = ''
+  takeOverPressed.add(at)
+  try {
+    await replaceStarted(await takeOver(sessionId, m), m)
+  } catch (e) {
+    if (!(e instanceof ApiError)) return
+    if (e.status === 404) removeSessions([sessionId], m)
+    else if (at === shownKey.value) takeOverError.value = texts.couldntTakeOver(e.message)
+    return
+  } finally {
+    takeOverPressed.delete(at)
+  }
+  await nextTick()
+  if (at === shownKey.value) focusOnWide()
+}
+
+// Another Hub's from now on: the field to write in goes, and with it the focus. No longer: what
+// was refused while it was is over.
+watch(elsewhere, (now) => {
+  takeOverError.value = ''
+  if (now) {
+    composer.value?.blur()
+    return
+  }
+  sendError.value = ''
+  switchError.value = ''
+  sendNowError.value = null
+  stopDone()
+})
+
 // Resuming. The state is the conversation's (`resume.ts`), whoever started it; what this window
 // adds is following one it shows until the content is read again: the core has answered by then,
 // so the state alone no longer says so. By conversation, as leaving one does not end it.
@@ -724,16 +781,17 @@ function resume() {
 // (`ui.inputFocus`): the focus comes here once there is something to take it. After the page is
 // updated: a dialog going away gives the focus back to where it was, which may be the Send button.
 const ended = useTemplateRef('ended')
+const takeOverBar = useTemplateRef('takeOverBar')
 watch(
   () =>
     ui.dialog === 'none' &&
     ui.inputFocus === shownKey.value &&
     view.value !== null &&
-    (live.value || (resumable.value && !resuming.value)),
+    (talks.value || elsewhere.value || (!live.value && resumable.value && !resuming.value)),
   (isReady) => {
     if (!isReady) return
     ui.inputFocus = null
-    if (isFocusHere()) (composer.value ?? ended.value)?.focus()
+    if (isFocusHere()) (composer.value ?? takeOverBar.value ?? ended.value)?.focus()
   },
   { immediate: true, flush: 'post' },
 )
@@ -758,12 +816,8 @@ async function followResume() {
     if (ok && view.value !== null && live.value) {
       resumedNotice.value = { id: at, after: view.value.items.length }
     }
-    // On a wide screen the field to write in takes the focus (on a phone the keyboard would
-    // cover the conversation).
     await nextTick()
-    if (at === shownKey.value && window.matchMedia('(min-width: 768px)').matches) {
-      focusAfterWait()
-    }
+    if (at === shownKey.value) focusOnWide()
   } finally {
     if (followed.get(at) === going) followed.delete(at)
   }
@@ -1167,12 +1221,12 @@ watch(readOnly, (now) => {
 })
 // A draft put back takes the focus once the field to write in is there.
 function focusDraftWhenShown() {
-  if (!focusDraft || view.value === null || !live.value) return
+  if (!focusDraft || view.value === null || !talks.value) return
   if (!composer.value) return
   focusDraft = false
   if (inCurrentPart.value) composer.value.focus()
 }
-watch(() => view.value !== null && live.value, focusDraftWhenShown, {
+watch(() => view.value !== null && talks.value, focusDraftWhenShown, {
   immediate: true,
   flush: 'post',
 })
@@ -1188,7 +1242,7 @@ watch(
 // conversation empties what is said under the field.
 watch(
   () =>
-    view.value !== null && live.value && restartState(machine.value, id.value).noteBelow !== '',
+    view.value !== null && talks.value && restartState(machine.value, id.value).noteBelow !== '',
   (isThere) => {
     if (isThere) sendError.value = takeNoteBelow(machine.value, id.value)
   },
@@ -1274,6 +1328,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
                 :send-now-error="
                   sendNowError?.queueId === q.queueId ? sendNowError.message : undefined
                 "
+                :view-only="viewOnly"
                 @cancel="cancel(q)"
                 @send-now="pressSendNow(q.queueId)"
                 @focus-send-now="onSendNowFocus(q.queueId, $event)"
@@ -1299,6 +1354,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
                 :key="r.requestId"
                 :session-id="current.id"
                 :request="r"
+                :view-only="viewOnly"
               />
             </template>
           </template>
@@ -1349,10 +1405,12 @@ const notice = 'self-center text-center text-[13px] text-faint'
           :key="shownKey"
           :session-id="id"
           :items="current.background ?? []"
+          :view-only="viewOnly"
         />
         <TaskDock v-if="view !== null && live" :key="shownKey" />
+        <!-- None of the three while it is not known yet whose it is. -->
         <Composer
-          v-if="view !== null && live"
+          v-if="view !== null && talks"
           ref="composer"
           v-model="text"
           :turn-running="turnRunning"
@@ -1389,8 +1447,19 @@ const notice = 'self-center text-center text-[13px] text-faint'
             <MoreMenu :session="current" can-end :ending="ending" :end-error="endError" @end="end" />
           </template>
         </Composer>
+        <TakeOverBar
+          v-else-if="view !== null && elsewhere"
+          ref="takeOverBar"
+          :session="current"
+          :ending="ending"
+          :end-error="endError"
+          :taking-over="takeOverPressed.has(shownKey)"
+          :take-over-error="takeOverError"
+          @take-over="pressTakeOver"
+          @end="end"
+        />
         <EndedBar
-          v-else
+          v-else-if="view === null || !live || startingHere"
           ref="ended"
           :session="current"
           :resumable="resumable"
