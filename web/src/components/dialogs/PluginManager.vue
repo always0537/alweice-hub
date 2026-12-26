@@ -41,11 +41,11 @@ useKeptFocus(rootEl)
 
 // Another machine mounts another one of these.
 const followed = followPlugins(machine)
-onBeforeUnmount(followed.stop)
 const state = followed.state
 const updatesSupport = computed(() => pluginsSupport(machine, 'plugin-updates'))
 const updates = usePluginUpdates(() => context.value)
 const turns = usePluginTurns(() => context.value, followed)
+onBeforeUnmount(turns.stop)
 const settles = useAgentRequests(() => context.value, followed)
 const context = computed<PluginsContext>(() => ({
   machine,

@@ -625,12 +625,10 @@ describe('changing plugins', () => {
     await settle()
     expect(changes()).toHaveLength(1)
     expect(JSON.parse(sent(OFF)[0]!.body!)).toEqual({ on: false })
-    // Still what it is, until the agent says otherwise.
-    expect(switchOf('jira', 'A2').attributes('aria-checked')).toBe('true')
+    // What was asked for, until the agent says otherwise.
+    expect(switchOf('jira', 'A2').attributes('aria-checked')).toBe('false')
     expect(switchOf('jira', 'A2').attributes('aria-busy')).toBe('true')
     expect(switchOf('jira', 'A1').attributes('aria-busy')).toBeUndefined()
-    await switchOf('jira', 'A2').trigger('click')
-    expect(changes()).toHaveLength(1)
 
     await change(true, {
       jobs: [
@@ -645,6 +643,7 @@ describe('changing plugins', () => {
     const failure = noteOf('jira', 'A2', 'plugin-failure')
     expect(failure.get('p').text()).toBe("Couldn't change agent-A2: <b>locked</b>")
     expect(notesOf('jira', 'A1')).toHaveLength(0)
+    answer(OFF, accepted('J2'))
     hub.jobs = []
     hub.plugins = [installed('jira', { agents: states('on', 'off') })]
     answerHub()

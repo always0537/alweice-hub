@@ -296,7 +296,7 @@ const OUT_OF_DATE = new Set([
 const AGENT_CHANGED = new Set(['CANT_USE', 'OUTSIDE', 'UNAVAILABLE'])
 
 /** After the core refused a request: `say` gets what to say of it, when there is something. */
-async function takeRefusal(
+export async function takeRefusal(
   e: unknown,
   followed: PluginsFollowed,
   say: (error: ApiError) => void,
@@ -372,6 +372,28 @@ export function usePluginUpdates(context: () => PluginsContext) {
   return { asking, refused, ask }
 }
 
+/** For what is kept about a plugin in one agent. */
+export const agentKey = (plugin: Plugin, agent: string) => `${keyOf(plugin)}\n${agent}`
+
+/**
+ * Tells of each new job, also one of another page, with whether it is about what has an
+ * `agentKey`: what was refused before is of no interest then.
+ */
+export function onNewJobs(
+  followed: PluginsFollowed,
+  tell: (isAbout: (key: string) => boolean) => void,
+) {
+  watch(
+    () => followed.state.jobs,
+    (jobs, before) => {
+      for (const job of jobs.filter(({ id }) => !before.some((old) => old.id === id))) {
+        const about = `${pluginKey(job.marketplace, job.plugin)}\n`
+        tell((key) => (job.agent === null ? key.startsWith(about) : key === about + job.agent))
+      }
+    },
+  )
+}
+
 export type AgentRequests = ReturnType<typeof useAgentRequests>
 
 /**
@@ -381,25 +403,12 @@ export type AgentRequests = ReturnType<typeof useAgentRequests>
 export function useAgentRequests(context: () => PluginsContext, followed: PluginsFollowed) {
   const asking = reactive(new Set<string>())
   const refused = reactive(new Map<string, string>())
-  const keyIn = (plugin: Plugin, agent: string) => `${keyOf(plugin)}\n${agent}`
-
-  // What was refused is said until something later is done, also on another page.
-  watch(
-    () => followed.state.jobs,
-    (jobs, before) => {
-      for (const job of jobs.filter(({ id }) => !before.some((old) => old.id === id))) {
-        const about = `${pluginKey(job.marketplace, job.plugin)}\n`
-        for (const key of [...refused.keys()]) {
-          if (job.agent === null ? key.startsWith(about) : key === about + job.agent) {
-            refused.delete(key)
-          }
-        }
-      }
-    },
-  )
+  onNewJobs(followed, (isAbout) => {
+    for (const key of [...refused.keys()].filter(isAbout)) refused.delete(key)
+  })
 
   async function ask(plugin: Plugin, agent: string, send: () => Promise<string>) {
-    const key = keyIn(plugin, agent)
+    const key = agentKey(plugin, agent)
     if (asking.has(key)) return
     asking.add(key)
     refused.delete(key)
@@ -414,11 +423,10 @@ export function useAgentRequests(context: () => PluginsContext, followed: Plugin
     }
   }
   return {
-    keyIn,
     ask,
-    isAsking: (plugin: Plugin, agent: string) => asking.has(keyIn(plugin, agent)),
-    refusedOf: (plugin: Plugin, agent: string) => refused.get(keyIn(plugin, agent)) ?? null,
-    forget: (plugin: Plugin, agent: string) => void refused.delete(keyIn(plugin, agent)),
+    isAsking: (plugin: Plugin, agent: string) => asking.has(agentKey(plugin, agent)),
+    refusedOf: (plugin: Plugin, agent: string) => refused.get(agentKey(plugin, agent)) ?? null,
+    forget: (plugin: Plugin, agent: string) => void refused.delete(agentKey(plugin, agent)),
   }
 }
 

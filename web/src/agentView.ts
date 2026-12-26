@@ -10,15 +10,19 @@ import {
   type PluginsContext,
   stateIn,
 } from './pluginView'
-import type { Plugin, PluginAgent, PluginJob, PluginState } from './plugins'
+import {
+  isTurn,
+  type Plugin,
+  type PluginAgent,
+  type PluginJob,
+  type PluginState,
+} from './plugins'
 import { texts } from './texts'
 
 export type AgentView = ReturnType<typeof viewAgent>
 
 /** The agent has a copy that is not the Hub's to switch. */
 export const isOwnState = (state: PluginState) => state === 'outside_on' || state === 'outside_off'
-
-const isTurn = ({ kind }: PluginJob) => kind === 'turn_on' || kind === 'turn_off'
 
 /** `blocked`: the whole plugin is being changed. */
 export function viewAgent(
@@ -60,15 +64,18 @@ export function viewAgent(
     return said ?? (of === id ? failureText(error, context.machineName).text : null)
   }
 
-  const isTurning = lastTurn !== undefined && isUnfinished(lastTurn)
-  const busy = turn.busy || isTurning
+  /** Switched by another page, or by this one before it was opened again. */
+  const isTurnedElsewhere =
+    !turn.busy && lastTurn !== undefined && isUnfinished(lastTurn) && !turn.isOver(lastTurn)
+  const busy = turn.busy || isTurnedElsewhere
   const canChange = !blocked && settling === null
 
   function failureOf(): { why: string; on: boolean } | null {
     // Later than a job that failed. When it cannot be switched any more the note says why.
     if (turn.refused && canSwitch) return { why: turn.refused.text, on: turn.refused.on }
     // A switch does first what is left to be done: why that failed is said there.
-    const why = lastTurn && pending === null ? whyIn(lastTurn) : null
+    const isTold = lastTurn !== undefined && pending === null && turn.isTold(lastTurn)
+    const why = isTold ? whyIn(lastTurn) : null
     return why === null ? null : { why, on: lastTurn!.kind === 'turn_on' }
   }
   const failed = failureOf()
@@ -117,9 +124,9 @@ export function viewAgent(
     id,
     name,
     isOwn: isOwnState(state),
-    isOn: state === 'on' || state === 'outside_on',
+    isOn: (canSwitch ? turn.on : null) ?? (state === 'on' || state === 'outside_on'),
     busy: busy || isFilling,
-    canPress: canSwitch && canChange && !isFilling && !busy,
+    canPress: canSwitch && canChange && !isFilling && !isTurnedElsewhere,
     canSettle: canChange && !busy,
     ...said,
     hasNotes:
