@@ -7,6 +7,8 @@ pub mod live;
 #[cfg(feature = "test-hooks")]
 pub mod machines;
 #[cfg(feature = "test-hooks")]
+pub mod messages;
+#[cfg(feature = "test-hooks")]
 pub mod plugins;
 #[cfg(feature = "test-hooks")]
 pub mod push;

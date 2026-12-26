@@ -49,7 +49,7 @@ use crate::server::Db;
 
 pub(crate) mod add;
 pub(crate) mod api;
-mod cache;
+pub(crate) mod cache;
 pub(crate) mod datalink;
 pub(crate) mod forward;
 pub(crate) mod probes;

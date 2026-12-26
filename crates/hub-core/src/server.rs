@@ -1083,6 +1083,7 @@ pub async fn serve(
             },
         ))
     };
+    messages.set_machines((*machines).clone());
     // The relays give the notifier the notices of this Hub's sessions on the remote machines
     // (DESIGN-34 I3).
     let (remote_tx, remote) = tokio::sync::mpsc::unbounded_channel();

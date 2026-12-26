@@ -38,7 +38,6 @@ use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::{Extension, Json, Router};
-use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 
 use super::{HttpClient, MachineId, Machines, Reason, Route};
@@ -611,25 +610,7 @@ async fn exchange(http: &HttpClient, req: axum::http::Request<Body>) -> Result<T
 /// `GET api/sessions` of a machine that is offline or incompatible (`flag`): the list as last
 /// read from it, or an empty one. `seq` 0 and an empty `run` match no run of the remote.
 async fn cached_list(state: &AppState, id: &MachineId, flag: &str) -> Response {
-    let row_id = id.clone();
-    let cache: Option<String> = state
-        .db
-        .call(move |conn| {
-            conn.query_row(
-                "SELECT sessions_cache FROM machines WHERE id = ?1",
-                [row_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map(Option::flatten)
-        })
-        .await
-        .unwrap_or_else(|e| {
-            state
-                .log
-                .error(&format!("Couldn't read a machine's session list: {e}"));
-            None
-        });
+    let cache = state.machines.session_cache(id).await;
     let sessions = cache
         .and_then(|c| serde_json::from_str::<Value>(&c).ok())
         .and_then(|mut v| match v.get_mut("sessions").map(Value::take) {

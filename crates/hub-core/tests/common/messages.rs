@@ -1,0 +1,144 @@
+//! A core whose agents send each other messages (PRD-57): its sessions, what each agent was given
+//! to read, and the tools as an agent calls them.
+
+use serde_json::{Value, json};
+
+use super::live::{
+    self, add_agent, call_names, calls, create_body, delay, live, turn_done, wait_until, work_text,
+    write_script,
+};
+use super::machines::browser;
+use super::{JSON, Resp, TestCore, sign_in};
+
+const LONG_TURN: u64 = 1_000_000;
+
+/// A core on the script driver, with a signed-in browser and an agent.
+pub struct Hub {
+    pub c: TestCore,
+    pub cookie: String,
+    pub agent: String,
+}
+
+/// A prompt with `long` in it starts a turn that does not end; any other ends at once.
+pub fn hub() -> Hub {
+    let c = live::core();
+    let cookie = sign_in(&c);
+    let agent = add_agent(&c, None, "Work");
+    let hub = Hub { c, cookie, agent };
+    hub.script(json!({}), json!({}), &[]);
+    hub
+}
+
+impl Hub {
+    /// Writes the script: `start` and `rest` as of [`live`], every new session with an id of its
+    /// own, and a history for the sessions of `resumable`.
+    pub fn script(&self, mut start: Value, mut rest: Value, resumable: &[&Value]) {
+        start["agentSessionId"] = Value::Null;
+        if rest.get("prompts").is_none() {
+            rest["prompts"] = json!([
+                {"match": "long", "steps": [delay(LONG_TURN)]},
+                {"steps": [turn_done()]},
+            ]);
+        }
+        let mut script = live(start, rest);
+        for session in resumable {
+            script["history"][session["agentSessionId"].as_str().unwrap()] =
+                json!({"items": [], "title": null, "updatedAt": null});
+        }
+        write_script(&self.c, script);
+    }
+
+    pub fn page(&self, method: &str, path: &str, body: &str) -> Resp {
+        browser(&self.c, &self.cookie, method, path, Some(body))
+    }
+
+    /// Starts a session of the Hub's own.
+    pub fn start(&self, text: &str) -> Value {
+        let body = create_body(&self.agent, &work_text(&self.c), text);
+        let r = self.page("POST", "/api/sessions", &body);
+        assert_eq!(r.status, 201, "{}", r.body);
+        r.json()
+    }
+
+    pub fn post(&self, session: &Value, what: &str, body: &str) -> Resp {
+        let path = format!("/api/sessions/{}/{what}", id(session));
+        self.page("POST", &path, body)
+    }
+
+    pub fn listed(&self, session: &Value) -> Value {
+        let mut all = live::list(&self.c).into_iter();
+        all.find(|s| s["id"] == session["id"]).expect("in the list")
+    }
+
+    pub fn end(&self, session: &Value) {
+        assert_eq!(self.post(session, "end", "{}").status, 202);
+        wait_until("the session to end", || {
+            self.listed(session)["state"] == "ended"
+        });
+    }
+
+    /// Waits until a turn runs, or none.
+    pub fn turn(&self, session: &Value, runs: bool) {
+        wait_until("the turn", || self.listed(session)["turnRunning"] == runs);
+    }
+
+    /// The calls that gave the session's agent something to read: the call and its text.
+    pub fn given(&self, session: &Value) -> Vec<(String, String)> {
+        calls(&self.c)
+            .iter()
+            .filter(|call| call["agentSessionId"] == session["agentSessionId"])
+            .filter(|call| call["call"] == "prompt" || call["call"] == "add_prompt")
+            .map(|call| {
+                let text = |key: &str| call[key].as_str().unwrap().to_string();
+                (text("call"), text("text"))
+            })
+            .collect()
+    }
+
+    pub fn starts(&self) -> usize {
+        call_names(&self.c).iter().filter(|c| *c == "start").count()
+    }
+
+    /// The key the session's agent was started with last.
+    pub fn key(&self, session: &Value) -> String {
+        let guide = format!("{}.md", id(session));
+        let calls = calls(&self.c);
+        let mut launches = calls.iter().rev().map(|call| &call["agentMcp"]);
+        let of_session = |mcp: &&Value| {
+            let file = mcp["guideFile"].as_str();
+            file.is_some_and(|file| file.ends_with(&guide))
+        };
+        let launch = launches.find(of_session).expect("a start with a key");
+        launch["key"].as_str().unwrap().to_string()
+    }
+
+    /// Calls a tool as the session's agent; its text, and whether it is an error.
+    pub fn tool(&self, session: &Value, name: &str, args: Value) -> Result<String, String> {
+        let auth = format!("Bearer {}", self.key(session));
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": args}});
+        let headers = [("Authorization", auth.as_str()), JSON];
+        let r = self
+            .c
+            .req("POST", "/mcp", &headers, Some(&body.to_string()));
+        assert_eq!(r.status, 200, "{}", r.body);
+        let result = &r.json()["result"];
+        let text = result["content"][0]["text"].as_str().unwrap().to_string();
+        match result.get("isError") {
+            Some(is_error) => {
+                assert_eq!(is_error, true);
+                Err(text)
+            }
+            None => Ok(text),
+        }
+    }
+
+    pub fn send(&self, from: &Value, to: &Value, text: &str) -> Result<String, String> {
+        let args = json!({"session": to["id"], "text": text});
+        self.tool(from, "send_message", args)
+    }
+}
+
+pub fn id(session: &Value) -> &str {
+    session["id"].as_str().unwrap()
+}

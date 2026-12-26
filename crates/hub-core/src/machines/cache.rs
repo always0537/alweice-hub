@@ -11,6 +11,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
+use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -83,7 +84,57 @@ struct Owned {
     owner: Option<String>,
 }
 
+/// A session of a machine's list, as far as `list_sessions` needs it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KnownSession {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) agent_name: String,
+    pub(crate) cwd: String,
+    pub(crate) updated_at: i64,
+    /// `None` once it ended.
+    pub(crate) owner: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Known {
+    sessions: Vec<KnownSession>,
+}
+
 impl Machines {
+    /// The machine's `GET /api/sessions` as last read; `None` before the first read.
+    pub(crate) async fn session_cache(&self, id: &MachineId) -> Option<String> {
+        let row_id = id.clone();
+        let read = self
+            .inner
+            .db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT sessions_cache FROM machines WHERE id = ?1",
+                    [row_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map(Option::flatten)
+            })
+            .await;
+        read.unwrap_or_else(|e| {
+            self.inner
+                .log
+                .error(&format!("Couldn't read a machine's session list: {e}"));
+            None
+        })
+    }
+
+    /// The sessions in [`Machines::session_cache`].
+    pub(crate) async fn known_sessions(&self, id: &MachineId) -> Vec<KnownSession> {
+        let list = self.session_cache(id).await;
+        list.and_then(|list| serde_json::from_str::<Known>(&list).ok())
+            .map(|known| known.sessions)
+            .unwrap_or_default()
+    }
+
     /// Reads the machine's `GET /api/sessions`, stores the answer as it is, and forgets the
     /// launches of the sessions that are not this Hub's any more by it. A machine that is
     /// not up, or an answer that is not `200`, leaves both as they were.
