@@ -80,7 +80,6 @@ impl Launches {
         turn.lock_owned().await
     }
 
-    /// The launch this Hub has for the session.
     pub(crate) async fn get(&self, machine: &MachineId, session: &str) -> Option<String> {
         let key = (machine.clone(), session.to_string());
         let found = self
@@ -118,7 +117,6 @@ impl Launches {
         self.say_changed(self.logged("keep the launch of a session", kept));
     }
 
-    /// Every session kept for the machine, with its launch.
     pub(crate) async fn of_machine(&self, machine: &MachineId) -> Vec<(String, String)> {
         let machine = machine.clone();
         let rows = self

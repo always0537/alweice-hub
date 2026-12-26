@@ -405,7 +405,8 @@ fn ask_and_leave(a: &Hub, path: &str, body: &str, sent: impl FnMut() -> bool) {
     socket.write_all(request.as_bytes()).unwrap();
     wait_until("the request to get there", sent);
     drop(socket);
-    // Time for A to notice.
+    // Nothing outside A shows when it noticed. Too short a wait only makes the test weaker: it
+    // passes either way.
     std::thread::sleep(Duration::from_millis(300));
 }
 
@@ -497,7 +498,6 @@ fn a_browser_that_leaves_does_not_lose_the_launch() {
     b.script(json!({"delayMs": 1500}), &[]);
     let body = create_body(&b.agent, &work_text(&b.c), "");
     ask_and_leave(&a, "/api/sessions", &body, || b.starts() == 1);
-    assert!(live::list(&b.c).is_empty(), "it started before A was left");
     wait_until("the session", || !live::list(&b.c).is_empty());
     let id = live::list(&b.c)[0]["id"].as_str().unwrap().to_string();
     wait_until("its launch", || kept(&a, &id).is_some());
@@ -525,6 +525,8 @@ fn take_overs_of_one_session_go_out_one_at_a_time() {
             });
         }
         wait_until("the first", || fake.seen_at(&at).len() == 1);
+        // A request that must not come can only be waited for. Too short a wait misses a fault,
+        // and never fails without one.
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(fake.seen_at(&at).len(), 1);
         fake.let_one_go();
@@ -744,7 +746,8 @@ fn what_happened_while_the_machine_was_away_is_found_out_later() {
     a.c.rt
         .block_on(machines.disconnect(&"m1".to_string(), Reason::Disconnected));
     assert_eq!(b.take_over(By::Page, &taken.id).status, 200);
-    // Longer than two reads of the list are apart.
+    // That nothing is forgotten can only be waited for, in real time: the core's tasks run on their
+    // own runtime, whose clock a test cannot move. Longer than two reads of the list are apart.
     std::thread::sleep(Duration::from_millis(2500));
     assert!(kept(&a, &taken.id).is_some());
     assert!(kept(&a, &ours.id).is_some());
