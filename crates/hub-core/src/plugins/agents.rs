@@ -94,7 +94,6 @@ pub(super) async fn agents(inner: &Inner, only: Option<&str>) -> Result<Vec<Aske
     Ok(agents.collect())
 }
 
-/// Whether any agent is registered.
 pub(super) async fn has_agents(inner: &Inner) -> Result<bool, String> {
     let records = inner.settings.db.call(|c| Ok(registry::records(c))).await?;
     Ok(!records.map_err(|e| e.to_string())?.is_empty())

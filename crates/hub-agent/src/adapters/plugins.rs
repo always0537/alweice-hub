@@ -312,26 +312,35 @@ async fn turn_on(
     name: &str,
     reinstall: bool,
 ) -> Result<(), PluginError> {
-    // Each step can take seconds, and nearly always this one is enough.
-    let is_direct = !reinstall && !cli.one_per_name();
-    if is_direct {
-        cli.enable(at, name).await?;
-        let found = cli.list(at).await?;
-        // One that cannot be loaded is on too, when the store is not where the agent knows it.
-        if ours(&found, name).is_some_and(|p| p.enabled && p.error.is_none()) {
-            return Ok(());
-        }
+    if reinstall || cli.one_per_name() {
+        return install_and_turn_on(cli, at, name, reinstall).await;
     }
+    // Each step can take seconds, and nearly always this one is enough.
+    cli.enable(at, name).await?;
+    let found = cli.list(at).await?;
+    let own = ours(&found, name);
+    // One that cannot be loaded is on too, when the store is not where the agent knows it.
+    if own.is_some_and(|p| p.enabled && p.error.is_none()) {
+        return Ok(());
+    }
+    let done = install_and_turn_on(cli, at, name, false).await;
+    if done.is_err() && own.is_none() {
+        // Claude Code notes that a plugin is on before it is installed.
+        let _ = cli.disable(at, name).await;
+    }
+    done
+}
+
+async fn install_and_turn_on(
+    cli: &dyn PluginCli,
+    at: At<'_>,
+    name: &str,
+    reinstall: bool,
+) -> Result<(), PluginError> {
     cli.add_store(at).await?;
     let found = cli.list(at).await?;
     let installed = ours(&found, name).is_some();
-    if let Err(refused) = refuse_lone_other(&found, name) {
-        if is_direct {
-            // Claude Code notes that a plugin is on before it is installed.
-            let _ = cli.disable(at, name).await;
-        }
-        return Err(refused);
-    }
+    refuse_lone_other(&found, name)?;
     if !reinstall && is_on(&found, name) {
         return Ok(());
     }

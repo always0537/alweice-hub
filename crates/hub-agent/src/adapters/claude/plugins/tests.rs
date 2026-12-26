@@ -473,7 +473,10 @@ async fn a_change_that_fails() {
         rig.turn_on(false).await.unwrap_err().message,
         "no such folder"
     );
-    assert_eq!(rig.commands(&cli, before), [ENABLE, LIST, ADD_STORE]);
+    assert_eq!(
+        rig.commands(&cli, before),
+        [ENABLE, LIST, ADD_STORE, DISABLE]
+    );
 }
 
 #[tokio::test]
