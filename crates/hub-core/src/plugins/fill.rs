@@ -180,3 +180,6 @@ async fn write_down(inner: &Arc<Inner>, agent: &str, plugin: &str) -> Result<boo
     db.call(move |c| pending::add(c, &row)).await?;
     Ok(true)
 }
+
+#[cfg(test)]
+mod tests;

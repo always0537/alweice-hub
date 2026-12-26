@@ -67,7 +67,8 @@ impl Hub {
         assert_eq!(r.status, 202, "{}", r.body);
     }
 
-    /// Waits until no agent is asked any more, and no job runs.
+    /// Waits until no agent is asked any more, and no job runs. Between a look and its job there
+    /// is nothing to see, so it has to be quiet for a while.
     fn settled(&self) {
         let mut last = usize::MAX;
         wait_until("the agents to be left alone", || {
@@ -311,11 +312,15 @@ fn an_agent_added_while_others_are_filled() {
     write_fake_cli(&hub.c.bin(), "codex", "1.0.0").unwrap();
     fs::create_dir_all(default_dir(&hub.c, "codex")).unwrap();
     hub.ids.push(agent(&hub.c, "codex", "B", None));
-    // The job that runs saw what was missing before.
-    wait_until("codex to be looked at", || {
-        hub.fake.calls().contains(&"codex list".to_string())
-    });
-    std::thread::sleep(Duration::from_millis(500));
+    // The job that runs saw what was missing before. One look starts after the other has ended,
+    // so once codex is asked again the first has found that it lacks the plugin.
+    let looks = || {
+        let calls = hub.fake.calls();
+        calls.iter().filter(|call| *call == "codex list").count()
+    };
+    wait_until("codex to be looked at", || looks() == 1);
+    hub.ask_to_check();
+    wait_until("codex to be looked at again", || looks() == 2);
     held.add_permits(9);
     wait_until("codex", || hub.has("codex") == ["jira false"]);
     hub.settled();
@@ -323,21 +328,8 @@ fn an_agent_added_while_others_are_filled() {
 }
 
 #[test]
-fn nothing_to_do() {
-    let quiet = |hub: &Hub| {
-        hub.ask_to_check();
-        std::thread::sleep(Duration::from_millis(700));
-        assert!(jobs(&hub.c, &hub.cookie).is_empty());
-    };
-    // Nothing in the store, then nobody to have it.
+fn nothing_is_missing() {
     let hub = Hub::new(&["claude"]);
-    quiet(&hub);
-    assert!(hub.fake.calls().is_empty());
-    let empty = Hub::new(&[]);
-    empty.put_in_store("jira");
-    quiet(&empty);
-    assert!(empty.fake.calls().is_empty());
-
     hub.put_in_store("jira");
     hub.put("claude", "jira", true);
     hub.check();

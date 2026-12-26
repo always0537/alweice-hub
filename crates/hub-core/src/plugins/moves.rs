@@ -4,7 +4,9 @@
 //! then installed in the other agents too, turned on (PRD-63).
 //!
 //! As for an update, what each agent is to become is written down before the first one is
-//! changed, and [`super::settle`] does it.
+//! changed, and [`super::settle`] does it. When it is moved in none, the others do not get it
+//! either; but a start that goes on after a stop installs it there whatever became of the move:
+//! the user has agreed to that.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};

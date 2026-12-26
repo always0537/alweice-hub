@@ -288,6 +288,29 @@ async fn turn_on_makes_the_store_known_when_it_has_to() {
 }
 
 #[tokio::test]
+async fn turn_on_finds_a_store_that_moved() {
+    let rig = Rig::new(&Claude);
+    rig.set_state(&["installed", "on"]);
+    let known = rig.state("known");
+    let store = rig.store.to_str().unwrap();
+    let first = vec![
+        StateRule {
+            missing: vec![known.clone()],
+            stdout: sample("list_errors"),
+            ..StateRule::args(&["plugin", "list", "--json"])
+        },
+        StateRule {
+            changes: vec![Change::Write(known, String::new())],
+            ..StateRule::args(&["plugin", "marketplace", "add", store, "--json"])
+        },
+    ];
+    let cli = claude(&rig, &[], first);
+    rig.turn_on(false).await.unwrap();
+    assert_eq!(rig.commands(&cli, 0), [ENABLE, LIST, ADD_STORE, LIST]);
+    assert_eq!(rig.found().await.unwrap().error, None);
+}
+
+#[tokio::test]
 async fn turn_on_enables() {
     let rig = Rig::new(&Claude);
     rig.set_state(&["installed"]);

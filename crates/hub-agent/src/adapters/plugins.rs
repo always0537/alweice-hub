@@ -316,7 +316,9 @@ async fn turn_on(
     let is_direct = !reinstall && !cli.one_per_name();
     if is_direct {
         cli.enable(at, name).await?;
-        if is_on(&cli.list(at).await?, name) {
+        let found = cli.list(at).await?;
+        // One that cannot be loaded is on too, when the store is not where the agent knows it.
+        if ours(&found, name).is_some_and(|p| p.enabled && p.error.is_none()) {
             return Ok(());
         }
     }
