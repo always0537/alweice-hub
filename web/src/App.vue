@@ -157,8 +157,8 @@ watch(
   { immediate: true },
 )
 // Signing out (also from the lock screen) closes the dialog, which would be open again after signing
-// in (PRD-62), and forgets what this page knew about notifications, and the
-// sign-ins to the agents' accounts and the conversations being restarted, which locking must keep.
+// in (PRD-62), and forgets what this page knew about notifications, the sign-ins to the agents'
+// accounts and the conversations being restarted, which locking must keep.
 watch(
   () => session.signedIn,
   (signedIn) => {

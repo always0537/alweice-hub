@@ -128,7 +128,6 @@ export async function endShown(page: Page) {
   await expect(page.getByTestId('ended')).toBeVisible()
 }
 
-/** Opens Settings with the sidebar's button, at `section`; answers the dialog. */
 export async function openSettings(
   page: Page,
   section: 'thisDevice' | 'agents' | 'plugins' | 'machines' | 'devices',
@@ -152,7 +151,6 @@ export async function signOut(page: Page) {
   await dialog.getByRole('button', { name: 'Sign out' }).click()
 }
 
-/** Picks the theme in Settings, then closes it. */
 export async function setTheme(page: Page, name: 'Dark' | 'Light') {
   const dialog = await openSettings(page, 'thisDevice')
   await dialog.getByRole('button', { name, exact: true }).click()

@@ -131,7 +131,6 @@ const sent = (method: string, path: string) =>
   calls.filter((c) => c.method === method && c.path === path)
 /** What Agents asks for as it is shown. */
 const scans = () => calls.map((c) => c.path).filter((p) => p.endsWith('/agents/scan'))
-/** Picks a machine in the list at the top of Agents or Plugins. */
 async function pick(name: string) {
   const picker = wrapper.get('#agents-machine, #plugins-machine')
   await picker.trigger('click')
@@ -366,6 +365,24 @@ describe('where it opens', () => {
 })
 
 describe('machines', () => {
+  it('has the core look for a new release each time it is shown', async () => {
+    const checks = () => sent('POST', '/api/update/check').length
+    await start()
+    await press('settings')
+    expect(checks()).toBe(0)
+    await go('machines')
+    expect(checks()).toBe(1)
+    await go('agents')
+    expect(checks()).toBe(1)
+    await go('machines')
+    expect(checks()).toBe(2)
+    await close()
+    expect(checks()).toBe(2)
+
+    await openAt(() => openMachines())
+    expect(checks()).toBe(3)
+  })
+
   it('adding one goes on while another part is shown, until the dialog is closed', async () => {
     const JOB = '/api/machines/jobs/J1'
     await start()

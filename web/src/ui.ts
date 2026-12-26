@@ -28,7 +28,6 @@ export const ui = reactive({
   /** The narrow-screen drawer with the files panel is open (PRD-37). */
   rightDrawer: false,
   dialog: 'none' as UiDialog,
-  /** The part of Settings shown. */
   section: 'thisDevice' as SettingsSection,
   /** What New conversation starts with: a working folder already filled in. */
   preset: null as { cwd: string } | null,
@@ -47,7 +46,7 @@ export const ui = reactive({
   machinesOpts: null as MachinesOpts | null,
 })
 
-/** Opens Settings at `section`, of this machine (in place of any other dialog). */
+/** Takes the place of any other dialog. */
 export function openSettings(section: SettingsSection = 'thisDevice'): void {
   ui.drawer = false
   ui.dialog = 'settings'
@@ -57,7 +56,6 @@ export function openSettings(section: SettingsSection = 'thisDevice'): void {
   ui.machinesOpts = null
 }
 
-/** Opens the agents of machine `m`. */
 export function openAgentSettings(m: MachineId = 'local'): void {
   openSettings('agents')
   ui.machine = m

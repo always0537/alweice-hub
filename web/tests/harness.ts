@@ -521,7 +521,6 @@ export async function settle() {
   }
 }
 
-/** Opens Settings with the sidebar's button, at `section`. */
 export async function openSection(section: SettingsSection) {
   // Focused first, as a click does in a browser: where focus goes back to.
   const button = wrapper.get('[data-test=settings]')
@@ -531,7 +530,6 @@ export async function openSection(section: SettingsSection) {
   await settle()
 }
 
-/** Signs out as a user does: in This device of Settings. */
 export async function signOut() {
   await openSection('thisDevice')
   await wrapper.get('[data-test=sign-out]').trigger('click')

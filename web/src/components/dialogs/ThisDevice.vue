@@ -24,7 +24,7 @@ const THEMES: { id: Theme; icon: IconName }[] = [
 const { devices, loadFailed, load } = useDeviceList()
 const mine = computed(() => devices.value?.find((d) => d.thisDevice) ?? null)
 
-/** The rows that need the device list. */
+/** The rows that wait for the device list. */
 const LISTED = [
   { id: 'notifications', label: texts.notifications },
   { id: 'fingerprint', label: texts.fingerprintUnlock },

@@ -52,7 +52,14 @@ import AddMachine from './AddMachine.vue'
 import MachineProgress from './MachineProgress.vue'
 import UpdateQuestion from './UpdateQuestion.vue'
 
-void checkUpdates()
+// Each time Machines is shown, not on mounting alone: Settings only hides it for another part.
+watch(
+  () => ui.section === 'machines',
+  (isShown) => {
+    if (isShown) void checkUpdates()
+  },
+  { immediate: true },
+)
 
 const machines = computed(() =>
   machinesState.order.map(machineOf).filter((m): m is MachineView => m !== null),
