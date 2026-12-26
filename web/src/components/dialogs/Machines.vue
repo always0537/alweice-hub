@@ -28,6 +28,7 @@ import {
 import { stuckOn } from '../../files/edit/edits'
 import { machineOf, machinesState } from '../../machines'
 import { session } from '../../session'
+import { checkUpdates } from '../../sessions'
 import { texts } from '../../texts'
 import { ui } from '../../ui'
 import {
@@ -52,6 +53,8 @@ import MachineProgress from './MachineProgress.vue'
 import UpdateQuestion from './UpdateQuestion.vue'
 
 const emit = defineEmits<{ close: [] }>()
+
+void checkUpdates()
 
 const machines = computed(() =>
   machinesState.order.map(machineOf).filter((m): m is MachineView => m !== null),
@@ -177,6 +180,7 @@ async function reconnect(m: MachineView) {
   if (reconnecting.has(m.id)) return
   reconnecting.add(m.id)
   delete errors[m.id]
+  void checkUpdates()
   try {
     await connectMachine(m.id)
   } catch (e) {

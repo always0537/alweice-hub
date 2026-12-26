@@ -9,6 +9,9 @@ use hub_core::self_update::{StartFailure, UpdateResult, Updater};
 #[derive(Default)]
 pub struct FakeUpdater {
     latest: Mutex<Option<String>>,
+    /// What the next `check()` finds.
+    released: Mutex<Option<String>>,
+    checks: Mutex<usize>,
     start: Mutex<Option<StartFailure>>,
     /// What `result()` answers, in order; the last one again once the list is down to it.
     /// Empty answers `None`.
@@ -22,6 +25,15 @@ pub struct FakeUpdater {
 impl FakeUpdater {
     pub fn set_latest(&self, latest: Option<&str>) {
         *self.latest.lock().unwrap() = latest.map(str::to_string);
+    }
+
+    /// `latest()` answers this after the next `check()`.
+    pub fn release(&self, version: &str) {
+        *self.released.lock().unwrap() = Some(version.to_string());
+    }
+
+    pub fn checks(&self) -> usize {
+        *self.checks.lock().unwrap()
     }
 
     /// `None`: `start()` succeeds.
@@ -49,6 +61,13 @@ impl FakeUpdater {
 impl Updater for FakeUpdater {
     fn latest(&self) -> Option<String> {
         self.latest.lock().unwrap().clone()
+    }
+
+    fn check(&self) {
+        *self.checks.lock().unwrap() += 1;
+        if let Some(found) = self.released.lock().unwrap().take() {
+            *self.latest.lock().unwrap() = Some(found);
+        }
     }
 
     /// Dotted numbers; a `-suffix` is left out (`connect_for_test` machines report

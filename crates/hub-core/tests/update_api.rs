@@ -232,6 +232,21 @@ fn the_token_cannot_update() {
 }
 
 #[test]
+fn only_a_signed_in_browser_has_the_hub_check_for_a_release() {
+    let a = core();
+    a.updater.release("9.9.9");
+    let r = with_token(&a, "POST", "/api/update/check", Some("{}"));
+    assert_error(&r, 403, "BROWSER_ONLY");
+    assert_eq!(a.updater.checks(), 0);
+
+    let cookie = signed_in(&a);
+    let r = browser(&a, &cookie, "POST", "/api/update/check", Some("{}"));
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(a.updater.checks(), 1);
+    assert_eq!(machines(&a)["latest"], "9.9.9");
+}
+
+#[test]
 fn a_locked_browser_cannot_update() {
     let h = hubs();
     let r = browser(&h.a, &h.cookie, "POST", "/api/lock", Some("{}"));

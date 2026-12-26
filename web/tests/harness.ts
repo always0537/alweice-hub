@@ -290,6 +290,10 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   ) {
     reply = { status: 202 }
   }
+  // The machines dialog has the core look for a new release (PRD-61): done, unless a test says.
+  if (reply === undefined && method === 'POST' && path === '/api/update/check') {
+    reply = { status: 204 }
+  }
   if (reply === undefined) throw new Error(`no answer for ${method} ${path}`)
   if (reply === 'network-error') return Promise.reject(new TypeError('Failed to fetch'))
   if (reply === 'redirect') {

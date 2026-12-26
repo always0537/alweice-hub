@@ -15,6 +15,9 @@ pub trait Updater: Send + Sync {
     /// The latest version this machine knows of; `None` when the update check is off or has
     /// not found one. Read again on every call.
     fn latest(&self) -> Option<String>;
+    /// Looks for the latest version now and returns once done, so `latest` says what it found; a
+    /// failure is only logged. Does nothing while the update check is off.
+    fn check(&self);
     /// Whether version `a` is newer than `b`; `false` when either cannot be read.
     fn is_newer(&self, a: &str, b: &str) -> bool;
     /// Starts the update in the background and returns once it has said it runs.

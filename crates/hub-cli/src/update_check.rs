@@ -2,12 +2,14 @@
 //! The core writes it; `status` reads it and never goes to the network itself. Anything it cannot
 //! understand counts as no file at all.
 //!
-//! The core checks in a background thread of its own, apart from the API's runtime, so a check
-//! that hangs or fails never holds up a request. The thread writes nothing to stdout or stderr;
-//! what it has to say goes to the log through the function the core hands it.
+//! The core checks regularly in a background thread of its own, and when the web app asks it to.
+//! Both are apart from the API's runtime, so a check that hangs or fails never holds up another
+//! request. A check writes nothing to stdout or stderr; what it has to say goes to the log through
+//! the function the core hands it.
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use hub_client::version::Version;
@@ -99,10 +101,24 @@ pub fn check_delay_text(text: &str) -> Option<Duration> {
     text.parse().ok().map(Duration::from_secs)
 }
 
+/// Looks for the latest release once. A found version is written to `update.json`; a failed check
+/// or write is passed to `log_error` and leaves `update.json` as it was. One at a time: a check
+/// asked for may meet the background thread's, and both write the same temporary file.
+pub fn check(data_dir: &Path, log_error: impl Fn(&str)) {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+    match hub_client::release::latest_version() {
+        Ok(latest) => {
+            if let Err(e) = write_latest(data_dir, &latest) {
+                log_error(&format!("Cannot write update.json: {e}"));
+            }
+        }
+        Err(e) => log_error(&format!("Update check failed: {e}")),
+    }
+}
+
 /// Starts the background thread that checks for the latest release: after `first_delay`, then
-/// every `CHECK_EVERY`. A found version is written to `update.json`; a failed check or write is
-/// passed to `log_error` and leaves `update.json` as it was. The thread is never joined: it ends
-/// with the process.
+/// every `CHECK_EVERY`. The thread is never joined: it ends with the process.
 pub fn spawn(data_dir: PathBuf, first_delay: Duration, log_error: impl Fn(&str) + Send + 'static) {
     std::thread::spawn(move || {
         check_loop(
@@ -112,14 +128,7 @@ pub fn spawn(data_dir: PathBuf, first_delay: Duration, log_error: impl Fn(&str) 
                 std::thread::sleep(d);
                 true
             },
-            || match hub_client::release::latest_version() {
-                Ok(latest) => {
-                    if let Err(e) = write_latest(&data_dir, &latest) {
-                        log_error(&format!("Cannot write update.json: {e}"));
-                    }
-                }
-                Err(e) => log_error(&format!("Update check failed: {e}")),
-            },
+            || check(&data_dir, &log_error),
         );
     });
 }

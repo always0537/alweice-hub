@@ -23,11 +23,25 @@ struct InstalledUpdater {
     data_dir: PathBuf,
 }
 
+impl InstalledUpdater {
+    /// A config.json that cannot be read counts as the check being off.
+    fn check_is_on(&self) -> bool {
+        hub_core::config::load(&self.data_dir).is_ok_and(|c| c.update_check)
+    }
+}
+
 impl Updater for InstalledUpdater {
     fn latest(&self) -> Option<String> {
-        // A config.json that cannot be read counts as the check being off.
-        let check = hub_core::config::load(&self.data_dir).is_ok_and(|c| c.update_check);
-        update_check::known_latest(check, &self.data_dir)
+        update_check::known_latest(self.check_is_on(), &self.data_dir)
+    }
+
+    fn check(&self) {
+        // A test build without `.test-latest-url` has nowhere to ask, as in `run`.
+        if self.check_is_on() && hub_client::release::latest_url().is_some() {
+            update_check::check(&self.data_dir, |msg| {
+                hub_core::log::Log::new(&self.data_dir).error(msg)
+            });
+        }
     }
 
     fn is_newer(&self, a: &str, b: &str) -> bool {
