@@ -38,7 +38,6 @@ use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::{Extension, Json, Router};
-use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 
 use super::{HttpClient, MachineId, Machines, Reason, Route};
@@ -75,7 +74,8 @@ fn under(rest: &str, prefix: &str) -> bool {
 /// `files/view-text` (an html preview's token is this core's, checked by this core when the
 /// preview reads, and the text handed in for it is kept with it), `transfers*` (the queue of
 /// transfers is only this core's, PRD-39 I11), `launches` (which sessions are this core's),
-/// `sessions/<id>/mail` (only a Hub says which session a mail is from, never a page), nor a path with a `.` or `..` segment, which could name one of those once resolved.
+/// `sessions/<id>/mail` (only a Hub says which session a mail is from, never a page),
+/// `hub-requests/*` (what an agent there asked this Hub, and the answer), nor a path with a `.` or `..` segment, which could name one of those once resolved.
 pub(crate) fn is_forwarded(rest: &str) -> bool {
     let segments: Vec<&str> = rest.split('/').collect();
     if segments.iter().any(|s| *s == "." || *s == "..") {
@@ -98,6 +98,7 @@ pub(crate) fn is_forwarded(rest: &str) -> bool {
         "files/view-text",
         "transfers",
         "launches",
+        "hub-requests",
     ];
     !(refused.iter().any(|p| under(rest, p))
         || rest.starts_with("unlock")
@@ -390,7 +391,10 @@ pub(crate) async fn forward_get(
 /// What became of a request that got no answer to give back (see [`send_to`]).
 #[derive(Debug)]
 pub(crate) enum NotSent {
-    /// No answer: the connection could not be made or broke off.
+    /// The connection could not be made: the machine's hub got nothing.
+    NotConnected(String),
+    /// The connection broke off before the whole answer: the machine's hub may have done what
+    /// was asked. Also when only the far end of the forward was gone, which looks the same.
     Unreachable(String),
     /// The request could not be put together.
     Invalid,
@@ -408,7 +412,9 @@ impl NotSent {
     /// The answer [`forward`] gives for it.
     fn into_response(self) -> Response {
         match self {
-            NotSent::Unreachable(_) | NotSent::TokenRenewed => ApiError::machine_unreachable(),
+            NotSent::NotConnected(_) | NotSent::Unreachable(_) | NotSent::TokenRenewed => {
+                ApiError::machine_unreachable()
+            }
             NotSent::Invalid => ApiError::not_found(),
             NotSent::Gone(Route::Incompatible) => ApiError::machine_incompatible(),
             NotSent::Gone(_) | NotSent::HubMissing => ApiError::machine_offline(),
@@ -583,10 +589,13 @@ async fn send_upload(
 /// Sends `req` to the remote it names. Only an answer that may be an auth error is read whole
 /// (those are small); every other body is streamed.
 async fn exchange(http: &HttpClient, req: axum::http::Request<Body>) -> Result<Tried, NotSent> {
-    let resp = http
-        .request(req)
-        .await
-        .map_err(|e| NotSent::Unreachable(e.to_string()))?;
+    let resp = http.request(req).await.map_err(|e| {
+        if e.is_connect() {
+            NotSent::NotConnected(e.to_string())
+        } else {
+            NotSent::Unreachable(e.to_string())
+        }
+    })?;
     let (parts, incoming) = resp.into_parts();
     let launch = parts.headers.get(LAUNCH_HEADER).cloned();
     let headers = response_headers(&parts.headers);
@@ -611,25 +620,7 @@ async fn exchange(http: &HttpClient, req: axum::http::Request<Body>) -> Result<T
 /// `GET api/sessions` of a machine that is offline or incompatible (`flag`): the list as last
 /// read from it, or an empty one. `seq` 0 and an empty `run` match no run of the remote.
 async fn cached_list(state: &AppState, id: &MachineId, flag: &str) -> Response {
-    let row_id = id.clone();
-    let cache: Option<String> = state
-        .db
-        .call(move |conn| {
-            conn.query_row(
-                "SELECT sessions_cache FROM machines WHERE id = ?1",
-                [row_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map(Option::flatten)
-        })
-        .await
-        .unwrap_or_else(|e| {
-            state
-                .log
-                .error(&format!("Couldn't read a machine's session list: {e}"));
-            None
-        });
+    let cache = state.machines.session_cache(id).await;
     let sessions = cache
         .and_then(|c| serde_json::from_str::<Value>(&c).ok())
         .and_then(|mut v| match v.get_mut("sessions").map(Value::take) {

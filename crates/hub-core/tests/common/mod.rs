@@ -7,6 +7,8 @@ pub mod live;
 #[cfg(feature = "test-hooks")]
 pub mod machines;
 #[cfg(feature = "test-hooks")]
+pub mod messages;
+#[cfg(feature = "test-hooks")]
 pub mod plugins;
 #[cfg(feature = "test-hooks")]
 pub mod push;
@@ -25,6 +27,7 @@ use hub_core::clock::ManualClock;
 use hub_core::server::{RunningServer, ServerConfig, TestHooks, serve};
 use hub_core::store;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
 use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
@@ -241,6 +244,11 @@ pub struct TestCore {
     /// `TestHooks::relay_pong_timeout` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub relay_pong_timeout: Option<Duration>,
+    /// `TestHooks::mail_wait` (with the `test-hooks` feature only). Takes effect on `restart()`.
+    pub mail_wait: Option<Duration>,
+    /// `TestHooks::request_wait` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub request_wait: Option<Duration>,
     /// `TestHooks::version` (with the `test-hooks` feature only): the version `GET /api/hub`
     /// reports. Takes effect on `restart()`.
     pub version: Option<String>,
@@ -318,6 +326,8 @@ impl TestCore {
             remote_start_wait: None,
             relay_grace: None,
             relay_pong_timeout: None,
+            mail_wait: None,
+            request_wait: None,
             version: None,
             install_base: None,
             add_hub_id: None,
@@ -399,6 +409,8 @@ impl TestCore {
             remote_start_wait: self.remote_start_wait,
             relay_grace: self.relay_grace,
             relay_pong_timeout: self.relay_pong_timeout,
+            mail_wait: self.mail_wait,
+            request_wait: self.request_wait,
             version: self.version.clone(),
             install_base: self.install_base.clone(),
             add_hub_id: self.add_hub_id.clone(),
@@ -723,4 +735,10 @@ pub fn sign_in(c: &TestCore) -> String {
 /// The `Origin` of the core's own pages.
 pub fn origin(c: &TestCore) -> String {
     format!("http://127.0.0.1:{}", c.port)
+}
+
+/// The SHA-256 of `text`, in lowercase hexadecimal.
+pub fn sha256(text: &str) -> String {
+    let hash = Sha256::digest(text.as_bytes());
+    hash.iter().map(|b| format!("{b:02x}")).collect()
 }

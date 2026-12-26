@@ -1,38 +1,73 @@
-//! Messages between sessions (PRD-57 I4): what the tools `list_sessions` and `send_message` do.
+//! Messages between sessions (PRD-57 I4): what the tools `list_sessions` and `send_message` do,
+//! for the sessions of this machine and of the machines registered here.
 //!
-//! [`Messages`] acts for a session as the Hub that owns it, whoever passed the call on: the tools
-//! ([`tool`]) only find out whether this Hub is that one.
+//! [`Messages`] acts for a session as the Hub that owns it, whoever passed the call on: an agent of
+//! this machine ([`tool`]), or the Hub of another machine whose session is this Hub's
+//! ([`remote`]). What an agent here calls for another Hub's session goes to that Hub
+//! ([`requests`]).
 
-mod received;
+mod once;
+mod remote;
+pub(crate) mod requests;
 mod tool;
 
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
 
 use hub_agent::session::{Mail, MailFrom};
 use serde::Serialize;
 use serde_json::Value;
+use ulid::Ulid;
 
-pub(crate) use received::Received;
+use once::Once;
+use requests::{Requests, Unanswered};
 pub(crate) use tool::{ListSessions, SendMessage};
 
 use crate::agent_mcp::ToolOutcome;
+use crate::auth::sha256_hex;
 use crate::error::ApiError;
 use crate::log::Log;
-use crate::sessions::{Caller, Reachable, SessionError, Sessions};
+use crate::machines::cache::KnownSession;
+use crate::machines::{MachineId, MachineView, Machines, Route};
+use crate::relays::Relays;
+use crate::sessions::{Delivered, Reachable, SessionError, Sessions};
+
+/// The mails another Hub handed in lately (PRD-57 I5).
+pub(crate) type Received = Once<Ulid, Delivered>;
 
 /// The longest text of a message, in bytes.
 pub(crate) const MAX_TEXT: usize = 64 * 1024;
 
+/// How long the Hub a message is for may take: at worst it waits 10 seconds for the session to end
+/// and 30 for it to start again.
+pub(crate) const MAIL_WAIT: Duration = Duration::from_secs(60);
+
+const LIST_SESSIONS: &str = "list_sessions";
+const SEND_MESSAGE: &str = "send_message";
+
+const DELIVERED: &str = "Delivered to the session.";
+const MACHINE_OFFLINE: &str = "the session's machine is offline.";
+const UNKNOWN: &str =
+    "It is not known whether the message was delivered. Do not send it again without checking.";
 const OWNER_AWAY: &str = "The Hub that started this session is not connected.";
+const NO_ANSWER: &str = "The Hub that started this session did not answer.";
 const SEND_OWNER_AWAY: &str = "Not delivered: the Hub that started this session is not connected.";
 
 pub(crate) struct Messages {
     /// What this computer is called.
     machine: String,
     log: Log,
+    /// [`MAIL_WAIT`], or what a test set.
+    mail_wait: Duration,
+    requests: Requests,
+    /// What was done for the `hub.request`s of the machines.
+    handled: Once<(MachineId, Ulid), ToolOutcome>,
     /// Set once, after the tools were made: the sessions hold the endpoint that holds the tools,
     /// so this must not keep them alive.
     sessions: OnceLock<Weak<Sessions>>,
+    /// Set once, as `sessions`: the machines are made after them.
+    machines: OnceLock<Machines>,
 }
 
 /// One entry of `list_sessions`, its keys in the order the agent reads them.
@@ -45,7 +80,16 @@ struct Listed {
     folder: String,
     state: &'static str,
     you: bool,
+    #[serde(skip)]
+    updated_at: i64,
+    /// The machine it is on; `None` for this one.
+    #[serde(skip)]
+    on: Option<MachineId>,
 }
+
+const RUNNING: &str = "running";
+const ENDED: &str = "ended";
+const OFFLINE: &str = "offline";
 
 #[derive(Serialize)]
 struct List {
@@ -56,17 +100,64 @@ fn not_delivered(why: &str) -> ToolOutcome {
     ToolOutcome::Err(format!("Not delivered: {why}"))
 }
 
+/// The sessions on `machine`, as its list was last read: those of this Hub's own that run, and the
+/// ended ones.
+async fn on_machine(machines: &Machines, machine: &MachineView, by: &str) -> Vec<Listed> {
+    let launches = machines.launches().of_machine(&machine.id).await;
+    let own: HashMap<String, String> = launches
+        .into_iter()
+        .map(|(session, launch)| (session, sha256_hex(&launch)))
+        .collect();
+    let up = matches!(machines.route(&machine.id), Route::Up { .. });
+    let listed = |s: KnownSession| {
+        let state = match &s.owner {
+            Some(owner) if own.get(&s.id) != Some(owner) => return None,
+            _ if !up => OFFLINE,
+            Some(_) => RUNNING,
+            None => ENDED,
+        };
+        Some(Listed {
+            you: s.id == by,
+            id: s.id,
+            title: s.title,
+            agent: s.agent_name,
+            machine: machine.name.clone(),
+            folder: s.cwd,
+            state,
+            updated_at: s.updated_at,
+            on: Some(machine.id.clone()),
+        })
+    };
+    let known = machines.known_sessions(&machine.id).await;
+    known.into_iter().filter_map(listed).collect()
+}
+
 impl Messages {
-    pub(crate) fn new(machine: String, log: Log) -> Messages {
+    /// `request_wait`: [`requests::REQUEST_WAIT`], or what a test set.
+    pub(crate) fn new(
+        machine: String,
+        log: Log,
+        relays: Relays,
+        mail_wait: Duration,
+        request_wait: Duration,
+    ) -> Messages {
         Messages {
             machine,
             log,
+            mail_wait,
+            requests: Requests::new(relays, request_wait),
+            handled: Once::default(),
             sessions: OnceLock::new(),
+            machines: OnceLock::new(),
         }
     }
 
     pub(crate) fn set_sessions(&self, sessions: &Arc<Sessions>) {
         let _ = self.sessions.set(Arc::downgrade(sessions));
+    }
+
+    pub(crate) fn set_machines(&self, machines: Machines) {
+        let _ = self.machines.set(machines);
     }
 
     fn sessions(&self) -> Result<Arc<Sessions>, SessionError> {
@@ -76,11 +167,40 @@ impl Messages {
             .ok_or(SessionError::ShuttingDown)
     }
 
-    /// Whether session `id`, which runs here, is this Hub's own.
-    async fn owns(&self, id: &str) -> bool {
-        match self.sessions() {
-            Ok(sessions) => sessions.may_talk(id, &Caller::Here).await.is_ok(),
-            Err(_) => false,
+    pub(crate) fn requests(&self) -> &Requests {
+        &self.requests
+    }
+
+    /// `tool` called with `args` by the agent of session `by`, which runs here: done here when the
+    /// session is this Hub's own, and by the Hub that owns it otherwise.
+    async fn call(&self, by: &str, tool: &'static str, args: Value) -> ToolOutcome {
+        let owner = match self.sessions() {
+            Ok(sessions) => sessions.owner_elsewhere(by).await,
+            // It says so itself.
+            Err(_) => None,
+        };
+        let Some(owner) = owner else {
+            return self.handle(by, tool, &args).await;
+        };
+        let why = match self.requests.ask(owner, by, tool, args).await {
+            Ok(outcome) => return outcome,
+            Err(why) => why,
+        };
+        let text = match (tool, why) {
+            (SEND_MESSAGE, Unanswered::Taken) => UNKNOWN,
+            (SEND_MESSAGE, _) => SEND_OWNER_AWAY,
+            (_, Unanswered::NoRelay) => OWNER_AWAY,
+            _ => NO_ANSWER,
+        };
+        ToolOutcome::Err(text.to_string())
+    }
+
+    /// Does `tool` for session `by`, which is this Hub's own, here or on a machine.
+    async fn handle(&self, by: &str, tool: &str, args: &Value) -> ToolOutcome {
+        match tool {
+            LIST_SESSIONS => self.list(by).await,
+            SEND_MESSAGE => self.send(by, args).await,
+            _ => ToolOutcome::Err(format!("Unknown tool: {tool}")),
         }
     }
 
@@ -103,14 +223,24 @@ impl Messages {
             agent: s.agent_name,
             machine: self.machine.clone(),
             folder: s.cwd,
-            state: if s.running { "running" } else { "ended" },
+            state: if s.running { RUNNING } else { ENDED },
+            updated_at: s.updated_at,
+            on: None,
         };
         let sessions = self.sessions()?.reachable().await?;
-        Ok(sessions.into_iter().map(listed).collect())
+        let mut all: Vec<Listed> = sessions.into_iter().map(listed).collect();
+        if let Some(machines) = self.machines.get() {
+            for machine in machines.list() {
+                all.extend(on_machine(machines, &machine, by).await);
+            }
+        }
+        // As each machine's own list: newest change first, then the newest id.
+        all.sort_by(|a, b| (b.updated_at, &b.id).cmp(&(a.updated_at, &a.id)));
+        Ok(all)
     }
 
     /// `list_sessions` called by session `by`.
-    pub(crate) async fn list(&self, by: &str) -> ToolOutcome {
+    async fn list(&self, by: &str) -> ToolOutcome {
         match self.listed(by).await {
             Ok(sessions) => {
                 // Strings and booleans always serialize.
@@ -121,7 +251,7 @@ impl Messages {
     }
 
     /// `send_message` called by session `by` with `args`.
-    pub(crate) async fn send(&self, by: &str, args: &Value) -> ToolOutcome {
+    async fn send(&self, by: &str, args: &Value) -> ToolOutcome {
         let field = |key: &str| args.get(key).and_then(Value::as_str);
         let (Some(to), Some(text)) = (field("session"), field("text")) else {
             return not_delivered("\"session\" and \"text\" must be strings.");
@@ -143,9 +273,13 @@ impl Messages {
 
     async fn deliver(&self, by: &str, to: &str, text: &str) -> Result<ToolOutcome, SessionError> {
         let listed = self.listed(by).await?;
-        if !listed.iter().any(|s| s.id == to) {
+        let Some(there) = listed.iter().find(|s| s.id == to) else {
             return Ok(not_delivered("no such session in list_sessions."));
+        };
+        if there.state == OFFLINE {
+            return Ok(not_delivered(MACHINE_OFFLINE));
         }
+        let on = there.on.clone();
         let from = listed
             .into_iter()
             .find(|s| s.you)
@@ -159,7 +293,10 @@ impl Messages {
             },
             text: text.to_string(),
         };
+        if let (Some(machine), Some(machines)) = (on, self.machines.get()) {
+            return remote::hand_over(machines.clone(), machine, to, mail, self.mail_wait).await;
+        }
         self.sessions()?.deliver(to, mail).await?;
-        Ok(ToolOutcome::Ok("Delivered to the session.".to_string()))
+        Ok(ToolOutcome::Ok(DELIVERED.to_string()))
     }
 }

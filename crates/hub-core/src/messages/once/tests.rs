@@ -1,7 +1,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use ulid::Ulid;
+
 use super::*;
+use crate::messages::Received;
+use crate::sessions::{Delivered, SessionError};
 
 const ID: Ulid = Ulid(1);
 
@@ -15,6 +19,7 @@ async fn once(received: &Received, runs: &Arc<AtomicUsize>, id: Ulid) -> Deliver
             (Err(SessionError::SessionEnded), None)
         })
         .await
+        .unwrap()
 }
 
 #[tokio::test(start_paused = true)]

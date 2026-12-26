@@ -21,6 +21,9 @@
 //! it. Of the remote's notices, those of the sessions that are this Hub's (PRD-57) are pushed
 //! here.
 //!
+//! A `hub.request` on the socket is no event: the remote asks this Hub to do something for a session
+//! of its own there (PRD-57), and no browser gets it ([`Messages::requested`]).
+//!
 //! What starts and ends the tasks is this core's own bus: `machine.state` (and
 //! `machine.removed`). The same task keeps the machine's session list for the forwarding
 //! (`cache`).
@@ -45,6 +48,8 @@ use super::forward::is_auth_error;
 use super::{MachineId, MachineState, Machines, Reason, Route};
 use crate::events::EVENTS_PATH;
 use crate::launches::Launches;
+use crate::messages::Messages;
+use crate::messages::requests::REQUEST;
 use crate::push::notifier::RemoteNotice;
 use crate::sessions::{NoticeKind, Sessions};
 
@@ -263,6 +268,7 @@ struct Inner {
     machines: Machines,
     /// Where the `session.notice`s of this Hub's sessions go to be pushed (the notifier).
     notices: UnboundedSender<RemoteNotice>,
+    messages: Arc<Messages>,
     /// `AppState::browsers`: how many browsers look at this core, for `viewers`.
     browsers: watch::Receiver<usize>,
     tasks: Mutex<HashMap<MachineId, JoinHandle<()>>>,
@@ -281,13 +287,14 @@ pub struct Relay {
 
 impl Relay {
     /// Starts following `sessions`' bus for the machines' states; the notices of this
-    /// Hub's sessions go to `notices`, and each remote is told whether `browsers` (this core's)
+    /// Hub's sessions go to `notices`, what the remotes ask for to `messages`, and each remote is told whether `browsers` (this core's)
     /// is above 0.
     /// `capacity`: how far a subscriber may fall behind, as on the bus.
     pub(crate) fn start(
         machines: Machines,
         sessions: &Arc<Sessions>,
         notices: UnboundedSender<RemoteNotice>,
+        messages: Arc<Messages>,
         browsers: watch::Receiver<usize>,
         capacity: usize,
     ) -> Relay {
@@ -296,6 +303,7 @@ impl Relay {
                 buffers: Mutex::new(Buffers::new(capacity)),
                 machines,
                 notices,
+                messages,
                 browsers,
                 tasks: Mutex::default(),
                 supervisor: Mutex::default(),
@@ -566,6 +574,7 @@ impl Relay {
                 }
                 *announced = false;
             }
+            Some(REQUEST) => self.inner.messages.requested(id, &event["data"]),
             Some(kind) => {
                 *announced = false;
                 let relayed = RemoteEvent {

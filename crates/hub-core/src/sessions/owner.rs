@@ -107,6 +107,24 @@ impl Sessions {
         }
     }
 
+    /// `owner` in the view of session `id`, once any start of it is over, when another Hub owns it.
+    pub(crate) async fn owner_elsewhere(&self, id: &str) -> Option<String> {
+        match self.settle(id).await?.owner {
+            Owner::Here => None,
+            Owner::Elsewhere(launch) => Some(launch.label()),
+        }
+    }
+
+    /// Whether session `id` runs (or starts) and is `caller`'s. Unlike [`Sessions::may_talk`], one
+    /// that does not run is nobody's.
+    pub(crate) fn is_owner(&self, id: &str, caller: &Caller) -> bool {
+        match self.live().entries.get(id) {
+            Some(Entry::Running(handle)) => handle.owner.is(caller),
+            Some(Entry::Starting { owner, .. }) => owner.is(caller),
+            None => false,
+        }
+    }
+
     /// Whether `caller` may talk to session `id`, once any start of it is over. One that does not
     /// run is not refused here: whatever is asked of it says so itself.
     pub(crate) async fn may_talk(&self, id: &str, caller: &Caller) -> Result<(), SessionError> {

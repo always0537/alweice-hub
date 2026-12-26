@@ -556,7 +556,11 @@ async fn mail(
     };
     let (sessions, to) = (state.sessions.clone(), id.clone());
     let deliver = || async move { sessions.deliver_as(&to, mail, caller).await };
-    let (result, launch) = state.received.once(mail_id, deliver).await;
+    let delivered = state.received.once(mail_id, deliver).await;
+    let (result, launch) = delivered.unwrap_or_else(|| {
+        let failed = SessionError::Internal("handing a mail over failed".to_string());
+        (Err(failed), None)
+    });
     let answer = match result {
         Ok(()) => Json(json!({})).into_response(),
         Err(e) => state.session_error("deliver mail", e),

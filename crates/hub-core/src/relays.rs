@@ -6,12 +6,16 @@
 //! in the grace ends it and takes that browser over, so the count never falls to 0 and back
 //! (which would read every quota again). With no relay by the end of it, the browser is let go.
 //!
+//! What this core asks the other Hubs goes out on every relay ([`Relays::say`]).
+//!
 //! When a relay ends while others are still open, its browser is let go at once: only the last
 //! one's is kept, so at most one ever is.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 
 use crate::events::Counted;
@@ -27,7 +31,9 @@ struct Grace {
 }
 
 struct State {
-    open: usize,
+    /// The open ones, with where each takes what is said to it.
+    open: HashMap<u64, UnboundedSender<String>>,
+    connects: u64,
     grace: Option<Grace>,
     graces: u64,
 }
@@ -51,7 +57,8 @@ impl Relays {
     pub(crate) fn new(browsers: watch::Sender<usize>, grace: Duration) -> Relays {
         Relays(Arc::new(Inner {
             state: Mutex::new(State {
-                open: 0,
+                open: HashMap::new(),
+                connects: 0,
                 grace: None,
                 graces: 0,
             }),
@@ -73,22 +80,37 @@ impl Relays {
 
     /// A relay counts until the guard is dropped.
     pub(crate) fn connect(&self) -> RelayGuard {
+        let (sender, said) = unbounded_channel();
         let mut state = self.lock();
-        state.open += 1;
-        self.0.count.send_replace(state.open);
+        state.connects += 1;
+        let id = state.connects;
+        state.open.insert(id, sender);
+        self.0.count.send_replace(state.open.len());
         let ended = state.grace.take();
         drop(state);
         RelayGuard {
+            id,
+            said,
             relays: self.clone(),
             viewing: ended.and_then(|grace| grace.kept),
         }
     }
 
-    fn disconnect(&self, viewing: Option<Counted>) {
+    /// Gives `text` to every open relay to send; to how many.
+    pub(crate) fn say(&self, text: &str) -> usize {
+        let state = self.lock();
+        for relay in state.open.values() {
+            // Its guard is there as long as it is listed, and holds the receiver.
+            let _ = relay.send(text.to_string());
+        }
+        state.open.len()
+    }
+
+    fn disconnect(&self, relay: u64, viewing: Option<Counted>) {
         let mut state = self.lock();
-        state.open -= 1;
-        self.0.count.send_replace(state.open);
-        if state.open > 0 {
+        state.open.remove(&relay);
+        self.0.count.send_replace(state.open.len());
+        if !state.open.is_empty() {
             drop(state);
             drop(viewing);
             return;
@@ -125,12 +147,30 @@ impl Relays {
 
 /// One relay's socket, open while this is held.
 pub(crate) struct RelayGuard {
+    id: u64,
+    said: UnboundedReceiver<String>,
     relays: Relays,
     /// The browser this relay holds in `AppState::browsers`.
     viewing: Option<Counted>,
 }
 
 impl RelayGuard {
+    /// Gives `text` to this relay alone.
+    pub(crate) fn say(&self, text: String) {
+        if let Some(relay) = self.relays.lock().open.get(&self.id) {
+            let _ = relay.send(text);
+        }
+    }
+
+    /// The next text to send. Cancel-safe.
+    pub(crate) async fn said(&mut self) -> String {
+        match self.said.recv().await {
+            Some(text) => text,
+            // Not while this is held: the sender is listed until it is dropped.
+            None => std::future::pending().await,
+        }
+    }
+
     /// The other Hub says `browsers` look at it: above 0 this relay holds one browser, 0 lets
     /// it go.
     pub(crate) fn viewers(&mut self, browsers: u64) {
@@ -145,6 +185,6 @@ impl RelayGuard {
 impl Drop for RelayGuard {
     fn drop(&mut self) {
         let viewing = self.viewing.take();
-        self.relays.disconnect(viewing);
+        self.relays.disconnect(self.id, viewing);
     }
 }

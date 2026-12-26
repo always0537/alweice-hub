@@ -54,6 +54,7 @@ use crate::machines::datalink::DataLinks;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
 use crate::machines::{self, Machines};
+use crate::messages::requests::REQUESTS_PATH;
 use crate::messages::{ListSessions, Messages, Received, SendMessage};
 use crate::passkey::{self, Challenges};
 use crate::pictures::{self, RenderHtml};
@@ -81,7 +82,7 @@ use crate::web::WebFiles;
 pub const BODY_LIMIT: usize = 64 * 1024;
 
 /// The same where a message of an agent comes in: in JSON its 64 KB may take six times as much.
-const MESSAGE_BODY_LIMIT: usize = 1024 * 1024;
+pub(crate) const MESSAGE_BODY_LIMIT: usize = 1024 * 1024;
 
 pub const CSP: &str =
     "default-src 'self'; img-src 'self' https: data: blob:; frame-ancestors 'none'";
@@ -260,6 +261,14 @@ pub struct TestHooks {
     /// Only for tests that run the core in-process.
     #[cfg(feature = "test-hooks")]
     pub relay_pong_timeout: Option<Duration>,
+    /// How long the Hub a message is for may take; `None` is 60 seconds. Only for tests that run
+    /// the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub mail_wait: Option<Duration>,
+    /// How long an agent waits for the Hub that owns its session to do what it called a tool for;
+    /// `None` is 75 seconds. Only for tests that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub request_wait: Option<Duration>,
     /// The update batch a core carries on after its restart waits for a permit of this once the
     /// result of its own update has been taken over, so a test can connect the machines first.
     /// Only for tests that run the core in-process.
@@ -496,6 +505,22 @@ impl TestHooks {
         crate::events::RELAY_GRACE
     }
 
+    fn mail_wait(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(wait) = self.mail_wait {
+            return wait;
+        }
+        crate::messages::MAIL_WAIT
+    }
+
+    fn request_wait(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(wait) = self.request_wait {
+            return wait;
+        }
+        crate::messages::requests::REQUEST_WAIT
+    }
+
     /// What carrying on an update batch after a restart waits for, when a test set it.
     pub(crate) fn carry_on_hold(&self) -> Option<Arc<tokio::sync::Notify>> {
         #[cfg(feature = "test-hooks")]
@@ -568,6 +593,8 @@ pub struct AppState {
     pub(crate) sessions: Arc<Sessions>,
     /// The mails other Hubs handed in lately (PRD-57).
     pub(crate) received: Received,
+    /// The messages between sessions, and what other Hubs are asked for them.
+    pub(crate) messages: Arc<Messages>,
     /// Turns true when the server stops; the event sockets then close (they outlive the HTTP
     /// connection they came from, so the graceful shutdown does not end them).
     pub(crate) closing: watch::Receiver<bool>,
@@ -663,6 +690,8 @@ async fn body_limit(req: Request, next: Next) -> Response {
 fn takes_messages(path: &str) -> bool {
     path == agent_mcp::MCP_PATH
         || (path.starts_with(sessions_api::SESSIONS_PATH) && path.ends_with("/mail"))
+        // The answer may be the whole list of sessions.
+        || path.starts_with(REQUESTS_PATH)
 }
 
 /// The body extractors answer 413 in plain text; give it the API's error body.
@@ -712,6 +741,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(machines::api::routes())
         .merge(machines::forward::routes())
         .merge(crate::launches::routes())
+        .merge(crate::messages::requests::routes())
         .merge(update_api::routes())
         .merge(crate::transfers::api::routes())
         .fallback(fallback)
@@ -993,7 +1023,15 @@ pub async fn serve(
         config.clock.clone(),
         config.hooks.picture_save_fail(),
     ));
-    let messages = Arc::new(Messages::new(config.computer_name.clone(), log.clone()));
+    let (browsers_tx, browsers) = watch::channel(0);
+    let relays = Relays::new(browsers_tx.clone(), config.hooks.relay_grace());
+    let messages = Arc::new(Messages::new(
+        config.computer_name.clone(),
+        log.clone(),
+        relays.clone(),
+        config.hooks.mail_wait(),
+        config.hooks.request_wait(),
+    ));
     let agent_mcp = Arc::new(AgentMcp::new(
         config.data_dir.clone(),
         addr.port(),
@@ -1038,8 +1076,6 @@ pub async fn serve(
     }
     let sessions = Arc::new(sessions);
     messages.set_sessions(&sessions);
-    let (browsers_tx, browsers) = watch::channel(0);
-    let relays = Relays::new(browsers_tx.clone(), config.hooks.relay_grace());
     sessions.start_quotas(QuotaSettings {
         probe_dir: config.data_dir.join("quota-probe"),
         reader_override: config.hooks.quota_reader(),
@@ -1083,6 +1119,7 @@ pub async fn serve(
             },
         ))
     };
+    messages.set_machines((*machines).clone());
     // The relays give the notifier the notices of this Hub's sessions on the remote machines
     // (DESIGN-34 I3).
     let (remote_tx, remote) = tokio::sync::mpsc::unbounded_channel();
@@ -1100,6 +1137,7 @@ pub async fn serve(
         (*machines).clone(),
         &sessions,
         remote_tx,
+        messages.clone(),
         browsers_tx.subscribe(),
         config
             .hooks
@@ -1237,6 +1275,7 @@ pub async fn serve(
             log,
             db,
             sessions: sessions.clone(),
+            messages,
             received: Received::default(),
             agent_mcp: agent_mcp.clone(),
             web,

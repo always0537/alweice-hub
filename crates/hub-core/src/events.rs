@@ -14,7 +14,9 @@
 //! dropped and the socket stays open. The browser the last relay held is kept for
 //! [`RELAY_GRACE`] after it ends (see `relays`). A relay that answers no ping for
 //! [`RELAY_PONG_TIMEOUT`] since its last pong (or since it connected) is closed with `1001`; a
-//! browser's socket is not checked for pongs.
+//! browser's socket is not checked for pongs. What this core asks the Hubs that own its sessions
+//! (`hub.request`, see `messages::requests`) goes out on the relays' sockets only: it is no event,
+//! and has no `seq`.
 //!
 //! The remote machines' events (DESIGN-33 I5) come on the same socket, for a web app that says
 //! it knows them: one with an `m` key in the query, `m=<id>:<run>:<seq>` once per machine it has
@@ -247,7 +249,15 @@ async fn events(
         None => state.relay.runs(),
     };
     let mut local = state.sessions.subscribe(since, run.as_deref());
-    let relay = relay.then(|| state.relays.connect());
+    let relay = relay.then(|| {
+        // Listed before what is still open is read: a request made in between comes twice rather
+        // than never.
+        let relay = state.relays.connect();
+        for text in state.messages.requests().open() {
+            relay.say(text);
+        }
+        relay
+    });
     local.add_to_hello("machines", json!(runs));
     if let Some(remote) = &remote {
         for id in &remote.resync {
@@ -333,6 +343,7 @@ async fn stream(
                     }
                 }
             }
+            text = said(&mut relay) => Some(Message::Text(text.into())),
             message = socket.recv() => match message {
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return,
                 Some(Ok(Message::Pong(_))) => {
@@ -403,6 +414,14 @@ async fn stream(
             close(&mut socket, close_code::AWAY).await;
             return;
         }
+    }
+}
+
+/// The next text for the relay to send; never for a socket that is none.
+async fn said(relay: &mut Option<RelayGuard>) -> String {
+    match relay {
+        Some(relay) => relay.said().await,
+        None => std::future::pending().await,
     }
 }
 

@@ -17,6 +17,8 @@ pub(crate) struct Reachable {
     pub title: String,
     pub agent_name: String,
     pub cwd: String,
+    /// Unix seconds.
+    pub updated_at: i64,
     pub running: bool,
 }
 
@@ -38,6 +40,7 @@ impl Sessions {
                     title: row.title,
                     agent_name: row.agent_name,
                     cwd: row.cwd,
+                    updated_at: row.updated_at,
                 })
             })
             .collect())

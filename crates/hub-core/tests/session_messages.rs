@@ -5,19 +5,15 @@
 
 mod common;
 
-use common::live::{
-    self, add_agent, call_names, calls, create_body, delay, ev, items, live, turn_done, wait_until,
-    work_text, write_script,
-};
-use common::machines::browser;
+use common::live::{self, calls, ev, items, turn_done, wait_until};
+use common::messages::{Hub, code, hub, id, launch_of};
 use common::quota::{cli, entry, until};
-use common::{JSON, Resp, TestCore, sign_in};
+use common::{JSON, Resp};
 use hub_agent::session::{Mail, MailFrom};
 use hub_core::clock::Clock;
 use hub_core::sessions::SessionError;
 use serde_json::{Value, json};
 
-const LONG_TURN: u64 = 1_000_000;
 const TEXT: &str = "測試跑完了嗎？\n\n- <b>one</b>";
 
 fn mail(text: &str) -> Mail {
@@ -40,76 +36,7 @@ fn shown(text: &str) -> Value {
     })
 }
 
-/// A core on the script driver, with a signed-in browser and an agent.
-struct Hub {
-    c: TestCore,
-    cookie: String,
-    agent: String,
-}
-
-/// A prompt with `long` in it starts a turn that does not end; any other ends at once.
-fn hub() -> Hub {
-    let c = live::core();
-    let cookie = sign_in(&c);
-    let agent = add_agent(&c, None, "Work");
-    let hub = Hub { c, cookie, agent };
-    hub.script(json!({}), json!({}), &[]);
-    hub
-}
-
 impl Hub {
-    /// Writes the script: `start` and `rest` as of [`live`], every new session with an id of its
-    /// own, and a history for the sessions of `resumable`.
-    fn script(&self, mut start: Value, mut rest: Value, resumable: &[&Value]) {
-        start["agentSessionId"] = Value::Null;
-        if rest.get("prompts").is_none() {
-            rest["prompts"] = json!([
-                {"match": "long", "steps": [delay(LONG_TURN)]},
-                {"steps": [turn_done()]},
-            ]);
-        }
-        let mut script = live(start, rest);
-        for session in resumable {
-            script["history"][session["agentSessionId"].as_str().unwrap()] =
-                json!({"items": [], "title": null, "updatedAt": null});
-        }
-        write_script(&self.c, script);
-    }
-
-    fn page(&self, method: &str, path: &str, body: &str) -> Resp {
-        browser(&self.c, &self.cookie, method, path, Some(body))
-    }
-
-    /// Starts a session of the Hub's own.
-    fn start(&self, text: &str) -> Value {
-        let body = create_body(&self.agent, &work_text(&self.c), text);
-        let r = self.page("POST", "/api/sessions", &body);
-        assert_eq!(r.status, 201, "{}", r.body);
-        r.json()
-    }
-
-    fn post(&self, session: &Value, what: &str, body: &str) -> Resp {
-        let path = format!("/api/sessions/{}/{what}", id(session));
-        self.page("POST", &path, body)
-    }
-
-    fn listed(&self, session: &Value) -> Value {
-        let mut all = live::list(&self.c).into_iter();
-        all.find(|s| s["id"] == session["id"]).expect("in the list")
-    }
-
-    fn end(&self, session: &Value) {
-        assert_eq!(self.post(session, "end", "{}").status, 202);
-        wait_until("the session to end", || {
-            self.listed(session)["state"] == "ended"
-        });
-    }
-
-    /// Waits until a turn runs, or none.
-    fn turn(&self, session: &Value, runs: bool) {
-        wait_until("the turn", || self.listed(session)["turnRunning"] == runs);
-    }
-
     fn deliver(&self, session: &Value, text: &str) -> Result<(), SessionError> {
         let sessions = self.c.sessions();
         let id = id(session).to_string();
@@ -118,32 +45,11 @@ impl Hub {
             .block_on(async { sessions.deliver(&id, mail(text)).await })
     }
 
-    /// The calls that gave the session's agent something to read: the call and its text.
-    fn given(&self, session: &Value) -> Vec<(String, String)> {
-        calls(&self.c)
-            .iter()
-            .filter(|call| call["agentSessionId"] == session["agentSessionId"])
-            .filter(|call| call["call"] == "prompt" || call["call"] == "add_prompt")
-            .map(|call| {
-                let text = |key: &str| call[key].as_str().unwrap().to_string();
-                (text("call"), text("text"))
-            })
-            .collect()
-    }
-
-    fn starts(&self) -> usize {
-        call_names(&self.c).iter().filter(|c| *c == "start").count()
-    }
-
     fn user_items(&self, session: &Value) -> Vec<Value> {
         let items = items(&self.c, id(session));
         let items = items["items"].as_array().unwrap().iter();
         items.filter(|i| i["type"] == "user").cloned().collect()
     }
-}
-
-fn id(session: &Value) -> &str {
-    session["id"].as_str().unwrap()
 }
 
 // ---- handing it over ----
@@ -353,45 +259,6 @@ const DELIVERED: &str = "Delivered to the session.";
 const AWAY: &str = "The Hub that started this session is not connected.";
 
 impl Hub {
-    /// The key the session's agent was started with last.
-    fn key(&self, session: &Value) -> String {
-        let guide = format!("{}.md", id(session));
-        let calls = calls(&self.c);
-        let mut launches = calls.iter().rev().map(|call| &call["agentMcp"]);
-        let of_session = |mcp: &&Value| {
-            let file = mcp["guideFile"].as_str();
-            file.is_some_and(|file| file.ends_with(&guide))
-        };
-        let launch = launches.find(of_session).expect("a start with a key");
-        launch["key"].as_str().unwrap().to_string()
-    }
-
-    /// Calls a tool as the session's agent; its text, and whether it is an error.
-    fn tool(&self, session: &Value, name: &str, args: Value) -> Result<String, String> {
-        let auth = format!("Bearer {}", self.key(session));
-        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": name, "arguments": args}});
-        let headers = [("Authorization", auth.as_str()), JSON];
-        let r = self
-            .c
-            .req("POST", "/mcp", &headers, Some(&body.to_string()));
-        assert_eq!(r.status, 200, "{}", r.body);
-        let result = &r.json()["result"];
-        let text = result["content"][0]["text"].as_str().unwrap().to_string();
-        match result.get("isError") {
-            Some(is_error) => {
-                assert_eq!(is_error, true);
-                Err(text)
-            }
-            None => Ok(text),
-        }
-    }
-
-    fn send(&self, from: &Value, to: &Value, text: &str) -> Result<String, String> {
-        let args = json!({"session": to["id"], "text": text});
-        self.tool(from, "send_message", args)
-    }
-
     /// Starts a session another Hub owns.
     fn start_elsewhere(&self) -> Value {
         live::create(&self.c, &self.agent, "")
@@ -581,27 +448,6 @@ impl Hub {
         headers.extend(launch.map(|launch| (LAUNCH, launch)));
         self.c.req("POST", &path, &headers, Some(body))
     }
-
-    /// Starts a session with the token; it and its launch.
-    fn start_launched(&self) -> (Value, String) {
-        let bearer = self.c.bearer();
-        let headers = [("Authorization", bearer.as_str()), JSON];
-        let body = create_body(&self.agent, &work_text(&self.c), "");
-        let r = self.c.req("POST", "/api/sessions", &headers, Some(&body));
-        assert_eq!(r.status, 201, "{}", r.body);
-        let launch = launch_of(&r).expect("a launch");
-        (r.json(), launch)
-    }
-}
-
-/// The launch an answer gives.
-fn launch_of(r: &Resp) -> Option<String> {
-    let (_, launch) = r.header(LAUNCH)?.split_once(':')?;
-    Some(launch.to_string())
-}
-
-fn code(r: &Resp) -> (u16, String) {
-    (r.status, r.code())
 }
 
 #[test]

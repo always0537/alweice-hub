@@ -43,6 +43,15 @@ impl Answer {
             body: body.to_string(),
         }
     }
+
+    /// None at all: the connection ends once the request was read.
+    pub fn cut_off() -> Answer {
+        Answer {
+            status: 0,
+            headers: Vec::new(),
+            body: String::new(),
+        }
+    }
 }
 
 /// How the fake answers: the request, and how many requests to the same path came before it.
@@ -114,6 +123,10 @@ pub fn fake_remote_holding(c: &TestCore, held: fn(&Seen) -> bool, respond: Respo
                 gate.acquire().await.unwrap().forget();
             }
             let answer = respond(&seen, before);
+            if answer.status == 0 {
+                // Ends the connection's task, and prints nothing.
+                std::panic::resume_unwind(Box::new("cut off"));
+            }
             let mut resp = Response::new(Body::from(answer.body));
             *resp.status_mut() = StatusCode::from_u16(answer.status).unwrap();
             for (k, v) in answer.headers {
