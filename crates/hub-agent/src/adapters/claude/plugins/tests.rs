@@ -253,9 +253,61 @@ async fn turn_on_installs() {
         let rig = Rig::new(&Claude);
         let cli = claude(&rig, &[], vec![]);
         rig.turn_on(reinstall).await.unwrap();
-        assert_eq!(rig.commands(&cli, 0), [ADD_STORE, LIST, INSTALL, LIST]);
+        let direct = if reinstall { &[][..] } else { &[ENABLE, LIST] };
+        let whole = [direct, &[ADD_STORE, LIST, INSTALL, LIST]].concat();
+        assert_eq!(rig.commands(&cli, 0), whole);
         assert_eq!(rig.demo().await, Some(true));
     }
+}
+
+#[tokio::test]
+async fn turn_on_makes_the_store_known_when_it_has_to() {
+    let rig = Rig::new(&Claude);
+    rig.set_state(&["installed"]);
+    let known = rig.state("known");
+    let store = rig.store.to_str().unwrap();
+    let first = vec![
+        StateRule {
+            missing: vec![known.clone()],
+            stdout: r#"{"outcome":"failed","message":"unknown marketplace"}"#.into(),
+            exit_code: 1,
+            ..change("enable")
+        },
+        StateRule {
+            changes: vec![Change::Write(known, String::new())],
+            ..StateRule::args(&["plugin", "marketplace", "add", store, "--json"])
+        },
+    ];
+    let cli = claude(&rig, &[], first);
+    rig.turn_on(false).await.unwrap();
+    assert_eq!(
+        rig.commands(&cli, 0),
+        [ENABLE, LIST, ADD_STORE, LIST, ENABLE, LIST]
+    );
+    assert_eq!(rig.demo().await, Some(true));
+}
+
+#[tokio::test]
+async fn turn_on_finds_a_store_that_moved() {
+    let rig = Rig::new(&Claude);
+    rig.set_state(&["installed", "on"]);
+    let known = rig.state("known");
+    let store = rig.store.to_str().unwrap();
+    let first = vec![
+        StateRule {
+            missing: vec![known.clone()],
+            stdout: sample("list_errors"),
+            ..StateRule::args(&["plugin", "list", "--json"])
+        },
+        StateRule {
+            changes: vec![Change::Write(known, String::new())],
+            ..StateRule::args(&["plugin", "marketplace", "add", store, "--json"])
+        },
+    ];
+    let cli = claude(&rig, &[], first);
+    rig.turn_on(false).await.unwrap();
+    assert_eq!(rig.commands(&cli, 0), [ENABLE, LIST, ADD_STORE, LIST]);
+    assert_eq!(rig.found().await.unwrap().error, None);
 }
 
 #[tokio::test]
@@ -264,7 +316,7 @@ async fn turn_on_enables() {
     rig.set_state(&["installed"]);
     let cli = claude(&rig, &[], vec![]);
     rig.turn_on(false).await.unwrap();
-    assert_eq!(rig.commands(&cli, 0), [ADD_STORE, LIST, ENABLE, LIST]);
+    assert_eq!(rig.commands(&cli, 0), [ENABLE, LIST]);
     assert_eq!(rig.demo().await, Some(true));
 }
 
@@ -274,7 +326,7 @@ async fn turn_on_twice() {
     rig.set_state(&["installed", "on"]);
     let cli = claude(&rig, &[], vec![]);
     rig.turn_on(false).await.unwrap();
-    assert_eq!(rig.commands(&cli, 0), [ADD_STORE, LIST]);
+    assert_eq!(rig.commands(&cli, 0), [ENABLE, LIST]);
 }
 
 #[tokio::test]
@@ -308,14 +360,14 @@ async fn turn_off_ends_off() {
     rig.set_state(&["installed", "on"]);
     let cli = claude(&rig, &[], vec![]);
     rig.turn_off().await.unwrap();
-    assert_eq!(rig.commands(&cli, 0), [LIST, DISABLE, LIST]);
+    assert_eq!(rig.commands(&cli, 0), [DISABLE, LIST]);
     assert_eq!(rig.demo().await, Some(false));
 
     for state in [&["installed"][..], &[]] {
         rig.set_state(state);
         let before = runs(&cli).len();
         rig.turn_off().await.unwrap();
-        assert_eq!(rig.commands(&cli, before), [LIST]);
+        assert_eq!(rig.commands(&cli, before), [DISABLE, LIST]);
     }
 }
 
@@ -337,25 +389,27 @@ async fn remove_ends_gone() {
 async fn another_source_is_left_alone() {
     let rig = Rig::new(&Claude);
     let cli = claude(&rig, &[other_demo()], vec![]);
-    for reinstall in [false, true] {
+    let refused = "a plugin named demo from another source (team) is already installed";
+    for (reinstall, commands) in [
+        // Claude Code notes `demo` of the Hub as on, although it is not installed: that is undone.
+        (false, &[ENABLE, LIST, ADD_STORE, LIST, DISABLE][..]),
+        (true, &[ADD_STORE, LIST]),
+    ] {
         let before = runs(&cli).len();
-        assert_eq!(
-            rig.turn_on(reinstall).await.unwrap_err().message,
-            "a plugin named demo from another source (team) is already installed"
-        );
-        assert_eq!(rig.commands(&cli, before), [ADD_STORE, LIST]);
+        assert_eq!(rig.turn_on(reinstall).await.unwrap_err().message, refused);
+        assert_eq!(rig.commands(&cli, before), commands);
     }
     let before = runs(&cli).len();
-    rig.turn_off().await.unwrap();
+    assert_eq!(rig.turn_off().await.unwrap_err().message, refused);
     rig.remove().await.unwrap();
-    assert_eq!(rig.commands(&cli, before), [LIST, LIST]);
+    assert_eq!(rig.commands(&cli, before), [DISABLE, LIST, LIST]);
 
     // Both are installed: only the Hub's id is ever named.
     let theirs = rig.others().await;
     rig.set_state(&["installed"]);
     let before = runs(&cli).len();
     rig.turn_on(false).await.unwrap();
-    assert_eq!(rig.commands(&cli, before), [ADD_STORE, LIST, ENABLE, LIST]);
+    assert_eq!(rig.commands(&cli, before), [ENABLE, LIST]);
     assert_eq!(rig.demo().await, Some(true));
     assert_eq!(rig.others().await, theirs);
     let before = runs(&cli).len();
@@ -363,8 +417,20 @@ async fn another_source_is_left_alone() {
     rig.remove().await.unwrap();
     assert_eq!(
         rig.commands(&cli, before),
-        [LIST, DISABLE, LIST, LIST, UNINSTALL, LIST]
+        [DISABLE, LIST, LIST, UNINSTALL, LIST]
     );
+}
+
+#[tokio::test]
+async fn another_source_with_other_capitals_is_the_same_name() {
+    let rig = Rig::new(&Claude);
+    let mut other = other_demo();
+    other["id"] = json!("Demo@team");
+    claude(&rig, &[other], vec![]);
+    let refused = "a plugin named Demo from another source (team) is already installed";
+    assert_eq!(rig.turn_on(false).await.unwrap_err().message, refused);
+    assert_eq!(rig.turn_off().await.unwrap_err().message, refused);
+    assert_eq!(rig.demo().await, None);
 }
 
 /// `verb` ends with `exit_code`, prints `stdout`, and changes nothing.
@@ -400,13 +466,17 @@ async fn a_change_that_fails() {
         exit_code: 1,
         ..StateRule::args(&["plugin", "marketplace", "add", store, "--json"])
     };
+    rig.set_state(&[]);
     let cli = claude(&rig, &[], vec![add]);
     let before = runs(&cli).len();
     assert_eq!(
         rig.turn_on(false).await.unwrap_err().message,
         "no such folder"
     );
-    assert_eq!(rig.commands(&cli, before), [ADD_STORE]);
+    assert_eq!(
+        rig.commands(&cli, before),
+        [ENABLE, LIST, ADD_STORE, DISABLE]
+    );
 }
 
 #[tokio::test]

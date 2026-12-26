@@ -1,9 +1,12 @@
 //! Moving a plugin users installed in their agents themselves to the Hub (PRD-55): the store
 //! gets it when it does not have it yet, and then the Hub's copy takes the place of the user's
-//! own in each of the agents asked for, on or off as it was. No other agent gets it.
+//! own in each of the agents asked for, on or off as it was. A plugin that is new in the store is
+//! then installed in the other agents too, turned on (PRD-63).
 //!
 //! As for an update, what each agent is to become is written down before the first one is
-//! changed, and [`super::settle`] does it.
+//! changed, and [`super::settle`] does it. When it is moved in none, the others do not get it
+//! either; but a start that goes on after a stop installs it there whatever became of the move:
+//! the user has agreed to that.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +25,7 @@ use super::installed::{
 use super::list::{Install, content_of, in_store, installable};
 use super::market::Source;
 use super::marketplaces;
-use super::own_copies::{Blocked, OwnCopy, Target, own_copy};
+use super::own_copies::{Blocked, OwnCopy, Target, others, own_copy};
 use super::package;
 use super::pending::{self, Pending};
 use super::projects;
@@ -172,8 +175,10 @@ fn movable<'a>(
 /// What is left to do once everything is written down.
 #[derive(Default)]
 struct Begun {
-    /// The ids of the agents to settle.
+    /// The ids of the agents to move it in.
     agents: Vec<String>,
+    /// The ids of those that get it too, once it was moved in one.
+    others: Vec<String>,
     /// The agents that are left out.
     failures: Vec<AgentFailure>,
     /// Whether this job put the plugin in the store.
@@ -195,6 +200,7 @@ pub(super) async fn move_to_hub(
     in_time(inner, &run.work, &run.changed, beginning).await?;
     let Begun {
         agents,
+        others,
         mut failures,
         is_new,
     } = std::mem::take(&mut *begun.lock().unwrap_or_else(|p| p.into_inner()));
@@ -203,7 +209,9 @@ pub(super) async fn move_to_hub(
     let is_none_moved = failed.len() == agents.len();
     failures.extend(failed);
     if is_new && is_none_moved {
-        take_out_again(inner, plugin).await;
+        take_out_again(inner, plugin, others).await;
+    } else {
+        failures.extend(settle_each(inner, &others, plugin).await);
     }
     Failure::in_agents(failures)
 }
@@ -316,7 +324,19 @@ fn write_down(
             .map_err(|e| inner.internal(e))?;
         pack_with_folders(inner, ready).map_err(|why| because(&why))?;
     }
-    let written = db.call_blocking(|c| write_rows(c, &rows));
+    let others: Vec<Pending> = others(to_move.asked, &target)
+        // One to move it in whose own copy is gone has failed: nobody was told it gets the Hub's.
+        .filter(|agent| is_new && !to_move.wanted.contains(&agent.view.id))
+        .map(|agent| Pending {
+            agent: agent.view.id.clone(),
+            plugin: name.clone(),
+            is_on: true,
+            own: None,
+            had_ours: false,
+            error: None,
+        })
+        .collect();
+    let written = db.call_blocking(|c| write_rows(c, &rows, &others));
     if let Err(e) = written {
         if is_new && let Err(e) = take_out(inner, &name) {
             inner.internal(e);
@@ -325,6 +345,7 @@ fn write_down(
     }
     *begun.lock().unwrap_or_else(|p| p.into_inner()) = Begun {
         agents: rows.into_iter().map(|row| row.agent).collect(),
+        others: others.into_iter().map(|row| row.agent).collect(),
         failures,
         is_new,
     };
@@ -332,10 +353,13 @@ fn write_down(
     Ok(true)
 }
 
-fn write_rows(c: &mut Connection, rows: &[Pending]) -> rusqlite::Result<()> {
+fn write_rows(c: &mut Connection, rows: &[Pending], others: &[Pending]) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
     for row in rows {
         pending::add_move(&tx, row)?;
+    }
+    for row in others {
+        pending::add_new(&tx, row)?;
     }
     tx.commit()
 }
@@ -356,14 +380,19 @@ fn to_write(agent: &Asked, own: &OwnCopy, name: &str) -> Pending {
 }
 
 /// After no agent took the plugin this job installed: it is not installed again, unless there is
-/// still something to do for it.
-async fn take_out_again(inner: &Arc<Inner>, plugin: &str) {
+/// still something to do for it. The `others` do not get it either.
+async fn take_out_again(inner: &Arc<Inner>, plugin: &str, others: Vec<String>) {
     let shelf = inner.write_shelf().await;
     let (remover, name) = (inner.clone(), plugin.to_string());
     let removed = inner.blocking(move || {
         let _shelf = shelf;
         let db = &remover.settings.db;
-        let left = db.call_blocking(|c| pending::of_plugin(c, &name))?;
+        let left = db.call_blocking(|c| {
+            for agent in &others {
+                pending::forget_new(c, agent, &name)?;
+            }
+            pending::of_plugin(c, &name)
+        })?;
         match left.is_empty() {
             true => take_out(&remover, &name),
             false => Ok(()),

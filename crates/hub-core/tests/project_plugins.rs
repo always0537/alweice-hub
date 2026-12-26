@@ -20,7 +20,7 @@ use common::plugins::{
 use common::{Resp, TestCore, files_under};
 use hub_agent::plugins::Found;
 use hub_platform::dir_key;
-use hub_platform::testing::write_failing_cli;
+use hub_platform::testing::{write_failing_cli, write_fake_cli};
 use serde_json::{Value, json};
 
 fn add_market(c: &TestCore, cookie: &str, plugins: &[&str]) -> String {
@@ -729,6 +729,20 @@ fn why_a_plugin_is_blocked() {
     for (name, default) in each(&shown, "default") {
         assert_eq!(default, Value::Null, "{name}");
     }
+}
+
+#[test]
+fn a_new_agent_has_what_is_installed() {
+    let (c, cookie, _, _) = core_with_sessions(&["claude"], &[]);
+    write_fake_cli(&c.bin(), "codex", "1.0.0").unwrap();
+    sign_in_to(&default_dir(&c, "codex"));
+    let new = agent(&c, "codex", "B", None);
+    let id = start_ok(&c, &new, &new_dir(&c, "work"));
+    let is_free = |shown: &Value| {
+        let blocked = each(shown, "blocked");
+        blocked == pairs(&[("jenkins", Value::Null), ("jira", Value::Null)])
+    };
+    wait_until("both", || is_free(&view(&c, &cookie, &id)));
 }
 
 #[test]

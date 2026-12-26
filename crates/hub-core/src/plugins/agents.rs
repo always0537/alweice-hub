@@ -94,6 +94,11 @@ pub(super) async fn agents(inner: &Inner, only: Option<&str>) -> Result<Vec<Aske
     Ok(agents.collect())
 }
 
+pub(super) async fn has_agents(inner: &Inner) -> Result<bool, String> {
+    let records = inner.settings.db.call(|c| Ok(registry::records(c))).await?;
+    Ok(!records.map_err(|e| e.to_string())?.is_empty())
+}
+
 /// [`agents`] with their plugins; all are asked at once. Poll this on a Tokio worker:
 /// it runs the agents' CLIs, which end when it is dropped.
 pub(super) async fn ask_agents(

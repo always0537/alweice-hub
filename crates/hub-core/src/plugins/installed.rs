@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use hub_agent::plugins::Marker;
 use hub_agent::quota::mask;
+use hub_agent::registry;
 use rusqlite::Connection;
 
 use super::agents::{Asked, Change, agents, ask_agents, ask_to_remove, change};
@@ -84,33 +85,26 @@ impl Plugins {
     }
 
     /// Starts turning the installed plugin `name` on or off in the agent with the id `agent`;
-    /// the id of the job. Poll this on a Tokio worker: it runs the agent's CLI.
+    /// the id of the job. Asks no agent.
     pub(crate) async fn switch(
         &self,
         name: String,
         agent: String,
         on: bool,
     ) -> Result<String, Refused> {
-        // Before anything else is waited for: asking takes a while, and of presses close
-        // together the last one has to be the last job.
+        // Before anything else is waited for: of presses close together the last one has to be
+        // the last job.
         let _turn = self.0.turn_of(&agent).lock_owned().await;
-        let plugin = self.installed_plugin(name).await?;
         let Marker {
             plugin: name,
             marketplace,
             ..
-        } = plugin.marker;
-        let asked = ask_agents(&self.0, Some(&agent)).await;
-        let Some(asked) = asked.map_err(Refused::Internal)?.pop() else {
+        } = self.installed_plugin(name).await?.marker;
+        let records = self.0.settings.db.call(|c| Ok(registry::records(c))).await;
+        let records = records.map_err(Refused::Internal)?;
+        let records = records.map_err(|e| Refused::Internal(e.to_string()))?;
+        if !records.iter().any(|record| record.id == agent) {
             return Err(Refused::NotFound);
-        };
-        match state(&asked, &name, true, true, Some(&plugin.mcp)) {
-            State::Unavailable => {
-                return Err(Refused::Unavailable(asked.view.reason.unwrap_or_default()));
-            }
-            State::OutsideOn | State::OutsideOff => return Err(Refused::Outside),
-            State::CantUse if on => return Err(Refused::CantUse),
-            _ => {}
         }
         self.enqueue(Task::Switch {
             marketplace,
@@ -328,14 +322,30 @@ pub(super) async fn switch(
         // An update since the job was asked for can have brought another server.
         let mut driver = agent.driver.iter();
         if driver.any(|driver| !driver.get().usable(&there.mcp)) {
-            return Err(ApiError::agent_cant_use_plugin().into());
+            let why = ApiError::agent_cant_use_plugin().message;
+            return Failure::in_agents(vec![failure(&agent, why)]);
         }
         rebuild_index(inner).await?;
     }
     let to = if on { Change::On } else { Change::Off };
-    let changed = change(inner, &agent, plugin, to).await;
-    let failed = changed.err().map(|message| failure(&agent, message));
-    Failure::in_agents(failed.into_iter().collect())
+    let Err(why) = change(inner, &agent, plugin, to).await else {
+        return Ok(());
+    };
+    let why = match is_outside(inner, &agent.view.id, &there).await {
+        true => ApiError::plugin_outside().message,
+        false => why,
+    };
+    Failure::in_agents(vec![failure(&agent, why)])
+}
+
+/// Whether the agent with the id `agent` has someone else's plugin in the place of `there`.
+async fn is_outside(inner: &Arc<Inner>, agent: &str, there: &Installed) -> bool {
+    let asked = ask_agents(inner, Some(agent)).await;
+    let asked = asked.ok().and_then(|mut asked| asked.pop());
+    asked.is_some_and(|asked| {
+        let state = state(&asked, &there.marker.plugin, true, true, Some(&there.mcp));
+        matches!(state, State::OutsideOn | State::OutsideOff)
+    })
 }
 
 /// Before an agent reads the store.

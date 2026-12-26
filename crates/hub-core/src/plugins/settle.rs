@@ -267,7 +267,8 @@ fn driver_of(agent: &Asked) -> Result<&Driver, String> {
     driver.ok_or_else(|| agent.view.reason.clone().unwrap_or_default())
 }
 
-/// Puts what the store has in the place of the Hub's copy.
+/// Puts what the store has in the place of the Hub's copy, or installs it where there was none
+/// when the row was written.
 async fn update(
     inner: &Arc<Inner>,
     row: &Pending,
@@ -280,10 +281,16 @@ async fn update(
     if driver.get().uses_folders() {
         make_folder(inner, driver.clone(), name.clone()).await?;
     }
-    let Some(own) = agent.plugin(name, true) else {
-        return Ok(());
+    let is_needed = match agent.plugin(name, true) {
+        Some(own) => is_old(driver, own, &there.marker),
+        // Its user removed it.
+        None if row.had_ours => return Ok(()),
+        None if !agent.can_take(name, Some(&there.mcp)) => return Ok(()),
+        // Off is not installed there.
+        None if driver.get().one_per_name() && !row.is_on => return Ok(()),
+        None => true,
     };
-    if is_old(driver, own, &there.marker) {
+    if is_needed {
         change(inner, agent, name, Change::Copy).await?;
     }
     // The store can have got one that this agent cannot use while it was not there to be asked.

@@ -77,8 +77,6 @@ fn refusal(state: &AppState, refused: Refused) -> Response {
         Refused::NoUpdate => ApiError::no_plugin_update(),
         Refused::NothingToMove => ApiError::nothing_to_move(),
         Refused::NoAgents => ApiError::no_agents_for_plugin(),
-        Refused::CantUse => ApiError::agent_cant_use_plugin(),
-        Refused::Outside => ApiError::plugin_outside(),
         Refused::Unavailable(hint) => ApiError::agent_unavailable(hint),
         Refused::Stopping => return state.session_error("plugins", SessionError::ShuttingDown),
         Refused::Internal(e) => state.internal("plugins", e),
@@ -114,7 +112,7 @@ async fn jobs(
     Json(state.plugins.progress()).into_response()
 }
 
-/// `POST /api/plugins/check` with `{}`: see [`super::checks`]. `202` without a body, also when
+/// `POST /api/plugins/check` with `{}`: see [`super::checks`] and [`super::fill`]. `202` without a body, also when
 /// there is nothing to check.
 async fn check(
     State(state): State<Arc<AppState>>,
@@ -220,8 +218,8 @@ async fn update(
     }
 }
 
-/// `PUT /api/plugins/installed/{name}/agents/{agent}` with `{"on":false}`. Asks that agent
-/// first, which runs its CLI.
+/// `PUT /api/plugins/installed/{name}/agents/{agent}` with `{"on":false}`: a job. Asks no agent:
+/// what stops the switch is for the job to say.
 async fn switch(
     State(state): State<Arc<AppState>>,
     auth: Option<Extension<Auth>>,
@@ -256,8 +254,8 @@ async fn settle(
 }
 
 /// `POST /api/plugins/move` with `{"marketplace":"…","plugin":"jira","agents":["01H…"]}`: a job
-/// that puts the Hub's plugin in the place of the user's own in those agents. Asks every agent
-/// first, which runs their CLIs.
+/// that puts the Hub's plugin in the place of the user's own in those agents, and installs one
+/// that is new in the Hub in the others too. Asks every agent first, which runs their CLIs.
 async fn move_to_hub(
     State(state): State<Arc<AppState>>,
     auth: Option<Extension<Auth>>,

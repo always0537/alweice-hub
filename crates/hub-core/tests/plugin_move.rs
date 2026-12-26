@@ -76,13 +76,22 @@ fn says_what_can_be_moved() {
     ]);
     assert_eq!(
         to_move(&c, &cookie, "jira"),
-        json!({ "version": "1.13.0", "unchecked": false, "agents": agents })
+        json!({
+            "version": "1.13.0", "unchecked": false, "agents": agents, "others": [ids[2]],
+        })
     );
+    // Only one that can have it.
+    fake.fail("agy", "list", "it cannot be read");
+    assert_eq!(to_move(&c, &cookie, "jira")["others"], json!([]));
+    fake.mend("agy", "list");
 
     fake.put("agy", own("far", Some("qa"), "3.0.0", true));
     assert_eq!(
         to_move(&c, &cookie, "far"),
-        json!({ "version": null, "unchecked": true, "agents": [movable(&ids[2], "3.0.0", "qa")] })
+        json!({
+            "version": null, "unchecked": true, "agents": [movable(&ids[2], "3.0.0", "qa")],
+            "others": [ids[0], ids[1]],
+        })
     );
 
     // Installed: what the store has counts, not what the marketplace has now.
@@ -98,7 +107,7 @@ fn says_what_can_be_moved() {
     assert_eq!(row(&listed, "jira")["update"]["version"], "1.14.0");
     assert_eq!(
         row(&listed, "jira")["move"],
-        json!({ "version": "1.13.0", "unchecked": false, "agents": agents })
+        json!({ "version": "1.13.0", "unchecked": false, "agents": agents, "others": [] })
     );
 }
 
@@ -942,25 +951,38 @@ fn failures(failed: Option<Value>) -> Value {
 #[test]
 fn moves_to_the_hub() {
     let mut own = vec![("claude", true), ("agy", true)];
-    for others in [vec!["own 1.0.0 true"], vec![]] {
-        if !others.is_empty() {
+    // Codex has its own, which nobody asked to move, or gets the Hub's too.
+    for has_own in [true, false] {
+        if has_own {
             own.push(("codex", true));
         }
         let hub = Three::new(&own);
         own.pop_if(|(kind, _)| *kind == "codex");
         hub.set_in_project();
+        let others = if has_own {
+            json!([])
+        } else {
+            json!([hub.ids[1]])
+        };
+        assert_eq!(hub.row()["move"]["others"], others);
         // The same agent twice is once.
         assert_eq!(hub.move_in(&[2, 0, 2]), None);
         assert_eq!(hub.has("claude"), ["ours 3.0.0 true"]);
         assert_eq!(hub.has("agy"), ["ours 3.0.0 true"]);
-        assert_eq!(hub.has("codex"), others);
-        assert!(!hub.changes().iter().any(|call| call.starts_with("codex")));
+        let codex = if has_own {
+            "own 1.0.0 true"
+        } else {
+            "ours 3.0.0 true"
+        };
+        assert_eq!(hub.has("codex"), [codex]);
+        let is_changed = hub.changes().iter().any(|call| call.starts_with("codex"));
+        assert_eq!(is_changed, !has_own);
         let row = hub.row();
         assert_eq!(row["installed"], true);
         assert_eq!(row["version"], "3.0.0");
-        let left = match others.is_empty() {
-            true => Value::Null,
-            false => json!([movable(&hub.ids[1], "1.0.0", "qa")]),
+        let left = match has_own {
+            true => json!([movable(&hub.ids[1], "1.0.0", "qa")]),
+            false => Value::Null,
         };
         assert_eq!(row["move"]["agents"], left);
         assert_eq!(hub.count("project_plugins"), 0);
@@ -1003,6 +1025,97 @@ fn moves_to_the_installed_one() {
     assert_eq!(ended(&hub.c, &hub.cookie, &job), None);
     assert_eq!(hub.move_in(&[1]), None);
     assert_eq!(hub.has("codex"), ["ours 2.0.0 false"]);
+}
+
+/// `is_on own had_ours error` of what is left for the agent.
+fn left_for(hub: &Three, at: usize) -> Option<String> {
+    let sql = "SELECT group_concat(is_on || ' ' || coalesce(own, '-') || ' ' || had_ours || ' '
+                   || coalesce(error, '-'))
+               FROM plugin_pending WHERE agent_id = ?1";
+    let id = &hub.ids[at];
+    hub.c.db().query_row(sql, [id], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn the_others_get_it_once_it_is_moved() {
+    // Off where it was off, and on in the others.
+    let hub = Three::new(&[("claude", false)]);
+    let others = json!([hub.ids[1], hub.ids[2]]);
+    assert_eq!(hub.row()["move"]["others"], others);
+    // What is left of an earlier plugin of this name does not count.
+    let sql = "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
+               VALUES (?1, 'jira', 0, NULL, 1, 'old')";
+    hub.c.db().execute(sql, [&hub.ids[1]]).unwrap();
+    let held = hub.fake.hold("claude", "install_copy");
+    let id = started(&hub.post(&[0]));
+    wait_until("claude", || hub.fake.has_waited("claude", "install_copy"));
+    assert_eq!(left_for(&hub, 1).as_deref(), Some("1 - 0 -"));
+    assert_eq!(left_for(&hub, 2).as_deref(), Some("1 - 0 -"));
+    held.add_permits(9);
+    assert_eq!(ended(&hub.c, &hub.cookie, &id), None);
+    assert_eq!(hub.has("claude"), ["ours 3.0.0 false"]);
+    assert_eq!(hub.has("codex"), ["ours 3.0.0 true"]);
+    assert_eq!(hub.has("agy"), ["ours 3.0.0 true"]);
+    assert_eq!(hub.count("plugin_pending"), 0);
+
+    // It was in the store before: only what was asked for.
+    let hub = Three::new(&[("claude", true)]);
+    hub.install();
+    assert_eq!(hub.row()["move"]["others"], json!([]));
+    assert_eq!(hub.move_in(&[0]), None);
+    assert_eq!(hub.has("claude"), ["ours 2.0.0 true"]);
+    assert!(hub.has("codex").is_empty() && hub.has("agy").is_empty());
+}
+
+#[test]
+fn the_others_get_nothing_when_nothing_is_moved() {
+    let hub = Three::new(&[("claude", true)]);
+    hub.fake.fail("claude", "install_copy", "claude said no");
+    let why = json!([[hub.ids[0], "claude said no"]]);
+    assert_eq!(failures(hub.move_in(&[0])), why);
+    hub.assert_untouched();
+    assert!(hub.has("codex").is_empty() && hub.has("agy").is_empty());
+    assert!(
+        hub.changes()
+            .iter()
+            .all(|call| { call.starts_with("claude ") || call.contains(" convert ") })
+    );
+}
+
+#[test]
+fn another_one_that_fails_can_be_tried_again() {
+    let hub = Three::new(&[("claude", true)]);
+    hub.fake
+        .fail_times("codex", "install_copy", "codex said no", 2);
+    let why = json!([[hub.ids[1], "codex said no"]]);
+    assert_eq!(failures(hub.move_in(&[0])), why);
+    assert_eq!(hub.has("claude"), ["ours 3.0.0 true"]);
+    assert_eq!(hub.has("agy"), ["ours 3.0.0 true"]);
+    assert!(hub.has("codex").is_empty());
+    assert_eq!(left_for(&hub, 1).as_deref(), Some("1 - 0 codex said no"));
+    let path = format!("{INSTALLED}/jira/agents/{}/settle", hub.ids[1]);
+    let r = browser(&hub.c, &hub.cookie, "POST", &path, Some("{}"));
+    assert_eq!(ended(&hub.c, &hub.cookie, &started(&r)), None);
+    assert_eq!(hub.has("codex"), ["ours 3.0.0 true"]);
+    assert_eq!(hub.count("plugin_pending"), 0);
+}
+
+#[test]
+fn a_stop_does_not_keep_it_from_the_others() {
+    // Before the first is moved, and before the next one has it.
+    for cut in ["claude", "codex"] {
+        let mut hub = Three::new(&[("claude", false)]);
+        let held = hub.fake.hold(cut, "install_copy");
+        started(&hub.post(&[0]));
+        wait_until(cut, || hub.fake.has_waited(cut, "install_copy"));
+        hub.c.stop();
+        held.add_permits(9);
+        hub.go_on();
+        assert_eq!(hub.has("claude"), ["ours 3.0.0 false"], "{cut}");
+        assert_eq!(hub.has("codex"), ["ours 3.0.0 true"], "{cut}");
+        assert_eq!(hub.has("agy"), ["ours 3.0.0 true"], "{cut}");
+        assert_eq!(hub.count("plugin_pending"), 0, "{cut}");
+    }
 }
 
 #[test]
@@ -1079,7 +1192,8 @@ fn a_move_is_a_job() {
     assert_eq!(started(&hub.post(&[0])), id);
     // It is not left undone while the job is about to do it.
     assert_eq!(hub.row()["agents"][0]["pending"], Value::Null);
-    assert_eq!(hub.count("plugin_pending"), 1);
+    // Agy gets it too.
+    assert_eq!(hub.count("plugin_pending"), 2);
     // Another agent is another job.
     let other = started(&hub.post(&[1]));
     assert_ne!(other, id);
@@ -1438,7 +1552,7 @@ fn installed_since(version: &str, files: &Files) -> Three {
 /// The calls that changed agy since the first `before`.
 fn of_agy(hub: &Three, before: usize) -> Vec<String> {
     let mut calls = hub.changes().split_off(before);
-    calls.retain(|call| !call.contains("convert"));
+    calls.retain(|call| call.starts_with("agy ") && !call.contains("convert"));
     calls
 }
 
@@ -1770,6 +1884,15 @@ impl Cell {
                 },
             );
         }
+        // The others lack nothing, or a start would go on to install it there.
+        for other in ["claude", "codex"]
+            .into_iter()
+            .filter(|other| *other != kind)
+        {
+            if !hub.fake.plugins(other).iter().any(|p| p.ours) {
+                hub.fake.put(other, found("jira", true, true));
+            }
+        }
         if self.backup != Backup::None {
             for (rel, text) in files_of("1.0.0", "the first") {
                 write(&hub.backup(), &rel, &text);
@@ -1920,7 +2043,8 @@ fn removing_calls_a_move_off() {
 
         hub.c.restart();
         hub.cookie = sign_in(&hub.c);
-        assert!(jobs(&hub.c, &hub.cookie).is_empty());
+        // It may give codex what that lacks.
+        wait_until("no job", || jobs(&hub.c, &hub.cookie).is_empty());
         assert_eq!(hub.has("claude"), has, "{failing}");
     }
 }

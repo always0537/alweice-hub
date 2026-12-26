@@ -253,6 +253,7 @@ async fn add(State(state): State<Arc<AppState>>, body: Result<Bytes, BytesReject
             let record = state
                 .with_db("add agent", move |c| registry::insert(c, &prepared))
                 .await?;
+            state.plugins.fill();
             let agent = state.show_one(env, record).await?;
             Ok((StatusCode::CREATED, Json(agent)).into_response())
         }

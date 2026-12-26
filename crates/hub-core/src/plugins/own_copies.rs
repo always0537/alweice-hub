@@ -82,6 +82,14 @@ pub(super) fn leaving<'a>(agent: &'a Asked, name: &str, from: &str) -> Option<&'
     agent.plugins.iter().find(is_it)
 }
 
+/// The agents that get `target` too, turned on, when moving puts it in the store: those that can
+/// have it and have no copy of the user's own, or of anyone else.
+pub(super) fn others<'a>(agents: &'a [Asked], target: &Target) -> impl Iterator<Item = &'a Asked> {
+    let takes =
+        |agent: &&Asked| agent.view.error.is_none() && agent.can_take(target.name, target.mcp);
+    agents.iter().filter(takes)
+}
+
 /// `move` in a row of the list.
 #[derive(Serialize)]
 pub(super) struct MoveView {
@@ -90,6 +98,8 @@ pub(super) struct MoveView {
     /// Whether nobody has looked into the plugin yet.
     pub unchecked: bool,
     pub agents: Vec<OwnView>,
+    /// The ids of the [`others`]; none when the store has the plugin already.
+    pub others: Vec<String>,
 }
 
 #[derive(Serialize)]

@@ -10,7 +10,7 @@ pub(super) struct Pending {
     pub plugin: String,
     pub is_on: bool,
     /// The marketplace of the user's own copy that is to go, which is empty for an agent that
-    /// goes by name alone; `None` when the Hub's copy is updated.
+    /// goes by name alone; `None` when the Hub's copy is updated or installed.
     pub own: Option<String>,
     /// Whether the agent had the Hub's copy when this was written.
     pub had_ours: bool,
@@ -77,6 +77,22 @@ pub(super) fn add_move(c: &Connection, new: &Pending) -> rusqlite::Result<()> {
              is_on = CASE WHEN ?4 THEN is_on ELSE ?5 END
          WHERE agent_id = ?1 AND plugin = ?2 AND own IS NOT ?3",
         params![new.agent, new.plugin, new.own, new.had_ours, new.is_on],
+    )?;
+    Ok(())
+}
+
+/// [`add`] for a plugin that is new in the store: what is left there of an earlier one of its name
+/// does not count, but for a move, whose backup can be the only copy the user has.
+pub(super) fn add_new(c: &Connection, new: &Pending) -> rusqlite::Result<()> {
+    forget_new(c, &new.agent, &new.plugin)?;
+    add(c, new)
+}
+
+/// Takes back [`add_new`].
+pub(super) fn forget_new(c: &Connection, agent: &str, plugin: &str) -> rusqlite::Result<()> {
+    c.execute(
+        "DELETE FROM plugin_pending WHERE agent_id = ?1 AND plugin = ?2 AND own IS NULL",
+        [agent, plugin],
     )?;
     Ok(())
 }

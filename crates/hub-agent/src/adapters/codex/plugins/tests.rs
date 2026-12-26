@@ -306,7 +306,7 @@ async fn turn_on_enables() {
     let rig = Rig::new(&Codex);
     let cli = codex(&rig, Some(false), "", vec![]);
     rig.turn_on(false).await.unwrap();
-    assert_eq!(rig.commands(&cli, 0), [ADD_STORE, SERVER]);
+    assert_eq!(rig.commands(&cli, 0), [SERVER]);
     assert_eq!(rig.demo().await, Some(true));
 }
 
@@ -315,7 +315,7 @@ async fn turn_on_twice() {
     let rig = Rig::new(&Codex);
     let cli = codex(&rig, Some(true), "", vec![]);
     rig.turn_on(false).await.unwrap();
-    assert_eq!(rig.commands(&cli, 0), [ADD_STORE]);
+    assert_eq!(rig.commands(&cli, 0), [SERVER]);
 }
 
 #[tokio::test]
@@ -382,11 +382,13 @@ async fn turn_off_ends_off() {
     assert_eq!(rig.commands(&cli, 0), [SERVER]);
     assert_eq!(rig.demo().await, Some(false));
 
-    for demo in [Some(false), None] {
+    // Codex would write down one that is not installed, too: it is not asked to.
+    for (demo, commands) in [(Some(false), &[SERVER][..]), (None, &[])] {
         write_config(&rig, &config(demo, ""));
         let before = runs(&cli).len();
         rig.turn_off().await.unwrap();
-        assert!(rig.commands(&cli, before).is_empty());
+        assert_eq!(rig.commands(&cli, before), commands);
+        assert_eq!(rig.demo().await, demo);
     }
 }
 
@@ -416,9 +418,13 @@ async fn another_source_is_left_alone() {
         assert_eq!(rig.commands(&cli, before), [ADD_STORE]);
     }
     let before = runs(&cli).len();
-    rig.turn_off().await.unwrap();
+    assert_eq!(
+        rig.turn_off().await.unwrap_err().message,
+        "a plugin named demo from another source (team) is already installed"
+    );
     rig.remove().await.unwrap();
     assert!(rig.commands(&cli, before).is_empty());
+    assert_eq!(rig.demo().await, None);
 
     // Both are installed.
     let theirs = rig.others().await;
@@ -426,7 +432,7 @@ async fn another_source_is_left_alone() {
     write_config(&rig, &config(Some(false), OTHER_DEMO));
     let before = runs(&cli).len();
     rig.turn_on(false).await.unwrap();
-    assert_eq!(rig.commands(&cli, before), [ADD_STORE, SERVER]);
+    assert_eq!(rig.commands(&cli, before), [SERVER]);
     assert_eq!(rig.demo().await, Some(true));
     assert_eq!(rig.others().await, theirs);
     rig.turn_off().await.unwrap();

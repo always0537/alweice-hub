@@ -536,6 +536,18 @@ impl FakeDriver {
         Ok(())
     }
 
+    /// Refuses when someone else's plugin called `name` is there and the Hub's is not.
+    fn refuse_lone_other(&self, name: &str) -> Result<(), PluginError> {
+        let has = |ours: bool| {
+            let is_it = |p: &Found| p.name.eq_ignore_ascii_case(name) && p.ours == ours;
+            self.change(|plugins| plugins.iter().any(is_it))
+        };
+        match has(false) && !has(true) {
+            true => Err(PluginError::new("from another source")),
+            false => Ok(()),
+        }
+    }
+
     /// The marker a copy of what the store holds has.
     fn packed(&self, hub: Hub<'_>, name: &str) -> Option<Marker> {
         let marker = Marker::read(&hub.store.join("plugins").join(name));
@@ -799,6 +811,7 @@ impl PluginDriver for FakeDriver {
     ) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(async move {
             self.call("turn_off", name).await?;
+            self.refuse_lone_other(name)?;
             self.refuse_other(name)?;
             self.turn_off_own(name);
             Ok(())

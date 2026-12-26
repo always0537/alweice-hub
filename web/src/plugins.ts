@@ -256,7 +256,7 @@ export async function removeMarketplace(m: MachineId, id: string): Promise<void>
   await request('DELETE', path, undefined, timeoutOf(m), { machine: m, apiErrors: true })
 }
 
-/** Slow, as is switching: the core asks the agents before it answers. */
+/** Slow: the core asks the agents before it answers. */
 export const installPlugin = (m: MachineId, marketplace: string, plugin: string) =>
   start(m, 'POST', at('installed'), { marketplace, plugin }, SLOW_TIMEOUT_MS)
 
