@@ -350,6 +350,7 @@ impl TestCore {
             proxy_origins: self.proxy_origins.clone(),
             askpass_exe: askpass_exe(),
             updater: self.updater.clone(),
+            computer_name: "TEST-PC".to_string(),
         };
         let server = self.rt.block_on(async {
             // The port just closed may be held a moment longer.

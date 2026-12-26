@@ -12,7 +12,9 @@ use super::Agy;
 use super::sessions::{self, ShortLived};
 use crate::adapters::jsonrpc::{Header, MessageOrExit, RpcClient, RpcError, RpcMessage};
 use crate::adapters::rfc3339;
-use crate::adapters::testing::{picture_id, picture_line};
+use crate::adapters::testing::{
+    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, mail_prompt, picture_id, picture_line, user_items,
+};
 use crate::session::{
     AgentCtx, DriverError, ExistingSession, Item, Renamed, SessionEvent, StdioProcess, TodoEntry,
     TodoOp, TodoStatus, ToolKind, ToolPicture, ToolTodos, input_json,
@@ -651,6 +653,7 @@ fn user(text: &str) -> Item {
         sent: true,
         mid_turn: false,
         pictures: Vec::new(),
+        mail: None,
     }
 }
 
@@ -1576,4 +1579,40 @@ async fn history_shows_the_pictures_the_text_names() {
             user("fourth", &[]),
         ]
     );
+}
+
+#[tokio::test]
+async fn history_shows_mail() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    // PRD-57 R1 and R2 (agy 1.6.4, 2026-12-26), de-identified.
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy/live/mail_replay.jsonl");
+    let replay: Vec<String> = std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let whole = mail_prompt("Done?\nsecond");
+    for (title, want) in [
+        (whole.as_str(), "Done?"),
+        (&whole.replace('\n', " "), "Done? second"),
+        (&whole[..200], ""),
+    ] {
+        let mut entry = s1_entry(&work);
+        entry["title"] = json!(title);
+        history_agy(&fake, json!([entry]), &replay, &reply(LOAD_RESULT));
+        let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+        assert_eq!(transcript.title.as_deref(), Some(want));
+        let users = user_items(&transcript.items);
+        assert_eq!(users[0], (IDLE_MAIL.1, false, Some(IDLE_MAIL.0)));
+        assert!(users[1].0.starts_with("Run this one shell command"));
+        assert_eq!(
+            users[2..],
+            [
+                (BUSY_MAIL.1, false, Some(BUSY_MAIL.0)),
+                (AFTER_BUSY_MAIL, false, None)
+            ]
+        );
+    }
 }

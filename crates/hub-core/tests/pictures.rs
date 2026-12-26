@@ -50,8 +50,8 @@ fn render_html_through_mcp() {
     let core = TestCore::start(&[]);
     let work = work(&core);
     let t = core.agent_mcp().prepare_launch("S1", &work);
-    assert_eq!(t.tools, vec!["render_html"]);
-    assert_eq!(t.auto_allow, vec!["render_html"]);
+    assert_eq!(t.tools[0], "render_html");
+    assert_eq!(t.auto_allow[0], "render_html");
     assert_eq!(t.extra_dirs, vec![drafts(&core, "S1")]);
     assert!(t.guide_text.contains("## Drawing pictures (render_html)"));
 
@@ -80,8 +80,8 @@ fn render_html_through_mcp() {
         "{description}"
     );
     assert_eq!(
-        list["result"],
-        json!({"tools": [{
+        list["result"]["tools"][0],
+        json!({
             "name": "render_html",
             "description": null,
             "inputSchema": {
@@ -92,7 +92,7 @@ fn render_html_through_mcp() {
                 },
                 "required": ["path"],
             },
-        }]})
+        })
     );
 
     let flow = drafts(&core, "S1").join("flow.html");

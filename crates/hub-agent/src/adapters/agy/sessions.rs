@@ -14,8 +14,8 @@ use crate::adapters::jsonrpc::{Header, RpcClient, RpcError};
 use crate::adapters::rfc3339;
 use crate::session::{
     AgentCtx, DriverError, ExistingSession, Folder, Item, LiveSession, SessionDriver, SessionEvent,
-    StartSpec, StdioProcess, Transcript, split_pictures, starts_with_picture,
-    title_without_pictures, valid_session_id,
+    StartSpec, StdioProcess, Transcript, split_mail, split_pictures, starts_with_picture,
+    title_as_written, valid_session_id,
 };
 
 /// How long a process may take to end once its stdin is closed before it is killed.
@@ -139,7 +139,7 @@ fn title_of(entry: &Value) -> String {
     entry
         .get("title")
         .and_then(Value::as_str)
-        .map(title_without_pictures)
+        .map(title_as_written)
         .unwrap_or_default()
 }
 
@@ -249,10 +249,13 @@ impl Replay {
 
 /// Whether the chunk `text` is of another user message than the chunks `last` before it: agy
 /// sends the messages it read together one after another, with nothing between them. Only told
-/// where a message has pictures: their lines end one, and never follow text on the same line.
+/// where a message has pictures: their lines end one, and never follow text on the same line;
+/// or where one is a mail, which agy 1.6.4 sends whole, as one chunk.
 fn is_next(last: &str, text: &str) -> bool {
     let has_pictures = !split_pictures(last).1.is_empty();
-    (has_pictures && !text.starts_with('\n'))
+    split_mail(last).is_some()
+        || split_mail(text).is_some()
+        || (has_pictures && !text.starts_with('\n'))
         || (starts_with_picture(text) && !last.ends_with('\n'))
 }
 

@@ -91,3 +91,9 @@ fn has_console_window_does_not_fail() {
     // Under `cargo test` there may or may not be a console; only that it answers.
     let _ = hub_platform::has_console_window();
 }
+
+#[test]
+fn this_computer_has_a_name() {
+    let name = hub_platform::native().computer_name().unwrap();
+    assert!(!name.is_empty() && !name.contains(['.', '\0']), "{name:?}");
+}

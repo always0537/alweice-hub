@@ -15,6 +15,7 @@ use crate::quota::{ExtraUsage, QuotaWindow};
 pub mod command;
 mod fold;
 mod live;
+mod mail;
 mod process;
 mod prompt;
 mod request;
@@ -23,10 +24,11 @@ mod tool;
 pub use command::HubCommand;
 pub use fold::{Folder, fold};
 pub use live::{AgentMcpSpec, ListReply, LiveSession, PluginSwitches, Reply, StartSpec};
+pub use mail::{Mail, MailFrom, may_hold_mail, split_mail, title_as_written};
 pub use process::{ExitInfo, LineOrExit, StdioProcess};
 pub use prompt::{
     MAX_PICTURES, PICTURE_TITLE, Picture, Prompt, picture_media_type, split_pictures,
-    starts_with_picture, title_without_pictures, with_pictures,
+    starts_with_picture, with_pictures,
 };
 pub use request::{
     Answer, BadAnswer, Choice, Question, Request, RequestKind, RequestOption, RequestOutcome,
@@ -372,6 +374,11 @@ pub enum Item {
         /// JSON when there are none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pictures: Vec<String>,
+        /// Set when another session sent it, not the user; `text` is then the mail's own text:
+        /// `{"type":"user","text":"Done?","mail":{"from":{…},"text":"Done?"}}`. Left out of the
+        /// JSON when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mail: Option<Mail>,
     },
     Assistant {
         text: String,

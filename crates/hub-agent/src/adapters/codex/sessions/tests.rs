@@ -10,6 +10,7 @@ use tempfile::TempDir;
 use super::CODEX_SESSIONS;
 use crate::adapters::codex::Codex;
 use crate::adapters::codex::tests::saved_conversation;
+use crate::adapters::testing::mail_prompt;
 use crate::session::{
     AgentCtx, DriverError, ExistingSession, SessionDriver, StartSpec, Transcript,
 };
@@ -451,4 +452,20 @@ fn a_title_never_shows_the_line_of_a_picture() {
         title(json!("My name"), line),
         Some(("My name".to_string(), true))
     );
+}
+
+#[test]
+fn a_title_is_of_the_mails_own_text() {
+    let title = |preview: &str| super::title_of(&json!({"name": null, "preview": preview}));
+    // PRD-57 R1 (Codex 0.180.0, 2026-12-26), de-identified.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex/mail_thread.json");
+    let thread: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let recorded = super::title_of(&thread);
+    assert_eq!(recorded, Some(("測試跑完了嗎？".to_string(), false)));
+
+    let whole = mail_prompt("Done?\nsecond");
+    let flat = whole.replace('\n', " ");
+    assert_eq!(title(&whole), Some(("Done?".to_string(), false)));
+    assert_eq!(title(&flat), Some(("Done? second".to_string(), false)));
+    assert_eq!(title(&whole[..200]), Some((String::new(), false)));
 }

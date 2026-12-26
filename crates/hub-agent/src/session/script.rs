@@ -93,7 +93,8 @@
 //!   `agentSessionId`, or a new UUID. Then a `ready` event, then `events`. `canSendNow` is what
 //!   `can_send_now` answers for the whole session.
 //! - A prompt puts `turn_started`, then the steps of the first rule of `prompts` with no
-//!   `match` or whose `match` is in the text (no rule: `turn_ended` done).
+//!   `match` or whose `match` is in the text (no rule: `turn_ended` done). A rule with an `error`
+//!   returns it and puts nothing.
 //! - An answer to a request handed out and not closed puts `request_closed` (answered, with the
 //!   labels of the options picked), then the steps of the first rule of `answers` with no
 //!   `match` or whose `match` is in the answer's JSON.
@@ -453,9 +454,9 @@ struct Script {
 #[serde(default, rename_all = "camelCase")]
 struct LiveScript {
     start: StartScript,
-    prompts: Vec<Rule>,
+    prompts: Vec<RefusingRule>,
     answers: Vec<Rule>,
-    commands: Vec<CommandRule>,
+    commands: Vec<RefusingRule>,
     add_prompts: Vec<AddPromptRule>,
     send_now: SendNowScript,
     force_send_now: SendNowScript,
@@ -506,10 +507,10 @@ fn first_match(rules: Vec<Rule>, text: &str) -> Option<Vec<ScriptStep>> {
         .map(|rule| rule.steps)
 }
 
-/// What a Hub command gets when its text contains `match` (always, without one): `error`
-/// refuses it, else `steps` follow the events it starts with.
+/// What a prompt or a Hub command gets when its text contains `match` (always, without one):
+/// `error` refuses it, else `steps` follow the events it starts with.
 #[derive(Debug, Deserialize)]
-struct CommandRule {
+struct RefusingRule {
     #[serde(default, rename = "match")]
     pattern: Option<String>,
     #[serde(default)]
@@ -519,7 +520,7 @@ struct CommandRule {
 }
 
 /// The first rule of `rules` that matches `text`.
-fn first_command_match(rules: Vec<CommandRule>, text: &str) -> Option<CommandRule> {
+fn first_refusing_match(rules: Vec<RefusingRule>, text: &str) -> Option<RefusingRule> {
     rules
         .into_iter()
         .find(|rule| rule.pattern.as_deref().is_none_or(|p| text.contains(p)))

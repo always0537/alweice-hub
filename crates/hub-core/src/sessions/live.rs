@@ -12,8 +12,8 @@ use std::time::Duration;
 use hub_agent::AgentEnv;
 use hub_agent::session::{
     AgentCtx, AgentMcpSpec, Answer, BackgroundItem, DriverError, ExistingSession, HubCommand,
-    LiveSession, MAX_PICTURES, PluginSwitches, Prompt, StartSpec, UNSUPPORTED, picture_media_type,
-    with_pictures,
+    LiveSession, MAX_PICTURES, Mail, PluginSwitches, Prompt, StartSpec, UNSUPPORTED,
+    picture_media_type, with_pictures,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -105,6 +105,14 @@ pub(super) struct Started {
     pub at: Instant,
     /// As [`Handle::switches`].
     pub switches: BTreeMap<String, bool>,
+}
+
+/// What a resume does with an ended session whose agent's work is held back (PRD-58). A user may
+/// open one to read it; nothing else may wake it up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WhilePaused {
+    Start,
+    Refuse,
 }
 
 /// Who ended a session (K106; never shown).
@@ -551,6 +559,7 @@ impl Sessions {
         let prompt = Command::Prompt {
             text: text.to_string(),
             pictures: Vec::new(),
+            mail: None,
             prompt: Prompt::from(text),
             reply,
         };
@@ -668,10 +677,25 @@ impl Sessions {
         self.ask(id, |reply| Command::Prompt {
             text,
             pictures,
+            mail: None,
             prompt,
             reply,
         })
         .await
+    }
+
+    /// Hands a mail to a running session's agent.
+    pub(super) async fn prompt_mail(&self, id: &str, mail: Mail) -> Result<(), SessionError> {
+        self.refuse_paused_session(id)?;
+        self.ask(id, |reply| Command::Prompt {
+            text: mail.text.clone(),
+            pictures: Vec::new(),
+            prompt: Prompt::from(mail.to_prompt().as_str()),
+            mail: Some(mail),
+            reply,
+        })
+        .await
+        .map(|_| ())
     }
 
     /// `text` as the agent gets it, with the `pictures` of these ids.
@@ -905,7 +929,7 @@ impl Sessions {
         let this = self.clone();
         let (id, replaces) = (id.to_string(), replaces.map(str::to_string));
         tokio::spawn(async move {
-            let resumed = this.resume_now(&id, &caller).await;
+            let resumed = this.resume_now(&id, &caller, WhilePaused::Start).await;
             let runs_at = match &resumed {
                 Ok((view, _)) => Some((view.agent_id.clone(), view.cwd.clone())),
                 Err(SessionError::StartedElsewhere) => this
@@ -972,10 +996,11 @@ impl Sessions {
         Ok(())
     }
 
-    async fn resume_now(
+    pub(super) async fn resume_now(
         &self,
         id: &str,
         caller: &Caller,
+        while_paused: WhilePaused,
     ) -> Result<(SessionView, Option<Launch>), SessionError> {
         loop {
             if self.live().shutting_down {
@@ -1001,6 +1026,9 @@ impl Sessions {
                     return Err(SessionError::StartedElsewhere);
                 }
                 return Ok((self.view(row).await?, None));
+            }
+            if while_paused == WhilePaused::Refuse {
+                self.refuse_paused(&row.agent_id)?;
             }
             let env = self.env()?;
             let facts = self.facts_of(&row).await?;

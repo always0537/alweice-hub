@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use super::{
-    CompactionState, Item, RequestKind, SessionEvent, ToolPicture, TurnEnd, split_pictures,
+    CompactionState, Item, Mail, RequestKind, SessionEvent, ToolPicture, TurnEnd, split_mail,
+    split_pictures,
 };
 
 /// The items of a conversation, built one event at a time:
@@ -230,27 +231,44 @@ impl Folder {
 
     /// Adds one user item for each call, never joined to the one before: joining the pieces of
     /// one message is the caller's job. `text` is as the agent got it: the lines of its pictures
-    /// become the item's `pictures` ([`split_pictures`]). `sent` is `false` for a prompt that never
+    /// become the item's `pictures` ([`split_pictures`]), and a mail ([`split_mail`]) its `mail`;
+    /// a mail has no pictures, whatever its last lines look like. `sent` is `false` for a prompt that never
     /// reached the agent.
     pub fn push_user(&mut self, text: &str, sent: bool) {
-        let (typed, pictures) = split_pictures(text);
-        self.push_prompt(typed, pictures, sent, false);
+        self.push_text(text, sent, false);
     }
 
     /// As [`push_user`](Self::push_user), for a prompt the agent read while a turn ran.
     pub fn push_mid_turn_user(&mut self, text: &str) {
-        let (typed, pictures) = split_pictures(text);
-        self.push_prompt(typed, pictures, true, true);
+        self.push_text(text, true, true);
+    }
+
+    fn push_text(&mut self, text: &str, sent: bool, mid_turn: bool) {
+        if let Some(mail) = split_mail(text) {
+            let text = mail.text.clone();
+            self.push_prompt(&text, Vec::new(), Some(mail), sent, mid_turn);
+        } else {
+            let (typed, pictures) = split_pictures(text);
+            self.push_prompt(typed, pictures, None, sent, mid_turn);
+        }
     }
 
     /// As [`push_user`](Self::push_user), for a prompt whose text as `typed` and pictures (their
-    /// ids) are known.
-    pub fn push_prompt(&mut self, typed: &str, pictures: Vec<String>, sent: bool, mid_turn: bool) {
+    /// ids), or the mail it is, are known.
+    pub fn push_prompt(
+        &mut self,
+        typed: &str,
+        pictures: Vec<String>,
+        mail: Option<Mail>,
+        sent: bool,
+        mid_turn: bool,
+    ) {
         self.items.push(Item::User {
             text: typed.to_string(),
             sent,
             mid_turn,
             pictures,
+            mail,
         });
     }
 

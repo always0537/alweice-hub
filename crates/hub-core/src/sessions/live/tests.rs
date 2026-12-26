@@ -448,6 +448,7 @@ async fn live_events_fold_into_items() {
                 sent: true,
                 mid_turn: false,
                 pictures: Vec::new(),
+                mail: None,
             },
             Item::Assistant {
                 text: "Hello".into(),
@@ -728,12 +729,14 @@ async fn interrupt_drops_the_queue_and_keeps_the_session() {
                 sent: false,
                 mid_turn: false,
                 pictures: Vec::new(),
+                mail: None,
             },
             &Item::User {
                 text: "four".into(),
                 sent: false,
                 mid_turn: false,
                 pictures: Vec::new(),
+                mail: None,
             }
         ]
     );
@@ -1995,6 +1998,7 @@ async fn thinking_is_forwarded_and_kept_live() {
                 sent: true,
                 mid_turn: false,
                 pictures: Vec::new(),
+                mail: None,
             },
             Item::Thinking {
                 text: "Let me \n\ncheck.".into(),
@@ -2890,6 +2894,7 @@ async fn dropped_commands_leave_no_not_sent() {
         sent: false,
         mid_turn: false,
         pictures: Vec::new(),
+        mail: None,
     }));
     assert!(
         view.items

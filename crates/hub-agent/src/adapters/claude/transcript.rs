@@ -9,7 +9,9 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 
 use super::tool_details::{tool_call_event, tool_result_event};
-use crate::session::{Folder, Item, SessionEvent, Trigger, split_pictures};
+use crate::session::{
+    Folder, Item, SessionEvent, Trigger, may_hold_mail, split_mail, split_pictures,
+};
 
 /// Whether `c` is whitespace to Python's `str.strip()` and `\s`: Unicode `White_Space` plus the
 /// four separators `\x1c`..`\x1f`, which Python counts and Rust does not.
@@ -686,11 +688,19 @@ fn is_visible_message(entry: &Value) -> bool {
 /// whose it is cannot be told: ADR-11-1); the text blocks that are the user's words are one
 /// user item, joined with `\n` (but see [`push_user_texts`]). Images are shown only when the text names them ([`Folder`]);
 /// other blocks are not shown.
-fn push_user_entry(folder: &mut Folder, names: &HashMap<String, String>, entry: &Value) {
+fn push_user_entry(
+    folder: &mut Folder,
+    names: &HashMap<String, String>,
+    sent: &[String],
+    entry: &Value,
+) {
     let content = entry.get("message").and_then(|m| m.get("content"));
     let mut texts: Vec<&str> = Vec::new();
     match content {
-        Some(Value::String(text)) => texts.push(text),
+        Some(Value::String(text)) => match split_merged(text, entry, sent) {
+            Some(messages) => return push_messages(folder, &messages),
+            None => texts.push(text),
+        },
         Some(Value::Array(blocks)) => {
             let results = blocks
                 .iter()
@@ -731,26 +741,90 @@ fn push_user_entry(folder: &mut Folder, names: &HashMap<String, String>, entry: 
 }
 
 /// Adds the user's words of one entry. Claude Code writes the messages still unread when a turn
-/// ends as one entry, a text block for each, all but the last with a `\n` added. With pictures
-/// they are the messages they were again, as live: the first starts the turn, the others were
-/// read in it. Without, they stay one item, joined with `\n`.
+/// ends as one entry, a text block for each, all but the last with a `\n` added (only strings
+/// become one string: [`split_merged`]). With pictures or a mail ([`split_mail`]) they are the
+/// messages they were again, as live. Without, they stay one item, joined with `\n`. The SDK
+/// knows neither; both are the Hub's own.
 fn push_user_texts(folder: &mut Folder, texts: &[&str]) {
-    let messages: Vec<&str> = texts
-        .iter()
-        .map(|text| text.strip_suffix('\n').unwrap_or(text))
-        .collect();
-    let has_pictures = |text: &&str| !split_pictures(text).1.is_empty();
-    if messages.iter().any(has_pictures) {
-        for (n, message) in messages.iter().enumerate() {
-            if n == 0 {
-                folder.push_user(message, true);
-            } else {
-                folder.push_mid_turn_user(message);
-            }
-        }
+    let messages: Vec<&str> = match texts {
+        [text] => vec![text],
+        _ => texts
+            .iter()
+            .map(|text| text.strip_suffix('\n').unwrap_or(text))
+            .collect(),
+    };
+    let stands_alone =
+        |text: &&str| !split_pictures(text).1.is_empty() || split_mail(text).is_some();
+    if messages.iter().any(stands_alone) {
+        push_messages(folder, &messages);
     } else if !texts.is_empty() {
         folder.push_user(&texts.join("\n"), true);
     }
+}
+
+/// Adds messages the agent read together: the first starts the turn, the others were read in it.
+fn push_messages(folder: &mut Folder, messages: &[&str]) {
+    for (n, message) in messages.iter().enumerate() {
+        if n == 0 {
+            folder.push_user(message, true);
+        } else {
+            folder.push_mid_turn_user(message);
+        }
+    }
+}
+
+/// The messages of a `text` that holds a mail and was several messages when they were sent;
+/// `None` for any other text, and when they cannot be told apart for certain.
+///
+/// The Hub's own rule (PRD-57), for a record the SDK does not split either: Claude Code 2.1.358
+/// joins messages that are strings with `\n` into one string, with nothing in it to tell a mail
+/// from what the user typed after it. The entry says how many it joined (`mergedSendUuids`: all
+/// but one), and `sent` has the text of each ([`sent_texts`]).
+fn split_merged<'a>(text: &str, entry: &Value, sent: &'a [String]) -> Option<Vec<&'a str>> {
+    if !may_hold_mail(text) {
+        return None;
+    }
+    let count = entry.get("mergedSendUuids")?.as_array()?.len() + 1;
+    if count < 2 {
+        return None;
+    }
+    let messages = (0..sent.len()).find_map(|first| {
+        let mut rest = text;
+        let mut messages = Vec::new();
+        // Others may have been queued between them, read earlier or taken back.
+        for message in &sent[first..] {
+            let Some(after) = rest.strip_prefix(message.as_str()) else {
+                continue;
+            };
+            if after.is_empty() {
+                messages.push(message.as_str());
+                return (messages.len() == count).then_some(messages);
+            }
+            if let Some(after) = after.strip_prefix('\n') {
+                messages.push(message.as_str());
+                rest = after;
+            }
+        }
+        None
+    })?;
+    messages
+        .iter()
+        .any(|message| split_mail(message).is_some())
+        .then_some(messages)
+}
+
+/// The text of every message as it was handed to Claude Code, in order: the `enqueue` records.
+fn sent_texts(content: &str) -> Vec<String> {
+    content
+        .lines()
+        .filter(|line| line.contains("\"queue-operation\""))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|record| {
+            type_of(record) == Some("queue-operation")
+                && record.get("operation").and_then(Value::as_str) == Some("enqueue")
+        })
+        .filter_map(|record| non_empty_str(&record, "content").map(str::to_string))
+        .collect()
 }
 
 /// Adds the items of one assistant entry: text joins the assistant item of the same
@@ -815,6 +889,11 @@ fn push_assistant_entry(folder: &mut Folder, names: &mut HashMap<String, String>
 /// `mid_turn`, where the agent read it.
 pub(super) fn transcript_items(content: &str) -> Vec<Item> {
     let entries = parse_transcript_entries(content);
+    let sent = if may_hold_mail(content) {
+        sent_texts(content)
+    } else {
+        Vec::new()
+    };
     let mut folder = Folder::new();
     // The tool of each call seen so far, by its id: a result is read by its tool (ADR-11-1).
     let mut names = HashMap::new();
@@ -853,7 +932,7 @@ pub(super) fn transcript_items(content: &str) -> Vec<Item> {
             push_compaction(&mut folder, trigger);
         }
         match type_of(entry) {
-            Some("user") => push_user_entry(&mut folder, &names, entry),
+            Some("user") => push_user_entry(&mut folder, &names, &sent, entry),
             Some("assistant") => push_assistant_entry(&mut folder, &mut names, entry),
             _ => {}
         }

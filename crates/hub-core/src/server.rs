@@ -54,6 +54,7 @@ use crate::machines::datalink::DataLinks;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
 use crate::machines::{self, Machines};
+use crate::messages::{ListSessions, Messages, Received, SendMessage};
 use crate::passkey::{self, Challenges};
 use crate::pictures::{self, RenderHtml};
 #[cfg(feature = "test-hooks")]
@@ -78,6 +79,9 @@ use crate::web::WebFiles;
 
 /// The largest request body accepted.
 pub const BODY_LIMIT: usize = 64 * 1024;
+
+/// The same where a message of an agent comes in: in JSON its 64 KB may take six times as much.
+const MESSAGE_BODY_LIMIT: usize = 1024 * 1024;
 
 pub const CSP: &str =
     "default-src 'self'; img-src 'self' https: data: blob:; frame-ancestors 'none'";
@@ -107,6 +111,8 @@ pub struct ServerConfig {
     pub askpass_exe: PathBuf,
     /// How the core updates its own install; the executable hands it in.
     pub updater: Arc<dyn Updater>,
+    /// What this computer is called to an agent on another one.
+    pub computer_name: String,
 }
 
 impl ServerConfig {
@@ -560,6 +566,8 @@ pub struct AppState {
     pub(crate) agent_mcp: Arc<AgentMcp>,
     /// The session list.
     pub(crate) sessions: Arc<Sessions>,
+    /// The mails other Hubs handed in lately (PRD-57).
+    pub(crate) received: Received,
     /// Turns true when the server stops; the event sockets then close (they outlive the HTTP
     /// connection they came from, so the graceful shutdown does not end them).
     pub(crate) closing: watch::Receiver<bool>,
@@ -628,23 +636,33 @@ async fn method_not_allowed() -> ApiError {
 }
 
 /// Every request's body but a streamed upload's (whose route sets a limit if it needs one;
-/// a file's has none, decision 10) is at most
-/// [`BODY_LIMIT`] bytes: a longer `Content-Length` is turned away here, and a body that turns
-/// out longer fails whoever reads it, which answers 413.
+/// a file's has none, decision 10) is at most [`BODY_LIMIT`] bytes, or [`MESSAGE_BODY_LIMIT`]
+/// where a message of an agent comes in: a longer `Content-Length` is turned away here, and a body
+/// that turns out longer fails whoever reads it, which answers 413.
 async fn body_limit(req: Request, next: Next) -> Response {
     if guard::is_upload_request(req.method(), req.uri().path(), req.headers()) {
         return next.run(req).await;
     }
+    let limit = if takes_messages(req.uri().path()) {
+        MESSAGE_BODY_LIMIT
+    } else {
+        BODY_LIMIT
+    };
     let declared = req
         .headers()
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
-    if declared.is_some_and(|len| len > BODY_LIMIT as u64) {
+    if declared.is_some_and(|len| len > limit as u64) {
         return ApiError::payload_too_large().into_response();
     }
-    next.run(req.map(|body| Body::new(Limited::new(body, BODY_LIMIT))))
+    next.run(req.map(|body| Body::new(Limited::new(body, limit))))
         .await
+}
+
+fn takes_messages(path: &str) -> bool {
+    path == agent_mcp::MCP_PATH
+        || (path.starts_with(sessions_api::SESSIONS_PATH) && path.ends_with("/mail"))
 }
 
 /// The body extractors answer 413 in plain text; give it the API's error body.
@@ -975,12 +993,17 @@ pub async fn serve(
         config.clock.clone(),
         config.hooks.picture_save_fail(),
     ));
+    let messages = Arc::new(Messages::new(config.computer_name.clone(), log.clone()));
     let agent_mcp = Arc::new(AgentMcp::new(
         config.data_dir.clone(),
         addr.port(),
         config.hooks.version().to_string(),
         log.clone(),
-        vec![render_html],
+        vec![
+            render_html,
+            Arc::new(ListSessions(messages.clone())),
+            Arc::new(SendMessage(messages.clone())),
+        ],
     ));
     // Done before serving, when no agent runs yet, so it never races the first requests.
     if let Err(e) =
@@ -1014,6 +1037,7 @@ pub async fn serve(
         sessions = sessions.with_bus_capacity(capacity);
     }
     let sessions = Arc::new(sessions);
+    messages.set_sessions(&sessions);
     let (browsers_tx, browsers) = watch::channel(0);
     let relays = Relays::new(browsers_tx.clone(), config.hooks.relay_grace());
     sessions.start_quotas(QuotaSettings {
@@ -1213,6 +1237,7 @@ pub async fn serve(
             log,
             db,
             sessions: sessions.clone(),
+            received: Received::default(),
             agent_mcp: agent_mcp.clone(),
             web,
             config,

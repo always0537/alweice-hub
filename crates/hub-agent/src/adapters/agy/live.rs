@@ -22,7 +22,7 @@ use crate::agent_mcp::SERVER_NAME;
 use crate::session::{
     AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, HubCommand, ListReply, LiveSession,
     Prompt, Reply, Request, RequestKind, RequestOption, RequestOutcome, SessionEvent, StartSpec,
-    Trigger, TurnEnd, command, title_without_pictures, valid_session_id,
+    Trigger, TurnEnd, command, title_as_written, valid_session_id,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -651,7 +651,7 @@ impl AgyLive {
             }
             // agy 1.5.27 sends its title in the first turn; only a new, non-empty one is told.
             Some("session_info_update") => {
-                if let Some(title) = field("title").map(title_without_pictures)
+                if let Some(title) = field("title").map(title_as_written)
                     && !title.is_empty()
                     && self.title.as_ref() != Some(&title)
                 {

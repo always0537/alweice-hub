@@ -34,6 +34,9 @@ fn this_cores_own_routes_are_not_forwarded() {
         "transfers/plan",
         "transfers/01JF/cancel",
         "launches",
+        "sessions/01J/mail",
+        "sessions/01J/mail/",
+        "sessions//mail",
     ] {
         assert!(!is_forwarded(rest), "{rest}");
     }
@@ -41,6 +44,9 @@ fn this_cores_own_routes_are_not_forwarded() {
         "hub",
         "sessions",
         "sessions/01J/messages",
+        "sessions/mail",
+        "sessions/mail/items",
+        "sessions/01J/mails",
         "agents/A1/recent-folders",
         "agents",
         "dirs",

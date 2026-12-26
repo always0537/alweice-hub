@@ -511,6 +511,7 @@ export const texts = {
 
   // V1 wording for PRD-07; the screens move to these keys one by one.
   untitledConversation: 'New conversation',
+  mailFrom: (title: string, agent: string, machine: string) => `From ${title} (${agent}, ${machine})`,
   conversations: 'Conversations',
   needsYou: 'Needs you',
   statusMark: {

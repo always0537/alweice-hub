@@ -15,14 +15,16 @@ use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
-use hub_agent::session::Answer;
 use hub_agent::session::command::{self, COMMANDS, Runs};
+use hub_agent::session::{Answer, Mail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use ulid::Ulid;
 
 use crate::auth::Auth;
 use crate::body::{object, string_field};
 use crate::error::ApiError;
+use crate::messages::MAX_TEXT;
 use crate::server::AppState;
 use crate::sessions::{
     Caller, LAUNCH_HEADER, Launch, MAX_GRAPHEMES, SessionError, SessionView, graphemes, normalize,
@@ -44,6 +46,7 @@ pub const MODE_PATH: &str = "/api/sessions/{id}/mode";
 pub const END_PATH: &str = "/api/sessions/{id}/end";
 pub const RESUME_PATH: &str = "/api/sessions/{id}/resume";
 pub const TAKE_OVER_PATH: &str = "/api/sessions/{id}/take-over";
+pub const MAIL_PATH: &str = "/api/sessions/{id}/mail";
 pub const PIN_PATH: &str = "/api/sessions/{id}/pin";
 pub const SEEN_PATH: &str = "/api/sessions/{id}/seen";
 pub const TITLE_PATH: &str = "/api/sessions/{id}/title";
@@ -70,6 +73,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(END_PATH, post(end))
         .route(RESUME_PATH, post(resume))
         .route(TAKE_OVER_PATH, post(take_over))
+        .route(MAIL_PATH, post(mail))
         .route(PIN_PATH, put(set_pinned))
         .route(SEEN_PATH, post(seen))
         .route(TITLE_PATH, put(rename))
@@ -116,11 +120,16 @@ async fn may_talk(state: &AppState, id: &str, caller: &Caller) -> Result<(), Res
         .map_err(|e| state.session_error("talk to session", e))
 }
 
+/// The header that gives the caller the `launch` it got of session `id`.
+fn launch_header(id: &str, launch: Option<Launch>) -> Option<[(&'static str, HeaderValue); 1]> {
+    launch
+        .and_then(|l| HeaderValue::from_str(&format!("{id}:{}", l.as_str())).ok())
+        .map(|value| [(LAUNCH_HEADER, value)])
+}
+
 /// The answer to a start or a take-over: the session, and the launch the caller got.
 fn launched(status: StatusCode, (session, launch): (SessionView, Option<Launch>)) -> Response {
-    let header = launch
-        .and_then(|l| HeaderValue::from_str(&format!("{}:{}", session.id, l.as_str())).ok())
-        .map(|value| [(LAUNCH_HEADER, value)]);
+    let header = launch_header(&session.id, launch);
     (status, header, Json(session)).into_response()
 }
 
@@ -504,6 +513,55 @@ async fn take_over(
         Ok(taken) => launched(StatusCode::OK, taken),
         Err(e) => state.session_error("take session over", e),
     }
+}
+
+/// The mail in a body, with its id.
+fn mail_of(body: &Map<String, Value>) -> Result<(Ulid, Mail), ApiError> {
+    let id = Ulid::from_string(string_field(body, "id")?)
+        .map_err(|_| ApiError::bad_request("\"id\" must be a ULID."))?;
+    let from = body.get("from").cloned().unwrap_or_default();
+    let from = serde_json::from_value(from).map_err(|_| {
+        ApiError::bad_request(
+            "\"from\" must have the strings \"session\", \"title\", \"agent\" and \"machine\".",
+        )
+    })?;
+    let text = string_field(body, "text")?;
+    if text.trim().is_empty() || text.len() > MAX_TEXT {
+        return Err(ApiError::bad_request(
+            "\"text\" must not be empty, and at most 64 KB.",
+        ));
+    }
+    let text = text.to_string();
+    Ok((id, Mail { from, text }))
+}
+
+/// `POST /api/sessions/{id}/mail` with `{"id":"<ULID>","from":{"session","title","agent",
+/// "machine"},"text":"…"}`: another Hub hands in a mail of a session of its own (PRD-57 I5).
+/// Answered `{}` once the agent was given it. An ended session is started first and is the
+/// caller's then: the launch is in the answer, also when the agent did not get the mail after
+/// all. Only with the token: a page must not make up who sent something. The same `id` again
+/// within ten minutes gets the first answer.
+async fn mail(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if matches!(caller, Caller::Here) {
+        return ApiError::token_required().into_response();
+    }
+    let (mail_id, mail) = match object(body).and_then(|body| mail_of(&body)) {
+        Ok(mail) => mail,
+        Err(e) => return e.into_response(),
+    };
+    let (sessions, to) = (state.sessions.clone(), id.clone());
+    let deliver = || async move { sessions.deliver_as(&to, mail, caller).await };
+    let (result, launch) = state.received.once(mail_id, deliver).await;
+    let answer = match result {
+        Ok(()) => Json(json!({})).into_response(),
+        Err(e) => state.session_error("deliver mail", e),
+    };
+    (launch_header(&id, launch), answer).into_response()
 }
 
 /// `PUT /api/sessions/{id}/pin` with `{"pinned": true}` or `{"pinned": false}`: answered with

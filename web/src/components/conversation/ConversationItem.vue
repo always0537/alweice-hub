@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // One entry of a conversation as V1 shows it: the user's own words as they were typed, under the
-// pictures sent with them (PRD-51; with pictures only, no empty bubble), the
+// pictures sent with them (PRD-51; with pictures only, no empty bubble), a message of another
+// session (PRD-57) on the other side under where it came from, as plain text too, the
 // agent's answer as Markdown (with a cursor while it is still coming), a tool card, a request
 // that ended with the answer picked, the agent's thinking as a folded row (ThinkingRow), and the
 // Hub's own notices (interrupted, failed) as one small centered line, and a compaction as a
@@ -12,6 +13,7 @@ import type { Item, ToolItem } from '../../api'
 import { texts } from '../../texts'
 import Markdown from '../ui/Markdown.vue'
 import CompactionDivider from './CompactionDivider.vue'
+import MailSource from './MailSource.vue'
 import ThinkingRow from './ThinkingRow.vue'
 import PictureCard from './PictureCard.vue'
 import SentPictures from './SentPictures.vue'
@@ -42,8 +44,11 @@ const picture = computed<Shown | null>(() => {
   <li :data-item="item.type" :data-index="index" data-test="item" class="flex min-w-0 flex-col">
     <div
       v-if="item.type === 'user'"
-      class="my-1 flex max-w-[80%] flex-col items-end gap-1 self-end part-narrow:max-w-[92%]"
+      class="my-1 flex max-w-[80%] flex-col gap-1 part-narrow:max-w-[92%]"
+      :class="item.mail ? 'items-start self-start' : 'items-end self-end'"
+      :data-test="item.mail ? 'mail' : undefined"
     >
+      <MailSource v-if="item.mail" :mail="item.mail" />
       <SentPictures v-if="item.pictures?.length" :ids="item.pictures" />
       <!-- No whitespace around the text: pre-wrap would show it -->
       <p

@@ -7,7 +7,7 @@ use std::io::{self, BufRead, Read};
 use serde_json::Value;
 
 use super::transcript::{command_name, is_py_space, is_skipped_prompt, py_strip};
-use crate::session::title_without_pictures;
+use crate::session::title_as_written;
 
 /// How much of the start and of the end of a file is searched.
 ///
@@ -225,12 +225,14 @@ pub(super) fn agent_title_of(head: &str, tail: &str) -> Option<String> {
 ///
 /// Difference, on purpose: the SDK takes `lastPrompt` and `summary` before the first prompt;
 /// here the first prompt comes before them, the same as Claude Code's own `/resume` list and
-/// the Hub's decision on titles. And what comes of a prompt is without the lines of its pictures.
+/// the Hub's decision on titles. And what comes of a prompt is without what the Hub
+/// added to it ([`title_as_written`]); a mail cut before its own text gives an empty one, so
+/// that the conversation is still listed.
 pub(super) fn title_of(head: &str, tail: &str) -> Option<String> {
     agent_title_of(head, tail).or_else(|| {
         non_empty(Some(extract_first_prompt_from_head(head)))
             .or_else(|| non_empty(extract_last_json_string_field(tail, "lastPrompt")))
             .or_else(|| non_empty(extract_last_json_string_field(tail, "summary")))
-            .map(|prompt| title_without_pictures(&prompt))
+            .map(|prompt| title_as_written(&prompt))
     })
 }

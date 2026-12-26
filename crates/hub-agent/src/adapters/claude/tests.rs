@@ -13,7 +13,9 @@ use super::tool_details::{tool_call_event, tool_result_event};
 use super::tool_title::tool_title;
 use super::transcript::transcript_items;
 use crate::AgentEnv;
-use crate::adapters::testing::{picture_id, picture_line};
+use crate::adapters::testing::{
+    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, mail_prompt, picture_id, picture_line, user_items,
+};
 use crate::session::{
     AgentCtx, DriverError, ExistingSession, Item, MAX_INPUT_BYTES, MAX_NEW_TEXT_BYTES,
     MAX_OUTPUT_BYTES, PictureCall, PictureShown, Renamed, SessionDriver, SessionEvent, TodoEntry,
@@ -359,6 +361,7 @@ fn user(text: &str) -> Item {
         sent: true,
         mid_turn: false,
         pictures: Vec::new(),
+        mail: None,
     }
 }
 
@@ -2706,6 +2709,7 @@ fn history_shows_the_pictures_the_text_names() {
         sent: true,
         mid_turn,
         pictures: ids.iter().map(|n| picture_id(n)).collect(),
+        mail: None,
     };
     assert_eq!(
         transcript_items(&content.join("\n")),
@@ -2791,6 +2795,7 @@ fn history_tells_merged_messages_with_pictures_apart() {
         sent: true,
         mid_turn,
         pictures: ids.iter().map(|n| picture_id(n)).collect(),
+        mail: None,
     };
     let (one, two) = (picture_line("01"), picture_line("02"));
     assert_eq!(
@@ -2812,4 +2817,106 @@ fn history_tells_merged_messages_with_pictures_apart() {
         items_of(json!([text("a\n".to_string()), text("b".to_string())])),
         [shown("a\n\nb", false, &[])]
     );
+}
+
+#[test]
+fn history_shows_mail() {
+    // PRD-57 R1 and R2 (Claude Code 2.1.358, 2026-12-26), de-identified: unread when a turn of
+    // only text ended, then read while a command ran.
+    let items = transcript_items(&fixture("mail.jsonl"));
+    let users = user_items(&items);
+    assert_eq!(users[0], (IDLE_MAIL.1, false, Some(IDLE_MAIL.0)));
+    assert!(users[1].0.starts_with("Without any tool"));
+    assert_eq!(
+        users[2..4],
+        [
+            (BUSY_MAIL.1, false, Some(BUSY_MAIL.0)),
+            (AFTER_BUSY_MAIL, true, None)
+        ]
+    );
+    assert!(users[4].0.starts_with("Run this one shell command"));
+    assert_eq!(
+        users[5..],
+        [
+            ("第三封信\n\n請在回答裡寫 CHERRY。", true, Some("修登入")),
+            ("Also include the word MELON.", true, None)
+        ]
+    );
+}
+
+#[test]
+fn history_splits_merged_messages_only_when_sure() {
+    let enqueue = |text: &str| {
+        json!({"type": "queue-operation", "operation": "enqueue", "content": text}).to_string()
+    };
+    let (mail, other) = (mail_prompt("one\ntwo"), mail_prompt("three"));
+    let shown = |queued: &[&str], text: &str, merged: usize| -> Vec<(String, bool, bool)> {
+        let row = json!({"type": "user", "message": {"role": "user", "content": text},
+            "mergedSendUuids": vec!["x"; merged]});
+        let mut lines: Vec<String> = queued.iter().map(|text| enqueue(text)).collect();
+        lines.push(entry_below(1, None, &row));
+        user_items(&transcript_items(&lines.join("\n")))
+            .into_iter()
+            .map(|(text, mid_turn, from)| (text.to_string(), mid_turn, from.is_some()))
+            .collect()
+    };
+    let item = |text: &str, mid_turn, is_mail| (text.to_string(), mid_turn, is_mail);
+
+    // What is typed first, a mail in the middle, and one read earlier between them.
+    let text = format!("a\nb\n{mail}\nc\n{other}");
+    assert_eq!(
+        shown(
+            &["old", "a\nb", &mail, "read before", "c", &other],
+            &text,
+            3
+        ),
+        [
+            item("a\nb", false, false),
+            item("one\ntwo", true, true),
+            item("c", true, false),
+            item("three", true, true),
+        ]
+    );
+    // No record of what was sent, or not as many as it says: nothing is guessed.
+    let text = format!("{mail}\nc");
+    let joined = [item("one\ntwo\nc", false, true)];
+    assert_eq!(shown(&[], &text, 1), joined);
+    assert_eq!(shown(&[&mail, "c"], &text, 2), joined);
+    assert_eq!(shown(&[&mail, "c"], &text, 0), joined);
+    // Without a mail they stay one item.
+    assert_eq!(shown(&["a", "b"], "a\nb", 1), [item("a\nb", false, false)]);
+}
+
+#[test]
+fn history_tells_mail_in_blocks_apart() {
+    let mail = mail_prompt("Done?");
+    let text = |text: String| json!({"type": "text", "text": text});
+    let row = json!({"type": "user", "message": {"role": "user",
+        "content": [text("a\n".to_string()), text(format!("{mail}\n")), text("b".to_string())]}});
+    assert_eq!(
+        user_items(&transcript_items(&entry_below(1, None, &row))),
+        [
+            ("a", false, None),
+            ("Done?", true, Some("修登入")),
+            ("b", true, None)
+        ]
+    );
+}
+
+#[test]
+fn a_title_is_of_the_mails_own_text() {
+    let last = |text: &str| format!("{}\n", json!({"type": "last-prompt", "lastPrompt": text}));
+    let whole = mail_prompt("Done?\nsecond");
+    let title = |text: &str| title_of("", &last(text));
+    assert_eq!(title(&whole).as_deref(), Some("Done?"));
+    assert_eq!(
+        title(&whole.replace('\n', " ")).as_deref(),
+        Some("Done? second")
+    );
+    // Claude Code itself cuts it, and so does reading the first prompt. Empty, not `None`: a
+    // conversation without a title is not listed.
+    let recorded = fixture("mail.jsonl");
+    assert_eq!(title_of(&recorded, "").as_deref(), Some(""));
+    let cut = recorded.lines().find(|line| line.contains("last-prompt"));
+    assert_eq!(title_of("", cut.unwrap()).as_deref(), Some(""));
 }

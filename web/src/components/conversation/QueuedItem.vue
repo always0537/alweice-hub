@@ -11,15 +11,18 @@
 // that entry; `null` (a prompt, or a command the list does not have) shows the text as typed. The label and the noun are the core's English data, not
 // in `texts.ts` (ADR-21-1).
 import { computed } from 'vue'
-import type { CommandSpec } from '../../api'
+import type { CommandSpec, Mail } from '../../api'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
+import MailSource from './MailSource.vue'
 import SentPictures from './SentPictures.vue'
 
 const props = defineProps<{
   text: string
   /** The ids of the pictures sent with it (PRD-51). */
   pictures?: string[]
+  /** Only when another session sent it (PRD-57): shown on the other side, under its source. */
+  mail?: Mail
   spec: CommandSpec | null
   agentName: string
   deferred?: boolean
@@ -52,7 +55,12 @@ const cancelLabel = computed(() => (props.spec ? texts.cancelQueued(props.spec.n
 
 <template>
   <li data-item="queued" data-test="item" class="flex min-w-0 flex-col">
-    <div class="my-1 flex max-w-[80%] flex-col items-end gap-1 self-end part-narrow:max-w-[92%]">
+    <div
+      class="my-1 flex max-w-[80%] flex-col gap-1 part-narrow:max-w-[92%]"
+      :class="mail ? 'items-start self-start' : 'items-end self-end'"
+      :data-test="mail ? 'mail' : undefined"
+    >
+      <MailSource v-if="mail" :mail="mail" />
       <SentPictures v-if="pictures?.length" :ids="pictures" />
       <div v-if="shown !== '' || !pictures?.length" class="flex min-w-0 items-center gap-1.5">
         <!-- No whitespace around the text: pre-wrap would show it -->
@@ -92,7 +100,8 @@ const cancelLabel = computed(() => (props.spec ? texts.cancelQueued(props.spec.n
       </div>
       <p
         v-if="sendNowError"
-        class="max-w-full text-right text-[12px] break-words text-error"
+        class="max-w-full text-[12px] break-words text-error"
+        :class="{ 'text-right': !mail }"
         role="alert"
         data-test="send-now-error"
       >

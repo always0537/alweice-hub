@@ -10,7 +10,7 @@ use tempfile::TempDir;
 use super::{content, page, read};
 use crate::adapters::codex::Codex;
 use crate::adapters::codex::server::ShortLived;
-use crate::adapters::testing::picture_line;
+use crate::adapters::testing::{AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, picture_line, user_items};
 use crate::session::{AgentCtx, DriverError, Item, ToolDiff, ToolKind};
 use crate::{AgentEnv, AgentKind};
 
@@ -42,6 +42,7 @@ fn brief(item: &Item) -> String {
             sent: true,
             mid_turn,
             pictures,
+            mail: None,
         } => {
             let mid_turn = if *mid_turn { " mid-turn" } else { "" };
             let pictures = pictures.iter().map(|id| format!(" +{}", &id[..2]));
@@ -338,6 +339,7 @@ fn history_messages() {
         sent: true,
         mid_turn,
         pictures: Vec::new(),
+        mail: None,
     };
     assert_eq!(
         items,
@@ -562,5 +564,21 @@ fn history_shows_the_pictures_the_text_names() {
     assert_eq!(
         briefs_of(result_of(entries)),
         ["user: look +01 +02", "user mid-turn:  +02", "user:  +01"]
+    );
+}
+
+#[test]
+fn history_shows_mail() {
+    // PRD-57 R1 and R2 (Codex 0.180.0, 2026-12-26), de-identified.
+    let items = content_of(fixture("mail.json"));
+    let users = user_items(&items);
+    assert_eq!(users[0], (IDLE_MAIL.1, false, Some(IDLE_MAIL.0)));
+    assert!(users[1].0.starts_with("Run this one shell command"));
+    assert_eq!(
+        users[2..],
+        [
+            (BUSY_MAIL.1, true, Some(BUSY_MAIL.0)),
+            (AFTER_BUSY_MAIL, true, None)
+        ]
     );
 }
