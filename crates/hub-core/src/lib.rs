@@ -21,6 +21,7 @@ mod launches;
 mod lock;
 pub mod log;
 pub mod machines;
+mod messages;
 mod passkey;
 mod pictures;
 pub mod plugins;

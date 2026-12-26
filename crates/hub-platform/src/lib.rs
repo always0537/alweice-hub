@@ -559,6 +559,9 @@ pub trait Platform: Send + Sync {
     /// The effective user's name from the password database. Windows: unsupported.
     fn current_user_name(&self) -> io::Result<String>;
 
+    /// The name this computer goes by on its network, without a domain.
+    fn computer_name(&self) -> io::Result<String>;
+
     // --- The user's PATH, for terminals opened from now on ---
 
     /// Adds `bin` to the user's PATH; `Ok(true)` when something was added now, `Ok(false)` when
@@ -791,6 +794,10 @@ impl Platform for NativePlatform {
 
     fn current_user_name(&self) -> io::Result<String> {
         manage::current_user_name()
+    }
+
+    fn computer_name(&self) -> io::Result<String> {
+        manage::computer_name()
     }
 
     fn user_path_add(&self, bin: &Path, data_dir: &Path, names: &OsNames) -> io::Result<bool> {

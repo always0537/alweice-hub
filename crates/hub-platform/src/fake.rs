@@ -66,6 +66,7 @@ pub struct FakeState {
     /// sets it).
     pub linger_without_bus: Option<bool>,
     pub user: String,
+    pub computer: String,
     /// The folders `user_path_add` put on PATH.
     pub user_path: Vec<PathBuf>,
     /// What `can_delete_running_exe` says (true, like Linux, unless a test sets it).
@@ -96,6 +97,7 @@ impl Default for FakeState {
             linger: BTreeSet::new(),
             linger_without_bus: None,
             user: "tester".to_string(),
+            computer: "TEST-PC".to_string(),
             user_path: Vec::new(),
             can_delete_running_exe: true,
             cleanup_copies_removed: 0,
@@ -362,6 +364,10 @@ impl Platform for FakePlatform {
 
     fn current_user_name(&self) -> io::Result<String> {
         Ok(self.state().user.clone())
+    }
+
+    fn computer_name(&self) -> io::Result<String> {
+        Ok(self.state().computer.clone())
     }
 
     fn user_path_add(&self, bin: &Path, _data_dir: &Path, _names: &OsNames) -> io::Result<bool> {

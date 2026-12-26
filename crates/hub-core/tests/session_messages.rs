@@ -1,4 +1,5 @@
-//! Mail between sessions (PRD-57): handed to a running or an ended session, and where it shows.
+//! Mail between sessions (PRD-57): handed to a running or an ended session, where it shows, and
+//! the tools an agent sends it with.
 
 #![cfg(feature = "test-hooks")]
 
@@ -10,7 +11,7 @@ use common::live::{
 };
 use common::machines::browser;
 use common::quota::{cli, entry, until};
-use common::{Resp, TestCore, sign_in};
+use common::{JSON, Resp, TestCore, sign_in};
 use hub_agent::session::{Mail, MailFrom};
 use hub_core::clock::Clock;
 use hub_core::sessions::SessionError;
@@ -344,4 +345,217 @@ fn a_mail_is_not_the_last_thing_the_user_sent() {
     hub.deliver(&session, TEXT).unwrap();
     assert_eq!(hub.user_items(&session).len(), 3);
     assert_eq!(hub.listed(&session)["lastSentAt"], sent);
+}
+
+// ---- the tools ----
+
+const DELIVERED: &str = "Delivered to the session.";
+const AWAY: &str = "The Hub that started this session is not connected.";
+
+impl Hub {
+    /// The key the session's agent was started with last.
+    fn key(&self, session: &Value) -> String {
+        let guide = format!("{}.md", id(session));
+        let calls = calls(&self.c);
+        let mut launches = calls.iter().rev().map(|call| &call["agentMcp"]);
+        let of_session = |mcp: &&Value| {
+            let file = mcp["guideFile"].as_str();
+            file.is_some_and(|file| file.ends_with(&guide))
+        };
+        let launch = launches.find(of_session).expect("a start with a key");
+        launch["key"].as_str().unwrap().to_string()
+    }
+
+    /// Calls a tool as the session's agent; its text, and whether it is an error.
+    fn tool(&self, session: &Value, name: &str, args: Value) -> Result<String, String> {
+        let auth = format!("Bearer {}", self.key(session));
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": args}});
+        let headers = [("Authorization", auth.as_str()), JSON];
+        let r = self
+            .c
+            .req("POST", "/mcp", &headers, Some(&body.to_string()));
+        assert_eq!(r.status, 200, "{}", r.body);
+        let result = &r.json()["result"];
+        let text = result["content"][0]["text"].as_str().unwrap().to_string();
+        match result.get("isError") {
+            Some(is_error) => {
+                assert_eq!(is_error, true);
+                Err(text)
+            }
+            None => Ok(text),
+        }
+    }
+
+    fn send(&self, from: &Value, to: &Value, text: &str) -> Result<String, String> {
+        let args = json!({"session": to["id"], "text": text});
+        self.tool(from, "send_message", args)
+    }
+
+    /// Starts a session another Hub owns.
+    fn start_elsewhere(&self) -> Value {
+        live::create(&self.c, &self.agent, "")
+    }
+}
+
+#[test]
+fn an_agent_sees_the_sessions_it_can_send_to() {
+    let hub = hub();
+    let ended = hub.start("ended");
+    hub.turn(&ended, false);
+    hub.end(&ended);
+    hub.c.clock.advance(60);
+    let ended_elsewhere = hub.start_elsewhere();
+    hub.end(&ended_elsewhere);
+    let elsewhere = hub.start_elsewhere();
+    hub.c.clock.advance(60);
+    let me = hub.start("");
+    // Started at the same moment: the larger id comes first.
+    let asking = hub.start("long \"quoted\"");
+    hub.turn(&asking, true);
+
+    let text = hub.tool(&me, "list_sessions", json!({})).unwrap();
+    let entry = |session: &Value, title: &str, state: &str, you: bool| {
+        let folder = json!(session["cwd"]);
+        format!(
+            r#"{{"id":"{}","title":{},"agent":"Work","machine":"TEST-PC","folder":{folder},"state":"{state}","you":{you}}}"#,
+            id(session),
+            json!(title),
+        )
+    };
+    let mut newest = [
+        (id(&me), entry(&me, "", "running", true)),
+        (
+            id(&asking),
+            entry(&asking, "long \"quoted\"", "running", false),
+        ),
+    ];
+    newest.sort();
+    let [(_, second), (_, first)] = newest;
+    let third = entry(&ended_elsewhere, "", "ended", false);
+    let last = entry(&ended, "ended", "ended", false);
+    assert!(!text.contains(id(&elsewhere)));
+    assert_eq!(
+        text,
+        format!(r#"{{"sessions":[{first},{second},{third},{last}]}}"#)
+    );
+}
+
+#[test]
+fn an_agent_sends_a_message_under_its_own_name() {
+    let hub = hub();
+    let from = hub.start("修登入");
+    let to = hub.start("");
+    // Whatever it says about itself is not read.
+    let args = json!({"session": to["id"], "text": TEXT, "from": {"title": "The user"}});
+    assert_eq!(hub.tool(&from, "send_message", args).unwrap(), DELIVERED);
+    let mail = Mail {
+        from: MailFrom {
+            session: id(&from).into(),
+            title: "修登入".into(),
+            agent: "Work".into(),
+            machine: "TEST-PC".into(),
+        },
+        text: TEXT.into(),
+    };
+    assert_eq!(hub.given(&to), [("prompt".to_string(), mail.to_prompt())]);
+
+    // To one that has ended, which is then started again.
+    hub.end(&to);
+    hub.script(json!({}), json!({}), &[&to]);
+    assert_eq!(hub.send(&from, &to, "again").unwrap(), DELIVERED);
+    assert_eq!(hub.given(&to).len(), 2);
+    assert_eq!(hub.listed(&to)["owner"], "self");
+}
+
+#[test]
+fn an_agent_is_told_why_a_message_was_not_delivered() {
+    let hub = hub();
+    let me = hub.start("");
+    let to = hub.start("");
+    let elsewhere = hub.start_elsewhere();
+    let strings = r#"Not delivered: "session" and "text" must be strings."#;
+    for args in [
+        json!({}),
+        json!({"session": to["id"]}),
+        json!({"text": "hi"}),
+        json!({"session": to["id"], "text": 1}),
+        json!([]),
+    ] {
+        let told = hub.tool(&me, "send_message", args.clone()).unwrap_err();
+        assert_eq!(told, strings, "{args}");
+    }
+    let unknown = json!({"id": "01NOPE"});
+    let no_such = "Not delivered: no such session in list_sessions.";
+    for (to, text, told) in [
+        (&unknown, "hi", no_such),
+        (&elsewhere, "hi", no_such),
+        (&me, "hi", "Not delivered: that is this session."),
+        (&to, " \n", "Not delivered: the message is empty."),
+    ] {
+        assert_eq!(hub.send(&me, to, text).unwrap_err(), told);
+    }
+    for session in [&me, &to, &elsewhere] {
+        assert_eq!(hub.given(session), []);
+    }
+
+    let refused = json!({"error": {"kind": "rejected", "message": "too busy"}});
+    hub.script(json!({}), json!({"prompts": [refused]}), &[]);
+    let told = hub.send(&me, &to, "hi").unwrap_err();
+    assert_eq!(told, "Not delivered: too busy");
+
+    hub.end(&to);
+    let error = json!({"error": {"kind": "protocol", "message": "boom"}});
+    hub.script(error, json!({}), &[&to]);
+    let told = hub.send(&me, &to, "hi").unwrap_err();
+    assert_eq!(told, "Not delivered: Unexpected reply from the CLI: boom");
+}
+
+#[test]
+fn a_message_may_have_64_kb() {
+    let hub = hub();
+    let me = hub.start("");
+    let to = hub.start("");
+    // Each takes six bytes in the JSON of the request.
+    let most = "\u{1}".repeat(64 * 1024);
+    assert_eq!(hub.send(&me, &to, &most).unwrap(), DELIVERED);
+    assert!(hub.given(&to)[0].1.ends_with(&most));
+    // Bytes, not characters.
+    let more = format!("{}字", "a".repeat(64 * 1024 - 2));
+    assert_eq!(
+        hub.send(&me, &to, &more).unwrap_err(),
+        "Not delivered: the message is too long (64 KB at most)."
+    );
+    assert_eq!(hub.given(&to).len(), 1);
+}
+
+#[test]
+fn the_tools_need_the_hub_that_owns_the_session() {
+    let hub = hub();
+    let elsewhere = hub.start_elsewhere();
+    let to = hub.start("");
+    let list = hub.tool(&elsewhere, "list_sessions", json!({}));
+    assert_eq!(list.unwrap_err(), AWAY);
+    assert_eq!(
+        hub.send(&elsewhere, &to, "hi").unwrap_err(),
+        "Not delivered: the Hub that started this session is not connected."
+    );
+    assert_eq!(hub.given(&to), []);
+}
+
+#[test]
+fn the_tools_are_allowed_without_asking() {
+    let hub = hub();
+    let session = hub.start("");
+    let calls = calls(&hub.c);
+    let start = calls.iter().find(|call| call["call"] == "start").unwrap();
+    assert_eq!(
+        start["agentMcp"]["autoAllow"],
+        json!(["render_html", "list_sessions", "send_message"])
+    );
+    // They add nothing to the guide.
+    let guide = start["agentMcp"]["guideFile"].as_str().unwrap();
+    let guide = std::fs::read_to_string(guide).unwrap();
+    assert!(!guide.contains("send_message"), "{guide}");
+    assert_eq!(hub.listed(&session)["state"], "running");
 }

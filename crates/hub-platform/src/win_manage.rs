@@ -753,6 +753,24 @@ pub(crate) fn current_user_name() -> io::Result<String> {
     Err(unsupported())
 }
 
+pub(crate) fn computer_name() -> io::Result<String> {
+    use windows::Win32::System::SystemInformation::{
+        ComputerNamePhysicalDnsHostname, GetComputerNameExW,
+    };
+    // A DNS label is at most 63 characters.
+    let mut name = [0u16; 256];
+    let mut len = name.len() as u32;
+    // SAFETY: `len` is the length of `name`, which outlives the call.
+    unsafe {
+        GetComputerNameExW(
+            ComputerNamePhysicalDnsHostname,
+            Some(windows::core::PWSTR(name.as_mut_ptr())),
+            &mut len,
+        )
+    }?;
+    Ok(String::from_utf16_lossy(&name[..len as usize]))
+}
+
 /// For tests: what Task Manager writes when the user disables (or enables) the startup item.
 #[cfg(any(test, feature = "fake"))]
 pub(crate) fn set_startup_approved(name: &str, disabled: bool) -> io::Result<()> {

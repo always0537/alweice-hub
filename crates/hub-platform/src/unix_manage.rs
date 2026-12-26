@@ -354,6 +354,20 @@ pub(crate) fn current_user_name() -> io::Result<String> {
     }
 }
 
+pub(crate) fn computer_name() -> io::Result<String> {
+    // The kernel's limit is 64 bytes; the last one stays 0, as a cut name may not end with one.
+    let mut name = [0u8; 256];
+    // SAFETY: the length passed is within `name`, which outlives the call.
+    let rc = unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len() - 1) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let whole = CStr::from_bytes_until_nul(&name).map_err(io::Error::other)?;
+    let whole = whole.to_string_lossy();
+    let short = whole.split('.').next().unwrap_or_default();
+    Ok(short.to_string())
+}
+
 /// No job objects here: a process started with `setsid` outlives the session.
 pub(crate) fn bound_to_session() -> bool {
     false

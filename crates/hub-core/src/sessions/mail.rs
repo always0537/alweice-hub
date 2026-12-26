@@ -3,13 +3,46 @@
 use hub_agent::session::Mail;
 
 use super::live::WhilePaused;
+use super::owner::OWN;
 use super::{Caller, Launch, SessionError, Sessions, db};
 
 /// What became of a mail, and the launch the caller got when an ended session was started for it,
 /// also when the mail then did not reach the agent.
 pub(crate) type Delivered = (Result<(), SessionError>, Option<Launch>);
 
+/// A session of this machine that a session of this Hub's own can send a mail to.
+#[derive(Debug, Clone)]
+pub(crate) struct Reachable {
+    pub id: String,
+    pub title: String,
+    pub agent_name: String,
+    pub cwd: String,
+    pub running: bool,
+}
+
 impl Sessions {
+    /// This Hub's own running sessions and every ended one, newest change first (the same time:
+    /// newest id first).
+    pub(crate) async fn reachable(&self) -> Result<Vec<Reachable>, SessionError> {
+        let rows = self.with_db(|conn| db::list(conn)).await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let owner = self.owner_label(&row.id);
+                if owner.as_deref().is_some_and(|owner| owner != OWN) {
+                    return None;
+                }
+                Some(Reachable {
+                    running: owner.is_some(),
+                    id: row.id,
+                    title: row.title,
+                    agent_name: row.agent_name,
+                    cwd: row.cwd,
+                })
+            })
+            .collect())
+    }
+
     /// Hands `mail` to the agent of session `id`, starting it first when it has ended: the
     /// session is this Hub's own then. `Ok` means the agent was given it, not that it read it.
     /// The mail is kept nowhere: after an error it is gone.

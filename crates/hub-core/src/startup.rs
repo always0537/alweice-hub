@@ -282,6 +282,10 @@ pub async fn start(
     })?;
 
     let log = Log::new(&dir);
+    let computer_name = platform.computer_name().unwrap_or_else(|e| {
+        log.error(&format!("Couldn't read this computer's name: {e}"));
+        "unknown".to_string()
+    });
     let server = server::serve(
         listener,
         conn,
@@ -298,6 +302,7 @@ pub async fn start(
             // fails that one step.
             askpass_exe: std::env::current_exe().unwrap_or_default(),
             updater: opts.updater,
+            computer_name,
         },
     )
     .await
