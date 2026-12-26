@@ -81,6 +81,22 @@ pub(super) fn add_move(c: &Connection, new: &Pending) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// [`add`] for a plugin that is new in the store: what is left there of an earlier one of its name
+/// does not count, but for a move, whose backup can be the only copy the user has.
+pub(super) fn add_new(c: &Connection, new: &Pending) -> rusqlite::Result<()> {
+    forget_new(c, &new.agent, &new.plugin)?;
+    add(c, new)
+}
+
+/// Takes back [`add_new`].
+pub(super) fn forget_new(c: &Connection, agent: &str, plugin: &str) -> rusqlite::Result<()> {
+    c.execute(
+        "DELETE FROM plugin_pending WHERE agent_id = ?1 AND plugin = ?2 AND own IS NULL",
+        [agent, plugin],
+    )?;
+    Ok(())
+}
+
 /// Whether there is one.
 pub(super) fn set_on(
     c: &Connection,

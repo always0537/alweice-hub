@@ -254,8 +254,8 @@ async fn settle(
 }
 
 /// `POST /api/plugins/move` with `{"marketplace":"…","plugin":"jira","agents":["01H…"]}`: a job
-/// that puts the Hub's plugin in the place of the user's own in those agents. Asks every agent
-/// first, which runs their CLIs.
+/// that puts the Hub's plugin in the place of the user's own in those agents, and installs one
+/// that is new in the Hub in the others too. Asks every agent first, which runs their CLIs.
 async fn move_to_hub(
     State(state): State<Arc<AppState>>,
     auth: Option<Extension<Auth>>,

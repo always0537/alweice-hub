@@ -21,7 +21,7 @@ use super::folder::same_name;
 use super::inspect::{self, inspect};
 use super::market::{Entry, Source, read_marketplace};
 use super::marketplaces::{self, Row, why_not_read};
-use super::own_copies::{MoveView, Target, leaving, look_for_saved_data, own_views};
+use super::own_copies::{MoveView, Target, leaving, look_for_saved_data, others, own_views};
 use super::package::{self, Installed};
 use super::pending::{self, Pending};
 use super::service::{Inner, Plugins, Progress};
@@ -663,10 +663,13 @@ fn view(offered: Offered, known: &Known) -> PluginView {
             mcp,
         };
         let agents = own_views(known.agents, &target);
+        let others = others(known.agents, &target).filter(|_| own.is_none());
+        let others = others.map(|agent| agent.view.id.clone()).collect();
         (!agents.is_empty()).then(|| MoveView {
             version: version.clone(),
             unchecked,
             agents,
+            others,
         })
     });
     PluginView {
