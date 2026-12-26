@@ -14,7 +14,9 @@ mod common;
 use std::time::Duration;
 
 use common::live::{self, add_agent, ev, request, send, wait_until};
-use common::push::{PushService, done_session, kind_and_session, listed_title, session, turned_on};
+use common::push::{
+    PushService, done_session, kind_and_session, listed_title, page_session, session, turned_on,
+};
 use common::quota::{
     IDLE, QUIET, browser, cli, close, first_session, idle_lines, quota, quota_core, quota_lines,
     until, wait_lines, write_quotas,
@@ -76,13 +78,24 @@ fn title(c: &TestCore, id: &str) -> Value {
     if title.is_null() { json!("") } else { title }
 }
 
-/// Checks that `notice` is the `session.notice` of `kind` about `id`.
+/// The `owner` `GET /api/sessions` gives for session `id`.
+fn owner(c: &TestCore, id: &str) -> Value {
+    live::list(c)
+        .into_iter()
+        .find(|s| s["id"] == id)
+        .unwrap_or_else(|| panic!("{id} is not listed"))["owner"]
+        .clone()
+}
+
+/// Checks that `notice` is the `session.notice` of `kind` about `id`, which still has the owner
+/// it had then.
 fn assert_notice(c: &TestCore, notice: &Value, kind: &str, id: &str) {
     assert!(notice["seq"].as_u64().unwrap() > 0, "{notice}");
     assert_eq!(
         notice,
         &json!({"machine": "local", "seq": notice["seq"], "type": "session.notice",
-                "session": id, "data": {"kind": kind, "title": title(c, id)}})
+                "session": id,
+                "data": {"kind": kind, "title": title(c, id), "owner": owner(c, id)}})
     );
 }
 
@@ -104,6 +117,41 @@ fn each_notice_is_an_event() {
     let error = ev("turn_ended", json!({"reason": "error", "message": "boom"}));
     let failed = session(&c, &agent, json!([error]));
     assert_notice(&c, &next_notice(&mut socket), "failed", &failed);
+}
+
+#[test]
+fn a_notice_says_whose_the_session_was_then() {
+    let c = live::core();
+    let cookie = sign_in(&c);
+    let agent = add_agent(&c, None, "Work");
+    let mut socket = cli(&c);
+    let error = ev("turn_ended", json!({"reason": "error", "message": "boom"}));
+
+    let id = page_session(&c, &cookie, &agent, json!([error]));
+    let own = next_notice(&mut socket);
+    assert_notice(&c, &own, "failed", &id);
+    assert_eq!(own["data"]["owner"], "self");
+
+    // Another Hub takes it over, and it fails again.
+    let r = send(
+        &c,
+        "POST",
+        &format!("/api/sessions/{id}/take-over"),
+        Some("{}"),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    let taken = r.json()["owner"].clone();
+    assert_ne!(taken, "self");
+    let r = send(
+        &c,
+        "POST",
+        &format!("/api/sessions/{id}/prompts"),
+        Some(r#"{"text":"again"}"#),
+    );
+    assert_eq!(r.status, 202, "{}", r.body);
+    let others = next_notice(&mut socket);
+    assert_notice(&c, &others, "failed", &id);
+    assert_eq!(others["data"]["owner"], taken);
 }
 
 #[test]

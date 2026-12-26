@@ -41,6 +41,9 @@ impl NoticeKind {
 pub(crate) struct Notice {
     pub session: String,
     pub kind: NoticeKind,
+    /// `SessionView::owner` as it was then: by the time the notice is read another Hub may have
+    /// taken the session over, or it has ended.
+    pub owner: Option<String>,
 }
 
 impl Sessions {
@@ -59,6 +62,7 @@ impl Sessions {
             let _ = notices.send(Notice {
                 session: id.to_string(),
                 kind,
+                owner: self.owner_label(id),
             });
         }
     }

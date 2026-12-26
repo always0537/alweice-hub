@@ -235,7 +235,11 @@ async fn run(
                 String::new()
             }
         };
-        let data = json!({ "kind": notice.kind.as_str(), "title": title });
+        let data = json!({
+            "kind": notice.kind.as_str(),
+            "title": title,
+            "owner": notice.owner,
+        });
         let publish = || {
             live.publish("session.notice", Some(&notice.session), data);
         };

@@ -54,6 +54,7 @@ fn ready(session: &str) -> Ready {
         notice: Notice {
             session: session.to_string(),
             kind: NoticeKind::Done,
+            owner: Some("self".to_string()),
         },
         title: format!("Title of {session}"),
     }
