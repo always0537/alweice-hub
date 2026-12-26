@@ -236,7 +236,12 @@ export async function addExisting(page: Page, title: string, folder = work) {
  */
 export async function startConversation(page: Page, folder: string, text: string) {
   const dialog = await openNewConversation(page)
-  await dialog.getByLabel('Working folder').fill(folder)
+  const field = dialog.getByLabel('Working folder')
+  // The folder used last can come in the middle of a fill, which then types after it.
+  await expect(async () => {
+    await field.fill(folder)
+    await expect(field).toHaveValue(folder, { timeout: 500 })
+  }).toPass({ timeout: 5000 })
   await dialog.getByTestId('start-conversation').click()
   await expect(dialog).toBeHidden()
   await page.getByTestId('chat-input').fill(text)
