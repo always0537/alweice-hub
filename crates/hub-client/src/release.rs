@@ -523,18 +523,7 @@ pub fn download_verified_from(
         }
         other => other,
     })?;
-    let sums_path = dir.join(SUMS_FILE);
-    let sig_path = dir.join(SIG_FILE);
-    let sums_bytes = fs::read(&sums_path).map_err(io_error(&sums_path))?;
-    let sig_bytes = fs::read(&sig_path).map_err(io_error(&sig_path))?;
-    let sig_text = String::from_utf8(sig_bytes)
-        .map_err(|_| ReleaseError::Signature(SignatureError::Malformed))?;
-    verify_sums_signature_with(key, version, &sums_bytes, &sig_text)
-        .map_err(ReleaseError::Signature)?;
-
-    let sums_text =
-        String::from_utf8(sums_bytes).map_err(|_| ReleaseError::Sums("not UTF-8".to_string()))?;
-    let sums = parse_sha256sums(&sums_text)?;
+    let sums = verified_sums(dir, key, version)?;
     for name in required {
         get(name)?;
         verify(&dir.join(name), name, &sums)?;
@@ -547,6 +536,52 @@ pub fn download_verified_from(
         }
     }
     Ok(())
+}
+
+/// The `SHA256SUMS` in `dir`, once its signature there verifies with `key` for `version`.
+fn verified_sums(
+    dir: &Path,
+    key: Option<[u8; 32]>,
+    version: &Version,
+) -> Result<Sha256Sums, ReleaseError> {
+    let sums_path = dir.join(SUMS_FILE);
+    let sig_path = dir.join(SIG_FILE);
+    let sums_bytes = fs::read(&sums_path).map_err(io_error(&sums_path))?;
+    let sig_bytes = fs::read(&sig_path).map_err(io_error(&sig_path))?;
+    let sig_text = String::from_utf8(sig_bytes)
+        .map_err(|_| ReleaseError::Signature(SignatureError::Malformed))?;
+    verify_sums_signature_with(key, version, &sums_bytes, &sig_text)
+        .map_err(ReleaseError::Signature)?;
+
+    let sums_text =
+        String::from_utf8(sums_bytes).map_err(|_| ReleaseError::Sums("not UTF-8".to_string()))?;
+    parse_sha256sums(&sums_text)
+}
+
+/// The signed `SHA256SUMS` of `version`, from `cache` (a folder per version, made when missing)
+/// or, the first time, the Release. The signature is checked every time, so a changed copy in
+/// `cache` is downloaded again.
+pub fn release_sums_from(
+    base: &str,
+    key: Option<[u8; 32]>,
+    version: &Version,
+    cache: &Path,
+) -> Result<Sha256Sums, ReleaseError> {
+    let dir = cache.join(version.to_string());
+    if let Ok(sums) = verified_sums(&dir, key, version) {
+        return Ok(sums);
+    }
+    fs::create_dir_all(&dir).map_err(io_error(&dir))?;
+    download_verified_from(base, key, version, &[], &[], &dir)?;
+    verified_sums(&dir, key, version)
+}
+
+/// The SHA-256 of every `alweice-hub` executable in `sums`.
+pub fn executable_hashes(sums: &Sha256Sums) -> Vec<String> {
+    sums.iter()
+        .filter(|(name, _)| name.starts_with("alweice-hub-"))
+        .map(|(_, hash)| hash.clone())
+        .collect()
 }
 
 /// What an archive entry is allowed to be.

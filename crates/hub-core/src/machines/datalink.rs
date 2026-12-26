@@ -351,6 +351,7 @@ impl TransferClient {
                 publish: Arc::new(|_: &str, _: Value| {}),
                 start_wait: std::time::Duration::from_secs(1),
                 data_links: false,
+                releases: None,
             },
         );
         let id: MachineId = "m1".to_string();
@@ -363,6 +364,7 @@ impl TransferClient {
             dedupe_key: "hub-m1".into(),
             os: "linux".into(),
             created_at: 0,
+            trusted_build: None,
         });
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let host = base.trim_start_matches("http://").to_string();

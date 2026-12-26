@@ -7,7 +7,7 @@ use std::process::Command;
 
 use hub_client::release::{
     ReleaseError, SIG_FILE, SUMS_FILE, SignatureError, TEST_RELEASE_BASE_ENV, download_verified,
-    download_verified_from,
+    download_verified_from, executable_hashes, release_sums_from,
 };
 use hub_client::testing::fake_release::FakeRelease;
 use hub_client::testing::signer::TestSigner;
@@ -315,4 +315,30 @@ fn download_verified_uses_the_build_switches() {
         "{stdout}"
     );
     assert_eq!(fs::read(dir.path().join("a.bin")).unwrap(), FILES[0].1);
+}
+
+#[test]
+fn a_releases_sums_are_downloaded_once_and_their_signature_checked_every_time() {
+    let signer = TestSigner::from_seed([1; 32]);
+    let files: &[(&str, &[u8])] = &[("alweice-hub-x", b"exe"), ("alweice-web.tar.gz", b"web")];
+    let server = release(&signer, files);
+    let cache = tempfile::tempdir().unwrap();
+    let ask = |key| release_sums_from(&server.base(), key, &v(VERSION), cache.path());
+
+    let sums = ask(key(1)).unwrap();
+    assert_eq!(executable_hashes(&sums), [sha256_hex(b"exe")]);
+    assert_eq!(ask(key(1)).unwrap(), sums);
+    let once = paths(&[SUMS_FILE, SIG_FILE]);
+    assert_eq!(server.requests(), once);
+
+    // A copy that was changed is not believed.
+    let copy = cache.path().join(VERSION).join(SUMS_FILE);
+    fs::write(&copy, sums_for(&[("alweice-hub-x", b"evil")])).unwrap();
+    assert_eq!(ask(key(1)).unwrap(), sums);
+    assert_eq!(server.requests(), [once.clone(), once].concat());
+
+    assert!(matches!(
+        ask(key(2)).unwrap_err(),
+        ReleaseError::Signature(SignatureError::Mismatch)
+    ));
 }

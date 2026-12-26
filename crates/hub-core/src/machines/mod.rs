@@ -22,6 +22,12 @@
 //! while its hub updates too (`update`): the remote core is away then, but the forward is not,
 //! so requests that get no answer are only tried again.
 //!
+//! Before a machine is connected, and after its remote core restarted, the program that runs
+//! there is compared with the official release it says it is (PRD-59). Another one is not
+//! connected to until the user chooses that very program (`trust_build`). An account that can
+//! replace the hub can also make this look right: it catches a damaged or wrong program, not
+//! everyone who has the account.
+//!
 //! `machine.*` events are this core's own: they go out on the local bus with the local `seq`
 //! (envelope `machine` is `"local"`), and `data.id` names the machine.
 
@@ -32,7 +38,7 @@ use std::time::Duration;
 use hub_ssh::{Pinned, Secret, Ssh, SshError, parse_target};
 use rusqlite::params;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -58,7 +64,7 @@ pub(crate) use remote::{Forward, HttpClient, Remote, SshRemote, http_client};
 pub use update::UpdateRefused;
 pub(crate) use update::update_data;
 
-use crate::self_update::UpdateResult;
+use crate::self_update::{Release, UpdateResult, Updater};
 
 #[cfg(test)]
 mod tests;
@@ -71,6 +77,8 @@ const POLL_EVERY: Duration = Duration::from_millis(500);
 const POLL_TIMEOUT: Duration = Duration::from_secs(2);
 /// `GET /api/hub` once the remote core answers.
 const HUB_TIMEOUT: Duration = Duration::from_secs(10);
+/// Getting the checksums of an official release, once per version.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub type MachineId = String;
 
@@ -95,6 +103,8 @@ pub enum Reason {
     StartFailed,
     SshMissing,
     Disconnected,
+    /// The program that runs there is not the official release it says it is (PRD-59).
+    Unofficial,
 }
 
 /// A row of `machines`.
@@ -109,6 +119,8 @@ pub struct MachineRow {
     /// `linux` or `windows`.
     pub os: String,
     pub created_at: i64,
+    /// The build ([`MachineView::held_build`]) the user chose to connect to.
+    pub trusted_build: Option<String>,
 }
 
 /// A machine as the API shows it. Never holds the remote token.
@@ -131,6 +143,9 @@ pub struct MachineView {
     /// What the remote core's `GET /api/hub` lists under `features`, as last known; empty before
     /// the first connection and from a core too old to list any.
     pub features: Vec<String>,
+    /// Only while offline as `unofficial`: the SHA-256 of the program found there, or `unknown`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_build: Option<String>,
 }
 
 /// Where requests for a machine go.
@@ -170,6 +185,12 @@ pub(crate) type Publish = Arc<dyn Fn(&str, Value) + Send + Sync>;
 pub(crate) enum OpenError {
     /// `detail` is for the log.
     Offline { reason: Reason, detail: String },
+    /// The program that runs there is not official, nor the one the user chose.
+    Unofficial {
+        build: String,
+        hub_id: Option<String>,
+        detail: String,
+    },
     /// The machine was disconnected or removed meanwhile; the forward is closed.
     Abandoned,
 }
@@ -308,6 +329,7 @@ struct Entry {
     /// `attach` takes a new one, and an attempt whose number is no longer here gives up.
     generation: u64,
     link: Option<Link>,
+    held_build: Option<String>,
     /// The remote hub's update (PRD-35): `Running` from `update` until its result, which then
     /// stays until the next `update`. Losing the connection while it runs forgets it.
     update: Option<UpdateResult>,
@@ -334,6 +356,7 @@ impl Entry {
             features: Vec::new(),
             generation: 0,
             link: None,
+            held_build: None,
             update: None,
             update_lost: false,
             rereads: 0,
@@ -362,12 +385,14 @@ impl Entry {
             remote_version: self.remote_version.clone(),
             remote_api: self.remote_api,
             features: self.features.clone(),
+            held_build: self.held_build.clone(),
         }
     }
 
     fn go_offline(&mut self, reason: Reason) -> Option<Link> {
         self.state = MachineState::Offline;
         self.reason = Some(reason);
+        self.held_build = None;
         self.warnings.clear();
         self.forget_running_update();
         self.link.take()
@@ -440,6 +465,7 @@ struct Inner {
     publish: Publish,
     start_wait: Duration,
     data_links: bool,
+    releases: Option<Arc<dyn Updater>>,
     /// Per machine, fired once its attempt of [`Machines::connect_all`] is over.
     first_tries: Mutex<HashMap<MachineId, CancellationToken>>,
 }
@@ -555,13 +581,16 @@ pub(crate) struct Setup {
     /// Whether connecting opens a data link too (ADR-39-1). The unit tests that answer every
     /// call to the remote in turn leave it out.
     pub data_links: bool,
+    /// Asked for the official release of a remote hub's version; `None` checks nothing.
+    pub releases: Option<Arc<dyn Updater>>,
 }
 
 /// Every row of `machines`.
 pub(crate) async fn load(db: &Db) -> Result<Vec<MachineRow>, String> {
     db.call(|conn| {
         let mut stmt = conn.prepare(
-            "SELECT id, name, target, host_key_alias, remote_hub_id, dedupe_key, os, created_at
+            "SELECT id, name, target, host_key_alias, remote_hub_id, dedupe_key, os, created_at,
+                    trusted_build
              FROM machines",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -574,6 +603,7 @@ pub(crate) async fn load(db: &Db) -> Result<Vec<MachineRow>, String> {
                 dedupe_key: r.get(5)?,
                 os: r.get(6)?,
                 created_at: r.get(7)?,
+                trusted_build: r.get(8)?,
             })
         })?;
         rows.collect()
@@ -601,6 +631,7 @@ impl Machines {
                 publish: setup.publish,
                 start_wait: setup.start_wait,
                 data_links: setup.data_links,
+                releases: setup.releases,
                 first_tries: Mutex::default(),
             }),
         }
@@ -711,6 +742,7 @@ impl Machines {
                 entry.generation = generation;
                 entry.state = MachineState::Connecting;
                 entry.reason = None;
+                entry.held_build = None;
                 entry.warnings.clear();
                 self.inner.emit(entry);
                 Some((entry.row.clone(), generation))
@@ -722,8 +754,12 @@ impl Machines {
     /// The attempt `generation` failed: the machine goes offline, unless another attempt
     /// took over.
     fn fail(&self, id: &MachineId, generation: u64, e: OpenError) {
-        let OpenError::Offline { reason, detail } = e else {
-            return;
+        let (reason, held, detail) = match e {
+            OpenError::Offline { reason, detail } => (reason, None, detail),
+            OpenError::Unofficial { build, detail, .. } => {
+                (Reason::Unofficial, Some(build), detail)
+            }
+            OpenError::Abandoned => return,
         };
         let mut table = self.inner.table();
         if let Some(entry) = table.entries.get_mut(id)
@@ -734,6 +770,7 @@ impl Machines {
                 entry.row.name
             ));
             drop(entry.go_offline(reason));
+            entry.held_build = held;
             self.inner.emit(entry);
         }
     }
@@ -744,7 +781,7 @@ impl Machines {
         let wanted_id = id.clone();
         let wanted = move || inner.is_current(&wanted_id, generation);
         let opened = match pinned_of(&row) {
-            Ok(p) => self.open_while(&p, &row.os, &row.name, &wanted).await,
+            Ok(p) => self.open_while(&p, &row, &wanted).await,
             Err(e) => Err(ssh_failed(e)),
         };
         match opened {
@@ -755,6 +792,15 @@ impl Machines {
 
     /// Takes the machine offline for `reason`, ending its forward (or the attempt to connect).
     pub async fn disconnect(&self, id: &MachineId, reason: Reason) {
+        self.take_offline(id, reason, None).await;
+    }
+
+    /// Takes the machine offline because `build` runs there, which is not official.
+    pub(crate) async fn hold(&self, id: &MachineId, build: String) {
+        self.take_offline(id, Reason::Unofficial, Some(build)).await;
+    }
+
+    async fn take_offline(&self, id: &MachineId, reason: Reason, held: Option<String>) {
         let link = {
             let mut table = self.inner.table();
             let generation = table.next_generation();
@@ -762,8 +808,11 @@ impl Machines {
                 return;
             };
             entry.generation = generation;
-            let changed = entry.state != MachineState::Offline || entry.reason != Some(reason);
+            let changed = entry.state != MachineState::Offline
+                || entry.reason != Some(reason)
+                || entry.held_build != held;
             let link = entry.go_offline(reason);
+            entry.held_build = held;
             if changed {
                 self.inner.emit(entry);
             }
@@ -952,6 +1001,14 @@ impl Machines {
         }
     }
 
+    /// Changes the build the user chose to connect to on the list; the database row is the
+    /// caller's.
+    pub(crate) fn set_trusted_build(&self, id: &MachineId, build: &str) {
+        if let Some(entry) = self.inner.table().entries.get_mut(id) {
+            entry.row.trusted_build = Some(build.to_string());
+        }
+    }
+
     /// Ends every forward and waits until they have (the core is stopping).
     pub async fn shutdown(&self) {
         let links: Vec<Link> = {
@@ -979,8 +1036,19 @@ impl Machines {
     /// The first half of the connection steps, for a machine not on the list yet (adding one):
     /// see [`Opened`].
     pub(crate) async fn open(&self, p: &Pinned, os: &str) -> Result<Opened, OpenError> {
-        // Not on the list yet, so it has no name.
-        self.open_while(p, os, &p.target.host, &|| true).await
+        // Not on the list yet: only what the steps read of a row.
+        let row = MachineRow {
+            id: String::new(),
+            name: p.target.host.clone(),
+            target: String::new(),
+            host_key_alias: p.alias.clone(),
+            remote_hub_id: None,
+            dedupe_key: String::new(),
+            os: os.to_string(),
+            created_at: 0,
+            trusted_build: None,
+        };
+        self.open_while(p, &row, &|| true).await
     }
 
     /// The second half: `opened` becomes the connection of machine `id` (on the list), which
@@ -990,15 +1058,14 @@ impl Machines {
     }
 
     /// The steps up to a connection. `wanted` is asked after each one; once it says no, the
-    /// forward is closed and the steps give up. `name` is for the log.
+    /// forward is closed and the steps give up.
     async fn open_while(
         &self,
         p: &Pinned,
-        os: &str,
-        name: &str,
+        row: &MachineRow,
         wanted: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<Opened, OpenError> {
-        let kind = RemoteKind::of(os);
+        let kind = RemoteKind::of(&row.os);
         let remote = &self.inner.remote;
         let first = remote.exec(p, &kind.status()).await.map_err(ssh_failed)?;
         still(wanted)?;
@@ -1019,7 +1086,7 @@ impl Machines {
             return Err(OpenError::Abandoned);
         }
         let local_port = forward.local_port();
-        let through = match self.through(p, kind, port, local_port, wanted).await {
+        let through = match self.through(p, row, port, local_port, wanted).await {
             Ok(through) => through,
             Err(e) => {
                 forward.close().await;
@@ -1029,7 +1096,7 @@ impl Machines {
         // Before the machine is connected, not after: whatever counts the logins of a
         // connection sees this one with it, and nothing logs in later by itself.
         let data = if self.inner.data_links {
-            self.open_data(p, kind, port, name).await
+            self.open_data(p, kind, port, &row.name).await
         } else {
             None
         };
@@ -1076,12 +1143,13 @@ impl Machines {
     async fn through(
         &self,
         p: &Pinned,
-        kind: RemoteKind,
+        row: &MachineRow,
         remote_port: u16,
         local_port: u16,
         wanted: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<Through, OpenError> {
         let remote = &self.inner.remote;
+        let kind = RemoteKind::of(&row.os);
         let host = format!("127.0.0.1:{remote_port}");
         // The local end answers as soon as ssh listens, whether the remote core runs or not.
         let deadline = tokio::time::Instant::now() + self.inner.start_wait;
@@ -1132,6 +1200,22 @@ impl Machines {
             Ok((code, _)) => return Err(start_failed(format!("GET /api/hub answered {code}"))),
             Err(e) => return Err(start_failed(format!("GET /api/hub: {e}"))),
         };
+        let checked = self
+            .check_build(p, kind, remote_port, &version, row.trusted_build.as_deref())
+            .await?;
+        still(wanted)?;
+        let unsure = match checked {
+            (rules::Build::Official, _) => None,
+            (rules::Build::Trusted, _) => Some("unofficial"),
+            (rules::Build::Unchecked, _) => Some("unchecked"),
+            (rules::Build::Unofficial, build) => {
+                return Err(OpenError::Unofficial {
+                    detail: format!("its program ({build}) is not the official {version}"),
+                    build,
+                    hub_id: status.hub_id,
+                });
+            }
+        };
         let user = if status.linger == Some(false) {
             let user = remote.login_user(&p.target).await.unwrap_or_default();
             still(wanted)?;
@@ -1139,14 +1223,53 @@ impl Machines {
         } else {
             String::new()
         };
+        let mut warnings = rules::warnings(status.linger, status.bound_to_session, &user);
+        warnings.extend(unsure.map(|kind| json!({ "kind": kind })));
         Ok(Through {
-            warnings: rules::warnings(status.linger, status.bound_to_session, &user),
+            warnings,
             status,
             token,
             api,
             version,
             features,
         })
+    }
+
+    /// The program that runs on the remote's `port`, and how it stands to the official release
+    /// `version`.
+    async fn check_build(
+        &self,
+        p: &Pinned,
+        kind: RemoteKind,
+        port: u16,
+        version: &str,
+        trusted: Option<&str>,
+    ) -> Result<(rules::Build, String), OpenError> {
+        let nothing = (rules::Build::Official, String::new());
+        let Some(releases) = self.inner.releases.clone() else {
+            return Ok(nothing);
+        };
+        let asked = version.to_string();
+        let asking = tokio::task::spawn_blocking(move || releases.release(&asked));
+        let release = match tokio::time::timeout(RELEASE_TIMEOUT, asking).await {
+            Ok(Ok(release)) => release,
+            Ok(Err(e)) => Release::Unavailable(e.to_string()),
+            Err(_) => Release::Unavailable("no answer in time".to_string()),
+        };
+        if release == Release::Off {
+            return Ok(nothing);
+        }
+        if let Release::NotReleased(why) | Release::Unavailable(why) = &release {
+            self.inner
+                .log
+                .info(&format!("No checksums of the official {version}: {why}"));
+        }
+        let build = match self.inner.remote.exec(p, &kind.running_build(port)).await {
+            Ok(out) => rules::build_of(&out.stdout),
+            Err(SshError::Remote { .. }) => rules::UNKNOWN_BUILD.to_string(),
+            Err(e) => return Err(ssh_failed(e)),
+        };
+        Ok((rules::judge(&build, &release, trusted), build))
     }
 
     async fn attach_as(&self, id: &MachineId, opened: Opened, generation: Option<u64>) {
@@ -1224,6 +1347,16 @@ impl Machines {
         let reread = match self.reread(&reach, &wanted).await {
             Ok(reread) => reread,
             Err(OpenError::Abandoned) => return,
+            Err(OpenError::Unofficial { build, detail, .. }) => {
+                self.inner.log.info(&format!(
+                    "Machine {} goes offline after its core restarted: {detail}",
+                    reach.row.name
+                ));
+                if self.inner.latest_reread(id, generation, ticket) {
+                    self.hold(id, build).await;
+                }
+                return;
+            }
             Err(OpenError::Offline { detail, .. }) => {
                 self.inner.log.info(&format!(
                     "Couldn't read machine {} again after its core restarted: {detail}",

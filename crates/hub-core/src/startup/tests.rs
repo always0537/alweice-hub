@@ -37,6 +37,10 @@ impl Updater for NoUpdate {
     }
 
     fn clear(&self) {}
+
+    fn release(&self, _: &str) -> crate::self_update::Release {
+        crate::self_update::Release::Off
+    }
 }
 
 fn record(pid: u32, port: u16, started_at: Option<u64>) -> CoreFile {
