@@ -16,7 +16,7 @@ use axum::http::StatusCode;
 use hub_agent::registry::{self, Record};
 use hub_agent::session::{
     AgentCtx, BackgroundItem, Choice, DriverError, ExistingSession, HubCommand, Item, MAX_PICTURES,
-    Request, SessionDriver, UNSUPPORTED, valid_session_id,
+    Mail, Request, SessionDriver, UNSUPPORTED, valid_session_id,
 };
 use hub_agent::{AgentEnv, AgentError, Status, adapters};
 use rusqlite::Connection;
@@ -34,6 +34,7 @@ mod actor;
 mod bus;
 mod db;
 mod live;
+mod mail;
 mod marks;
 mod notices;
 mod owner;
@@ -160,7 +161,8 @@ pub struct Resumable {
 /// it to end. JSON: `{"queueId":"p2","text":"…"}`; a command also names itself:
 /// `{"queueId":"p7","text":"/compact keep x","command":{"name":"compact"}}`; a deferred prompt
 /// says so: `{"queueId":"p2","text":"…","deferred":true}`; a prompt with pictures names them:
-/// `{"queueId":"p2","text":"…","pictures":["9f86….png"]}`.
+/// `{"queueId":"p2","text":"…","pictures":["9f86….png"]}`; one another session sent has its
+/// `mail`: `{"queueId":"p2","text":"…","mail":{"from":{…},"text":"…"}}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Queued {
@@ -170,6 +172,9 @@ pub struct Queued {
     /// The ids of its pictures; no `pictures` key when there are none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<String>,
+    /// The mail it is ([`Item::User`]'s `mail`); no `mail` key for what the user typed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mail: Option<Mail>,
     /// The Hub command it is; `None` for a prompt, which has no `command` key.
     #[serde(
         skip_serializing_if = "Option::is_none",

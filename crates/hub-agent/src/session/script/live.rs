@@ -10,7 +10,7 @@ use tokio::time::Instant;
 
 use super::{
     LiveScript, OnInterrupt, OptionalReply, ReadAt, Recorder, ReplyKind, ScriptCall, ScriptPicture,
-    ScriptStep, SwitchScript, add_prompt_rule, append_to_log, first_command_match, first_match,
+    ScriptStep, SwitchScript, add_prompt_rule, append_to_log, first_match, first_refusing_match,
     stop_task_rule,
 };
 use crate::session::command::text_of;
@@ -663,11 +663,15 @@ impl LiveSession for ScriptLive {
             text: prompt.text.clone(),
             pictures: ScriptPicture::all_of(prompt),
         })?;
+        let rule = first_refusing_match(script.prompts, &prompt.text);
+        if let Some(error) = rule.as_ref().and_then(|rule| rule.error.as_ref()) {
+            return Err(error.to_driver_error());
+        }
         self.steps
             .push_back(Step::Event(SessionEvent::TurnStarted {}));
         self.steps.push_back(Step::ReadDeferred);
-        match first_match(script.prompts, &prompt.text) {
-            Some(steps) => self.push_steps(steps),
+        match rule {
+            Some(rule) => self.push_steps(rule.steps),
             None => self
                 .steps
                 .push_back(Step::Event(SessionEvent::TurnEnded(TurnEnd::Done))),
@@ -806,7 +810,7 @@ impl LiveSession for ScriptLive {
             name: cmd.name().to_string(),
             args: cmd.args().map(String::from),
         })?;
-        let rule = first_command_match(script.commands, &text_of(cmd));
+        let rule = first_refusing_match(script.commands, &text_of(cmd));
         if let Some(error) = rule.as_ref().and_then(|rule| rule.error.as_ref()) {
             return Err(error.to_driver_error());
         }

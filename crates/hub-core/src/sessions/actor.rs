@@ -22,7 +22,8 @@ use std::time::Duration;
 use hub_agent::session::command::{spec_of, text_of};
 use hub_agent::session::{
     Answer, BackgroundItem, Choice, DriverError, ExistingSession, Folder, HubCommand, Item,
-    LiveSession, PICTURE_TITLE, Prompt, Reply, Request, RequestOutcome, SessionEvent, TurnEnd,
+    LiveSession, Mail, PICTURE_TITLE, Prompt, Reply, Request, RequestOutcome, SessionEvent,
+    TurnEnd,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -38,10 +39,12 @@ use crate::agent_mcp::LaunchTicket;
 /// What a running session is asked to do.
 pub(super) enum Command {
     /// Hands a prompt to the agent; answers its queue id. `text` as typed and the ids of its
-    /// `pictures` are what the user sees, `prompt` is what the agent gets.
+    /// `pictures` (or the `mail` it is, whose text `text` is too) are what the user sees,
+    /// `prompt` is what the agent gets.
     Prompt {
         text: String,
         pictures: Vec<String>,
+        mail: Option<Mail>,
         prompt: Prompt,
         reply: oneshot::Sender<Result<String, SessionError>>,
     },
@@ -762,10 +765,11 @@ impl Actor {
             Command::Prompt {
                 text,
                 pictures,
+                mail,
                 prompt,
                 reply,
             } => {
-                let _ = reply.send(self.prompt(text, pictures, prompt).await);
+                let _ = reply.send(self.prompt(text, pictures, mail, prompt).await);
             }
             Command::Run { cmd, reply } => {
                 let _ = reply.send(self.run_command(cmd).await);
@@ -1230,28 +1234,31 @@ impl Actor {
         &mut self,
         text: String,
         pictures: Vec<String>,
+        mail: Option<Mail>,
         prompt: Prompt,
     ) -> Result<String, SessionError> {
         self.prompts += 1;
         let queue_id = format!("p{}", self.prompts);
-        self.publish(
-            "session.prompt_queued",
-            with_ids(json!({"queueId": queue_id, "text": text}), &pictures),
-        );
-        self.title_if_untitled(&text).await;
         let queued = Queued {
             queue_id: queue_id.clone(),
             text,
             pictures,
+            mail,
             command: None,
             deferred: false,
         };
+        self.publish("session.prompt_queued", shown(&queued));
+        self.title_if_untitled(&queued.text).await;
         if !self.turn_running && self.unread.is_empty() {
             return self.send(queued, &prompt).await.map(|()| queue_id);
         }
         match self.live.add_prompt(&queue_id, &prompt).await {
-            // Once the CLI has ended, the end drops it.
-            Ok(()) | Err(DriverError::Exited) => {
+            Ok(()) => {
+                self.unread.push(queued);
+                Ok(queue_id)
+            }
+            // The end of the CLI drops it.
+            Err(DriverError::Exited) if queued.mail.is_none() => {
                 self.unread.push(queued);
                 Ok(queue_id)
             }
@@ -1289,6 +1296,7 @@ impl Actor {
             queue_id: queue_id.clone(),
             text,
             pictures: Vec::new(),
+            mail: None,
             command: Some(cmd),
             deferred: false,
         };
@@ -1345,7 +1353,8 @@ impl Actor {
 
     /// Starts a turn with a prompt, as it was typed, or with a Hub command (`run_command`); either
     /// shows as the user's message once sent, a prompt only after the deferred ones. When the CLI
-    /// has ended it is kept (the end drops it); when the agent refuses it, it is dropped now.
+    /// has ended it is kept (the end drops it); when the agent refuses it, it is dropped now. A
+    /// mail is dropped now either way: its sender is told whether the agent got it.
     /// `prompt` is what the agent gets of a prompt; a command has none.
     async fn send(&mut self, queued: Queued, prompt: &Prompt) -> Result<(), SessionError> {
         let sent = match &queued.command {
@@ -1369,7 +1378,7 @@ impl Actor {
                 }
                 Ok(())
             }
-            Err(DriverError::Exited) => {
+            Err(DriverError::Exited) if queued.mail.is_none() => {
                 if queued.command.is_some() {
                     self.queue.push_front(queued);
                 } else {
@@ -1384,19 +1393,24 @@ impl Actor {
         }
     }
 
-    /// Shows a prompt or command that reached the agent as the user's message.
+    /// Shows a prompt or command that reached the agent as the user's message. A mail is not one
+    /// the user sent, so it leaves the time of the last one alone.
     async fn show_sent(&mut self, queued: &Queued, mid_turn: bool) {
-        let mut data = with_ids(
-            json!({"queueId": queued.queue_id, "text": queued.text}),
-            &queued.pictures,
-        );
+        let mut data = shown(queued);
         if mid_turn {
             data["midTurn"] = json!(true);
         }
         self.publish("session.user_message", data);
-        self.sessions.sent(&self.id).await;
-        self.folder
-            .push_prompt(&queued.text, queued.pictures.clone(), None, true, mid_turn);
+        if queued.mail.is_none() {
+            self.sessions.sent(&self.id).await;
+        }
+        self.folder.push_prompt(
+            &queued.text,
+            queued.pictures.clone(),
+            queued.mail.clone(),
+            true,
+            mid_turn,
+        );
     }
 
     /// Drops a prompt or command the agent will not get: `session.prompt_dropped`, and for a
@@ -1409,7 +1423,7 @@ impl Actor {
         self.publish("session.prompt_dropped", data);
         if queued.command.is_none() {
             self.folder
-                .push_prompt(&queued.text, queued.pictures, None, false, false);
+                .push_prompt(&queued.text, queued.pictures, queued.mail, false, false);
         }
     }
 
@@ -1596,10 +1610,14 @@ fn interrupt_error(err: DriverError) -> SessionError {
     }
 }
 
-/// `data` of a prompt's message with the ids of its pictures, when it has any.
-fn with_ids(mut data: Value, pictures: &[String]) -> Value {
-    if !pictures.is_empty() {
-        data["pictures"] = json!(pictures);
+/// The data of a message about a prompt or command: `pictures` and `mail` only when it has any.
+fn shown(queued: &Queued) -> Value {
+    let mut data = json!({"queueId": queued.queue_id, "text": queued.text});
+    if !queued.pictures.is_empty() {
+        data["pictures"] = json!(queued.pictures);
+    }
+    if let Some(mail) = &queued.mail {
+        data["mail"] = json!(mail);
     }
     data
 }
