@@ -2,7 +2,9 @@
 // and what there is to say under it.
 import {
   agentNote,
+  cantMove,
   failureText,
+  isOutside,
   isUnfinished,
   jobsOf,
   jobText,
@@ -10,19 +12,10 @@ import {
   type PluginsContext,
   stateIn,
 } from './pluginView'
-import {
-  isTurn,
-  type Plugin,
-  type PluginAgent,
-  type PluginJob,
-  type PluginState,
-} from './plugins'
+import { isTurn, type Plugin, type PluginAgent, type PluginJob } from './plugins'
 import { texts } from './texts'
 
 export type AgentView = ReturnType<typeof viewAgent>
-
-/** The agent has a copy that is not the Hub's to switch. */
-export const isOwnState = (state: PluginState) => state === 'outside_on' || state === 'outside_off'
 
 /** `blocked`: the whole plugin is being changed. */
 export function viewAgent(
@@ -110,8 +103,13 @@ export function viewAgent(
   const hasSettle =
     settling !== null || pending !== null || (old !== null && failed === null)
 
+  // Said once: it is why the user's own copy there cannot be moved, too.
+  const isSaidOfMove =
+    cantMove(plugin) &&
+    plugin.move?.agents.some((copy) => copy.id === id && copy.blocked === 'cant_use')
+
   const notes = {
-    note: agentNote(plugin, agent),
+    note: isSaidOfMove ? null : agentNote(plugin, agent),
     failure: failed && { ...failed, canRetry: canSwitch && !blocked && pending === null },
     left,
     whyLeft,
@@ -123,7 +121,7 @@ export function viewAgent(
   return {
     id,
     name,
-    isOwn: isOwnState(state),
+    isOwn: isOutside(state),
     isOn: (canSwitch ? turn.on : null) ?? (state === 'on' || state === 'outside_on'),
     busy: busy || isFilling,
     canPress: canSwitch && canChange && !isFilling && !isTurnedElsewhere,

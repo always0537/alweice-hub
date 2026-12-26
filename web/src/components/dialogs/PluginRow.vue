@@ -32,7 +32,7 @@ import {
   updateText,
   usePluginRequest,
   waitingButton,
-  whyNotMoved,
+  whyNoneMoved,
 } from '../../pluginView'
 import {
   installPlugin,
@@ -78,16 +78,9 @@ const notes = computed(() =>
   plugin.installed
     ? []
     : agents.value
-        .map((agent) => agentNote(plugin, agent, isWhy.value))
-        .filter((note) => note !== null),
+        .map((agent) => ({ id: agent.id, text: agentNote(plugin, agent, isWhy.value) }))
+        .filter(({ text }) => text !== null),
 )
-/** Why the user's own copies stay: said in the row only while there is nothing to move. */
-const unmoved = computed(() => {
-  if (movable.value.length > 0) return []
-  const said = plugin.installed ? agents.value.map((agent) => agentNote(plugin, agent)) : notes.value
-  const whys = (plugin.move?.agents ?? []).map((own) => whyNotMoved(own, context))
-  return [...new Set(whys)].filter((why) => why !== null).filter((why) => !said.includes(why))
-})
 
 /** The last job that changes it. */
 const job = computed(() =>
@@ -389,15 +382,15 @@ const failure = computed(() => {
     </p>
     <p
       v-for="note in notes"
-      :key="note"
+      :key="note.id"
       class="text-xs break-words text-fg-2"
       data-test="plugin-agent-note"
     >
-      {{ note }}
+      {{ note.text }}
     </p>
     <AgentSwitches :plugin="plugin" :context="context" :blocked="doing !== null || isSettling" />
     <p
-      v-for="why in unmoved"
+      v-for="why in whyNoneMoved(plugin, context)"
       :key="why"
       class="text-xs break-words text-fg-2"
       data-test="plugin-not-moved"

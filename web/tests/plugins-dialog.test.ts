@@ -552,9 +552,8 @@ describe('changing plugins', () => {
       ],
     })
     expect(install('jira').exists()).toBe(false)
-    expect(inRow('jira', 'plugin-why')).toEqual([
-      'Already installed outside the Hub in every agent.',
-    ])
+    expect(inRow('jira', 'plugin-why')).toEqual([])
+    expect(chipsIn('jira')).toEqual(['agent-A1: your copy · On', 'agent-A2: your copy · Off'])
   })
 
   it('no agent to install in: each says why', async () => {

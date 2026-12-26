@@ -101,6 +101,8 @@ export interface PluginMove {
   /** Nobody has looked into the plugin yet. */
   unchecked: boolean
   agents: OwnCopy[]
+  /** The ids of the agents without a copy that get it too, turned on; an older Hub does not say. */
+  others?: string[]
 }
 
 /** An older Hub does not say `update`, `updateError` and `move`. */

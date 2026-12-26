@@ -332,7 +332,7 @@ const box = 'divide-y divide-line rounded-lg border border-line'
             <span aria-hidden="true">·</span>
             <span data-test="outside-state">{{ found.enabled ? texts.pluginOn : texts.pluginOff }}</span>
           </p>
-          <p v-if="found.why" class="text-xs break-words text-fg-2" data-test="outside-why">
+          <p v-if="found.why" class="text-xs break-words text-fg-2" data-test="plugin-not-moved">
             {{ found.why }}
           </p>
         </li>

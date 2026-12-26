@@ -3,9 +3,9 @@
 // are the user's own, which are not the Hub's to switch. Under the line only what there is to say
 // of an agent, by its name: why it cannot be switched, what failed, and what is left to be done.
 import { computed, useTemplateRef } from 'vue'
-import { type AgentView, isOwnState, viewAgent } from '../../agentView'
+import { type AgentView, viewAgent } from '../../agentView'
 import { useKeptFocus } from '../../keptFocus'
-import { type PluginsContext, stateIn, waitingButton } from '../../pluginView'
+import { isOutside, type PluginsContext, stateIn, waitingButton } from '../../pluginView'
 import { type Plugin, settlePlugin } from '../../plugins'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
@@ -24,7 +24,7 @@ useKeptFocus(rootEl)
 
 const agents = computed(() =>
   (context.followed.state.list?.agents ?? [])
-    .filter((agent) => plugin.installed || isOwnState(stateIn(plugin, agent.id)))
+    .filter((agent) => plugin.installed || isOutside(stateIn(plugin, agent.id)))
     .map((agent) => viewAgent(plugin, agent, context, blocked)),
 )
 const withNotes = computed(() => agents.value.filter((one) => plugin.installed && one.hasNotes))

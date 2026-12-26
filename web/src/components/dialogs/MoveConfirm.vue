@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // What moving a plugin to the Hub will do, in its row, before anything is sent: the version each
-// agent with a copy of the user's own gets, and which copies stay.
+// agent with a copy of the user's own gets, which copies stay, and which other agents get it too.
 import { computed, onMounted, useId, useTemplateRef } from 'vue'
 import { canMove, type PluginsContext, waitingButton, whyNotMoved } from '../../pluginView'
 import type { OwnCopy, PluginMove } from '../../plugins'
@@ -22,7 +22,9 @@ const cancelEl = useTemplateRef<InstanceType<typeof Btn>>('cancel')
 onMounted(() => cancelEl.value?.$el.focus())
 
 function outcome(own: OwnCopy, agentName: string): string {
-  if (!canMove(own)) return texts.staysAsItIs(agentName, whyNotMoved(own, context) ?? '')
+  if (!canMove(own)) {
+    return texts.staysAsItIs(agentName, whyNotMoved(own, context, texts.staysBecause) ?? '')
+  }
   const [from, to] = [own.version, move.version]
   if (from !== null && to !== null && from !== to) return texts.movesFromTo(agentName, from, to)
   const version = to ?? from
@@ -38,13 +40,19 @@ function notes(own: OwnCopy, agentName: string): string[] {
   return said
 }
 
-const agents = computed(() =>
-  move.agents.map((own) => {
-    const agents = context.followed.state.list?.agents
-    const agentName = agents?.find((agent) => agent.id === own.id)?.name ?? own.id
+const nameOf = (id: string) =>
+  context.followed.state.list?.agents.find((agent) => agent.id === id)?.name ?? id
+const agents = computed(() => [
+  ...move.agents.map((own) => {
+    const agentName = nameOf(own.id)
     return { id: own.id, text: outcome(own, agentName), notes: notes(own, agentName) }
   }),
-)
+  ...(move.others ?? []).map((id) => ({
+    id,
+    text: texts.alsoInstalls(nameOf(id), move.version),
+    notes: [],
+  })),
+])
 
 const submit = () => emit('move', move.agents.filter(canMove).map((own) => own.id))
 </script>
