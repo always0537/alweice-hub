@@ -7,7 +7,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hub_client::{Client, ClientError, NOT_RESPONDING, NOT_RUNNING, Timeouts, VERSION_MISMATCH};
+use hub_client::{
+    API_VERSION, Client, ClientError, NOT_RESPONDING, NOT_RUNNING, Timeouts, VERSION_MISMATCH,
+};
 
 fn short() -> Timeouts {
     Timeouts {
@@ -129,7 +131,7 @@ fn a_closed_port_is_not_running() {
 #[test]
 fn a_missing_token_is_not_running_and_an_unreadable_one_says_so() {
     let dir = tempfile::tempdir().unwrap();
-    let (port, _) = fake_core(|_| state(1));
+    let (port, _) = fake_core(|_| state(API_VERSION));
     write_core(dir.path(), port);
     let token = dir.path().join("token");
     std::fs::remove_file(&token).unwrap();
@@ -171,7 +173,7 @@ fn a_core_that_never_answers_is_not_responding() {
 #[test]
 fn another_api_version_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let (port, seen) = fake_core(|_| state(2));
+    let (port, seen) = fake_core(|_| state(API_VERSION + 1));
     write_core(dir.path(), port);
     let err = connect(dir.path()).err().unwrap();
     assert!(matches!(err, ClientError::VersionMismatch));
@@ -188,7 +190,7 @@ fn requests_carry_the_token_and_json() {
     let dir = tempfile::tempdir().unwrap();
     let (port, seen) = fake_core(|line| {
         if line.starts_with("GET /api/auth/state") {
-            state(1)
+            state(API_VERSION)
         } else if line.starts_with("DELETE") {
             (204, String::new())
         } else {
@@ -235,7 +237,7 @@ fn the_core_s_error_message_is_passed_on() {
     let dir = tempfile::tempdir().unwrap();
     let (port, _) = fake_core(|line| {
         if line.starts_with("GET /api/auth/state") {
-            state(1)
+            state(API_VERSION)
         } else {
             (
                 409,
@@ -423,7 +425,7 @@ fn list_sessions_reads_the_list() {
     let dir = tempfile::tempdir().unwrap();
     let (port, seen) = fake_core(|line| {
         if line.starts_with("GET /api/auth/state") {
-            state(1)
+            state(API_VERSION)
         } else {
             (
                 200,
@@ -468,7 +470,7 @@ fn list_sessions_errors() {
     let dir = tempfile::tempdir().unwrap();
     let (port, _) = fake_core(|line| {
         if line.starts_with("GET /api/auth/state") {
-            state(1)
+            state(API_VERSION)
         } else {
             (
                 404,
@@ -506,7 +508,7 @@ fn sessions_have_a_state() {
     let dir = tempfile::tempdir().unwrap();
     let (port, _) = fake_core(|line| {
         if line.starts_with("GET /api/auth/state") {
-            state(1)
+            state(API_VERSION)
         } else {
             (
                 200,
@@ -538,7 +540,7 @@ fn remove_agent_has_its_own_timeout() {
     let dir = tempfile::tempdir().unwrap();
     let (port, _) = fake_core(|line| {
         if line.starts_with("GET /api/auth/state") {
-            return state(1);
+            return state(API_VERSION);
         }
         std::thread::sleep(Duration::from_secs(2));
         if line.starts_with("DELETE /api/agents/") {

@@ -383,7 +383,7 @@ fn start_status_and_stop() {
     assert_eq!(s["pid"], pid);
     assert_eq!(s["runningVersion"], env!("CARGO_PKG_VERSION"));
     assert_eq!(s["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(s["api"], 1);
+    assert_eq!(s["api"], hub_client::API_VERSION);
     assert_eq!(s["port"], port);
     assert_eq!(s["autostart"], false);
     assert_eq!(s["webInstalled"], false);

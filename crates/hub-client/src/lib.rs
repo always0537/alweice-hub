@@ -21,7 +21,7 @@ pub mod testing;
 pub mod version;
 
 /// The API version this client speaks; `GET /api/auth/state` must report the same.
-pub const API_VERSION: u32 = 1;
+pub const API_VERSION: u32 = 2;
 
 pub const CORE_FILE: &str = "core.json";
 pub const TOKEN_FILE: &str = "token";

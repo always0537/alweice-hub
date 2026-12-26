@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import type { Session } from '../src/api'
+import { API_VERSION, type Session } from '../src/api'
 import { resetSession, session } from '../src/session'
 import { resetSessions } from '../src/sessions'
 import { closeDialog, openAgentSettings, openNewConversation, ui } from '../src/ui'
@@ -1295,7 +1295,7 @@ describe('opening the dialogs', () => {
     // Signed out: to /login, and no dialog after signing in (nor the fingerprint question of
     // PRD-27: not usable at this address).
     const noPasskey = { device: { ...DEVICE, passkeyAvailable: 'use_localhost' as const } }
-    answer('GET /api/auth/state', state(true, false), state(true, true, 1, noPasskey))
+    answer('GET /api/auth/state', state(true, false), state(true, true, API_VERSION, noPasskey))
     answer('POST /api/auth/login', { status: 204 })
     await open('/agents')
     expect(router.currentRoute.value.path).toBe('/login')

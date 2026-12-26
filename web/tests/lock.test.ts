@@ -3,7 +3,7 @@
 // lock-screen.test.ts.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, type EffectScope } from 'vue'
-import { listSessions, type AuthState } from '../src/api'
+import { API_VERSION, listSessions, type AuthState } from '../src/api'
 import { startEvents } from '../src/events'
 import {
   CHANNEL,
@@ -52,7 +52,7 @@ async function flush() {
 /** The page loaded, signed in and not locked (unless `over` says otherwise), on a fake clock. */
 async function load(over: Partial<AuthState> = {}) {
   vi.useFakeTimers()
-  answer('GET /api/auth/state', state(true, true, 1, over))
+  answer('GET /api/auth/state', state(true, true, API_VERSION, over))
   scope = effectScope()
   scope.run(() => startLockWatch())
   await loadState()
@@ -76,7 +76,7 @@ describe('the lock state', () => {
     await load({ lockAfterSecs: 60, device })
     expect(lockState).toMatchObject({ locked: false, lockAfterSecs: 60, device })
 
-    answer('GET /api/auth/state', state(true, true, 1, { locked: true }))
+    answer('GET /api/auth/state', state(true, true, API_VERSION, { locked: true }))
     await loadState()
     expect(lockState.locked).toBe(true)
     // The core said so: it is not told back.

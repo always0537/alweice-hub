@@ -33,7 +33,7 @@ fn hub_info_with_the_token_and_with_a_cookie() {
     let c = TestCore::start(&[]);
     let bearer = c.bearer();
     let expected = serde_json::json!({
-        "api": 1,
+        "api": hub_core::API_VERSION,
         "version": env!("CARGO_PKG_VERSION"),
         "pid": std::process::id(),
         "os": match hub_platform::host_os() {

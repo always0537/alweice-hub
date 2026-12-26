@@ -163,9 +163,10 @@ fn without(headers: &HeaderMap, drop: &[HeaderName]) -> HeaderMap {
 }
 
 /// The headers sent to the remote hub: the browser's (or CLI's) without this core's sign-in,
-/// `Origin`, `Referer`, the hop-by-hop ones and any `X-Alweice-Via` (only this core says a
-/// request is a browser's) and `X-Alweice-Launch` (only this core has launches), with the remote's `Host` and token. The body is sent whole, so its
-/// length is the client library's to set (an upload puts its own back, [`send_upload`]).
+/// `Origin`, `Referer`, the hop-by-hop ones and any `X-Alweice-Via` (only this core says a request
+/// is a browser's) and `X-Alweice-Launch` (only this core has launches), with the remote's `Host`
+/// and token. The body is sent whole, so its length is the client library's to set (an upload puts
+/// its own back, [`send_upload`]).
 pub(crate) fn request_headers(incoming: &HeaderMap, host: &str, token: &str) -> HeaderMap {
     let mut out = without(
         incoming,

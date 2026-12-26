@@ -295,7 +295,7 @@ const BROWSER_ONLY: (u16, &str) = (
     403,
     r#"{"error":{"code":"BROWSER_ONLY","message":"Browser only."}}"#,
 );
-const HUB: (u16, &str) = (200, r#"{"api":1,"version":"x","pid":1}"#);
+const HUB: (u16, &str) = (200, r#"{"api":2,"version":"x","pid":1}"#);
 
 #[test]
 fn a_new_remote_token_is_read_and_the_request_sent_again() {

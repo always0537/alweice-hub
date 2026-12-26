@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { effectScope, h, type EffectScope } from 'vue'
 import { createMemoryHistory } from 'vue-router'
-import type { Item, Session } from '../src/api'
+import { API_VERSION, type Item, type Session } from '../src/api'
 import LockScreen from '../src/components/LockScreen.vue'
 import { lockNow, lockState, startLockWatch } from '../src/lock'
 import { makeRouter } from '../src/router'
@@ -121,7 +121,7 @@ describe('locking', () => {
   })
 
   it('a page loaded locked shows the lock screen at once', async () => {
-    answer('GET /api/auth/state', state(true, true, 1, { locked: true }))
+    answer('GET /api/auth/state', state(true, true, API_VERSION, { locked: true }))
     await open('/sessions/S1')
     expect(lockScreen().exists()).toBe(true)
     expect(calls.filter((c) => c.path === '/api/sessions')).toHaveLength(0)
@@ -334,7 +334,7 @@ describe('reading the state while locked', () => {
     expect(unreachableLine().exists()).toBe(true)
 
     // Answered: the line goes, and the reads go back to every 20 seconds.
-    answer('GET /api/auth/state', state(true, true, 1, { locked: true }))
+    answer('GET /api/auth/state', state(true, true, API_VERSION, { locked: true }))
     await vi.advanceTimersByTimeAsync(5_000)
     expect(reads()).toBe(before + 2)
     expect(unreachableLine().exists()).toBe(false)
@@ -355,7 +355,7 @@ describe('reading the state while locked', () => {
     expect(byTest('unreachable').exists()).toBe(false)
     await vi.advanceTimersByTimeAsync(5_000)
     expect(reads()).toBe(before + 2)
-    answer('GET /api/auth/state', state(true, true, 1, { locked: true }))
+    answer('GET /api/auth/state', state(true, true, API_VERSION, { locked: true }))
     await vi.advanceTimersByTimeAsync(5_000)
     expect(reads()).toBe(before + 3)
     expect(unreachableLine().exists()).toBe(false)
@@ -363,7 +363,7 @@ describe('reading the state while locked', () => {
 
   it('polls the state while locked: signed out', async () => {
     await locked()
-    answer('GET /api/auth/state', state(true, true, 1, { locked: true }))
+    answer('GET /api/auth/state', state(true, true, API_VERSION, { locked: true }))
     const before = reads()
     await vi.advanceTimersByTimeAsync(20_000)
     expect(reads()).toBe(before + 1)
@@ -455,7 +455,7 @@ describe('the draft', () => {
     await settle()
     // Loaded again while locked: the core says so.
     wrapper.unmount()
-    answer('GET /api/auth/state', state(true, true, 1, { locked: true }))
+    answer('GET /api/auth/state', state(true, true, API_VERSION, { locked: true }))
     await open('/sessions/S1')
     expect(lockScreen().exists()).toBe(true)
     expect(drafts()).toEqual({ 'local/S1': 'hello' })

@@ -418,7 +418,7 @@ pub(super) fn ok(stdout: &str) -> Result<Output, SshError> {
 }
 
 pub(super) fn status_json(hub_id: Option<&str>, linger: Value, bound: bool) -> String {
-    json!({"version": "0.8.0", "api": 1, "running": hub_id.is_some(), "port": 7800,
+    json!({"version": "0.8.0", "api": API_VERSION, "running": hub_id.is_some(), "port": 7800,
            "linger": linger, "hubId": hub_id, "boundToSession": bound})
     .to_string()
 }
@@ -954,27 +954,26 @@ async fn warnings_name_the_ssh_login() {
     );
 }
 
+/// An older remote, and a newer one.
 #[tokio::test(start_paused = true)]
 async fn another_api_is_connected_but_incompatible() {
-    let mut h = harness(vec![row("m1", 1)]);
-    let machines = h.machines.clone();
-    let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
-    let forward = h.up_to_forward(4100).await;
-    h.after_forward(
-        &status_json(Some("hub-m1"), json!(true), false),
-        "t",
-        API_VERSION + 1,
-    )
-    .await;
-    task.await.unwrap();
-    let view = h.view("m1");
-    assert_eq!(
-        (view.state, view.compatible, view.remote_api),
-        (MachineState::Connected, false, Some(API_VERSION + 1))
-    );
-    assert_eq!(h.machines.route(&"m1".to_string()), Route::Incompatible);
-    // The forward stays, to notice when the connection is lost.
-    assert!(!forward.is_closed());
+    for api in [API_VERSION - 1, API_VERSION + 1] {
+        let mut h = harness(vec![row("m1", 1)]);
+        let machines = h.machines.clone();
+        let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
+        let forward = h.up_to_forward(4100).await;
+        h.after_forward(&status_json(Some("hub-m1"), json!(true), false), "t", api)
+            .await;
+        task.await.unwrap();
+        let view = h.view("m1");
+        assert_eq!(
+            (view.state, view.compatible, view.remote_api),
+            (MachineState::Connected, false, Some(api))
+        );
+        assert_eq!(h.machines.route(&"m1".to_string()), Route::Incompatible);
+        // The forward stays, to notice when the connection is lost.
+        assert!(!forward.is_closed());
+    }
 }
 
 // ---- the connection attempt's number ----

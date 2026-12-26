@@ -275,8 +275,8 @@ impl Sessions {
         }
     }
 
-    /// Registers a session as starting for `owner` (one more start for its generation); `None` when it
-    /// already starts or runs. While its agent is being removed it is `removing` (K36); while it
+    /// Registers a session as starting for `owner` (one more start for its generation); `None` when
+    /// it already starts or runs. While its agent is being removed it is `removing` (K36); while it
     /// is being deleted, `SessionNotFound`.
     pub(super) fn register_start(
         &self,

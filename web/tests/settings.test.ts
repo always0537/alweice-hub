@@ -1,7 +1,7 @@
 // Settings (PRD-62): one dialog with its parts, which part and machine it opens at, and what stays
 // when another part is shown, the page is locked or the user signs out.
 import { describe, expect, it } from 'vitest'
-import type { Agent, Device, MachineView } from '../src/api'
+import { API_VERSION, type Agent, type Device, type MachineView } from '../src/api'
 import { lockNow, markUnlocked } from '../src/lock'
 import { session } from '../src/session'
 import { closeDialog, openAgentSettings, openMachines, openPlugins, openSettings, ui } from '../src/ui'
@@ -305,7 +305,7 @@ describe('signed out with Settings open', () => {
     expect(ui.dialog).toBe('none')
 
     const noPasskey = { device: { ...DEVICE, passkeyAvailable: 'use_localhost' as const } }
-    answer('GET /api/auth/state', state(true, true, 1, noPasskey))
+    answer('GET /api/auth/state', state(true, true, API_VERSION, noPasskey))
     answer('POST /api/auth/login', { status: 204 })
     await signIn('the password')
     expect(router.currentRoute.value.path).toBe('/')

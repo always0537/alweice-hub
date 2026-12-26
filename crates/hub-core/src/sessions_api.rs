@@ -460,10 +460,10 @@ async fn end(
 }
 
 /// `POST /api/sessions/{id}/resume` with `{"replaces": "<session id>"}`: the CLI is started again
-/// on the session, which is the caller's then ([`launched`]); one that runs (or starts) is
-/// answered as it is when it is the caller's, else `409 STARTED_ELSEWHERE`. `replaces` (optional) is a
-/// session to take off the list once this one runs, if it is still empty; the answer does not
-/// wait for that or tell of it (`session.removed` does).
+/// on the session, which is the caller's then ([`launched`]); one that runs (or starts) is answered
+/// as it is when it is the caller's, else `409 STARTED_ELSEWHERE`. `replaces` (optional) is a
+/// session to take off the list once this one runs, if it is still empty; the answer does not wait
+/// for that or tell of it (`session.removed` does).
 async fn resume(
     State(state): State<Arc<AppState>>,
     caller: Caller,

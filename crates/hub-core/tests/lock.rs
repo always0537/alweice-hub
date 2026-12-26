@@ -327,7 +327,7 @@ fn state_fields() {
     assert_eq!(
         r.json(),
         serde_json::json!({
-            "api": 1,
+            "api": hub_core::API_VERSION,
             "passwordSet": true,
             "signedIn": false,
             "locked": null,
@@ -342,7 +342,7 @@ fn state_fields() {
     assert_eq!(
         s,
         serde_json::json!({
-            "api": 1,
+            "api": hub_core::API_VERSION,
             "passwordSet": true,
             "signedIn": true,
             "locked": false,

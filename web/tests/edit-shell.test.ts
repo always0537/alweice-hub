@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { undo, undoDepth } from '@codemirror/commands'
 import { nextTick, watch } from 'vue'
-import type { MachineView } from '../src/api'
+import { API_VERSION, type MachineView } from '../src/api'
 import { resetKeepalive } from '../src/files/edit/api'
 import { setKept } from '../src/files/edit/draftHooks'
 import { resetDrafts, startEdits } from '../src/files/edit/drafts'
@@ -794,7 +794,7 @@ describe('the Hub cannot be reached', () => {
     await hubGone(file)
     typeAtEnd(doc, 'c')
     await wait(1000)
-    await hubBack(state(true, true, 1, { locked: true }), file)
+    await hubBack(state(true, true, API_VERSION, { locked: true }), file)
     expect(has('lock-screen')).toBe(true)
     expect(has('file-tab')).toBe(false)
     expect(document.body.textContent).not.toContain('abc')

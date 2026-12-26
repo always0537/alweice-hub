@@ -8,7 +8,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, type Router } from 'vue-router'
 import App from '../src/App.vue'
 import { makeRouter } from '../src/router'
-import type { AuthState, CommandSpec, DeviceInfo, Session } from '../src/api'
+import { API_VERSION, type AuthState, type CommandSpec, type DeviceInfo, type Session } from '../src/api'
 import { resetConversationCache } from '../src/conversations'
 import { resetSession } from '../src/session'
 import { stopWaiting } from '../src/localUpdate'
@@ -208,7 +208,7 @@ export const DEVICE: DeviceInfo = {
 export const state = (
   passwordSet: boolean,
   signedIn: boolean,
-  api = 1,
+  api = API_VERSION,
   over: Partial<AuthState> = {},
 ) => ({
   status: 200,

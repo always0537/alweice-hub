@@ -79,7 +79,7 @@ fn the_list_shows_latest_this_hub_each_update_and_the_batch() {
     assert_eq!(list["latest"], Value::Null);
     assert_eq!(
         list["local"],
-        json!({"version": version(&a), "api": 1, "update": null, "hasUpdate": false})
+        json!({"version": version(&a), "api": hub_core::API_VERSION, "update": null, "hasUpdate": false})
     );
     assert_eq!(list["batch"], Value::Null);
     assert!(list["configHosts"].is_array(), "{list}");

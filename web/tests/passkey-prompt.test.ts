@@ -1,7 +1,7 @@
 // The question right after signing in (PRD-27 decision 9): set up fingerprint unlock now? The
 // browser's passkeys are tests/credentials.ts' stand-in.
 import { describe, expect, it } from 'vitest'
-import type { DeviceInfo } from '../src/api'
+import { API_VERSION, type DeviceInfo } from '../src/api'
 import { lockState } from '../src/lock'
 import { resetSession } from '../src/session'
 import { resetSessions } from '../src/sessions'
@@ -22,7 +22,7 @@ useFakeCore()
 useFakeCredentials()
 
 const signedIn = (device: Partial<DeviceInfo> = {}) =>
-  state(true, true, 1, { device: { ...DEVICE, ...device } })
+  state(true, true, API_VERSION, { device: { ...DEVICE, ...device } })
 const OPTIONS = { status: 200, body: { publicKey: REGISTER_OPTIONS } }
 
 /** Signs in through /login on a device described by `device`. */
