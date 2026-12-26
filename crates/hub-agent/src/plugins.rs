@@ -103,7 +103,8 @@ pub fn message_of(run: &Finished) -> Option<String> {
 ///
 /// An agent that tells plugins apart by name and marketplace can have someone else's plugin of
 /// the same name next to the Hub's: [`turn_on`](PluginDriver::turn_on) then refuses to install
-/// the Hub's, everything else only touches the Hub's. One that goes by name alone
+/// the Hub's, [`turn_off`](PluginDriver::turn_off) is refused when the Hub's is not there, and
+/// everything else only touches the Hub's. One that goes by name alone
 /// ([`one_per_name`](PluginDriver::one_per_name)) has a single plugin of a name, and when that is
 /// someone else's every change is refused, except by
 /// [`install_copy`](PluginDriver::install_copy), which replaces it.

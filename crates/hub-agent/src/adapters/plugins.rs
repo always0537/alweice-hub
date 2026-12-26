@@ -93,6 +93,8 @@ pub(super) trait PluginCli: Send + Sync {
     async fn add_store(&self, at: At<'_>) -> Result<(), PluginError>;
     /// Installs the plugin, or installs it again.
     async fn install(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
+    /// Also asked for a plugin that may not be installed, which must not be listed after it;
+    /// so is [`PluginCli::disable`].
     async fn enable(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
     async fn disable(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
     async fn uninstall(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
@@ -278,16 +280,30 @@ fn is_on(found: &[Found], name: &str) -> bool {
 
 /// Refuses when someone else's plugin called `name` is installed.
 fn refuse_other(found: &[Found], name: &str) -> Result<(), PluginError> {
-    let Some(other) = found.iter().find(|p| !p.ours && p.name == name) else {
+    let other = found.iter().find(|p| !p.ours && p.name == name);
+    other.map_or(Ok(()), |other| Err(from_another_source(other)))
+}
+
+/// Refuses when someone else's plugin called `name` is installed and the Hub's is not. The case
+/// of the names does not count: an agent can keep both in the same folder.
+fn refuse_lone_other(found: &[Found], name: &str) -> Result<(), PluginError> {
+    if ours(found, name).is_some() {
         return Ok(());
-    };
+    }
+    let is_other = |p: &&Found| !p.ours && p.name.to_lowercase() == name.to_lowercase();
+    let other = found.iter().find(is_other);
+    other.map_or(Ok(()), |other| Err(from_another_source(other)))
+}
+
+fn from_another_source(other: &Found) -> PluginError {
+    let name = &other.name;
     let from = match &other.marketplace {
         Some(marketplace) => format!(" ({marketplace})"),
         None => String::new(),
     };
-    Err(PluginError::new(&format!(
+    PluginError::new(&format!(
         "a plugin named {name} from another source{from} is already installed"
-    )))
+    ))
 }
 
 async fn turn_on(
@@ -296,11 +312,23 @@ async fn turn_on(
     name: &str,
     reinstall: bool,
 ) -> Result<(), PluginError> {
+    // Each step can take seconds, and nearly always this one is enough.
+    let is_direct = !reinstall && !cli.one_per_name();
+    if is_direct {
+        cli.enable(at, name).await?;
+        if is_on(&cli.list(at).await?, name) {
+            return Ok(());
+        }
+    }
     cli.add_store(at).await?;
     let found = cli.list(at).await?;
     let installed = ours(&found, name).is_some();
-    if !installed {
-        refuse_other(&found, name)?;
+    if let Err(refused) = refuse_lone_other(&found, name) {
+        if is_direct {
+            // Claude Code notes that a plugin is on before it is installed.
+            let _ = cli.disable(at, name).await;
+        }
+        return Err(refused);
     }
     if !reinstall && is_on(&found, name) {
         return Ok(());
@@ -331,7 +359,16 @@ async fn turn_on(
 }
 
 async fn turn_off(cli: &dyn PluginCli, at: At<'_>, name: &str) -> Result<(), PluginError> {
+    if !cli.one_per_name() {
+        cli.disable(at, name).await?;
+        let found = cli.list(at).await?;
+        refuse_lone_other(&found, name)?;
+        if !is_on(&found, name) {
+            return Ok(());
+        }
+    }
     let found = cli.list(at).await?;
+    refuse_lone_other(&found, name)?;
     if cli.one_per_name() {
         refuse_other(&found, name)?;
     }

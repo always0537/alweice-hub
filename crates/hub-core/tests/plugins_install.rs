@@ -748,31 +748,34 @@ fn switches_that_are_refused() {
         let r = browser(&c, &cookie, "PUT", &path, Some(body));
         assert_error(&r, 400, "BAD_REQUEST");
     }
-    let cant_use = json!("This agent can't use this plugin's MCP server.");
-    let outside = json!("This plugin was installed outside the Hub.");
-    let not_found = json!("Not found.");
-    for (plugin, agent, on, status, code, message) in [
-        ("none", &ids[0], true, 404, "NOT_FOUND", &not_found),
-        (
-            "jira",
-            &"01NOSUCH".to_string(),
-            true,
-            404,
-            "NOT_FOUND",
-            &not_found,
-        ),
-        ("jira", &away_id, true, 409, "UNAVAILABLE", &hint),
-        ("jira", &away_id, false, 409, "UNAVAILABLE", &hint),
-        ("jira", &ids[0], true, 409, "CANT_USE", &cant_use),
-        ("jira", &ids[1], true, 409, "OUTSIDE", &outside),
-        ("jira", &ids[1], false, 409, "OUTSIDE", &outside),
-    ] {
-        let r = switch(&c, &cookie, plugin, agent, on);
-        assert_error(&r, status, code);
-        assert_eq!(r.json()["error"]["message"], *message);
+    for (plugin, agent) in [("none", ids[0].as_str()), ("jira", "01NOSUCH")] {
+        let r = switch(&c, &cookie, plugin, agent, true);
+        assert_error(&r, 404, "NOT_FOUND");
     }
     assert!(jobs(&c, &cookie).is_empty());
-    assert!(changes(&fake).is_empty());
+
+    // The rest is for the job to say.
+    let theirs = fake.plugins("codex");
+    let cant_use = json!("This agent can't use this plugin's MCP server.");
+    let outside = json!("This plugin was installed outside the Hub.");
+    for (agent, on, message) in [
+        (&away_id, true, &hint),
+        (&away_id, false, &hint),
+        (&ids[0], true, &cant_use),
+        (&ids[1], true, &outside),
+        (&ids[1], false, &outside),
+    ] {
+        let id = started(&switch(&c, &cookie, "jira", agent, on));
+        let failed = ended(&c, &cookie, &id).unwrap();
+        assert_eq!(failed["error"]["code"], "AGENTS_FAILED");
+        let expected = json!([{ "agent": agent, "message": message }]);
+        assert_eq!(failed["failures"], expected);
+    }
+    assert_eq!(fake.plugins("codex"), theirs);
+    assert_eq!(
+        changes(&fake),
+        ["codex turn_on jira", "codex turn_off jira"]
+    );
 
     // Off is fine where on is not, and so is its own next to someone else's.
     for (plugin, agent) in [("jira", &ids[0]), ("both", &ids[1])] {
@@ -780,14 +783,14 @@ fn switches_that_are_refused() {
         assert_eq!(ended(&c, &cookie, &id), None);
     }
     assert_eq!(
-        changes(&fake),
+        changes(&fake)[2..],
         ["claude turn_off jira", "codex turn_off both"]
     );
     // One that cannot be read is tried.
     fake.fail("agy", "list", "cannot read it");
     let id = started(&switch(&c, &cookie, "jira", &ids[2], true));
     assert_eq!(ended(&c, &cookie, &id), None);
-    assert_eq!(changes(&fake)[2..], ["agy turn_on jira"]);
+    assert_eq!(changes(&fake)[4..], ["agy turn_on jira"]);
 }
 
 #[test]
@@ -845,32 +848,19 @@ fn the_last_press_wins() {
 }
 
 #[test]
-fn presses_wait_for_the_one_before() {
+fn a_press_asks_no_agent() {
     let (c, cookie, fake, ids) = core_with_agents(&["claude"]);
     put_in_store(&c, "01GONE", "jira", &[("skills/a/SKILL.md", SKILL)]);
-    let held = fake.hold("claude", "list");
-    let path = format!("{INSTALLED}/jira/agents/{}", ids[0]);
-    let origin = common::origin(&c);
-    let headers = [
-        ("Cookie", cookie.as_str()),
-        ("Origin", &origin),
-        common::JSON,
-    ];
-    let press = |body: &'static str| common::req(c.port, "PUT", &path, &headers, Some(body));
-    std::thread::scope(|s| {
-        let first = s.spawn(|| press(r#"{"on":true}"#));
-        wait_until("the agent to be asked", || fake.calls().len() == 1);
-        let second = s.spawn(|| press(r#"{"on":false}"#));
-        // Long enough for it to ask too, were it not waiting.
-        std::thread::sleep(Duration::from_millis(500));
-        assert_eq!(fake.calls(), ["claude list"]);
-        held.add_permits(9);
-        started(&first.join().unwrap());
-        started(&second.join().unwrap());
-    });
-    wait_until("both to end", || jobs(&c, &cookie).is_empty());
+    // A press would hang on the first, and the job hangs on the second.
+    fake.hold("claude", "list");
+    let held = fake.hold("claude", "turn_on");
+    started(&switch(&c, &cookie, "jira", &ids[0], true));
+    let last = started(&switch(&c, &cookie, "jira", &ids[0], false));
+    held.add_permits(1);
+    assert_eq!(ended(&c, &cookie, &last), None);
+    // Nor does the job, when it works.
     assert_eq!(
-        changes(&fake),
+        fake.calls(),
         ["claude turn_on jira", "claude turn_off jira"]
     );
 }

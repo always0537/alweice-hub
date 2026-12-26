@@ -77,8 +77,6 @@ fn refusal(state: &AppState, refused: Refused) -> Response {
         Refused::NoUpdate => ApiError::no_plugin_update(),
         Refused::NothingToMove => ApiError::nothing_to_move(),
         Refused::NoAgents => ApiError::no_agents_for_plugin(),
-        Refused::CantUse => ApiError::agent_cant_use_plugin(),
-        Refused::Outside => ApiError::plugin_outside(),
         Refused::Unavailable(hint) => ApiError::agent_unavailable(hint),
         Refused::Stopping => return state.session_error("plugins", SessionError::ShuttingDown),
         Refused::Internal(e) => state.internal("plugins", e),
@@ -220,8 +218,8 @@ async fn update(
     }
 }
 
-/// `PUT /api/plugins/installed/{name}/agents/{agent}` with `{"on":false}`. Asks that agent
-/// first, which runs its CLI.
+/// `PUT /api/plugins/installed/{name}/agents/{agent}` with `{"on":false}`: a job. Asks no agent:
+/// what stops the switch is for the job to say.
 async fn switch(
     State(state): State<Arc<AppState>>,
     auth: Option<Extension<Auth>>,

@@ -112,6 +112,16 @@ impl CodexPlugins {
     }
 
     async fn switch(&self, at: At<'_>, name: &str, on: bool) -> Result<Ran, PluginError> {
+        let command = "codex config/value/write".to_string();
+        // Codex would write the setting all the same, and by that the plugin counts as installed.
+        let found = self.list(at).await?;
+        if !found.iter().any(|p| p.ours && p.name == name) {
+            return Ok(Ran {
+                command,
+                ok: false,
+                message: Some(format!("{name} is not installed")),
+            });
+        }
         make_work_folder(at.hub)?;
         let mut codex = ShortLived::start_in(at.ctx, at.hub.work)
             .await
@@ -124,7 +134,7 @@ impl CodexPlugins {
         let written = codex.call("config/value/write", params).await;
         codex.end().await;
         Ok(Ran {
-            command: "codex config/value/write".to_string(),
+            command,
             ok: written.is_ok(),
             message: written.err().map(|e| driver_error(e).message),
         })

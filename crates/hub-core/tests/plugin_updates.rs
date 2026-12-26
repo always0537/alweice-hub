@@ -643,7 +643,11 @@ fn one_an_agent_cannot_use_can_only_be_turned_off() {
     hub.fake.cannot_use("claude", "odd");
     let path = format!("{INSTALLED}/odd/agents/{}", hub.ids[0]);
     let r = browser(&hub.c, &hub.cookie, "PUT", &path, Some(r#"{"on":true}"#));
-    assert_error(&r, 409, "CANT_USE");
+    let why = "This agent can't use this plugin's MCP server.";
+    assert_eq!(
+        failures(&ended(&hub.c, &hub.cookie, &started(&r))),
+        &json!([{ "agent": hub.ids[0], "message": why }])
+    );
     switch(&hub.c, &hub.cookie, "odd", &hub.ids[0], false);
     assert!(!hub.fake.plugins("claude").last().unwrap().enabled);
 }

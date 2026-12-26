@@ -125,10 +125,6 @@ pub(crate) enum Refused {
     /// None of the agents has a copy of the user's own that can be moved.
     NothingToMove,
     NoAgents,
-    /// The agent would not load one of the plugin's MCP servers.
-    CantUse,
-    /// The agent has someone else's plugin of this name.
-    Outside,
     /// The agent cannot be used, and what to do about it.
     Unavailable(String),
     /// The core is stopping.
