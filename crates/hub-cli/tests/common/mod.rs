@@ -254,6 +254,18 @@ pub fn http(
     headers: &[(&str, &str)],
     body: Option<&str>,
 ) -> Resp {
+    try_http(port, method, path, headers, body).unwrap()
+}
+
+/// Like `http`, for a core that may be stopping or not there yet: an error when it cannot be
+/// reached or closes the connection before it has sent a whole head.
+pub fn try_http(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> std::io::Result<Resp> {
     let mut r = format!("{method} {path} HTTP/1.1\r\n");
     if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
         r.push_str(&format!("Host: 127.0.0.1:{port}\r\n"));
@@ -269,19 +281,24 @@ pub fn http(
     if let Some(b) = body {
         r.push_str(b);
     }
-    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    s.write_all(r.as_bytes()).unwrap();
+    let mut s = TcpStream::connect(("127.0.0.1", port))?;
+    s.set_read_timeout(Some(Duration::from_secs(20)))?;
+    s.write_all(r.as_bytes())?;
     let mut buf = Vec::new();
     let _ = s.read_to_end(&mut buf);
     let text = String::from_utf8_lossy(&buf).into_owned();
-    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
-    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
-    Resp {
+    let no_head = || std::io::Error::other(format!("no whole head in the answer: {text:?}"));
+    let (head, body) = text.split_once("\r\n\r\n").ok_or_else(no_head)?;
+    let status = head
+        .split(' ')
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(no_head)?;
+    Ok(Resp {
         status,
         head: head.to_string(),
         body: body.to_string(),
-    }
+    })
 }
 
 /// Every file under `dir`, recursively.

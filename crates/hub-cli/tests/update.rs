@@ -7,7 +7,7 @@
 //! version that upgrades the database and then does not start (rolled back), and a release
 //! signed with another key (refused). With `--result-file`: what a new version that does not
 //! start leaves there, rolled back or not. With `--background`: the update outlives the core it
-//! replaces (on Linux the core runs in its user service) and says so in the result file.
+//! replaces (on Linux the core runs in its user service) and the new core says how it ended.
 //!
 //! Every test here installs, so registers login start and changes PATH (Windows registry, Linux
 //! systemd) under test names: they are `#[ignore]` and do nothing unless `HUB_TEST_REAL_OS=1`:
@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use common::install_env::{self, Env, real_os, run_timed};
 use common::update_env;
-use common::{free_port, sidecar, text};
+use common::{free_port, sidecar, text, try_http};
 use hub_client::testing::signer::TestSigner;
 use serde_json::Value;
 
@@ -436,7 +436,7 @@ fn a_rollback_that_failed_is_recorded() {
 }
 
 /// `update --background` while the core runs: the update it starts stops that core and outlives
-/// it, the new version runs, and the result file ends as `done`.
+/// it, the new version runs, and the core reports the result as `done`.
 #[test]
 #[ignore]
 fn an_update_in_the_background_replaces_the_running_core() {
@@ -446,7 +446,9 @@ fn an_update_in_the_background_replaces_the_running_core() {
     let r = Release::new();
     let e = &r.env;
     r.install_old(true);
-    assert_eq!(e.status()["runningVersion"], "0.0.1");
+    let before = e.status();
+    assert_eq!(before["runningVersion"], "0.0.1");
+    let port = u16::try_from(before["port"].as_u64().unwrap()).unwrap();
     r.publish_new("0.0.2", &r.key, &[]);
 
     let out = r.update_with(&["update", "--background"]);
@@ -458,20 +460,38 @@ fn an_update_in_the_background_replaces_the_running_core() {
         "{first}\n{why}"
     );
 
-    let file = r.result_file();
+    // Asked of the core, not read from the result file: the new core deletes the file as soon as
+    // it has read the result, which can be before this test looks again. The core keeps the
+    // result. Until then there is the old core (`null`: it did not start this update), no core,
+    // and the new one following the update (`running`).
+    //
+    // Every core makes its own token, and writes it before it listens: read for each request.
+    let token = || fs::read_to_string(e.data().join("token")).unwrap_or_default();
     let deadline = Instant::now() + Duration::from_secs(120);
     let found = loop {
-        let found: Value = fs::read_to_string(&file)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or(Value::Null);
-        if found["status"] != "running" && !found.is_null() {
-            break found;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "still {found} after 120 s\n{why}"
+        let used = token();
+        let answer = try_http(
+            port,
+            "GET",
+            "/api/hub/update",
+            &[("Authorization", &format!("Bearer {}", used.trim()))],
+            None,
         );
+        let seen = match answer {
+            // The new core started between reading the token and asking.
+            Ok(a) if a.status != 200 && token() != used => a.body,
+            Ok(a) => {
+                assert_eq!(a.status, 200, "{}\n{why}", a.body);
+                match serde_json::from_str::<Value>(&a.body) {
+                    Ok(found) if !found.is_null() && found["status"] != "running" => break found,
+                    Ok(found) => found.to_string(),
+                    // A core that stopped while it answered.
+                    Err(e) => format!("{e}: {:?}", a.body),
+                }
+            }
+            Err(e) => e.to_string(),
+        };
+        assert!(Instant::now() < deadline, "still {seen} after 120 s\n{why}");
         std::thread::sleep(Duration::from_millis(200));
     };
     assert_eq!(
