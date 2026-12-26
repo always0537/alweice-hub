@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::{Arc, Mutex};
 
-use hub_client::release::{self, ReleaseError};
+use hub_client::release::{self, ReleaseError, Sha256Sums};
 use hub_client::version::Version;
 use hub_core::clock::SystemClock;
 use hub_core::self_update::{Release, StartFailure, UpdateResult, Updater};
@@ -112,15 +112,21 @@ impl Updater for InstalledUpdater {
         let cache = self.data_dir.join(RELEASE_SUMS_DIR);
         let sums = release::base_url()
             .and_then(|base| release::release_sums_from(&base, Some(key), &version, &cache));
-        match sums {
-            Ok(sums) => Release::Hashes(release::executable_hashes(&sums)),
-            Err(
-                e @ (ReleaseError::Status { status: 404, .. }
-                | ReleaseError::Signature(_)
-                | ReleaseError::Sums(_)),
-            ) => Release::NotReleased(e.to_string()),
-            Err(e) => Release::Unavailable(e.to_string()),
-        }
+        release_of(sums)
+    }
+}
+
+/// What asking for a release's signed checksums tells: a release that is not there or not signed
+/// by us holds a machine back, one that could not be asked only warns.
+fn release_of(sums: Result<Sha256Sums, ReleaseError>) -> Release {
+    match sums {
+        Ok(sums) => Release::Hashes(release::executable_hashes(&sums)),
+        Err(
+            e @ (ReleaseError::Status { status: 404, .. }
+            | ReleaseError::Signature(_)
+            | ReleaseError::Sums(_)),
+        ) => Release::NotReleased(e.to_string()),
+        Err(e) => Release::Unavailable(e.to_string()),
     }
 }
 
@@ -316,3 +322,6 @@ pub fn run(port: Option<u16>, web_dir: Option<PathBuf>, data_dir: Option<PathBuf
         }
     })
 }
+
+#[cfg(test)]
+mod tests;

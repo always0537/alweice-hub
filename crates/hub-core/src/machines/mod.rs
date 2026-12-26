@@ -1362,6 +1362,7 @@ impl Machines {
                     "Couldn't read machine {} again after its core restarted: {detail}",
                     reach.row.name
                 ));
+                self.warn_unchecked(id, generation, ticket);
                 return;
             }
         };
@@ -1391,6 +1392,23 @@ impl Machines {
         entry.remote_api = Some(reread.api);
         entry.features = reread.features;
         if entry.view() != before {
+            self.inner.emit(entry);
+        }
+    }
+
+    /// The program that runs since the core restarted was not checked: says so.
+    fn warn_unchecked(&self, id: &MachineId, generation: u64, ticket: u64) {
+        if self.inner.releases.is_none() {
+            return;
+        }
+        let unchecked = json!({ "kind": "unchecked" });
+        let mut table = self.inner.table();
+        if let Some(entry) = table.entries.get_mut(id)
+            && Inner::not_updating_entry(entry, generation)
+            && entry.rereads == ticket
+            && !entry.warnings.contains(&unchecked)
+        {
+            entry.warnings.push(unchecked);
             self.inner.emit(entry);
         }
     }
