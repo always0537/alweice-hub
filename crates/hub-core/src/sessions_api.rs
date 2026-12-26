@@ -3,14 +3,16 @@
 //! Hub's command list. Every route sits behind the sign-in gate. Status codes, error codes and
 //! messages all come from [`SessionError`].
 
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
-use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use hub_agent::session::Answer;
@@ -18,10 +20,13 @@ use hub_agent::session::command::{self, COMMANDS, Runs};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::auth::Auth;
 use crate::body::{object, string_field};
 use crate::error::ApiError;
 use crate::server::AppState;
-use crate::sessions::{MAX_GRAPHEMES, SessionError, graphemes, normalize};
+use crate::sessions::{
+    Caller, LAUNCH_HEADER, Launch, MAX_GRAPHEMES, SessionError, SessionView, graphemes, normalize,
+};
 
 pub const SESSIONS_PATH: &str = "/api/sessions";
 pub const IMPORT_PATH: &str = "/api/sessions/import";
@@ -38,6 +43,7 @@ pub const MODEL_PATH: &str = "/api/sessions/{id}/model";
 pub const MODE_PATH: &str = "/api/sessions/{id}/mode";
 pub const END_PATH: &str = "/api/sessions/{id}/end";
 pub const RESUME_PATH: &str = "/api/sessions/{id}/resume";
+pub const TAKE_OVER_PATH: &str = "/api/sessions/{id}/take-over";
 pub const PIN_PATH: &str = "/api/sessions/{id}/pin";
 pub const SEEN_PATH: &str = "/api/sessions/{id}/seen";
 pub const TITLE_PATH: &str = "/api/sessions/{id}/title";
@@ -63,6 +69,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(MODE_PATH, put(set_mode))
         .route(END_PATH, post(end))
         .route(RESUME_PATH, post(resume))
+        .route(TAKE_OVER_PATH, post(take_over))
         .route(PIN_PATH, put(set_pinned))
         .route(SEEN_PATH, post(seen))
         .route(TITLE_PATH, put(rename))
@@ -80,6 +87,31 @@ impl AppState {
             other => ApiError::new(other.status(), other.code(), other.to_string()).into_response(),
         }
     }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Caller {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Caller, Infallible> {
+        Ok(match parts.extensions.get::<Auth>() {
+            Some(Auth::Cookie { .. }) => Caller::Here,
+            Some(Auth::Bearer) | None => Caller::Elsewhere(
+                parts
+                    .headers
+                    .get(LAUNCH_HEADER)
+                    .and_then(|v| v.to_str().ok())
+                    .map(Launch::from_header),
+            ),
+        })
+    }
+}
+
+/// The answer to a start or a take-over: the session, and the launch the caller got.
+fn launched(status: StatusCode, (session, launch): (SessionView, Option<Launch>)) -> Response {
+    let header = launch
+        .and_then(|l| HeaderValue::from_str(&format!("{}:{}", session.id, l.as_str())).ok())
+        .map(|value| [(LAUNCH_HEADER, value)]);
+    (status, header, Json(session)).into_response()
 }
 
 /// `?cwd=<folder>` of `GET /api/agents/{id}/existing-sessions`.
@@ -110,9 +142,10 @@ async fn list(State(state): State<Arc<AppState>>) -> Response {
 }
 
 /// `POST /api/sessions` with `{"agentId": "...", "cwd": "...", "text": "..."}`: starts the
-/// agent's CLI in `cwd` and sends it `text`.
+/// agent's CLI in `cwd` and sends it `text`. The session is the caller's ([`launched`]).
 async fn create(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let fields = object(body).and_then(|body| {
@@ -125,8 +158,12 @@ async fn create(
         Ok(f) => f,
         Err(e) => return e.into_response(),
     };
-    match state.sessions.create(&agent_id, &cwd, &text).await {
-        Ok(session) => (StatusCode::CREATED, Json(session)).into_response(),
+    match state
+        .sessions
+        .create_as(&agent_id, &cwd, &text, caller)
+        .await
+    {
+        Ok(created) => launched(StatusCode::CREATED, created),
         Err(e) => state.session_error("create session", e),
     }
 }
@@ -385,11 +422,13 @@ async fn end(
 }
 
 /// `POST /api/sessions/{id}/resume` with `{"replaces": "<session id>"}`: the CLI is started again
-/// on the session; one that runs (or starts) is answered as it is. `replaces` (optional) is a
+/// on the session, which is the caller's then ([`launched`]); one that runs (or starts) is
+/// answered as it is when it is the caller's, else `409 STARTED_ELSEWHERE`. `replaces` (optional) is a
 /// session to take off the list once this one runs, if it is still empty; the answer does not
 /// wait for that or tell of it (`session.removed` does).
 async fn resume(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
@@ -402,9 +441,30 @@ async fn resume(
         Ok(replaces) => replaces,
         Err(e) => return e.into_response(),
     };
-    match state.sessions.resume(&id, replaces.as_deref()).await {
-        Ok(session) => Json(session).into_response(),
+    match state
+        .sessions
+        .resume_as(&id, replaces.as_deref(), caller)
+        .await
+    {
+        Ok(resumed) => launched(StatusCode::OK, resumed),
         Err(e) => state.session_error("resume session", e),
+    }
+}
+
+/// `POST /api/sessions/{id}/take-over` with `{}`: a running session is the caller's from now on
+/// ([`launched`]), and what it does goes on.
+async fn take_over(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Err(e) = object(body) {
+        return e.into_response();
+    }
+    match state.sessions.take_over(&id, caller).await {
+        Ok(taken) => launched(StatusCode::OK, taken),
+        Err(e) => state.session_error("take session over", e),
     }
 }
 

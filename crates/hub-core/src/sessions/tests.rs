@@ -394,6 +394,7 @@ async fn list_is_newest_first() {
             attention: None,
             pinned_at: None,
             last_sent_at: None,
+            owner: None,
             folder: fx.unknown_folder(),
         }
     );
@@ -653,6 +654,7 @@ async fn import_adds_a_row() {
             attention: None,
             pinned_at: None,
             last_sent_at: None,
+            owner: None,
             folder: fx.unknown_folder(),
         }
     );

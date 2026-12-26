@@ -36,6 +36,7 @@ mod db;
 mod live;
 mod marks;
 mod notices;
+mod owner;
 mod recent;
 mod rename;
 mod view;
@@ -43,6 +44,7 @@ mod view;
 use bus::Bus;
 pub use bus::{BusEvent, DEFAULT_CAPACITY as BUS_CAPACITY, Subscription};
 pub(crate) use notices::{Notice, NoticeKind};
+pub(crate) use owner::{Caller, LAUNCH_HEADER, Launch};
 pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
 
@@ -64,6 +66,7 @@ pub const TIMEOUT_REASON: &str = "No reply within 30 seconds.";
 /// "agentSessionId":"8f1c2a4e-…","cwd":"D:\\work\\repo","title":"Refactor main.rs","updatedAt":1765180800,
 /// "state":"running","turnRunning":true,"background":[],"exitReason":null,"resumable":{"ok":true,"reason":null},"agentStatus":"ok","agentHint":null,
 /// "attention":"done","pinnedAt":1765180000,"lastSentAt":1765180790,
+/// "owner":"self",
 /// "folder":{"key":"d:\\work\\repo","kind":"main","repo":{"key":"d:\\work\\repo\\.git","name":"repo",
 /// "root":"D:\\work\\repo"},"subpath":null,"branch":"main","head":null,"gitError":null,"missing":false}}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -105,6 +108,9 @@ pub struct SessionView {
     /// and prompts it never read do not count. Changed only by
     /// `session.patch`.
     pub last_sent_at: Option<i64>,
+    /// Whose the running (or starting) session is: `self` for this Hub's own, else the SHA-256 of
+    /// the launch the Hub that started it or took it over was given; `None` once it ended.
+    pub owner: Option<String>,
     /// What git says about the working folder (the last known). Changed only by
     /// `session.patch`.
     pub folder: FolderView,
@@ -254,6 +260,8 @@ pub enum SessionError {
     ListFailed(String),
     /// A command to a session whose CLI is not running.
     SessionEnded,
+    /// The session runs, and is not the caller's to talk to (`owner.rs`).
+    StartedElsewhere,
     /// The request was answered or closed already, or belongs to an earlier start.
     AlreadyAnswered,
     /// The answer does not fit the request.
@@ -315,6 +323,7 @@ impl SessionError {
             SessionError::SessionNotInFolder => "SESSION_NOT_IN_FOLDER",
             SessionError::ListFailed(_) => "LIST_FAILED",
             SessionError::SessionEnded => "SESSION_ENDED",
+            SessionError::StartedElsewhere => "STARTED_ELSEWHERE",
             SessionError::AlreadyAnswered => "ALREADY_ANSWERED",
             SessionError::BadAnswer => "BAD_ANSWER",
             SessionError::UnknownModel => "UNKNOWN_MODEL",
@@ -350,6 +359,7 @@ impl SessionError {
             SessionError::AgentUnavailable(_)
             | SessionError::AlreadyAdded
             | SessionError::SessionEnded
+            | SessionError::StartedElsewhere
             | SessionError::AlreadyAnswered
             | SessionError::ResumeCwdNotFound(_)
             | SessionError::CommandPending(_)
@@ -397,6 +407,9 @@ impl fmt::Display for SessionError {
             SessionError::BadSessionId => f.write_str("Not a valid session id."),
             SessionError::SessionNotInFolder => f.write_str("This session isn't in that folder."),
             SessionError::SessionEnded => f.write_str("This session has ended."),
+            SessionError::StartedElsewhere => {
+                f.write_str("This session was started by another Hub.")
+            }
             SessionError::AlreadyAnswered => f.write_str("Already answered."),
             SessionError::BadAnswer => f.write_str("That answer isn't one of the options."),
             SessionError::UnknownModel => f.write_str("Unknown model."),

@@ -1,8 +1,10 @@
 //! Live sessions over HTTP: a core whose agents all run on the script driver
 //! (`TestCore::session_script`), the script's `live` part, and its call log.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use hub_platform::testing::write_fake_cli;
@@ -134,8 +136,40 @@ pub fn get(c: &TestCore, path: &str) -> Resp {
     c.req("GET", path, &[("Authorization", &c.bearer())], None)
 }
 
+/// Sends with the token, as one other Hub would: it remembers the launch each start gives and
+/// shows it with every later request about that session.
 pub fn send(c: &TestCore, method: &str, path: &str, body: Option<&str>) -> Resp {
-    c.req(method, path, &[("Authorization", &c.bearer()), JSON], body)
+    let (bearer, launch) = (c.bearer(), launch_for(path));
+    let mut headers = vec![("Authorization", bearer.as_str()), JSON];
+    if let Some(launch) = &launch {
+        headers.push((LAUNCH, launch));
+    }
+    let r = c.req(method, path, &headers, body);
+    remember_launch(&r);
+    r
+}
+
+const LAUNCH: &str = "x-alweice-launch";
+
+/// The launches given in this process, by session. The ids are ULIDs: no two cores share one.
+static LAUNCHES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+/// The launch remembered for the session `path` is about.
+pub fn launch_for(path: &str) -> Option<String> {
+    let id = path.strip_prefix("/api/sessions/")?.split('/').next()?;
+    let launches = LAUNCHES.lock().unwrap_or_else(PoisonError::into_inner);
+    launches.as_ref()?.get(id).cloned()
+}
+
+/// Remembers the launch `r` gives, if any.
+pub fn remember_launch(r: &Resp) {
+    if let Some((id, launch)) = r.header(LAUNCH).and_then(|v| v.split_once(':')) {
+        LAUNCHES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_default()
+            .insert(id.to_string(), launch.to_string());
+    }
 }
 
 pub fn assert_error(r: &Resp, status: u16, code: &str, message: &str) {
