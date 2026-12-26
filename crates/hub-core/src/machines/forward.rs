@@ -1,7 +1,9 @@
 //! `/api/machines/{id}/api/<rest>`: a request for a remote machine's hub, passed on as is to its
 //! `/api/<rest>` through the forward (DESIGN-33 I4). This core's own sign-in gate has let it
 //! through; what goes out carries the remote token instead of anything of this core's (cookie,
-//! token, `Origin`), and what comes back carries no cookie of the remote's.
+//! token, `Origin`), and what comes back carries nothing that acts on the browser beyond its
+//! content: no cookie, no redirect, no policy of the remote's ([`response_headers`]). This core
+//! puts its own policy on it ([`policy_of`]).
 //!
 //! The routes that only make sense for this core (its events, stopping it, signing in, the
 //! browser's devices) are not passed on: [`is_forwarded`].
@@ -160,44 +162,38 @@ pub(crate) fn request_headers(incoming: &HeaderMap, host: &str, token: &str) -> 
     out
 }
 
-/// The headers given back: the remote's without its cookies and the hop-by-hop ones.
+/// The headers given back: the remote's without the hop-by-hop ones and those that would act on
+/// this core's origin in the browser. A `Location` is one: a `307` makes the browser send the
+/// same request again, signed in, to any route of this core.
 pub(crate) fn response_headers(incoming: &HeaderMap) -> HeaderMap {
-    without(incoming, &[header::SET_COOKIE])
-}
-
-/// `pictures/<id>/view`: a picture page, whose policy names the hub that serves it.
-fn is_picture_page(rest: &str) -> bool {
-    matches!(
-        rest.split('/').collect::<Vec<_>>().as_slice(),
-        ["pictures", id, "view"] if !id.is_empty()
+    without(
+        incoming,
+        &[
+            header::SET_COOKIE,
+            header::LOCATION,
+            header::REFRESH,
+            header::CONTENT_SECURITY_POLICY,
+            header::CONTENT_SECURITY_POLICY_REPORT_ONLY,
+            HeaderName::from_static("clear-site-data"),
+            HeaderName::from_static("service-worker-allowed"),
+        ],
     )
 }
 
-/// A remote picture page's policy (DESIGN-33 I4): every `http://<remote>` and `https://<remote>`
-/// in it becomes `http://<here>` and `https://<here>`, so `frame-ancestors` lets this core's
-/// page frame it and `script-src` loads `/picture-lib/` from this core. Every other source and
-/// directive stays as it is. A name followed by more of a port (`:80` in `:8000`) is not it.
-pub(crate) fn point_csp_here(policy: &str, remote: &str, here: &str) -> String {
-    let mut out = policy.to_string();
-    for scheme in ["http://", "https://"] {
-        let from = format!("{scheme}{remote}");
-        let to = format!("{scheme}{here}");
-        let mut done = String::with_capacity(out.len());
-        let mut rest = out.as_str();
-        while let Some(at) = rest.find(&from) {
-            let after = &rest[at + from.len()..];
-            let whole = !after.starts_with(|c: char| {
-                c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':'
-            });
-            let before_ok = at == 0 || !rest[..at].ends_with(|c: char| c.is_ascii_alphanumeric());
-            done.push_str(&rest[..at]);
-            done.push_str(if whole && before_ok { &to } else { &from });
-            rest = after;
-        }
-        done.push_str(rest);
-        out = done;
+/// Everything of a remote's that this core knows no rule for: nothing in it runs or loads.
+const OPAQUE: HeaderValue =
+    HeaderValue::from_static("sandbox; default-src 'none'; frame-ancestors 'none'");
+
+/// The policy of the remote's `/api/<rest>` when a browser asks this core, at `host`, for it: what
+/// this core puts on its own content of that kind (PRD-60). The remote's own policy counts for
+/// nothing, since a hub that was replaced could send any, and its page would run as this core's.
+fn policy_of(rest: &str, host: &str) -> HeaderValue {
+    match rest.split('/').collect::<Vec<_>>().as_slice() {
+        ["pictures", _, "view"] => crate::pictures::api::policy(host),
+        ["files", "raw"] => crate::files::content::policy(host),
+        ["attachments", _] => crate::attachments::api::POLICY,
+        _ => OPAQUE,
     }
-    out
 }
 
 /// `<rest>` as the client sent it (not decoded): `/api/machines/<id>/api/<rest>`.
@@ -215,6 +211,23 @@ async fn forward(
     let Ok(Path((id, rest))) = path else {
         return ApiError::not_found().into_response();
     };
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
+    let policy = policy_of(&rest, host);
+    let mut resp = pass_on(&state, id, rest, req).await;
+    let headers = resp.headers_mut();
+    headers.insert(header::CONTENT_SECURITY_POLICY, policy);
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    resp
+}
+
+async fn pass_on(state: &AppState, id: MachineId, rest: String, req: Request) -> Response {
     let Some(raw) = raw_rest(req.uri().path()).map(str::to_string) else {
         return ApiError::not_found().into_response();
     };
@@ -236,13 +249,13 @@ async fn forward(
     let list = req.method() == Method::GET && rest == "sessions";
     let first = match state.machines.route(&id) {
         Route::Up { base, host, token } => Target { base, host, token },
-        Route::Offline if list => return cached_list(&state, &id, "offline").await,
+        Route::Offline if list => return cached_list(state, &id, "offline").await,
         Route::Offline => return ApiError::machine_offline().into_response(),
-        Route::Incompatible if list => return cached_list(&state, &id, "incompatible").await,
+        Route::Incompatible if list => return cached_list(state, &id, "incompatible").await,
         Route::Incompatible => return ApiError::machine_incompatible().into_response(),
     };
     if req.method() == Method::PUT && rest == raw && STREAMED.contains(&raw.as_str()) {
-        return send_upload(&state, &id, first, &raw, req, extra).await;
+        return send_upload(state, &id, first, &raw, req, extra).await;
     }
     let (parts, body) = req.into_parts();
     // Whole, so the request can be sent again; the body limit layer bounds it.
@@ -256,17 +269,12 @@ async fn forward(
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
     let path = format!("/api/{raw}{query}");
-    let page_host = is_picture_page(&rest)
-        .then(|| parts.headers.get(header::HOST))
-        .flatten()
-        .and_then(|h| h.to_str().ok());
     let out = Outgoing {
         method: &parts.method,
         path: &path,
         headers: &parts.headers,
         extra,
         body,
-        page_host,
     };
     send_to(&state.machines, &id, first, None, &out)
         .await
@@ -302,7 +310,6 @@ pub(crate) async fn forward_get(
         headers: &none,
         extra,
         body: Bytes::new(),
-        page_host: None,
     };
     send_to(&state.machines, id, first, None, &out)
         .await
@@ -385,7 +392,7 @@ pub(crate) async fn send_once(
     to: &Target,
     req: axum::http::Request<Body>,
 ) -> Result<Response, NotSent> {
-    match exchange(machines.http(), to, req, None).await? {
+    match exchange(machines.http(), to, req).await? {
         Tried::Answer(resp) => Ok(resp),
         Tried::AuthError if machines.refresh_token(id).await => Err(NotSent::TokenRenewed),
         Tried::AuthError => Err(hub_missing(machines, id).await),
@@ -408,8 +415,6 @@ pub(crate) struct Outgoing<'a> {
     /// Added after [`request_headers`], replacing any of the same name.
     pub(crate) extra: HeaderMap,
     pub(crate) body: Bytes,
-    /// For a picture page: the `Host` it was asked for here, which its policy is to name.
-    pub(crate) page_host: Option<&'a str>,
 }
 
 enum Tried {
@@ -447,7 +452,7 @@ async fn send(http: &HttpClient, to: &Target, out: &Outgoing<'_>) -> Result<Trie
         .map_err(|_| NotSent::Invalid)?;
     *req.headers_mut() = request_headers(out.headers, &to.host, &to.token);
     req.headers_mut().extend(out.extra.clone());
-    exchange(http, to, req, out.page_host).await
+    exchange(http, to, req).await
 }
 
 /// A `PUT` of `rest`, one of [`STREAMED`] (ADR-38-3): the body goes on as it comes, never read
@@ -497,7 +502,6 @@ async fn exchange(
     http: &HttpClient,
     to: &Target,
     req: axum::http::Request<Body>,
-    page_host: Option<&str>,
 ) -> Result<Tried, NotSent> {
     let resp = http
         .request(req)
@@ -517,14 +521,6 @@ async fn exchange(
         }
         _ => Body::new(incoming),
     };
-    let mut headers = headers;
-    if let Some(here) = page_host
-        && let Some(policy) = headers.get(header::CONTENT_SECURITY_POLICY)
-        && let Ok(policy) = policy.to_str()
-        && let Ok(policy) = HeaderValue::from_str(&point_csp_here(policy, &to.host, here))
-    {
-        headers.insert(header::CONTENT_SECURITY_POLICY, policy);
-    }
     let mut answer = Response::new(body);
     *answer.status_mut() = parts.status;
     *answer.headers_mut() = headers;

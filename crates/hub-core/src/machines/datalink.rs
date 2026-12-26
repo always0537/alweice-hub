@@ -278,7 +278,6 @@ impl TransferClient {
             headers: &none,
             extra,
             body,
-            page_host: None,
         };
         Ok(send_to(&self.machines, &self.id, first, Some(&self.base), &out).await?)
     }

@@ -63,6 +63,13 @@ fn token(uri: &Uri) -> Option<&str> {
 /// The policy of a picture page served under `host` (the request's `Host`, which the guard
 /// already checked). A sandboxed page has an opaque origin, so the sources name both schemes
 /// instead of relying on `'self'`.
+///
+/// `machines::forward` puts it on a remote machine's picture page too.
+pub(crate) fn policy(host: &str) -> HeaderValue {
+    HeaderValue::from_str(&csp(host))
+        .unwrap_or_else(|_| HeaderValue::from_static("sandbox; default-src 'none'"))
+}
+
 fn csp(host: &str) -> String {
     format!(
         "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' \
@@ -90,15 +97,13 @@ fn page(status: StatusCode, headers: &HeaderMap, body: String) -> Response {
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
-    let policy = HeaderValue::from_str(&csp(host))
-        .unwrap_or_else(|_| HeaderValue::from_static("sandbox; default-src 'none'"));
     let mut resp = (status, body).into_response();
     let h = resp.headers_mut();
     h.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
-    h.insert(header::CONTENT_SECURITY_POLICY, policy);
+    h.insert(header::CONTENT_SECURITY_POLICY, policy(host));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,

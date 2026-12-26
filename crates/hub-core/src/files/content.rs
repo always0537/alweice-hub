@@ -205,8 +205,6 @@ pub(crate) async fn raw(
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
-    let policy = HeaderValue::from_str(&csp(host))
-        .unwrap_or_else(|_| HeaderValue::from_static("sandbox; default-src 'none'"));
     let mut resp = Body::from_stream(ReaderStream::new(file)).into_response();
     let h = resp.headers_mut();
     h.insert(header::CONTENT_TYPE, super::content_type_for(&path));
@@ -215,13 +213,18 @@ pub(crate) async fn raw(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    h.insert(header::CONTENT_SECURITY_POLICY, policy);
+    h.insert(header::CONTENT_SECURITY_POLICY, policy(host));
     resp
 }
 
 /// The policy of a raw file served under `host` (the request's `Host`, which the guard already
 /// checked). A sandboxed page has an opaque origin, so the image sources name both schemes
-/// instead of relying on `'self'`.
+/// instead of relying on `'self'`. `machines::forward` puts it on a remote machine's file too.
+pub(crate) fn policy(host: &str) -> HeaderValue {
+    HeaderValue::from_str(&csp(host))
+        .unwrap_or_else(|_| HeaderValue::from_static("sandbox; default-src 'none'"))
+}
+
 fn csp(host: &str) -> String {
     format!(
         "sandbox; default-src 'none'; img-src http://{host} https://{host} data:; \

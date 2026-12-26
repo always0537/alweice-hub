@@ -191,6 +191,11 @@ fn what_comes_back_has_no_cookie_and_no_hop_by_hop() {
         ("Trailer", "x"),
         ("Transfer-Encoding", "chunked"),
         ("Content-Security-Policy", "default-src 'none'"),
+        ("Content-Security-Policy-Report-Only", "default-src 'none'"),
+        ("Location", "/api/hub/stop"),
+        ("Refresh", "0;url=/"),
+        ("Clear-Site-Data", "\"cookies\""),
+        ("Service-Worker-Allowed", "/"),
         ("Cache-Control", "no-store"),
         ("Content-Type", "text/html; charset=utf-8"),
         ("Content-Length", "5"),
@@ -205,10 +210,15 @@ fn what_comes_back_has_no_cookie_and_no_hop_by_hop() {
         "proxy-authenticate",
         "trailer",
         "transfer-encoding",
+        "content-security-policy",
+        "content-security-policy-report-only",
+        "location",
+        "refresh",
+        "clear-site-data",
+        "service-worker-allowed",
     ] {
         assert!(!out.contains_key(gone), "{gone}: {out:?}");
     }
-    assert_eq!(out[header::CONTENT_SECURITY_POLICY], "default-src 'none'");
     assert_eq!(out[header::CACHE_CONTROL], "no-store");
     assert_eq!(out[header::CONTENT_TYPE], "text/html; charset=utf-8");
     assert_eq!(out[header::CONTENT_LENGTH], "5");
@@ -247,39 +257,18 @@ fn only_the_remotes_sign_in_answers_are_auth_errors() {
 }
 
 #[test]
-fn a_picture_pages_policy_names_this_core() {
-    let remote = "127.0.0.1:9000";
-    let policy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' \
-                  http://127.0.0.1:9000/picture-lib/ https://127.0.0.1:9000/picture-lib/; \
-                  img-src data: blob:; frame-ancestors http://127.0.0.1:9000 https://127.0.0.1:9000";
-    assert_eq!(
-        point_csp_here(policy, remote, "127.0.0.1:7801"),
-        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' \
-         http://127.0.0.1:7801/picture-lib/ https://127.0.0.1:7801/picture-lib/; \
-         img-src data: blob:; frame-ancestors http://127.0.0.1:7801 https://127.0.0.1:7801"
+fn a_policy_is_the_one_this_core_gives_its_own() {
+    let host = "hub.example";
+    let policy = |rest: &str| policy_of(rest, host).to_str().unwrap().to_string();
+    let picture = policy("pictures/0123456789abcdef0123456789abcdef/view");
+    assert!(picture.starts_with("sandbox allow-scripts;"), "{picture}");
+    assert!(
+        picture.contains("frame-ancestors http://hub.example https://hub.example"),
+        "{picture}"
     );
-    // Through a proxy name.
-    assert_eq!(
-        point_csp_here(
-            "frame-ancestors https://127.0.0.1:9000;",
-            remote,
-            "hub.example"
-        ),
-        "frame-ancestors https://hub.example;"
-    );
-    // Only that whole name and port.
-    let others = "frame-ancestors http://127.0.0.1:90001 http://127.0.0.1:9000.evil \
-                  http://127.0.0.1:900 http://localhost:9000";
-    assert_eq!(point_csp_here(others, remote, "127.0.0.1:7801"), others);
-}
-
-#[test]
-fn only_a_picture_view_is_a_picture_page() {
-    assert!(is_picture_page(
-        "pictures/0123456789abcdef0123456789abcdef/view"
-    ));
-    assert!(!is_picture_page("pictures/0123/view/x"));
-    assert!(!is_picture_page("pictures/0123"));
-    assert!(!is_picture_page("pictures//view"));
-    assert!(!is_picture_page("sessions/x/view"));
+    assert!(policy("files/raw").contains("img-src http://hub.example https://hub.example"));
+    assert_eq!(policy("attachments/x.png"), "sandbox; default-src 'none'");
+    for other in ["hub", "pictures/x", "pictures/x/view/y", "files/raw/x", "x"] {
+        assert_eq!(policy(other), OPAQUE.to_str().unwrap(), "{other}");
+    }
 }

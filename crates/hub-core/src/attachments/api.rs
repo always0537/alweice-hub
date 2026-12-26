@@ -23,6 +23,10 @@ use crate::server::AppState;
 pub(crate) const UPLOAD_PATH: &str = "/api/attachments";
 const PICTURE_PATH: &str = "/api/attachments/{id}";
 
+/// The policy of a picture opened straight from its address; `machines::forward` puts it on a
+/// remote machine's picture too.
+pub(crate) const POLICY: HeaderValue = HeaderValue::from_static("sandbox; default-src 'none'");
+
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(UPLOAD_PATH, put(upload))
@@ -74,14 +78,12 @@ async fn picture(
     for (name, value) in [
         (header::CONTENT_TYPE, media_type),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (
-            header::CONTENT_SECURITY_POLICY,
-            "sandbox; default-src 'none'",
-        ),
         (header::CACHE_CONTROL, "private, max-age=86400"),
     ] {
         resp.headers_mut()
             .insert(name, HeaderValue::from_static(value));
     }
+    resp.headers_mut()
+        .insert(header::CONTENT_SECURITY_POLICY, POLICY);
     resp
 }
