@@ -3,10 +3,10 @@ use std::time::Duration;
 use super::*;
 use crate::store;
 
-type Said = Arc<Mutex<Vec<String>>>;
+pub(crate) type Said = Arc<Mutex<Vec<String>>>;
 
 /// Launches over a database with the machines `m1` and `m2`.
-fn launches() -> (tempfile::TempDir, Launches, Said) {
+pub(crate) fn launches() -> (tempfile::TempDir, Launches, Said) {
     let dir = tempfile::tempdir().unwrap();
     let conn = store::open(dir.path()).unwrap();
     conn.execute_batch(
@@ -110,4 +110,47 @@ async fn only_what_the_list_says_otherwise_about_goes() {
     let row = |s: &str, l: &str| (s.to_string(), l.to_string());
     assert_eq!(left, [row("again", "f"), row("ours", "a")]);
     assert_eq!(launches.of_machine(&"m2".to_string()).await.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_launch_let_go_counts_for_the_notices_for_a_minute() {
+    let (_dir, launches, _) = launches();
+    let (m1, m2) = ("m1".to_string(), "m2".to_string());
+    for given in ["ended:a", "replaced:b"] {
+        launches.keep(&m1, given).await;
+    }
+    launches.keep(&m2, "removed:c").await;
+    let let_go = [
+        (&m1, "ended", sha256_hex("a")),
+        (&m1, "replaced", sha256_hex("b")),
+        (&m2, "removed", sha256_hex("c")),
+    ];
+    for (machine, session, owner) in &let_go {
+        assert!(launches.owns(machine, session, owner).await, "{session}");
+    }
+
+    let before = launches.of_machine(&m1).await;
+    launches.keep(&m1, "replaced:d").await;
+    let owners = HashMap::from([("replaced".to_string(), Some(sha256_hex("d")))]);
+    launches.settle(&m1, before, &owners).await;
+    assert_eq!(launches.delete_machine(&m2).await, Ok(1));
+
+    // Nothing is asked of a session with them, and the browsers are not told of them.
+    assert_eq!(launches.get(&m1, "ended").await, None);
+    assert_eq!(launches.get(&m1, "replaced").await.as_deref(), Some("d"));
+    assert_eq!(launches.get(&m2, "removed").await, None);
+    assert_eq!(launches.owners().await, Ok(vec![sha256_hex("d")]));
+
+    tokio::time::advance(LET_GO_FOR - Duration::from_secs(1)).await;
+    for (machine, session, owner) in &let_go {
+        assert!(launches.owns(machine, session, owner).await, "{session}");
+    }
+    assert!(!launches.owns(&m2, "ended", &sha256_hex("a")).await);
+    assert!(!launches.owns(&m1, "other", &sha256_hex("a")).await);
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    for (machine, session, owner) in &let_go {
+        assert!(!launches.owns(machine, session, owner).await, "{session}");
+    }
+    assert!(launches.owns(&m1, "replaced", &sha256_hex("d")).await);
 }

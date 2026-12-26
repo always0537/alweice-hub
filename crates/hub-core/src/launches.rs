@@ -5,10 +5,13 @@
 //! session is still this Hub's.
 //!
 //! A session that ended, or that another Hub took over, is found out from its machine's list
-//! each time that is read ([`Launches::settle`]).
+//! each time that is read ([`Launches::settle`]). Its last notice may come in only after that, so
+//! for a while a launch let go still counts as this Hub's, for the notices alone
+//! ([`Launches::owns`]).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
 
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
@@ -17,6 +20,7 @@ use axum::{Json, Router};
 use rusqlite::{OptionalExtension, params};
 use serde_json::json;
 use tokio::sync::OwnedMutexGuard;
+use tokio::time::Instant;
 
 use crate::auth::sha256_hex;
 use crate::log::Log;
@@ -24,9 +28,12 @@ use crate::machines::{MachineId, Publish};
 use crate::server::{AppState, Db};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub const LAUNCHES_PATH: &str = "/api/launches";
+
+/// How long the notices still count a launch let go as this Hub's.
+const LET_GO_FOR: Duration = Duration::from_secs(60);
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new().route(LAUNCHES_PATH, get(list))
@@ -44,11 +51,39 @@ async fn list(State(state): State<Arc<AppState>>) -> Response {
 /// A session of a machine: the machine's id and the session's.
 type Key = (MachineId, String);
 
+/// The launches let go in the last [`LET_GO_FOR`], as the `owner` they were: their SHA-256 is all
+/// the notices need, and nothing can talk to a session with it.
+#[derive(Clone, Default)]
+struct LetGo(Arc<Mutex<Vec<(Key, String, Instant)>>>);
+
+impl LetGo {
+    fn add(&self, machine: &MachineId, session: &str, launch: &str) {
+        let key = (machine.clone(), session.to_string());
+        self.recent()
+            .push((key, sha256_hex(launch), Instant::now()));
+    }
+
+    fn has(&self, machine: &MachineId, session: &str, owner: &str) -> bool {
+        self.recent()
+            .iter()
+            .any(|(key, was, _)| key.0 == *machine && key.1 == session && was == owner)
+    }
+
+    fn recent(&self) -> MutexGuard<'_, Vec<(Key, String, Instant)>> {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|(_, _, at)| at.elapsed() < LET_GO_FOR);
+        all
+    }
+}
+
 pub(crate) struct Launches {
     db: Db,
     log: Log,
     publish: Publish,
     turns: Mutex<HashMap<Key, Weak<tokio::sync::Mutex<()>>>>,
+    /// Added to while the database is held, so [`Launches::owns`] finds a launch in one or the
+    /// other at any time.
+    let_go: LetGo,
 }
 
 impl Launches {
@@ -58,6 +93,7 @@ impl Launches {
             log,
             publish,
             turns: Mutex::default(),
+            let_go: LetGo::default(),
         }
     }
 
@@ -96,6 +132,13 @@ impl Launches {
         self.logged("read the launch of a session", found).flatten()
     }
 
+    /// Whether `owner`, as a notice of the machine gives it, says the session is this Hub's, or
+    /// was until a moment ago.
+    pub(crate) async fn owns(&self, machine: &MachineId, session: &str, owner: &str) -> bool {
+        let launch = self.get(machine, session).await;
+        launch.is_some_and(|l| sha256_hex(&l) == owner) || self.let_go.has(machine, session, owner)
+    }
+
     /// Keeps the launch a machine's answer gave (`<session id>:<launch>`) in place of the one
     /// before.
     pub(crate) async fn keep(&self, machine: &MachineId, given: &str) {
@@ -103,15 +146,27 @@ impl Launches {
             return;
         };
         let row = (machine.clone(), session.to_string(), launch.to_string());
+        let let_go = self.let_go.clone();
         let kept = self
             .db
             .call(move |conn| {
-                conn.execute(
+                let before: Option<String> = conn
+                    .query_row(
+                        "SELECT launch FROM started WHERE machine_id = ?1 AND session_id = ?2",
+                        params![row.0, row.1],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let changed = conn.execute(
                     "INSERT INTO started (machine_id, session_id, launch) VALUES (?1, ?2, ?3)
                      ON CONFLICT (machine_id, session_id) DO UPDATE SET launch = excluded.launch
                      WHERE started.launch <> excluded.launch",
                     params![row.0, row.1, row.2],
-                )
+                )?;
+                if let Some(before) = before.filter(|_| changed > 0) {
+                    let_go.add(&row.0, &row.1, &before);
+                }
+                Ok(changed)
             })
             .await;
         self.say_changed(self.logged("keep the launch of a session", kept));
@@ -150,21 +205,28 @@ impl Launches {
             return;
         }
         let machine = machine.clone();
+        let let_go = self.let_go.clone();
         let forgotten = self
             .db
             .call(move |conn| {
                 let tx = conn.transaction()?;
-                let mut forgotten = 0;
+                let mut forgotten = Vec::new();
                 for (session, launch) in &lost {
                     // The launch too: a newer one may have come meanwhile.
-                    forgotten += tx.execute(
+                    let deleted = tx.execute(
                         "DELETE FROM started
                          WHERE machine_id = ?1 AND session_id = ?2 AND launch = ?3",
                         params![machine, session, launch],
                     )?;
+                    if deleted > 0 {
+                        forgotten.push((session, launch));
+                    }
                 }
                 tx.commit()?;
-                Ok(forgotten)
+                for (session, launch) in &forgotten {
+                    let_go.add(&machine, session, launch);
+                }
+                Ok(forgotten.len())
             })
             .await;
         self.say_changed(self.logged("forget launches", forgotten));
@@ -173,15 +235,23 @@ impl Launches {
     /// Deletes the machine's row, and its launches with it; how many machines that were.
     pub(crate) async fn delete_machine(&self, machine: &MachineId) -> Result<usize, String> {
         let machine = machine.clone();
+        let let_go = self.let_go.clone();
         let (launches, machines) = self
             .db
             .call(move |conn| {
                 let tx = conn.transaction()?;
-                let launches =
-                    tx.execute("DELETE FROM started WHERE machine_id = ?1", [&machine])?;
+                let launches: Vec<(String, String)> = tx
+                    .prepare(
+                        "DELETE FROM started WHERE machine_id = ?1 RETURNING session_id, launch",
+                    )?
+                    .query_map([&machine], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<_, _>>()?;
                 let machines = tx.execute("DELETE FROM machines WHERE id = ?1", [&machine])?;
                 tx.commit()?;
-                Ok((launches, machines))
+                for (session, launch) in &launches {
+                    let_go.add(&machine, session, launch);
+                }
+                Ok((launches.len(), machines))
             })
             .await?;
         self.say_changed(Some(launches));

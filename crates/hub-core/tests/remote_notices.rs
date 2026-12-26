@@ -1,8 +1,9 @@
-//! A remote machine's notices pushed by this core (DESIGN-34 C2): the relay says it is one and
-//! how many browsers look here, takes the remote's `session.notice`s, and this core pushes the
-//! new ones with the machine. The remote is another core in this process (`connect_to`), whose
-//! relay is waited for on its side before anything happens there; only the test of a remote
-//! that restarts (on the same port) uses the container, over real SSH.
+//! Notices of sessions on a remote machine, pushed by the Hub that has the session and by no
+//! other (DESIGN-34 C2, PRD-57): the relay takes the remote's `session.notice`s, and this core
+//! pushes the new ones of its own sessions with the machine. The relay also says how many
+//! browsers look here. The remote is another core in this process (`connect_to`), whose relay is
+//! waited for on its side before anything happens there; only the test of a remote that restarts
+//! (on the same port) uses the container, over real SSH.
 //!
 //! "No push" is shown with a separator: after what must give nothing, a new session that ends
 //! well, whose push is the next one the service gets. What only shows as nothing happening for a
@@ -16,27 +17,67 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use common::live::{self, add_agent, request, send, wait_until};
+use common::live::{self, add_agent, ev, request, wait_until, write_script};
 use common::machines::{
     CONNECT_WITHIN, browser as as_browser, connect_to, eventually, rig, with_token,
 };
 use common::push::{
-    Got, PushService, done_session, listed_title, new_ids, session, topic, turned_on,
+    Got, PushService, kind_and_session, listed_title, new_ids, page_done_session, page_session,
+    topic, turned_on,
 };
 use common::quota::{
     IDLE, browser, cli, close, first_session, idle_lines, quota, quota_core, quota_lines, until,
     wait_lines, write_email, write_quotas,
 };
-use common::{TestCore, files_under};
+use common::{TestCore, files_under, sign_in};
 use hub_core::machines::MachineState;
 use hub_core::push_testing::TestBrowser;
 use serde_json::{Value, json};
 
-/// `a`'s machine `m1` connected to `b`, and the relay open on `b`'s side: until it is, `b`
-/// pushes its notices itself and `a` gets none.
+/// `a`'s machine `m1` connected to `b`, and the relay open on `b`'s side: until it is, `a` gets
+/// none of `b`'s notices.
 fn relayed(a: &TestCore, b: &TestCore) {
+    let before = b.relays();
     connect_to(a, "m1", b);
-    wait_until("the relay on the remote", || b.relays() == 1);
+    wait_until("the relay on the remote", || b.relays() == before + 1);
+}
+
+/// A write to session `id` on `hub`'s machine `m1`, as `hub` passes it on.
+fn ask(hub: &TestCore, id: &str, what: &str, body: &str, status: u16) {
+    let path = format!("/api/machines/m1/api/sessions/{id}/{what}");
+    let r = with_token(hub, "POST", &path, Some(body));
+    assert_eq!(r.status, status, "{}", r.body);
+}
+
+/// Starts a session on `machine` of `hub` and sends it `text`; its id. Started empty: a turn
+/// started with the session may give its notice before `hub` got the answer that makes the
+/// session its own.
+fn start_on(hub: &TestCore, machine: &str, agent: &str, cwd: &str, text: &str) -> String {
+    let sessions = format!("/api/machines/{machine}/api/sessions");
+    let body = live::create_body(agent, cwd, "");
+    let r = with_token(hub, "POST", &sessions, Some(&body));
+    assert_eq!(r.status, 201, "{}", r.body);
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    let body = json!({ "text": text }).to_string();
+    let r = with_token(
+        hub,
+        "POST",
+        &format!("{sessions}/{id}/prompts"),
+        Some(&body),
+    );
+    assert_eq!(r.status, 202, "{}", r.body);
+    id
+}
+
+/// A session of `hub`'s on `b`, its machine `m1`, whose turns make `steps`; its id.
+fn session_from(hub: &TestCore, b: &TestCore, agent: &str, steps: Value) -> String {
+    write_script(b, new_ids(steps));
+    start_on(hub, "m1", agent, &live::work_text(b), "Fix login bug")
+}
+
+/// [`session_from`] whose turn ends well.
+fn done_session_from(hub: &TestCore, b: &TestCore, agent: &str) -> String {
+    session_from(hub, b, agent, json!([live::turn_done()]))
 }
 
 /// The name `a` has for machine `id` now.
@@ -79,16 +120,13 @@ fn session_of(got: &Got, browser: &TestBrowser) -> Value {
 #[test]
 fn a_remote_notice_is_pushed_here_with_the_machine() {
     let a = live::core();
-    // The remote's grace is what tells its own push apart below.
-    let b = live::core_with(|c| c.relay_grace = Some(Duration::from_secs(10)));
+    let b = live::core();
     let here = PushService::start();
-    let (cookie, a_browser) = turned_on(&a, &here, "a");
-    let there = PushService::start();
-    let (_, b_browser) = turned_on(&b, &there, "b");
+    let (_, a_browser) = turned_on(&a, &here, "a");
     let agent = add_agent(&b, None, "Work");
     relayed(&a, &b);
 
-    let waiting = session(&b, &agent, json!([request("r1")]));
+    let waiting = session_from(&a, &b, &agent, json!([request("r1")]));
     let got = here.next();
     let title = as_notice_title(listed_title(&b, &waiting));
     assert_remote_push(
@@ -97,15 +135,101 @@ fn a_remote_notice_is_pushed_here_with_the_machine() {
         ("m1", &name_of(&a, "m1")),
         ("needs_you", &waiting, title),
     );
+}
 
-    // The remote pushed none of it: once the relay ends, a notice in its grace is held and
-    // then pushed there, the first push its service gets.
+#[test]
+fn only_the_hub_that_started_a_session_pushes_its_notices() {
+    let (a, b, d) = (live::core(), live::core(), live::core());
+    let [at_a, at_b, at_d] = [(); 3].map(|()| PushService::start());
+    let (_, a_browser) = turned_on(&a, &at_a, "a");
+    let (b_cookie, b_browser) = turned_on(&b, &at_b, "b");
+    let (_, d_browser) = turned_on(&d, &at_d, "d");
+    let agent = add_agent(&b, None, "Work");
+    relayed(&a, &b);
+    relayed(&d, &b);
+
+    // Each one's first push is its own session's, though all three got every notice before it.
+    let x = session_from(&a, &b, &agent, json!([request("r1")]));
+    assert_eq!(session_of(&at_a.next(), &a_browser), x);
+    let y = page_session(&b, &b_cookie, &agent, json!([request("r1")]));
+    assert_eq!(session_of(&at_b.next(), &b_browser), y);
+    let z = done_session_from(&d, &b, &agent);
+    assert_eq!(session_of(&at_d.next(), &d_browser), z);
+
+    // Nor did Y and Z reach A.
+    let separator = done_session_from(&a, &b, &agent);
+    assert_eq!(session_of(&at_a.next(), &a_browser), separator);
+}
+
+#[test]
+fn the_hub_that_took_a_session_over_pushes_its_notices() {
+    let (a, b, d) = (live::core(), live::core(), live::core());
+    let [at_a, at_b, at_d] = [(); 3].map(|()| PushService::start());
+    let (_, a_browser) = turned_on(&a, &at_a, "a");
+    let (b_cookie, b_browser) = turned_on(&b, &at_b, "b");
+    let (_, d_browser) = turned_on(&d, &at_d, "d");
+    let agent = add_agent(&b, None, "Work");
+    relayed(&a, &b);
+    relayed(&d, &b);
+
+    let error = ev("turn_ended", json!({"reason": "error", "message": "boom"}));
+    let x = session_from(&a, &b, &agent, json!([error]));
+    assert_eq!(session_of(&at_a.next(), &a_browser), x);
+
+    ask(&d, &x, "take-over", "{}", 200);
+    ask(&d, &x, "prompts", r#"{"text":"again"}"#, 202);
+    assert_eq!(
+        kind_and_session(&at_d.next(), &d_browser),
+        ("failed".to_string(), x)
+    );
+    let separator = done_session_from(&a, &b, &agent);
+    assert_eq!(session_of(&at_a.next(), &a_browser), separator);
+    let separator = page_done_session(&b, &b_cookie, &agent);
+    assert_eq!(session_of(&at_b.next(), &b_browser), separator);
+}
+
+#[test]
+fn the_remote_does_not_push_for_a_hub_that_is_gone() {
+    let a = live::core();
+    let b = live::core();
+    let cookie = sign_in(&a);
+    let there = PushService::start();
+    let (b_cookie, b_browser) = turned_on(&b, &there, "b");
+    let agent = add_agent(&b, None, "Work");
+    let mut events = cli(&b);
+    relayed(&a, &b);
+
+    // Long enough for the machine to be removed before the request.
+    let x = session_from(&a, &b, &agent, json!([live::delay(5_000), request("r1")]));
     let r = as_browser(&a, &cookie, "DELETE", "/api/machines/m1", None);
     assert_eq!(r.status, 204, "{}", r.body);
     wait_until("the relay to end", || b.relays() == 0);
-    let held = done_session(&b, &agent);
-    let first = there.next();
-    assert_eq!(session_of(&first, &b_browser), held);
+    let state = live::list(&b).into_iter().find(|s| s["id"] == x).unwrap()["state"].clone();
+    assert_eq!(state, "running", "the request came before the relay ended");
+
+    let notice = until(&mut events, |e| e["type"] == "session.notice")
+        .pop()
+        .unwrap();
+    assert_eq!(notice["session"], x);
+    let separator = page_done_session(&b, &b_cookie, &agent);
+    assert_eq!(session_of(&there.next(), &b_browser), separator);
+}
+
+#[test]
+fn a_session_that_ends_by_failing_is_pushed_here() {
+    let a = live::core();
+    let b = live::core();
+    let here = PushService::start();
+    let (_, a_browser) = turned_on(&a, &here, "a");
+    let agent = add_agent(&b, None, "Work");
+    relayed(&a, &b);
+
+    let exited = ev("exited", json!({"reason": "exit code 1: boom"}));
+    let x = session_from(&a, &b, &agent, json!([exited]));
+    assert_eq!(
+        kind_and_session(&here.next(), &a_browser),
+        ("failed".to_string(), x)
+    );
 }
 
 #[test]
@@ -119,7 +243,7 @@ fn what_the_remote_does_not_notify_is_not_pushed() {
     relayed(&a, &b);
 
     // A second request while the first is open: waiting already.
-    let waiting = session(&b, &agent, json!([request("r1"), request("r2")]));
+    let waiting = session_from(&a, &b, &agent, json!([request("r1"), request("r2")]));
     assert_eq!(session_of(&here.next(), &a_browser), waiting);
     until(&mut events, |e| {
         e["type"] == "session.request"
@@ -129,23 +253,17 @@ fn what_the_remote_does_not_notify_is_not_pushed() {
     });
 
     // A turn the user interrupts.
-    let long = session(&b, &agent, json!([live::delay(1_000_000)]));
+    let long = session_from(&a, &b, &agent, json!([live::delay(1_000_000)]));
     until(&mut events, |e| {
         e["type"] == "session.turn_started" && e["session"] == long
     });
-    let r = send(
-        &b,
-        "POST",
-        &format!("/api/sessions/{long}/interrupt"),
-        Some("{}"),
-    );
-    assert_eq!(r.status, 202, "{}", r.body);
+    ask(&a, &long, "interrupt", "{}", 202);
     let ended = until(&mut events, |e| {
         e["type"] == "session.turn_ended" && e["session"] == long
     });
     assert_eq!(ended.last().unwrap()["data"]["reason"], "interrupted");
 
-    let separator = done_session(&b, &agent);
+    let separator = done_session_from(&a, &b, &agent);
     assert_eq!(session_of(&here.next(), &a_browser), separator);
 }
 
@@ -159,7 +277,7 @@ fn a_renamed_machine_is_pushed_with_its_new_name() {
     relayed(&a, &b);
 
     a.machines().rename(&"m1".to_string(), "gpu");
-    let done = done_session(&b, &agent);
+    let done = done_session_from(&a, &b, &agent);
     let got = here.next();
     let title = as_notice_title(listed_title(&b, &done));
     assert_remote_push(&got, &a_browser, ("m1", "gpu"), ("done", &done, title));
@@ -173,7 +291,7 @@ fn a_restarted_hub_does_not_push_the_remotes_old_notices_again() {
     let (_, a_browser) = turned_on(&a, &here, "a");
     let agent = add_agent(&b, None, "Work");
     relayed(&a, &b);
-    let old = done_session(&b, &agent);
+    let old = done_session_from(&a, &b, &agent);
     assert_eq!(session_of(&here.next(), &a_browser), old);
 
     a.restart();
@@ -187,7 +305,7 @@ fn a_restarted_hub_does_not_push_the_remotes_old_notices_again() {
     });
     relayed(&a, &b);
     // The relay starts from 0 and gets the old notice again; the next push is the new one.
-    let new = done_session(&b, &agent);
+    let new = done_session_from(&a, &b, &agent);
     assert_eq!(session_of(&here.next(), &a_browser), new);
 }
 
@@ -215,7 +333,7 @@ fn the_relay_answers_the_remotes_pings() {
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(b.relays(), 1);
     assert!(!logged(&b, hub_core::events::RELAY_PONG_TIMEOUT_LOG));
-    let done = done_session(&b, &agent);
+    let done = done_session_from(&a, &b, &agent);
     assert_eq!(session_of(&here.next(), &a_browser), done);
 }
 
@@ -265,7 +383,7 @@ fn the_remotes_email_is_neither_pushed_nor_logged_here() {
     );
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.json(), json!({ "email": EMAIL }));
-    let done = done_session(&b, &agent);
+    let done = done_session_from(&a, &b, &agent);
     let got = here.next();
     assert_eq!(session_of(&got, &a_browser), done);
     let plain = a_browser.decrypt(&got.body).unwrap();
@@ -334,12 +452,7 @@ fn a_remote_that_restarts_pushes_its_new_notices_only() {
     let added = with_token(&r.c, "POST", "/api/machines/box/api/agents", Some(&body));
     assert_eq!(added.status, 201, "{}", added.body);
     let agent = added.json()["id"].as_str().unwrap().to_string();
-    let start = |text: &str| {
-        let body = live::create_body(&agent, &format!("{E2E}/work"), text);
-        let resp = with_token(&r.c, "POST", "/api/machines/box/api/sessions", Some(&body));
-        assert_eq!(resp.status, 201, "{}", resp.body);
-        resp.json()["id"].as_str().unwrap().to_string()
-    };
+    let start = |text: &str| start_on(&r.c, "box", &agent, &format!("{E2E}/work"), text);
     let remote_title = |id: &str| {
         let list = with_token(&r.c, "GET", "/api/machines/box/api/sessions", None).json();
         let listed = list["sessions"]

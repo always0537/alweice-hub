@@ -218,6 +218,11 @@ pub fn page_session(c: &TestCore, cookie: &str, agent: &str, steps: Value) -> St
     r.json()["id"].as_str().unwrap().to_string()
 }
 
+/// [`page_session`] whose turn ends well.
+pub fn page_done_session(c: &TestCore, cookie: &str, agent: &str) -> String {
+    page_session(c, cookie, agent, json!([turn_done()]))
+}
+
 /// Starts a session with the token, which makes it another Hub's; its turn makes `steps`. Its id.
 pub fn session(c: &TestCore, agent: &str, steps: Value) -> String {
     write_script(c, new_ids(steps));
@@ -227,7 +232,7 @@ pub fn session(c: &TestCore, agent: &str, steps: Value) -> String {
         .to_string()
 }
 
-/// Starts a session whose turn ends well; its id.
+/// [`session`] whose turn ends well.
 pub fn done_session(c: &TestCore, agent: &str) -> String {
     session(c, agent, json!([turn_done()]))
 }

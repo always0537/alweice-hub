@@ -17,7 +17,7 @@ use crate::auth::{same_secret, sha256_hex};
 pub(crate) const LAUNCH_HEADER: &str = "x-alweice-launch";
 
 /// What `owner` says of a session of this Hub's own.
-const OWN: &str = "self";
+pub(super) const OWN: &str = "self";
 
 /// The secret one start or take-over gives the Hub that asked for it.
 #[derive(Clone)]

@@ -246,8 +246,8 @@ pub struct TestHooks {
     /// `hubId`, so a test can cancel it there. Only for tests that run the core in-process.
     #[cfg(feature = "test-hooks")]
     pub add_hold: Option<Arc<tokio::sync::Semaphore>>,
-    /// How long the last relay still counts after its socket ends; `None` is 5 seconds. Only
-    /// for tests that run the core in-process.
+    /// How long the browser the last relay held is kept after its socket ends; `None` is 5
+    /// seconds. Only for tests that run the core in-process.
     #[cfg(feature = "test-hooks")]
     pub relay_grace: Option<Duration>,
     /// How long a relay may answer no ping before its socket is closed; `None` is 30 seconds.
@@ -481,7 +481,7 @@ impl TestHooks {
         None
     }
 
-    /// How long the last relay still counts after its socket ends.
+    /// How long the browser the last relay held is kept after its socket ends.
     fn relay_grace(&self) -> Duration {
         #[cfg(feature = "test-hooks")]
         if let Some(grace) = self.relay_grace {
@@ -1015,7 +1015,7 @@ pub async fn serve(
     }
     let sessions = Arc::new(sessions);
     let (browsers_tx, browsers) = watch::channel(0);
-    let (relays, released) = Relays::new(browsers_tx.clone(), config.hooks.relay_grace());
+    let relays = Relays::new(browsers_tx.clone(), config.hooks.relay_grace());
     sessions.start_quotas(QuotaSettings {
         probe_dir: config.data_dir.join("quota-probe"),
         reader_override: config.hooks.quota_reader(),
@@ -1059,15 +1059,14 @@ pub async fn serve(
             },
         ))
     };
-    // The relays give the notifier the notices of the remote machines' sessions (DESIGN-34 I3).
+    // The relays give the notifier the notices of this Hub's sessions on the remote machines
+    // (DESIGN-34 I3).
     let (remote_tx, remote) = tokio::sync::mpsc::unbounded_channel();
     push::notifier::spawn(
         &sessions,
         push.clone(),
         notices,
-        relays.clone(),
         push::notifier::Inputs {
-            released,
             remote,
             machines: (*machines).clone(),
         },

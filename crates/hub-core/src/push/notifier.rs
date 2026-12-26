@@ -5,14 +5,14 @@
 //! `Push::send` logs what did not get through and marks a gone subscription.
 //!
 //! Before pushing, each notice also goes on the bus as a `session.notice` event with the title
-//! read for it (DESIGN-34 I1): a Hub that relays this core gets it there and pushes it itself.
-//! So while one does, this core does not push it; in the grace after the last relay ended it
-//! is held, and pushed with the title read then if no relay comes back (see `relays`).
+//! read for it (DESIGN-34 I1) and whose the session was then. Only the Hub a session belongs to
+//! pushes its notices (PRD-57): this core those of its own sessions, whoever relays it; another
+//! Hub finds its own on the bus. When that Hub is off or not connected nobody pushes them: no
+//! Hub stands in for another.
 //!
-//! It also pushes the notices of the remote machines' sessions that their relays take in
-//! (DESIGN-34 I3), with the machine's id and its name as it is then. Those come with the title
-//! the remote read, are not this core's to put on its bus, and are not held for a relay of
-//! this core: that only stands in for this core's own sessions.
+//! It also pushes the notices of this Hub's sessions on the remote machines, which their relays
+//! take in and pick out (DESIGN-34 I3), with the machine's id and its name as it is then. Those
+//! come with the title the remote read, and are not this core's to put on its bus.
 //!
 //! A task of its own pushes the transfers' ends and stuck waits (PRD-39 I13) the same way.
 
@@ -25,7 +25,6 @@ use tokio::sync::{broadcast, watch};
 use super::{Push, payload};
 use crate::machines::datalink::LOCAL;
 use crate::machines::{MachineId, MachineView, Machines};
-use crate::relays::{Ready, Relays};
 use crate::sessions::{Notice, NoticeKind, Sessions};
 use crate::transfers::queue::TransferNotice;
 use crate::transfers::run::EndState;
@@ -33,7 +32,7 @@ use crate::transfers::run::EndState;
 #[cfg(test)]
 mod tests;
 
-/// A notice about a session of a remote machine, as its relay took it in.
+/// A notice about a session of this Hub's on a remote machine, as its relay took it in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RemoteNotice {
     pub machine: MachineId,
@@ -147,9 +146,7 @@ async fn run_transfers(
 
 /// What the notifier takes in besides the sessions' notices.
 pub(crate) struct Inputs {
-    /// What `relays` held, once a grace ends with no relay.
-    pub released: UnboundedReceiver<Vec<Ready>>,
-    /// The remote machines' notices.
+    /// The notices of this Hub's sessions on the remote machines.
     pub remote: UnboundedReceiver<RemoteNotice>,
     /// Whose names the remote notices give.
     pub machines: Machines,
@@ -162,7 +159,6 @@ pub(crate) fn spawn(
     sessions: &Arc<Sessions>,
     push: Arc<Push>,
     notices: UnboundedReceiver<Notice>,
-    relays: Relays,
     inputs: Inputs,
 ) {
     let stopping = sessions.stopping();
@@ -170,7 +166,6 @@ pub(crate) fn spawn(
         Arc::downgrade(sessions),
         push,
         notices,
-        relays,
         inputs,
         stopping,
     ));
@@ -179,7 +174,6 @@ pub(crate) fn spawn(
 /// One thing for the notifier to do.
 enum Next {
     Notice(Notice),
-    Released(Vec<Ready>),
     Remote(RemoteNotice),
 }
 
@@ -187,12 +181,10 @@ async fn run(
     sessions: Weak<Sessions>,
     push: Arc<Push>,
     mut notices: UnboundedReceiver<Notice>,
-    relays: Relays,
     inputs: Inputs,
     mut stopping: watch::Receiver<bool>,
 ) {
     let Inputs {
-        mut released,
         mut remote,
         machines,
     } = inputs;
@@ -202,19 +194,12 @@ async fn run(
                 Some(notice) => Next::Notice(notice),
                 None => return,
             },
-            Some(held) = released.recv() => Next::Released(held),
             Some(notice) = remote.recv() => Next::Remote(notice),
             // The core stops (or the sessions are gone): nothing more is sent.
             _ = stopping.wait_for(|stopping| *stopping) => return,
         };
         let notice = match next {
             Next::Notice(notice) => notice,
-            Next::Released(held) => {
-                for ready in held {
-                    send_local(&push, ready).await;
-                }
-                continue;
-            }
             Next::Remote(notice) => {
                 if let Some((body, topic)) = remote_push(&notice, &machines.list()) {
                     send(&push, body, topic).await;
@@ -240,26 +225,13 @@ async fn run(
             "title": title,
             "owner": notice.owner,
         });
-        let publish = || {
-            live.publish("session.notice", Some(&notice.session), data);
-        };
-        let ready = Ready {
-            notice: notice.clone(),
-            title,
-        };
-        let ready = relays.publish_then_push_or_hold(publish, ready);
+        live.publish("session.notice", Some(&notice.session), data);
         drop(live);
-        if let Some(ready) = ready {
-            send_local(&push, ready).await;
+        if notice.is_own() {
+            let body = payload::notice(notice.kind, &notice.session, &title);
+            send(&push, body, payload::topic(&notice.session)).await;
         }
     }
-}
-
-/// Pushes the notice of one of this core's sessions.
-async fn send_local(push: &Arc<Push>, ready: Ready) {
-    let Ready { notice, title } = ready;
-    let body = payload::notice(notice.kind, &notice.session, &title);
-    send(push, body, payload::topic(&notice.session)).await;
 }
 
 /// Pushes `body` with `topic` to every live subscription, each on its own task.

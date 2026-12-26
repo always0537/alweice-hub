@@ -11,10 +11,10 @@
 //! in `AppState::relays`. It sends `{"type":"viewers","browsers":n}` to say how many browsers
 //! look at it: above 0, the socket holds one browser in `AppState::browsers`, so the quota
 //! service reads as for a browser here; 0 lets that go. A message of any other shape is
-//! dropped and the socket stays open. While a relay is there this core pushes none of its own
-//! notices, and the last one still counts for [`RELAY_GRACE`] after it ends (see `relays`). A
-//! relay that answers no ping for [`RELAY_PONG_TIMEOUT`] since its last pong (or since it
-//! connected) is closed with `1001`; a browser's socket is not checked for pongs.
+//! dropped and the socket stays open. The browser the last relay held is kept for
+//! [`RELAY_GRACE`] after it ends (see `relays`). A relay that answers no ping for
+//! [`RELAY_PONG_TIMEOUT`] since its last pong (or since it connected) is closed with `1001`; a
+//! browser's socket is not checked for pongs.
 //!
 //! The remote machines' events (DESIGN-33 I5) come on the same socket, for a web app that says
 //! it knows them: one with an `m` key in the query, `m=<id>:<run>:<seq>` once per machine it has
@@ -82,8 +82,8 @@ pub const SIGNED_OUT: u16 = 4401;
 /// lock screen.
 pub const LOCKED: u16 = 4423;
 
-/// How long the last relay still counts after its socket ends (DESIGN-34 I2): this core holds
-/// its pushes that long, for a relay that reconnects.
+/// How long the browser the last relay held is kept after its socket ends (DESIGN-34 I2), for a
+/// relay that reconnects.
 pub const RELAY_GRACE: Duration = Duration::from_secs(5);
 
 /// How long a relay may answer no ping before its socket is closed (DESIGN-34 I2): it then
@@ -246,13 +246,8 @@ async fn events(
         Some(r) => r.runs.clone(),
         None => state.relay.runs(),
     };
-    let subscribe = || state.sessions.subscribe(since, run.as_deref());
-    let (mut local, relay) = if relay {
-        let (local, guard) = state.relays.subscribe_and_connect(subscribe);
-        (local, Some(guard))
-    } else {
-        (subscribe(), None)
-    };
+    let mut local = state.sessions.subscribe(since, run.as_deref());
+    let relay = relay.then(|| state.relays.connect());
     local.add_to_hello("machines", json!(runs));
     if let Some(remote) = &remote {
         for id in &remote.resync {
