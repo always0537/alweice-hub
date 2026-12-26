@@ -14,10 +14,12 @@ import Agents from './Agents.vue'
 import Devices from './Devices.vue'
 import Machines from './Machines.vue'
 import Plugins from './Plugins.vue'
+import ThisDevice from './ThisDevice.vue'
 
 const emit = defineEmits<{ close: [] }>()
 
 const SECTIONS: { id: SettingsSection; label: string; icon: IconName }[] = [
+  { id: 'thisDevice', label: texts.thisDevice, icon: 'screen' },
   { id: 'agents', label: texts.agents, icon: 'terminal' },
   { id: 'plugins', label: texts.plugins, icon: 'plug' },
   { id: 'machines', label: texts.machines, icon: 'server' },
@@ -84,7 +86,8 @@ watch(
       data-test="settings-content"
     >
       <h3 class="mb-3 text-[15px] font-semibold" data-test="settings-heading">{{ heading }}</h3>
-      <Agents v-if="ui.section === 'agents'" />
+      <ThisDevice v-if="ui.section === 'thisDevice'" />
+      <Agents v-else-if="ui.section === 'agents'" />
       <Plugins v-else-if="ui.section === 'plugins'" />
       <Devices v-else-if="ui.section === 'devices'" @close="emit('close')" />
       <Machines v-if="machinesShown" v-show="ui.section === 'machines'" />

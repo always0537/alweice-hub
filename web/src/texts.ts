@@ -68,6 +68,10 @@ export const texts = {
   // Settings (PRD-62), and its parts' names with `thisDevice`, `plugins`, `machines` and `devices`.
   settings: 'Settings',
   agents: 'Agents',
+  theme: 'Theme',
+  themeName: { monokai: 'Dark', light: 'Light' },
+  notifications: 'Notifications',
+  fingerprintUnlock: 'Fingerprint unlock',
   // The device list (PRD-27).
   devices: 'Devices',
   thisDevice: 'This device',
@@ -836,8 +840,6 @@ export const texts = {
   /** The main list's tab on a narrow screen; the others are named by their folder. */
   mainPanel: 'Main',
   closePanel: 'Close panel',
-  colorTheme: 'Color theme',
-  themeName: { monokai: 'Monokai', light: 'Light' },
   openConversationList: 'Open conversation list',
   deleteConversation: (title: string) => `Delete “${title}”`,
   conversationDetails: 'Conversation details',

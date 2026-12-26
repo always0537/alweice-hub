@@ -81,11 +81,6 @@ export function openPasskeyPrompt(): void {
   ui.preset = null
 }
 
-/** Opens the device list (PRD-27). */
-export function openDevices(): void {
-  openSettings('devices')
-}
-
 /** Opens the machines (PRD-33), at `opts`' machine and fix, or at adding one. */
 export function openMachines(opts?: MachinesOpts): void {
   openSettings('machines')

@@ -44,7 +44,7 @@ export const notificationState = reactive({
   status: 'off' as NotificationStatus,
   /** What is under way: turning on, turning off, or nothing. */
   busy: null as 'on' | 'off' | null,
-  /** Why the last switch failed, as the Devices list shows it; `null` when it did not. */
+  /** Why the last switch failed, as This device of Settings shows it; `null` when it did not. */
   error: null as string | null,
 })
 
@@ -358,7 +358,7 @@ export function connectAgain(): Promise<void> {
   return connecting.then(() => {})
 }
 
-/** The device list is being asked for now (Devices calls it before reading the list). */
+/** The device list is being asked for now (deviceList.ts calls it before reading the list). */
 export function noteListAsked(): void {
   listAskedAt = ++tick
 }

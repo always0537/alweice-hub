@@ -1,4 +1,4 @@
-// The machines dialog (PRD-33): the sidebar's Machines button, the list of the other machines and
+// Machines of Settings (PRD-33): the list of the other machines and
 // what the `machine.*` events change in it.
 import { describe, expect, it } from 'vitest'
 import type { MachineView, UpdateResult } from '../src/api'
@@ -7,7 +7,7 @@ import { session } from '../src/session'
 import { texts } from '../src/texts'
 import { openMachines as openMachinesAt, ui } from '../src/ui'
 import { fakeFile, typeAtEnd } from './edit-helpers'
-import { answer, calls, error, lastSocket, open, settle, state, useFakeCore, wrapper } from './harness'
+import { answer, calls, error, lastSocket, open, openSection, settle, state, useFakeCore, wrapper } from './harness'
 
 useFakeCore()
 
@@ -57,8 +57,7 @@ async function openMachines(
     data: { run: 'R', machines: Object.fromEntries(machines.map((m) => [m.id, `R-${m.id}`])) },
   })
   await settle()
-  await wrapper.get('[data-test=machines]').trigger('click')
-  await settle()
+  await openSection('machines')
 }
 
 const dialog = () => wrapper.find('[role=dialog]')
@@ -68,22 +67,12 @@ const row = (id: string) => wrapper.get(`[data-test=machine][data-id="${id}"]`)
 const textsOf = (selector: string) => wrapper.findAll(selector).map((n) => n.text())
 
 describe('machines dialog (PRD-33)', () => {
-  it('the sidebar button opens it in place of another dialog (V1)', async () => {
+  it('opens in Settings (V1)', async () => {
     await openMachines()
     expect([ui.dialog, ui.section]).toEqual(['settings', 'machines'])
     expect(title()).toBe('Settings')
     expect(wrapper.get('[data-test=settings-heading]').text()).toBe(texts.machines)
     expect(texts.machines).toBe('Machines')
-    const btn = wrapper.get('[data-test=machines]')
-    expect(btn.attributes('aria-label')).toBe('Machines')
-    expect(btn.attributes('data-tip')).toBe('Machines')
-
-    // Devices replaces it, and the Machines button replaces Devices again.
-    await wrapper.get('[data-test=devices]').trigger('click')
-    expect([ui.dialog, ui.section]).toEqual(['settings', 'devices'])
-    await wrapper.get('[data-test=machines]').trigger('click')
-    await settle()
-    expect([ui.dialog, ui.section]).toEqual(['settings', 'machines'])
     expect(wrapper.findAll('[role=dialog]')).toHaveLength(1)
   })
 

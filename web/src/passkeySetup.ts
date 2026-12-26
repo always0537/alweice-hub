@@ -1,5 +1,5 @@
 // Setting up fingerprint unlock (a passkey) for this device, from the prompt after signing in or
-// from the device list: options from the core (with the password, or without it right after
+// from This device of Settings: options from the core (with the password, or without it right after
 // signing in), the browser's window (`webauthn.createCredential`), then the passkey to the core.
 // Once saved, the auth state is read again quietly, so `lockState.device.passkey` is true.
 import { ApiError, getAuthState, registerOptions, registerPasskey } from './api'

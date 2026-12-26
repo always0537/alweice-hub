@@ -20,7 +20,7 @@ import { resetDrafts } from '../src/files/edit/drafts'
 import { resetEdits } from '../src/files/edit/edits'
 import { resetTransfers } from '../src/files/transfers'
 import { hideToast } from '../src/toast'
-import { closeDialog, setDrawer, setRightDrawer } from '../src/ui'
+import { closeDialog, setDrawer, setRightDrawer, type SettingsSection } from '../src/ui'
 
 // jsdom 31 has no <dialog>.showModal/close, no Popover API, no scrollIntoView, and never matches
 // :focus-visible. Minimal stand-ins, installed only where missing; components keep their own
@@ -521,6 +521,23 @@ export async function settle() {
   }
 }
 
+/** Opens Settings with the sidebar's button, at `section`. */
+export async function openSection(section: SettingsSection) {
+  // Focused first, as a click does in a browser: where focus goes back to.
+  const button = wrapper.get('[data-test=settings]')
+  ;(button.element as HTMLElement).focus()
+  await button.trigger('click')
+  await wrapper.get(`[data-test=settings-nav-${section}]`).trigger('click')
+  await settle()
+}
+
+/** Signs out as a user does: in This device of Settings. */
+export async function signOut() {
+  await openSection('thisDevice')
+  await wrapper.get('[data-test=sign-out]').trigger('click')
+  await settle()
+}
+
 export async function signIn(password: string) {
   await wrapper.find('input[type=password]').setValue(password)
   await wrapper.find('form').trigger('submit')
@@ -694,6 +711,8 @@ export function useFakeCore() {
     answer('GET /api/agents', { status: 200, body: { agents: [] } })
     answer('GET /api/agent-kinds', { status: 200, body: KINDS })
     answer('GET /api/agents/scan', { status: 200, body: { clis: [], candidates: [] } })
+    // What This device, where Settings opens, asks for.
+    answer('GET /api/devices', { status: 200, body: { devices: [] } })
     answer('GET /api/sessions', { status: 200, body: { sessions: [], seq: 0, run: 'R' } })
     answer('GET /api/quotas', { status: 200, body: { seq: 0, quotas: [] } })
     // No other machines (PRD-33), unless a test adds some.

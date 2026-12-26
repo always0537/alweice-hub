@@ -11,6 +11,7 @@ import {
   KINDS,
   later,
   open,
+  openSection,
   router,
   sessionOf,
   settle,
@@ -57,7 +58,6 @@ const inDialog = (text: string) => {
 }
 
 describe('Agent settings', () => {
-  /** Opens Agent settings from the sidebar's button. */
   async function openSettings(...sessions: Session[]) {
     await signedInWith(...sessions)
     openAgentSettings()
@@ -1244,9 +1244,8 @@ describe('opening the dialogs', () => {
     closeDialog()
     await settle()
 
-    // Agent settings, from the sidebar: a dialog over the page, the address stays.
-    await aside().find('[data-test=agent-settings]').trigger('click')
-    await settle()
+    // Agents, from the sidebar's Settings: a dialog over the page, the address stays.
+    await openSection('agents')
     expect([title(), section()]).toEqual(['Settings', 'Agents'])
     expect(wrapper.find('[data-test=add-form]').exists()).toBe(true)
     expect(router.currentRoute.value.path).toBe('/')

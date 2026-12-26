@@ -1,10 +1,25 @@
 // Settings (PRD-62): one dialog with its parts, which part and machine it opens at, and what stays
 // when another part is shown, the page is locked or the user signs out.
 import { describe, expect, it } from 'vitest'
-import type { Agent, MachineView } from '../src/api'
+import type { Agent, Device, MachineView } from '../src/api'
 import { lockNow, markUnlocked } from '../src/lock'
+import { session } from '../src/session'
 import { closeDialog, openAgentSettings, openMachines, openPlugins, openSettings, ui } from '../src/ui'
-import { answer, calls, error, KINDS, lastSocket, open, settle, state, useFakeCore, wrapper } from './harness'
+import {
+  answer,
+  calls,
+  DEVICE,
+  error,
+  KINDS,
+  lastSocket,
+  open,
+  router,
+  settle,
+  signIn,
+  state,
+  useFakeCore,
+  wrapper,
+} from './harness'
 
 useFakeCore()
 
@@ -37,6 +52,14 @@ const agent = (name: string, over: Partial<Agent> = {}): Agent => ({
   hint: null,
   ...over,
 })
+const THIS: Device = {
+  id: 'D1',
+  name: 'Chrome on Windows',
+  thisDevice: true,
+  state: 'in_use',
+  lastUsedAt: null,
+  passkey: false,
+}
 const NO_PLUGINS = {
   git: true,
   agents: [],
@@ -69,7 +92,7 @@ async function hello(...machines: MachineView[]) {
 async function start(...machines: MachineView[]) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/machines', ok({ machines, configHosts: [] }))
-  answer('GET /api/devices', ok({ devices: [] }))
+  answer('GET /api/devices', ok({ devices: [THIS] }))
   answer('GET /api/agents', ok({ agents: [agent('here')] }))
   for (const at of ['', ...machines.map((m) => `/api/machines/${m.id}`)]) {
     answer(`GET ${at}/api/plugins`, ok(NO_PLUGINS))
@@ -128,6 +151,180 @@ async function lockAndUnlock(...machines: MachineView[]) {
   await settle()
   await hello(...machines)
 }
+
+describe('the parts', () => {
+  it('are listed in order, and shown in the same dialog', async () => {
+    await start()
+    await press('settings')
+    const el = wrapper.get('dialog').element
+    const nav = wrapper.get('nav[aria-label=Settings]')
+    expect(nav.findAll('button').map((b) => b.text())).toEqual([
+      'This device',
+      'Agents',
+      'Plugins',
+      'Machines',
+      'Devices',
+    ])
+    const current = () => nav.findAll('[aria-current=page]').map((b) => b.text())
+    const shown = {
+      thisDevice: ['This device', 'this-device-theme'],
+      agents: ['Agents', 'add-form'],
+      plugins: ['Plugins', 'plugin-manager'],
+      machines: ['Machines', 'machine-local-row'],
+      devices: ['Devices', 'device'],
+    } as const
+    expect(current()).toEqual(['This device'])
+    for (const [section, [label, content]] of Object.entries(shown)) {
+      await go(section)
+      expect(current()).toEqual([label])
+      expect(byTest('settings-heading').text()).toBe(label)
+      const visible = Object.values(shown)
+        .map(([, test]) => test)
+        .filter((test) => has(test) && byTest(test).isVisible())
+      expect(visible).toEqual([content])
+      expect(document.activeElement).toBe(byTest(`settings-nav-${section}`).element)
+      expect(wrapper.get('dialog').element).toBe(el)
+    }
+  })
+
+  it('start at their top', async () => {
+    await start()
+    await openAt(() => openSettings('devices'))
+    const content = byTest('settings-content').element
+    content.scrollTop = 50
+    await go('agents')
+    expect(content.scrollTop).toBe(0)
+  })
+})
+
+describe('This device', () => {
+  it('sets the theme at once', async () => {
+    await start()
+    await openAt(() => openSettings())
+    const chosen = () =>
+      wrapper.findAll('[data-test=this-device-theme] button').map((b) => [
+        b.text(),
+        b.attributes('aria-pressed'),
+      ])
+    const isKept = () => [
+      document.documentElement.dataset.theme,
+      localStorage.getItem('alweice-hub-theme'),
+    ]
+    await press('theme-light')
+    expect(chosen()).toEqual([
+      ['Dark', 'false'],
+      ['Light', 'true'],
+    ])
+    expect(isKept()).toEqual(['light', 'light'])
+    await press('theme-monokai')
+    expect(chosen()).toEqual([
+      ['Dark', 'true'],
+      ['Light', 'false'],
+    ])
+    expect(isKept()).toEqual(['monokai', 'monokai'])
+  })
+
+  it('without the device list: only what needs it waits, or can be tried again', async () => {
+    await start()
+    answer('GET /api/devices', 'pending')
+    await openAt(() => openSettings())
+    expect(wrapper.findAll('[data-test=this-device-loading]')).toHaveLength(2)
+    expect(byTest('sign-out').attributes('disabled')).toBeUndefined()
+    closeDialog()
+    await settle()
+
+    answer('GET /api/devices', error(500, 'INTERNAL', 'No.'))
+    await openAt(() => openSettings())
+    for (const row of ['this-device-notifications', 'this-device-fingerprint']) {
+      expect(byTest(row).text()).toContain("Couldn't load devices. Try again.")
+      expect(byTest(row).get('[data-test=this-device-retry]').text()).toBe('Retry')
+    }
+    await press('theme-light')
+    expect(document.documentElement.dataset.theme).toBe('light')
+    await press('theme-monokai')
+    answer('GET /api/devices', ok({ devices: [THIS] }))
+    await press('this-device-retry')
+    expect(has('this-device-retry')).toBe(false)
+    expect(has('device-notifications-area')).toBe(true)
+    expect(has('device-set-up')).toBe(true)
+
+    answer('GET /api/devices', error(500, 'INTERNAL', 'No.'))
+    await go('devices')
+    await go('thisDevice')
+    answer('POST /api/auth/logout', { status: 204 })
+    await press('sign-out')
+    expect(session.signedIn).toBe(false)
+  })
+})
+
+describe('signed out with Settings open', () => {
+  const ways: [string, () => Promise<void>][] = [
+    [
+      'Sign out',
+      async () => {
+        answer('POST /api/auth/logout', { status: 204 })
+        await press('sign-out')
+      },
+    ],
+    [
+      'a 401',
+      async () => {
+        answer('GET /api/devices', error(401, 'UNAUTHORIZED', 'Sign in first.'))
+        await go('devices')
+      },
+    ],
+    [
+      'the lock screen',
+      async () => {
+        answer('POST /api/auth/logout', { status: 204 })
+        lockNow()
+        await settle()
+        expect(ui.dialog).toBe('settings')
+        await wrapper
+          .findAll('button')
+          .find((b) => b.text() === 'Sign out')!
+          .trigger('click')
+        await settle()
+      },
+    ],
+    [
+      'removing this device',
+      async () => {
+        answer('DELETE /api/devices/D1', { status: 204 })
+        await go('devices')
+        await press('device-remove')
+        await press('device-confirm-remove')
+      },
+    ],
+  ]
+  it.each(ways)('%s: it is not open after signing in again', async (_, signOut) => {
+    await start()
+    await press('settings')
+    await signOut()
+    expect(session.signedIn).toBe(false)
+    expect(router.currentRoute.value.path).toBe('/login')
+    expect(ui.dialog).toBe('none')
+
+    const noPasskey = { device: { ...DEVICE, passkeyAvailable: 'use_localhost' as const } }
+    answer('GET /api/auth/state', state(true, true, 1, noPasskey))
+    answer('POST /api/auth/login', { status: 204 })
+    await signIn('the password')
+    expect(router.currentRoute.value.path).toBe('/')
+    expect(wrapper.find('[role=dialog]').exists()).toBe(false)
+  })
+
+  it('is there again when the core could not be reached', async () => {
+    await start()
+    await press('settings')
+    answer('POST /api/auth/logout', 'network-error')
+    await press('sign-out')
+    expect(has('unreachable')).toBe(true)
+    expect(ui.dialog).toBe('settings')
+    await wrapper.get('[data-test=unreachable] button').trigger('click')
+    await settle()
+    expect(has('settings-heading')).toBe(true)
+  })
+})
 
 describe('where it opens', () => {
   it('at the part and the machine asked for', async () => {

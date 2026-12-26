@@ -1,5 +1,5 @@
-// The device list (PRD-27): the sidebar's Devices button, listing, renaming, removing and setting
-// up fingerprint unlock, and notifications (PRD-25). The browser's passkeys are
+// The device list (PRD-27), in Devices of Settings: listing, renaming and removing; and what This
+// device does with it: setting up fingerprint unlock, and notifications (PRD-25). The browser's passkeys are
 // tests/credentials.ts' stand-in; its notifications and push subscription are stand-ins below.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Device, DeviceInfo } from '../src/api'
@@ -7,7 +7,7 @@ import { lockState } from '../src/lock'
 import { notificationState, STORAGE_KEY } from '../src/notifications'
 import { session } from '../src/session'
 import { texts } from '../src/texts'
-import { ui } from '../src/ui'
+import { openSettings, type SettingsSection, ui } from '../src/ui'
 import { CREATED_JSON, cancelled, createAnswers, credentials, REGISTER_OPTIONS, useFakeCredentials } from './credentials'
 import {
   answer,
@@ -16,6 +16,7 @@ import {
   error,
   later,
   open,
+  openSection,
   router,
   settle,
   signIn,
@@ -66,11 +67,17 @@ const OLD: Device = {
 
 const listOf = (...devices: Device[]) => ({ status: 200, body: { devices } })
 
-/** Signed in on `/` on `device` (the auth state's), the device list open. */
-async function openDevices(device: Partial<DeviceInfo> = {}) {
+/** Signed in on `/` on `device` (the auth state's), Settings open at `section`. */
+async function openAt(section: SettingsSection, device: Partial<DeviceInfo> = {}) {
   answer('GET /api/auth/state', state(true, true, 1, { device: { ...DEVICE, ...device } }))
   await open('/')
-  await wrapper.get('[data-test=devices]').trigger('click')
+  openSettings(section)
+  await settle()
+}
+const openDevices = () => openAt('devices')
+const openThisDevice = (device?: Partial<DeviceInfo>) => openAt('thisDevice', device)
+async function go(section: SettingsSection) {
+  await wrapper.get(`[data-test=settings-nav-${section}]`).trigger('click')
   await settle()
 }
 
@@ -87,21 +94,13 @@ describe('the device list', () => {
     answer('GET /api/devices', listOf(THIS))
     answer('GET /api/auth/state', state(true, true))
     await open('/')
-    const button = wrapper.get('[data-test=devices]')
-    expect(button.attributes('aria-label')).toBe('Devices')
-    expect(button.attributes('data-tip')).toBe('Devices')
-    // In the footer's row, after Agent settings.
-    const footer = button.element.parentElement!
-    const order = [...footer.querySelectorAll('button')].map((b) => b.dataset.test)
-    expect(order.indexOf('devices')).toBe(order.indexOf('agent-settings') + 1)
     expect(callsTo('GET', '/api/devices')).toHaveLength(0)
-
-    await button.trigger('click')
-    await settle()
+    await openSection('devices')
     expect([ui.dialog, ui.section]).toEqual(['settings', 'devices'])
     expect(title()).toBe('Settings')
     expect(wrapper.get('[data-test=settings-heading]').text()).toBe('Devices')
-    expect(callsTo('GET', '/api/devices')).toHaveLength(1)
+    // This device, shown first, read it too.
+    expect(callsTo('GET', '/api/devices')).toHaveLength(2)
     expect(rows()).toHaveLength(1)
   })
 
@@ -358,11 +357,11 @@ describe('the device list', () => {
   })
 })
 
-describe('fingerprint unlock from the list', () => {
+describe('fingerprint unlock in This device', () => {
   const OPTIONS = { status: 200, body: { publicKey: REGISTER_OPTIONS } }
   const setUp = () => wrapper.find('[data-test=device-set-up]')
 
-  it('sets up from the list with the password', async () => {
+  it('sets up with the password', async () => {
     answer('GET /api/devices', listOf(THIS, PHONE), listOf({ ...THIS, passkey: true }, PHONE))
     answer(
       'POST /api/passkey/register/options',
@@ -370,11 +369,9 @@ describe('fingerprint unlock from the list', () => {
       OPTIONS,
     )
     answer('POST /api/passkey/register', { status: 204 })
-    // Within the minute after signing in too: the list asks for the password all the same.
-    await openDevices({ passkeySetupFree: true })
-    // Only this device's row, and only without a passkey.
-    expect(rows()[0]!.find('[data-test=device-set-up]').exists()).toBe(true)
-    expect(rows()[1]!.find('[data-test=device-set-up]').exists()).toBe(false)
+    // Within the minute after signing in too: this asks for the password all the same.
+    await openThisDevice({ passkeySetupFree: true })
+    expect(wrapper.get('[data-test=this-device-fingerprint] h4').text()).toBe('Fingerprint unlock')
     expect(setUp().text()).toBe('Set up fingerprint')
 
     await setUp().trigger('click')
@@ -414,15 +411,17 @@ describe('fingerprint unlock from the list', () => {
     expect(order.lastIndexOf('GET /api/auth/state')).toBeGreaterThan(saved)
     expect(order.lastIndexOf('GET /api/devices')).toBeGreaterThan(saved)
     expect(wrapper.find('[data-test=device-passkey-form]').exists()).toBe(false)
-    expect(rows()[0]!.get('[data-test=device-passkey]').text()).toBe('Fingerprint on')
+    expect(wrapper.get('[data-test=fingerprint-on]').text()).toBe('Fingerprint on')
     expect(setUp().exists()).toBe(false)
+    await go('devices')
+    expect(rows()[0]!.get('[data-test=device-passkey]').text()).toBe('Fingerprint on')
   })
 
-  it('a cancelled setup from the list says so', async () => {
+  it('a cancelled setup says so', async () => {
     answer('GET /api/devices', listOf(THIS))
     answer('POST /api/passkey/register/options', OPTIONS)
     createAnswers({ reject: cancelled() })
-    await openDevices()
+    await openThisDevice()
     await setUp().trigger('click')
     await settle()
     await wrapper.get('[data-test=device-passkey-password]').setValue('pw')
@@ -443,10 +442,10 @@ describe('fingerprint unlock from the list', () => {
     } as const
     for (const [passkeyAvailable, text] of Object.entries(why)) {
       answer('GET /api/devices', listOf(THIS, PHONE))
-      await openDevices({ passkeyAvailable: passkeyAvailable as keyof typeof why })
+      await openThisDevice({ passkeyAvailable: passkeyAvailable as keyof typeof why })
       expect(setUp().exists()).toBe(false)
       expect(wrapper.findAll('[data-test=device-passkey-why]')).toHaveLength(1)
-      expect(rows()[0]!.get('[data-test=device-passkey-why]').text()).toBe(text)
+      expect(wrapper.get('[data-test=device-passkey-why]').text()).toBe(text)
       wrapper.unmount()
     }
     expect(texts.passkeyUseLocalhost('7801')).toBe(
@@ -458,7 +457,7 @@ describe('fingerprint unlock from the list', () => {
     const available = vi.fn(async () => false)
     vi.stubGlobal('PublicKeyCredential', { isUserVerifyingPlatformAuthenticatorAvailable: available })
     answer('GET /api/devices', listOf(THIS))
-    await openDevices()
+    await openThisDevice()
     expect(lockState.device?.passkeyAvailable).toBe('yes')
     expect(setUp().text()).toBe('Set up fingerprint')
     expect(available).not.toHaveBeenCalled()
@@ -467,7 +466,7 @@ describe('fingerprint unlock from the list', () => {
   })
 })
 
-describe('notifications in the list', () => {
+describe('notifications', () => {
   type Sub = { endpoint: string; toJSON(): object; unsubscribe: ReturnType<typeof vi.fn> }
   /** The browser's stand-in: its permission, its subscription and the question's answer. */
   const browser = {
@@ -519,8 +518,15 @@ describe('notifications in the list', () => {
     answer('DELETE /api/push/subscription', { status: 204 })
   }
 
-  const mine = () => rows()[0]!
-  const stateOf = (row = mine()) => row.get('[data-test=device-notifications]').text()
+  const mine = () => wrapper.get('[data-test=this-device-notifications]')
+  const stateOf = (row = rows()[0]!) => row.get('[data-test=device-notifications]').text()
+  /** What this device's row in Devices says; This device is shown again after. */
+  async function stateInDevices() {
+    await go('devices')
+    const text = stateOf()
+    await go('thisDevice')
+    return text
+  }
   const turnOnButton = () => mine().find('[data-test=notifications-turn-on]')
   const turnOffButton = () => mine().find('[data-test=notifications-turn-off]')
   const why = () => mine().find('[data-test=notifications-why]')
@@ -543,19 +549,22 @@ describe('notifications in the list', () => {
     expect(line.textContent!.replace(/\s+/g, ' ').trim()).toBe(
       'Locked·Last used 5m ago·Fingerprint on·Notifications on',
     )
-    // No switch on another device's row.
-    expect(phone!.find('[data-test=device-notifications-area]').exists()).toBe(false)
+    // Neither a switch nor the setup, on this device's row either: those are in This device.
+    for (const control of ['device-notifications-area', 'device-set-up', 'device-passkey-why']) {
+      expect(wrapper.find(`[data-test=${control}]`).exists()).toBe(false)
+    }
   })
 
   it('this device: off', async () => {
     canNotify()
     answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
-    await openDevices()
-    expect(stateOf()).toBe('Notifications off')
-    const line = mine().get('[data-test=device-passkey]').element.parentElement!
+    await openThisDevice()
+    await go('devices')
+    const line = rows()[0]!.get('[data-test=device-passkey]').element.parentElement!
     expect(line.textContent!.replace(/\s+/g, ' ').trim()).toBe(
       'In use·Last used just now·Fingerprint off·Notifications off',
     )
+    await go('thisDevice')
     expect(turnOnButton().text()).toBe('Turn on notifications')
     expect(turnOnButton().attributes('disabled')).toBeUndefined()
     expect(turnOffButton().exists()).toBe(false)
@@ -565,8 +574,8 @@ describe('notifications in the list', () => {
   it('this device: on', async () => {
     canNotify({ permission: 'granted', sub: subscription() })
     answer('GET /api/devices', listOf({ ...THIS, notifications: true }))
-    await openDevices()
-    expect(stateOf()).toBe('Notifications on')
+    await openThisDevice()
+    expect(await stateInDevices()).toBe('Notifications on')
     expect(turnOffButton().text()).toBe('Turn off')
     expect(turnOnButton().exists()).toBe(false)
   })
@@ -574,26 +583,23 @@ describe('notifications in the list', () => {
   it('this device: busy', async () => {
     let answerQuestion!: (p: NotificationPermission) => void
     canNotify({ answer: new Promise((resolve) => (answerQuestion = resolve)) })
-    answer(
-      'GET /api/devices',
-      listOf({ ...THIS, notifications: false }),
-      listOf({ ...THIS, notifications: true }),
-    )
-    await openDevices()
+    answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
+    await openThisDevice()
     await turnOnButton().trigger('click')
     await settle()
-    expect(stateOf()).toBe('Notifications off')
+    expect(await stateInDevices()).toBe('Notifications off')
     expect(turnOnButton().text()).toBe('Turning on…')
     expect(turnOnButton().attributes('disabled')).toBeDefined()
+    answer('GET /api/devices', listOf({ ...THIS, notifications: true }))
     answerQuestion('granted')
     await settle()
-    expect(stateOf()).toBe('Notifications on')
+    expect(await stateInDevices()).toBe('Notifications on')
 
     const del = later()
     answer('DELETE /api/push/subscription', del.reply)
     await turnOffButton().trigger('click')
     await settle()
-    expect(stateOf()).toBe('Notifications on')
+    expect(await stateInDevices()).toBe('Notifications on')
     expect(turnOffButton().text()).toBe('Turn off')
     expect(turnOffButton().attributes('disabled')).toBeDefined()
     del.give({ status: 204 })
@@ -619,8 +625,8 @@ describe('notifications in the list', () => {
       canNotify()
       setUp()
       answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
-      await openDevices()
-      expect(stateOf()).toBe('Notifications off')
+      await openThisDevice()
+      expect(await stateInDevices()).toBe('Notifications off')
       expect(why().text()).toBe(text)
       expect(turnOnButton().exists()).toBe(false)
       expect(turnOffButton().exists()).toBe(false)
@@ -635,8 +641,8 @@ describe('notifications in the list', () => {
     localStorage.setItem(STORAGE_KEY, 'on')
     canNotify({ permission: 'granted' })
     answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
-    await openDevices()
-    expect(stateOf()).toBe('Notifications off')
+    await openThisDevice()
+    expect(await stateInDevices()).toBe('Notifications off')
     expect(stopped().text()).toBe('Notifications stopped on this device.')
     expect(turnOnButton().text()).toBe('Turn on notifications')
   })
@@ -645,8 +651,8 @@ describe('notifications in the list', () => {
     localStorage.setItem(STORAGE_KEY, 'on')
     canNotify({ permission: 'denied' })
     answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
-    await openDevices()
-    expect(stateOf()).toBe('Notifications off')
+    await openThisDevice()
+    expect(await stateInDevices()).toBe('Notifications off')
     expect(stopped().text()).toBe(
       "Notifications stopped on this device. Notifications are blocked for this site. Allow them in your browser's site settings, then try again.",
     )
@@ -661,7 +667,7 @@ describe('notifications in the list', () => {
       error(424, 'PUSH_SEND_FAILED', "Couldn't reach the push service."),
       { status: 204 },
     )
-    await openDevices()
+    await openThisDevice()
     await turnOnButton().trigger('click')
     await settle()
     expect(failure().text()).toBe(
@@ -681,61 +687,61 @@ describe('notifications in the list', () => {
     canNotify({ permission: 'granted', sub: subscription() })
     answer('GET /api/devices', listOf({ ...THIS, notifications: true }))
     answer('DELETE /api/push/subscription', 'network-error')
-    await openDevices()
+    await openThisDevice()
     await turnOffButton().trigger('click')
     await settle()
     expect(failure().text()).toBe("Couldn't turn off notifications. Try again.")
     expect(turnOffButton().attributes('disabled')).toBeUndefined()
-    expect(stateOf()).toBe('Notifications on')
+    expect(await stateInDevices()).toBe('Notifications on')
   })
 
   it('refreshes with what the core says', async () => {
     // The browser has a subscription; whether it is on is the core's word.
     canNotify({ permission: 'granted', sub: subscription() })
     answer('GET /api/devices', listOf({ ...THIS, notifications: true }))
-    await openDevices()
-    expect(stateOf()).toBe('Notifications on')
+    await openThisDevice()
+    expect(await stateInDevices()).toBe('Notifications on')
     wrapper.unmount()
 
     canNotify({ permission: 'granted', sub: subscription() })
     answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
-    await openDevices()
-    expect(stateOf()).toBe('Notifications off')
+    await openThisDevice()
+    expect(await stateInDevices()).toBe('Notifications off')
     wrapper.unmount()
 
     // An older core: off.
     canNotify({ permission: 'granted', sub: subscription() })
     answer('GET /api/devices', listOf(THIS))
-    await openDevices()
-    expect(stateOf()).toBe('Notifications off')
+    await openThisDevice()
+    expect(await stateInDevices()).toBe('Notifications off')
   })
 
   it('reloads the list after switching', async () => {
     canNotify()
-    answer(
-      'GET /api/devices',
-      listOf({ ...THIS, notifications: false }),
-      listOf({ ...THIS, notifications: true }),
-      listOf({ ...THIS, notifications: false }),
-    )
-    await openDevices()
+    answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
+    await openThisDevice()
+    const reads = () => callsTo('GET', '/api/devices').length
+    let before = reads()
+    answer('GET /api/devices', listOf({ ...THIS, notifications: true }))
     await turnOnButton().trigger('click')
     await settle()
-    expect(callsTo('GET', '/api/devices')).toHaveLength(2)
-    expect(stateOf()).toBe('Notifications on')
+    expect(reads()).toBe(before + 1)
     expect(turnOffButton().exists()).toBe(true)
+    expect(await stateInDevices()).toBe('Notifications on')
+    before = reads()
+    answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
     await turnOffButton().trigger('click')
     await settle()
-    expect(callsTo('GET', '/api/devices')).toHaveLength(3)
-    expect(stateOf()).toBe('Notifications off')
+    expect(reads()).toBe(before + 1)
     expect(turnOnButton().exists()).toBe(true)
+    expect(await stateInDevices()).toBe('Notifications off')
   })
 
   it('signing out while locked forgets the switch', async () => {
     canNotify()
     answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
     answer('PUT /api/push/subscription', 'network-error')
-    await openDevices()
+    await openThisDevice()
     await turnOnButton().trigger('click')
     await settle()
     expect(notificationState.error).not.toBeNull()
@@ -756,9 +762,9 @@ describe('notifications in the list', () => {
     await open('/login')
     await signIn('the password')
     expect(router.currentRoute.value.path).toBe('/')
-    await wrapper.get('[data-test=devices]').trigger('click')
-    await settle()
-    expect(stateOf()).toBe('Notifications off')
+    await openSection('thisDevice')
+    expect(turnOnButton().exists()).toBe(true)
+    expect(await stateInDevices()).toBe('Notifications off')
     expect(browser.requestPermission).not.toHaveBeenCalled()
   })
 })

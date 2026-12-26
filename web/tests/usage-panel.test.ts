@@ -246,7 +246,7 @@ describe('usage panel', () => {
     expect(el.parentElement).toBe(aside)
     expect(el.getAttribute('aria-label')).toBe('Usage')
     expect(el.previousElementSibling!.classList.contains('overflow-y-auto')).toBe(true)
-    expect(el.nextElementSibling!.querySelector('[data-test=agent-settings]')).not.toBeNull()
+    expect(el.nextElementSibling!.querySelector('[data-test=settings]')).not.toBeNull()
 
     expect(toggle().element.tagName).toBe('BUTTON')
     expect(toggle().text()).toBe('Usage')

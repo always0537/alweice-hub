@@ -18,6 +18,7 @@ import {
   lastSocket,
   later,
   open,
+  openSection,
   sessionOf,
   settle,
   state,
@@ -237,11 +238,7 @@ async function openDialog(
     data: { run: 'R', machines: Object.fromEntries(machines.map((m) => [m.id, `R-${m.id}`])) },
   })
   await settle()
-  // Focused first, as a click does in a browser: where focus goes back to.
-  const btn = wrapper.get('[data-test=machines]')
-  ;(btn.element as HTMLElement).focus()
-  await btn.trigger('click')
-  await settle()
+  await openSection('machines')
 }
 
 const localHub = (over: Record<string, unknown> = {}) => ({
@@ -639,7 +636,7 @@ describe('waiting for this computer to update (PRD35-S5)', () => {
 
   it('ends the wait when the same core says how it went (V17)', async () => {
     await openDialog([machine('a')], localHub({ hasUpdate: true }))
-    const machinesBtn = wrapper.get('[data-test=machines]').element
+    const settingsBtn = wrapper.get('[data-test=settings]').element
     const reload = vi.spyOn(page, 'reload').mockImplementation(() => {})
     fakeTimers()
     answer('GET /api/machines', machineList([machine('a')], localHub({ update: { status: 'running' } })))
@@ -656,7 +653,7 @@ describe('waiting for this computer to update (PRD35-S5)', () => {
     await vi.advanceTimersByTimeAsync(2000)
     await flush()
     expect(waitLayer().exists()).toBe(false)
-    expect(document.activeElement).toBe(machinesBtn)
+    expect(document.activeElement).toBe(settingsBtn)
     expect(wrapper.get('[data-test=toast]').text()).toBe('Already up to date')
     expect(reload).not.toHaveBeenCalled()
   })

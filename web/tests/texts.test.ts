@@ -257,11 +257,13 @@ describe('texts', () => {
       hideSidebar: 'Hide sidebar',
       showSidebar: 'Show sidebar',
       resizeSidebar: 'Drag to resize, double-click to reset',
-      colorTheme: 'Color theme',
       openConversationList: 'Open conversation list',
       conversationDetails: 'Conversation details',
       settings: 'Settings',
       agents: 'Agents',
+      theme: 'Theme',
+      notifications: 'Notifications',
+      fingerprintUnlock: 'Fingerprint unlock',
       justNow: 'just now',
       yesterday: 'yesterday',
       emptyNoAgentsTitle: 'No agents registered yet',
@@ -309,7 +311,7 @@ describe('texts', () => {
       done: 'Done',
     })
     expect(texts.statusGroup).toEqual({ ...texts.statusMark, background: 'Background' })
-    expect(texts.themeName).toEqual({ monokai: 'Monokai', light: 'Light' })
+    expect(texts.themeName).toEqual({ monokai: 'Dark', light: 'Light' })
     expect(texts.toolVerb).toEqual({
       read: 'Read',
       edit: 'Edit',
