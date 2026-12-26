@@ -185,6 +185,9 @@ pub(crate) type Publish = Arc<dyn Fn(&str, Value) + Send + Sync>;
 pub(crate) enum OpenError {
     /// `detail` is for the log.
     Offline { reason: Reason, detail: String },
+    /// As `Offline`, at the step that looks at the program that runs there: whether it is
+    /// official is not known.
+    NotChecked { reason: Reason, detail: String },
     /// The program that runs there is not official, nor the one the user chose.
     Unofficial {
         build: String,
@@ -755,7 +758,9 @@ impl Machines {
     /// took over.
     fn fail(&self, id: &MachineId, generation: u64, e: OpenError) {
         let (reason, held, detail) = match e {
-            OpenError::Offline { reason, detail } => (reason, None, detail),
+            OpenError::Offline { reason, detail } | OpenError::NotChecked { reason, detail } => {
+                (reason, None, detail)
+            }
             OpenError::Unofficial { build, detail, .. } => {
                 (Reason::Unofficial, Some(build), detail)
             }
@@ -1267,7 +1272,12 @@ impl Machines {
         let build = match self.inner.remote.exec(p, &kind.running_build(port)).await {
             Ok(out) => rules::build_of(&out.stdout),
             Err(SshError::Remote { .. }) => rules::UNKNOWN_BUILD.to_string(),
-            Err(e) => return Err(ssh_failed(e)),
+            Err(e) => {
+                return Err(OpenError::NotChecked {
+                    reason: rules::reason_of(&e),
+                    detail: e.to_string(),
+                });
+            }
         };
         Ok((rules::judge(&build, &release, trusted), build))
     }
@@ -1357,12 +1367,17 @@ impl Machines {
                 }
                 return;
             }
-            Err(OpenError::Offline { detail, .. }) => {
-                self.inner.log.info(&format!(
-                    "Couldn't read machine {} again after its core restarted: {detail}",
-                    reach.row.name
-                ));
-                self.warn_unchecked(id, generation, ticket);
+            Err(e @ (OpenError::Offline { .. } | OpenError::NotChecked { .. })) => {
+                if let OpenError::NotChecked { .. } = &e {
+                    self.warn_unchecked(id, generation, ticket);
+                }
+                if let OpenError::Offline { detail, .. } | OpenError::NotChecked { detail, .. } = e
+                {
+                    self.inner.log.info(&format!(
+                        "Couldn't read machine {} again after its core restarted: {detail}",
+                        reach.row.name
+                    ));
+                }
                 return;
             }
         };
@@ -1398,9 +1413,6 @@ impl Machines {
 
     /// The program that runs since the core restarted was not checked: says so.
     fn warn_unchecked(&self, id: &MachineId, generation: u64, ticket: u64) {
-        if self.inner.releases.is_none() {
-            return;
-        }
         let unchecked = json!({ "kind": "unchecked" });
         let mut table = self.inner.table();
         if let Some(entry) = table.entries.get_mut(id)

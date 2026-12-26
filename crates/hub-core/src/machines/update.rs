@@ -527,7 +527,9 @@ impl Machines {
                 self.inner.emit_update(id, &result);
             }
             Err(OpenError::Abandoned) => {}
-            Err(OpenError::Offline { reason, detail }) => {
+            Err(
+                OpenError::Offline { reason, detail } | OpenError::NotChecked { reason, detail },
+            ) => {
                 self.inner.log.info(&format!(
                     "Couldn't connect to machine {} again after its update: {detail}",
                     reach.row.name
