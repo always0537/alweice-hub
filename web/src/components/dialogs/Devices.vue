@@ -73,7 +73,7 @@ async function saveRename(d: Device, { onLeave = false } = {}) {
   tried = renameText.value
   renameBusy.value = true
   notice.value = ''
-  // The row may leave edit meanwhile (Remove or Set up fingerprint pressed): the answer then
+  // The row may leave edit meanwhile (Remove pressed): the answer then
   // touches only the list and the notice, never another row's edit.
   const stillEditing = () => renamingId.value === d.id
   try {
