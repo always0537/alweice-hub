@@ -95,11 +95,9 @@ export function startResume(
   kept.isUnanswered = false
   kept.going = going
   kept.state.resuming = true
-  resumeSession(id, m, replaces).then(
-    async (resumed) => {
-      // Signed out since: the list this would change is another sign-in's.
-      if (kept.going !== going) return
-      await replaceStarted(resumed, m)
+  replaceStarted(id, m, () => resumeSession(id, m, replaces)).then(
+    () => {
+      // Not when signed out since.
       if (kept.going === going) end(kept, true)
     },
     (e: unknown) => {

@@ -156,9 +156,7 @@ provide(
   computed(() => ({ machine: machine.value, cwd: current.value?.cwd ?? null })),
 )
 const live = computed(() => current.value !== null && current.value.state !== 'ended')
-// Whether it is this Hub's; `null` while that is not known yet.
 const own = computed(() => (current.value ? isOwn(current.value, machine.value) : null))
-// Runs and is this Hub's: it can be talked to.
 const talks = computed(() => live.value && own.value === true)
 const viewOnly = computed(() => live.value && !talks.value)
 // Being resumed from here: it may run before the core said that it is this Hub's.
@@ -712,7 +710,7 @@ async function pressTakeOver() {
   takeOverError.value = ''
   takeOverPressed.add(at)
   try {
-    await replaceStarted(await takeOver(sessionId, m), m)
+    await replaceStarted(sessionId, m, () => takeOver(sessionId, m))
   } catch (e) {
     if (!(e instanceof ApiError)) return
     if (e.status === 404) removeSessions([sessionId], m)

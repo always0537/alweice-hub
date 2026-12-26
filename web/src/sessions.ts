@@ -765,14 +765,20 @@ export function replaceSession(s: Session, m: MachineId = 'local'): void {
 }
 
 /**
- * Puts the core's answer to resuming session `s` or taking it over in place of the old one, once it
- * is known to be this Hub's. An event that came while that was read is newer than the answer, and
- * wins.
+ * Has the core resume session `id` or take it over (`ask`), then puts its answer in place of the old
+ * copy once it is known to be this Hub's. An event that came meanwhile wins: the core sends one with
+ * the new owner before it answers, and what came after that is newer than the answer. Rejects as
+ * `ask` does.
  */
-export async function replaceStarted(s: Session, m: MachineId): Promise<void> {
-  const meta = metas.get(m)
-  const newest = () => meta?.changedAt.get(s.id) ?? meta?.listSeq
+export async function replaceStarted(
+  id: string,
+  m: MachineId,
+  ask: () => Promise<Session>,
+): Promise<void> {
+  const meta = metaOf(m)
+  const newest = () => meta.changedAt.get(id) ?? meta.listSeq
   const before = newest()
+  const s = await ask()
   await loadOwners()
   if (metas.get(m) === meta && newest() === before) replaceSession(s, m)
 }

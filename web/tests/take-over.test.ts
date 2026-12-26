@@ -352,6 +352,21 @@ describe('Take over', () => {
     expect(byTest('chat-input').exists()).toBe(true)
   })
 
+  it('does not undo what happened before the answer came', async () => {
+    await openOn('m1', running('S1', THEIRS), { turnRunning: true })
+    const taken = later()
+    answer('POST /api/machines/m1/api/sessions/S1/take-over', taken.reply)
+    answer(LAUNCHES, launches(MINE))
+    await byTest('take-over').trigger('click')
+    const working = sessionOf('S1', { state: 'running', owner: MINE, turnRunning: true })
+    await send('updated', working, 'm1')
+    await send('state', { state: 'waiting', turnRunning: true }, 'm1')
+    taken.give(ok(working))
+    await settle()
+    expect(sessionsOf('m1').sessions![0]!.state).toBe('waiting')
+    expect(byTest('chat-input').exists()).toBe(true)
+  })
+
   it('does not undo what happened while the owners were read', async () => {
     await openOn('m1', running('S1', THEIRS))
     answer('POST /api/machines/m1/api/sessions/S1/take-over', ok(running('S1', MINE)))
