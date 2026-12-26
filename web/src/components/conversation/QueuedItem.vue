@@ -7,8 +7,8 @@
 // A queued Hub command (PRD-21), which waits for the turn before it to end, shows as its command
 // list entry says: its label, followed by its
 // arguments when it has any (`Compact`, `Compact: keep x`), with a button that takes it off the
-// queue when it can be cancelled. `spec` is that entry; `null` (a prompt, or a command the list
-// does not have) shows the text as typed. The label and the noun are the core's English data, not
+// queue when it can be cancelled (not with `viewOnly`, in another Hub's conversation). `spec` is
+// that entry; `null` (a prompt, or a command the list does not have) shows the text as typed. The label and the noun are the core's English data, not
 // in `texts.ts` (ADR-21-1).
 import { computed } from 'vue'
 import type { CommandSpec } from '../../api'
@@ -26,6 +26,7 @@ const props = defineProps<{
   canSendNow?: boolean
   sendingNow?: boolean
   sendNowError?: string
+  viewOnly?: boolean
 }>()
 const emit = defineEmits<{
   cancel: []
@@ -60,7 +61,7 @@ const cancelLabel = computed(() => (props.spec ? texts.cancelQueued(props.spec.n
           data-test="item-text"
         >{{ shown }}</p>
         <button
-          v-if="spec?.cancellable"
+          v-if="spec?.cancellable && !viewOnly"
           type="button"
           class="inline-grid size-7 shrink-0 place-items-center rounded-md text-muted transition-colors duration-100 hover:bg-sunken hover:text-fg"
           :aria-label="cancelLabel"

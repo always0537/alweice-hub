@@ -1334,10 +1334,13 @@ describe("another machine's dialogs (PRD-33)", () => {
     await signedInWith()
     calls.length = 0
   }
-  /** The calls but the reports of use and locking, which are this browser's. */
+  /**
+   * The calls but the reports of use and locking, which are this browser's, and which sessions of
+   * the other machines are this Hub's, which only this one knows.
+   */
   const asked = () =>
     calls
-      .filter((c) => c.path !== '/api/activity' && c.path !== '/api/lock')
+      .filter((c) => !['/api/activity', '/api/lock', '/api/launches'].includes(c.path))
       .map((c) => `${c.method} ${c.path}`)
 
   it("agent settings reads and writes that machine's agents (V23)", async () => {

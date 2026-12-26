@@ -3,21 +3,30 @@
 // Markdown, and the agent's options as buttons (the first one stands out); for questions, every
 // question's options (one or several each) and Send answers once each question has an answer.
 // What happens next comes as events: when another window answered first (409 ALREADY_ANSWERED)
-// nothing is shown. Only the plan goes through Markdown; titles and options are text.
-import { computed, reactive, ref } from 'vue'
+// nothing is shown. With `viewOnly` (another Hub's conversation, PRD-57) it is only read. Only the
+// plan goes through Markdown; titles and options are text.
+import { computed, reactive, ref, watch } from 'vue'
 import { ApiError, answerRequest, type Answer, type Request } from '../../api'
 import { useMachine } from './machine'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 import Markdown from '../ui/Markdown.vue'
 
-const props = defineProps<{ sessionId: string; request: Request }>()
+const props = defineProps<{ sessionId: string; request: Request; viewOnly?: boolean }>()
 const machine = useMachine()
 
 const answering = ref(false)
 const message = ref('')
 // The options picked per question id.
 const picked = reactive<Record<string, string[]>>({})
+
+// Why the last answer was refused is over once it can be given again.
+watch(
+  () => props.viewOnly,
+  (now) => {
+    if (!now) message.value = ''
+  },
+)
 
 const questions = computed(() => props.request.questions ?? [])
 const complete = computed(() => questions.value.every((q) => (picked[q.id]?.length ?? 0) > 0))
@@ -57,7 +66,8 @@ function submit() {
 
 const title = 'text-[14.5px] font-semibold break-words whitespace-pre-wrap text-fg'
 const option = (on: boolean) => [
-  'flex cursor-pointer items-center gap-2.5 rounded-lg border bg-surface px-3 py-2 transition-colors duration-100 hover:bg-surface-hover',
+  'flex items-center gap-2.5 rounded-lg border bg-surface px-3 py-2',
+  props.viewOnly ? '' : 'cursor-pointer transition-colors duration-100 hover:bg-surface-hover',
   on ? 'border-waiting shadow-[0_0_0_1px_var(--waiting)]' : 'border-line',
 ]
 </script>
@@ -92,6 +102,7 @@ const option = (on: boolean) => [
               :name="`${request.requestId}-${q.id}`"
               :value="o.id"
               :checked="isPicked(q.id, o.id)"
+              :disabled="viewOnly"
               class="accent-waiting"
               data-test="question-option"
               @change="pick(q.id, o.id, q.multi, ($event.target as HTMLInputElement).checked)"
@@ -100,7 +111,7 @@ const option = (on: boolean) => [
           </label>
         </div>
       </fieldset>
-      <div class="flex flex-wrap gap-2">
+      <div v-if="!viewOnly" class="flex flex-wrap gap-2">
         <Btn
           type="submit"
           variant="waiting"
@@ -116,7 +127,7 @@ const option = (on: boolean) => [
         v-for="(o, i) in request.options"
         :key="o.id"
         :variant="i === 0 ? 'waiting' : 'default'"
-        :disabled="answering"
+        :disabled="answering || viewOnly"
         data-test="request-option"
         @click="send({ optionId: o.id })"
       >

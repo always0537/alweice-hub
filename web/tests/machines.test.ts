@@ -294,10 +294,13 @@ describe('what a notification waits on (PRD-34)', () => {
     calls.length = 0
     answerList('a', list([sessionOf('S2'), sessionOf('S1')], 8, 'R1'))
     await reloadSessions('a')
-    // Its agents come along (as on machine.resync); no other machine's list, nor this one's.
-    expect(paths().sort()).toEqual(
-      ['GET /api/machines/a/api/agents', 'GET /api/machines/a/api/sessions'].sort(),
-    )
+    // Its agents come along (as on machine.resync), and which sessions are this Hub's; no other
+    // machine's list, nor this one's.
+    expect(paths().sort()).toEqual([
+      'GET /api/launches',
+      'GET /api/machines/a/api/agents',
+      'GET /api/machines/a/api/sessions',
+    ])
     expect(sessionsOf('a').sessions?.map((s) => s.id)).toEqual(['S2', 'S1'])
 
     // Failing, the list stays as it was.

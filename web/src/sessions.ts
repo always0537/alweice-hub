@@ -16,6 +16,10 @@
 // The other machines are listed in `machinesState` (machines.ts), kept current by the `machine.*`
 // events. A machine the core cannot reach, or whose Hub's API differs, has the list the core kept
 // from when it last could (`offline`, `incompatible`); its `machine.resync` reads it again.
+//
+// Only the Hub that started a running session, or took it over last, can talk to it (PRD-57). A
+// session's `owner` says who that is as its own machine sees it, so `'self'` on another machine is
+// that machine's Hub: which of those are this one's is read apart (`owners`, `isOwn`).
 
 import {
   getCurrentScope,
@@ -31,10 +35,12 @@ import type { RouteLocationRaw } from 'vue-router'
 import {
   checkForUpdate,
   getHubInfo,
+  getLaunches,
   listAgents,
   listMachines,
   listSessions,
   markSeen,
+  onStartedElsewhere,
   type Agent,
   type MachineId,
   type MachineList,
@@ -156,6 +162,44 @@ const UPDATE_TOLD_KEY = 'alweice-hub-update-told'
 // The `seq` of conversations read before the first connection (`registerTabSeq`), by machine.
 const tabSeqs = new Map<MachineId, Map<string, number>>()
 
+// The `owner` of the sessions on the other machines that are this Hub's; `null` until first read.
+const owners = shallowRef<ReadonlySet<string> | null>(null)
+// The reads of `owners`, counted as asked, and the last one that counts: older answers are dropped.
+let ownersAsked = 0
+let ownersTaken = 0
+
+/**
+ * Reads `owners` again; failing, those read before stay. Never rejects. Waited for before a session
+ * this window just started is put on the list: with the owners from before, it would show as
+ * another Hub's.
+ */
+export async function loadOwners(): Promise<void> {
+  const mine = ++ownersAsked
+  try {
+    const read = await getLaunches()
+    if (mine <= ownersTaken) return
+    ownersTaken = mine
+    owners.value = new Set(read)
+  } catch {
+    // The next `launches.changed` or `resync` reads them again.
+  }
+}
+
+function forgetOwners() {
+  ownersTaken = ownersAsked
+  owners.value = null
+}
+
+/**
+ * Whether the running session `s` of machine `m` is this Hub's to talk to; `null` while that is not
+ * known yet. Reactive.
+ */
+export function isOwn(s: Session, m: MachineId): boolean | null {
+  if (m === 'local') return s.owner === 'self'
+  if (owners.value === null) return null
+  return s.owner !== null && owners.value.has(s.owner)
+}
+
 function applyList(m: MachineId, list: SessionList) {
   const meta = metaOf(m)
   const st = stateOf(m)
@@ -190,6 +234,8 @@ async function loadList(m: MachineId): Promise<boolean> {
         if (late()) return
         applyList(m, list)
         listed = true
+        // Not before: `launches.changed` comes only for what changed after the list was made.
+        if (m === 'local') void loadOwners()
       },
       () => {
         if (!late()) meta.whileLoading = null
@@ -321,11 +367,11 @@ export async function startSessions(): Promise<void> {
 
 /**
  * Loads the lists and whether there are agents again, e.g. after adding or removing an agent;
- * for another machine `m`, only its own.
+ * for another machine `m`, only its own (and which of its sessions are this Hub's).
  */
 export async function reloadSessions(m: MachineId = 'local'): Promise<void> {
   if (m === 'local') return startSessions()
-  if (lists.has(m)) await loadList(m)
+  if (lists.has(m)) await Promise.all([loadList(m), loadOwners()])
 }
 
 /**
@@ -355,6 +401,7 @@ export function resetSessions(): void {
   tabSeqs.clear()
   for (const m of [...lists.keys()]) forgetMachine(m)
   Object.assign(sessionsState, blankState())
+  forgetOwners()
   resetMachines()
   resetConversationCache()
   resetResumes()
@@ -565,6 +612,14 @@ onAgentEvent((e) => {
   if (lists.has(e.machine)) void loadList(e.machine)
 })
 
+onAgentEvent((e) => {
+  // Another machine's own is about the machines that one manages.
+  if (e.type === 'launches.changed' && e.machine === 'local' && eventsStarted) void loadOwners()
+})
+onStartedElsewhere((m) => {
+  if (eventsStarted) void reloadSessions(m)
+})
+
 /**
  * Loads the list once signed in and unlocked (also when the core answers again after "Can't
  * reach") and forgets everything, events included, on signing out or locking; every
@@ -640,6 +695,7 @@ const PATCHABLE: Record<Exclude<keyof Session, 'id'>, true> = {
   title: true,
   updatedAt: true,
   state: true,
+  owner: true,
   turnRunning: true,
   background: true,
   exitReason: true,
@@ -706,6 +762,25 @@ function putSession(s: Session, m: MachineId): void {
 export function replaceSession(s: Session, m: MachineId = 'local'): void {
   const old = lists.get(m)?.sessions?.find((o) => o.id === s.id)
   if (old) putInPlace(withMarksOf(s, old), m)
+}
+
+/**
+ * Has the core resume session `id` or take it over (`ask`), then puts its answer in place of the old
+ * copy once it is known to be this Hub's. An event that came meanwhile wins: the core sends one with
+ * the new owner before it answers, and what came after that is newer than the answer. Rejects as
+ * `ask` does.
+ */
+export async function replaceStarted(
+  id: string,
+  m: MachineId,
+  ask: () => Promise<Session>,
+): Promise<void> {
+  const meta = metaOf(m)
+  const newest = () => meta.changedAt.get(id) ?? meta.listSeq
+  const before = newest()
+  const s = await ask()
+  await loadOwners()
+  if (metas.get(m) === meta && newest() === before) replaceSession(s, m)
 }
 
 /**

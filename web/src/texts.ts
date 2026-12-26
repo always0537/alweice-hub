@@ -590,6 +590,10 @@ export const texts = {
   connectionLost: 'Lost the connection to Alweice Hub. Reconnecting…',
   readingConversation: (agentName: string) => `Reading the conversation from ${agentName}…`,
   conversationEnded: 'This conversation has ended.',
+  // Under a conversation that runs but that another Hub started or took over (PRD-57).
+  startedElsewhere: 'This conversation was started by another Hub.',
+  takeOver: 'Take over',
+  couldntTakeOver: (why: string) => `Couldn't take over: ${why}`,
   agentWorking: 'Working…',
   // PRD-21 decision 22: while a compaction runs, and the divider one leaves.
   compacting: 'Compacting conversation…',

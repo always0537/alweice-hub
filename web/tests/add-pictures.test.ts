@@ -19,6 +19,7 @@ import {
   settle,
   useFakeCore,
   wrapper,
+  LAUNCH,
 } from './harness'
 import { m1, remote, signedIn } from './tree-helpers'
 
@@ -365,12 +366,17 @@ describe('each conversation has its own (V6)', () => {
 describe('another machine (V9)', () => {
   const openRemote = async (features: string[]) => {
     remote({ features })
+    const s = sessionOf('S9', { state: 'running', owner: LAUNCH })
     answer('GET /api/machines/m1/api/commands', { status: 200, body: { commands: [] } })
     answer('GET /api/machines/m1/api/sessions', {
       status: 200,
-      body: { sessions: [sessionOf('S9', { state: 'running' })], seq: 0, run: 'Ra' },
+      body: { sessions: [s], seq: 0, run: 'Ra' },
     })
-    answer('GET /api/machines/m1/api/sessions/S9/items', { status: 200, body: liveView('S9') })
+    answer('GET /api/launches', { status: 200, body: { owners: [LAUNCH] } })
+    answer('GET /api/machines/m1/api/sessions/S9/items', {
+      status: 200,
+      body: { ...liveView('S9'), session: s },
+    })
     await open('/m/m1/sessions/S9')
   }
 

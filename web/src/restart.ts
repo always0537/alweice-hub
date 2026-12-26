@@ -32,7 +32,7 @@ import { lockState } from './lock'
 import { machineOf, machinesState } from './machines'
 import { movePictures } from './pendingPictures'
 import { resumeFailure, resumeUnanswered, startResume } from './resume'
-import { addSession, removeSessions, sessionsOf } from './sessions'
+import { addSession, loadOwners, removeSessions, sessionsOf } from './sessions'
 import { texts } from './texts'
 import { closeDialog, ui } from './ui'
 import { activeTab, replaceSessionTab } from './workspace/tabs'
@@ -308,6 +308,7 @@ async function replace(m: MachineId, s: Session): Step {
   if (mine !== generation) return ''
   await setAgain(m, added.id, keptOf(m, s.id).settings)
   if (mine !== generation) return ''
+  await loadOwners()
   await until(() => isReady(m))
   // Locking empties the cache too.
   const read = () => getItems(s.id, { quiet: true }, m)

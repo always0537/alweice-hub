@@ -21,6 +21,7 @@ import {
   unfold,
   useFakeCore,
   wrapper,
+  LAUNCH,
 } from './harness'
 import { listed, machine, plugin, viewOf } from './project-plugins-helpers'
 
@@ -970,10 +971,11 @@ describe('/plugins', () => {
   })
 
   it('on another machine too old to know it: says so, and is not sent', async () => {
-    const S1 = sessionOf('S1', { state: 'running' })
+    const S1 = sessionOf('S1', { state: 'running', owner: LAUNCH })
     const api = '/api/machines/a/api'
     const old = machine('a', { features: ['files', 'plugins'], remoteVersion: '0.14.0' })
     signedInWith()
+    answer('GET /api/launches', { status: 200, body: { owners: [LAUNCH] } })
     answer('GET /api/machines', { status: 200, body: { machines: [old], configHosts: [] } })
     answer(`GET ${api}/sessions`, { status: 200, body: { sessions: [S1], seq: 0, run: 'Ra' } })
     answer(`GET ${api}/agents`, { status: 200, body: { agents: [agentOf()] } })
@@ -1275,16 +1277,18 @@ describe('/resume', () => {
   it("on another machine: read through it", async () => {
     const at = '/api/machines/a/api'
     const box = { id: 'a', name: 'box', state: 'connected', compatible: true, actions: [], warnings: [] }
+    const S1 = sessionOf('S1', { state: 'running', owner: LAUNCH })
     signedInWith()
+    answer('GET /api/launches', { status: 200, body: { owners: [LAUNCH] } })
     answer('GET /api/machines', { status: 200, body: { machines: [box], configHosts: [] } })
     answer(`GET ${at}/sessions`, {
       status: 200,
-      body: { sessions: [sessionOf('S1', { state: 'running' })], seq: 0, run: 'A' },
+      body: { sessions: [S1], seq: 0, run: 'A' },
     })
     answer(`GET ${at}/agents`, { status: 200, body: { agents: [] } })
     answer(`GET ${at}/quotas`, { status: 200, body: { seq: 0, quotas: [] } })
     answer(`GET ${at}/commands`, { status: 200, body: { commands: [COMPACT, RESUME] } })
-    answer(`GET ${at}/sessions/S1/items`, { status: 200, body: liveView() })
+    answer(`GET ${at}/sessions/S1/items`, { status: 200, body: { ...liveView(), session: S1 } })
     answer(`GET ${at}/agents/A1/existing-sessions?cwd=%2Fw&session=S1`, FOUND)
     await open('/m/a/sessions/S1')
     await type('/')

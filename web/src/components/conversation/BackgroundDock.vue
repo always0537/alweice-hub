@@ -4,7 +4,8 @@
 // closed (the conversation view gives it a new instance for another session) and opens to one row
 // for each piece of work, in the order the agent lists them: its name (the description, or its
 // kind when there is none; the whole text on hover), its kind, how long it has run (counted every
-// second while open) and, when the agent can stop it, Stop. Stop shows "Stopping…" until the row
+// second while open) and, when the agent can stop it, Stop (not with `viewOnly`, in another Hub's
+// conversation). Stop shows "Stopping…" until the row
 // goes or for 10 seconds from the press; a refusal shows under the row. The rows are the
 // session's `background`, shown as text only.
 import { computed, onBeforeUnmount, reactive, ref, toRaw, watch } from 'vue'
@@ -15,7 +16,7 @@ import { texts } from '../../texts'
 import DockCard from './DockCard.vue'
 import { STOP_WAIT_MS } from './stop'
 
-const props = defineProps<{ sessionId: string; items: BackgroundItem[] }>()
+const props = defineProps<{ sessionId: string; items: BackgroundItem[]; viewOnly?: boolean }>()
 const machine = useMachine()
 
 const open = ref(false)
@@ -51,6 +52,14 @@ watch(
       clearTimeout(row.timer)
       rows.delete(id)
     }
+  },
+)
+
+// Why it could not be stopped is over once it can be again.
+watch(
+  () => props.viewOnly,
+  (now) => {
+    if (!now) for (const row of rows.values()) row.error = ''
   },
 )
 
@@ -113,7 +122,7 @@ async function stop(id: string) {
             >{{ texts.elapsed(now - item.startedAt) }}</span
           >
           <button
-            v-if="item.stoppable === true"
+            v-if="item.stoppable === true && !viewOnly"
             type="button"
             class="inline-flex h-6 shrink-0 items-center rounded-md px-2 text-[12.5px] text-muted transition-colors duration-100 hover:bg-sunken hover:text-fg focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:cursor-default disabled:text-faint disabled:hover:bg-transparent motion-reduce:transition-none"
             :aria-label="rowOf(item.id)?.stopping ? texts.stopping : texts.stop"
