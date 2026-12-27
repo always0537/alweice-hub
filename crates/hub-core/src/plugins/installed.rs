@@ -27,6 +27,7 @@ use super::package::{self, Installed};
 use super::pending;
 use super::projects;
 use super::service::{AgentFailure, Failure, Inner, Plugins, Refused, Run, Task};
+use super::settings;
 use super::settle::{OTHER_HUB, Since, ask_one, delete_backup, has_backup, since_backup};
 use crate::error::ApiError;
 use crate::ids::new_hex_id;
@@ -207,8 +208,9 @@ pub(super) async fn install(run: &Run, marketplace: &str, plugin: &str) -> Resul
     // Packing has just written the store's index, which the agents read.
     let mut failures = Vec::new();
     for agent in &takers {
-        if let Err(message) = change(inner, agent, &name, Change::Install).await {
-            failures.push(failure(agent, message));
+        match change(inner, agent, &name, Change::Install).await {
+            Ok(()) => keep_setting(inner, &agent.view.id, &name, true).await?,
+            Err(message) => failures.push(failure(agent, message)),
         }
     }
     Failure::in_agents(failures)
@@ -329,13 +331,24 @@ pub(super) async fn switch(
     }
     let to = if on { Change::On } else { Change::Off };
     let Err(why) = change(inner, &agent, plugin, to).await else {
-        return Ok(());
+        return keep_setting(inner, &agent.view.id, plugin, on).await;
     };
     let why = match is_outside(inner, &agent.view.id, &there).await {
         true => ApiError::plugin_outside().message,
         false => why,
     };
     Failure::in_agents(vec![failure(&agent, why)])
+}
+
+/// After the agent with the id `agent` was changed to it, and never before: a job that fails leaves
+/// what was set.
+async fn keep_setting(inner: &Inner, agent: &str, plugin: &str, on: bool) -> Result<(), Failure> {
+    let (agent, plugin) = (agent.to_string(), plugin.to_string());
+    let db = &inner.settings.db;
+    let kept = db
+        .call(move |c| settings::set(c, &agent, &plugin, on))
+        .await;
+    kept.map_err(|e| inner.internal(e))
 }
 
 /// Whether the agent with the id `agent` has someone else's plugin in the place of `there`.
@@ -479,10 +492,11 @@ pub(super) fn take_out(inner: &Inner, plugin: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Forgets what is set for the projects, and what the agents were still to become.
+/// Forgets what is set for the agents and the projects, and what the agents were still to become.
 fn forget(c: &mut Connection, plugin: &str) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
     projects::forget(&tx, plugin)?;
+    settings::forget(&tx, plugin)?;
     pending::forget(&tx, plugin)?;
     tx.commit()
 }

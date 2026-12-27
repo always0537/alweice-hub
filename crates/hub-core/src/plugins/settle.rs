@@ -1,6 +1,6 @@
 //! Bringing the agents to what their `plugin_pending` rows say (ADR-55-4). Whatever cut an
 //! earlier try off, the next one looks at the agent as it is now and does what is still missing;
-//! a row goes once the agent is so. Nothing is repaired anywhere else.
+//! a row goes once the agent is so, and becomes what is set for it ([`super::settings`]). Nothing is repaired anywhere else.
 //!
 //! The Hub's plugin can also take the place of the user's own (ADR-55-2). The user has one that
 //! works at every moment of that: their own goes once the Hub's is installed, or, in an agent
@@ -21,6 +21,7 @@ use super::own_copies::leaving;
 use super::package::{self, Installed};
 use super::pending::{self, Pending};
 use super::service::{AgentFailure, Driver, Inner, TOO_LONG, remove_folder};
+use super::settings;
 use crate::error::ApiError;
 
 /// Why the plugin of another Hub is left alone.
@@ -157,14 +158,24 @@ async fn attempt(
     let Try { row, is_decided } = this_try;
     let kept = {
         let (done, row) = (done.clone(), row.clone());
-        db.call(move |c| match done {
-            Ok(()) | Err(Stuck { is_off: true, .. }) => pending::done(c, &row.agent, &row.plugin),
-            Err(Stuck { why, .. }) => pending::set_error(c, &row.agent, &row.plugin, &why),
+        db.call(move |c| {
+            let (agent, plugin) = (&row.agent, &row.plugin);
+            let is_on = match done {
+                Ok(is_on) => is_on,
+                Err(Stuck { is_off: true, .. }) => None,
+                Err(Stuck { why, .. }) => return pending::set_error(c, agent, plugin, &why),
+            };
+            let tx = c.transaction()?;
+            pending::done(&tx, agent, plugin)?;
+            if let Some(is_on) = is_on {
+                settings::set(&tx, agent, plugin, is_on)?;
+            }
+            tx.commit()
         })
     };
     let kept = kept.await.map_err(internal);
     let done = done.map_err(|stuck| stuck.why);
-    done.and(kept).map_err(|why| Failed {
+    done.map(|_| ()).and(kept).map_err(|why| Failed {
         failure: failure(name, why),
         row: Some(Box::new(row)),
         is_decided,
@@ -241,8 +252,9 @@ pub(super) async fn ask_one(inner: &Arc<Inner>, id: &str) -> Result<Asked, Strin
     Ok(agent)
 }
 
-/// Why the agent is not as the row of `this_try` says.
-async fn bring(inner: &Arc<Inner>, this_try: &mut Try) -> Result<(), Stuck> {
+/// Whether the plugin is on in the agent now, `None` when nothing was done as there is nothing to do
+/// any more; or why the agent is not as the row of `this_try` says.
+async fn bring(inner: &Arc<Inner>, this_try: &mut Try) -> Result<Option<bool>, Stuck> {
     let row = this_try.row.clone();
     let agent = ask_one(inner, &row.agent).await?;
     let shelf = inner.read_shelf().await;
@@ -253,7 +265,7 @@ async fn bring(inner: &Arc<Inner>, this_try: &mut Try) -> Result<(), Stuck> {
     });
     let there = there.await.map_err(|e| e.message)?;
     match (&row.own, &there) {
-        (None, None) => Ok(()),
+        (None, None) => Ok(None),
         (None, Some(there)) => Ok(update(inner, &row, &agent, there).await?),
         (Some(from), there) if from.is_empty() => {
             replace_own(inner, this_try, &agent, there.as_ref()).await
@@ -268,13 +280,13 @@ fn driver_of(agent: &Asked) -> Result<&Driver, String> {
 }
 
 /// Puts what the store has in the place of the Hub's copy, or installs it where there was none
-/// when the row was written.
+/// when the row was written. See [`bring`] for what it returns.
 async fn update(
     inner: &Arc<Inner>,
     row: &Pending,
     agent: &Asked,
     there: &Installed,
-) -> Result<(), String> {
+) -> Result<Option<bool>, String> {
     let driver = driver_of(agent)?;
     let name = &there.marker.plugin;
     // Before the agent's own copy: a project can have the plugin on without one.
@@ -283,11 +295,11 @@ async fn update(
     }
     let is_needed = match agent.plugin(name, true) {
         Some(own) => is_old(driver, own, &there.marker),
-        // Its user removed it.
-        None if row.had_ours => return Ok(()),
-        None if !agent.can_take(name, Some(&there.mcp)) => return Ok(()),
+        None if !agent.can_take(name, Some(&there.mcp)) => return Ok(None),
         // Off is not installed there.
-        None if driver.get().one_per_name() && !row.is_on => return Ok(()),
+        None if driver.get().one_per_name() && !row.is_on => return Ok(Some(false)),
+        // Its user removed it.
+        None if row.had_ours => return Ok(None),
         None => true,
     };
     if is_needed {
@@ -295,7 +307,8 @@ async fn update(
     }
     // The store can have got one that this agent cannot use while it was not there to be asked.
     let on = row.is_on && driver.get().usable(&there.mcp);
-    change(inner, agent, name, Change::Set(on)).await
+    change(inner, agent, name, Change::Set(on)).await?;
+    Ok(Some(on))
 }
 
 fn is_gone(name: &str) -> String {
@@ -309,32 +322,35 @@ async fn join_own(
     from: &str,
     agent: &Asked,
     there: Option<&Installed>,
-) -> Result<(), Stuck> {
+) -> Result<Option<bool>, Stuck> {
     let name = this_try.row.plugin.clone();
     let name = there.map_or(&name, |there| &there.marker.plugin);
     let own = leaving(agent, name, from);
     let is_own_there = own.is_some();
     if there.is_none() && (this_try.row.had_ours || !is_own_there) {
-        return Ok(());
+        return Ok(None);
     }
     this_try
         .decide(inner, own, agent.plugin(name, true))
         .await?;
     let row = &this_try.row;
-    if let Err(why) = have_ours(inner, row, agent, there, is_own_there).await {
-        return Err(leave_out(inner, row, name, from, why).await);
-    }
-    Ok(change(inner, agent, name, Change::RemoveOwn(from)).await?)
+    let is_on = match have_ours(inner, row, agent, there, is_own_there).await {
+        Ok(is_on) => is_on,
+        Err(why) => return Err(leave_out(inner, row, name, from, why).await),
+    };
+    change(inner, agent, name, Change::RemoveOwn(from)).await?;
+    Ok(Some(is_on))
 }
 
-/// Leaves the Hub's copy as the store has it, on or off, and sees that it is there.
+/// Leaves the Hub's copy as the store has it, on or off, and sees that it is there; whether it is
+/// on.
 async fn have_ours(
     inner: &Arc<Inner>,
     row: &Pending,
     agent: &Asked,
     there: Option<&Installed>,
     is_own_there: bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let there = there.ok_or_else(|| is_gone(&row.plugin))?;
     let (driver, name) = (driver_of(agent)?, &there.marker.plugin);
     let is_usable = driver.get().usable(&there.mcp);
@@ -345,11 +361,12 @@ async fn have_ours(
     if ours.is_none_or(|ours| is_old(driver, ours, &there.marker)) {
         change(inner, agent, name, Change::Copy).await?;
     }
-    change(inner, agent, name, Change::Set(row.is_on && is_usable)).await?;
+    let on = row.is_on && is_usable;
+    change(inner, agent, name, Change::Set(on)).await?;
     // One that is not there counts as off.
     let now = ask_one(inner, &row.agent).await?;
     now.plugin(name, true)
-        .map(|_| ())
+        .map(|_| on)
         .ok_or_else(|| is_gone(name))
 }
 
@@ -390,7 +407,7 @@ async fn replace_own(
     this_try: &mut Try,
     agent: &Asked,
     there: Option<&Installed>,
-) -> Result<(), Stuck> {
+) -> Result<Option<bool>, Stuck> {
     let name = this_try.row.plugin.clone();
     let name = there.map_or(&name, |there| &there.marker.plugin);
     let backup = inner.backups().of(&this_try.row.agent, name);
@@ -409,7 +426,7 @@ async fn replace_own(
         }
         // Off is not installed there: the Hub's was, and nothing more is to be done.
         if !this_try.row.is_on || there.is_none() {
-            return Ok(());
+            return Ok(there.map(|_| false));
         }
     }
     if let Some(own) = own.filter(|_| is_backed_up) {
@@ -419,7 +436,7 @@ async fn replace_own(
                 this_try.decide(inner, None, None).await?;
                 return Err(put_back(inner, agent, name, &backup).await);
             }
-            Since::Replaced if there.is_none() => return Ok(()),
+            Since::Replaced if there.is_none() => return Ok(None),
             // The move starts again with this one, which needs the backup's place.
             Since::Replaced => {
                 let old = backup.clone();
@@ -430,7 +447,7 @@ async fn replace_own(
         }
     }
     if there.is_none() && !is_backed_up {
-        return Ok(());
+        return Ok(None);
     }
     this_try.decide(inner, own, ours).await?;
     let row = &this_try.row;
@@ -445,7 +462,8 @@ async fn replace_own(
         driver.is_some_and(|driver| driver.get().usable(&there.mcp))
     });
     let on = row.is_on && is_usable;
-    Ok(change(inner, agent, name, Change::Set(on)).await?)
+    change(inner, agent, name, Change::Set(on)).await?;
+    Ok(Some(on))
 }
 
 /// Leaves the Hub's copy installed as the store has it, with the user's own in `backup`.

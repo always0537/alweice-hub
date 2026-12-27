@@ -12,6 +12,7 @@ use super::list::in_store;
 use super::package::{self, Installed};
 use super::pending::{self, Pending};
 use super::service::{AgentFailure, Failure, Held, Inner, Plugins, Task};
+use super::settings;
 use super::settle::settle;
 
 #[derive(Default)]
@@ -84,8 +85,11 @@ async fn missing(inner: &Arc<Inner>) -> Result<Vec<Missing>, String> {
     if installed.is_empty() || !has_agents(inner).await? {
         return Ok(Vec::new());
     }
-    let asked = ask_agents(inner, None).await?;
+    // Before they are asked: a job that ends in between has deleted its rows by then, and what the
+    // agent said is from before.
     let left = inner.settings.db.call(|c| pending::all(c)).await?;
+    let asked = ask_agents(inner, None).await?;
+    settings::keep(inner, &asked, &installed, &left).await?;
     let mut missing = Vec::new();
     for agent in &asked {
         for there in &installed {

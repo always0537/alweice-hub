@@ -1,6 +1,6 @@
 //! Updating an installed plugin (PRD-55): the store gets what the marketplace has now, and then
-//! every agent that has the plugin is brought to that, on or off as it was. What a project has
-//! set is not touched.
+//! every agent that has the plugin is brought to that, on or off as is set for it. What a project
+//! has set is not touched.
 //!
 //! What each agent is to become is written down before anything changes, and [`super::settle`]
 //! does it: an update that is cut off can be gone on with.
@@ -22,6 +22,7 @@ use super::marketplaces::Row;
 use super::package::{self, Installed, NotReplaced};
 use super::pending::{self, Pending};
 use super::service::{AgentFailure, Failure, Inner, Plugins, Refused, Run, Task, in_time};
+use super::settings::{self, Setting};
 use super::settle::{self, settle_each};
 use crate::error::ApiError;
 
@@ -72,7 +73,7 @@ impl Plugins {
     }
 
     /// Starts bringing the agent with the id `agent` to what the store has of the installed
-    /// plugin `name`, on or off as it was; the id of the job. Poll this on a Tokio worker: it
+    /// plugin `name`, on or off as is set for it; the id of the job. Poll this on a Tokio worker: it
     /// runs the agent's CLI.
     pub(crate) async fn settle(&self, name: String, agent: String) -> Result<String, Refused> {
         let _turn = self.0.turn_of(&agent).lock_owned().await;
@@ -175,8 +176,8 @@ pub(super) async fn settle(
     settle_one(inner, plugin, agent).await
 }
 
-/// Writes down that the agent is to have `plugin` as it has it now, unless something is written
-/// already: what it is now can be what an update left halfway. Not when the job is asked for:
+/// Writes down that the agent is to have `plugin` as is set for it, or as it has it now when nothing
+/// is, unless something is written already: that can be what an update left halfway. Not when the job is asked for:
 /// one before it can still switch the plugin.
 async fn write_down(
     inner: &Arc<Inner>,
@@ -189,8 +190,12 @@ async fn write_down(
     };
     let db = &inner.settings.db;
     let (id, name) = (agent.to_string(), plugin.to_string());
-    let row = db.call(move |c| pending::find(c, &id, &name)).await;
-    if row.map_err(|e| inner.internal(e))?.is_some() {
+    let read = db.call(move |c| {
+        let row = pending::find(c, &id, &name)?;
+        Ok((row, settings::find(c, &id, &name)?))
+    });
+    let (row, set) = read.await.map_err(|e| inner.internal(e))?;
+    if row.is_some() {
         return Ok(());
     }
     let asked = ask_agents(inner, Some(agent)).await;
@@ -203,10 +208,11 @@ async fn write_down(
         return Failure::in_agents(vec![failure(&asked, why.unwrap_or_default())]);
     };
     let ours = asked.plugin(plugin, true);
+    let is_on = set.unwrap_or_else(|| ours.is_some_and(|own| own.enabled));
     let row = Pending {
         agent: agent.to_string(),
         plugin: plugin.to_string(),
-        is_on: ours.is_some_and(|own| own.enabled) && driver.get().usable(&there.mcp),
+        is_on: is_on && driver.get().usable(&there.mcp),
         own: None,
         had_ours: ours.is_some(),
         error: None,
@@ -336,7 +342,7 @@ fn replace(
     let written = db.call_blocking(|c| {
         let tx = c.transaction()?;
         let before = pending::of_plugin(&tx, plugin)?;
-        for new in to_write(plugin, found, asked) {
+        for new in to_write(plugin, found, asked, &settings::all(&tx)?) {
             pending::add(&tx, &new)?;
         }
         for agent in asked {
@@ -371,7 +377,7 @@ fn replace(
 }
 
 /// What each agent is to become, but for those that have the new one as soon as the store does.
-fn to_write(plugin: &str, found: &Found, asked: &[Asked]) -> Vec<Pending> {
+fn to_write(plugin: &str, found: &Found, asked: &[Asked], set: &[Setting]) -> Vec<Pending> {
     let mut rows = Vec::new();
     for agent in asked {
         let Some(driver) = agent.driver.as_ref().filter(|_| agent.view.error.is_none()) else {
@@ -379,10 +385,11 @@ fn to_write(plugin: &str, found: &Found, asked: &[Asked]) -> Vec<Pending> {
         };
         let driver = driver.get();
         let ours = agent.plugin(plugin, true);
-        let is_on = ours.is_some_and(|own| own.enabled);
+        let was_on = ours.is_some_and(|own| own.enabled);
+        let is_on = settings::is_on(set, &agent.view.id, plugin).unwrap_or(was_on);
         let usable = driver.usable(&found.mcp);
         let is_needed = match ours {
-            Some(_) => driver.keeps_copy() || (is_on && !usable),
+            Some(_) => driver.keeps_copy() || is_on != was_on || (is_on && !usable),
             // A project can have it on all the same.
             None => driver.uses_folders() && agent.plugin(plugin, false).is_none(),
         };

@@ -25,6 +25,7 @@ mod pending;
 mod project_view;
 pub(crate) mod projects;
 pub(crate) mod service;
+mod settings;
 mod settle;
 mod switch_folders;
 mod updates;
