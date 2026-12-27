@@ -7,6 +7,8 @@ mod claude;
 mod codex;
 mod jsonrpc;
 mod plugins;
+#[cfg_attr(not(test), expect(dead_code, unused_imports))]
+mod project_files;
 mod relative;
 mod rfc3339;
 mod sign_in;

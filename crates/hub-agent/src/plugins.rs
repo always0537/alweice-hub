@@ -96,6 +96,51 @@ impl fmt::Display for PluginError {
 
 impl std::error::Error for PluginError {}
 
+/// Why the files of a project do not say what is set for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectProblem {
+    /// Git tracks the file: it is the team's.
+    Tracked,
+    /// A link is on the way to the file.
+    Link,
+    /// The file makes no sense.
+    Unreadable,
+    /// The agent or the project has someone else's plugin of the name.
+    SameName,
+    /// Somebody else keeps changing the file.
+    Busy,
+    /// The folder is not there, or is no work tree.
+    Missing,
+    /// The folder is an account's own.
+    AccountFolder,
+    /// Anything else: why, masked.
+    Failed(String),
+    /// The files are as they are to be, but an account does not read them.
+    Untrusted,
+}
+
+impl ProjectProblem {
+    /// [`ProjectProblem::Failed`] saying `text`, which is masked here.
+    pub fn failed(text: &str) -> ProjectProblem {
+        ProjectProblem::Failed(mask(text))
+    }
+
+    /// What the API calls it.
+    pub fn code(&self) -> &'static str {
+        match self {
+            ProjectProblem::Tracked => "tracked",
+            ProjectProblem::Link => "link",
+            ProjectProblem::Unreadable => "unreadable",
+            ProjectProblem::SameName => "same_name",
+            ProjectProblem::Busy => "busy",
+            ProjectProblem::Missing => "missing",
+            ProjectProblem::AccountFolder => "account_folder",
+            ProjectProblem::Failed(_) => "failed",
+            ProjectProblem::Untrusted => "untrusted",
+        }
+    }
+}
+
 /// What a CLI said about how a run went, masked: `message` of the JSON object it printed, else
 /// the last line of stderr (a CLI may print warnings before it). `None` when it said nothing.
 pub fn message_of(run: &Finished) -> Option<String> {
