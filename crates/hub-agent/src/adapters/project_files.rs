@@ -31,6 +31,13 @@ const TRIES: usize = 3;
 /// changed.
 const TMP: &str = ".alweice-hub-";
 
+/// What those names start with that can be the only whole copy of what the user had, after a write
+/// that failed halfway. The Hub never deletes one it finds.
+const OLD: &str = ".alweice-hub-old-";
+
+/// The folder beside the Hub's work folder, which is emptied at every start, for such copies.
+const FAR_COPIES: &str = "old-project-files";
+
 /// What is to become of a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Edited {
@@ -124,9 +131,14 @@ impl<'a> Project<'a> {
             if edited == Edited::Same {
                 return Ok(Changed::Same);
             }
-            // Only now that the file makes sense: what is left can be the only whole copy of one
-            // that was being written to.
             self.sweep(folder_of(rel))?;
+            if text.is_none()
+                && let Some(old) = self.old_of(rel)?
+            {
+                // A new file would pass for the user's.
+                let why = format!("{rel} is gone after a failed write; what it held is in {old}");
+                return Err(ProjectProblem::failed(&why));
+            }
             let is_as_read = || {
                 let now = self.bytes(rel);
                 now.is_ok_and(|now| now.as_deref() == text.as_deref().map(str::as_bytes))
@@ -134,12 +146,13 @@ impl<'a> Project<'a> {
             let path = self.at(rel)?;
             match (edited, &text) {
                 (Edited::To(new), Some(_)) => {
-                    let paths = [(); 3].map(|()| path.with_file_name(tmp_name()));
-                    let far_copy = self.work.join(tmp_name());
+                    let temp = path.with_file_name(tmp_name());
+                    let [aside, copy] = [(); 2].map(|()| path.with_file_name(old_name(rel)));
+                    let far_copy = self.work.with_file_name(FAR_COPIES).join(old_name(rel));
                     let paths = ReplacePaths {
-                        temp: &paths[0],
-                        aside: &paths[1],
-                        copy: &paths[2],
+                        temp: &temp,
+                        aside: &aside,
+                        copy: &copy,
                         far_copy: &far_copy,
                     };
                     match hub_platform::replace_contents(&path, new.as_bytes(), &paths, &is_as_read)
@@ -147,7 +160,16 @@ impl<'a> Project<'a> {
                         Ok(Replaced::Done) => return Ok(Changed::Written(false)),
                         Ok(Replaced::Changed) => {}
                         Err(e) if e.kind() == ErrorKind::NotFound => {}
-                        Err(e) => return Err(failed("write", rel, &e)),
+                        Err(e) => {
+                            let old = [&aside, &copy, &far_copy].into_iter().find(|p| p.exists());
+                            return Err(match old.filter(|old| !put_back(old, &path)) {
+                                Some(old) => ProjectProblem::failed(&format!(
+                                    "what {rel} held is in {}, as a write failed: {e}",
+                                    old.display()
+                                )),
+                                None => failed("write", rel, &e),
+                            });
+                        }
                     }
                 }
                 (Edited::To(new), None) => {
@@ -285,10 +307,20 @@ impl<'a> Project<'a> {
         names.map_err(|e| failed("read", rel, &e))
     }
 
-    /// Deletes what a change that was cut off left in the folder `rel`.
+    /// What the file `rel` held before a write that failed halfway, when that is still beside it.
+    fn old_of(&self, rel: &str) -> Result<Option<String>, ProjectProblem> {
+        let folder = folder_of(rel);
+        let start = old_start(rel);
+        let mut names = self.names_in(folder)?.into_iter();
+        let old = names.find(|name| name.starts_with(&start));
+        Ok(old.map(|name| format!("{folder}/{name}")))
+    }
+
+    /// Deletes what a change that was cut off left in the folder `rel`, but for what can be the
+    /// user's.
     pub fn sweep(&self, rel: &str) -> Result<(), ProjectProblem> {
         for name in self.names_in(rel)? {
-            if name.starts_with(TMP) {
+            if name.starts_with(TMP) && !name.starts_with(OLD) {
                 let path = self.at(rel)?.join(name);
                 let _ = match fs::symlink_metadata(&path) {
                     Ok(meta) if meta.is_dir() => fs::remove_dir_all(&path),
@@ -307,6 +339,22 @@ pub(crate) fn folder_of(rel: &str) -> &str {
 
 fn tmp_name() -> String {
     format!("{TMP}{}", ulid::Ulid::new())
+}
+
+fn old_start(rel: &str) -> String {
+    let name = rel.rsplit_once('/').map_or(rel, |(_, name)| name);
+    // Not `-`: what looks like one long word is not shown in a message.
+    format!("{OLD}{name}.")
+}
+
+fn old_name(rel: &str) -> String {
+    old_start(rel) + &ulid::Ulid::new().to_string()
+}
+
+/// Gives the file `old` its name `path` back, when nothing has that by now; whether it did. Only
+/// for a write that failed just now: later nobody knows whether the user wants it.
+fn put_back(old: &Path, path: &Path) -> bool {
+    patiently(|| hub_platform::rename_no_replace(old, path)).is_ok()
 }
 
 fn failed(what: &str, rel: &str, e: &io::Error) -> ProjectProblem {

@@ -310,6 +310,36 @@ fn a_file_comes_and_goes() {
     assert_eq!(project.remove_empty("f/a"), Ok(true));
 }
 
+/// A write that failed halfway leaves the user's file under another name.
+#[test]
+fn what_the_user_had_is_never_deleted() {
+    let (dir, root) = project();
+    let project = Project::new(&root, dir.path());
+    let old = root.join("f").join(old_name("f/x"));
+    fs::write(&old, "mine").unwrap();
+    fs::write(root.join("f").join(tmp_name()), "new").unwrap();
+    let write = |rel: &str| project.change(rel, &|_| Ok(Edited::To("new".into())));
+    // The file is not made anew without it.
+    for _ in 0..2 {
+        let Err(ProjectProblem::Failed(why)) = write("f/x") else {
+            panic!("written");
+        };
+        let name = old.file_name().unwrap().to_str().unwrap().to_string();
+        let gone = "f/x is gone after a failed write; what it held is in";
+        assert_eq!(why, format!("{gone} f/{name}"));
+        assert_eq!(names_of(&root.join("f")), [name]);
+    }
+    assert_eq!(write("f/other"), Ok(Changed::Written(true)));
+    // Another one has the name by now.
+    fs::write(root.join("f/x"), "other").unwrap();
+    assert!(!put_back(&old, &root.join("f/x")));
+    assert_eq!(write("f/x"), Ok(Changed::Written(false)));
+    assert_eq!(fs::read_to_string(&old).unwrap(), "mine");
+    fs::remove_file(root.join("f/x")).unwrap();
+    assert!(put_back(&old, &root.join("f/x")));
+    assert_eq!(fs::read_to_string(root.join("f/x")).unwrap(), "mine");
+}
+
 #[test]
 fn what_cannot_be_a_setting() {
     let (dir, root) = project();
