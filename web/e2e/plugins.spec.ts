@@ -115,12 +115,13 @@ const outside: Record<string, unknown> = {
 }
 
 const NARROW = { width: 320, height: 640 }
+const PHONE = { width: 390, height: 844 }
 const DESKTOP = { width: 1280, height: 800 }
 
-/** The page open on `list`, on a screen of this size. */
-async function open(page: Page, size: typeof NARROW): Promise<Locator> {
+/** The page open on `shown`, on a screen of this size. */
+async function open(page: Page, size: typeof NARROW, shown = list): Promise<Locator> {
   await page.setViewportSize(DESKTOP)
-  await page.route('**/api/plugins/hub', (route) => route.fulfill({ json: list }))
+  await page.route('**/api/plugins/hub', (route) => route.fulfill({ json: shown }))
   await page.route('**/api/plugins/outside/*', (route) =>
     route.fulfill({ json: outside[route.request().url().split('/').at(-1)!] }),
   )
@@ -130,9 +131,9 @@ async function open(page: Page, size: typeof NARROW): Promise<Locator> {
   await page.route('**/api/plugins/check', (route) => route.fulfill({ status: 202 }))
   await signIn(page)
   await page.setViewportSize(size)
-  if (size === NARROW) await page.getByRole('button', { name: 'Open conversation list' }).click()
+  if (size !== DESKTOP) await page.getByRole('button', { name: 'Open conversation list' }).click()
   const dialog = await openSettings(page, 'plugins')
-  await expect(dialog.getByTestId('plugins-tab-installed')).toHaveText('Installed (4)')
+  await expect(dialog.getByTestId('plugins-tab-installed')).toHaveText(`Installed (${shown.plugins.filter((one) => one.installed).length})`)
   return dialog
 }
 
@@ -147,6 +148,19 @@ async function expectNoSideways(dialog: Locator) {
 
 const boxOf = async (el: Locator) => (await el.boundingBox())!
 const boxesOf = async (all: Locator) => Promise.all((await all.all()).map(boxOf))
+/** The words in `all` that go on in another line. */
+const brokenIn = (all: Locator) =>
+  all.evaluateAll((els) =>
+    els.flatMap((el) => {
+      const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode() as Text
+      return [...text.data.matchAll(/\S+/g)].flatMap(({ 0: word, index }) => {
+        const range = document.createRange()
+        range.setStart(text, index)
+        range.setEnd(text, index + word.length)
+        return new Set([...range.getClientRects()].map((rect) => rect.top)).size > 1 ? [word] : []
+      })
+    }),
+  )
 /** All of `values` are the same, but for parts of a pixel. */
 function expectSame(values: number[]) {
   expect(values.length).toBeGreaterThan(1)
@@ -341,4 +355,198 @@ test.describe('with a finger', () => {
     await second!.getByTestId('info-tip').tap()
     await expect(second!.getByTestId('info-panel')).toBeVisible()
   })
+})
+
+test.describe('one project', () => {
+  const kinds = [
+    ['claude', 'Claude Code'],
+    ['claude', 'Claude Code'],
+    ['agy', 'Antigravity CLI'],
+    ['codex', 'Codex'],
+  ]
+  const accounts = kinds.map(([kind, kindName], i) => ({
+    ...agents[0]!,
+    id: `A${i + 1}`,
+    name: ['work', 'weichung', 'agy', 'codex'][i]!,
+    kind: kind!,
+    kindName: kindName!,
+  }))
+  const states = (...all: string[]) =>
+    all.map((state, i) => ({ id: accounts[i]!.id, state, pending: null }))
+  const HUB = 'd:\\work\\alweice-hub\\.git'
+  const projects = [
+    {
+      key: HUB,
+      name: 'alweice-hub',
+      root: 'D:\\work\\alweice-hub',
+      set: { claude: { jira: false }, codex: { jira: true, [long('installed')]: false } },
+      problems: { agy: ['untrusted', 'busy'], codex: ['tracked'] } as Record<string, string[]>,
+    },
+    {
+      key: long('other'),
+      name: long('project'),
+      root: `D:\\work\\${long('folder')}`,
+      set: {},
+      problems: {},
+    },
+  ]
+  const shown = {
+    ...list,
+    agents: accounts,
+    projects,
+    plugins: [
+      installed('jira', { agents: states('on', 'on', 'cant_use', 'off'), update: newer }),
+      installed('docs', { agents: states('on', 'off', 'on', 'off') }),
+      installed(long('installed'), { agents: states('on', 'on', 'on', 'on') }),
+      installed('left', { removing: { error: null }, agents: states('on', 'on', 'on', 'on') }),
+    ],
+    checks: [],
+    jobs: [],
+  }
+  const ofProject = { marketplace: 'team-tools', version: '1.12.1', project: true }
+  const own = {
+    error: null,
+    plugins: [
+      found('mine'),
+      { ...movable('review'), ...ofProject },
+      found('lint', { ...ofProject, enabled: false, blocked: 'tracked' }),
+      found(long('own'), { ...ofProject, blocked: 'agent_folder' }),
+    ],
+  }
+
+  async function openProject(page: Page, size: typeof NARROW, hub = shown) {
+    const dialog = await open(page, size, hub)
+    await page.route('**/api/plugins/outside/*?project=*', (route) => route.fulfill({ json: own }))
+    await page.route('**/api/plugins/project', (route) => {
+      const { on } = route.request().postDataJSON() as { on: boolean | null }
+      return route.fulfill({ json: { set: on, problems: [] } })
+    })
+    const select = dialog.getByRole('button', { name: /^Project/ })
+    return { dialog, select, at: (test: string) => dialog.getByTestId(test).filter({ visible: true }) }
+  }
+
+  for (const size of [NARROW, PHONE, DESKTOP]) {
+    test(`the names of the agents stay whole: ${size.width}px wide`, async ({ page }) => {
+      const each = [states('on', 'on', 'off', 'on'), states('off', 'off', 'on', 'off')]
+      const plugins = each.map((agents, i) => installed(`one-${i}`, { agents }))
+      const { dialog, select } = await openProject(page, size, { ...shown, plugins })
+      const switches = dialog.getByTestId('plugin-agent').locator('button')
+      await expect(switches).toHaveCount(8)
+      await expect(switches.filter({ hasText: 'weichung' })).toHaveCount(2)
+      expect(await brokenIn(switches.locator('[data-label]'))).toEqual([])
+      const widths = (await boxesOf(switches)).map((box) => box.width)
+      expectSame(widths)
+      if (size === DESKTOP) expect(widths[0]).toBeCloseTo(116, 0)
+      else expect(widths[0]).toBeGreaterThanOrEqual(112)
+      await expectNoSideways(dialog)
+
+      await select.click()
+      await dialog.getByRole('option', { name: 'alweice-hub' }).click()
+      const kinds = dialog.getByTestId('plugin-kind').locator('button')
+      await expect(kinds).toHaveCount(6)
+      // On and set, a name is at its widest.
+      const agy = kinds.filter({ hasText: 'Antigravity CLI' })
+      for (const one of await agy.all()) await one.click()
+      await agy.first().click()
+      await agy.last().click()
+      expect(await brokenIn(kinds.locator('[data-label]'))).toEqual([])
+      await expectNoSideways(dialog)
+    })
+  }
+
+  for (const size of [NARROW, DESKTOP]) {
+    test(`everything fits and can be pressed: ${size.width}px wide`, async ({ page }) => {
+      const { dialog, select, at } = await openProject(page, size)
+      await select.click()
+      const options = dialog.getByTestId('plugins-project').getByRole('listbox')
+      await expect(options).toBeVisible()
+      const [content, width] = await options.evaluate((el) => [el.scrollWidth, el.clientWidth])
+      expect(content).toBeLessThanOrEqual(width!)
+      await options.getByRole('option').nth(2).click()
+      await expectNoSideways(dialog)
+      await select.click()
+      await options.getByRole('option', { name: 'alweice-hub' }).click()
+      await expect(at('project-switches')).toHaveCount(4)
+      await expectNoSideways(dialog)
+
+      // Before anything scrolls, which closes it.
+      const problems = dialog.getByRole('button', { name: 'Problems in this project' })
+      await problems.click()
+      const panel = dialog.getByRole('group', { name: 'Problems in this project' })
+      await expect(panel).toBeVisible()
+      const box = await boxOf(panel)
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(size.width)
+      expect(box.y + box.height).toBeLessThanOrEqual(size.height)
+      await problems.click()
+      await expect(panel).toBeHidden()
+
+      const switches = dialog.getByTestId('plugin-kind').locator('button')
+      await expect(switches).toHaveCount(9)
+      const boxes = await boxesOf(switches)
+      expectSame(boxes.map((box) => box.width))
+      for (const box of boxes) expect(box.height).toBeGreaterThanOrEqual(32)
+      for (const i of [0, 1, 2]) expectSame([0, 3, 6].map((row) => boxes[row + i]!.x))
+      expect(await brokenIn(switches.locator('[data-label]'))).toEqual([])
+      const usable = dialog.locator('[data-test=plugin-kind] button:not([aria-disabled])')
+      await expect(usable).toHaveCount(8)
+      for (const one of await usable.all()) await one.click({ trial: true })
+      for (const test of ['info-tip', 'plugin-use-default']) {
+        for (const one of await at(test).all()) await one.click({ trial: true })
+      }
+
+      await at('plugins-tab-outside').click()
+      await expect(at('outside-plugin')).toHaveCount(4)
+      await expectNoSideways(dialog)
+      await at('plugin-move').click()
+      await expect(at('plugin-cancel-move')).toBeFocused()
+      await at('plugin-confirm-move').click({ trial: true })
+      await expectNoSideways(dialog)
+    })
+
+    test(`the keyboard does everything: ${size.width}px wide`, async ({ page }) => {
+      const { dialog, select } = await openProject(page, size)
+      async function tabTo(el: Locator) {
+        for (let i = 0; i < 30; i++) {
+          await page.keyboard.press('Tab')
+          if (await el.evaluate((e) => e === document.activeElement)) break
+        }
+        await expect(el).toBeFocused()
+        await expect(el).toBeInViewport({ ratio: 1 })
+      }
+      await dialog.getByTestId('marketplaces-button').focus()
+      await tabTo(select)
+      for (const key of ['Enter', 'ArrowDown', 'Enter']) await page.keyboard.press(key)
+      await expect(select).toBeFocused()
+      await expect(select).toContainText('alweice-hub')
+
+      const problems = dialog.getByRole('button', { name: 'Problems in this project' })
+      const panel = dialog.getByRole('group', { name: 'Problems in this project' })
+      await tabTo(problems)
+      await page.keyboard.press('Enter')
+      await expect(panel).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(panel).toBeHidden()
+      await expect(problems).toBeFocused()
+
+      const row = dialog.getByTestId('project-switches').first()
+      const claude = row.getByRole('switch', { name: 'Claude Code, set for this project' })
+      await tabTo(claude)
+      await page.keyboard.press('Space')
+      await expect(claude).toHaveAttribute('aria-checked', 'true')
+      await expect(claude).toBeFocused()
+      await tabTo(row.getByTestId('plugin-use-default'))
+      await page.keyboard.press('Enter')
+      await expect(row.getByTestId('plugin-use-default')).toBeHidden()
+      await expect(row).toBeFocused()
+
+      // The accounts are not alike: a press turns it on.
+      const mixed = dialog.getByTestId('project-switches').nth(1).locator('[data-kind=claude] button')
+      await tabTo(mixed)
+      await page.keyboard.press('Space')
+      await expect(mixed).toHaveAttribute('aria-checked', 'true')
+      await expect(mixed).toBeFocused()
+      await expectNoSideways(dialog)
+    })
+  }
 })

@@ -224,8 +224,65 @@ export const texts = {
   /** An agent that has no copy yet and gets the Hub's too. */
   alsoInstalls: (agent: string, version: string | null) =>
     `${agent}: installs ${version ?? 'it'}, on`,
+  // One that is there only for the project the page is about.
+  onlyThisProject: 'Only this project',
+  alsoInstallsOff: (agent: string, version: string | null) =>
+    `${agent}: installs ${version ?? 'it'}, off`,
+  /** `isInHub`: the Hub has the plugin already. `isOn`: the copy to move is on. */
+  moveProjectPlugin: (isInHub: boolean, isOn: boolean) => {
+    if (isInHub) {
+      return isOn
+        ? 'The Hub turns its copy on in this project, then removes yours.'
+        : 'The Hub removes your copy. Its own stays as it is.'
+    }
+    return isOn
+      ? 'The Hub installs its own copy, turns it on only in this project, then removes yours.'
+      : 'The Hub installs its own copy, turned off, then removes yours.'
+  },
   /** Where the machine's Hub knows about projects (PRD-54). */
-  pluginsPerProject: 'A project can have its own setting: type /plugins in a conversation.',
+  pluginsPerProject:
+    'A project can have its own setting: choose the project above the tabs, or type /plugins in a conversation.',
+  /** The same where there is no project to choose. */
+  pluginsPerProjectTyped: 'A project can have its own setting: type /plugins in a conversation.',
+  // One project on the plugins page (PRD-64). `kind`: a kind of agent.
+  pluginsProject: 'Project',
+  allProjects: 'All projects',
+  setForProject: (kind: string) => `${kind}, set for this project`,
+  setForThisProject: (kinds: string[]) => `Set for this project: ${kinds.join(', ')}`,
+  /** `isOn`: `null` when it is not known. */
+  withoutSetting: (agents: { name: string; isOn: boolean | null }[]) => {
+    const each = agents.map(
+      ({ name, isOn }) => `${name} is ${isOn === null ? 'not known' : isOn ? 'on' : 'off'}`,
+    )
+    return `Without a setting here: ${each.join(', ')}.`
+  },
+  pluginBeingRemoved: 'This plugin is being removed.',
+  /** On the "i" that tells of them. */
+  projectProblems: 'Problems in this project',
+  projectProblemsHere: 'Conversations from the Hub still use what you set here.',
+  /** Of a kind of agent. `code`: the core's; a newer Hub can have others. */
+  projectProblem: (code: string): string => {
+    switch (code) {
+      case 'tracked':
+        return "Its settings file here is shared in Git, so the Hub doesn't change it. In the terminal, the team's settings are used."
+      case 'untrusted':
+        return "It ignores this project's settings until you trust the folder in it. Until then, the terminal uses the settings for all projects."
+      case 'link':
+        return "Its settings folder here is a link, so the Hub doesn't write to it. The terminal may use other settings."
+      case 'unreadable':
+        return "The Hub can't read its settings file here, so it doesn't change it. The terminal may use other settings."
+      case 'same_name':
+        return 'It has another plugin with the same name, so the Hub leaves that one alone in the terminal.'
+      case 'busy':
+        return 'Its settings file here keeps changing. The Hub tries again in a minute.'
+      case 'missing':
+        return "The project's folder is not there."
+      case 'account_folder':
+        return "This folder holds its own settings for all projects, so the Hub doesn't write project settings here."
+      default:
+        return "The Hub couldn't write its settings file here. The reason is in logs/core.log."
+    }
+  },
   pluginSkills: (n: number) => counted(n, 'skill', 'skills'),
   pluginMcpServers: (n: number) => counted(n, 'MCP server', 'MCP servers'),
   pluginClaudeOnly: 'Some skills use Claude-only text and may not fully work in other agents.',
@@ -273,6 +330,18 @@ export const texts = {
       `${agent} doesn't say where it came from, and no marketplace in the Hub has it.`,
     otherHub: 'Installed by another Alweice Hub.',
     leftover: (agent: string) => `This is an old copy from this Hub. Remove it in ${agent}.`,
+    // Of one that is there only for a project.
+    tracked: "It is set in a file the team shares in Git, so the Hub doesn't change it.",
+    agentFolder: "It is a folder of this project (.agents/plugins), so the Hub doesn't change it.",
+    ownCopy: (agent: string) =>
+      `${agent} has its own copy for all projects. Move that one to the Hub first.`,
+    link: "This project's settings folder is a link, so the Hub doesn't write to it.",
+    projectUnreadable: "The Hub can't read this project's settings file.",
+    busy: "This project's settings file keeps changing. Try again in a minute.",
+    missing: "The project's folder is not there.",
+    accountFolder: (agent: string) =>
+      `This folder holds ${agent}'s own settings for all projects.`,
+    failed: "The Hub can't write this project's settings file.",
     /** A newer Hub's reason. */
     other: "The Hub can't move this plugin.",
   },
@@ -328,7 +397,10 @@ export const texts = {
   pluginTimedOut: 'It took longer than 5 minutes. Try again.',
   // The plugins of a conversation's project (PRD-54). `machine` as above.
   projectPlugins: 'Project plugins',
+  /** Of an older Hub, which writes nothing to the project. */
   projectPluginsScope: 'Only for conversations in Alweice Hub. Nothing is written to the project.',
+  projectPluginsScopeTerminal:
+    'For this project only, in conversations from the Hub and in the terminal.',
   projectPluginsOutside: "Plugins installed outside the Hub aren't shown here.",
   noProjectPlugins: (machine: string) => `No plugins are installed from the Hub on ${machine}.`,
   openPlugins: 'Open Plugins',

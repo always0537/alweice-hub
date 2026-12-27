@@ -16,7 +16,10 @@ const emit = defineEmits<{ show: [agent: string] }>()
 
 /** With how many it has, once that is known. */
 const labelOf = ({ agent, outside, found }: OutsideView) =>
-  texts.outsideAgent(agent.name, outside?.read?.error === null ? found.length : null)
+  texts.outsideAgent(
+    agent.name,
+    outside?.read?.error === null && !outside.isPartial ? found.length : null,
+  )
 
 const id = useId()
 const tabId = (agent: string) => `${id}-${agent}`

@@ -8,7 +8,11 @@ import { useAnchoredPopover } from './anchoredPopover'
 import Icon from './Icon.vue'
 import { closed, opened } from './infoTips'
 
-const { label } = defineProps<{ label: string }>()
+const { label, caution = false } = defineProps<{
+  label: string
+  /** It warns of something. */
+  caution?: boolean
+}>()
 defineSlots<{ default(props: { close: () => void }): unknown }>()
 
 const GAP = 6
@@ -90,7 +94,8 @@ onBeforeUnmount(() => {
   <button
     ref="button"
     type="button"
-    class="group -m-[3px] inline-grid size-8 shrink-0 cursor-pointer place-items-center rounded-full text-muted outline-none hover:text-fg"
+    class="group -m-[3px] inline-grid size-8 shrink-0 cursor-pointer place-items-center rounded-full outline-none"
+    :class="caution ? 'text-caution' : 'text-muted hover:text-fg'"
     :aria-label="label"
     :aria-expanded="open"
     :aria-controls="id"
@@ -102,7 +107,7 @@ onBeforeUnmount(() => {
   >
     <span
       class="grid size-[26px] place-items-center rounded-full group-hover:bg-sunken group-focus-visible:ring-2 group-focus-visible:ring-accent"
-      :class="open ? 'bg-sunken text-fg' : ''"
+      :class="open && ['bg-sunken', !caution && 'text-fg']"
     >
       <Icon name="info" />
     </span>

@@ -1,12 +1,13 @@
 <script setup lang="ts">
 // The plugins of one machine, read for as long as this is mounted, in three tabs: those the Hub has,
 // those it could have, and those the agents have beside them. The first two are the Hub's own and are
-// there at once; nothing in them waits for an agent.
+// there at once; nothing in them waits for an agent. The page is about all projects, or about one: then
+// the first tab has that project's switches, and the last one the project's own plugins too.
 //
 // Which of the first two a plugin is in is settled when it is first read, and again only when the user
-// goes to another tab: a row must not move away under the pointer when what it is about gets installed
-// or removed, or when the list is read again (PRD-53, PRD-63). What a later reading adds goes to the
-// end. The tabs stay mounted, so that what goes on in a row is not lost while another one shows.
+// goes to another tab or project: a row must not move away under the pointer when what it is about gets
+// installed or removed, or when the list is read again (PRD-53, PRD-63). What a later reading adds goes
+// to the end. The tabs stay mounted, so that what goes on in a row is not lost while another one shows.
 import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { useKeptFocus } from '../../keptFocus'
@@ -26,6 +27,7 @@ import {
 import { usePluginTurns } from '../../pluginTurns'
 import { checkPlugins, followPlugins, type Plugin } from '../../plugins'
 import { projectPluginsSupport } from '../../projectPlugins'
+import { useProjectSwitches } from '../../projectSwitches'
 import { tabAfter } from '../../tabKeys'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
@@ -36,6 +38,9 @@ import MarketplaceRow from './MarketplaceRow.vue'
 import OutsideAgents from './OutsideAgents.vue'
 import PluginOutside, { type OutsideView } from './PluginOutside.vue'
 import PluginRow from './PluginRow.vue'
+import ProjectPicker from './ProjectPicker.vue'
+import ProjectProblems from './ProjectProblems.vue'
+import ProjectSwitchRow from './ProjectSwitchRow.vue'
 
 const { machine, machineName } = defineProps<{ machine: MachineId; machineName: string }>()
 /** The heading. */
@@ -52,6 +57,7 @@ const turns = usePluginTurns(() => context.value, followed)
 onBeforeUnmount(turns.stop)
 const settles = useAgentRequests(() => context.value, followed)
 const moves = usePluginMoves(() => context.value, followed)
+const projectSwitches = useProjectSwitches(machine, followed)
 const context = computed<PluginsContext>(() => ({
   machine,
   machineName,
@@ -60,6 +66,7 @@ const context = computed<PluginsContext>(() => ({
   turns,
   settles,
   moves,
+  projectSwitches,
   showOutside,
 }))
 
@@ -119,11 +126,25 @@ watch(
   },
 )
 
+function settleSides() {
+  for (const { key, plugin } of plugins.value) sides.value.set(key, sideOf(plugin))
+}
 function show(to: Tab) {
   if (to === tab.value) return
-  for (const { key, plugin } of plugins.value) sides.value.set(key, sideOf(plugin))
+  settleSides()
   tab.value = to
 }
+
+const projects = computed(() => state.list?.projects ?? [])
+/** The one the page is about; `null`: all of them. */
+const project = computed(() => projects.value.find(({ key }) => key === state.project) ?? null)
+const projectKey = computed({
+  get: () => state.project,
+  set(key) {
+    settleSides()
+    followed.choose(key)
+  },
+})
 
 const id = useId()
 const tabId = (tab: Tab) => `${id}-tab-${tab}`
@@ -217,7 +238,9 @@ const labels = computed<Record<Tab, string>>(() => {
       ? null
       : panels.value.find((panel) => panel.side === side)!.plugins.length
   // An agent that cannot be asked is not waited for.
-  const isAllRead = outsides.value.every(({ agent, outside }) => !agent.available || outside?.read)
+  const isAllRead = outsides.value.every(
+    ({ agent, outside }) => !agent.available || (outside?.read && !outside.isPartial),
+  )
   const found = outsides.value.reduce((sum, one) => sum + one.found.length, 0)
   return {
     installed: texts.installedPlugins(count('installed')),
@@ -256,7 +279,7 @@ const outdated = computed(() =>
           <p data-test="plugins-trust">{{ texts.pluginsTrust }}</p>
           <p data-test="plugins-when">{{ texts.pluginsWhen }}</p>
           <p v-if="projectPluginsSupport(machine) === 'ok'" data-test="plugins-per-project">
-            {{ texts.pluginsPerProject }}
+            {{ projects.length > 0 ? texts.pluginsPerProject : texts.pluginsPerProjectTyped }}
           </p>
         </div>
       </InfoTip>
@@ -299,6 +322,16 @@ const outdated = computed(() =>
         {{ texts.noMarketplaces }}
       </p>
       <AddMarketplace :context="context" />
+    </div>
+
+    <div v-if="projects.length > 0" class="flex items-center gap-2">
+      <ProjectPicker
+        :id="`${id}-project`"
+        v-model="projectKey"
+        class="flex-1"
+        :projects="projects"
+      />
+      <ProjectProblems v-if="project" :key="project.key" :project="project" :context="context" />
     </div>
 
     <div
@@ -361,7 +394,7 @@ const outdated = computed(() =>
           data-test="plugin-search"
         />
         <Btn
-          v-if="tab === 'installed' && updatable.length > 1"
+          v-if="tab === 'installed' && project === null && updatable.length > 1"
           data-test="plugin-update-all"
           @click="updates.ask(updatable)"
         >
@@ -386,12 +419,23 @@ const outdated = computed(() =>
           {{ panel.nothing }}
         </p>
         <ul v-if="panel.plugins.length > 0" class="divide-y divide-line">
-          <PluginRow
-            v-for="{ key, plugin } in panel.plugins"
-            :key="key"
-            :plugin="plugin"
-            :context="context"
-          />
+          <template v-if="project !== null && panel.side === 'installed'">
+            <ProjectSwitchRow
+              v-for="{ key, plugin } in panel.plugins"
+              :key="key"
+              :plugin="plugin"
+              :project="project"
+              :context="context"
+            />
+          </template>
+          <template v-else>
+            <PluginRow
+              v-for="{ key, plugin } in panel.plugins"
+              :key="key"
+              :plugin="plugin"
+              :context="context"
+            />
+          </template>
         </ul>
       </div>
       <div

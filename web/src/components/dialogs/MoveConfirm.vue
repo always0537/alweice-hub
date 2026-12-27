@@ -1,8 +1,16 @@
 <script setup lang="ts">
 // What moving a plugin of an agent to the Hub will do, under its row, before anything is sent: the
-// version the agent gets, what becomes of its own copy, and which other agents get the plugin too.
+// version the agent gets, what becomes of its own copy, and which other agents get the plugin too. Of a
+// copy that is there only for one project, the Hub's is turned on only in that project.
 import { computed, onMounted, useId, useTemplateRef } from 'vue'
-import { agentNameOf, hasOwnCopy, type PluginsContext, waitingButton } from '../../pluginView'
+import {
+  agentNameOf,
+  hasOwnCopy,
+  keyOf,
+  pluginKey,
+  type PluginsContext,
+  waitingButton,
+} from '../../pluginView'
 import type { FoundPlugin, OutsideMove } from '../../plugins'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
@@ -34,21 +42,32 @@ const outcome = computed(() => {
 const others = computed(() =>
   move.others
     .filter((id) => !hasOwnCopy(context, id, found.name))
-    .map((id) => ({ id, text: texts.alsoInstalls(agentNameOf(id, context), move.version) })),
+    .map((id) => {
+      const say = found.project ? texts.alsoInstallsOff : texts.alsoInstalls
+      return { id, text: say(agentNameOf(id, context), move.version) }
+    }),
 )
 
 const notes = computed(() => {
   const said = []
   if (move.savedData) said.push(texts.savedDataStays)
-  if (move.unknownSource) {
+  if (move.unknownSource && !found.project) {
     const { list } = context.followed.state
     const from = list?.marketplaces.find(({ id }) => id === move.marketplace)?.name
     const whose = texts.unknownSource(agentNameOf(agent, context))
     said.push(from === undefined ? whose : `${whose} ${texts.usesTheOneFrom(from)}`)
   }
-  if (move.stays !== null) said.push(texts.otherCopyStays(move.stays))
+  if (move.stays !== null && !found.project) said.push(texts.otherCopyStays(move.stays))
   if (move.unchecked) said.push(texts.moveNotChecked)
   return said
+})
+
+const explained = computed(() => {
+  if (!found.project) return texts.movePluginExplained
+  const key = pluginKey(move.marketplace, move.plugin)
+  const plugins = context.followed.state.list?.plugins ?? []
+  const isInHub = plugins.some((plugin) => plugin.installed && keyOf(plugin) === key)
+  return texts.moveProjectPlugin(isInHub, found.enabled)
 })
 </script>
 
@@ -76,7 +95,7 @@ const notes = computed(() => {
     >
       {{ note }}
     </p>
-    <p class="text-xs text-fg-2" data-test="plugin-move-text">{{ texts.movePluginExplained }}</p>
+    <p class="text-xs text-fg-2" data-test="plugin-move-text">{{ explained }}</p>
     <div class="flex justify-end gap-2">
       <Btn
         ref="cancel"

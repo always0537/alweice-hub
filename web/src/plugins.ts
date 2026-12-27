@@ -111,6 +111,16 @@ export type MoveBlocked =
   | 'no_marketplace'
   | 'not_offered'
   | 'cant_use'
+  // Only of a project's own.
+  | 'tracked'
+  | 'agent_folder'
+  | 'own_copy'
+  | 'link'
+  | 'project_unreadable'
+  | 'busy'
+  | 'missing'
+  | 'account_folder'
+  | 'failed'
 
 /** What moving a plugin takes, and what to say of it before. */
 export interface OutsideMove {
@@ -142,7 +152,7 @@ export interface FoundPlugin {
   enabled: boolean
   /** `leftover`: this Hub's, but no longer in its store. */
   kind: 'own' | 'other_hub' | 'leftover'
-  /** It is there for one project only. */
+  /** It is there only for the project that was asked about. */
   project: boolean
   /** Either this or `blocked` is set. */
   move: OutsideMove | null
@@ -173,6 +183,8 @@ export interface PluginJob {
   marketplace: string | null
   /** The agent's id: only of `turn_on`, `turn_off` and `settle`. */
   agent: string | null
+  /** The key of the project whose own plugin a `move` is about. An older Hub does not say. */
+  project?: string | null
   /** Only of `add_marketplace`. */
   url: string | null
   state: 'waiting' | 'running' | 'failed'
@@ -199,12 +211,26 @@ export interface PluginProgress {
   checks?: MarketplaceCheck[]
 }
 
+/** A project with conversations, and how it differs from what the agents have for all of them. */
+export interface PluginProject {
+  /** Says nothing by itself: it is only sent back. */
+  key: string
+  name: string
+  root: string
+  /** By the kind of the agents, then by the plugin's name; not there: as for all projects. */
+  set: Record<string, Record<string, boolean>>
+  /** By the kind: codes for why its CLI, started there by itself, can do otherwise. */
+  problems: Record<string, string[]>
+}
+
 export interface HubList extends PluginProgress {
   /** Whether the machine has Git. */
   git: boolean
   agents: HubAgent[]
   marketplaces: Marketplace[]
   plugins: Plugin[]
+  /** An older Hub does not say. */
+  projects?: PluginProject[]
 }
 
 export type PluginsSupport = 'ok' | 'offline' | 'incompatible' | 'outdated'
@@ -233,9 +259,14 @@ export async function listHubPlugins(m: MachineId): Promise<HubList> {
   return (await res.json()) as HubList
 }
 
-/** Slow: the core runs the agent's CLI. */
-export async function listOutside(m: MachineId, agent: string): Promise<AgentOutside> {
-  const res = await request('GET', at('outside', agent), undefined, SLOW_TIMEOUT_MS, {
+/** Slow: the core runs the agent's CLI. `project`: the key of one, to hear of its own ones too. */
+export async function listOutside(
+  m: MachineId,
+  agent: string,
+  project: string | null = null,
+): Promise<AgentOutside> {
+  const query = project === null ? '' : `?project=${encodeURIComponent(project)}`
+  const res = await request('GET', at('outside', agent) + query, undefined, SLOW_TIMEOUT_MS, {
     machine: m,
     quiet: true,
     apiErrors: true,
@@ -298,9 +329,49 @@ export const updatePlugin = (m: MachineId, plugin: string) =>
 export const settlePlugin = (m: MachineId, plugin: string, agent: string) =>
   start(m, 'POST', at('installed', plugin, 'agents', agent, 'settle'), {}, SLOW_TIMEOUT_MS)
 
-/** Puts the Hub's copy in the place of the user's own in `agents` (their ids). */
-export const movePlugin = (m: MachineId, marketplace: string, plugin: string, agents: string[]) =>
-  start(m, 'POST', at('move'), { marketplace, plugin, agents }, SLOW_TIMEOUT_MS)
+/**
+ * Puts the Hub's copy in the place of the user's own in `agents` (their ids). `project`: the key of
+ * the one whose own it is, in the only one of `agents`.
+ */
+export const movePlugin = (
+  m: MachineId,
+  marketplace: string,
+  plugin: string,
+  agents: string[],
+  project: string | null = null,
+) =>
+  start(
+    m,
+    'POST',
+    at('move'),
+    { marketplace, plugin, agents, ...(project === null ? {} : { project }) },
+    SLOW_TIMEOUT_MS,
+  )
+
+/** A plugin in all agents of one kind, in one project. */
+export interface ProjectSwitch {
+  /** The project's key. */
+  project: string
+  kind: string
+  plugin: string
+}
+
+/**
+ * `on`: `null` goes back to what is set for all projects. Not a job: it is set once this answers,
+ * and `problems` says what kept it from the files of the project.
+ */
+export async function setProjectSwitch(
+  m: MachineId,
+  { project, kind, plugin }: ProjectSwitch,
+  on: boolean | null,
+): Promise<{ set: boolean | null; problems: string[] }> {
+  const body = { project, kind, plugin, on }
+  const res = await request('PUT', at('project'), body, SLOW_TIMEOUT_MS, {
+    machine: m,
+    apiErrors: true,
+  })
+  return (await res.json()) as { set: boolean | null; problems: string[] }
+}
 
 /** Removes it from every agent. */
 export const removePlugin = (m: MachineId, plugin: string) =>
@@ -312,6 +383,8 @@ export interface OutsideRead {
   read: AgentOutside | null
   /** Moves that worked and that `read` does not show yet. */
   moved: PluginJob[]
+  /** `read` is from before the project was chosen: the project's own plugins are not in it. */
+  isPartial?: boolean
 }
 
 export interface PluginsRead {
@@ -331,6 +404,8 @@ export interface PluginsRead {
   outdated: boolean
   /** By the agent's id: those that are available. */
   outside: Map<string, OutsideRead>
+  /** The key of the project the page is about, one of `list.projects`; `null`: all of them. */
+  project: string | null
 }
 
 /** What can change the plugins an agent has that are not the Hub's. Switching the Hub's does not. */
@@ -359,6 +434,7 @@ export function followPlugins(m: MachineId) {
     error: null,
     outdated: false,
     outside: new Map(),
+    project: null,
   })
   let wanted: 'jobs' | 'all' | null = null
   /** Reads the jobs before the list, which can take longer. */
@@ -408,6 +484,8 @@ export function followPlugins(m: MachineId) {
       state.checks = list.checks ?? []
       state.error = null
       state.outdated = false
+      const isThere = list.projects?.some(({ key }) => key === state.project)
+      if (state.project !== null && !isThere) takeProject(null)
       look(list.jobs)
       // One that ended while this was read may not be in the list yet; it is read again then.
       if (wanted === 'all') {
@@ -478,6 +556,22 @@ export function followPlugins(m: MachineId) {
     state.jobs = [...jobs, ...gone]
   }
 
+  function takeProject(project: string | null) {
+    state.project = project
+    isOutsideOld = true
+    for (const one of state.outside.values()) {
+      one.isPartial = project !== null
+      if (one.read) one.read.plugins = one.read.plugins.filter((found) => !found.project)
+    }
+  }
+
+  /** Makes the page about the project with this key, or with `null` about all of them. */
+  function choose(project: string | null) {
+    if (project === state.project) return
+    takeProject(project)
+    askOutside()
+  }
+
   /** Asks the agents that can be asked: all of them, or only those that never were. */
   function askOutside() {
     if (state.list === null) return
@@ -501,13 +595,20 @@ export function followPlugins(m: MachineId) {
     const one = state.outside.get(agent)!
     one.isAsking = true
     const shownThen = one.moved
-    const ask: Promise<void> = listOutside(m, agent)
-      .catch((e): AgentOutside => ({ error: reasonOf(e), plugins: [] }))
+    const { project } = state
+    const ask: Promise<void> = listOutside(m, agent, project)
+      .catch(async (e): Promise<AgentOutside> => {
+        const isGone = project !== null && e instanceof ApiError && e.code === 'NOT_FOUND'
+        // Without the project the list begins another question, which takes this one's place.
+        if (isGone && project === state.project) await read('all')
+        return { error: reasonOf(e), plugins: [] }
+      })
       .then((answer) => {
-        if (stopped || asks.get(agent) !== ask) return
+        if (stopped || asks.get(agent) !== ask || state.project !== project) return
         one.read = answer
         one.moved = one.moved.filter((job) => !shownThen.some(({ id }) => id === job.id))
         one.isAsking = false
+        one.isPartial = false
       })
     asks.set(agent, ask)
     return ask
@@ -569,6 +670,7 @@ export function followPlugins(m: MachineId) {
   return {
     state,
     read,
+    choose,
     readOutside,
     outsideRead,
     started,

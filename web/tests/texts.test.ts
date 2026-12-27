@@ -92,7 +92,7 @@ describe('texts', () => {
       'Changes apply to conversations you start or resume after this. Running ones may change or lose a plugin you update or turn off.',
     )
     expect(texts.pluginsPerProject).toBe(
-      'A project can have its own setting: type /plugins in a conversation.',
+      'A project can have its own setting: choose the project above the tabs, or type /plugins in a conversation.',
     )
     expect(texts.pluginDownloadFailed('box')).toBe(
       "Couldn't download it. Check the address, and that Git on box can read this repository.",

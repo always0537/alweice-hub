@@ -7,6 +7,7 @@ import { computed, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch 
 import type { MachineId } from '../../api'
 import { machineOf, machinesState } from '../../machines'
 import { insteadOfPlugins, machineNameOf, waitingButton } from '../../pluginView'
+import { pluginsSupport } from '../../plugins'
 import { type ProjectPluginList, projectPluginsSupport } from '../../projectPlugins'
 import { clearNote, restartBlock, restartSession, restartState } from '../../restart'
 import { sessionsOf } from '../../sessions'
@@ -38,6 +39,11 @@ const isRunning = computed(
 )
 
 const notice = computed(() => insteadOfPlugins(machine, projectPluginsSupport(machine)))
+const scope = computed(() =>
+  pluginsSupport(machine, 'plugin-settings') === 'outdated'
+    ? texts.projectPluginsScope
+    : texts.projectPluginsScopeTerminal,
+)
 const list = shallowRef<ProjectPluginList | null>(null)
 
 const place = computed(() =>
@@ -100,7 +106,7 @@ watch(
     <div class="flex flex-col gap-3">
       <p class="text-[13px] font-medium break-words" data-test="project-place">{{ place }}</p>
       <div class="flex flex-col gap-1 text-xs text-fg-2" data-test="project-about">
-        <p>{{ texts.projectPluginsScope }}</p>
+        <p>{{ scope }}</p>
         <p>{{ texts.projectPluginsOutside }}</p>
       </div>
       <p

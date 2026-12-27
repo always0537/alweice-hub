@@ -4,6 +4,7 @@ import { reactive, ref, watch } from 'vue'
 import { ApiError, type MachineId } from './api'
 import { machineOf, machineReady, machinesState } from './machines'
 import type { PluginTurns } from './pluginTurns'
+import type { ProjectSwitches } from './projectSwitches'
 import {
   type FoundPlugin,
   type HubAgent,
@@ -31,6 +32,8 @@ export interface PluginsContext {
   /** Bringing single agents to what the Hub has. */
   settles: AgentRequests
   moves: PluginMoves
+  /** What is set for the project the page is about. */
+  projectSwitches: ProjectSwitches
   /** Goes to what an agent (its id) has beside the Hub's plugins. */
   showOutside: (agent: string) => void
 }
@@ -85,6 +88,25 @@ export const marketplaceNameOf = (plugin: Plugin, { followed }: PluginsContext):
   followed.state.list?.marketplaces.find(({ id }) => id === plugin.marketplace)?.name ??
   texts.unknownMarketplace
 
+/** The line under the plugin's name. */
+export const pluginFacts = (plugin: Plugin, context: PluginsContext): string =>
+  [marketplaceNameOf(plugin, context), plugin.version].filter((fact) => fact !== null).join(' · ')
+
+/** What is in it; empty when nobody has looked, or there is nothing. */
+export const contentsText = ({ skills, mcpServers }: Plugin): string =>
+  [
+    skills ? texts.pluginSkills(skills) : null,
+    mcpServers ? texts.pluginMcpServers(mcpServers) : null,
+  ]
+    .filter((part) => part !== null)
+    .join(' · ')
+
+/** What to know before using it. */
+export const pluginNotes = ({ claudeOnlyText, mcpServers }: Plugin): string[] => [
+  ...(claudeOnlyText ? [texts.pluginClaudeOnly] : []),
+  ...(mcpServers ? [texts.pluginMcpSignIn] : []),
+]
+
 /** Words that go on the sentence `texts.cantInstallNewer`. */
 function whyNot(install: Installable, extras: string[]): string {
   switch (install) {
@@ -121,11 +143,12 @@ const outsideOf = ({ followed }: PluginsContext, id: string) =>
 
 /**
  * Whether agent `id` is known to have a plugin of this name that is not the Hub's. What an earlier
- * install of this Hub left there is none: installing the plugin takes its place.
+ * install of this Hub left there is none: installing the plugin takes its place. Nor is one that is
+ * there only for a project: the agent can have the Hub's for all of them beside it.
  */
 export const hasOwnCopy = (context: PluginsContext, id: string, name: string): boolean =>
   outsideOf(context, id)?.plugins.some(
-    (found) => found.kind !== 'leftover' && isSameName(found.name, name),
+    (found) => found.kind !== 'leftover' && !found.project && isSameName(found.name, name),
   ) ?? false
 
 /**
@@ -189,6 +212,24 @@ export function whyNotMoved(found: FoundPlugin, agent: string): string | null {
       return words.leftover(agent)
     case 'cant_use':
       return texts.pluginCantUse(agent)
+    case 'tracked':
+      return words.tracked
+    case 'agent_folder':
+      return words.agentFolder
+    case 'own_copy':
+      return words.ownCopy(agent)
+    case 'link':
+      return words.link
+    case 'project_unreadable':
+      return words.projectUnreadable
+    case 'busy':
+      return words.busy
+    case 'missing':
+      return words.missing
+    case 'account_folder':
+      return words.accountFolder(agent)
+    case 'failed':
+      return words.failed
     default:
       return whyCantHave(blocked ?? '', name, extras) ?? words.other
   }
@@ -454,7 +495,8 @@ export type PluginMoves = ReturnType<typeof usePluginMoves>
 
 /**
  * Moving what single agents have to the Hub, for all the rows together: those of the other agents
- * are not there. A job of the core does not say which agent it is for, so that is kept here.
+ * are not there. A job of the core does not say which agent it is for, so that is kept here. `project` is
+ * the key of the one whose own plugin it is; `null`: the agent has it for all.
  */
 export function usePluginMoves(context: () => PluginsContext, followed: PluginsFollowed) {
   const { state } = followed
@@ -462,20 +504,23 @@ export function usePluginMoves(context: () => PluginsContext, followed: PluginsF
   const refused = reactive(new Map<string, FailureText>())
   /** The agent of each job asked for here, by the job's id. */
   const agents = reactive(new Map<string, string>())
-  const keyIn = (move: OutsideMove, agent: string) =>
-    `${pluginKey(move.marketplace, move.plugin)}\n${agent}`
+  /** Without a project it is an `agentKey`, which `onNewJobs` compares. */
+  const keyIn = (move: OutsideMove, agent: string, project: string | null) => {
+    const key = `${pluginKey(move.marketplace, move.plugin)}\n${agent}`
+    return project === null ? key : `${key}\n${project}`
+  }
   onNewJobs(followed, (isAbout) => {
     for (const key of [...refused.keys()].filter(isAbout)) refused.delete(key)
   })
 
-  async function ask(move: OutsideMove, agent: string) {
-    const key = keyIn(move, agent)
+  async function ask(move: OutsideMove, agent: string, project: string | null) {
+    const key = keyIn(move, agent, project)
     if (asking.has(key)) return
     asking.add(key)
     refused.delete(key)
     try {
       const { machine } = context()
-      const job = await movePlugin(machine, move.marketplace, move.plugin, [agent])
+      const job = await movePlugin(machine, move.marketplace, move.plugin, [agent], project)
       agents.set(job, agent)
       await followed.started(job, 'move')
       const isOver = !state.jobs.some(({ id }) => id === job)
@@ -492,8 +537,10 @@ export function usePluginMoves(context: () => PluginsContext, followed: PluginsF
   }
   return {
     ask,
-    isAsking: (move: OutsideMove, agent: string) => asking.has(keyIn(move, agent)),
-    refusedOf: (move: OutsideMove, agent: string) => refused.get(keyIn(move, agent)) ?? null,
+    isAsking: (move: OutsideMove, agent: string, project: string | null) =>
+      asking.has(keyIn(move, agent, project)),
+    refusedOf: (move: OutsideMove, agent: string, project: string | null) =>
+      refused.get(keyIn(move, agent, project)) ?? null,
     /** The agent the job `id` is for; `undefined` when it was asked for elsewhere. */
     agentOf: (id: string) => agents.get(id),
   }

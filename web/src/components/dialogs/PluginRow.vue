@@ -10,6 +10,7 @@ import {
   agentNameOf,
   canUpdate,
   type Change,
+  contentsText,
   failureText,
   hasOwnCopy,
   inAgent,
@@ -18,7 +19,8 @@ import {
   jobsOf,
   jobText,
   keyOf,
-  marketplaceNameOf,
+  pluginFacts,
+  pluginNotes,
   type PluginsContext,
   type SwitchHint,
   updateFailureText,
@@ -41,9 +43,7 @@ const { plugin, context } = defineProps<{ plugin: Plugin; context: PluginsContex
 const rowEl = useTemplateRef<HTMLElement>('row')
 useKeptFocus(rowEl)
 
-const facts = computed(() =>
-  [marketplaceNameOf(plugin, context), plugin.version].filter((fact) => fact !== null).join(' · '),
-)
+const facts = computed(() => pluginFacts(plugin, context))
 
 /** The last job that changes it. */
 const job = computed(() =>
@@ -94,18 +94,13 @@ const about = computed(() => {
   const isNewer = plugin.installed && canUpdate(plugin)
   const adds = isNewer ? plugin.update!.addsMcpServers : 0
   const isUnchecked = !plugin.installed && plugin.install === 'unchecked'
-  const contents = [
-    plugin.skills ? texts.pluginSkills(plugin.skills) : null,
-    plugin.mcpServers ? texts.pluginMcpServers(plugin.mcpServers) : null,
-  ]
   const lines: [test: string, text: string | null][] = [
-    ['plugin-contents', contents.filter((part) => part !== null).join(' · ')],
+    ['plugin-contents', contentsText(plugin)],
     ['plugin-newer', plugin.installed ? updateText(plugin) : null],
     ['plugin-newer-mcp', adds > 0 ? texts.newerAddsMcpServers(adds) : null],
     ['plugin-why', whyNot.value],
     ['plugin-unchecked', isUnchecked ? texts.pluginNotChecked : null],
-    ['plugin-note', plugin.claudeOnlyText ? texts.pluginClaudeOnly : null],
-    ['plugin-note', plugin.mcpServers ? texts.pluginMcpSignIn : null],
+    ...pluginNotes(plugin).map((note): [string, string] => ['plugin-note', note]),
   ]
   return lines.flatMap(([test, text]) => (text ? [{ test, text }] : []))
 })
@@ -206,6 +201,8 @@ const jobFailure = computed(() => {
   if (error.code === 'CANT_INSTALL' || error.code === 'NO_AGENTS') return null
   if (error.code === 'SAME_NAME' && plugin.install === 'same_name') return null
   if (kind === 'move' && failures.length === 0) return null
+  // Of a project's own: said there. Try again here would turn the Hub's on for all projects.
+  if (failed.project) return null
   // Of what an update or a move left undone the agents say why themselves.
   const told = failures.filter(({ agent }) => {
     if (kind === 'move' && isToldOutside(agent)) return false
@@ -260,7 +257,7 @@ const failure = computed(() => {
     <!-- The last column is as wide in every row, so that the switches are in one place. -->
     <div
       class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2"
-      :class="agents.length > 0 && '@min-[600px]:grid-cols-[minmax(0,1fr)_auto_160px]'"
+      :class="agents.length > 0 && '@min-[640px]:grid-cols-[minmax(0,1fr)_auto_160px]'"
     >
       <div class="col-start-1 row-start-1 min-w-0">
         <div class="flex items-center gap-1">
@@ -297,12 +294,12 @@ const failure = computed(() => {
       </div>
       <AgentSwitches
         v-if="agents.length > 0"
-        class="col-span-2 row-start-2 @min-[600px]:col-span-1 @min-[600px]:col-start-2 @min-[600px]:row-start-1"
+        class="col-span-2 row-start-2 @min-[640px]:col-span-1 @min-[640px]:col-start-2 @min-[640px]:row-start-1"
         :plugin="plugin"
         :agents="agents"
         :context="context"
       />
-      <div class="col-start-2 row-start-1 flex items-center justify-end gap-1.5 @min-[600px]:-col-end-1 @min-[600px]:col-start-auto">
+      <div class="col-start-2 row-start-1 flex items-center justify-end gap-1.5 @min-[640px]:-col-end-1 @min-[640px]:col-start-auto">
         <Btn
           v-if="plugin.installed && !isHalfRemoved && (canUpdate(plugin) || doingOf('update'))"
           size="sm"
