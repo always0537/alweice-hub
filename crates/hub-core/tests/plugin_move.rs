@@ -1852,10 +1852,10 @@ impl Cell {
     fn set_up(&self, hub: &Three) {
         let kind = KINDS[self.at];
         hub.fake.reset(kind);
-        hub.c
-            .db()
-            .execute("DELETE FROM plugin_pending", [])
-            .unwrap();
+        for table in ["plugin_pending", "plugin_settings"] {
+            let sql = format!("DELETE FROM {table}");
+            hub.c.db().execute(&sql, []).unwrap();
+        }
         let _ = fs::remove_dir_all(plugins_dir(&hub.c, "backup"));
         if !store(&hub.c).join("plugins/jira").exists() {
             hub.install();
@@ -1884,13 +1884,15 @@ impl Cell {
                 },
             );
         }
-        // The others lack nothing, or a start would go on to install it there.
+        // The others lack nothing and have no old copy, or a start would go on to install it there.
         for other in ["claude", "codex"]
             .into_iter()
             .filter(|other| *other != kind)
         {
             if !hub.fake.plugins(other).iter().any(|p| p.ours) {
-                hub.fake.put(other, found("jira", true, true));
+                let packed = Marker::read(&store(&hub.c).join("plugins/jira"));
+                let there = found("jira", true, true);
+                hub.fake.put(other, Found { packed, ..there });
             }
         }
         if self.backup != Backup::None {

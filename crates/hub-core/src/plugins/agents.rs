@@ -1,11 +1,11 @@
 //! The registered agents: asking each for its plugins, and changing them, through the driver of
 //! its kind.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hub_agent::plugins::{Found, Hub};
+use hub_agent::plugins::{Found, Hub, Stamp};
 use hub_agent::registry::{self, Record};
 use hub_agent::session::AgentCtx;
 use hub_agent::{AgentEnv, Status, adapters, dir_path};
@@ -137,7 +137,32 @@ pub(super) async fn ask_to_remove(inner: &Arc<Inner>) -> Result<Vec<Asked>, Stri
     Ok(agents)
 }
 
-async fn ask(inner: &Arc<Inner>, agents: &mut [Asked]) -> Result<(), String> {
+/// The stamps of `agents` now, by their ids; none for those only asking can tell of.
+pub(super) async fn stamps(
+    inner: &Inner,
+    agents: &[Asked],
+) -> Result<HashMap<String, Stamp>, String> {
+    let Some(env) = inner.settings.agent_env.clone() else {
+        return Ok(HashMap::new());
+    };
+    let known = agents.iter().filter_map(|agent| {
+        let driver = agent.driver.clone()?;
+        Some((agent.record.clone(), driver))
+    });
+    let known: Vec<(Record, Driver)> = known.collect();
+    tokio::task::spawn_blocking(move || {
+        let stamps = known.into_iter().filter_map(|(record, driver)| {
+            let stamp = driver.get().stamp(ctx(&env, &record))?;
+            Some((record.id, stamp))
+        });
+        stamps.collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Asks each of `agents` that is available for its plugins, all at once. See [`ask_agents`].
+pub(super) async fn ask(inner: &Arc<Inner>, agents: &mut [Asked]) -> Result<(), String> {
     let mut asking = JoinSet::new();
     for (at, agent) in agents.iter().enumerate() {
         if let (Some(env), Some(driver)) = (&inner.settings.agent_env, &agent.driver) {

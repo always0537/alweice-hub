@@ -1,54 +1,104 @@
-//! Giving every agent the plugins the store holds (PRD-63): an agent registered after a plugin
-//! was installed, or one that could not be used at the time, gets it, turned off.
+//! Bringing every agent to what is set for it (ADR-64-1): one whose user changed a plugin of the
+//! Hub's there gets it back as it is set, one that lacks a plugin the store holds gets it (PRD-63),
+//! turned off when nothing is set, and one that holds an old copy gets the store's.
 //!
-//! Looking which are missing runs the agents' CLIs, so it is done beside the jobs. What it finds
-//! only says whether a job is needed: the job looks again.
+//! It is looked for when the core starts, when a page asks, when an agent is registered and once
+//! a minute. Looking runs the agents' CLIs, so it is done beside the jobs. What it finds only says
+//! whether a job is needed: the job looks again.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
-use super::agents::{Asked, ask_agents, has_agents};
+use hub_agent::plugins::Stamp;
+use tokio::time::{Instant, MissedTickBehavior, interval_at};
+
+use super::agents::{Asked, agents, ask, ask_agents, has_agents, stamps};
 use super::installed::rebuild_index;
 use super::list::in_store;
 use super::package::{self, Installed};
 use super::pending::{self, Pending};
 use super::service::{AgentFailure, Failure, Held, Inner, Plugins, Task};
-use super::settings;
-use super::settle::settle;
+use super::settings::{self, Setting};
+use super::settle::{is_old, settle};
+
+/// Which agents a look asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Look {
+    All,
+    /// Those whose plugins may have changed since they were last asked.
+    Changed,
+}
 
 #[derive(Default)]
 pub(super) struct State {
     is_looking: bool,
-    /// Asked for while it looked: what it had seen by then can be old.
+    /// All were asked for while it looked: what it had seen by then can be old.
     again: bool,
-    /// Something was missing while the job ran, which may not have seen it.
+    /// Something was not as it is set while the job ran, which may not have seen it.
     pub after_job: bool,
+    seen: Seen,
 }
 
-/// A plugin an agent does not have.
-struct Missing {
+/// What the agents that answered were like right before they were asked, by their ids.
+#[derive(Default)]
+struct Seen {
+    stamps: HashMap<String, Stamp>,
+    /// How many jobs have ended.
+    jobs: u64,
+}
+
+impl State {
+    /// A job ended: the store or what is set can be another now, which no stamp shows.
+    pub fn job_ended(&mut self) {
+        self.seen.stamps.clear();
+        self.seen.jobs += 1;
+    }
+}
+
+/// A plugin that is not in an agent as it is set.
+struct Unlike {
     /// The agent's id.
     agent: String,
     plugin: String,
 }
 
 impl Plugins {
-    /// Looks for agents that lack a plugin, and has a job install them. Does not wait for it.
+    /// Looks for agents that are not as is set, and has a job change them. Does not wait for it.
     pub(crate) fn fill(&self) {
-        start(&self.0, &mut self.0.lock());
+        start(&self.0, &mut self.0.lock(), Look::All);
     }
 }
 
-pub(super) fn start(inner: &Arc<Inner>, held: &mut Held) {
+pub(super) fn start(inner: &Arc<Inner>, held: &mut Held, look_at: Look) {
     if held.stopping {
         return;
     }
     if held.fill.is_looking {
-        held.fill.again = true;
+        // The next minute looks again by itself.
+        held.fill.again |= look_at == Look::All;
         return;
     }
     held.fill.is_looking = true;
     while held.tasks.try_join_next().is_some() {}
-    held.tasks.spawn(look(inner.clone()));
+    held.tasks.spawn(look(inner.clone(), look_at));
+}
+
+/// Looks every `every` until the core stops.
+pub(super) fn keep_looking(inner: &Arc<Inner>, every: Duration) {
+    // Weak: the task is in what it would keep alive.
+    let weak = Arc::downgrade(inner);
+    inner.lock().tasks.spawn(async move {
+        let mut ticks = interval_at(Instant::now() + every, every);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            ticks.tick().await;
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            start(&inner, &mut inner.lock(), Look::Changed);
+        }
+    });
 }
 
 /// Lets the next look start, also after a panic.
@@ -59,15 +109,15 @@ impl Drop for Looking {
         let mut held = self.0.lock();
         held.fill.is_looking = false;
         if std::mem::take(&mut held.fill.again) {
-            start(&self.0, &mut held);
+            start(&self.0, &mut held, Look::All);
         }
     }
 }
 
-async fn look(inner: Arc<Inner>) {
+async fn look(inner: Arc<Inner>, look_at: Look) {
     let _looking = Looking(inner.clone());
-    match missing(&inner).await {
-        Ok(missing) if missing.is_empty() => {}
+    match unlike(&inner, look_at).await {
+        Ok(unlike) if unlike.is_empty() => {}
         Ok(_) => {
             // Refused only when the core stops.
             let _ = Plugins(inner).enqueue(Task::Fill(Vec::new()));
@@ -78,9 +128,11 @@ async fn look(inner: Arc<Inner>) {
     }
 }
 
-/// What each agent lacks, but for what is written down for it already: one that failed waits for
-/// its user to try again, or for the next start.
-async fn missing(inner: &Arc<Inner>) -> Result<Vec<Missing>, String> {
+/// What is not as it is set in the agents, but for what is written down for them already: one that
+/// failed waits for its user to try again, or for the next start.
+async fn unlike(inner: &Arc<Inner>, look_at: Look) -> Result<Vec<Unlike>, String> {
+    // Before anything is read: what a job changes meanwhile is not in the stamps.
+    let jobs = inner.lock().fill.seen.jobs;
     let installed = installed(inner).await?;
     if installed.is_empty() || !has_agents(inner).await? {
         return Ok(Vec::new());
@@ -88,20 +140,53 @@ async fn missing(inner: &Arc<Inner>) -> Result<Vec<Missing>, String> {
     // Before they are asked: a job that ends in between has deleted its rows by then, and what the
     // agent said is from before.
     let left = inner.settings.db.call(|c| pending::all(c)).await?;
-    let asked = ask_agents(inner, None).await?;
-    settings::keep(inner, &asked, &installed, &left).await?;
-    let mut missing = Vec::new();
-    for agent in &asked {
-        for there in &installed {
-            if lacks(agent, there, &left) {
-                missing.push(Missing {
+    let mut asked = agents(inner, None).await?;
+    let mut stamps = stamps(inner, &asked).await?;
+    if look_at == Look::Changed {
+        let held = inner.lock();
+        let seen = &held.fill.seen.stamps;
+        asked.retain(|agent| {
+            let stamp = stamps.get(&agent.view.id);
+            stamp.is_none() || stamp != seen.get(&agent.view.id)
+        });
+    }
+    ask(inner, &mut asked).await?;
+    let unlike = compare(inner, &asked, &installed, &left).await?;
+
+    let answered = |id: &String| {
+        let mut asked = asked.iter();
+        asked.any(|agent| agent.view.id == *id && agent.view.error.is_none())
+    };
+    stamps.retain(|id, _| answered(id));
+    let seen = &mut inner.lock().fill.seen;
+    if seen.jobs == jobs {
+        seen.stamps.extend(stamps);
+    }
+    Ok(unlike)
+}
+
+/// Writes down how `asked` have the plugins where nobody knows it yet, and tells what is not as it
+/// is set. `left` is what was still to be done before they were asked.
+async fn compare(
+    inner: &Arc<Inner>,
+    asked: &[Asked],
+    installed: &[Installed],
+    left: &[Pending],
+) -> Result<Vec<Unlike>, String> {
+    settings::keep(inner, asked, installed, left).await?;
+    let set = inner.settings.db.call(|c| settings::all(c)).await?;
+    let mut unlike = Vec::new();
+    for agent in asked {
+        for there in installed {
+            if to_become(agent, there, left, &set).is_some() {
+                unlike.push(Unlike {
                     agent: agent.view.id.clone(),
                     plugin: there.marker.plugin.clone(),
                 });
             }
         }
     }
-    Ok(missing)
+    Ok(unlike)
 }
 
 async fn installed(inner: &Arc<Inner>) -> Result<Vec<Installed>, String> {
@@ -114,19 +199,30 @@ async fn installed(inner: &Arc<Inner>) -> Result<Vec<Installed>, String> {
     read.await.map_err(|e| e.to_string())
 }
 
-fn lacks(agent: &Asked, there: &Installed, left: &[Pending]) -> bool {
+/// Whether the plugin is to be on in the agent; `None` when it is there as it is set, or is to be
+/// left alone.
+fn to_become(agent: &Asked, there: &Installed, left: &[Pending], set: &[Setting]) -> Option<bool> {
     let name = &there.marker.plugin;
+    let driver = agent.driver.as_ref()?;
     let is_written = |row: &Pending| row.agent == agent.view.id && row.plugin == *name;
-    let driver = agent.driver.as_ref();
-    // In an agent that goes by name alone, off is not installed.
-    driver.is_some_and(|driver| !driver.get().one_per_name())
-        && agent.view.error.is_none()
-        && agent.can_take(name, Some(&there.mcp))
-        && agent.plugin(name, true).is_none()
-        && !left.iter().any(is_written)
+    if agent.view.error.is_some() || left.iter().any(is_written) {
+        return None;
+    }
+    let set = settings::is_on(set, &agent.view.id, name);
+    let Some(own) = agent.plugin(name, true) else {
+        // In an agent that goes by name alone, off is not installed.
+        let is_wanted = set == Some(true) || !driver.get().one_per_name();
+        let is_lacking = is_wanted && agent.can_take(name, Some(&there.mcp));
+        return is_lacking.then_some(set == Some(true));
+    };
+    let on = match set {
+        Some(on) => on && driver.get().usable(&there.mcp),
+        None => own.enabled,
+    };
+    (own.enabled != on || is_old(driver, own, &there.marker)).then_some(on)
 }
 
-/// The job that installs what is missing, one plugin in one agent at a time, each with a time
+/// The job that brings the agents to what is set, one plugin in one agent at a time, each with a time
 /// limit of its own. Between two of them it lets the jobs go first that wait by then. `failures`
 /// are those from before it did.
 pub(super) async fn fill(
@@ -134,9 +230,11 @@ pub(super) async fn fill(
     mut failures: Vec<AgentFailure>,
 ) -> Result<(), Failure> {
     rebuild_index(inner).await?;
-    let missing = missing(inner).await.map_err(|e| inner.internal(e))?;
+    let unlike = unlike(inner, Look::All)
+        .await
+        .map_err(|e| inner.internal(e))?;
     let mut has_filled = false;
-    for Missing { agent, plugin } in missing {
+    for Unlike { agent, plugin } in unlike {
         if has_filled && inner.lock().fill_later(&failures) {
             return Ok(());
         }
@@ -159,28 +257,29 @@ pub(super) async fn fill(
     Failure::in_agents(failures)
 }
 
-/// Writes down that the agent is to have `plugin`, turned off; `false` when it does not lack it
-/// any more. Before it is installed: Claude Code turns on what it installs, and after a stop
-/// only the row says that it is to be off.
+/// Writes down what `plugin` is to become in the agent; `false` when it is as it is set by now.
+/// Before the agent is changed: Claude Code turns on what it installs, and after a stop only the
+/// row says that it is to be off.
 async fn write_down(inner: &Arc<Inner>, agent: &str, plugin: &str) -> Result<bool, String> {
     let installed = installed(inner).await?;
+    let db = &inner.settings.db;
+    let read = db.call(|c| Ok((pending::all(c)?, settings::all(c)?)));
+    let (left, set) = read.await?;
     let asked = ask_agents(inner, Some(agent)).await?.pop();
-    let left = inner.settings.db.call(|c| pending::all(c)).await?;
     let (Some(there), Some(asked)) = (in_store(&installed, plugin), asked) else {
         return Ok(false);
     };
-    if !lacks(&asked, there, &left) {
+    let Some(is_on) = to_become(&asked, there, &left, &set) else {
         return Ok(false);
-    }
+    };
     let row = Pending {
         agent: agent.to_string(),
         plugin: plugin.to_string(),
-        is_on: false,
+        is_on,
         own: None,
         had_ours: false,
         error: None,
     };
-    let db = &inner.settings.db;
     db.call(move |c| pending::add(c, &row)).await?;
     Ok(true)
 }

@@ -16,7 +16,7 @@ use super::{Claude, set_account};
 use crate::adapters::plugins::{
     At, Driver, PluginCli, Ran, is_other_hubs, listed, plugin_id, run_cli, split_id,
 };
-use crate::plugins::{Found, PluginError};
+use crate::plugins::{Found, PluginError, Stamp};
 use crate::quota::mask;
 use crate::session::AgentCtx;
 use crate::{AgentKind, dir_path};
@@ -99,6 +99,16 @@ impl PluginCli for ClaudePlugins {
             .into_iter()
             .filter_map(|listed| found(listed, at.hub.market))
             .collect())
+    }
+
+    fn stamp(&self, ctx: AgentCtx<'_>) -> Option<Stamp> {
+        let dir = dir_path(&Claude, &ctx.env.home, ctx.dir);
+        let files = [
+            "settings.json",
+            "plugins/installed_plugins.json",
+            "plugins/known_marketplaces.json",
+        ];
+        Stamp::of(&files.map(|file| dir.join(file)))
     }
 
     async fn add_store(&self, at: At<'_>) -> Result<(), PluginError> {

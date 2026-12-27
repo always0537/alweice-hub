@@ -15,7 +15,7 @@ use common::plugins::{
     install as put_in_store, jobs, own, refresh, started, store,
 };
 use common::{Resp, TestCore, sign_in};
-use hub_agent::plugins::{Found, Marker};
+use hub_agent::plugins::{Found, Marker, Stamp};
 use serde_json::{Value, json};
 
 /// Keeps no copy; keeps one, which is on once it is installed; goes by name alone, without off.
@@ -189,6 +189,34 @@ impl Hub {
         calls
     }
 
+    /// Asks for a check, and waits until it is done with the agents.
+    fn check(&self) {
+        let calls = self.fake.calls().len();
+        let r = self.post(CHECK, json!({}));
+        assert_eq!(r.status, 202, "{}", r.body);
+        wait_until("a look", || self.fake.calls().len() > calls);
+        self.settled();
+    }
+
+    /// The reason kept for the plugin in the agent; `None` when nothing is left to do.
+    fn why(&self, agent: usize, plugin: &str) -> Option<String> {
+        let sql =
+            "SELECT ifnull(error, '') FROM plugin_pending WHERE agent_id = ?1 AND plugin = ?2";
+        let db = self.c.db();
+        db.query_row(sql, (&self.ids[agent], plugin), |r| r.get(0))
+            .ok()
+    }
+
+    /// How often the agent was asked for its plugins.
+    fn asked(&self, agent: usize) -> usize {
+        let list = format!("{} list", KINDS[agent]);
+        self.fake
+            .calls()
+            .iter()
+            .filter(|call| **call == list)
+            .count()
+    }
+
     /// What a failed job leaves, which nobody tries again unasked.
     fn put_failed(&self, agent: usize, plugin: &str, on: bool) {
         let sql = "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
@@ -350,4 +378,222 @@ fn an_update_goes_by_the_setting() {
         }
         assert_eq!(hub.set(), set);
     }
+}
+
+/// How often a test's core looks at the agents, when that is what the test is about.
+const SOON: Duration = Duration::from_millis(200);
+
+/// Lets the core look at the agents `times` times more, by what `agy` is asked.
+fn wait_for_looks(hub: &Hub, times: usize) {
+    let looks = hub.asked(AGY);
+    wait_until("some looks", || hub.asked(AGY) >= looks + times);
+}
+
+#[test]
+fn a_start_puts_it_back() {
+    let mut hub = Hub::new();
+    assert_eq!(hub.install("jira"), None);
+    assert_eq!(hub.install("wiki"), None);
+    for agent in [CLAUDE, CODEX, AGY] {
+        assert_eq!(hub.switch(agent, "wiki", false), None);
+    }
+    let set = hub.set();
+    for agent in [CLAUDE, CODEX] {
+        hub.change_in_agent(agent, "jira", Some(false));
+        hub.change_in_agent(agent, "wiki", Some(true));
+    }
+    hub.change_in_agent(AGY, "wiki", Some(true));
+    hub.restart();
+    for agent in [CLAUDE, CODEX] {
+        assert_eq!(hub.has(agent), ["jira on", "wiki off"], "{agent}");
+    }
+    assert_eq!(hub.has(AGY), ["jira on"]);
+    assert_eq!(hub.set(), set);
+    assert!(jobs(&hub.c, &hub.cookie).is_empty());
+}
+
+#[test]
+fn it_is_put_back_while_the_hub_runs() {
+    let hub = Hub::with(|c| c.plugin_sync = Some(SOON));
+    assert_eq!(hub.install("jira"), None);
+    assert_eq!(hub.switch(CODEX, "jira", false), None);
+    let set = hub.set();
+    hub.change_in_agent(CLAUDE, "jira", Some(false));
+    hub.change_in_agent(CODEX, "jira", Some(true));
+    // No request is made meanwhile.
+    wait_until("both", || {
+        hub.has(CLAUDE) == ["jira on"] && hub.has(CODEX) == ["jira off"]
+    });
+    assert_eq!(hub.set(), set);
+}
+
+#[test]
+fn one_that_was_removed_comes_back() {
+    let hub = Hub::new();
+    assert_eq!(hub.install("jira"), None);
+    assert_eq!(hub.install("wiki"), None);
+    for agent in [CLAUDE, CODEX, AGY] {
+        assert_eq!(hub.switch(agent, "wiki", false), None);
+        for plugin in ["jira", "wiki"] {
+            hub.change_in_agent(agent, plugin, None);
+        }
+    }
+    let set = hub.set();
+    hub.check();
+    for agent in [CLAUDE, CODEX] {
+        assert_eq!(hub.has(agent), ["jira on", "wiki off"], "{agent}");
+    }
+    assert_eq!(hub.has(AGY), ["jira on"]);
+    assert_eq!(hub.set(), set);
+}
+
+#[test]
+fn an_old_copy_is_replaced() {
+    let hub = Hub::new();
+    hub.put_in_store("jira");
+    hub.put_in_store("wiki");
+    // Nobody knows how the first is to be; the other is not as it is set, too.
+    let old = |plugin: &str, on: bool| found(plugin, true, on);
+    hub.fake.put("codex", old("jira", false));
+    hub.fake.put("codex", old("wiki", false));
+    hub.fake.put("agy", old("jira", true));
+    hub.put_setting(CODEX, "wiki", true);
+    // It has none of its own.
+    hub.fake.put("claude", old("jira", true));
+    hub.put_setting(CLAUDE, "wiki", false);
+    hub.put(CLAUDE, "wiki", false);
+    hub.check();
+    assert_eq!(hub.has(CODEX), ["jira off", "wiki on"]);
+    assert_eq!(hub.has(AGY), ["jira on"]);
+    for kind in ["codex", "agy"] {
+        for copy in hub.fake.plugins(kind) {
+            let packed = Marker::read(&store(&hub.c).join("plugins").join(&copy.name));
+            assert!(packed.is_some());
+            assert_eq!(copy.packed, packed, "{kind} {}", copy.name);
+        }
+    }
+    let changes = hub.changes();
+    let of_claude = changes.iter().filter(|call| call.starts_with("claude"));
+    assert_eq!(of_claude.count(), 0, "{changes:?}");
+}
+
+#[test]
+fn others_are_left_alone() {
+    let mut hub = Hub::new();
+    for plugin in ["jira", "wiki", "both"] {
+        hub.put_in_store(plugin);
+        for agent in [CLAUDE, CODEX, AGY] {
+            hub.put_setting(agent, plugin, true);
+        }
+    }
+    let other_hub = Found {
+        from_other_hub: true,
+        ..own("wiki", Some("alweice-hub-zq81"), "1.0.0", false)
+    };
+    let beside = own("both", Some("qa"), "1.0.0", false);
+    hub.fake
+        .put("claude", own("jira", Some("qa"), "1.0.0", false));
+    hub.fake.put("claude", other_hub);
+    hub.fake.put("claude", beside.clone());
+    hub.put(CLAUDE, "both", false);
+    hub.fake.fail("codex", "list", "codex cannot be read");
+    hub.put(CODEX, "jira", false);
+    // Its CLI is gone.
+    for entry in std::fs::read_dir(hub.c.bin()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.file_stem().unwrap() == "agy" {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    let before = KINDS.map(|kind| hub.fake.plugins(kind));
+    hub.restart();
+    // The Hub's own goes by what is set, whatever is beside it.
+    assert_eq!(hub.changes(), ["claude set_on both true"]);
+    let [mut claude, codex, agy] = before;
+    claude.last_mut().unwrap().enabled = true;
+    assert_eq!(hub.fake.plugins("claude"), claude);
+    assert!(claude.contains(&beside));
+    assert_eq!(hub.fake.plugins("codex"), codex);
+    assert_eq!(hub.fake.plugins("agy"), agy);
+}
+
+#[test]
+fn one_that_cannot_be_put_back_waits() {
+    let hub = Hub::with(|c| c.plugin_sync = Some(SOON));
+    assert_eq!(hub.install("jira"), None);
+    hub.fake.fail("claude", "set_on", "claude said no");
+    hub.change_in_agent(CLAUDE, "jira", Some(false));
+    wait_until("a try", || {
+        hub.why(CLAUDE, "jira") == Some("claude said no".into())
+    });
+    let tries = || {
+        let changes = hub.changes();
+        changes
+            .iter()
+            .filter(|call| call.contains("set_on"))
+            .count()
+    };
+    let before = tries();
+    wait_for_looks(&hub, 4);
+    assert_eq!(tries(), before);
+    assert_eq!(hub.why(CLAUDE, "jira"), Some("claude said no".into()));
+    assert!(hub.set().contains(&"A jira on".to_string()));
+
+    hub.fake.mend("claude", "set_on");
+    assert_eq!(hub.try_again(CLAUDE, "jira"), None);
+    assert_eq!(hub.has(CLAUDE), ["jira on"]);
+    assert_eq!(hub.why(CLAUDE, "jira"), None);
+}
+
+#[test]
+fn asks_only_when_something_changed() {
+    let hub = Hub::with(|c| c.plugin_sync = Some(SOON));
+    let file = hub.c.dir.path().join("stamp");
+    let stamp = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        Stamp::of(std::slice::from_ref(&file)).unwrap()
+    };
+    hub.fake.set_stamp("claude", stamp("1"));
+    hub.fake.set_stamp("codex", stamp("1"));
+    assert_eq!(hub.install("jira"), None);
+    // One look may have begun before the job had ended.
+    wait_for_looks(&hub, 3);
+    let asked = [hub.asked(CLAUDE), hub.asked(CODEX)];
+    wait_for_looks(&hub, 4);
+    assert_eq!([hub.asked(CLAUDE), hub.asked(CODEX)], asked);
+
+    hub.change_in_agent(CLAUDE, "jira", Some(false));
+    hub.fake.set_stamp("claude", stamp("22"));
+    wait_until("claude", || hub.has(CLAUDE) == ["jira on"]);
+    // One that cannot be read is asked again and again.
+    hub.fake.fail("codex", "list", "codex cannot be read");
+    hub.fake.set_stamp("codex", stamp("333"));
+    let asked = hub.asked(CODEX);
+    wait_until("codex", || hub.asked(CODEX) >= asked + 3);
+}
+
+#[test]
+fn a_press_is_not_undone() {
+    let hub = Hub::with(|c| c.plugin_sync = Some(SOON));
+    assert_eq!(hub.install("jira"), None);
+    let held = hub.fake.hold("claude", "turn_off");
+    let pressed = hub.press(CLAUDE, "jira", false);
+    wait_until("the press", || hub.fake.has_waited("claude", "turn_off"));
+    wait_for_looks(&hub, 3);
+    held.add_permits(9);
+    assert_eq!(hub.ended(&pressed), None);
+    wait_for_looks(&hub, 3);
+    assert_eq!(hub.has(CLAUDE), ["jira off"]);
+    assert!(hub.set().contains(&"A jira off".to_string()));
+
+    // Pressed while it is being put back.
+    let held = hub.fake.hold("claude", "set_on");
+    hub.change_in_agent(CLAUDE, "jira", Some(true));
+    wait_until("the job", || hub.fake.has_waited("claude", "set_on"));
+    let pressed = hub.press(CLAUDE, "jira", true);
+    held.add_permits(99);
+    assert_eq!(hub.ended(&pressed), None);
+    wait_for_looks(&hub, 3);
+    assert_eq!(hub.has(CLAUDE), ["jira on"]);
+    assert!(hub.set().contains(&"A jira on".to_string()));
 }

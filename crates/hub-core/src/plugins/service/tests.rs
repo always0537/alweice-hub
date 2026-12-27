@@ -14,6 +14,7 @@ async fn no_update_or_move_while_its_marketplace_is_removed() {
         git: None,
         limit: LIMIT,
         settle_limit: SETTLE_LIMIT,
+        sync: SYNC,
         keep: KEEP,
         publish: Arc::new(|_, _| {}),
     });

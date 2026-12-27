@@ -680,6 +680,41 @@ fn saved_data() {
     assert!(has(&rig));
 }
 
+#[test]
+fn stamps() {
+    let mut rig = Rig::new(&Claude);
+    let default = Claude.default_dir(&rig.ctx().env.home);
+    let account = rig.dir.path().join("work-account");
+    for (dir, chosen) in [(default, None), (account.clone(), Some(account))] {
+        rig.account = chosen;
+        let stamp = || Claude.plugins().stamp(rig.ctx()).unwrap();
+        for file in [
+            "settings.json",
+            "plugins/installed_plugins.json",
+            "plugins/known_marketplaces.json",
+        ] {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let without = stamp();
+            assert_eq!(stamp(), without);
+            std::fs::write(&path, "{}").unwrap();
+            let with = stamp();
+            assert_ne!(with, without, "{file}");
+            assert_eq!(stamp(), with);
+            std::fs::write(&path, r#"{"a":1}"#).unwrap();
+            assert_ne!(stamp(), with, "{file}");
+            // The same length, at another time.
+            let changed = stamp();
+            let later = std::time::SystemTime::now() + std::time::Duration::from_secs(9);
+            let written = std::fs::File::options().write(true).open(&path).unwrap();
+            written.set_modified(later).unwrap();
+            assert_ne!(stamp(), changed, "{file}");
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(stamp(), without, "{file}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn backups_are_refused() {
     let rig = Rig::new(&Claude);

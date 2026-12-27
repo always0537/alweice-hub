@@ -14,7 +14,9 @@ use hub_platform::Finished;
 use serde_json::Value;
 use tokio::process::Command;
 
-use crate::plugins::{Found, Hub, Marker, PluginDriver, PluginError, message_of, unsupported};
+use crate::plugins::{
+    Found, Hub, Marker, PluginDriver, PluginError, Stamp, message_of, unsupported,
+};
 use crate::quota::BoxFuture;
 use crate::session::AgentCtx;
 use crate::{AgentKind, cli_not_found_hint};
@@ -89,6 +91,11 @@ pub(super) trait PluginCli: Send + Sync {
     /// See [`PluginDriver::usable`].
     fn usable(&self, mcp: &BTreeMap<String, Value>) -> bool;
     async fn list(&self, at: At<'_>) -> Result<Vec<Found>, PluginError>;
+    /// See [`PluginDriver::stamp`].
+    fn stamp(&self, ctx: AgentCtx<'_>) -> Option<Stamp> {
+        let _ = ctx;
+        None
+    }
     /// Makes the agent know the Hub's store, where it is now.
     async fn add_store(&self, at: At<'_>) -> Result<(), PluginError>;
     /// Installs the plugin, or installs it again.
@@ -510,6 +517,10 @@ impl<C: PluginCli> PluginDriver for Driver<C> {
         hub: Hub<'a>,
     ) -> BoxFuture<'a, Result<Vec<Found>, PluginError>> {
         Box::pin(within(LIST_LIMIT, self.0.list(At { ctx, hub })))
+    }
+
+    fn stamp(&self, ctx: AgentCtx<'_>) -> Option<Stamp> {
+        self.0.stamp(ctx)
     }
 
     fn turn_on<'a>(

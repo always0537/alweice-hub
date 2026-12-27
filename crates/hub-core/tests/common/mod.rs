@@ -223,6 +223,9 @@ pub struct TestCore {
     /// `TestHooks::plugin_settle_limit` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub plugin_settle_limit: Option<Duration>,
+    /// `TestHooks::plugin_sync` (with the `test-hooks` feature only); `None` is an hour, so that
+    /// no test is asked for more than it expects. Takes effect on `restart()`.
+    pub plugin_sync: Option<Duration>,
     /// `TestHooks::plugin_job_keep` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub plugin_job_keep: Option<Duration>,
@@ -319,6 +322,7 @@ impl TestCore {
             plugin_drivers: None,
             plugin_job_limit: None,
             plugin_settle_limit: None,
+            plugin_sync: None,
             plugin_job_keep: None,
             picture_save_fail: false,
             lock_idle_secs: None,
@@ -402,6 +406,7 @@ impl TestCore {
             plugin_drivers: self.plugin_drivers.clone(),
             plugin_job_limit: self.plugin_job_limit,
             plugin_settle_limit: self.plugin_settle_limit,
+            plugin_sync: self.plugin_sync.or(Some(Duration::from_secs(60 * 60))),
             plugin_job_keep: self.plugin_job_keep,
             picture_save_fail: self.picture_save_fail,
             lock_idle_secs: self.lock_idle_secs,

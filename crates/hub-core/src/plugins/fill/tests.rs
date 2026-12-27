@@ -9,7 +9,7 @@ use serde_json::json;
 use super::*;
 use crate::clock::ManualClock;
 use crate::log::Log;
-use crate::plugins::service::{KEEP, LIMIT, PluginDrivers, SETTLE_LIMIT, Settings};
+use crate::plugins::service::{KEEP, LIMIT, PluginDrivers, SETTLE_LIMIT, SYNC, Settings};
 use crate::server::Db;
 use crate::store;
 
@@ -47,6 +47,7 @@ async fn start(dir: &Path, asked: &Arc<AtomicUsize>) -> Plugins {
         git: None,
         limit: LIMIT,
         settle_limit: SETTLE_LIMIT,
+        sync: SYNC,
         keep: KEEP,
         publish: Arc::new(|_, _| {}),
     });
@@ -64,17 +65,17 @@ async fn nobody_is_asked_without_a_plugin_or_an_agent() {
     let run = |sql: &'static str| inner.settings.db.call(move |c| c.execute(sql, []));
 
     run(add).await.unwrap();
-    assert!(missing(inner).await.unwrap().is_empty());
+    assert!(unlike(inner, Look::All).await.unwrap().is_empty());
     assert_eq!(asked.load(Ordering::SeqCst), 0);
 
     run("DELETE FROM agents").await.unwrap();
     put_in_store(inner, "jira");
-    assert!(missing(inner).await.unwrap().is_empty());
+    assert!(unlike(inner, Look::All).await.unwrap().is_empty());
     assert_eq!(asked.load(Ordering::SeqCst), 0);
 
     // With both it is.
     run(add).await.unwrap();
-    assert!(missing(inner).await.unwrap().is_empty());
+    assert!(unlike(inner, Look::All).await.unwrap().is_empty());
     assert!(asked.load(Ordering::SeqCst) > 0);
     plugins.shutdown().await;
 }

@@ -3,12 +3,15 @@
 //! ([`crate::AgentKind::plugins`]).
 //!
 //! The Hub packs every plugin again into a marketplace folder of its own, the store, and every
-//! agent installs from there. Nothing is remembered between calls: what is installed and what is
-//! on is asked from the agent each time. Every message an error carries went through [`mask`].
+//! agent installs from there. Which are to be on is the Hub's to say (ADR-64-1); the drivers
+//! remember nothing between calls, and ask the agent each time what is installed and what is on.
+//! Every message an error carries went through [`mask`].
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use hub_platform::Finished;
 use serde::{Deserialize, Serialize};
@@ -50,6 +53,23 @@ pub struct Found {
     pub packed: Option<Marker>,
     /// What the agent says is wrong with this plugin, on one line.
     pub error: Option<String>,
+}
+
+/// What some files were like at one moment. Two that are equal mean that nobody has changed the
+/// files in between.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stamp(Vec<Option<(SystemTime, u64)>>);
+
+impl Stamp {
+    /// Of `files` now; one that is not there counts too. `None` when nobody can tell. Blocks.
+    pub fn of(files: &[PathBuf]) -> Option<Stamp> {
+        let look = |file: &PathBuf| match std::fs::metadata(file) {
+            Ok(there) => Some(Some((there.modified().ok()?, there.len()))),
+            Err(e) if e.kind() == ErrorKind::NotFound => Some(None),
+            Err(_) => None,
+        };
+        files.iter().map(look).collect::<Option<_>>().map(Stamp)
+    }
 }
 
 /// Why an agent's plugins could not be read or changed.
@@ -121,6 +141,14 @@ pub trait PluginDriver: Send + Sync {
         ctx: AgentCtx<'a>,
         hub: Hub<'a>,
     ) -> BoxFuture<'a, Result<Vec<Found>, PluginError>>;
+
+    /// What tells whether the account's plugins may have changed, without running the CLI:
+    /// the times and sizes of the files that hold them. `None` when only asking can tell.
+    /// Blocks: call it in `spawn_blocking`.
+    fn stamp(&self, ctx: AgentCtx<'_>) -> Option<Stamp> {
+        let _ = ctx;
+        None
+    }
 
     /// Leaves the Hub's plugin `name` installed and on. With `reinstall` one already installed
     /// is installed again, so that it is what the store holds now.
