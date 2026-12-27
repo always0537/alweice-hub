@@ -352,8 +352,12 @@ async fn in_session(
     };
     match state.project_plugins.view(&agent, &cwd).await {
         Ok(Some(mut view)) => {
-            let set = view.set.as_ref();
-            view.restart = set.is_some_and(|set| needs_restart(&state, &id, set));
+            if let Some(set) = view.set.take() {
+                view.restart = match needs_restart(&state, &id, set).await {
+                    Ok(restart) => restart,
+                    Err(e) => return e.into_response(),
+                };
+            }
             Json(view).into_response()
         }
         // The agent was removed meanwhile, and its sessions with it.
@@ -393,8 +397,10 @@ async fn set_in_project(
     };
     let e = match state.project_plugins.set(&agent, &cwd, name, on).await {
         Ok(set) => {
-            let restart = needs_restart(&state, &id, &set);
-            return Json(json!({ "set": on, "restart": restart })).into_response();
+            return match needs_restart(&state, &id, set).await {
+                Ok(restart) => Json(json!({ "set": on, "restart": restart })).into_response(),
+                Err(e) => e.into_response(),
+            };
         }
         Err(NotSet::NoPlugin) => ApiError::not_found(),
         Err(NotSet::NoProject(why)) => ApiError::no_project(&why),
@@ -407,7 +413,15 @@ async fn set_in_project(
     e.into_response()
 }
 
-fn needs_restart(state: &AppState, id: &str, set: &BTreeMap<String, bool>) -> bool {
+/// Whether the session `id` would be given other switches if it started now. `set` is what is set
+/// for its project.
+async fn needs_restart(
+    state: &AppState,
+    id: &str,
+    set: BTreeMap<String, bool>,
+) -> Result<bool, ApiError> {
+    let given = state.project_plugins.given(set).await;
+    let given = given.map_err(|e| state.internal("read a project's plugins", e))?;
     let started_with = state.sessions.switches_of(id);
-    started_with.is_some_and(|started_with| started_with != *set)
+    Ok(started_with.is_some_and(|started_with| started_with != given))
 }

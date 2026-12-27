@@ -70,16 +70,10 @@ impl ProjectPlugins {
                 return Ok(None);
             }
         };
-        let Some(mut switches) = set.remove(&project.key) else {
+        let Some(switches) = set.remove(&project.key) else {
             return Ok(None);
         };
-        let read = self.inner.settings.db.call(move |c| {
-            for (name, on) in &mut switches {
-                *on = *on && !removals::is_marked(c, name)?;
-            }
-            Ok(switches)
-        });
-        let switches = read.await?;
+        let switches = self.given(switches).await?;
         let off = switches.iter().filter(|(_, on)| !**on);
         let off: Vec<String> = off.map(|(name, _)| name.clone()).collect();
         self.check_off(agent, off).await?;
@@ -89,6 +83,20 @@ impl ProjectPlugins {
             folders: self.inner.switch_folders().root,
             switches,
         }))
+    }
+
+    /// What an agent that starts now is given where `set` is set for the project.
+    pub async fn given(
+        &self,
+        mut set: BTreeMap<String, bool>,
+    ) -> Result<BTreeMap<String, bool>, String> {
+        let read = self.inner.settings.db.call(move |c| {
+            for (name, on) in &mut set {
+                *on = *on && !removals::is_marked(c, name)?;
+            }
+            Ok(set)
+        });
+        read.await
     }
 
     /// Makes sure the folders that turn the plugins `off` do so, when the agent uses them.

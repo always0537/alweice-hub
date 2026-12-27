@@ -24,7 +24,7 @@ pub(crate) struct View {
     project_error: Option<String>,
     agent: AgentView,
     plugins: Vec<PluginView>,
-    /// Whether the session runs with other switches than are set now; for the caller to fill in.
+    /// Whether the session runs with other switches than it would start with now; for the caller to fill in.
     pub restart: bool,
     /// Everything set for the project; `None` without one.
     #[serde(skip)]

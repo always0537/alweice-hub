@@ -415,11 +415,17 @@ fn one_that_is_being_removed_is_off() {
         put_row(&c, id, &key, "Jira", true);
         put_row(&c, id, &key, "jenkins", true);
     }
+    let running = start_ok(&c, &ids[0], &work);
+    let restart = |id: &str| view(&c, &cookie, id)["restart"].clone();
+    assert_eq!(restart(&running), false);
     fake.fail("claude", "remove", "claude said no");
     assert!(uninstall(&c, &cookie, "jira").is_some());
+    // It would be off in a new one.
+    assert_eq!(restart(&running), true);
     fs::remove_dir_all(folder(&c, "off/jira")).unwrap();
     for id in &ids {
-        start_ok(&c, id, &work);
+        let id = start_ok(&c, id, &work);
+        assert_eq!(restart(&id), false);
         let switches = json!({ "Jira": false, "jenkins": true });
         assert_eq!(given(&c)["switches"], switches);
     }
