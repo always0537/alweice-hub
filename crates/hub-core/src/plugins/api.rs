@@ -23,7 +23,6 @@ use crate::error::ApiError;
 use crate::server::AppState;
 use crate::sessions::SessionError;
 
-pub(crate) const LIST_PATH: &str = "/api/plugins";
 pub(crate) const HUB_PATH: &str = "/api/plugins/hub";
 pub(crate) const OUTSIDE_PATH: &str = "/api/plugins/outside/{agent}";
 pub(crate) const JOBS_PATH: &str = "/api/plugins/jobs";
@@ -42,7 +41,6 @@ pub(crate) const SESSION_ONE_PATH: &str = "/api/plugins/sessions/{id}/{name}";
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route(LIST_PATH, get(list))
         .route(HUB_PATH, get(hub_list))
         .route(OUTSIDE_PATH, get(outside))
         .route(JOBS_PATH, get(jobs))
@@ -87,21 +85,6 @@ fn refusal(state: &AppState, refused: Refused) -> Response {
         Refused::Internal(e) => state.internal("plugins", e),
     }
     .into_response()
-}
-
-/// `GET /api/plugins`: see [`super::list`]. Runs a CLI of every agent.
-async fn list(
-    State(state): State<Arc<AppState>>,
-    auth: Option<Extension<Auth>>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(e) = allow_browser(auth.as_deref(), &headers) {
-        return e.into_response();
-    }
-    match state.plugins.list().await {
-        Ok(list) => Json(list).into_response(),
-        Err(e) => state.internal("list plugins", e).into_response(),
-    }
 }
 
 /// `GET /api/plugins/hub`: see [`super::hub_list`]. Asks no agent.

@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 
 use hub_agent::plugins::Found;
-use serde::Serialize;
 use serde_json::Value;
 
 use super::agents::{Asked, SavedData, saved_data};
@@ -21,8 +20,7 @@ pub(super) struct Target<'a> {
 }
 
 /// Why an agent's own copy is not moved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Blocked {
     OtherHub,
     OtherSource,
@@ -90,8 +88,7 @@ pub(super) fn others<'a>(agents: &'a [Asked], target: &Target) -> impl Iterator<
     agents.iter().filter(takes)
 }
 
-/// `move` in a row of the list.
-#[derive(Serialize)]
+/// What moving a plugin to the Hub does.
 pub(super) struct MoveView {
     /// What the agents would have then; `None` when nobody knows.
     pub version: Option<String>,
@@ -102,12 +99,10 @@ pub(super) struct MoveView {
     pub others: Vec<String>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+/// A copy of a plugin that is the user's own, in one agent.
 pub(super) struct OwnView {
     /// The agent's.
     id: String,
-    version: Option<String>,
     blocked: Option<Blocked>,
     /// Its marketplace.
     from: Option<String>,
@@ -128,7 +123,6 @@ pub(super) fn own_views(agents: &[Asked], target: &Target) -> Vec<OwnView> {
         let is_untold = agent.driver.as_ref()?.get().one_per_name();
         Some(OwnView {
             id: agent.view.id.clone(),
-            version: own.found.version.clone(),
             blocked: own.blocked,
             from: own.found.marketplace.clone().filter(|_| !is_untold),
             unknown_source: is_untold,

@@ -9,10 +9,11 @@ import { effectScope, reactive, watch } from 'vue'
 import {
   agentKey,
   failureText,
+  inAgent,
+  isOfAgent,
   keyOf,
   onNewJobs,
   type PluginsContext,
-  stateIn,
   takeRefusal,
 } from './pluginView'
 import { type Plugin, type PluginJob, type PluginsFollowed, switchPlugin } from './plugins'
@@ -26,8 +27,8 @@ interface Turn {
   asked: boolean | null
   /** What a job that worked made of it, until the reading with the number `until` is shown. */
   made: { on: boolean; until: number } | null
-  /** Why the core refused the last one. */
-  refused: { text: string; on: boolean } | null
+  /** Why the core refused the last one. `ofAgent`: because of what the agent is. */
+  refused: { text: string; on: boolean; ofAgent: boolean } | null
   /** A job that failed after something else was pressed: there is nothing to say of it. */
   dropped: string | null
 }
@@ -114,7 +115,7 @@ export function usePluginTurns(context: () => PluginsContext, followed: PluginsF
       const isWanted = turn.wanted === on
       void takeRefusal(e, followed, (error) => {
         const { text } = failureText(error, context().machineName)
-        if (isWanted) turn.refused = { text, on }
+        if (isWanted) turn.refused = { text, on, ofAgent: isOfAgent(error) }
       })
       return false
     }
@@ -129,7 +130,7 @@ export function usePluginTurns(context: () => PluginsContext, followed: PluginsF
   /** Whether the agent has it on, as the core says; `null` when it cannot be switched. */
   function isOnNow(plugin: Plugin, agent: string): boolean | null {
     const now = state.list?.plugins.find((other) => keyOf(other) === keyOf(plugin))
-    const there = now?.installed ? stateIn(now, agent) : null
+    const there = now?.installed ? inAgent(now, agent)?.state : null
     return there === 'on' ? true : there === 'off' ? false : null
   }
 

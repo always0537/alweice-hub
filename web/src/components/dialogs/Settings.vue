@@ -2,8 +2,8 @@
 // Settings (PRD-62): one dialog with its parts listed on the left, or above them on a narrow screen.
 // The part shown is `ui.section`. The others are unmounted, and read again when shown, but for
 // Machines: once shown it stays, only hidden, until the dialog is closed, as unmounting it cancels
-// a machine being added. System prompt has the whole pane to itself: it draws its own heading, and only
-// its text scrolls. Enlarged, it is the only thing in the dialog; above a phone's keyboard the list of
+// a machine being added. Plugins draws its own heading, with a button beside it. So does System prompt,
+// which has the whole pane to itself: only its text scrolls. Enlarged, it is the only thing in the dialog; above a phone's keyboard the list of
 // parts makes room for it.
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { machineOf, machinesState } from '../../machines'
@@ -113,7 +113,13 @@ watch(
       data-test="settings-content"
     >
       <SystemPrompt v-if="ui.section === 'systemPrompt'" ref="prompt" v-model:big="isBig" />
-      <h3 v-else class="mb-3 text-[15px] font-semibold" data-test="settings-heading">{{ heading }}</h3>
+      <h3
+        v-else-if="ui.section !== 'plugins'"
+        class="mb-3 text-[15px] font-semibold"
+        data-test="settings-heading"
+      >
+        {{ heading }}
+      </h3>
       <ThisDevice v-if="ui.section === 'thisDevice'" />
       <Agents v-else-if="ui.section === 'agents'" />
       <Plugins v-else-if="ui.section === 'plugins'" />

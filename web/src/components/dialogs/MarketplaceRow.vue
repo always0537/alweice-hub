@@ -58,7 +58,7 @@ const refreshFailure = computed(
 function refresh() {
   if (refreshing.value !== null) return
   removeRefused.value = null
-  void runRefresh(() => refreshMarketplace(context.machine, marketplace.id))
+  void runRefresh('refresh', () => refreshMarketplace(context.machine, marketplace.id))
 }
 
 const asking = ref(false)
@@ -70,7 +70,7 @@ function ask() {
 }
 
 async function remove() {
-  await runRemove(() => removeMarketplace(context.machine, marketplace.id))
+  await runRemove(null, () => removeMarketplace(context.machine, marketplace.id))
   asking.value = false
 }
 </script>
@@ -79,7 +79,7 @@ async function remove() {
   <li
     ref="row"
     tabindex="-1"
-    class="flex flex-col gap-2 px-3.5 py-2.5 outline-none"
+    class="flex flex-col gap-2 py-2.5 outline-none first:pt-0"
     :aria-label="marketplace.name"
     data-test="marketplace"
     :data-id="marketplace.id"
@@ -92,7 +92,7 @@ async function remove() {
         <p class="text-xs break-all text-muted" data-test="marketplace-address">
           {{ marketplace.url }}
         </p>
-        <p v-if="context.hasUpdates" class="text-xs text-muted" data-test="marketplace-checked">
+        <p class="text-xs text-muted" data-test="marketplace-checked">
           {{ checked }}
         </p>
       </div>

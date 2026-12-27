@@ -369,6 +369,13 @@ impl FakePlugins {
         });
     }
 
+    /// Whether the Hub's plugin `name` is on in `kind`; `None` when it is not there.
+    pub fn ours(&self, kind: &str, name: &str) -> Option<bool> {
+        let plugins = self.plugins(kind);
+        let ours = plugins.iter().find(|p| p.name == name && p.ours);
+        ours.map(|plugin| plugin.enabled)
+    }
+
     pub fn plugins(&self, kind: &str) -> Vec<Found> {
         self.with(|f| f.plugins.get(kind).cloned().unwrap_or_default())
     }
@@ -894,7 +901,8 @@ pub fn own(name: &str, marketplace: Option<&str>, version: &str, enabled: bool) 
     }
 }
 
-pub const LIST: &str = "/api/plugins";
+/// What the Hub knows of its plugins, without asking an agent.
+pub const LIST: &str = "/api/plugins/hub";
 pub const JOBS: &str = "/api/plugins/jobs";
 pub const CHECK: &str = "/api/plugins/check";
 pub const MARKETPLACES: &str = "/api/plugins/marketplaces";
@@ -1048,6 +1056,14 @@ pub fn list(c: &TestCore, cookie: &str) -> Value {
     r.json()
 }
 
+/// What the agent with the id `agent`, which is asked, has beside the Hub's plugins.
+pub fn outside(c: &TestCore, cookie: &str, agent: &str) -> Value {
+    let path = format!("/api/plugins/outside/{agent}");
+    let r = browser(c, cookie, "GET", &path, None);
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()
+}
+
 /// The row of the plugin `name`.
 pub fn row(list: &Value, name: &str) -> Value {
     let rows = list["plugins"].as_array().unwrap();
@@ -1057,7 +1073,7 @@ pub fn row(list: &Value, name: &str) -> Value {
     row.clone()
 }
 
-/// The state of the plugin `name` in each agent, in the order of the agents.
+/// How the plugin `name` is set in each agent, in the order of the agents.
 pub fn states(list: &Value, name: &str) -> Vec<String> {
     let row = row(list, name);
     let agents = row["agents"].as_array().unwrap();

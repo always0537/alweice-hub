@@ -14,8 +14,8 @@ use common::machines::{browser, connect_to, eventually};
 use common::plugins::{
     FakePlugins, INSTALLED, MARKETPLACES, Repo, SKILL, add, agent, assert_error, core_with,
     core_with_agents, default_dir, ended, file_url, found, gate, install as put_in_store, job,
-    jobs, list, marketplaces, names_in, open, plugins_dir, refresh, row, started, states, store,
-    waiting_git, write,
+    jobs, list, marketplaces, names_in, open, outside, plugins_dir, refresh, row, started, states,
+    store, waiting_git, write,
 };
 use common::{Resp, TestCore, next, sign_in, try_connect};
 use hub_platform::testing::write_fake_cli;
@@ -199,7 +199,7 @@ fn installs_that_are_refused() {
 
 #[test]
 fn skips_the_agents_that_cannot() {
-    let (c, cookie, fake, _) = core_with_agents(&["claude", "codex", "agy"]);
+    let (c, cookie, fake, ids) = core_with_agents(&["claude", "codex", "agy"]);
     let away = c.home().join(".claude-away");
     fs::create_dir(&away).unwrap();
     agent(&c, "claude", "D", Some(&away));
@@ -215,8 +215,11 @@ fn skips_the_agents_that_cannot() {
     assert_eq!(changes(&fake), ["claude turn_on jira reinstall"]);
     assert_eq!(
         states(&list(&c, &cookie), "jira"),
-        ["on", "cant_use", "outside_on", "unavailable"]
+        ["on", "cant_use", "unknown", "unavailable"]
     );
+    let theirs = outside(&c, &cookie, &ids[2])["plugins"].clone();
+    assert_eq!(theirs[0]["name"], "jira");
+    assert_eq!(theirs[0]["enabled"], true);
     assert_eq!(fake.plugins("agy"), [found("jira", false, true)]);
 }
 
@@ -239,7 +242,8 @@ fn one_agent_fails() {
     );
     let listed = list(&c, &cookie);
     assert_eq!(row(&listed, "jira")["installed"], true);
-    assert_eq!(states(&listed, "jira"), ["on", "off", "on"]);
+    assert_eq!(states(&listed, "jira"), ["on", "unknown", "on"]);
+    assert_eq!(fake.ours("codex", "jira"), None);
 }
 
 #[test]
@@ -254,14 +258,16 @@ fn an_agent_that_cannot_be_read_is_tried() {
 
 #[test]
 fn installs_again_after_the_store_lost_it() {
-    let (c, cookie, fake, _) = core_with_agents(&["claude"]);
+    let (c, cookie, fake, ids) = core_with_agents(&["claude"]);
     let market = add_jira(&c, &cookie, "qa");
     let id = started(&install(&c, &cookie, &market, "jira"));
     assert_eq!(ended(&c, &cookie, &id), None);
     fs::remove_dir_all(store(&c).join("plugins").join("jira")).unwrap();
     let listed = list(&c, &cookie);
     assert_eq!(row(&listed, "jira")["installed"], false);
-    assert_eq!(states(&listed, "jira"), ["leftover"]);
+    let theirs = outside(&c, &cookie, &ids[0])["plugins"].clone();
+    assert_eq!(theirs[0]["name"], "jira");
+    assert_eq!(theirs[0]["kind"], "leftover");
 
     let id = started(&install(&c, &cookie, &market, "jira"));
     assert_eq!(ended(&c, &cookie, &id), None);
@@ -356,7 +362,8 @@ fn an_install_that_takes_too_long() {
     held.add_permits(9);
     let listed = list(&c, &cookie);
     assert_eq!(row(&listed, "jira")["installed"], true);
-    assert_eq!(states(&listed, "jira"), ["on", "off"]);
+    assert_eq!(states(&listed, "jira"), ["on", "unknown"]);
+    assert_eq!(fake.ours("codex", "jira"), None);
 
     let codex = listed["agents"][1]["id"].as_str().unwrap();
     let id = started(&switch(&c, &cookie, "jira", codex, true));
@@ -630,7 +637,7 @@ fn no_agent_after_the_download() {
     let files = [("skills/a/SKILL.md", SKILL), (".mcp.json", MCP)];
     let (c, cookie, fake, market, _repos) = core_with_far(&files);
     fake.cannot_use("claude", "odd");
-    assert_eq!(states(&list(&c, &cookie), "far"), ["off"]);
+    assert_eq!(states(&list(&c, &cookie), "far"), ["unknown"]);
     let id = started(&install(&c, &cookie, &market, "far"));
     let failed = ended(&c, &cookie, &id).unwrap();
     assert_eq!(
@@ -951,7 +958,10 @@ fn removes_from_every_agent() {
     let listed = list(&c, &cookie);
     assert_eq!(row(&listed, "jira")["installed"], false);
     assert_eq!(row(&listed, "jira")["install"], "yes");
-    assert_eq!(states(&listed, "jira"), ["off", "off", "off"]);
+    assert_eq!(states(&listed, "jira"), ["unknown", "unknown", "unknown"]);
+    for kind in ["claude", "codex", "agy"] {
+        assert_eq!(fake.ours(kind, "jira"), None, "{kind}");
+    }
     install_jira(&c, &cookie, &market);
 }
 
@@ -985,7 +995,8 @@ fn a_remove_can_be_tried_again() {
     );
     let listed = list(&c, &cookie);
     assert_eq!(row(&listed, "jira")["installed"], true);
-    assert_eq!(states(&listed, "jira"), ["on", "off"]);
+    assert_eq!(fake.ours("claude", "jira"), Some(true));
+    assert_eq!(fake.ours("codex", "jira"), None);
 
     fake.mend("claude", "remove");
     let id = started(&uninstall(&c, &cookie, "jira"));
@@ -1149,7 +1160,7 @@ fn on_another_machine() {
                 }
             }
         }
-        let there = "/api/machines/m1/api/plugins";
+        let there = "/api/machines/m1/api/plugins/hub";
         let listed = browser(&a, &cookie, "GET", there, None).json();
         assert_eq!(listed["jobs"], json!([]));
         states(&listed, "jira")
@@ -1162,7 +1173,7 @@ fn on_another_machine() {
         run("PUT", &codex, Some(json!({ "on": false }))),
         ["on", "off"]
     );
-    assert_eq!(run("DELETE", "/jira", None), ["off", "off"]);
+    assert_eq!(run("DELETE", "/jira", None), ["unknown", "unknown"]);
     assert!(in_store(&b).is_empty());
     assert_eq!(
         changes(&on_b),

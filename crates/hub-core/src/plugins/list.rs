@@ -1,12 +1,10 @@
-//! `GET /api/plugins`: every plugin the marketplaces offer and the store holds, and what each
-//! agent says of it.
+//! The plugins the marketplaces offer and the store holds, as their folders and the database have
+//! them: what the lists of the Hub ([`super::hub_list`]) and of an agent ([`super::outside`]) are
+//! made from. A marketplace that cannot be read says so itself and does not stop the others.
 //!
-//! What is installed is what the store holds. Whether it is on is what the Hub has set
-//! ([`super::settings`], ADR-64-1), but this list says what the agents have right now, so it asks
-//! every one of them each time, all at once; [`super::hub_list`] asks none. An agent or a
-//! marketplace that cannot be read says so itself and does not stop the others.
+//! What is installed is what the store holds.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -17,16 +15,14 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use time::macros::format_description;
 
-use super::agents::{AgentView, Asked, ask_agents};
+use super::agents::Asked;
 use super::folder::same_name;
 use super::inspect::{self, inspect};
 use super::market::{Entry, Source, read_marketplace};
 use super::marketplaces::{self, Row, why_not_read};
-use super::own_copies::{MoveView, Target, leaving, look_for_saved_data, others, own_views};
 use super::package::{self, Installed};
-use super::pending::{self, Pending};
-use super::service::{Inner, Plugins, Progress, Task};
-use super::settle::is_old;
+use super::pending::Pending;
+use super::service::{Inner, Task};
 
 /// What was found in the plugins of a marketplace at one commit, by the plugin's name.
 #[derive(Default)]
@@ -41,18 +37,6 @@ pub(super) struct Inspected {
 /// name. Not written into the marker: it would look like another one to the agents' copies.
 pub(super) type PackedIds = HashMap<String, (Marker, String)>;
 
-/// The body of `GET /api/plugins`.
-#[derive(Serialize)]
-pub(crate) struct List {
-    git: bool,
-    agents: Vec<AgentView>,
-    marketplaces: Vec<MarketplaceView>,
-    plugins: Vec<PluginView>,
-    outside: Vec<OutsideView>,
-    #[serde(flatten)]
-    progress: Progress,
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct MarketplaceView {
@@ -61,16 +45,6 @@ pub(super) struct MarketplaceView {
     url: String,
     refreshed_at: String,
     error: Option<String>,
-}
-
-#[derive(Serialize)]
-struct PluginView {
-    #[serde(flatten)]
-    plugin: Shown,
-    agents: Vec<StateView>,
-    /// Set when the Hub can have the plugin and an agent has a copy that is the user's own.
-    #[serde(rename = "move")]
-    to_move: Option<MoveView>,
 }
 
 /// What there is to say of a plugin without asking an agent.
@@ -111,31 +85,6 @@ impl Update {
     }
 }
 
-#[derive(Serialize)]
-struct StateView {
-    id: String,
-    state: State,
-    /// Set when the agent, or the folder its projects have the plugin on with, has not got what
-    /// the store holds.
-    old: Option<Old>,
-    pending: Option<PendingView>,
-}
-
-#[derive(Serialize)]
-struct Old {
-    /// `None` when nobody knows, and when it is the same as the store's.
-    version: Option<String>,
-}
-
-/// What a job left undone.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PendingView {
-    /// Whether the user's own copy is still there, beside the Hub's.
-    own_left: bool,
-    error: Option<String>,
-}
-
 /// Whose a plugin is that is not one the store holds.
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -144,16 +93,6 @@ pub(super) enum Whose {
     OtherHub,
     /// This Hub installed it, but the store does not have it any more.
     Leftover,
-}
-
-#[derive(Serialize)]
-struct OutsideView {
-    agent: String,
-    kind: Whose,
-    name: String,
-    marketplace: Option<String>,
-    version: Option<String>,
-    enabled: bool,
 }
 
 /// Whether a plugin can be installed, or the first reason why not.
@@ -176,17 +115,13 @@ pub(super) enum Install {
     SameName,
 }
 
-/// A plugin in one agent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+/// An installed plugin in one agent, as the agent has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum State {
     On,
     Off,
-    /// Someone else's plugin of this name.
-    OutsideOn,
-    OutsideOff,
-    /// This Hub's, but the store does not have it any more.
-    Leftover,
+    /// Only someone else's plugin of this name is there.
+    Outside,
     /// The agent would not load one of its MCP servers.
     CantUse,
     Unavailable,
@@ -249,52 +184,11 @@ impl Offered {
     }
 }
 
-impl Plugins {
-    /// Poll this on a Tokio worker: it runs the agents' CLIs, which end when it is dropped.
-    pub(crate) async fn list(&self) -> Result<List, String> {
-        let inner = &self.0;
-        let (agents, read) = tokio::join!(ask_agents(inner, None), read_folders(inner));
-        let (agents, mut folders) = (agents?, read?);
-        let rows = folders.rows();
-        let Folders {
-            marketplaces,
-            installed,
-            old,
-            ..
-        } = folders;
-        let known = Known {
-            installed: &installed,
-            agents: &agents,
-            old: &old,
-            left: &left_undone(inner).await?,
-            marketplaces: &marketplaces,
-        };
-
-        let mut plugins: Vec<PluginView> = rows.iter().map(|row| view(row, &known)).collect();
-        let to_move = plugins.iter_mut().filter_map(|plugin| {
-            let row = plugin.to_move.as_mut()?;
-            Some((plugin.plugin.name.clone(), row))
-        });
-        look_for_saved_data(inner, &agents, to_move.collect()).await?;
-
-        Ok(List {
-            git: inner.settings.git.is_some(),
-            marketplaces,
-            plugins,
-            outside: outside(&agents, &installed),
-            agents: agents.into_iter().map(|agent| agent.view).collect(),
-            progress: self.progress(),
-        })
-    }
-}
-
 /// The marketplaces, what they offer, and what the store holds.
 pub(super) struct Folders {
     pub marketplaces: Vec<MarketplaceView>,
     pub offered: Vec<Offered>,
     pub installed: Vec<Installed>,
-    /// The installed plugins whose folder for projects is from an earlier packing.
-    old: HashSet<String>,
 }
 
 impl Folders {
@@ -331,24 +225,6 @@ impl Folders {
         }
         rows
     }
-}
-
-/// What the rows of the plugins are made from.
-struct Known<'a> {
-    installed: &'a [Installed],
-    agents: &'a [Asked],
-    old: &'a HashSet<String>,
-    left: &'a [Pending],
-    marketplaces: &'a [MarketplaceView],
-}
-
-/// What is still to be done and no job is about to do.
-async fn left_undone(inner: &Inner) -> Result<Vec<Pending>, String> {
-    // Before the rows are read: a job that ends in between has deleted its rows by then.
-    let tasks = inner.lock().unfinished_tasks();
-    let mut left = inner.settings.db.call(|c| pending::all(c)).await?;
-    left.retain(|row| !is_in_hand(&tasks, row));
-    Ok(left)
 }
 
 /// Whether one of `tasks`, which are not finished, does what `row` says is still to be done.
@@ -388,13 +264,9 @@ pub(super) async fn read_folders(inner: &Arc<Inner>) -> Result<Folders, String> 
                 error,
             });
         }
-        let folders = inner.switch_folders();
-        let names = installed.iter().map(|plugin| &plugin.marker.plugin);
-        let old = names.filter(|name| folders.has_old_on(name)).cloned();
         Ok(Folders {
             marketplaces: views,
             offered,
-            old: old.collect(),
             installed,
         })
     })
@@ -726,79 +598,6 @@ pub(super) fn show(offered: &Offered, own: Option<&Installed>, installed: &[Inst
     }
 }
 
-fn view(offered: &Offered, known: &Known) -> PluginView {
-    let own = offered.installed(known.installed);
-    let is_in_store = in_store(known.installed, &offered.name).is_some();
-    let mcp = offered.mcp(own);
-    let plugin = show(offered, own, known.installed);
-    let states = known
-        .agents
-        .iter()
-        .map(|agent| StateView {
-            id: agent.view.id.clone(),
-            state: state(agent, &offered.name, own.is_some(), is_in_store, mcp),
-            old: own.and_then(|own| old(agent, own, known.old.contains(&own.marker.plugin))),
-            pending: own.and_then(|own| pending_of(agent, own, known.left)),
-        })
-        .collect();
-    let unchecked = own.is_none() && plugin.install == Install::Unchecked;
-    let can_have_it = own.is_some() || unchecked || plugin.install == Install::Yes;
-    let mut marketplaces = known.marketplaces.iter();
-    let from = marketplaces.find(|from| from.id == offered.marketplace);
-    let to_move = from.filter(|_| can_have_it).and_then(|from| {
-        let target = Target {
-            name: &plugin.name,
-            from: &from.name,
-            mcp,
-        };
-        let agents = own_views(known.agents, &target);
-        let others = others(known.agents, &target).filter(|_| own.is_none());
-        let others = others.map(|agent| agent.view.id.clone()).collect();
-        (!agents.is_empty()).then(|| MoveView {
-            version: plugin.version.clone(),
-            unchecked,
-            agents,
-            others,
-        })
-    });
-    PluginView {
-        plugin,
-        agents: states,
-        to_move,
-    }
-}
-
-/// `has_old_folder`: the folder for projects is from an earlier packing.
-fn old(agent: &Asked, own: &Installed, has_old_folder: bool) -> Option<Old> {
-    let driver = agent.driver.as_ref();
-    let driver = driver.filter(|_| agent.view.error.is_none())?;
-    let name = &own.marker.plugin;
-    let ours = agent.plugin(name, true);
-    if let Some(there) = ours.filter(|there| is_old(driver, there, &own.marker)) {
-        let is_told = |version: &String| {
-            !package::is_no_version(version) && Some(version) != own.version.as_ref()
-        };
-        return Some(Old {
-            version: there.version.clone().filter(is_told),
-        });
-    }
-    let is_outside = ours.is_none() && agent.plugin(name, false).is_some();
-    let is_old = has_old_folder && driver.get().uses_folders() && !is_outside;
-    is_old.then_some(Old { version: None })
-}
-
-fn pending_of(agent: &Asked, own: &Installed, left: &[Pending]) -> Option<PendingView> {
-    let is_it =
-        |row: &&Pending| row.agent == agent.view.id && same_name(&row.plugin, &own.marker.plugin);
-    let name = &own.marker.plugin;
-    left.iter().find(is_it).map(|row| PendingView {
-        own_left: row.own.as_ref().is_some_and(|from| {
-            agent.plugin(name, true).is_some() && leaving(agent, name, from).is_some()
-        }),
-        error: row.error.clone(),
-    })
-}
-
 /// `is_taken`: the store has a plugin of this name from another marketplace.
 pub(super) fn installable(content: &Result<Content, Install>, is_taken: bool) -> Install {
     match content {
@@ -827,52 +626,25 @@ fn because_of(extras: &[String]) -> Install {
     }
 }
 
-/// The plugin `name` in `agent`. `installed` says whether the store has this very plugin,
-/// `in_store` whether it has any of this name.
-pub(super) fn state(
-    agent: &Asked,
-    name: &str,
-    installed: bool,
-    in_store: bool,
-    mcp: Option<&BTreeMap<String, Value>>,
-) -> State {
+/// The installed plugin `name`, with these MCP servers, in `agent`, which was asked.
+pub(super) fn state(agent: &Asked, name: &str, mcp: &BTreeMap<String, Value>) -> State {
     let driver = match &agent.driver {
         Some(driver) if agent.view.error.is_none() => driver,
-        // Nothing to say about one that is not installed.
-        _ if !installed => return State::Off,
         Some(_) => return State::Unknown,
         None => return State::Unavailable,
     };
-    let cant_use = mcp.is_some_and(|mcp| !driver.get().usable(mcp));
-    match (agent.plugin(name, true), agent.plugin(name, false)) {
-        (Some(_), _) if installed && cant_use => State::CantUse,
-        (Some(own), _) if installed && own.enabled => State::On,
-        (Some(_), _) if installed => State::Off,
-        (_, Some(other)) if other.enabled => State::OutsideOn,
-        (_, Some(_)) => State::OutsideOff,
-        (Some(_), None) if !in_store => State::Leftover,
-        _ if cant_use => State::CantUse,
-        _ => State::Off,
+    let cant_use = !driver.get().usable(mcp);
+    match agent.plugin(name, true) {
+        Some(_) if cant_use => State::CantUse,
+        Some(own) if own.enabled => State::On,
+        Some(_) => State::Off,
+        None if agent.plugin(name, false).is_some() => State::Outside,
+        None if cant_use => State::CantUse,
+        None => State::Off,
     }
 }
 
-/// Every plugin in the agents that is not one the store holds.
-fn outside(agents: &[Asked], installed: &[Installed]) -> Vec<OutsideView> {
-    let of = |agent| {
-        let found = outside_of(agent, installed).into_iter();
-        found.map(|(plugin, kind)| OutsideView {
-            agent: agent.view.id.clone(),
-            kind,
-            name: plugin.name.clone(),
-            marketplace: plugin.marketplace.clone(),
-            version: plugin.version.clone(),
-            enabled: plugin.enabled,
-        })
-    };
-    agents.iter().flat_map(of).collect()
-}
-
-/// Those in `agent`, by name.
+/// Every plugin in `agent` that is not one the store holds, by name.
 pub(super) fn outside_of<'a>(
     agent: &'a Asked,
     installed: &[Installed],

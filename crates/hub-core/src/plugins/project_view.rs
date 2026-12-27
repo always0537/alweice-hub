@@ -182,7 +182,7 @@ fn view(
 ) -> PluginView {
     let plugin = &there.plugin;
     let name = &plugin.marker.plugin;
-    let state = state(agent, name, true, true, Some(&plugin.mcp));
+    let state = state(agent, name, &plugin.mcp);
     let set = set.and_then(|set| set.iter().find(|(there, _)| same_name(there, name)));
     PluginView {
         default: match state {
@@ -205,9 +205,9 @@ fn blocked(there: &InStore, state: State, agent: &Asked, excluded: &[String]) ->
     match state {
         State::Unavailable => return Some(Blocked::Unavailable),
         State::Unknown => return Some(Blocked::Unknown),
-        State::OutsideOn | State::OutsideOff => return Some(Blocked::Outside),
+        State::Outside => return Some(Blocked::Outside),
         State::CantUse => return Some(Blocked::CantUse),
-        State::On | State::Off | State::Leftover => {}
+        State::On | State::Off => {}
     }
     let name = &there.plugin.marker.plugin;
     let own = agent.plugin(name, true);

@@ -10,8 +10,8 @@ export function useAnchoredPopover(
   panel: Readonly<Ref<HTMLElement | null>>,
   /** Where the panel goes (its `style`), given the button's box. */
   placeFor: (anchor: DOMRect) => Record<string, string>,
-  /** What gets the focus once it is open; the panel when nothing. */
-  focusOnOpen: () => HTMLElement | null | undefined = () => null,
+  /** What gets the focus once it is open; the panel when nothing. `stay`: it stays where it is. */
+  focusOnOpen: () => HTMLElement | null | undefined | 'stay' = () => null,
   /** While it answers `true` (a question asked over the panel), nothing elsewhere closes it. */
   staysOpen: () => boolean = () => false,
 ) {
@@ -24,7 +24,8 @@ export function useAnchoredPopover(
     open.value = true
     panel.value?.showPopover()
     await nextTick()
-    ;(focusOnOpen() ?? panel.value)?.focus()
+    const to = focusOnOpen() ?? panel.value
+    if (to !== 'stay') to?.focus()
   }
 
   function hide(refocus: boolean) {

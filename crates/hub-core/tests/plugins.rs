@@ -15,8 +15,8 @@ use common::machines::{browser, connect_route, route_to, with_token};
 use common::plugins::{
     CHECK, INSTALLED, JOBS, LIST, MARKETPLACES, Repo, SKILL, VIA, add, agent, assert_error, core,
     core_with, core_with_agents, core_with_waiting_git, ended, events, file_url, found, gate,
-    install, job, jobs, list, marketplaces, names_in, open, own, plugins_dir, post_marketplace,
-    refresh, row, sent, started, states, store, waiting_git,
+    install, job, jobs, list, marketplaces, names_in, open, outside, own, plugins_dir,
+    post_marketplace, refresh, row, sent, started, states, store, waiting_git,
 };
 use common::remote::ok_remote;
 use common::{JSON, Resp, TestCore, files_under, next, sign_in};
@@ -49,7 +49,6 @@ fn requests() -> Vec<(&'static str, &'static str, Option<&'static str>, u16)> {
     vec![
         ("GET", LIST, None, 200),
         ("GET", JOBS, None, 200),
-        ("GET", "/api/plugins/hub", None, 200),
         ("GET", "/api/plugins/outside/x", None, 404),
         ("POST", CHECK, Some("{}"), 202),
         // Allowed, and then refused: the test starts no download.
@@ -167,7 +166,7 @@ fn only_an_unlocked_browser() {
         ("POST", "/api/plugins/installed/there/update", Some("{}")),
         ("POST", &settle, Some("{}")),
         ("POST", "/api/plugins/move", Some(&to_move)),
-        ("GET", "/api/plugins/hub", None),
+        ("GET", LIST, None),
         ("GET", &outside, None),
         ("GET", "/api/plugins/sessions/s1", None),
         (
@@ -207,11 +206,10 @@ fn another_machines_plugins() {
     connect_route(&a, "m1", route_to(remote.port, &remote.token));
     let bearer = a.bearer();
     for path in [
-        "/api/plugins",
         "/api/plugins/jobs",
         "/api/plugins/hub",
         "/api/plugins/outside/x",
-        "/api/%70lugins",
+        "/api/%70lugins/hub",
         "/api/%70lugins/jobs",
         "/api/plugins%2Fjobs",
     ] {
@@ -219,7 +217,6 @@ fn another_machines_plugins() {
         assert_error(&r, 403, "BROWSER_ONLY");
     }
     for (method, path, body) in [
-        ("GET", "/api/plugins", None),
         ("GET", "/api/plugins/jobs", None),
         ("GET", "/api/plugins/hub", None),
         ("GET", "/api/plugins/outside/x", None),
@@ -274,7 +271,7 @@ fn another_machines_plugins() {
         .iter()
         .filter(|s| s.path.contains("lugins"))
         .count();
-    assert_eq!(asked, 16);
+    assert_eq!(asked, 15);
 }
 
 #[test]
@@ -286,7 +283,7 @@ fn a_machine_that_is_away() {
         a.machines()
             .disconnect(&"m1".to_string(), Reason::Disconnected),
     );
-    let path = there("/api/plugins");
+    let path = there(LIST);
     let r = browser(&a, &cookie, "GET", &path, None);
     assert_error(&r, 503, "MACHINE_OFFLINE");
 
@@ -800,35 +797,42 @@ fn the_whole_list() {
         list(&c, &cookie),
         json!({
             "git": true,
-            "agents": [{ "id": ids[0], "name": "A", "available": true,
-                         "reason": null, "error": null }],
+            "agents": [{ "id": ids[0], "name": "A", "kind": "claude", "kindName": "Claude Code",
+                         "available": true, "reason": null }],
             "marketplaces": [{ "id": id, "name": "qa-agent-skills", "url": repo.url(),
                                "refreshedAt": "2027-01-15T08:00:00Z", "error": null }],
             "plugins": [
                 { "marketplace": id, "name": "jira", "description": "Look at Jira",
                   "version": "1.12.1", "skills": 2, "mcpServers": 1, "claudeOnlyText": true,
                   "install": "yes", "extras": [], "installed": false,
-                  "update": null, "updateError": null, "move": null,
-                  "agents": [{ "id": ids[0], "state": "off", "old": null, "pending": null }] },
+                  "update": null, "updateError": null, "removing": null,
+                  "agents": [{ "id": ids[0], "state": "unknown", "pending": null }] },
                 { "marketplace": id, "name": "far", "description": "Far away",
                   "version": null, "skills": null, "mcpServers": null, "claudeOnlyText": null,
                   "install": "unchecked", "extras": [], "installed": false,
-                  "update": null, "updateError": null, "move": null,
-                  "agents": [{ "id": ids[0], "state": "off", "old": null, "pending": null }] },
+                  "update": null, "updateError": null, "removing": null,
+                  "agents": [{ "id": ids[0], "state": "unknown", "pending": null }] },
             ],
-            "outside": [{ "agent": ids[0], "kind": "own", "name": "jenkins", "marketplace": "elsewhere",
-                          "version": "1.0.0", "enabled": true }],
             "jobs": [failed],
             "checks": [],
         })
     );
 }
 
+/// It asked every agent before it answered.
+#[test]
+fn the_old_list_is_gone() {
+    let (c, cookie, fake, _) = core_with_agents(&["claude"]);
+    let r = browser(&c, &cookie, "GET", "/api/plugins", None);
+    assert_error(&r, 404, "NOT_FOUND");
+    assert!(fake.calls().is_empty());
+}
+
 #[test]
 fn nothing_is_there() {
     let (mut c, cookie) = core();
     let empty = |git: bool| {
-        json!({ "git": git, "agents": [], "marketplaces": [], "plugins": [], "outside": [],
+        json!({ "git": git, "agents": [], "marketplaces": [], "plugins": [],
                 "jobs": [], "checks": [] })
     };
     assert_eq!(list(&c, &cookie), empty(true));
@@ -958,7 +962,7 @@ fn why_a_plugin_cannot_be_installed() {
             "marketplace": id, "name": "far", "description": "Far", "version": "1.0.0",
             "skills": 3, "mcpServers": 2, "claudeOnlyText": true, "install": "yes",
             "extras": [], "installed": false, "update": null, "updateError": null,
-            "move": null, "agents": [],
+            "agents": [], "removing": null,
         })
     );
     result["extras"] = json!(["agents"]);
@@ -970,7 +974,7 @@ fn why_a_plugin_cannot_be_installed() {
 
 #[test]
 fn the_state_in_each_agent() {
-    let (c, cookie, fake, _) = core_with_agents(&["claude", "codex"]);
+    let (c, cookie, fake, ids) = core_with_agents(&["claude", "codex"]);
     let names = [
         "on", "off", "both", "out-on", "out-off", "left", "mcp", "mcp-on", "mcp-off", "plain",
     ];
@@ -1014,31 +1018,69 @@ fn the_state_in_each_agent() {
     }
     fake.put("claude", found("left", true, true));
 
+    // What the Hub has set is what the agents had when they were asked, and each gets what it lacks.
+    let theirs = |agent: usize| {
+        let answer = outside(&c, &cookie, &ids[agent]);
+        assert_eq!(answer["error"], Value::Null);
+        let rows = answer["plugins"].as_array().unwrap().clone();
+        let text = |row: &Value| {
+            let on = if row["enabled"] == true { "on" } else { "off" };
+            let [name, kind] = ["name", "kind"].map(|key| row[key].as_str().unwrap());
+            format!("{name} {kind} {on}")
+        };
+        rows.iter().map(text).collect::<Vec<_>>()
+    };
+    let own = [
+        "both leftover on",
+        "both own off",
+        "in-both own on",
+        "in-out-off own off",
+        "in-out-on own on",
+        "left leftover on",
+        "on leftover on",
+        "out-off own off",
+        "out-on own on",
+    ];
+    assert_eq!(theirs(0), own);
+    assert_eq!(theirs(1), [""; 0]);
+    wait_until("each to have what it lacks", || {
+        jobs(&c, &cookie).is_empty() && fake.ours("codex", "in-plain") == Some(false)
+    });
+
     let first = |list: &Value, name: &str| states(list, name)[0].clone();
+    let other = |name: &str| match name.starts_with("in-") {
+        true => "off",
+        false => "unknown",
+    };
     let listed = list(&c, &cookie);
     for (name, state) in [
         ("in-on", "on"),
         ("in-off", "off"),
         ("in-both", "off"),
-        ("in-out-on", "outside_on"),
-        ("in-out-off", "outside_off"),
+        // Only someone else's is there, which is left alone.
+        ("in-out-on", "unknown"),
+        ("in-out-off", "unknown"),
         ("in-plain", "off"),
         ("in-mcp", "off"),
         ("in-mcp-on", "on"),
         ("in-mcp-off", "off"),
         // Not installed.
-        ("on", "leftover"),
-        ("left", "leftover"),
-        ("both", "outside_off"),
-        ("out-on", "outside_on"),
-        ("out-off", "outside_off"),
-        ("plain", "off"),
-        ("mcp", "off"),
-        ("far", "off"),
+        ("on", "unknown"),
+        ("left", "unknown"),
+        ("both", "unknown"),
+        ("out-on", "unknown"),
+        ("out-off", "unknown"),
+        ("plain", "unknown"),
+        ("mcp", "unknown"),
+        ("far", "unknown"),
     ] {
         assert_eq!(first(&listed, name), state, "{name}");
-        // The other agent has none of them.
-        assert_eq!(states(&listed, name)[1], "off", "{name}");
+        // The other agent had none of them.
+        assert_eq!(states(&listed, name)[1], other(name), "{name}");
+    }
+    assert_eq!(theirs(0), own);
+    for (name, on) in [("in-on", true), ("in-off", false), ("in-both", false)] {
+        assert_eq!(fake.ours("claude", name), Some(on), "{name}");
     }
 
     fake.cannot_use("claude", "odd");
@@ -1063,27 +1105,30 @@ fn the_state_in_each_agent() {
         // What the store holds counts, and it has no server there.
         ("in-plain", "off"),
         ("in-on", "on"),
-        ("out-on", "outside_on"),
-        ("left", "leftover"),
+        ("out-on", "cant_use"),
+        ("left", "cant_use"),
     ] {
         assert_eq!(first(&listed, name), state, "{name}");
-        assert_eq!(states(&listed, name)[1], "off", "{name}");
+        assert_eq!(states(&listed, name)[1], other(name), "{name}");
     }
 
+    // What is set does not depend on whether the agent can be read.
     fake.fail("claude", "list", "cannot read it");
+    let answer = outside(&c, &cookie, &ids[0]);
+    assert_eq!(answer, json!({ "error": "cannot read it", "plugins": [] }));
     let listed = list(&c, &cookie);
-    assert_eq!(first(&listed, "in-on"), "unknown");
-    assert_eq!(first(&listed, "out-on"), "off");
-    assert_eq!(first(&listed, "mcp"), "off");
+    assert_eq!(first(&listed, "in-on"), "on");
+    assert_eq!(first(&listed, "out-on"), "cant_use");
     fs::remove_dir_all(c.bin()).unwrap();
     let listed = list(&c, &cookie);
-    assert_eq!(states(&listed, "in-on"), ["unavailable", "unavailable"]);
-    assert_eq!(states(&listed, "out-on"), ["off", "off"]);
+    for name in ["in-on", "out-on"] {
+        assert_eq!(states(&listed, name), ["unavailable", "unavailable"]);
+    }
 }
 
 #[test]
 fn one_agent_does_not_stop_the_others() {
-    let (c, cookie, fake, _) = core_with_agents(&["claude", "codex", "agy"]);
+    let (c, cookie, fake, ids) = core_with_agents(&["claude", "codex", "agy"]);
     let repo = Repo::market(
         &c,
         "qa",
@@ -1101,16 +1146,21 @@ fn one_agent_does_not_stop_the_others() {
         .iter()
         .map(|kind| fake.hold(kind, "list"))
         .collect();
-    let listed = std::thread::scope(|s| {
-        let listing = s.spawn(|| {
+    std::thread::scope(|s| {
+        let asked = ids.iter().map(|id| {
+            let path = format!("/api/plugins/outside/{id}");
             let cookie = [("Cookie", cookie.as_str())];
-            common::req(c.port, "GET", LIST, &cookie, None)
+            s.spawn(move || common::req(c.port, "GET", &path, &cookie, None))
         });
+        let asked: Vec<_> = asked.collect();
         wait_until("every agent to be asked", || fake.calls().len() == 3);
         held.iter().for_each(|permits| permits.add_permits(1));
-        listing.join().unwrap().json()
+        for answer in asked {
+            let answer = answer.join().unwrap().json();
+            assert_eq!(answer, json!({ "error": null, "plugins": [] }));
+        }
     });
-    assert_eq!(states(&listed, "jira"), ["on", "on", "on"]);
+    assert_eq!(states(&list(&c, &cookie), "jira"), ["on", "on", "on"]);
     held.iter().for_each(|permits| permits.add_permits(100));
 
     // Nobody is signed in: that does not matter.
@@ -1139,25 +1189,32 @@ fn one_agent_does_not_stop_the_others() {
     let agents = with_token(&c, "GET", "/api/agents", None).json();
     let hint = |at: usize| agents["agents"][at]["hint"].clone();
     let expected = [
-        ("A", true, Value::Null, Value::Null),
-        ("B", true, Value::Null, json!("codex said no to [email]")),
-        ("C", false, hint(2), Value::Null),
-        ("D", false, hint(3), Value::Null),
-        ("E", false, hint(4), Value::Null),
+        ("A", true, Value::Null),
+        ("B", true, Value::Null),
+        ("C", false, hint(2)),
+        ("D", false, hint(3)),
+        ("E", false, hint(4)),
     ];
     let shown = listed["agents"].as_array().unwrap();
     assert_eq!(shown.len(), expected.len());
-    for (agent, (name, available, reason, error)) in shown.iter().zip(expected) {
+    for (agent, (name, available, reason)) in shown.iter().zip(expected) {
         assert_eq!(agent["name"], name);
         assert_eq!(agent["available"], available, "{agent}");
         assert_eq!(agent["reason"], reason, "{agent}");
         assert_eq!(agent["reason"].is_null(), available, "{agent}");
-        assert_eq!(agent["error"], error, "{agent}");
     }
     assert_eq!(
         states(&listed, "jira"),
-        ["on", "unknown", "unavailable", "unavailable", "unavailable"]
+        ["on", "on", "unavailable", "unavailable", "unavailable"]
     );
+    let answers = [
+        (0, Value::Null),
+        (1, json!("codex said no to [email]")),
+        (2, hint(2)),
+    ];
+    for (agent, error) in answers {
+        assert_eq!(outside(&c, &cookie, &ids[agent])["error"], error);
+    }
 }
 
 #[test]
@@ -1243,24 +1300,29 @@ fn installed_outside_the_hub() {
     };
     fake.put("codex", other_hub);
 
-    let listed = list(&c, &cookie);
-    let outside = |agent: usize, kind: &str, name: &str, marketplace: &str, enabled: bool| {
-        json!({ "agent": ids[agent], "kind": kind, "name": name, "marketplace": marketplace,
-                "version": "1.0.0", "enabled": enabled })
+    let theirs = |kind: &str, name: &str, marketplace: &str, enabled: bool, blocked: &str| {
+        json!({ "name": name, "marketplace": marketplace, "version": "1.0.0", "enabled": enabled,
+                "kind": kind, "project": false, "move": null, "blocked": blocked, "extras": [] })
     };
     assert_eq!(
-        listed["outside"],
-        json!([
-            outside(0, "leftover", "jenkins", "alweice-hub-test", false),
-            outside(0, "own", "jira", "elsewhere", true),
-            outside(1, "own", "another", "elsewhere", true),
-            outside(1, "own", "jira", "elsewhere", false),
-            outside(1, "other_hub", "slack", "alweice-hub-zq81", true),
-        ])
+        outside(&c, &cookie, &ids[0]),
+        json!({ "error": null, "plugins": [
+            theirs("leftover", "jenkins", "alweice-hub-test", false, "leftover"),
+            theirs("own", "jira", "elsewhere", true, "no_marketplace"),
+        ] })
     );
-    assert_eq!(states(&listed, "jira"), ["outside_on", "outside_off"]);
-    assert_eq!(states(&listed, "jenkins"), ["leftover", "off"]);
-    assert_eq!(states(&listed, "slack"), ["on", "outside_on"]);
+    assert_eq!(
+        outside(&c, &cookie, &ids[1]),
+        json!({ "error": null, "plugins": [
+            theirs("own", "another", "elsewhere", true, "no_marketplace"),
+            theirs("own", "jira", "elsewhere", false, "no_marketplace"),
+            theirs("other_hub", "slack", "alweice-hub-zq81", true, "other_hub"),
+        ] })
+    );
+    let listed = list(&c, &cookie);
+    assert_eq!(states(&listed, "jira"), ["unknown", "unknown"]);
+    assert_eq!(states(&listed, "jenkins"), ["unknown", "unknown"]);
+    assert_eq!(states(&listed, "slack"), ["on", "unknown"]);
 }
 
 #[test]
@@ -1297,9 +1359,9 @@ fn reading_jobs_asks_no_agent() {
     for _ in 0..20 {
         assert!(jobs(&c, &cookie).is_empty());
     }
-    assert!(fake.calls().is_empty());
+    // Nor does the list.
     list(&c, &cookie);
-    assert_eq!(fake.calls(), ["claude list"]);
+    assert!(fake.calls().is_empty());
 }
 
 #[test]
