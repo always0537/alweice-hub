@@ -214,6 +214,14 @@ impl ProjectProblem {
     }
 }
 
+/// The text of the file `rel` in the folder `root`, empty when it is not there. No link is followed
+/// on the way from `root`. Blocks.
+pub fn read_file(root: &Path, rel: &str) -> Result<String, ProjectProblem> {
+    // Only a change needs a folder of the Hub's.
+    let text = Project::new(root, root).read(rel)?;
+    Ok(text.unwrap_or_default())
+}
+
 /// Makes of the text file `rel` in the folder `root` what `edit` says, which gets an empty text
 /// when it is not there, and is asked again when somebody else changes the file meanwhile. No link
 /// is followed on the way from `root`. `work` is a folder of the Hub's. Blocks.

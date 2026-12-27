@@ -1,13 +1,14 @@
 //! Keeping what the Hub writes to a project out of Git: a file the team tracks is not touched, and
 //! one the Hub makes is hidden by a line in the repository's own `info/exclude`, which nobody else
-//! gets, never in `.gitignore`.
+//! gets, never in `.gitignore`. The line is there also when another rule ignores the file: a
+//! `.gitignore` is another one on another branch.
 //!
 //! The project is someone else's: no command here runs a program the repository names.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use hub_agent::plugins::{ProjectProblem, change_file};
+use hub_agent::plugins::{ProjectProblem, change_file, read_file};
 use hub_platform::Finished;
 
 use crate::folders::probe::{GIT_TIMED_OUT, GIT_TIMEOUT, git_command};
@@ -37,10 +38,13 @@ impl Repo<'_> {
         }
     }
 
-    /// Those of `paths` that Git tracks, or tracks anything in.
+    /// Those of `paths` that Git tracks, or tracks anything in, or that are in a submodule.
     pub async fn tracked(&self, paths: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
-        // In any case of its letters: on Windows that is the same file.
-        let specs: Vec<String> = paths.iter().map(|p| format!(":(icase){p}")).collect();
+        // The topmost folders: of a submodule only its own folder is listed, whatever is asked for
+        // in it. In any case of the letters: on Windows that is the same file.
+        let tops = paths.iter().filter_map(|path| path.split('/').next());
+        let tops: BTreeSet<&str> = tops.collect();
+        let specs: Vec<String> = tops.iter().map(|top| format!(":(icase){top}")).collect();
         let mut args = vec!["ls-files", "-z", "--"];
         args.extend(specs.iter().map(String::as_str));
         let run = self.run(&args).await?;
@@ -49,25 +53,21 @@ impl Repo<'_> {
         }
         let key = |path: &str| hub_platform::dir_key(Path::new(path));
         let listed = String::from_utf8_lossy(&run.stdout).into_owned();
-        let listed: Vec<String> = listed.split('\0').map(key).collect();
+        let listed = listed.split('\0').filter(|there| !there.is_empty());
+        let listed: Vec<String> = listed.map(key).collect();
         let is_tracked = |path: &&String| {
             let path = key(path);
-            listed.iter().any(|there| match path.ends_with('/') {
-                true => there.starts_with(&path),
-                false => *there == path,
+            listed.iter().any(|there| {
+                let is_in = |path: &str, folder: &str| {
+                    let rest = path.strip_prefix(folder.trim_end_matches('/'));
+                    rest.is_some_and(|rest| rest.starts_with('/'))
+                };
+                *there == path
+                    || is_in(&path, there)
+                    || (path.ends_with('/') && is_in(there, &path))
             })
         };
         Ok(paths.iter().filter(is_tracked).cloned().collect())
-    }
-
-    /// Whether Git leaves `path` out, whichever file says so.
-    pub async fn is_ignored(&self, path: &str) -> Result<bool, String> {
-        let run = self.run(&["check-ignore", "-q", "--", path]).await?;
-        match run.code {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
-            _ => Err(said("check-ignore", &run)),
-        }
     }
 
     /// The file for what only this copy of the repository ignores; its worktrees share it.
@@ -99,6 +99,13 @@ pub(super) fn line_of(path: &str) -> String {
 pub(super) struct Exclude(PathBuf);
 
 impl Exclude {
+    /// Those of `lines` that are not there yet. Blocks.
+    pub fn missing(&self, lines: BTreeSet<String>) -> Result<BTreeSet<String>, ProjectProblem> {
+        let text = read_file(&self.0, EXCLUDE)?;
+        let is_missing = |line: &String| !text.lines().any(|there| there == line);
+        Ok(lines.into_iter().filter(is_missing).collect())
+    }
+
     /// Adds the lines `add` and takes one of each of `take` out. The others stay as they are.
     /// `work` is a folder of the Hub's. Blocks.
     pub fn change(

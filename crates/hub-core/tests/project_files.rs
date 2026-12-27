@@ -439,7 +439,14 @@ fn git_sees_nothing_new() {
     let repo = new_repo(&hub.c, "one");
     let own = "{\n  \"model\": \"opus\"\n}\n";
     common::plugins::write(&repo, CLAUDE, own);
-    common::plugins::write(&repo, ".gitignore", ".codex/\n");
+    // One branch ignores what the other does not.
+    common::plugins::write(&repo, ".gitignore", ".codex/\n.agents/\n");
+    sh(&repo, &["add", ".gitignore"]);
+    sh(&repo, &["commit", "-q", "--no-verify", "-m", "x"]);
+    // The user has one of the lines already.
+    let exclude = repo.join(".git/info/exclude");
+    fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    fs::write(&exclude, "# mine\n/.agents/plugins/wiki/\n*.log\n").unwrap();
     let before = (status(&repo), hidden(&repo));
     hub.all_off(&repo);
     hub.set("agy", &repo, "wiki", true);
@@ -447,12 +454,20 @@ fn git_sees_nothing_new() {
     wait_until("the files", || hub.left().len() == 3);
     wait_until("the last file", || repo.join(NAMES).exists());
     assert_eq!(status(&repo), before.0);
-    // Neither the user's own file nor what is ignored already.
-    let lines = ["/.agents/plugins.json", "/.agents/plugins/wiki/"];
+    // Not the user's own file, and nothing twice.
+    let lines = [
+        "/.agents/plugins.json",
+        "/.agents/plugins/wiki/",
+        "/.codex/config.toml",
+    ];
     let mut now = hidden(&repo);
     now.sort();
     assert_eq!(now, lines);
-    assert_eq!(read(&repo, ".gitignore").unwrap(), ".codex/\n");
+    let ignored = read(&repo, ".gitignore").unwrap();
+    assert_eq!(ignored, ".codex/\n.agents/\n");
+    sh(&repo, &["checkout", "-q", "-b", "other", "HEAD~1"]);
+    assert!(!repo.join(".gitignore").exists() && repo.join(CODEX).exists());
+    assert_eq!(status(&repo), before.0);
 
     hub.c
         .db()
@@ -460,6 +475,8 @@ fn git_sees_nothing_new() {
         .unwrap();
     wait_until("nothing to be left", || hub.left().is_empty());
     assert_eq!((status(&repo), hidden(&repo)), before);
+    let left = fs::read_to_string(&exclude).unwrap();
+    assert_eq!(left, "# mine\n/.agents/plugins/wiki/\n*.log\n");
     assert_eq!(read(&repo, CLAUDE).unwrap(), own);
 }
 

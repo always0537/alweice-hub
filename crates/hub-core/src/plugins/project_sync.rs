@@ -28,6 +28,7 @@ use super::project_place::{AccountFolders, Place};
 use super::projects::{self, ProjectPlugins, Switches, blocking};
 use super::removals;
 use super::service::{Driver, Inner};
+use crate::folders::probe::GIT_NOT_FOUND;
 
 /// A project in `GET /api/plugins/hub`.
 #[derive(Debug, Serialize)]
@@ -309,9 +310,9 @@ impl Subject {
         if let Err(problem) = checked.await? {
             return Ok(Some(problem));
         }
-        let git = match self.ask_git(&plan).await {
+        let git = match self.ask_git(turn, &plan).await {
             Ok(git) => git,
-            Err(why) => return Ok(Some(ProjectProblem::failed(&why))),
+            Err(problem) => return Ok(Some(problem)),
         };
         if !plan.paths.is_subset(&git.tracked) {
             self.ready_folders(turn, &look.switches).await?;
@@ -342,32 +343,39 @@ impl Subject {
     }
 
     /// What Git has to do with the paths of `plan`.
-    async fn ask_git(&self, plan: &Plan) -> Result<Git, String> {
+    async fn ask_git(
+        &self,
+        turn: &Arc<OwnedMutexGuard<()>>,
+        plan: &Plan,
+    ) -> Result<Git, ProjectProblem> {
         if !self.place.is_repo() {
             return Ok(Git::default());
         }
         let git = self.inner.settings.git.as_deref();
         let repo = Repo {
-            git: git.ok_or("git not found")?,
+            git: git.ok_or_else(|| ProjectProblem::failed(GIT_NOT_FOUND))?,
             root: self.place.root(),
         };
-        let mut found = Git {
-            exclude: Some(repo.exclude().await?),
-            ..Git::default()
+        let failed = |why: String| ProjectProblem::failed(&why);
+        let exclude = repo.exclude().await.map_err(failed)?;
+        let tracked = match plan.paths.is_empty() {
+            true => BTreeSet::new(),
+            false => repo.tracked(&plan.paths).await.map_err(failed)?,
         };
-        if !plan.paths.is_empty() {
-            found.tracked = repo.tracked(&plan.paths).await?;
-        }
         let made = made(&plan.written);
-        for path in made.union(&plan.paths) {
-            // Also asked for a file of the user's: git refuses one that is in another repository
-            // inside this one.
-            let is_hidden = repo.is_ignored(path).await?;
-            if !is_hidden && made.contains(path) && !found.tracked.contains(path) {
-                found.hide.insert(line_of(path));
-            }
-        }
-        Ok(found)
+        let lines = made.difference(&tracked).map(|path| line_of(path));
+        let lines: BTreeSet<String> = lines.collect();
+        let (file, held) = (exclude.clone(), turn.clone());
+        // One that is there already is the user's, or was written down as the Hub's before.
+        let hide = blocking(move || {
+            let _held = held;
+            file.missing(lines)
+        });
+        Ok(Git {
+            hide: hide.await.map_err(failed)??,
+            exclude: Some(exclude),
+            tracked,
+        })
     }
 
     /// Makes the folders the plugins that are on are copied from, for an agent that needs them.

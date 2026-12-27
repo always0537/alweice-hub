@@ -74,7 +74,6 @@ async fn a_tracked_file_is_left_alone() {
         root: dir.path(),
     };
     assert!(nowhere.tracked(&asked).await.is_err());
-    assert!(nowhere.is_ignored(FILE).await.is_err());
     assert!(nowhere.exclude().await.is_err());
 }
 
@@ -93,14 +92,12 @@ async fn git_sees_nothing_new() {
     // A last line without an end, and one of the user's that is like the Hub's.
     let own = "# mine\r\n/.claude/settings.local.json.old\n*.log";
     write(&root, ".git/info/exclude", own);
-    assert_eq!(repo.is_ignored(FILE).await, Ok(false));
-    assert_eq!(repo.is_ignored(FOLDER).await, Ok(false));
     let lines = set(&[&line_of(FILE), &line_of(FOLDER)]);
+    assert_eq!(exclude.missing(lines.clone()), Ok(lines.clone()));
     exclude.change(&lines, &set(&[]), dir.path()).unwrap();
     let with = format!("{own}\n/{FOLDER}\n/{FILE}\n");
     assert_eq!(excluded(&root), with);
-    assert_eq!(repo.is_ignored(FILE).await, Ok(true));
-    assert_eq!(repo.is_ignored(FOLDER).await, Ok(true));
+    assert_eq!(exclude.missing(lines.clone()), Ok(set(&[])));
     write(&root, FILE, "{}");
     write(&root, ".agents/plugins/jira/x", "x");
     assert_eq!(status(), "");
@@ -111,10 +108,6 @@ async fn git_sees_nothing_new() {
     exclude.change(&set(&[]), &lines, dir.path()).unwrap();
     assert_eq!(excluded(&root), format!("{own}\n"));
 
-    // Whoever ignores it.
-    write(&root, ".gitignore", "settings.local.json\n");
-    assert_eq!(repo.is_ignored(FILE).await, Ok(true));
-
     // Without the file, and from a worktree, whose is the same.
     fs::remove_dir_all(root.join(".git/info")).unwrap();
     let linked = dir.path().join("linked");
@@ -124,6 +117,7 @@ async fn git_sees_nothing_new() {
         root: &linked,
     };
     let exclude = there.exclude().await.unwrap();
+    assert_eq!(exclude.missing(set(&["/x"])), Ok(set(&["/x"])));
     exclude
         .change(&set(&["/x"]), &set(&[]), dir.path())
         .unwrap();
@@ -137,12 +131,33 @@ fn a_link_is_not_followed() {
     write(&outside, "exclude", "own\n");
     let git_dir = dir.path().join("r/.git");
     assert!(link(&outside, &git_dir.join("info")));
-    let changed = Exclude(git_dir).change(&set(&["/x"]), &set(&["own"]), dir.path());
+    let exclude = Exclude(git_dir);
+    assert_eq!(exclude.missing(set(&["/x"])), Err(ProjectProblem::Link));
+    let changed = exclude.change(&set(&["/x"]), &set(&["own"]), dir.path());
     assert_eq!(changed, Err(ProjectProblem::Link));
     assert_eq!(
         fs::read_to_string(outside.join("exclude")).unwrap(),
         "own\n"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_submodule_is_the_teams() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, inner) = (dir.path().join("r"), dir.path().join("inner"));
+    new_repo(&root);
+    new_repo(&inner);
+    let allow = "protocol.file.allow=always";
+    let add = ["submodule", "--quiet", "add", s(&inner), ".agents"];
+    sh(&[&["-C", s(&root), "-c", allow][..], &add].concat());
+    let git = git();
+    let repo = Repo {
+        git: &git,
+        root: &root,
+    };
+    let in_it = [".agents/plugins.json", FOLDER];
+    let asked = set(&[&in_it[..], &[FILE]].concat());
+    assert_eq!(repo.tracked(&asked).await, Ok(set(&in_it)));
 }
 
 /// The project can name a program for Git to run.
@@ -160,7 +175,6 @@ async fn runs_nothing_of_the_projects() {
         root: &root,
     };
     repo.tracked(&set(&[FILE])).await.unwrap();
-    repo.is_ignored(FILE).await.unwrap();
     repo.exclude().await.unwrap();
     assert!(!ran.exists());
 }
