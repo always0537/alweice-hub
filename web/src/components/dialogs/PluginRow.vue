@@ -201,6 +201,8 @@ const jobFailure = computed(() => {
   if (error.code === 'CANT_INSTALL' || error.code === 'NO_AGENTS') return null
   if (error.code === 'SAME_NAME' && plugin.install === 'same_name') return null
   if (kind === 'move' && failures.length === 0) return null
+  // Of a project's own: said there. Try again here would turn the Hub's on for all projects.
+  if (failed.project) return null
   // Of what an update or a move left undone the agents say why themselves.
   const told = failures.filter(({ agent }) => {
     if (kind === 'move' && isToldOutside(agent)) return false

@@ -1,32 +1,54 @@
 // The plugins page about one project (PRD-64): choosing it, its switches, what is wrong there, and the
 // plugins only it has.
 import { describe, expect, it } from 'vitest'
-import type { HubAgent, Plugin, PluginProject, PluginState } from '../src/plugins'
+import type {
+  FoundPlugin,
+  HubAgent,
+  MoveBlocked,
+  OutsideMove,
+  Plugin,
+  PluginProject,
+  PluginState,
+} from '../src/plugins'
 import { answer, calls, error, later, settle } from './harness'
 import {
+  accepted,
   agent,
+  agentTab,
   answerHub,
   change,
   changes,
   dialog,
   event,
+  failed,
+  found,
   goTo,
   has,
   type Hub,
   hub,
+  inOutside,
+  inRow,
   installed,
   isOff,
+  job,
   LIST,
   machine,
+  move,
   openPlugins,
   openWith,
+  outside,
+  outsideKey,
+  outsideRow,
+  outsideRows,
   pick,
   plugin,
+  pressOutside,
   row,
   rowNames,
   sent,
   states,
   tabOf,
+  textOf,
   usePlugins,
 } from './plugins-helpers'
 
@@ -491,5 +513,327 @@ describe('what is wrong in a project', () => {
     // The user trusted the folder, which the core found out by itself.
     await change(true, { projects: [project(HUB, { set: { claude: { jira: true } } })] })
     expect(tip().exists()).toBe(false)
+  })
+})
+
+const ofProject = (id: string, key: string) =>
+  `${outsideKey(id)}?project=${encodeURIComponent(key)}`
+const own = (name: string, over: Partial<FoundPlugin> = {}) => found(name, { project: true, ...over })
+const answers = (...plugins: FoundPlugin[]) => ({ status: 200, body: outside(...plugins) })
+
+/** The last tab, on one project, where the first agent has `plugins`. */
+async function startOutside(plugins: FoundPlugin[], over: Partial<Hub> = {}) {
+  const agents = [agent('A1', { name: 'work' }), codex('A2', { name: 'cx' })]
+  answer(ofProject('A1', HUB), answers(...plugins))
+  answer(ofProject('A2', HUB), answers())
+  answer(ofProject('A1', WEB), answers())
+  answer(ofProject('A2', WEB), answers())
+  await openPlugins({ agents, projects: [project(HUB), project(WEB)], ...over })
+  await goTo('outside')
+  await choose(1)
+}
+
+describe("a project's own plugins", () => {
+  const names = () => outsideRows().map((one) => one.attributes('data-name'))
+
+  it('are there with those the agent has everywhere, and say so', async () => {
+    await startOutside([
+      found('mine'),
+      own('here'),
+      own('off', { enabled: false }),
+      own('from-nowhere', { marketplace: null }),
+    ])
+    expect(sent(ofProject('A1', HUB))).toHaveLength(1)
+    expect(sent(ofProject('A2', HUB))).toHaveLength(1)
+    expect(inOutside('mine', 'plugin-facts')).toEqual(['market-M1 · On'])
+    expect(inOutside('here', 'plugin-facts')).toEqual(['market-M1 · On · Only this project'])
+    expect(inOutside('off', 'plugin-facts')).toEqual(['market-M1 · Off · Only this project'])
+    expect(inOutside('from-nowhere', 'plugin-facts')).toEqual([
+      'Unknown marketplace · On · Only this project',
+    ])
+  })
+
+  it('go at once with the project, and a late answer is dropped', async () => {
+    await startOutside([found('mine'), own('here')], { outside: { A1: outside(found('mine')) } })
+    expect(names()).toEqual(['mine', 'here'])
+    const [web, again] = [later(), later()]
+    answer(ofProject('A1', WEB), web.reply)
+    answer(ofProject('A1', HUB), again.reply)
+    await choose(2)
+    expect(names()).toEqual(['mine'])
+    await choose(1)
+    web.give(answers(found('mine'), own('there')))
+    await settle()
+    expect(names()).toEqual(['mine'])
+    again.give(answers(found('mine'), own('here')))
+    await settle()
+    expect(names()).toEqual(['mine', 'here'])
+    await choose(0)
+    expect(names()).toEqual(['mine'])
+  })
+
+  it.each([
+    ['nothing else', []],
+    ['one everywhere', [found('mine')]],
+  ])('are not said to be missing while the agent is asked: %s', async (_, rest) => {
+    await startOutside([...rest, own('here')], { outside: { A1: outside(...rest) } })
+    await choose(0)
+    expect(tabOf('outside').text()).toBe(`Outside (${rest.length})`)
+    const slow = later()
+    answer(ofProject('A1', HUB), slow.reply)
+    await choose(1)
+    expect(names()).toEqual(rest.map(({ name }) => name))
+    expect(has('outside-none')).toBe(false)
+    expect(textOf('outside-asking')).toBe('Asking work for its plugins…')
+    expect([tabOf('outside').text(), agentTab('A1').text()]).toEqual(['Outside', 'work'])
+    slow.give(answers(...rest, own('here')))
+    await settle()
+    expect(has('outside-asking')).toBe(false)
+    expect(tabOf('outside').text()).toBe(`Outside (${rest.length + 1})`)
+    // Of all projects everything is known already.
+    answer(outsideKey('A1'), 'pending')
+    await choose(0)
+    expect(has('outside-asking')).toBe(false)
+  })
+
+  it('do not keep one from being installed for all projects', async () => {
+    await startOutside([own('new')], { plugins: [plugin('new')] })
+    await goTo('not-installed')
+    expect(row('new').find('[data-test=plugin-install]').exists()).toBe(true)
+    expect(inRow('new', 'plugin-own-copy')).toEqual([])
+  })
+
+  it('a setting of the project asks no agent again', async () => {
+    await startOutside([], { plugins: [installed('jira')] })
+    await goTo('installed')
+    calls.length = 0
+    answer(PUT, saved(false))
+    await press('jira', 'claude')
+    await change(true)
+    expect(calls.filter(({ path }) => path.includes('/outside/'))).toEqual([])
+  })
+
+  it.each<[MoveBlocked | string, string]>([
+    ['tracked', "It is set in a file the team shares in Git, so the Hub doesn't change it."],
+    ['agent_folder', "It is a folder of this project (.agents/plugins), so the Hub doesn't change it."],
+    ['own_copy', 'work has its own copy for all projects. Move that one to the Hub first.'],
+    ['link', "This project's settings folder is a link, so the Hub doesn't write to it."],
+    ['project_unreadable', "The Hub can't read this project's settings file."],
+    ['busy', "This project's settings file keeps changing. Try again in a minute."],
+    ['missing', "The project's folder is not there."],
+    ['account_folder', "This folder holds work's own settings for all projects."],
+    ['failed', "The Hub can't write this project's settings file."],
+    ['not_offered', "market-M1 in the Hub doesn't have this plugin."],
+    ['a newer one', "The Hub can't move this plugin."],
+  ])("can't be moved: %s", async (blocked, why) => {
+    await startOutside([own('jira', { blocked: blocked as MoveBlocked })])
+    expect(inOutside('jira', 'plugin-why')).toEqual([why])
+    expect(inOutside('jira', 'plugin-cant-move')).toEqual(["Can't move"])
+  })
+})
+
+describe("moves a project's plugin", () => {
+  const MOVE = 'POST /api/plugins/move'
+  const mine = (over: Partial<FoundPlugin> = {}, how: Partial<OutsideMove> = {}) =>
+    own('jira', { version: '1.12.1', move: move('jira', how), ...over })
+  const text = () => inOutside('jira', 'plugin-move-text')
+  const moving = () =>
+    job({ kind: 'move', plugin: 'jira', marketplace: 'M1', project: HUB, step: 'moving' })
+
+  it.each<[string, boolean, Partial<Hub>, string]>([
+    [
+      'on',
+      true,
+      {},
+      'The Hub installs its own copy, turns it on only in this project, then removes yours.',
+    ],
+    ['off', false, {}, 'The Hub installs its own copy, turned off, then removes yours.'],
+    [
+      'on, and the Hub has it',
+      true,
+      { plugins: [installed('jira')] },
+      'The Hub turns its copy on in this project, then removes yours.',
+    ],
+    [
+      'off, and the Hub has it',
+      false,
+      { plugins: [installed('jira')] },
+      'The Hub removes your copy. Its own stays as it is.',
+    ],
+    [
+      'the Hub has one of another marketplace',
+      true,
+      { plugins: [installed('jira', { marketplace: 'M2' }), plugin('jira')] },
+      'The Hub installs its own copy, turns it on only in this project, then removes yours.',
+    ],
+  ])('says what will be: %s', async (_, enabled, over, explained) => {
+    await startOutside([mine({ enabled }, { others: ['A2'] })], over)
+    await pressOutside('jira', 'plugin-move')
+    expect(inOutside('jira', 'plugin-move-title')).toEqual(['Move "jira" to the Hub?'])
+    expect(inOutside('jira', 'plugin-move-agent')).toEqual([
+      'work: 1.12.1 → 1.13.0',
+      'cx: installs 1.13.0, off',
+    ])
+    expect(inOutside('jira', 'plugin-move-note')).toEqual([])
+    expect(text()).toEqual([explained])
+    answer(MOVE, 'pending')
+    await pressOutside('jira', 'plugin-confirm-move')
+    expect(sent(MOVE).map((call) => JSON.parse(call.body!))).toEqual([
+      { marketplace: 'M1', plugin: 'jira', agents: ['A1'], project: HUB },
+    ])
+  })
+
+  it('says what is special', async () => {
+    await startOutside([mine({}, { savedData: true, unchecked: true })])
+    await pressOutside('jira', 'plugin-move')
+    expect(inOutside('jira', 'plugin-move-note')).toEqual([
+      "Data your copy saved stays on disk, but the Hub's copy starts without it.",
+      "Not checked yet. The Hub downloads and checks it first, and moves nothing if it can't be installed.",
+    ])
+  })
+
+  it('one the agent has everywhere: as without a project', async () => {
+    await startOutside([mine({ project: false }, { others: ['A2'] })])
+    await pressOutside('jira', 'plugin-move')
+    expect(inOutside('jira', 'plugin-move-agent')[1]).toBe('cx: installs 1.13.0, on')
+    expect(text()[0]).toContain('Settings a project has for your copy stop working.')
+    answer(MOVE, 'pending')
+    await pressOutside('jira', 'plugin-confirm-move')
+    expect(sent(MOVE).map((call) => JSON.parse(call.body!))).toEqual([
+      { marketplace: 'M1', plugin: 'jira', agents: ['A1'] },
+    ])
+  })
+
+  it.each([
+    ['a project has', mine(), 1],
+    ['the agent has everywhere', mine({ project: false }), 0],
+  ])('a refusal goes once the Hub changes the agent, for one %s', async (_, one, left) => {
+    await startOutside([one])
+    answer(MOVE, error(507, 'DISK_FULL', 'disk full'))
+    await pressOutside('jira', 'plugin-move')
+    await pressOutside('jira', 'plugin-confirm-move')
+    expect(inOutside('jira', 'plugin-failure')).toEqual(['disk fullTry again'])
+    const settling = job({ kind: 'settle', plugin: 'jira', marketplace: 'M1', agent: 'A1' })
+    await change(false, { jobs: [settling] })
+    expect(inOutside('jira', 'plugin-failure')).toHaveLength(left)
+  })
+
+  it('goes on only in the project it was asked for', async () => {
+    await startOutside([mine()], { plugins: [installed('jira')] })
+    answer(ofProject('A1', WEB), answers(mine()))
+    answer(MOVE, accepted())
+    hub.jobs = [moving()]
+    answerHub()
+    await pressOutside('jira', 'plugin-move')
+    await pressOutside('jira', 'plugin-confirm-move')
+    const button = () => outsideRow('jira').get('[data-test=plugin-move]')
+    expect(button().text()).toBe('Moving…')
+    await choose(2)
+    expect(button().text()).toBe('Move to Hub')
+    expect(isOff(button())).toBe(true)
+  })
+})
+
+describe('a project move that failed', () => {
+  const MOVE = 'POST /api/plugins/move'
+  const mine = own('jira', { version: '1.12.1', move: move('jira') })
+  const theirs = { ...mine, project: false }
+  const why = (id: string, message: string) => ({ agent: id, message })
+  const failure = (...failures: { agent: string; message: string }[]) =>
+    failed('AGENTS_FAILED', 'no', {
+      kind: 'move',
+      plugin: 'jira',
+      marketplace: 'M1',
+      project: HUB,
+      failures,
+    })
+  const inHub = installed('jira', { agents: states('off', 'off') })
+  const said = () => dialog().findAll('[data-test=plugin-failure]')
+  /** Every Try again there is, on every tab: none turns the plugin on. */
+  async function pressEveryRetry() {
+    for (const tab of ['installed', 'not-installed', 'outside'] as const) {
+      await goTo(tab)
+      for (const one of dialog().findAll('[data-test=plugin-try-again], [data-test=plugin-settle]')) {
+        await one.trigger('click')
+        await settle()
+      }
+    }
+    expect(changes().filter(({ body }) => body?.includes('"on":true'))).toEqual([])
+  }
+
+  it('on the same page: said only in its project, where Try again moves it again', async () => {
+    await startOutside([mine], { plugins: [inHub] })
+    answer(ofProject('A1', WEB), answers(mine))
+    answer(MOVE, accepted())
+    hub.jobs = [{ ...failure(), state: 'running', step: 'moving', error: null }]
+    answerHub()
+    await pressOutside('jira', 'plugin-move')
+    await pressOutside('jira', 'plugin-confirm-move')
+    await change(true, { jobs: [failure(why('A1', 'locked'))] })
+    expect(inOutside('jira', 'plugin-failure')).toEqual(["Couldn't move it in work: lockedTry again"])
+    await choose(2)
+    expect(said()).toHaveLength(0)
+    await choose(0)
+    expect(said()).toHaveLength(0)
+    await pressEveryRetry()
+    expect(sent(MOVE)).toHaveLength(1)
+    await choose(1)
+    answer(MOVE, 'pending')
+    await pressEveryRetry()
+    expect(sent(MOVE).map((call) => JSON.parse(call.body!))).toEqual(
+      Array(2).fill({ marketplace: 'M1', plugin: 'jira', agents: ['A1'], project: HUB }),
+    )
+  })
+
+  it.each([
+    ['in the agent', failure(why('A1', 'locked')), "Couldn't move it in work: locked"],
+    ['before any agent', failure(), 'no'],
+  ])('on a page opened later, or asked for on another one: %s', async (_, job, text) => {
+    // The agent has one for all projects too, which that move was not about.
+    await startOutside([mine], { plugins: [inHub], jobs: [job], outside: { A1: outside(theirs) } })
+    answer(ofProject('A1', WEB), answers(mine))
+    expect(inOutside('jira', 'plugin-failure')).toEqual([`${text}Try again`])
+    await choose(2)
+    expect(said()).toHaveLength(0)
+    await choose(0)
+    expect(outsideRows()).toHaveLength(1)
+    expect(said()).toHaveLength(0)
+    await pressEveryRetry()
+    expect(changes()).toEqual([])
+    await choose(1)
+    answer(MOVE, 'pending')
+    await pressEveryRetry()
+    expect(changes().map((call) => JSON.parse(call.body!))).toEqual([
+      { marketplace: 'M1', plugin: 'jira', agents: ['A1'], project: HUB },
+    ])
+  })
+
+  it('in another agent, which only gets it: settles it there, off', async () => {
+    const left = installed('jira', {
+      agents: [
+        { id: 'A1', state: 'off', pending: null },
+        { id: 'A2', state: 'off', pending: { error: 'locked' } },
+      ],
+    })
+    await openPlugins({
+      agents: [agent('A1', { name: 'work' }), codex('A2', { name: 'cx' })],
+      projects: [project(HUB)],
+      plugins: [left],
+      jobs: [failure(why('A2', 'locked'))],
+    })
+    expect(said()).toHaveLength(0)
+    expect(inRow('jira', 'plugin-left-why')).toEqual(['cx: locked'])
+    const SETTLE = 'POST /api/plugins/installed/jira/agents/A2/settle'
+    answer(SETTLE, 'pending')
+    await pressEveryRetry()
+    expect(changes().map(({ method, path }) => `${method} ${path}`)).toEqual([SETTLE])
+  })
+
+  it('a move of an older Hub, which names no project, is one for all of them', async () => {
+    const { project: _, ...job } = failure(why('A1', 'locked'))
+    await startOutside([mine], { jobs: [job], outside: { A1: outside(theirs) } })
+    expect(said()).toHaveLength(0)
+    await choose(0)
+    expect(inOutside('jira', 'plugin-failure')).toEqual(["Couldn't move it in work: lockedTry again"])
   })
 })

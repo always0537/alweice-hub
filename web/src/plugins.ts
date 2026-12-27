@@ -183,6 +183,8 @@ export interface PluginJob {
   marketplace: string | null
   /** The agent's id: only of `turn_on`, `turn_off` and `settle`. */
   agent: string | null
+  /** The key of the project whose own plugin a `move` is about. An older Hub does not say. */
+  project?: string | null
   /** Only of `add_marketplace`. */
   url: string | null
   state: 'waiting' | 'running' | 'failed'
@@ -381,6 +383,8 @@ export interface OutsideRead {
   read: AgentOutside | null
   /** Moves that worked and that `read` does not show yet. */
   moved: PluginJob[]
+  /** `read` is from before the project was chosen: the project's own plugins are not in it. */
+  isPartial?: boolean
 }
 
 export interface PluginsRead {
@@ -555,8 +559,9 @@ export function followPlugins(m: MachineId) {
   function takeProject(project: string | null) {
     state.project = project
     isOutsideOld = true
-    for (const { read } of state.outside.values()) {
-      if (read) read.plugins = read.plugins.filter((found) => !found.project)
+    for (const one of state.outside.values()) {
+      one.isPartial = project !== null
+      if (one.read) one.read.plugins = one.read.plugins.filter((found) => !found.project)
     }
   }
 
@@ -603,6 +608,7 @@ export function followPlugins(m: MachineId) {
         one.read = answer
         one.moved = one.moved.filter((job) => !shownThen.some(({ id }) => id === job.id))
         one.isAsking = false
+        one.isPartial = false
       })
     asks.set(agent, ask)
     return ask

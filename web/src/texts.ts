@@ -224,6 +224,21 @@ export const texts = {
   /** An agent that has no copy yet and gets the Hub's too. */
   alsoInstalls: (agent: string, version: string | null) =>
     `${agent}: installs ${version ?? 'it'}, on`,
+  // One that is there only for the project the page is about.
+  onlyThisProject: 'Only this project',
+  alsoInstallsOff: (agent: string, version: string | null) =>
+    `${agent}: installs ${version ?? 'it'}, off`,
+  /** `isInHub`: the Hub has the plugin already. `isOn`: the copy to move is on. */
+  moveProjectPlugin: (isInHub: boolean, isOn: boolean) => {
+    if (isInHub) {
+      return isOn
+        ? 'The Hub turns its copy on in this project, then removes yours.'
+        : 'The Hub removes your copy. Its own stays as it is.'
+    }
+    return isOn
+      ? 'The Hub installs its own copy, turns it on only in this project, then removes yours.'
+      : 'The Hub installs its own copy, turned off, then removes yours.'
+  },
   /** Where the machine's Hub knows about projects (PRD-54). */
   pluginsPerProject: 'A project can have its own setting: type /plugins in a conversation.',
   // One project on the plugins page (PRD-64). `kind`: a kind of agent.
@@ -312,6 +327,18 @@ export const texts = {
       `${agent} doesn't say where it came from, and no marketplace in the Hub has it.`,
     otherHub: 'Installed by another Alweice Hub.',
     leftover: (agent: string) => `This is an old copy from this Hub. Remove it in ${agent}.`,
+    // Of one that is there only for a project.
+    tracked: "It is set in a file the team shares in Git, so the Hub doesn't change it.",
+    agentFolder: "It is a folder of this project (.agents/plugins), so the Hub doesn't change it.",
+    ownCopy: (agent: string) =>
+      `${agent} has its own copy for all projects. Move that one to the Hub first.`,
+    link: "This project's settings folder is a link, so the Hub doesn't write to it.",
+    projectUnreadable: "The Hub can't read this project's settings file.",
+    busy: "This project's settings file keeps changing. Try again in a minute.",
+    missing: "The project's folder is not there.",
+    accountFolder: (agent: string) =>
+      `This folder holds ${agent}'s own settings for all projects.`,
+    failed: "The Hub can't write this project's settings file.",
     /** A newer Hub's reason. */
     other: "The Hub can't move this plugin.",
   },

@@ -28,7 +28,7 @@ const emit = defineEmits<{ lostFocus: [] }>()
 const rows = computed(() => {
   const seen = new Map<string, number>()
   return view.found.map((found) => {
-    const name = `${view.agent.id}\n${found.name}\n${found.marketplace}`
+    const name = `${view.agent.id}\n${found.name}\n${found.marketplace}\n${found.project}`
     const nth = seen.get(name) ?? 0
     seen.set(name, nth + 1)
     return { key: `${name}\n${nth}`, found }
@@ -79,7 +79,7 @@ onUpdated(async () => {
         </Btn>
       </div>
       <p
-        v-if="!view.outside?.read || (error !== null && view.outside.isAsking)"
+        v-if="!view.outside?.read || view.outside.isPartial || (error !== null && view.outside.isAsking)"
         class="text-[13px] break-words text-muted"
         role="status"
         data-test="outside-asking"

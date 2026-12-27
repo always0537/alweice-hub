@@ -238,7 +238,9 @@ const labels = computed<Record<Tab, string>>(() => {
       ? null
       : panels.value.find((panel) => panel.side === side)!.plugins.length
   // An agent that cannot be asked is not waited for.
-  const isAllRead = outsides.value.every(({ agent, outside }) => !agent.available || outside?.read)
+  const isAllRead = outsides.value.every(
+    ({ agent, outside }) => !agent.available || (outside?.read && !outside.isPartial),
+  )
   const found = outsides.value.reduce((sum, one) => sum + one.found.length, 0)
   return {
     installed: texts.installedPlugins(count('installed')),
