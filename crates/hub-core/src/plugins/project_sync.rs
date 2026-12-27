@@ -205,6 +205,29 @@ struct Subject {
     shared: Vec<String>,
 }
 
+/// What would come of turning the Hub's plugins on in a project.
+#[derive(Default)]
+pub(super) struct Tried {
+    /// Of the files asked about, those Git tracks.
+    pub tracked: BTreeSet<String>,
+    /// Why its files could not say so, by plugin.
+    pub problems: BTreeMap<String, ProjectProblem>,
+}
+
+/// What is set in a project, and what the table says the Hub left there.
+struct Known {
+    switches: Switches,
+    row: Option<Row>,
+    /// Whether another project is the same folder, and writes to it.
+    is_others: bool,
+}
+
+/// Why nothing is written for a project whose folder is another one's.
+fn is_written_by_another() -> ProjectProblem {
+    let why = "another project in the list is the same folder, and what is set there counts";
+    ProjectProblem::failed(why)
+}
+
 /// What a look at a project found.
 struct Look {
     switches: Switches,
@@ -234,11 +257,11 @@ impl Subject {
         })
     }
 
-    /// What is to be on and off there, and what that takes. Called with the shelf held.
-    fn look(&self) -> Result<Look, String> {
+    /// Called with the shelf held.
+    fn known(&self) -> Result<Known, String> {
         let installed = package::installed(&self.inner.store());
         let (kind, key) = (self.kind.kind(), self.place.key());
-        let read = self.inner.settings.db.call_blocking(|c| {
+        self.inner.settings.db.call_blocking(|c| {
             let tx = c.transaction()?;
             let set = projects::of_kind(&tx, kind)?
                 .remove(key)
@@ -253,18 +276,33 @@ impl Subject {
                 }
             }
             let writer = writer(&tx, kind, &self.shared)?;
-            let is_others = writer.is_some_and(|writer| writer != key);
-            Ok((switches, find(&tx, kind, key)?, is_others))
-        });
-        let (switches, row, is_others) = read?;
+            Ok(Known {
+                switches,
+                row: find(&tx, kind, key)?,
+                is_others: writer.is_some_and(|writer| writer != key),
+            })
+        })
+    }
+
+    /// What it takes for the files to say `switches`.
+    fn plan(&self, switches: &Switches, before: &Written) -> Result<Plan, ProjectProblem> {
+        self.place.check()?;
+        self.at(&BTreeSet::new(), |at| {
+            self.driver.get().plan_project(at, switches, before)
+        })
+    }
+
+    /// What is to be on and off there, and what that takes. Called with the shelf held.
+    fn look(&self) -> Result<Look, String> {
+        let Known {
+            switches,
+            row,
+            is_others,
+        } = self.known()?;
         let is_known = row.as_ref().is_none_or(|row| row.root == self.place.root());
         let before = row.map(|row| row.written).unwrap_or_default();
         let driver = self.driver.get();
-        let plan = self.place.check().and_then(|()| {
-            self.at(&BTreeSet::new(), |at| {
-                driver.plan_project(at, &switches, &before)
-            })
-        });
+        let plan = self.plan(&switches, &before);
         let is_untrusted = !switches.is_empty()
             && self.at(&BTreeSet::new(), |at| {
                 let mut accounts = at.accounts.iter();
@@ -278,6 +316,49 @@ impl Subject {
             is_untrusted,
             is_others,
         })
+    }
+
+    /// The paths that would change if each of `plugins`, by itself, were on there too, or why it
+    /// cannot be. Called with the shelf held.
+    fn try_on(
+        &self,
+        plugins: BTreeSet<String>,
+    ) -> Result<BTreeMap<String, Result<BTreeSet<String>, ProjectProblem>>, String> {
+        let Known {
+            switches,
+            row,
+            is_others,
+        } = self.known()?;
+        if is_others {
+            let all = plugins.into_iter();
+            return Ok(all
+                .map(|name| (name, Err(is_written_by_another())))
+                .collect());
+        }
+        let before = row.map(|row| row.written).unwrap_or_default();
+        let accounts = AccountFolders::of(&self.env, &self.records);
+        let tried = plugins.into_iter().map(|name| {
+            let mut switches = switches.clone();
+            switches.insert(name.clone(), true);
+            let paths = self.plan(&switches, &before).and_then(|plan| {
+                self.place.check_paths(&plan.paths, &accounts)?;
+                plan.problem.map_or(Ok(plan.paths), Err)
+            });
+            (name, paths)
+        });
+        Ok(tried.collect())
+    }
+
+    /// `None` for a folder outside Git.
+    fn repo(&self) -> Result<Option<Repo<'_>>, ProjectProblem> {
+        if !self.place.is_repo() {
+            return Ok(None);
+        }
+        let git = self.inner.settings.git.as_deref();
+        Ok(Some(Repo {
+            git: git.ok_or_else(|| ProjectProblem::failed(GIT_NOT_FOUND))?,
+            root: self.place.root(),
+        }))
     }
 
     async fn save(&self, written: Written) -> Result<(), String> {
@@ -300,9 +381,7 @@ impl Subject {
         });
         let look = look.await??;
         if look.is_others {
-            let why =
-                "another project in the list is the same folder, and what is set there counts";
-            let problem = (!look.switches.is_empty()).then(|| ProjectProblem::failed(why));
+            let problem = (!look.switches.is_empty()).then(is_written_by_another);
             return Ok((problem, false));
         }
         // Nothing is set, and nothing of the Hub's is known to be there: whatever is odd about the
@@ -378,13 +457,8 @@ impl Subject {
         turn: &Arc<OwnedMutexGuard<()>>,
         plan: &Plan,
     ) -> Result<Git, ProjectProblem> {
-        if !self.place.is_repo() {
+        let Some(repo) = self.repo()? else {
             return Ok(Git::default());
-        }
-        let git = self.inner.settings.git.as_deref();
-        let repo = Repo {
-            git: git.ok_or_else(|| ProjectProblem::failed(GIT_NOT_FOUND))?,
-            root: self.place.root(),
         };
         let failed = |why: String| ProjectProblem::failed(&why);
         let exclude = repo.exclude().await.map_err(failed)?;
@@ -601,17 +675,86 @@ impl ProjectPlugins {
         Ok((codes, is_new))
     }
 
+    /// See [`Subject::shared`].
+    async fn shared_with(&self, key: &str) -> Result<Vec<String>, String> {
+        let listed = self.folders.projects();
+        let mut shared = blocking(move || shared(&listed)).await?;
+        Ok(shared.remove(key).unwrap_or_default())
+    }
+
+    /// Whether the files in `place` could say of each of `plugins` that it is on for the agents of
+    /// `kind`, and which of `files` there Git tracks. Changes nothing, and asks git once.
+    pub(super) async fn try_on(
+        &self,
+        kind: &str,
+        place: &Place,
+        mut files: BTreeSet<String>,
+        plugins: BTreeSet<String>,
+    ) -> Result<Tried, String> {
+        let inner = &self.inner;
+        let (Some(env), Some(kind)) = (&inner.settings.agent_env, adapters::find(kind)) else {
+            return Ok(Tried::default());
+        };
+        let subject = Subject {
+            inner: inner.clone(),
+            env: env.clone(),
+            kind,
+            driver: inner.driver(kind),
+            records: self.records().await?,
+            place: place.clone(),
+            shared: self.shared_with(place.key()).await?,
+        };
+        let shelf = inner.read_shelf().await;
+        let looker = subject.clone();
+        let looked = blocking(move || {
+            let _shelf = shelf;
+            Ok::<_, String>((looker.place.check().is_ok(), looker.try_on(plugins)?))
+        });
+        let (is_there, plans) = looked.await??;
+
+        files.extend(plans.values().flatten().flatten().cloned());
+        let tracked = match subject.repo() {
+            Ok(Some(repo)) if is_there => repo.tracked(&files).await,
+            Ok(_) => Ok(BTreeSet::new()),
+            Err(ProjectProblem::Failed(why)) => Err(why),
+            Err(problem) => Err(problem.code().to_string()),
+        };
+        let problem_of = |paths: Result<BTreeSet<String>, ProjectProblem>| match (paths, &tracked) {
+            (Err(problem), _) => Some(problem),
+            // Nobody can tell which are the team's.
+            (Ok(_), Err(why)) => Some(ProjectProblem::failed(why)),
+            (Ok(paths), Ok(tracked)) if !paths.is_disjoint(tracked) => {
+                Some(ProjectProblem::Tracked)
+            }
+            (Ok(_), Ok(_)) => None,
+        };
+        let problems = plans.into_iter();
+        let problems = problems.filter_map(|(name, paths)| Some((name, problem_of(paths)?)));
+        let problems: BTreeMap<String, ProjectProblem> = problems.collect();
+        let mut failed = problems.values().filter_map(|problem| match problem {
+            ProjectProblem::Failed(why) => Some(why),
+            _ => None,
+        });
+        // They nearly always have the same reason.
+        if let Some(why) = failed.next() {
+            let line = format!("plugins: a project's files can't be written: {why}");
+            inner.settings.log.error(&line);
+        }
+        Ok(Tried {
+            tracked: tracked.unwrap_or_default(),
+            problems,
+        })
+    }
+
     /// [`ProjectPlugins::bring`] for the project with the key `key`, when it has sessions here.
     pub(super) async fn write_files(&self, kind: &str, key: &str) -> Result<Codes, String> {
         let env = self.inner.settings.agent_env.as_ref();
-        let listed = self.folders.projects();
-        let place = Place::listed(&listed, key);
+        let place = Place::listed(&self.folders.projects(), key);
         let (Some(env), Some(place), Some(kind)) = (env, place, adapters::find(kind)) else {
             return Ok(Codes::new());
         };
         let records = self.records().await?;
-        let shared = blocking(move || shared(&listed)).await?;
-        let shared = shared.get(key).cloned().unwrap_or_default();
+        let shared = self.shared_with(key).await?;
         let (codes, _) = self.bring(env, kind, &records, place, shared).await?;
         Ok(codes)
     }

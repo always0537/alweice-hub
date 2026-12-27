@@ -13,7 +13,7 @@ use std::future::Future;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use hub_agent::plugins::PluginDriver;
@@ -31,6 +31,8 @@ use super::backups::Backups;
 use super::folder::same_name;
 use super::list::{Inspected, PackedIds};
 use super::pending::Pending;
+use super::project_place::Place;
+use super::projects::ProjectPlugins;
 use super::switch_folders::SwitchFolders;
 use super::{
     checks, fill, installed, marketplaces, moves, package, pending, project_sync, removals, updates,
@@ -39,6 +41,7 @@ use crate::clock::Clock;
 use crate::error::ApiError;
 use crate::files::manage::place::children;
 use crate::files::trash::remove_item;
+use crate::folders::Folders;
 use crate::log::Log;
 use crate::server::Db;
 use crate::store;
@@ -549,6 +552,8 @@ pub(super) struct Inner {
     /// is read: Windows cannot move a folder someone reads in.
     shelf: Arc<RwLock<()>>,
     pub project_sync: project_sync::Syncing,
+    /// Which projects there are; set right after the start, before any request.
+    pub folders: OnceLock<Arc<Folders>>,
     /// See [`Inner::turn_of`].
     turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -569,6 +574,7 @@ impl Plugins {
             busy: Arc::default(),
             shelf: Arc::default(),
             project_sync: project_sync::Syncing::default(),
+            folders: OnceLock::new(),
             turns: Mutex::default(),
         }));
         let inner = plugins.0.clone();
@@ -765,6 +771,20 @@ impl Inner {
             root: self.root().join("projects"),
             store: self.store(),
         }
+    }
+
+    /// `None` before the core serves.
+    pub fn project_plugins(self: &Arc<Self>) -> Option<ProjectPlugins> {
+        let folders = self.folders.get()?.clone();
+        Some(ProjectPlugins {
+            inner: self.clone(),
+            folders,
+        })
+    }
+
+    /// The project with the key `key`; `None` when it has no session here.
+    pub fn place(&self, key: &str) -> Option<Place> {
+        Place::listed(&self.folders.get()?.projects(), key)
     }
 
     /// The users' own plugins that the Hub's are taking the place of.

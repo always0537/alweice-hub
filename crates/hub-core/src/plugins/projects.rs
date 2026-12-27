@@ -37,7 +37,9 @@ pub(crate) enum NotSet {
 }
 
 impl ProjectPlugins {
+    /// Lets `plugins` know the projects too.
     pub fn new(plugins: &Plugins, folders: Arc<Folders>) -> ProjectPlugins {
+        let _ = plugins.0.folders.set(folders.clone());
         ProjectPlugins {
             inner: plugins.0.clone(),
             folders,

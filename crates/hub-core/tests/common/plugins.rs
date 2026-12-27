@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hub_agent::plugins::{
-    Found, Hub, Marker, NotWritten, Plan, PluginDriver, PluginError, ProjectAt, ProjectProblem,
-    Stamp, Written,
+    Found, Hub, Marker, NotWritten, Plan, PluginDriver, PluginError, ProjectAt, ProjectCopy,
+    ProjectProblem, Stamp, Written,
 };
 use hub_agent::quota::BoxFuture;
 use hub_agent::session::AgentCtx;
@@ -19,6 +19,7 @@ use hub_core::plugins::inspect::inspect;
 use hub_core::plugins::market::{Entry, Source};
 use hub_core::plugins::package;
 use hub_core::server::PluginDrivers;
+use hub_platform::dir_key;
 use hub_platform::testing::write_fake_cli;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
@@ -267,6 +268,8 @@ pub struct FakePlugins(Arc<Mutex<Fakes>>);
 struct Fakes {
     /// By kind.
     plugins: HashMap<String, Vec<Found>>,
+    /// What only one project has, by kind and the key of the project's folder.
+    in_projects: HashMap<(String, String), Vec<ProjectCopy>>,
     calls: Vec<String>,
     /// By call, as `calls` has it but for the name of a plugin: `claude list`; how often is
     /// `None` for always.
@@ -370,6 +373,23 @@ impl FakePlugins {
             let plugins = f.plugins.get_mut(kind).unwrap();
             plugins.retain(|p| p.name != name || !p.ours);
         });
+    }
+
+    /// Installs a plugin in `kind` for the project at `root` only.
+    pub fn put_in_project(&self, kind: &str, root: &Path, copy: ProjectCopy) {
+        let place = (kind.to_string(), dir_key(root));
+        self.with(|f| f.in_projects.entry(place).or_default().push(copy));
+    }
+
+    /// Removes what [`FakePlugins::put_in_project`] put there.
+    pub fn clear_project(&self, kind: &str, root: &Path) {
+        let place = (kind.to_string(), dir_key(root));
+        self.with(|f| f.in_projects.remove(&place));
+    }
+
+    pub fn in_project(&self, kind: &str, root: &Path) -> Vec<ProjectCopy> {
+        let place = (kind.to_string(), dir_key(root));
+        self.with(|f| f.in_projects.get(&place).cloned().unwrap_or_default())
     }
 
     /// Whether the Hub's plugin `name` is on in `kind`; `None` when it is not there.
@@ -747,6 +767,40 @@ impl PluginDriver for FakeDriver {
         })
     }
 
+    fn list_project<'a>(
+        &'a self,
+        _ctx: AgentCtx<'a>,
+        _hub: Hub<'a>,
+        root: &'a Path,
+    ) -> BoxFuture<'a, Result<Vec<ProjectCopy>, PluginError>> {
+        Box::pin(async {
+            self.call("list_project", "").await?;
+            Ok(self.fakes.in_project(&self.kind, root))
+        })
+    }
+
+    fn remove_project_copy<'a>(
+        &'a self,
+        _ctx: AgentCtx<'a>,
+        _hub: Hub<'a>,
+        root: &'a Path,
+        name: &'a str,
+        marketplace: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async move {
+            let what = format!("{name} {marketplace}");
+            self.call("remove_project", &what).await?;
+            let place = (self.kind.clone(), dir_key(root));
+            self.fakes.with(|f| {
+                let copies = f.in_projects.entry(place).or_default();
+                copies.retain(|ProjectCopy { found, .. }| {
+                    found.name != name || found.marketplace.as_deref() != Some(marketplace)
+                });
+            });
+            self.pass("remove_project done").await
+        })
+    }
+
     /// `compare` when it is not to be kept.
     fn back_up<'a>(
         &'a self,
@@ -885,6 +939,13 @@ impl PluginDriver for FakeDriver {
         switches: &BTreeMap<String, bool>,
         before: &Written,
     ) -> Result<Plan, ProjectProblem> {
+        if let Err(e) = self.outcome(&format!("{} plan_project", self.kind)) {
+            return Err(match e.message.as_str() {
+                "busy" => ProjectProblem::Busy,
+                "link" => ProjectProblem::Link,
+                why => ProjectProblem::failed(why),
+            });
+        }
         self.real().plan_project(at, switches, before)
     }
 
@@ -1167,4 +1228,53 @@ pub fn core_with_agents_and(
     };
     let ids = kinds.iter().zip('A'..).map(add).collect();
     (c, cookie, fake, ids)
+}
+
+/// A plugin's files, but for its skill.
+pub type More = &'static [(&'static str, &'static str)];
+
+/// Its extras, or whatever else stops each from being installed.
+pub const CANNOT: [(&str, More, &str); 7] = [
+    (
+        "with-agents",
+        &[("skills/a/SKILL.md", SKILL), ("agents/x.md", "x")],
+        "extras",
+    ),
+    (
+        "needs-settings",
+        &[("skills/a/SKILL.md", SKILL)],
+        "settings",
+    ),
+    (
+        "needs-others",
+        &[("skills/a/SKILL.md", SKILL)],
+        "dependencies",
+    ),
+    ("empty", &[("README.md", "x")], "empty"),
+    ("npm", &[], "source"),
+    ("missing", &[], "unreadable"),
+    ("taken", &[("skills/a/SKILL.md", SKILL)], "same_name"),
+];
+
+/// Adds the marketplace `more`, which offers everything in [`CANNOT`].
+pub fn offer_what_cannot(c: &TestCore, cookie: &str) {
+    let plugins = CANNOT.map(|(name, ..)| match name {
+        "needs-settings" => json!({ "name": name, "source": format!("./{name}"),
+                                    "userConfig": { "token": {} } }),
+        "needs-others" => json!({ "name": name, "source": format!("./{name}"),
+                                  "dependencies": ["other"] }),
+        "npm" => json!({ "name": name, "source": { "source": "npm", "package": "x" } }),
+        _ => json!({ "name": name, "source": format!("./{name}") }),
+    });
+    let files = CANNOT.iter().flat_map(|(name, files, _)| {
+        files
+            .iter()
+            .map(move |(path, text)| (format!("{name}/{path}"), *text))
+    });
+    let files: Vec<(String, &str)> = files.collect();
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), *t)).collect();
+    let offered = json!({ "name": "more", "plugins": plugins });
+    add(c, cookie, &Repo::market(c, "more", &offered, &files).url());
+    let skill = [("skills/a/SKILL.md", SKILL)];
+    install(c, "01ANOTHER", "taken", &skill);
 }

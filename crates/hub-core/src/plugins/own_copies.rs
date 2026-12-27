@@ -115,6 +115,21 @@ pub(super) struct OwnView {
     pub stays: Option<String>,
 }
 
+impl OwnView {
+    /// Of `found`, which `agent` has for one project only and which can be moved.
+    pub fn in_project(agent: &Asked, found: &Found) -> OwnView {
+        OwnView {
+            id: agent.view.id.clone(),
+            blocked: None,
+            from: found.marketplace.clone(),
+            unknown_source: false,
+            saved_data: false,
+            also_hub: agent.plugin(&found.name, true).is_some(),
+            stays: None,
+        }
+    }
+}
+
 /// Every agent with a copy of `target` that is the user's own; [`look_for_saved_data`] is still
 /// to be called.
 pub(super) fn own_views(agents: &[Asked], target: &Target) -> Vec<OwnView> {
