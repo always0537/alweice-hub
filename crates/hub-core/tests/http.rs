@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::time::{Duration, Instant};
+
 use common::{JSON, TestCore, raw};
 
 const INDEX: &str = "<!doctype html><div id=\"app\"></div>";
@@ -139,6 +141,23 @@ fn content_length_over_64_kib_is_413() {
         "POST /api/anything HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 10000000\r\nConnection: close\r\n\r\n"
     );
     assert_eq!(raw(port, head.as_bytes()).status, 413);
+}
+
+#[test]
+fn a_refused_body_is_waited_for() {
+    let c = core();
+    let head = format!(
+        "POST /api/anything HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: 10000000\r\nConnection: close\r\n\r\n",
+        c.port
+    );
+    let start = Instant::now();
+    assert_eq!(raw(c.port, head.as_bytes()).status, 413);
+    // `raw` reads until the core closes: at once, it would reset a body still on its way.
+    assert!(
+        start.elapsed() > Duration::from_millis(900),
+        "{:?}",
+        start.elapsed()
+    );
 }
 
 #[test]
