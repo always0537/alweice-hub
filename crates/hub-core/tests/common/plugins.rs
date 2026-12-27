@@ -9,7 +9,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hub_agent::plugins::{Found, Hub, Marker, PluginDriver, PluginError};
+use hub_agent::plugins::{Found, Hub, Marker, PluginDriver, PluginError, Stamp};
 use hub_agent::quota::BoxFuture;
 use hub_agent::session::AgentCtx;
 use hub_core::plugins::inspect::inspect;
@@ -291,6 +291,8 @@ struct Fakes {
     with_data: HashSet<(String, String, String)>,
     /// The `final_dir` of every `convert`.
     converted: Vec<PathBuf>,
+    /// By kind; those that are not here have none.
+    stamps: HashMap<String, Stamp>,
     /// By kind, what a project's own files turn off.
     excluded: HashMap<String, Vec<String>>,
 }
@@ -476,6 +478,11 @@ impl FakePlugins {
         self.with(|f| f.converted.clone())
     }
 
+    /// The stamp of `kind` from now on.
+    pub fn set_stamp(&self, kind: &str, stamp: Stamp) {
+        self.with(|f| f.stamps.insert(kind.into(), stamp));
+    }
+
     /// Every project's own files turn off `names` in `kind`.
     pub fn exclude(&self, kind: &str, names: &[&str]) {
         let names = names.iter().map(|name| name.to_string()).collect();
@@ -607,6 +614,10 @@ impl PluginDriver for FakeDriver {
             self.call("list", "").await?;
             Ok(self.change(|plugins| plugins.clone()))
         })
+    }
+
+    fn stamp(&self, _ctx: AgentCtx<'_>) -> Option<Stamp> {
+        self.fakes.with(|f| f.stamps.get(&self.kind).cloned())
     }
 
     fn turn_on<'a>(

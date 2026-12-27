@@ -27,6 +27,7 @@ use super::package::{self, Installed};
 use super::pending;
 use super::projects;
 use super::service::{AgentFailure, Failure, Inner, Plugins, Refused, Run, Task};
+use super::settings;
 use super::settle::{OTHER_HUB, Since, ask_one, delete_backup, has_backup, since_backup};
 use crate::error::ApiError;
 use crate::ids::new_hex_id;
@@ -207,8 +208,9 @@ pub(super) async fn install(run: &Run, marketplace: &str, plugin: &str) -> Resul
     // Packing has just written the store's index, which the agents read.
     let mut failures = Vec::new();
     for agent in &takers {
-        if let Err(message) = change(inner, agent, &name, Change::Install).await {
-            failures.push(failure(agent, message));
+        match change(inner, agent, &name, Change::Install).await {
+            Ok(()) => keep_setting(inner, &agent.view.id, &name, true).await?,
+            Err(message) => failures.push(failure(agent, message)),
         }
     }
     Failure::in_agents(failures)
@@ -329,13 +331,37 @@ pub(super) async fn switch(
     }
     let to = if on { Change::On } else { Change::Off };
     let Err(why) = change(inner, &agent, plugin, to).await else {
-        return Ok(());
+        return keep_setting(inner, &agent.view.id, plugin, on).await;
     };
     let why = match is_outside(inner, &agent.view.id, &there).await {
         true => ApiError::plugin_outside().message,
         false => why,
     };
     Failure::in_agents(vec![failure(&agent, why)])
+}
+
+/// After the agent with the id `agent` was changed to it, and never before: a job that fails leaves
+/// what was set.
+async fn keep_setting(inner: &Inner, agent: &str, plugin: &str, on: bool) -> Result<(), Failure> {
+    let (agent, plugin) = (agent.to_string(), plugin.to_string());
+    let db = &inner.settings.db;
+    let kept = db
+        .call(move |c| settings::set(c, &agent, &plugin, on))
+        .await;
+    kept.map_err(|e| inner.internal(e))
+}
+
+/// After `plugin` was removed from the agent with the id `agent`, but is in the store still: nothing
+/// is to turn it on there again.
+async fn keep_removed(inner: &Inner, agent: &str, plugin: &str) -> Result<(), Failure> {
+    let (agent, plugin) = (agent.to_string(), plugin.to_string());
+    let kept = inner.settings.db.call(move |c| {
+        let tx = c.transaction()?;
+        settings::set(&tx, &agent, &plugin, false)?;
+        pending::turn_off_new(&tx, &agent, &plugin)?;
+        tx.commit()
+    });
+    kept.await.map_err(|e| inner.internal(e))
 }
 
 /// Whether the agent with the id `agent` has someone else's plugin in the place of `there`.
@@ -360,7 +386,8 @@ pub(super) async fn rebuild_index(inner: &Inner) -> Result<(), Failure> {
 }
 
 /// The job that removes the installed plugin `plugin`. It leaves the store last, once no agent
-/// has it: some read it there. After a failure the user can try again.
+/// has it: some read it there. After a failure the user can try again; until then it is off in the
+/// agents it was removed from, as it would be put back there.
 pub(super) async fn remove(run: &Run, marketplace: &str, plugin: &str) -> Result<(), Failure> {
     let inner = &run.inner;
     if installed_from(inner, marketplace, plugin).await?.is_none() {
@@ -382,8 +409,10 @@ pub(super) async fn remove(run: &Run, marketplace: &str, plugin: &str) -> Result
         let id = &agent.view.id;
         let is_moving = left.iter().any(|row| row.agent == *id);
         left.retain(|row| row.agent != *id);
-        if let Err(message) = remove_from(inner, &agent, plugin, is_moving).await {
-            failures.push(failure(&agent, message));
+        match remove_from(inner, &agent, plugin, is_moving).await {
+            // At once: the job can also end by its time limit, or with the core.
+            Ok(()) => keep_removed(inner, id, plugin).await?,
+            Err(message) => failures.push(failure(&agent, message)),
         }
     }
     // Those whose folder is gone: a backup can be the only copy there is.
@@ -479,10 +508,11 @@ pub(super) fn take_out(inner: &Inner, plugin: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Forgets what is set for the projects, and what the agents were still to become.
+/// Forgets what is set for the agents and the projects, and what the agents were still to become.
 fn forget(c: &mut Connection, plugin: &str) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
     projects::forget(&tx, plugin)?;
+    settings::forget(&tx, plugin)?;
     pending::forget(&tx, plugin)?;
     tx.commit()
 }

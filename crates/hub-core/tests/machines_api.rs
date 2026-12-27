@@ -887,7 +887,8 @@ fn a_connected_machine_lists_the_features_of_its_core() {
             "send-pictures",
             "plugins",
             "project-plugins",
-            "plugin-updates"
+            "plugin-updates",
+            "plugin-settings"
         ])
     );
 }

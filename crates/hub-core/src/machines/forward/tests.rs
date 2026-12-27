@@ -132,6 +132,8 @@ fn plugin_paths() {
     for (rest, raw) in [
         ("plugins", "plugins"),
         ("plugins/jobs", "plugins/jobs"),
+        ("plugins/hub", "plugins/hub"),
+        ("plugins/outside/x", "plugins/outside/x"),
         ("plugins/marketplaces", "plugins/marketplaces"),
         (
             "plugins/marketplaces/x/refresh",

@@ -24,6 +24,8 @@ use crate::server::AppState;
 use crate::sessions::SessionError;
 
 pub(crate) const LIST_PATH: &str = "/api/plugins";
+pub(crate) const HUB_PATH: &str = "/api/plugins/hub";
+pub(crate) const OUTSIDE_PATH: &str = "/api/plugins/outside/{agent}";
 pub(crate) const JOBS_PATH: &str = "/api/plugins/jobs";
 pub(crate) const CHECK_PATH: &str = "/api/plugins/check";
 pub(crate) const MARKETPLACES_PATH: &str = "/api/plugins/marketplaces";
@@ -41,6 +43,8 @@ pub(crate) const SESSION_ONE_PATH: &str = "/api/plugins/sessions/{id}/{name}";
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(LIST_PATH, get(list))
+        .route(HUB_PATH, get(hub_list))
+        .route(OUTSIDE_PATH, get(outside))
         .route(JOBS_PATH, get(jobs))
         .route(CHECK_PATH, post(check))
         .route(MARKETPLACES_PATH, post(add_marketplace))
@@ -96,6 +100,40 @@ async fn list(
     match state.plugins.list().await {
         Ok(list) => Json(list).into_response(),
         Err(e) => state.internal("list plugins", e).into_response(),
+    }
+}
+
+/// `GET /api/plugins/hub`: see [`super::hub_list`]. Asks no agent.
+async fn hub_list(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = allow_browser(auth.as_deref(), &headers) {
+        return e.into_response();
+    }
+    match state.plugins.hub_list().await {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => state.internal("list the Hub's plugins", e).into_response(),
+    }
+}
+
+/// `GET /api/plugins/outside/{agent}`: see [`super::outside`]. Runs the CLI of that agent.
+async fn outside(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    Path(agent): Path<String>,
+) -> Response {
+    if let Err(e) = allow_browser(auth.as_deref(), &headers) {
+        return e.into_response();
+    }
+    match state.plugins.outside(&agent).await {
+        Ok(Some(outside)) => Json(outside).into_response(),
+        Ok(None) => ApiError::not_found().into_response(),
+        Err(e) => state
+            .internal("list an agent's own plugins", e)
+            .into_response(),
     }
 }
 

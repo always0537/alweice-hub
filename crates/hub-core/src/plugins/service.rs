@@ -49,6 +49,9 @@ pub(crate) const SETTLE_LIMIT: Duration = Duration::from_secs(4 * 60);
 
 pub(super) const TOO_LONG: &str = "This took too long.";
 
+/// How often the agents are looked at for what is not as it is set.
+pub(crate) const SYNC: Duration = Duration::from_secs(60);
+
 /// How long a failed job is kept.
 pub(crate) const KEEP: Duration = Duration::from_secs(10 * 60);
 
@@ -103,6 +106,8 @@ pub(crate) struct Settings {
     pub limit: Duration,
     /// [`SETTLE_LIMIT`] but in tests.
     pub settle_limit: Duration,
+    /// [`SYNC`] but in tests.
+    pub sync: Duration,
     /// [`KEEP`] but in tests.
     pub keep: Duration,
     pub publish: Publish,
@@ -232,7 +237,7 @@ pub(super) enum Task {
     },
     /// Does what was left undone when the core stopped.
     GoOn,
-    /// Installs the plugins that agents lack, turned off; with how that failed so far.
+    /// Brings the agents to what is set for them; with how that failed so far.
     Fill(Vec<AgentFailure>),
     /// Turns an installed plugin on or off in one agent.
     Switch {
@@ -556,6 +561,7 @@ impl Plugins {
             }
         }
         plugins.fill();
+        fill::keep_looking(&plugins.0, plugins.0.settings.sync);
         Ok(plugins)
     }
 
@@ -900,12 +906,13 @@ impl Drop for Turn {
             let Some(at) = held.jobs.iter().position(|job| job.id == self.id) else {
                 return;
             };
+            held.fill.job_ended();
             let log = &self.inner.settings.log;
             let what = format!("plugin job {} {}", self.id, held.jobs[at].task.kind());
             if matches!(held.jobs[at].task, Task::Fill(_))
                 && std::mem::take(&mut held.fill.after_job)
             {
-                fill::start(&self.inner, &mut held);
+                fill::start(&self.inner, &mut held, fill::Look::All);
             }
             match std::mem::replace(&mut self.result, Ok(())) {
                 Ok(()) => {

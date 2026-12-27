@@ -49,6 +49,8 @@ fn requests() -> Vec<(&'static str, &'static str, Option<&'static str>, u16)> {
     vec![
         ("GET", LIST, None, 200),
         ("GET", JOBS, None, 200),
+        ("GET", "/api/plugins/hub", None, 200),
+        ("GET", "/api/plugins/outside/x", None, 404),
         ("POST", CHECK, Some("{}"), 202),
         // Allowed, and then refused: the test starts no download.
         ("POST", MARKETPLACES, Some(r#"{"url":"-x"}"#), 400),
@@ -143,6 +145,7 @@ fn only_an_unlocked_browser() {
     install(&c, &id, "there", &[("skills/a/SKILL.md", SKILL)]);
     let switch = format!("{INSTALLED}/there/agents/{}", ids[0]);
     let settle = format!("{switch}/settle");
+    let outside = format!("/api/plugins/outside/{}", ids[0]);
     let good = json!({ "marketplace": id, "plugin": "good" }).to_string();
     let insert = "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, updated_at)
                   VALUES ('s1', ?1, 'a1', ?2, 'x', 1)";
@@ -164,6 +167,8 @@ fn only_an_unlocked_browser() {
         ("POST", "/api/plugins/installed/there/update", Some("{}")),
         ("POST", &settle, Some("{}")),
         ("POST", "/api/plugins/move", Some(&to_move)),
+        ("GET", "/api/plugins/hub", None),
+        ("GET", &outside, None),
         ("GET", "/api/plugins/sessions/s1", None),
         (
             "PUT",
@@ -204,6 +209,8 @@ fn another_machines_plugins() {
     for path in [
         "/api/plugins",
         "/api/plugins/jobs",
+        "/api/plugins/hub",
+        "/api/plugins/outside/x",
         "/api/%70lugins",
         "/api/%70lugins/jobs",
         "/api/plugins%2Fjobs",
@@ -214,6 +221,8 @@ fn another_machines_plugins() {
     for (method, path, body) in [
         ("GET", "/api/plugins", None),
         ("GET", "/api/plugins/jobs", None),
+        ("GET", "/api/plugins/hub", None),
+        ("GET", "/api/plugins/outside/x", None),
         ("POST", CHECK, Some("{}")),
         ("POST", "/api/plugins/marketplaces", Some("{}")),
         ("POST", "/api/plugins/marketplaces/x/refresh", Some("{}")),
@@ -265,7 +274,7 @@ fn another_machines_plugins() {
         .iter()
         .filter(|s| s.path.contains("lugins"))
         .count();
-    assert_eq!(asked, 14);
+    assert_eq!(asked, 16);
 }
 
 #[test]

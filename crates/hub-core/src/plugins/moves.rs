@@ -30,6 +30,7 @@ use super::package;
 use super::pending::{self, Pending};
 use super::projects;
 use super::service::{AgentFailure, Failure, Inner, Plugins, Refused, Run, Task, in_time};
+use super::settings::{self, Setting};
 use super::settle::{OTHER_HUB, settle_each};
 use crate::error::ApiError;
 
@@ -293,13 +294,13 @@ fn write_down(
         mcp: Some(&mcp),
     };
     let db = &inner.settings.db;
-    let left = db.call_blocking(|c| pending::of_plugin(c, &name));
-    let left = left.map_err(|e| inner.internal(e))?;
+    let read = db.call_blocking(|c| Ok((pending::of_plugin(c, &name)?, settings::all(c)?)));
+    let (left, set) = read.map_err(|e| inner.internal(e))?;
     let mut failures = Vec::new();
     let mut rows = Vec::new();
     for id in to_move.wanted {
         let row = movable(to_move.asked, id, &target).and_then(|(agent, own)| {
-            let row = to_write(agent, &own, &name);
+            let row = to_write(agent, &own, &name, &set);
             let is_going_on = |row: &Pending| row.agent == *id && row.own.is_some();
             // The backup of a move that goes on is still needed.
             if row.own.as_deref() == Some("") && !left.iter().any(is_going_on) {
@@ -319,9 +320,14 @@ fn write_down(
 
     let is_new = ready.is_some();
     if let Some(ready) = ready {
-        // What an earlier plugin of this name left: every project starts with the default.
-        db.call_blocking(|c| projects::forget(c, &name))
-            .map_err(|e| inner.internal(e))?;
+        // What an earlier plugin of this name left: every agent and project starts anew.
+        let forgotten = db.call_blocking(|c| {
+            let tx = c.transaction()?;
+            projects::forget(&tx, &name)?;
+            settings::forget(&tx, &name)?;
+            tx.commit()
+        });
+        forgotten.map_err(|e| inner.internal(e))?;
         pack_with_folders(inner, ready).map_err(|why| because(&why))?;
     }
     let others: Vec<Pending> = others(to_move.asked, &target)
@@ -364,15 +370,20 @@ fn write_rows(c: &mut Connection, rows: &[Pending], others: &[Pending]) -> rusql
     tx.commit()
 }
 
-/// What `agent` is to become, with the Hub's plugin `name` in the place of `own`.
-fn to_write(agent: &Asked, own: &OwnCopy, name: &str) -> Pending {
+/// What `agent` is to become, with the Hub's plugin `name` in the place of `own`. Where the agent
+/// has the Hub's too, that goes by what is set for it.
+fn to_write(agent: &Asked, own: &OwnCopy, name: &str, set: &[Setting]) -> Pending {
     let driver = agent.driver.as_ref();
     let is_by_name = driver.is_some_and(|driver| driver.get().one_per_name());
     let from = own.found.marketplace.clone().filter(|_| !is_by_name);
+    let is_on = match own.ours {
+        Some(ours) => settings::is_on(set, &agent.view.id, name).unwrap_or(ours.enabled),
+        None => own.found.enabled,
+    };
     Pending {
         agent: agent.view.id.clone(),
         plugin: name.to_string(),
-        is_on: own.ours.unwrap_or(own.found).enabled,
+        is_on,
         own: Some(from.unwrap_or_default()),
         had_ours: own.ours.is_some(),
         error: None,

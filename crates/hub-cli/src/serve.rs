@@ -169,6 +169,7 @@ fn hooks() -> TestHooks {
         plugin_drivers: None,
         plugin_job_limit: None,
         plugin_settle_limit: None,
+        plugin_sync: None,
         plugin_job_keep: None,
         quota_starts: None,
         quota_script: std::env::var_os("HUB_TEST_QUOTA_SCRIPT")

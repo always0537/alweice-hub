@@ -1,11 +1,11 @@
 //! The registered agents: asking each for its plugins, and changing them, through the driver of
 //! its kind.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hub_agent::plugins::{Found, Hub};
+use hub_agent::plugins::{Found, Hub, Stamp};
 use hub_agent::registry::{self, Record};
 use hub_agent::session::AgentCtx;
 use hub_agent::{AgentEnv, Status, adapters, dir_path};
@@ -36,9 +36,15 @@ pub(super) struct Asked {
     /// Empty when it was not asked, and when they could not be read.
     pub plugins: Vec<Found>,
     record: Record,
+    /// What its kind is called.
+    pub kind_name: String,
 }
 
 impl Asked {
+    pub fn kind(&self) -> &str {
+        &self.record.kind
+    }
+
     /// This Hub's plugin called `name` (`ours`), or someone else's.
     pub fn plugin(&self, name: &str, ours: bool) -> Option<&Found> {
         let mut plugins = self.plugins.iter();
@@ -56,7 +62,8 @@ impl Asked {
 }
 
 /// Every agent, by name, or only the one with the id `only`; none when the home folder is
-/// unknown. Nobody is asked for plugins yet.
+/// unknown. Nobody is asked for plugins yet, and no CLI runs: one that is not signed in can have
+/// plugins all the same, so that is not looked at.
 pub(super) async fn agents(inner: &Inner, only: Option<&str>) -> Result<Vec<Asked>, String> {
     let Some(env) = inner.settings.agent_env.clone() else {
         return Ok(Vec::new());
@@ -66,8 +73,7 @@ pub(super) async fn agents(inner: &Inner, only: Option<&str>) -> Result<Vec<Aske
     records.retain(|record| only.is_none_or(|id| record.id == id));
     let shown = {
         let records = records.clone();
-        // It may run CLIs to see who is signed in.
-        tokio::task::spawn_blocking(move || registry::show(records, &env))
+        tokio::task::spawn_blocking(move || registry::show_but_sign_in(records, &env))
             .await
             .map_err(|e| e.to_string())?
     };
@@ -89,6 +95,7 @@ pub(super) async fn agents(inner: &Inner, only: Option<&str>) -> Result<Vec<Aske
             driver,
             plugins: Vec::new(),
             record,
+            kind_name: agent.kind_name,
         }
     });
     Ok(agents.collect())
@@ -137,7 +144,32 @@ pub(super) async fn ask_to_remove(inner: &Arc<Inner>) -> Result<Vec<Asked>, Stri
     Ok(agents)
 }
 
-async fn ask(inner: &Arc<Inner>, agents: &mut [Asked]) -> Result<(), String> {
+/// The stamps of `agents` now, by their ids; none for those only asking can tell of.
+pub(super) async fn stamps(
+    inner: &Inner,
+    agents: &[Asked],
+) -> Result<HashMap<String, Stamp>, String> {
+    let Some(env) = inner.settings.agent_env.clone() else {
+        return Ok(HashMap::new());
+    };
+    let known = agents.iter().filter_map(|agent| {
+        let driver = agent.driver.clone()?;
+        Some((agent.record.clone(), driver))
+    });
+    let known: Vec<(Record, Driver)> = known.collect();
+    tokio::task::spawn_blocking(move || {
+        let stamps = known.into_iter().filter_map(|(record, driver)| {
+            let stamp = driver.get().stamp(ctx(&env, &record))?;
+            Some((record.id, stamp))
+        });
+        stamps.collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Asks each of `agents` that is available for its plugins, all at once. See [`ask_agents`].
+pub(super) async fn ask(inner: &Arc<Inner>, agents: &mut [Asked]) -> Result<(), String> {
     let mut asking = JoinSet::new();
     for (at, agent) in agents.iter().enumerate() {
         if let (Some(env), Some(driver)) = (&inner.settings.agent_env, &agent.driver) {

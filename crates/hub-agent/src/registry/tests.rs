@@ -313,3 +313,35 @@ fn a_kind_this_version_does_not_know_is_still_listed() {
     assert_eq!(agents[0].status, Status::CliNotFound);
     assert_eq!(agents[0].kind_name, "gone");
 }
+
+#[test]
+fn without_looking_at_the_sign_in() {
+    let mut s = Setup::new();
+    let folder = s.home.path().join(".claude-work");
+    fs::create_dir(&folder).unwrap();
+    s.add("claude", None, "a").unwrap();
+    s.add("claude", folder.to_str(), "b").unwrap();
+    s.add("codex", None, "c").unwrap();
+    let shown = |s: &Setup| {
+        let all = [show, show_but_sign_in].map(|show| show(records(&s.conn).unwrap(), &s.env()));
+        all.map(|agents| {
+            agents
+                .into_iter()
+                .map(|a| (a.status, a.hint))
+                .collect::<Vec<_>>()
+        })
+    };
+    let [checked, unchecked] = shown(&s);
+    assert_eq!(checked[0].0, Status::NotSignedIn);
+    assert_eq!(unchecked[..2], [(Status::Ok, None), (Status::Ok, None)]);
+    assert_eq!(unchecked[2], checked[2]);
+    assert_eq!(checked[2].0, Status::CliNotFound);
+
+    fs::remove_dir(&folder).unwrap();
+    fs::remove_dir(s.home.path().join(".claude")).unwrap();
+    let [checked, unchecked] = shown(&s);
+    assert_eq!(checked[0].0, Status::NotSignedIn);
+    assert_eq!(unchecked[0], (Status::Ok, None));
+    assert_eq!(unchecked[1], checked[1]);
+    assert_eq!(checked[1].0, Status::DirMissing);
+}
