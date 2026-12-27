@@ -34,7 +34,6 @@ const { machine } = defineProps<{
 }>()
 /** Whether the page is enlarged: then only one agent is there, and no tabs. */
 const big = defineModel<boolean>('big', { required: true })
-/** The name of the agent shown. */
 const agentName = defineModel<string | null>('agent', { required: true })
 
 const rootEl = useTemplateRef<HTMLElement>('root')
@@ -155,6 +154,14 @@ function onEdit(text: string) {
   startOver()
 }
 watch(current, startOver, { flush: 'sync' })
+// Also typed in another window: Undo would take that back, and not the copy.
+watch(
+  () => item.value?.dirty,
+  (isDirty) => {
+    if (isDirty) startOver()
+  },
+  { flush: 'sync' },
+)
 
 /** Says what came of something begun in `since` with `agent`: only failures, if typed in since. */
 function tell(agent: string, since: number, parts: Part[]) {
@@ -281,7 +288,7 @@ const targets = computed<CopyTarget[]>(() => {
       item: other,
       relation: prompts.relation(from.id, other.id),
       whyNot: whyNotOf(other),
-      notes: notesOf(other, isCut),
+      notes: [...notesOf(other, isCut), ...sharedNote(other)],
     }
   })
 })
@@ -347,13 +354,15 @@ function notesOf({ name, maxBytes, instead, overrides }: PromptItem, isCut: bool
   return said
 }
 
+const sharedNote = ({ sharedWith }: PromptItem) =>
+  sharedWith.length > 0 ? [texts.promptShared(sharedWith.map(nameOf))] : []
+
 const notices = computed(() => {
   const about = item.value
   if (about?.state !== 'ok') return []
-  const { maxBytes, sharedWith } = about
+  const { maxBytes } = about
   const said = notesOf(about, maxBytes !== null && bytesOf(fullOf(about)) > maxBytes)
-  if (sharedWith.length > 0) said.push(texts.promptShared(sharedWith.map(nameOf)))
-  return said
+  return [...said, ...sharedNote(about)]
 })
 
 /** Why there is nothing to read or edit. */

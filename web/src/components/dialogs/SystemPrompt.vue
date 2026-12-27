@@ -19,7 +19,7 @@ const managerEl = useTemplateRef<InstanceType<typeof PromptManager>>('manager')
 /** Escape was pressed: whether something here was closed with it. */
 defineExpose({ escape: () => managerEl.value?.escape() ?? false })
 
-/** The name of the agent shown. */
+/** Takes the place of the heading once enlarged: the tabs are gone then. */
 const agent = ref<string | null>(null)
 /** Where the manager puts its buttons: beside the heading, above the picker. */
 const actionsEl = useTemplateRef<HTMLElement>('actions')

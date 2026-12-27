@@ -6,12 +6,12 @@ import { describe, expect, it, vi } from 'vitest'
 import type { MachineView } from '../src/api'
 import { lockNow, markUnlocked } from '../src/lock'
 import { topOf } from '../src/files/edit/editor'
-import { savePromptDraft } from '../src/promptDrafts'
+import { PROMPT_DRAFTS_KEY, savePromptDraft } from '../src/promptDrafts'
 import { offsetIn, placeAt, scrollTopOf } from '../src/promptPlace'
 import { closeDialog, openSettings, ui } from '../src/ui'
 import { filesChanged } from './file-tab-helpers'
 import { answer, calls, error, KINDS, lastSocket, open, settle, state, useFakeCore, wrapper } from './harness'
-import { arrive, type FakeAgent, fakePrompts, hashOf } from './prompts-helpers'
+import { arrive, elsewhere, type FakeAgent, fakePrompts, hashOf } from './prompts-helpers'
 
 useFakeCore()
 
@@ -680,6 +680,17 @@ describe('copying to other agents', () => {
       expect(rowOf('fits').text()).not.toContain('reads')
     })
 
+    it('says who else gets it, where a file is shared', async () => {
+      await start([
+        MORE[0]!,
+        { id: 'B1', name: 'one', linkTo: '/real' },
+        { id: 'B2', name: 'two', linkTo: '/real' },
+      ])
+      await press('prompt-copy-to')
+      expect(rowOf('one').text()).toContain('Also used by two: they change together.')
+      expect(rowOf('two').text()).toContain('Also used by one: they change together.')
+    })
+
     it('follows the files; what can no longer be chosen no longer is', async () => {
       const core = await start(MORE)
       await press('prompt-copy-to')
@@ -807,6 +818,17 @@ describe('copying to other agents', () => {
       await copy('codex')
       expect(status()).toBe('Not copied to codex: No.')
       expect(has('prompt-undo')).toBe(false)
+    })
+
+    it('nor once another window typed in it: Undo is about that then', async () => {
+      const core = await start(MORE)
+      await copy('home')
+      elsewhere(PROMPT_DRAFTS_KEY, { 'local/A1': { text: 'theirs', base: hashOf('rules') } })
+      await arrive()
+      expect(status()).toBe('Not saved yet')
+      await press('prompt-undo')
+      expect(has('prompt-undo')).toBe(false)
+      expect(core.contentOf('A2')).toBe('rules')
     })
 
     it.each<[string, () => Promise<unknown>]>([

@@ -1,7 +1,7 @@
 // The Markdown renderer for agent answers, shared by the Markdown component (which shows it) and
 // the conversation's search (which reads the same text out of it). files/markdownFile.ts, which
 // renders Markdown files, uses its highlightCode.
-import MarkdownIt from 'markdown-it'
+import MarkdownIt, { type Token } from 'markdown-it'
 import hljs from 'highlight.js/lib/common'
 import { texts } from './texts'
 import { iconSvg } from './components/ui/icons'
@@ -27,14 +27,16 @@ export interface MdEnv {
   sourceLines?: boolean
 }
 
+/** Has a block say the line of its text it starts at (from 1). */
+export function markSourceLine(token: Token): void {
+  if (token.block && token.type !== 'inline' && token.nesting !== -1 && token.map) {
+    token.attrSet('data-source-line', String(token.map[0] + 1))
+  }
+}
+
 // Asked for by each call and not a setting of `md`: a conversation and its search use the same one.
 md.core.ruler.push('source_lines', (state) => {
-  if (!(state.env as MdEnv | undefined)?.sourceLines) return
-  for (const token of state.tokens) {
-    if (token.block && token.type !== 'inline' && token.nesting !== -1 && token.map) {
-      token.attrSet('data-source-line', String(token.map[0] + 1))
-    }
-  }
+  if ((state.env as MdEnv | undefined)?.sourceLines) state.tokens.forEach(markSourceLine)
 })
 
 md.renderer.rules.fence = (tokens, idx) => {

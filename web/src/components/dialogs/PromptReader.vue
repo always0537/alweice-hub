@@ -2,7 +2,7 @@
 // A system prompt as it reads (PRD-65): what is typed so far, saved or not. HTML in it is shown as
 // text (Markdown.vue): whoever wrote the file is not trusted.
 import { computed, nextTick, onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
-import type { BlockBox } from '../../files/markdownFile'
+import { boxesIn } from '../../files/markdownFile'
 import { placeAt, scrollTopOf, type Spot } from '../../promptPlace'
 import Markdown from '../ui/Markdown.vue'
 
@@ -20,15 +20,6 @@ const lines = computed(() => props.text.split('\n'))
 /** The lines of what is on screen, which is not `lines` right after the text changed. */
 let drawn = lines.value
 
-function boxes(): BlockBox[] {
-  const scroller = el.value!
-  const base = scroller.getBoundingClientRect().top - scroller.scrollTop
-  return [...scroller.querySelectorAll<HTMLElement>('[data-source-line]')].map((block) => {
-    const { top, bottom } = block.getBoundingClientRect()
-    return { line: Number(block.dataset.sourceLine), top: top - base, bottom: bottom - base }
-  })
-}
-
 /** Where `restore` scrolled to; `null` once the user went on from there. */
 let restored: number | null = null
 
@@ -39,13 +30,13 @@ function note() {
   // two of them moves nothing.
   if (restored !== null && Math.abs(scroller.scrollTop - restored) <= 1) return
   restored = null
-  props.spot.place = placeAt(boxes(), scroller.scrollTop, drawn)
+  props.spot.place = placeAt(boxesIn(scroller, scroller), scroller.scrollTop, drawn)
 }
 
 function restore() {
   const scroller = el.value
   if (!scroller) return
-  const top = scrollTopOf(boxes(), props.spot.place, drawn)
+  const top = scrollTopOf(boxesIn(scroller, scroller), props.spot.place, drawn)
   scroller.scrollTop = top === 'end' ? scroller.scrollHeight : top
   restored = scroller.scrollTop
 }

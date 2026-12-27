@@ -37,12 +37,12 @@ import {
   type RenderedPlace,
 } from '../../files/fileTabs'
 import {
+  boxesIn,
   classifyLink,
   renderMarkdownFile,
   scrollAfterChange,
   topAnchor,
   visibleEndLine,
-  type BlockBox,
   type MdContext,
 } from '../../files/markdownFile'
 import { openFolderLink } from '../../files/extraPanes'
@@ -104,17 +104,8 @@ const html = computed(() =>
   lines.value === null ? null : renderMarkdownFile(lines.value.join('\n'), ctx.value),
 )
 
-/** Every element that knows the line it starts at, in the order of the file. */
-function boxes(): BlockBox[] {
-  const scroller = scrollEl.value
-  const body = bodyEl.value
-  if (!scroller || !body) return []
-  const base = scroller.getBoundingClientRect().top - scroller.scrollTop
-  return [...body.querySelectorAll<HTMLElement>('[data-source-line]')].map((el) => {
-    const r = el.getBoundingClientRect()
-    return { line: Number(el.dataset.sourceLine), top: r.top - base, bottom: r.bottom - base }
-  })
-}
+const boxes = () =>
+  scrollEl.value && bodyEl.value ? boxesIn(scrollEl.value, bodyEl.value) : []
 
 /** The last element starting at or above `line` (from 1), and where it is. */
 function elementAt(line: number): { el: HTMLElement; top: number } | null {
