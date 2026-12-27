@@ -26,6 +26,8 @@ pub(crate) struct ProjectPlugins {
 
 pub(crate) enum NotSet {
     NoPlugin,
+    /// The plugin is being removed.
+    Removing,
     /// Why nobody can tell which project it is.
     NoProject(String),
     Failed(String),
@@ -264,9 +266,13 @@ impl Change {
     /// The shelf was free since the plugin was found: a setting must not outlive its plugin.
     fn check_installed(&self, inner: &Inner) -> Result<(), NotSet> {
         let installed = package::installed(&inner.store());
-        in_store(&installed, &self.plugin)
-            .map(|_| ())
-            .ok_or(NotSet::NoPlugin)
+        in_store(&installed, &self.plugin).ok_or(NotSet::NoPlugin)?;
+        let db = &inner.settings.db;
+        let read = db.call_blocking(|c| removals::is_marked(c, &self.plugin));
+        match read.map_err(NotSet::Failed)? {
+            true => Err(NotSet::Removing),
+            false => Ok(()),
+        }
     }
 }
 

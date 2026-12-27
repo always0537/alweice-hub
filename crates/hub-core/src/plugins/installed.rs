@@ -26,7 +26,7 @@ use super::own_copies::leaving;
 use super::package::{self, Installed};
 use super::pending;
 use super::projects;
-use super::removals;
+use super::removals::{self, refuse_marked};
 use super::service::{AgentFailure, Failure, Inner, Plugins, Refused, Run, Task};
 use super::settings;
 use super::settle::{OTHER_HUB, Since, ask_one, delete_backup, has_backup, since_backup};
@@ -102,6 +102,7 @@ impl Plugins {
             marketplace,
             ..
         } = self.installed_plugin(name).await?.marker;
+        refuse_marked(&self.0, &name).await?;
         let records = self.0.settings.db.call(|c| Ok(registry::records(c))).await;
         let records = records.map_err(Refused::Internal)?;
         let records = records.map_err(|e| Refused::Internal(e.to_string()))?;
@@ -403,13 +404,16 @@ pub(super) async fn remove(run: &Run, marketplace: &str, plugin: &str) -> Result
     let name = plugin.to_string();
     let read = inner.settings.db.call(move |c| {
         let is_marked = removals::is_marked(c, &name)?;
+        if is_marked {
+            // A job that ran when it was marked can have written more.
+            pending::forget_but_moves(c, &name)?;
+        }
         Ok((is_marked, pending::of_plugin(c, &name)?))
     });
     let (is_marked, mut left) = read.await.map_err(|e| inner.internal(e))?;
     if !is_marked {
         return Ok(());
     }
-    left.retain(|row| row.own.is_some());
     let asked = ask_to_remove(inner).await;
     let mut failures = Vec::new();
     for agent in asked.map_err(|e| inner.internal(e))? {

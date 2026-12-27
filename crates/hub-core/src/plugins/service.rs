@@ -31,7 +31,7 @@ use super::folder::same_name;
 use super::list::{Inspected, PackedIds};
 use super::pending::Pending;
 use super::switch_folders::SwitchFolders;
-use super::{checks, fill, installed, marketplaces, moves, package, pending, updates};
+use super::{checks, fill, installed, marketplaces, moves, package, pending, removals, updates};
 use crate::clock::Clock;
 use crate::error::ApiError;
 use crate::files::manage::place::children;
@@ -124,6 +124,8 @@ pub(crate) enum Refused {
     /// The plugins of the marketplace that are installed, by name.
     Installed(Vec<String>),
     AlreadyInstalled,
+    /// The plugin is being removed.
+    Removing,
     /// The plugin of this name that is installed is another marketplace's.
     SameName,
     CantInstall,
@@ -325,6 +327,26 @@ impl Task {
             | Task::Switch { plugin, .. }
             | Task::Remove { plugin, .. } => Some(plugin),
         }
+    }
+
+    /// The plugin that must not be on its way out when this begins.
+    fn needs(&self) -> Option<&str> {
+        match self {
+            Task::Update { plugin, .. }
+            | Task::Move { plugin, .. }
+            | Task::Settle { plugin, .. }
+            | Task::Switch { plugin, .. } => Some(plugin),
+            Task::Add(_)
+            | Task::Refresh(_)
+            | Task::Install { .. }
+            | Task::GoOn
+            | Task::Fill(_)
+            | Task::Remove { .. } => None,
+        }
+    }
+
+    pub fn removes(&self, name: &str) -> bool {
+        matches!(self, Task::Remove { plugin, .. } if same_name(plugin, name))
     }
 
     fn agent(&self) -> Option<&str> {
@@ -559,6 +581,9 @@ impl Plugins {
             Err(e) => {
                 plugins.0.internal(e);
             }
+        }
+        if let Err(e) = removals::go_on(&plugins).await {
+            plugins.0.internal(e);
         }
         plugins.fill();
         fill::keep_looking(&plugins.0, plugins.0.settings.sync);
@@ -998,6 +1023,15 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
         work: work.clone(),
         changed: Arc::default(),
     };
+    if let Some(plugin) = task.needs()
+        && let Err(refused) = removals::refuse_marked(&inner, plugin).await
+    {
+        turn.result = Err(match refused {
+            Refused::Internal(e) => inner.internal(e),
+            _ => ApiError::plugin_removing().into(),
+        });
+        return;
+    }
     // These keep the time of each agent themselves.
     match &task {
         Task::Update {
@@ -1043,6 +1077,10 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
         }
         _ => {}
     }
+    let removed = match &task {
+        Task::Remove { plugin, .. } => Some(plugin.clone()),
+        _ => None,
+    };
     let changed = run.changed.clone();
     turn.result = in_time(&inner, &work, &changed, async {
         match task {
@@ -1071,6 +1109,10 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
         }
     })
     .await;
+    // Not in the job's own work: that is dropped when its time is up.
+    if let (Some(plugin), Err(why)) = (removed, &turn.result) {
+        removals::keep_error(&inner, &plugin, why).await;
+    }
 }
 
 /// Runs `what`, which works in `work`: a folder made before and deleted after it. When it takes

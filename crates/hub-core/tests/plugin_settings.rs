@@ -13,7 +13,7 @@ use common::machines::{browser, with_token};
 use common::plugins::{
     CHECK, FakePlugins, INSTALLED, Repo, SKILL, add, agent, assert_error, core_with_agents_and,
     ended, events, found, install as put_in_store, jobs, own, plugins_dir, read_files, refresh,
-    row, sent, started, store,
+    row, sent, started, store, write,
 };
 use common::{Resp, TestCore, sign_in};
 use hub_agent::plugins::{Found, Marker, Stamp};
@@ -713,7 +713,7 @@ fn the_whole_answer() {
         json!({ "marketplace": hub.market, "name": name, "description": null, "version": null,
                 "skills": 1, "mcpServers": 0, "claudeOnlyText": false, "install": "yes",
                 "extras": [], "installed": installed, "update": null, "updateError": null,
-                "agents": agents })
+                "agents": agents, "removing": null })
     };
     let mut listed = hub.get(HUB);
     // As the other list has it, whatever a plugin without a version is said to be.
@@ -1227,6 +1227,218 @@ fn what_was_left_when_it_is_removed() {
     assert!(!backup.exists());
     assert_eq!(hub.count("plugin_pending"), 0);
     assert!(hub.marked().is_empty());
+}
+
+impl Hub {
+    fn remove(&self, plugin: &str) -> Resp {
+        let path = format!("{INSTALLED}/{plugin}");
+        browser(&self.c, &self.cookie, "DELETE", &path, None)
+    }
+
+    /// `jira` was installed everywhere, and is still in Codex after its user removed it.
+    fn with_one_left(configure: impl FnOnce(&mut TestCore)) -> Hub {
+        let hub = Hub::with(configure);
+        assert_eq!(hub.install("jira"), None);
+        hub.fake.fail("codex", "remove", "codex said no");
+        assert!(hub.uninstall("jira").is_some());
+        hub
+    }
+
+    /// How often it was tried to remove `jira` from the agent.
+    fn removals(&self, agent: usize) -> usize {
+        let call = format!("{} remove jira", KINDS[agent]);
+        self.changes()
+            .iter()
+            .filter(|there| **there == call)
+            .count()
+    }
+
+    fn removing(&self, plugin: &str) -> Value {
+        row(&self.get(HUB), plugin)["removing"].clone()
+    }
+}
+
+#[test]
+fn a_start_goes_on_removing() {
+    let mut hub = Hub::with_one_left(|_| {});
+    assert_eq!(hub.marked(), ["jira: B: codex said no"]);
+    let tries = hub.removals(CODEX);
+    hub.fake.fail("codex", "remove", "codex still says no");
+    hub.restart();
+    assert_eq!(hub.marked(), ["jira: B: codex still says no"]);
+    assert_eq!(hub.removals(CODEX), tries + 1);
+    assert!(hub.has(CLAUDE).is_empty());
+    assert_eq!(hub.has(CODEX), ["jira on"]);
+    hub.fake.mend("codex", "remove");
+    hub.restart();
+    assert!(!hub.is_in_store("jira"));
+    assert!(hub.has(CODEX).is_empty());
+    assert!(hub.marked().is_empty());
+    assert!(hub.set().is_empty());
+
+    // It had left the store when the core stopped.
+    let sql = "INSERT INTO plugin_removals (plugin, error) VALUES ('Jira', 'no'), ('other', NULL)";
+    hub.c.db().execute(sql, []).unwrap();
+    let before = hub.fake.calls();
+    hub.c.restart();
+    hub.cookie = sign_in(&hub.c);
+    assert!(hub.marked().is_empty());
+    assert_eq!(hub.fake.calls(), before);
+    assert!(jobs(&hub.c, &hub.cookie).is_empty());
+}
+
+/// The users' own are halfway to the Hub, beside it or with a backup, when the core stops before the
+/// removal has come to them.
+#[test]
+fn a_start_goes_on_removing_but_not_the_own_copies() {
+    let mut hub = Hub::new();
+    hub.put_in_store("jira");
+    hub.put(CLAUDE, "jira", true);
+    let of_codex = own("jira", Some("qa"), "1.0.0", true);
+    let of_agy = own("jira", None, "1.0.0", true);
+    hub.fake.put("codex", of_codex.clone());
+    hub.fake.put("agy", of_agy.clone());
+    let files = hub.fake.files("agy", "jira");
+    let backup = plugins_dir(&hub.c, "backup")
+        .join(&hub.ids[AGY])
+        .join("jira");
+    for (rel, text) in &files {
+        write(&backup, rel, text);
+    }
+    for (agent, from) in [(CODEX, "qa"), (AGY, "")] {
+        let sql = "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
+                   VALUES (?1, 'jira', 1, ?2, 0, NULL)";
+        hub.c.db().execute(sql, (&hub.ids[agent], from)).unwrap();
+    }
+    let held = hub.fake.hold("claude", "remove");
+    started(&hub.remove("jira"));
+    wait_until("claude", || hub.fake.has_waited("claude", "remove"));
+    hub.c.stop();
+    assert_eq!(hub.marked(), ["jira"]);
+    assert_eq!(hub.count("plugin_pending"), 2);
+    held.add_permits(9);
+
+    hub.restart();
+    let left = ["codex", "agy"].map(|kind| hub.fake.plugins(kind));
+    assert_eq!(left, [[of_codex], [of_agy]]);
+    assert_eq!(hub.fake.files("agy", "jira"), files);
+    assert!(hub.has(CLAUDE).is_empty());
+    assert!(!hub.is_in_store("jira"));
+    assert!(!backup.exists());
+    assert!(hub.marked().is_empty());
+    assert_eq!(hub.count("plugin_pending"), 0);
+    let changes = hub.changes();
+    let is_install = |call: &&String| call.contains("install_copy");
+    assert_eq!(changes.iter().filter(is_install).count(), 0, "{changes:?}");
+}
+
+#[test]
+fn a_removal_that_took_too_long() {
+    let hub = Hub::with(|c| {
+        c.plugin_sync = Some(SOON);
+        c.plugin_job_limit = Some(Duration::from_secs(3));
+    });
+    assert_eq!(hub.install("jira"), None);
+    let before = hub.changes().len();
+    let held = hub.fake.hold("codex", "remove");
+    let failed = hub.uninstall("jira").unwrap();
+    assert_eq!(failed["error"]["code"], "TIMED_OUT");
+    assert_eq!(hub.marked(), ["jira: This took too long."]);
+    wait_for_looks(&hub, 4);
+    assert!(hub.has(CLAUDE).is_empty());
+    assert_eq!(hub.has(CODEX), ["jira on"]);
+    assert_eq!(
+        hub.changes()[before..],
+        ["claude remove jira", "codex remove jira"]
+    );
+    held.add_permits(9);
+}
+
+#[test]
+fn nothing_else_changes_one_that_is_going() {
+    let hub = Hub::new();
+    assert_eq!(hub.install("jira"), None);
+    hub.offer_newer("newer");
+    hub.fake
+        .put("claude", own("jira", Some("qa"), "1.0.0", true));
+    let requests = || {
+        let update = format!("{INSTALLED}/jira/update");
+        let settle = format!("{INSTALLED}/jira/agents/{}/settle", hub.ids[CODEX]);
+        let to_move = json!({ "marketplace": hub.market, "plugin": "jira",
+                              "agents": [hub.ids[CLAUDE]] });
+        [
+            hub.press(CLAUDE, "jira", false),
+            hub.press(AGY, "jira", true),
+            hub.post(&update, json!({})),
+            hub.post(&settle, json!({})),
+            hub.post("/api/plugins/move", to_move),
+        ]
+    };
+
+    // They wait for another job, and the plugin is removed meanwhile.
+    let held = hub.fake.hold("claude", "turn_on");
+    let body = json!({ "marketplace": hub.market, "plugin": "wiki" });
+    let other = hub.post(INSTALLED, body);
+    wait_until("claude", || hub.fake.has_waited("claude", "turn_on"));
+    let waiting = requests().map(|r| started(&r));
+    hub.fake.fail("codex", "remove", "codex said no");
+    let set = hub.set();
+    let before = hub.changes().len();
+    let marker = Marker::read(&store(&hub.c).join("plugins/jira"));
+    let removing = hub.remove("jira");
+    held.add_permits(9);
+    assert_eq!(hub.ended(&other), None);
+    assert!(hub.ended(&removing).is_some());
+    let refused = json!({ "code": "PLUGIN_REMOVING", "message": "This plugin is being removed." });
+    for id in waiting {
+        let failed = ended(&hub.c, &hub.cookie, &id).unwrap();
+        assert_eq!(failed["error"], refused);
+    }
+
+    let of_jobs = jobs(&hub.c, &hub.cookie);
+    for r in requests() {
+        assert_error(&r, 409, "PLUGIN_REMOVING");
+        assert_eq!(r.json()["error"]["message"], refused["message"]);
+    }
+    assert_eq!(jobs(&hub.c, &hub.cookie), of_jobs);
+    let changes = hub.changes().split_off(before);
+    let of_jira: Vec<&String> = changes.iter().filter(|c| c.contains("jira")).collect();
+    let removals = ["claude remove jira", "codex remove jira", "agy remove jira"];
+    assert_eq!(of_jira, removals);
+    let of_it = |set: Vec<String>| set.into_iter().filter(|row| row.contains("jira"));
+    assert!(of_it(hub.set()).eq(of_it(set)));
+    assert_eq!(hub.count("plugin_pending"), 0);
+    assert_eq!(Marker::read(&store(&hub.c).join("plugins/jira")), marker);
+}
+
+#[test]
+fn the_list_says_what_is_being_removed() {
+    let hub = Hub::new();
+    assert_eq!(hub.install("jira"), None);
+    assert_eq!(hub.removing("jira"), Value::Null);
+    hub.fake.fail("codex", "remove", "codex said no");
+    assert!(hub.uninstall("jira").is_some());
+    let states = hub.states("jira");
+    assert_eq!(hub.removing("jira"), json!({ "error": "B: codex said no" }));
+    assert_eq!(hub.removing("wiki"), Value::Null);
+    assert_eq!(states, ["on"; 3]);
+
+    // One that is being tried again has no reason yet, whatever is written.
+    hub.fake.fail("agy", "remove", "nor me@example.com");
+    let held = hub.fake.hold("codex", "remove");
+    let again = hub.remove("jira");
+    wait_until("codex", || hub.fake.has_waited("codex", "remove"));
+    assert_eq!(hub.removing("jira"), json!({ "error": null }));
+    let old = "UPDATE plugin_removals SET error = 'old'";
+    hub.c.db().execute(old, []).unwrap();
+    assert_eq!(hub.removing("jira"), json!({ "error": null }));
+    held.add_permits(9);
+    assert!(hub.ended(&again).is_some());
+    assert_eq!(hub.removing("jira"), json!({ "error": "B: codex said no" }));
+    // Marked, and no job yet.
+    let untried = "UPDATE plugin_removals SET error = NULL";
+    hub.c.db().execute(untried, []).unwrap();
+    assert_eq!(hub.removing("jira"), json!({ "error": null }));
 }
 
 #[test]

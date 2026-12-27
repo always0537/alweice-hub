@@ -76,6 +76,7 @@ fn refusal(state: &AppState, refused: Refused) -> Response {
         Refused::Busy => ApiError::marketplace_busy(),
         Refused::Installed(names) => ApiError::plugins_installed(&names.join(", ")),
         Refused::AlreadyInstalled => ApiError::plugin_already_installed(),
+        Refused::Removing => ApiError::plugin_removing(),
         Refused::SameName => ApiError::plugin_same_name(),
         Refused::CantInstall => ApiError::cant_install_plugin(),
         Refused::NoUpdate => ApiError::no_plugin_update(),
@@ -403,6 +404,7 @@ async fn set_in_project(
             };
         }
         Err(NotSet::NoPlugin) => ApiError::not_found(),
+        Err(NotSet::Removing) => ApiError::plugin_removing(),
         Err(NotSet::NoProject(why)) => ApiError::no_project(&why),
         Err(NotSet::Failed(why)) => {
             let e = ApiError::internal_because(&why);

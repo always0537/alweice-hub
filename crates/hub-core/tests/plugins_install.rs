@@ -1057,18 +1057,15 @@ fn what_waited_for_a_remove() {
     install_jira(&c, &cookie, &market);
     let held = fake.hold("claude", "remove");
     started(&uninstall(&c, &cookie, "jira"));
-    let off = started(&switch(&c, &cookie, "jira", &ids[0], false));
+    for on in [false, true] {
+        let r = switch(&c, &cookie, "jira", &ids[0], on);
+        assert_error(&r, 409, "PLUGIN_REMOVING");
+    }
     let again = started(&uninstall(&c, &cookie, "jira"));
-    let on = started(&switch(&c, &cookie, "jira", &ids[0], true));
     // The first is still the last remove.
     assert_eq!(jobs(&c, &cookie)[0]["id"], again.as_str());
     held.add_permits(9);
-    let failed = ended(&c, &cookie, &on).unwrap();
-    assert_eq!(
-        failed["error"],
-        json!({ "code": "INTERNAL", "message": "jira is not installed any more." })
-    );
-    assert_eq!(job(&c, &cookie, &off), None);
+    assert_eq!(ended(&c, &cookie, &again), None);
     assert_eq!(
         changes(&fake),
         ["claude turn_on jira reinstall", "claude remove jira"]

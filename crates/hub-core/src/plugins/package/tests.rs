@@ -583,6 +583,27 @@ fn leftovers_are_swept() {
 
 /// Packs `entry`, and says whether its id is the same from the plugin's folder, in the marker,
 /// and from the store without that.
+#[test]
+fn says_when_a_plugin_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path();
+    assert_eq!(is_gone(store, "demo"), Ok(true));
+    write(store, "plugins/Demo/skills/a/SKILL.md", "left");
+    assert_eq!(is_gone(store, "demo"), Ok(true));
+    // It cannot be read, but is there.
+    write(store, "plugins/Demo/.alweice-hub.json", "?");
+    assert_eq!(is_gone(store, "demo"), Ok(false));
+    assert!(installed(store).is_empty());
+    assert_eq!(is_gone(store, "other"), Ok(true));
+    // It would be put back.
+    write(store, ".old-other/.alweice-hub.json", "?");
+    assert_eq!(is_gone(store, "other"), Ok(false));
+
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "plugins", "not a folder");
+    assert!(is_gone(dir.path(), "demo").is_err());
+}
+
 fn assert_one_id(fixture: &Fixture, entry: &Entry) {
     fixture.pack_as(entry, &LIMITS).unwrap();
     let marker = fixture.marker(&entry.name);

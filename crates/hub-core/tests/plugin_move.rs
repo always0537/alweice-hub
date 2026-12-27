@@ -2045,8 +2045,11 @@ fn removing_calls_a_move_off() {
 
         hub.c.restart();
         hub.cookie = sign_in(&hub.c);
-        // It may give codex what that lacks.
-        wait_until("no job", || jobs(&hub.c, &hub.cookie).is_empty());
+        // It goes on removing, which fails again.
+        wait_until("the start to go on", || {
+            let jobs = jobs(&hub.c, &hub.cookie);
+            jobs.iter().all(|job| job["state"] == "failed")
+        });
         assert_eq!(hub.has("claude"), has, "{failing}");
     }
 }

@@ -329,6 +329,15 @@ impl ApiError {
         )
     }
 
+    /// Its user removed it, and it is not gone from every agent yet.
+    pub fn plugin_removing() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "PLUGIN_REMOVING",
+            "This plugin is being removed.",
+        )
+    }
+
     pub fn cant_install_plugin() -> ApiError {
         Self::new(
             StatusCode::CONFLICT,

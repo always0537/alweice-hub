@@ -29,6 +29,7 @@ use super::own_copies::{Blocked, OwnCopy, Target, others, own_copy};
 use super::package;
 use super::pending::{self, Pending};
 use super::projects;
+use super::removals::refuse_marked;
 use super::service::{AgentFailure, Failure, Inner, Plugins, Refused, Run, Task, in_time};
 use super::settings::{self, Setting};
 use super::settle::{OTHER_HUB, settle_each};
@@ -67,6 +68,11 @@ impl Plugins {
         });
         let offer = offer.await.map_err(|e| Refused::Internal(e.to_string()))?;
         let offer = offer.map_err(Refused::Internal)?.ok_or(Refused::NotFound)?;
+
+        // One of another marketplace is not the one that is being removed.
+        if offer.refused != Some(Refused::SameName) {
+            refuse_marked(&self.0, &offer.name).await?;
+        }
 
         agents.sort();
         agents.dedup();
