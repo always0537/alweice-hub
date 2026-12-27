@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -101,6 +101,45 @@ pub struct Project {
     /// when it was reached through a link into the work tree. agy then reads only the files of
     /// that folder and looks at none above it.
     pub top: PathBuf,
+    /// The same for every folder of the project: a repo's main checkout (a bare repo's own
+    /// folder), or the folder itself.
+    pub root: PathBuf,
+}
+
+/// A project that has sessions in the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Listed {
+    /// As in [`Project`], like `name` and `root`.
+    pub key: String,
+    pub name: String,
+    pub root: PathBuf,
+    pub is_repo: bool,
+}
+
+impl Listed {
+    /// `None` while nobody knows which project the folder belongs to.
+    fn of(entry: &Entry) -> Option<Listed> {
+        match (&entry.view.repo, entry.view.kind) {
+            (_, FolderKind::Unknown) => None,
+            (Some(repo), _) => Some(Listed {
+                key: repo.key.clone(),
+                name: repo.name.clone(),
+                root: PathBuf::from(&repo.root),
+                is_repo: true,
+            }),
+            (None, _) => {
+                let Project {
+                    key, name, root, ..
+                } = Project::alone(&entry.cwd);
+                Some(Listed {
+                    key,
+                    name,
+                    root,
+                    is_repo: false,
+                })
+            }
+        }
+    }
 }
 
 impl Project {
@@ -114,6 +153,7 @@ impl Project {
             key: repo.key.clone(),
             name: repo.name.clone(),
             top: top.to_path_buf(),
+            root: PathBuf::from(&repo.root),
         }
     }
 
@@ -122,6 +162,7 @@ impl Project {
             key: hub_platform::dir_key(cwd),
             name: probe::file_name(cwd),
             top: cwd.to_path_buf(),
+            root: cwd.to_path_buf(),
         }
     }
 
@@ -250,6 +291,24 @@ struct State {
     loaded: HashMap<String, Known>,
     /// The `epoch` of the next entry made.
     next_epoch: u64,
+    /// The projects of `entries`, as [`Folders::projects`] gives them.
+    listed: Vec<Listed>,
+}
+
+impl State {
+    fn projects(&self) -> Vec<Listed> {
+        let mut entries: Vec<(&String, &Entry)> = self.entries.iter().collect();
+        // The spelling of a repo's root comes from its main checkout when there is a session.
+        entries.sort_by_key(|(key, entry)| (entry.view.kind != FolderKind::Main, *key));
+        let mut found: Vec<Listed> = Vec::new();
+        for project in entries.iter().filter_map(|(_, entry)| Listed::of(entry)) {
+            if !found.iter().any(|there| there.key == project.key) {
+                found.push(project);
+            }
+        }
+        found.sort_by_cached_key(|project| (project.name.to_lowercase(), project.root.clone()));
+        found
+    }
 }
 
 /// What one round decided to do with a folder.
@@ -276,6 +335,8 @@ pub struct Folders {
     db: Db,
     git: Option<PathBuf>,
     publish: Publish,
+    /// Told that [`Folders::projects`] has changed.
+    on_projects: OnceLock<Box<dyn Fn() + Send + Sync>>,
     log: Mutex<Option<Log>>,
     state: Mutex<State>,
     wake: Arc<Notify>,
@@ -299,6 +360,7 @@ impl Folders {
             db,
             git,
             publish: Box::new(publish),
+            on_projects: OnceLock::new(),
             log: Mutex::new(None),
             state: Mutex::default(),
             wake: Arc::new(Notify::new()),
@@ -311,6 +373,30 @@ impl Folders {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The projects the sessions in the list belong to, by name. Runs no git: a folder nobody has
+    /// looked at yet is left out until it is.
+    pub(crate) fn projects(&self) -> Vec<Listed> {
+        self.lock().listed.clone()
+    }
+
+    /// Has `f` called at every change of [`Folders::projects`] from now on. It is called with the
+    /// folders locked, so that whoever sees the change can rely on its having been called: it must
+    /// not block, nor ask the folders anything. Only the first one set counts.
+    pub(crate) fn on_projects(&self, f: impl Fn() + Send + Sync + 'static) {
+        let _ = self.on_projects.set(Box::new(f));
+    }
+
+    /// Call it after every change of the entries, before the state is let go.
+    fn list_projects(&self, state: &mut State) {
+        let now = state.projects();
+        if now != state.listed {
+            state.listed = now;
+            if let Some(tell) = self.on_projects.get() {
+                tell();
+            }
+        }
     }
 
     /// Where database failures are written.
@@ -348,6 +434,7 @@ impl Folders {
                     }
                     state.loaded.insert(key, known);
                 }
+                self.list_projects(&mut state);
             }
             Err(e) => self.log_error(&format!("Couldn't read the folders: {e}")),
         }
@@ -454,6 +541,7 @@ impl Folders {
                 (self.publish)(session_id, &entry.view);
             }
             state.ids.insert(session_id.to_string(), key);
+            self.list_projects(&mut state);
         }
         self.wake.notify_one();
     }
@@ -475,6 +563,7 @@ impl Folders {
             }
             state.entries.remove(&key);
             state.loaded.remove(&key);
+            self.list_projects(&mut state);
             key
         };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -700,6 +789,7 @@ impl Folders {
                 });
             let changed = view != entry.view;
             entry.view = view;
+            self.list_projects(&mut state);
             (changed, save)
         };
         if let Some(known) = save {

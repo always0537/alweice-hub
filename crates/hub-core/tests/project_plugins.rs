@@ -583,6 +583,17 @@ fn put(c: &TestCore, cookie: &str, id: &str, plugin: &str, on: Value) -> Resp {
     browser(c, cookie, "PUT", &path, Some(&body))
 }
 
+/// Waits until the core lists the project at `root`: its pages are told of that too.
+fn wait_until_listed(c: &TestCore, cookie: &str, root: &Path) {
+    wait_until("the project to be listed", || {
+        let shown = browser(c, cookie, "GET", "/api/plugins/hub", None).json();
+        let projects = shown["projects"].as_array().unwrap();
+        projects
+            .iter()
+            .any(|project| project["root"] == json!(root))
+    });
+}
+
 /// Sets it, which works; whether the session has to start again.
 fn put_ok(c: &TestCore, cookie: &str, id: &str, plugin: &str, on: Value) -> bool {
     let r = put(c, cookie, id, plugin, on.clone());
@@ -871,6 +882,7 @@ fn changes_a_setting() {
     let work = new_dir(&c, "work");
     let id = start_ok(&c, &ids[0], &work);
     let key = dir_key(&work);
+    wait_until_listed(&c, &cookie, &work);
     let mut socket = events(&c);
     sent(&c, &mut socket);
     let calls = fake.calls();
@@ -897,6 +909,7 @@ fn changes_that_are_refused() {
     let work = new_dir(&c, "work");
     let id = start_ok(&c, &ids[0], &work);
     let with_folders = start_ok(&c, &ids[1], &work);
+    wait_until_listed(&c, &cookie, &work);
     let mut socket = events(&c);
     sent(&c, &mut socket);
 

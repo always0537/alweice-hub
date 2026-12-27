@@ -24,6 +24,7 @@ mod outside;
 mod own_copies;
 pub mod package;
 mod pending;
+mod project_sync;
 mod project_view;
 pub(crate) mod projects;
 mod removals;

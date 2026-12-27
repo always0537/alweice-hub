@@ -12,9 +12,12 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::address::{self, Address, AddressError};
+use super::hub_list::HubList;
+use super::project_sync::ProjectView;
 use super::projects::NotSet;
 use super::service::Refused;
 use crate::auth::{Auth, allow_browser};
@@ -87,7 +90,15 @@ fn refusal(state: &AppState, refused: Refused) -> Response {
     .into_response()
 }
 
-/// `GET /api/plugins/hub`: see [`super::hub_list`]. Asks no agent.
+#[derive(Serialize)]
+struct HubBody {
+    #[serde(flatten)]
+    list: HubList,
+    projects: Vec<ProjectView>,
+}
+
+/// `GET /api/plugins/hub`: see [`super::hub_list`] and [`super::project_sync`]. Asks no agent and
+/// runs no git.
 async fn hub_list(
     State(state): State<Arc<AppState>>,
     auth: Option<Extension<Auth>>,
@@ -96,8 +107,9 @@ async fn hub_list(
     if let Err(e) = allow_browser(auth.as_deref(), &headers) {
         return e.into_response();
     }
-    match state.plugins.hub_list().await {
-        Ok(list) => Json(list).into_response(),
+    let read = tokio::try_join!(state.plugins.hub_list(), state.project_plugins.projects());
+    match read {
+        Ok((list, projects)) => Json(HubBody { list, projects }).into_response(),
         Err(e) => state.internal("list the Hub's plugins", e).into_response(),
     }
 }

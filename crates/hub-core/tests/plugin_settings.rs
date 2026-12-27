@@ -740,6 +740,7 @@ fn the_whole_answer() {
             ],
             "jobs": [],
             "checks": [],
+            "projects": [],
         })
     );
 }

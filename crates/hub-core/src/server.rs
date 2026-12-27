@@ -1264,6 +1264,7 @@ pub async fn serve(
         .map_err(io::Error::other)?
     };
     let project_plugins = ProjectPlugins::new(&plugins, sessions.folders().clone());
+    project_plugins.start();
     sessions.set_project_plugins(project_plugins.clone());
     // The engine reaches this machine through the state it is part of, so it is made with it.
     let state = Arc::new_cyclic(|weak: &Weak<AppState>| {

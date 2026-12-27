@@ -91,10 +91,7 @@ impl ProjectPlugins {
     }
 
     /// What an agent that starts now is given where `set` is set for the project.
-    pub async fn given(
-        &self,
-        mut set: BTreeMap<String, bool>,
-    ) -> Result<BTreeMap<String, bool>, String> {
+    pub async fn given(&self, mut set: Switches) -> Result<Switches, String> {
         let read = self.inner.settings.db.call(move |c| {
             for (name, on) in &mut set {
                 *on = *on && !removals::is_marked(c, name)?;
@@ -131,11 +128,7 @@ impl ProjectPlugins {
         .await?
     }
 
-    pub(super) async fn set_in(
-        &self,
-        kind: &str,
-        project: &str,
-    ) -> Result<BTreeMap<String, bool>, String> {
+    pub(super) async fn set_in(&self, kind: &str, project: &str) -> Result<Switches, String> {
         let kind = kind.to_string();
         let mut set = self
             .inner
@@ -155,7 +148,7 @@ impl ProjectPlugins {
         cwd: &Path,
         name: String,
         on: Option<bool>,
-    ) -> Result<BTreeMap<String, bool>, NotSet> {
+    ) -> Result<Switches, NotSet> {
         let shelf = self.inner.read_shelf().await;
         let store = self.inner.store();
         let there = blocking(move || {
@@ -255,7 +248,7 @@ impl Change {
     }
 
     /// Everything set for the project then.
-    fn save(&self, inner: &Inner) -> Result<BTreeMap<String, bool>, NotSet> {
+    fn save(&self, inner: &Inner) -> Result<Switches, NotSet> {
         self.check_installed(inner)?;
         let saved = inner.settings.db.call_blocking(|c| {
             set(c, &self.kind, &self.project, &self.plugin, self.on)?;
@@ -298,13 +291,30 @@ fn kind_of(conn: &Connection, agent: &str) -> rusqlite::Result<Option<String>> {
 pub(super) fn of_kind(
     conn: &Connection,
     kind: &str,
-) -> rusqlite::Result<BTreeMap<String, BTreeMap<String, bool>>> {
+) -> rusqlite::Result<BTreeMap<String, Switches>> {
     let mut rows =
         conn.prepare("SELECT project_key, plugin, is_on FROM project_switches WHERE kind = ?1")?;
-    let mut found: BTreeMap<String, BTreeMap<String, bool>> = BTreeMap::new();
+    let mut found: BTreeMap<String, Switches> = BTreeMap::new();
     for row in rows.query_map([kind], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
         let (project, plugin, on) = row?;
         found.entry(project).or_default().insert(plugin, on);
+    }
+    Ok(found)
+}
+
+/// Each plugin that is set, and whether it is on.
+pub(super) type Switches = BTreeMap<String, bool>;
+
+/// What is set, by the project's key and the kind of agent.
+pub(super) fn all(
+    conn: &Connection,
+) -> rusqlite::Result<BTreeMap<String, BTreeMap<String, Switches>>> {
+    let mut rows = conn.prepare("SELECT project_key, kind, plugin, is_on FROM project_switches")?;
+    let mut found: BTreeMap<String, BTreeMap<String, Switches>> = BTreeMap::new();
+    for row in rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))? {
+        let (project, kind, plugin, on) = row?;
+        let kinds = found.entry(project).or_default();
+        kinds.entry(kind).or_default().insert(plugin, on);
     }
     Ok(found)
 }
