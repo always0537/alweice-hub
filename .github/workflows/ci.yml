@@ -220,6 +220,13 @@ jobs:
       # Linux only, where the Hub built here also runs in the container.
       - run: docker build -t alweice-hub-sshd crates/hub-ssh/tests/sshd
         if: runner.os == 'Linux'
+      # Each container brings an interface to the runner, whose IPv6 address comes and goes with it.
+      # Chromium takes either as a change of network and fails the connections it is making
+      # (ERR_NETWORK_CHANGED), in the browsers of the other workers too. Interfaces made from here
+      # on get no IPv6 address; the containers are reached over IPv4.
+      - name: No IPv6 on the containers' interfaces
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w net.ipv6.conf.default.disable_ipv6=1
       # Playwright workers (one core each): Linux 3, Windows 1, as measured in PRD23-S2 (#125).
       - run: cargo xtask e2e --workers ${{ matrix.os == 'windows-latest' && 1 || 3 }}
         env:

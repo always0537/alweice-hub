@@ -130,6 +130,9 @@ test('going back to the tree finds it scrolled and opened as it was', async ({ p
   const sub = page.locator('[data-test=tree-row][aria-expanded]').first()
   await sub.getByTestId('tree-item').click()
   await expect(sub).toHaveAttribute('aria-expanded', 'true')
+  // Its files, once read, take the place of one row that says so: below them, the tree scrolls by
+  // the difference to stay where it is.
+  await expect(page.getByTestId('tree-row').filter({ hasText: 'c.txt' })).toBeVisible()
   const subPath = (await sub.getAttribute('data-path'))!
 
   const tree = page.getByTestId('tree')
