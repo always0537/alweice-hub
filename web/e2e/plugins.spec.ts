@@ -462,7 +462,7 @@ test.describe('one project', () => {
       expect(await brokenIn(switches.locator('[data-label]'))).toEqual([])
       const widths = (await boxesOf(switches)).map((box) => box.width)
       expectSame(widths)
-      if (size === DESKTOP) expect(widths[0]).toBeCloseTo(116, 0)
+      if (size === DESKTOP) expect(widths[0]).toBeCloseTo(110, 0)
       else expect(widths[0]).toBeGreaterThanOrEqual(112)
       await expectNoSideways(dialog)
 
@@ -479,6 +479,24 @@ test.describe('one project', () => {
       await expectNoSideways(dialog)
     })
   }
+
+  test('the marketplace and the version stay in one line, and a long name of an agent whole', async ({ page }) => {
+    const { at } = await openProject(page, DESKTOP, {
+      ...shown,
+      agents: accounts.map((one) => (one.id === 'A3' ? { ...one, name: 'Antigravity' } : one)),
+      marketplaces: [{ ...list.marketplaces[0]!, name: 'qa-agent-skills' }],
+      plugins: [installed('jira', { version: '1.13.0', agents: states('on', 'on', 'on', 'on') })],
+    })
+    // The scrollbar of a longer list, which a headless browser does not show.
+    await at('plugin-manager').evaluate((el) => (el.style.paddingRight = '7px'))
+    const facts = at('plugin-facts')
+    await expect(facts).toHaveText('qa-agent-skills · 1.13.0')
+    const lineHeight = await facts.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight))
+    expect((await boxOf(facts)).height).toBeCloseTo(lineHeight, 0)
+    const names = at('plugin-agent').locator('[data-label]')
+    await expect(names.filter({ hasText: 'Antigravity' })).toHaveCount(1)
+    expect(await brokenIn(names)).toEqual([])
+  })
 
   for (const size of [NARROW, DESKTOP]) {
     test(`everything fits and can be pressed: ${size.width}px wide`, async ({ page }) => {

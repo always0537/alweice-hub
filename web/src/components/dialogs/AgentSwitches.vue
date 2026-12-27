@@ -27,7 +27,7 @@ function turn({ id }: AgentView, on: boolean) {
 <template>
   <ul
     :aria-label="texts.pluginAgents(plugin.name)"
-    class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,112px),1fr))] gap-1.5 @min-[640px]:grid-cols-[repeat(var(--columns),116px)]"
+    class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,112px),1fr))] gap-1.5 @min-[640px]:grid-cols-[repeat(var(--columns),110px)]"
     :style="{ '--columns': columns }"
     data-test="plugin-agents"
   >
@@ -39,7 +39,7 @@ function turn({ id }: AgentView, on: boolean) {
       :data-id="one.id"
     >
       <ToggleChip
-        class="w-full @max-[340px]:gap-1 @max-[340px]:px-1 @max-[340px]:text-xs"
+        class="w-full @min-[640px]:px-[7px] @max-[340px]:gap-1 @max-[340px]:px-1 @max-[340px]:text-xs"
         :on="one.isOn"
         :label="one.name"
         :why="one.hint?.text"
