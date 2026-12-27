@@ -304,6 +304,32 @@ for (const size of [NARROW, DESKTOP]) {
   })
 }
 
+test('the "i" stays open after the scroll that its own focus made, and closes on the next', async ({ page }) => {
+  const dialog = await open(page, NARROW)
+  const row = dialog.getByTestId('plugin').nth(1)
+  const panel = row.getByTestId('info-panel')
+  const tip = row.getByTestId('info-tip')
+  const list = await tip.evaluateHandle((el) => {
+    let box = el.parentElement!
+    while (getComputedStyle(box).overflowY !== 'auto') box = box.parentElement!
+    return box
+  })
+  // Focused and pressed in one go: the browser tells of the scroll only after both.
+  const scrolled = await tip.evaluate(async (el: HTMLElement, box) => {
+    const before = box.scrollTop
+    const told = new Promise((resolve) => box.addEventListener('scroll', resolve, { once: true }))
+    el.focus()
+    el.click()
+    const by = box.scrollTop - before
+    if (by !== 0) await told
+    return by
+  }, list)
+  expect(scrolled).not.toBe(0)
+  await expect(panel).toBeVisible()
+  await list.evaluate((box) => box.scrollBy(0, -20))
+  await expect(panel).toBeHidden()
+})
+
 test('a mouse opens the "i" by being over it, and can go into it', async ({ page }) => {
   const dialog = await open(page, DESKTOP)
   const row = dialog.getByTestId('plugin').first()

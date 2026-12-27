@@ -29,6 +29,8 @@ const { open, place, show, hide, onEscape, onFocusOut } = useAnchoredPopover(
   panelEl,
   placeFor,
   () => 'stay',
+  undefined,
+  true,
 )
 /** Opened by more than the mouse being over it. */
 const isPinned = ref(false)

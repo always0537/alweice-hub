@@ -153,8 +153,26 @@ it('only one is open', async () => {
   expect([isOpen(0), isOpen(1)]).toEqual([true, false])
 })
 
-it('closes when the page scrolls or gets another size, not when it scrolls itself', async () => {
+/** Where the browser would say the first button is. */
+const buttonAt = (top: number) =>
+  vi.spyOn(button().element, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, top, 32, 32))
+
+it('stays open when told late of a scroll from before it opened', async () => {
+  buttonAt(300)
   await button().trigger('click')
+  document.dispatchEvent(new Event('scroll'))
+  await nextTick()
+  expect(isOpen()).toBe(true)
+  buttonAt(299)
+  document.dispatchEvent(new Event('scroll'))
+  await nextTick()
+  expect(isOpen()).toBe(false)
+})
+
+it('closes when the page scrolls or gets another size, not when it scrolls itself', async () => {
+  buttonAt(300)
+  await button().trigger('click')
+  buttonAt(200)
   panel().element.dispatchEvent(new Event('scroll'))
   expect(isOpen()).toBe(true)
   document.dispatchEvent(new Event('scroll'))
