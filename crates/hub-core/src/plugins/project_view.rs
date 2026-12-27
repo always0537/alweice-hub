@@ -1,5 +1,5 @@
 //! `GET /api/plugins/sessions/{id}`: the installed plugins as one session's agent has them, and
-//! what is set for the session's project.
+//! what is set for the session's project. One that is being removed is off there.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -24,9 +24,9 @@ pub(crate) struct View {
     project_error: Option<String>,
     agent: AgentView,
     plugins: Vec<PluginView>,
-    /// Whether the session runs with other switches than are set now; for the caller to fill in.
+    /// Whether the session runs with other switches than it would start with now; for the caller to fill in.
     pub restart: bool,
-    /// Everything set for the project; `None` without one.
+    /// Everything set for the project, as an agent that starts now is given it; `None` without one.
     #[serde(skip)]
     pub set: Option<BTreeMap<String, bool>>,
 }
@@ -98,7 +98,10 @@ impl ProjectPlugins {
         let mut set = None;
         let mut excluded = Vec::new();
         if let Some(Project { key, top, .. }) = &project {
-            set = Some(self.set_in(agent, key).await?);
+            // As a session gets it: a switch that says on would do nothing while the plugin is being
+            // removed.
+            let is_set = self.set_in(agent, key).await?;
+            set = Some(self.given(is_set).await?);
             if let Some(driver) = driver {
                 let (cwd, top) = (cwd.to_path_buf(), top.clone());
                 excluded = blocking(move || driver.get().excluded(&cwd, &top)).await?;

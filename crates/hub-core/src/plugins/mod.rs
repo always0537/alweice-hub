@@ -26,6 +26,7 @@ pub mod package;
 mod pending;
 mod project_view;
 pub(crate) mod projects;
+mod removals;
 pub(crate) mod service;
 mod settings;
 mod settle;

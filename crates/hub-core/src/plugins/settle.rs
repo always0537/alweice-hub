@@ -20,6 +20,7 @@ use super::list::in_store;
 use super::own_copies::leaving;
 use super::package::{self, Installed};
 use super::pending::{self, Pending};
+use super::removals;
 use super::service::{AgentFailure, Driver, Inner, TOO_LONG, remove_folder};
 use super::settings;
 use crate::error::ApiError;
@@ -107,7 +108,8 @@ async fn write_again(inner: &Arc<Inner>, before: &Pending) -> Result<(), String>
 
 /// Brings `plugin` in the agent with the id `agent` to what its row says, within
 /// [`super::service::Settings::settle_limit`]. The row stays, with the reason, when it fails,
-/// but for a move that was taken back; nothing is done without one. The store's index has to be
+/// but for a move that was taken back; nothing is done without one, or when the plugin is being
+/// removed. The store's index has to be
 /// right. Poll this on a Tokio worker.
 pub(super) async fn settle(
     inner: &Arc<Inner>,
@@ -128,7 +130,15 @@ async fn attempt(
 ) -> Result<(), Failed> {
     let db = &inner.settings.db;
     let (id, name) = (agent.to_string(), plugin.to_string());
-    let read = db.call(move |c| Ok((pending::find(c, &id, &name)?, registry::records(c))));
+    let read = db.call(move |c| {
+        // Nor the row of a move: that would remove the user's own copy, and the job that removes
+        // the plugin the Hub's after it.
+        let row = match removals::is_marked(c, &name)? {
+            true => None,
+            false => pending::find(c, &id, &name)?,
+        };
+        Ok((row, registry::records(c)))
+    });
     let failure = |name: String, message: String| AgentFailure {
         agent: agent.to_string(),
         name,

@@ -21,6 +21,7 @@ use super::market::{Entry, Source};
 use super::marketplaces::Row;
 use super::package::{self, Installed, NotReplaced};
 use super::pending::{self, Pending};
+use super::removals::refuse_marked;
 use super::service::{AgentFailure, Failure, Inner, Plugins, Refused, Run, Task, in_time};
 use super::settings::{self, Setting};
 use super::settle::{self, settle_each};
@@ -42,6 +43,7 @@ impl Plugins {
     /// Starts updating the installed plugin `name` in every agent; the id of the job.
     pub(crate) async fn update(&self, name: String) -> Result<String, Refused> {
         let own = self.installed_plugin(name).await?;
+        refuse_marked(&self.0, &own.marker.plugin).await?;
         let shelf = self.0.read_shelf().await;
         let inner = self.0.clone();
         let found = tokio::task::spawn_blocking(move || {
@@ -82,6 +84,7 @@ impl Plugins {
             plugin,
             ..
         } = self.installed_plugin(name).await?.marker;
+        refuse_marked(&self.0, &plugin).await?;
         let asked = ask_agents(&self.0, Some(&agent)).await;
         let Some(asked) = asked.map_err(Refused::Internal)?.pop() else {
             return Err(Refused::NotFound);

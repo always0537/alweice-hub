@@ -266,10 +266,9 @@ fn removing_a_plugin_forgets_what_was_left() {
 
     put_pending(&c, &ids[0], "jira", true);
     put_pending(&c, &ids[1], "JIRA", false);
-    let before = pending(&c);
     fake.fail("codex", "remove", "codex said no");
     assert!(uninstall(&c, &cookie, "jira").is_some());
-    assert_eq!(pending(&c), before);
+    assert_eq!(pending(&c), [other.as_str()]);
     fake.mend("codex", "remove");
     assert_eq!(uninstall(&c, &cookie, "jira"), None);
     assert_eq!(pending(&c), [other.as_str()]);

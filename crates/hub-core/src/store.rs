@@ -37,6 +37,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0024_machine_trusted_build.sql"),
     include_str!("../migrations/0025_started.sql"),
     include_str!("../migrations/0026_plugin_settings.sql"),
+    include_str!("../migrations/0027_plugin_removals.sql"),
 ];
 
 pub const NEWER_MESSAGE: &str = "This data folder was created by a newer version.";
@@ -197,7 +198,7 @@ mod tests {
     fn store_new_folder_gets_the_latest_version() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         assert_eq!(
             tables(&conn),
             vec![
@@ -213,6 +214,7 @@ mod tests {
                 "plugin_checks",
                 "plugin_marketplaces",
                 "plugin_pending",
+                "plugin_removals",
                 "plugin_settings",
                 "project_plugins",
                 "push_subscriptions",
@@ -245,7 +247,7 @@ mod tests {
         drop(conn);
         // The upgrades use plain CREATE TABLE: running them again would fail.
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM auth", [], |r| r.get(0))
             .unwrap();
@@ -292,7 +294,7 @@ mod tests {
             .unwrap();
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         assert!(tables(&conn).contains(&"agents".to_string()));
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM auth", [], |r| r.get(0))
@@ -376,7 +378,7 @@ mod tests {
         assert!(!tables(&conn).contains(&"sessions".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         assert!(tables(&conn).contains(&"sessions".to_string()));
         assert!(tables(&conn).contains(&"default_agent".to_string()));
         let name: String = conn
@@ -405,7 +407,7 @@ mod tests {
         assert!(tables(&conn).contains(&"session_resumes".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         assert!(!tables(&conn).contains(&"session_resumes".to_string()));
         let index: i64 = conn
             .query_row(
@@ -467,7 +469,7 @@ mod tests {
         // A new folder: the three columns.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         assert_eq!(marks(&conn), expected);
         drop(conn);
 
@@ -483,7 +485,7 @@ mod tests {
         assert!(marks(&conn).is_empty());
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         assert_eq!(marks(&conn), expected);
         type Upgraded = (
             String,
@@ -573,7 +575,7 @@ mod tests {
         // A new folder: the table and its columns.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         assert_eq!(columns(&conn), expected);
         drop(conn);
 
@@ -594,7 +596,7 @@ mod tests {
         before.retain(|t| t != "session_resumes");
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         let mut after = tables(&conn);
         // Later upgrades add tables of their own.
         after.retain(|t| {
@@ -603,6 +605,7 @@ mod tests {
                 "plugin_checks",
                 "plugin_marketplaces",
                 "plugin_pending",
+                "plugin_removals",
                 "plugin_settings",
                 "project_plugins",
                 "started",
@@ -695,7 +698,7 @@ mod tests {
         assert!(!before.contains(&"pictures".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         let mut after = tables(&conn);
         // Later upgrades add tables of their own.
         after.retain(|t| {
@@ -704,6 +707,7 @@ mod tests {
                 "plugin_checks",
                 "plugin_marketplaces",
                 "plugin_pending",
+                "plugin_removals",
                 "plugin_settings",
                 "project_plugins",
                 "started",
@@ -737,7 +741,7 @@ mod tests {
     fn store_login_sessions_have_device_columns() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         let mut stmt = conn
             .prepare(
                 "SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('login_sessions')
@@ -804,7 +808,7 @@ mod tests {
         .unwrap();
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         type Row = (
             String,
             i64,
@@ -930,7 +934,7 @@ mod tests {
         // A new folder: both tables, their columns and the index.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         assert_eq!(columns(&conn, "push_subscriptions"), subscriptions);
         assert_eq!(columns(&conn, "push_vapid"), vapid);
         assert_eq!(indexes(&conn), index);
@@ -967,7 +971,7 @@ mod tests {
         assert!(!before.contains(&"push_subscriptions".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -975,6 +979,7 @@ mod tests {
                 "plugin_checks",
                 "plugin_marketplaces",
                 "plugin_pending",
+                "plugin_removals",
                 "plugin_settings",
                 "project_plugins",
                 "started",
@@ -1038,7 +1043,7 @@ mod tests {
         let before = tables(&conn);
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         let mut after = tables(&conn);
         // 0013, 0014 and 0015 add tables of their own.
         after.retain(|t| {
@@ -1047,6 +1052,7 @@ mod tests {
                 "plugin_checks",
                 "plugin_marketplaces",
                 "plugin_pending",
+                "plugin_removals",
                 "plugin_settings",
                 "project_plugins",
                 "started",
@@ -1087,7 +1093,7 @@ mod tests {
         // A new folder: one row holding a ULID.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         assert_eq!(hub_meta_rows(&conn), 1);
         let id = hub_id(&conn).unwrap().unwrap();
         ulid::Ulid::from_string(&id).unwrap();
@@ -1110,7 +1116,7 @@ mod tests {
         let before = tables(&conn);
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1118,6 +1124,7 @@ mod tests {
                 "plugin_checks",
                 "plugin_marketplaces",
                 "plugin_pending",
+                "plugin_removals",
                 "plugin_settings",
                 "project_plugins",
                 "started",
@@ -1186,7 +1193,7 @@ mod tests {
         // A new folder.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         assert_eq!(columns(&conn), expected);
         insert_machine(&conn, "m1", "hub-a").unwrap();
         // One row per remote Hub.
@@ -1208,7 +1215,7 @@ mod tests {
         assert!(!before.contains(&"machines".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1216,6 +1223,7 @@ mod tests {
                 "plugin_checks",
                 "plugin_marketplaces",
                 "plugin_pending",
+                "plugin_removals",
                 "plugin_settings",
                 "project_plugins",
                 "started",
@@ -1281,7 +1289,7 @@ mod tests {
         // A new folder.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         assert_eq!(columns(&conn), expected);
         insert_recent_folder(&conn, "a1", "/w").unwrap();
         // One row per agent and folder.
@@ -1304,7 +1312,7 @@ mod tests {
         assert!(!before.contains(&"recent_folders".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1312,6 +1320,7 @@ mod tests {
                 "plugin_checks",
                 "plugin_marketplaces",
                 "plugin_pending",
+                "plugin_removals",
                 "plugin_settings",
                 "project_plugins",
                 "started",
@@ -1359,7 +1368,7 @@ mod tests {
         // A new folder.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         assert_eq!(columns(&conn), expected);
         insert(&conn, "/home/wc/.alweice-trash-x").unwrap();
         assert!(insert(&conn, "/home/wc/.alweice-trash-x").is_err());
@@ -1380,7 +1389,7 @@ mod tests {
         assert!(!before.contains(&"trash_roots".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1388,6 +1397,7 @@ mod tests {
                 "plugin_checks",
                 "plugin_marketplaces",
                 "plugin_pending",
+                "plugin_removals",
                 "plugin_settings",
                 "project_plugins",
                 "started",
@@ -1453,7 +1463,7 @@ mod tests {
         // A new folder.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         assert_eq!(columns(&conn), expected);
         assert_eq!(at_index(&conn), vec!["at".to_string()]);
         drop(conn);
@@ -1477,7 +1487,7 @@ mod tests {
         assert!(!before.contains(&"trash_items".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1485,6 +1495,7 @@ mod tests {
                 "plugin_checks",
                 "plugin_marketplaces",
                 "plugin_pending",
+                "plugin_removals",
                 "plugin_settings",
                 "project_plugins",
                 "started",
@@ -1536,7 +1547,7 @@ mod tests {
         // A new folder.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         assert_eq!(columns(&conn), expected);
         drop(conn);
 
@@ -1560,7 +1571,7 @@ mod tests {
         assert!(!before.contains(&"transfer_placed".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1568,6 +1579,7 @@ mod tests {
                 "plugin_checks",
                 "plugin_marketplaces",
                 "plugin_pending",
+                "plugin_removals",
                 "plugin_settings",
                 "project_plugins",
                 "started",
@@ -1671,7 +1683,7 @@ mod tests {
         // A new folder.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         check(&conn);
         drop(conn);
 
@@ -1694,7 +1706,7 @@ mod tests {
         assert!(!before.contains(&"transfers".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1702,6 +1714,7 @@ mod tests {
                 "plugin_checks",
                 "plugin_marketplaces",
                 "plugin_pending",
+                "plugin_removals",
                 "plugin_settings",
                 "project_plugins",
                 "started",
@@ -1769,7 +1782,7 @@ mod tests {
         assert!(!before.contains(&"file_roots".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1777,6 +1790,7 @@ mod tests {
                 "plugin_checks",
                 "plugin_marketplaces",
                 "plugin_pending",
+                "plugin_removals",
                 "plugin_settings",
                 "project_plugins",
                 "started",
@@ -1878,13 +1892,14 @@ mod tests {
         let before = tables(&conn);
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
                 "plugin_checks",
                 "plugin_marketplaces",
                 "plugin_pending",
+                "plugin_removals",
                 "plugin_settings",
                 "project_plugins",
                 "started",
@@ -1923,11 +1938,12 @@ mod tests {
         assert!(!before.contains(&"project_plugins".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
                 "plugin_pending",
+                "plugin_removals",
                 "plugin_settings",
                 "project_plugins",
                 "started",
@@ -1963,9 +1979,17 @@ mod tests {
         assert!(!before.contains(&"plugin_pending".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         let mut after = tables(&conn);
-        after.retain(|t| !["plugin_pending", "plugin_settings", "started"].contains(&t.as_str()));
+        after.retain(|t| {
+            ![
+                "plugin_pending",
+                "plugin_removals",
+                "plugin_settings",
+                "started",
+            ]
+            .contains(&t.as_str())
+        });
         assert_eq!(after, before);
         assert_eq!(count_rows(&conn, "plugin_pending"), 0);
         assert_eq!(count_rows(&conn, "project_plugins"), 1);
@@ -1986,7 +2010,7 @@ mod tests {
         .unwrap();
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         assert_eq!(count_rows(&conn, "started"), 0);
         assert_eq!(count_rows(&conn, "machines"), 2);
 
@@ -2026,13 +2050,53 @@ mod tests {
         assert!(!before.contains(&"plugin_settings".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 26);
+        assert_eq!(version(&conn).unwrap(), 27);
         let mut after = tables(&conn);
-        after.retain(|t| t != "plugin_settings");
+        after.retain(|t| !["plugin_removals", "plugin_settings"].contains(&t.as_str()));
         assert_eq!(after, before);
         assert_eq!(count_rows(&conn, "plugin_settings"), 0);
         assert_eq!(count_rows(&conn, "plugin_pending"), 1);
         assert_eq!(count_rows(&conn, "agents"), 1);
+        assert_eq!(hub_id(&conn).unwrap(), id_before);
+    }
+
+    #[test]
+    fn plugin_removals_table() {
+        // A new folder.
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(dir.path()).unwrap();
+        assert_eq!(count_rows(&conn, "plugin_removals"), 0);
+        // One row for a plugin, in any case.
+        conn.execute_batch("INSERT INTO plugin_removals (plugin) VALUES ('jira')")
+            .unwrap();
+        let again = "INSERT INTO plugin_removals (plugin) VALUES ('JIRA')";
+        assert!(conn.execute(again, []).is_err());
+        drop(conn);
+
+        // A database at version 26 is upgraded: an empty table, and the rest stays.
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_with(dir.path(), &MIGRATIONS[..26]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO agents (id, kind, dir, dir_key, name, name_key)
+             VALUES ('a', 'x', '/a', '/a', 'A', 'a');
+             INSERT INTO plugin_pending (agent_id, plugin, is_on, had_ours)
+             VALUES ('a', 'jira', 1, 1);
+             INSERT INTO plugin_settings (agent_id, plugin, is_on) VALUES ('a', 'jira', 1);",
+        )
+        .unwrap();
+        let id_before = hub_id(&conn).unwrap();
+        let before = tables(&conn);
+        assert!(!before.contains(&"plugin_removals".to_string()));
+        drop(conn);
+        let conn = open(dir.path()).unwrap();
+        assert_eq!(version(&conn).unwrap(), 27);
+        let mut after = tables(&conn);
+        after.retain(|t| t != "plugin_removals");
+        assert_eq!(after, before);
+        assert_eq!(count_rows(&conn, "plugin_removals"), 0);
+        for table in ["agents", "plugin_pending", "plugin_settings"] {
+            assert_eq!(count_rows(&conn, table), 1, "{table}");
+        }
         assert_eq!(hub_id(&conn).unwrap(), id_before);
     }
 

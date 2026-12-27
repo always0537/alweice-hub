@@ -8,6 +8,7 @@ use super::folder::same_name;
 use super::list::{MarketplaceView, Offered, Shown, is_in_hand, read_folders, show};
 use super::package::Installed;
 use super::pending::{self, Pending};
+use super::removals::{self, Removal};
 use super::service::{Plugins, Progress, Task};
 use super::settings::{self, Setting};
 
@@ -38,6 +39,14 @@ struct PluginView {
     #[serde(flatten)]
     plugin: Shown,
     agents: Vec<StateView>,
+    /// Set when it is being removed.
+    removing: Option<RemovingView>,
+}
+
+#[derive(Serialize)]
+struct RemovingView {
+    /// `None` when a job is about to remove it, or it was not tried yet.
+    error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -76,6 +85,7 @@ struct Known {
     tasks: Vec<Task>,
     left: Vec<Pending>,
     set: Vec<Setting>,
+    removals: Vec<Removal>,
 }
 
 impl Plugins {
@@ -89,15 +99,16 @@ impl Plugins {
         // Together: a row that goes becomes what is set.
         let read = inner.settings.db.call(|c| {
             let tx = c.transaction()?;
-            Ok((pending::all(&tx)?, settings::all(&tx)?))
+            Ok((pending::all(&tx)?, settings::all(&tx)?, removals::all(&tx)?))
         });
-        let (left, set) = read.await?;
+        let (left, set, removals) = read.await?;
         let known = Known {
             agents,
             installed: folders.installed,
             tasks,
             left,
             set,
+            removals,
         };
         Ok(HubList {
             git: inner.settings.git.is_some(),
@@ -140,8 +151,18 @@ fn view(offered: &Offered, known: &Known) -> PluginView {
     });
     PluginView {
         agents: states.collect(),
+        removing: own.and_then(|own| removing(&own.marker.plugin, known)),
         plugin: show(offered, own, &known.installed),
     }
+}
+
+fn removing(name: &str, known: &Known) -> Option<RemovingView> {
+    let mut removals = known.removals.iter();
+    let removal = removals.find(|removal| same_name(&removal.plugin, name))?;
+    let is_in_hand = known.tasks.iter().any(|task| task.removes(name));
+    Some(RemovingView {
+        error: removal.error.clone().filter(|_| !is_in_hand),
+    })
 }
 
 /// `own` is what the store has of the plugin, and `left` what is still to be done with it.

@@ -407,6 +407,59 @@ fn starts_with_the_projects_plugins() {
 }
 
 #[test]
+fn one_that_is_being_removed_is_off() {
+    let (c, cookie, fake, ids) = core_with_sessions(&["claude", "agy"], &["agy"]);
+    let work = new_dir(&c, "work");
+    let key = dir_key(&work);
+    for id in &ids {
+        put_row(&c, id, &key, "Jira", true);
+        put_row(&c, id, &key, "jenkins", true);
+    }
+    let running = start_ok(&c, &ids[0], &work);
+    let restart = |id: &str| view(&c, &cookie, id)["restart"].clone();
+    assert_eq!(restart(&running), false);
+    fake.fail("claude", "remove", "claude said no");
+    assert!(uninstall(&c, &cookie, "jira").is_some());
+    // It would be off in a new one.
+    assert_eq!(restart(&running), true);
+    fs::remove_dir_all(folder(&c, "off/jira")).unwrap();
+    for id in &ids {
+        let id = start_ok(&c, id, &work);
+        assert_eq!(restart(&id), false);
+        let shown = pairs(&[("jenkins", json!(true)), ("jira", json!(false))]);
+        assert_eq!(each(&view(&c, &cookie, &id), "set"), shown);
+        let switches = json!({ "Jira": false, "jenkins": true });
+        assert_eq!(given(&c)["switches"], switches);
+    }
+    // The folder that turns it off is there for the agent that needs one.
+    assert!(off_file(&c, "Jira").is_file());
+    // What is set stays.
+    assert_eq!(rows(&c).len(), 4);
+}
+
+#[test]
+fn one_that_is_being_removed_cannot_be_set() {
+    let (c, cookie, fake, ids) = core_with_sessions(&["claude", "agy"], &["agy"]);
+    fake.fail("claude", "remove", "claude said no");
+    let work = new_dir(&c, "work");
+    let sessions = [&ids[0], &ids[1]].map(|id| start_ok(&c, id, &work));
+    put_ok(&c, &cookie, &sessions[0], "jira", json!(true));
+    assert!(uninstall(&c, &cookie, "jira").is_some());
+    let _ = fs::remove_dir_all(folder(&c, "off/jira"));
+    let before = rows(&c);
+    for id in &sessions {
+        for on in [json!(true), json!(false), Value::Null] {
+            let r = put(&c, &cookie, id, "JIRA", on);
+            assert_error(&r, 409, "PLUGIN_REMOVING");
+        }
+        put_ok(&c, &cookie, id, "jenkins", json!(true));
+        put_ok(&c, &cookie, id, "jenkins", Value::Null);
+    }
+    assert_eq!(rows(&c), before);
+    assert!(!folder(&c, "off/jira").exists());
+}
+
+#[test]
 fn only_this_project_and_agent() {
     let (c, _, _, ids) = core_with_sessions(&["claude", "codex"], &[]);
     let other_dir = new_dir(&c, "home/.claude-other");

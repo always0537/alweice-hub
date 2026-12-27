@@ -11,6 +11,7 @@ use super::folder::same_name;
 use super::list::in_store;
 use super::package::{self, Installed};
 use super::pending::Pending;
+use super::removals;
 use super::service::Inner;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -142,7 +143,9 @@ pub(super) async fn keep(
             let tx = c.transaction()?;
             let mut is_any = false;
             for (setting, _) in &new {
-                is_any |= add(&tx, setting)?;
+                if !removals::is_marked(&tx, &setting.plugin)? {
+                    is_any |= add(&tx, setting)?;
+                }
             }
             tx.commit()?;
             Ok(is_any)

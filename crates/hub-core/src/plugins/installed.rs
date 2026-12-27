@@ -26,6 +26,7 @@ use super::own_copies::leaving;
 use super::package::{self, Installed};
 use super::pending;
 use super::projects;
+use super::removals::{self, refuse_marked};
 use super::service::{AgentFailure, Failure, Inner, Plugins, Refused, Run, Task};
 use super::settings;
 use super::settle::{OTHER_HUB, Since, ask_one, delete_backup, has_backup, since_backup};
@@ -34,12 +35,17 @@ use crate::ids::new_hex_id;
 
 impl Plugins {
     /// Starts installing `plugin` of the marketplace with the id `marketplace`; the id of the
-    /// job. Poll this on a Tokio worker: it runs the agents' CLIs.
+    /// job. One that is being removed is kept instead. Poll this on a Tokio worker: it runs the
+    /// agents' CLIs.
     pub(crate) async fn install(
         &self,
         marketplace: String,
         plugin: String,
     ) -> Result<String, Refused> {
+        // First: its marketplace may not offer it any more.
+        if let Some(job) = self.keep(&marketplace, &plugin).await? {
+            return Ok(job);
+        }
         let shelf = self.0.read_shelf().await;
         let inner = self.0.clone();
         let found = tokio::task::spawn_blocking(move || {
@@ -101,6 +107,7 @@ impl Plugins {
             marketplace,
             ..
         } = self.installed_plugin(name).await?.marker;
+        refuse_marked(&self.0, &name).await?;
         let records = self.0.settings.db.call(|c| Ok(registry::records(c))).await;
         let records = records.map_err(Refused::Internal)?;
         let records = records.map_err(|e| Refused::Internal(e.to_string()))?;
@@ -115,14 +122,30 @@ impl Plugins {
         })
     }
 
-    /// Starts removing the installed plugin `name` from every agent and the store; the id of the
-    /// job.
+    /// Marks the installed plugin `name` as one to be removed, and starts removing it from every
+    /// agent and the store; the id of the job.
     pub(crate) async fn uninstall(&self, name: String) -> Result<String, Refused> {
+        // Held until it is marked: a job before this one can take the plugin out of the store, and
+        // the mark would be left without one.
+        let shelf = self.0.read_shelf().await;
+        let inner = self.0.clone();
+        let marked = tokio::task::spawn_blocking(move || {
+            let _shelf = shelf;
+            let installed = package::installed(&inner.store());
+            let Some(there) = in_store(&installed, &name) else {
+                return Ok(None);
+            };
+            let db = &inner.settings.db;
+            db.call_blocking(|c| removals::mark(c, &there.marker.plugin))?;
+            Ok::<_, String>(Some(there.marker.clone()))
+        });
+        let marked = marked.await.map_err(|e| Refused::Internal(e.to_string()))?;
+        let marker = marked.map_err(Refused::Internal)?;
         let Marker {
             plugin,
             marketplace,
             ..
-        } = self.installed_plugin(name).await?.marker;
+        } = marker.ok_or(Refused::NotFound)?;
         self.enqueue(Task::Remove {
             marketplace,
             plugin,
@@ -351,19 +374,6 @@ async fn keep_setting(inner: &Inner, agent: &str, plugin: &str, on: bool) -> Res
     kept.map_err(|e| inner.internal(e))
 }
 
-/// After `plugin` was removed from the agent with the id `agent`, but is in the store still: nothing
-/// is to turn it on there again.
-async fn keep_removed(inner: &Inner, agent: &str, plugin: &str) -> Result<(), Failure> {
-    let (agent, plugin) = (agent.to_string(), plugin.to_string());
-    let kept = inner.settings.db.call(move |c| {
-        let tx = c.transaction()?;
-        settings::set(&tx, &agent, &plugin, false)?;
-        pending::turn_off_new(&tx, &agent, &plugin)?;
-        tx.commit()
-    });
-    kept.await.map_err(|e| inner.internal(e))
-}
-
 /// Whether the agent with the id `agent` has someone else's plugin in the place of `there`.
 async fn is_outside(inner: &Arc<Inner>, agent: &str, there: &Installed) -> bool {
     let asked = ask_agents(inner, Some(agent)).await;
@@ -386,8 +396,8 @@ pub(super) async fn rebuild_index(inner: &Inner) -> Result<(), Failure> {
 }
 
 /// The job that removes the installed plugin `plugin`. It leaves the store last, once no agent
-/// has it: some read it there. After a failure the user can try again; until then it is off in the
-/// agents it was removed from, as it would be put back there.
+/// has it: some read it there. After a failure the user can try again; until then its mark keeps
+/// it from being put back. Does nothing without the mark.
 pub(super) async fn remove(run: &Run, marketplace: &str, plugin: &str) -> Result<(), Failure> {
     let inner = &run.inner;
     if installed_from(inner, marketplace, plugin).await?.is_none() {
@@ -397,22 +407,26 @@ pub(super) async fn remove(run: &Run, marketplace: &str, plugin: &str) -> Result
         return Err(because("The agents cannot be found without a home folder."));
     }
     let name = plugin.to_string();
-    let left = inner
-        .settings
-        .db
-        .call(move |c| pending::of_plugin(c, &name));
-    let mut left = left.await.map_err(|e| inner.internal(e))?;
-    left.retain(|row| row.own.is_some());
+    let read = inner.settings.db.call(move |c| {
+        let is_marked = removals::is_marked(c, &name)?;
+        if is_marked {
+            // A job that ran when it was marked can have written more.
+            pending::forget_but_moves(c, &name)?;
+        }
+        Ok((is_marked, pending::of_plugin(c, &name)?))
+    });
+    let (is_marked, mut left) = read.await.map_err(|e| inner.internal(e))?;
+    if !is_marked {
+        return Ok(());
+    }
     let asked = ask_to_remove(inner).await;
     let mut failures = Vec::new();
     for agent in asked.map_err(|e| inner.internal(e))? {
         let id = &agent.view.id;
         let is_moving = left.iter().any(|row| row.agent == *id);
         left.retain(|row| row.agent != *id);
-        match remove_from(inner, &agent, plugin, is_moving).await {
-            // At once: the job can also end by its time limit, or with the core.
-            Ok(()) => keep_removed(inner, id, plugin).await?,
-            Err(message) => failures.push(failure(&agent, message)),
+        if let Err(message) = remove_from(inner, &agent, plugin, is_moving).await {
+            failures.push(failure(&agent, message));
         }
     }
     // Those whose folder is gone: a backup can be the only copy there is.
@@ -508,12 +522,14 @@ pub(super) fn take_out(inner: &Inner, plugin: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Forgets what is set for the agents and the projects, and what the agents were still to become.
+/// Forgets what is set for the agents and the projects, what the agents were still to become, and
+/// that it was to be removed.
 fn forget(c: &mut Connection, plugin: &str) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
     projects::forget(&tx, plugin)?;
     settings::forget(&tx, plugin)?;
     pending::forget(&tx, plugin)?;
+    removals::forget(&tx, plugin)?;
     tx.commit()
 }
 

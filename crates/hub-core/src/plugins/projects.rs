@@ -13,6 +13,7 @@ use rusqlite::{Connection, params};
 
 use super::list::in_store;
 use super::package;
+use super::removals;
 use super::service::{Driver, Inner, Plugins};
 use crate::folders::Folders;
 
@@ -25,6 +26,8 @@ pub(crate) struct ProjectPlugins {
 
 pub(crate) enum NotSet {
     NoPlugin,
+    /// The plugin is being removed.
+    Removing,
     /// Why nobody can tell which project it is.
     NoProject(String),
     Failed(String),
@@ -40,8 +43,8 @@ impl ProjectPlugins {
 
     /// What the agent with the id `agent` is given when it starts in `cwd`; `None` when nothing
     /// is set there, or nobody can tell which project that is. A plugin that is off is in it
-    /// whatever the store holds. `Err` is why the agent must not start: it would have a plugin
-    /// the user turned off. Poll it on a Tokio worker: it runs git.
+    /// whatever the store holds, and one that is being removed is off. `Err` is why the agent must
+    /// not start: it would have a plugin the user turned off. Poll it on a Tokio worker: it runs git.
     pub async fn for_launch(
         &self,
         agent: &str,
@@ -72,6 +75,7 @@ impl ProjectPlugins {
         let Some(switches) = set.remove(&project.key) else {
             return Ok(None);
         };
+        let switches = self.given(switches).await?;
         let off = switches.iter().filter(|(_, on)| !**on);
         let off: Vec<String> = off.map(|(name, _)| name.clone()).collect();
         self.check_off(agent, off).await?;
@@ -81,6 +85,20 @@ impl ProjectPlugins {
             folders: self.inner.switch_folders().root,
             switches,
         }))
+    }
+
+    /// What an agent that starts now is given where `set` is set for the project.
+    pub async fn given(
+        &self,
+        mut set: BTreeMap<String, bool>,
+    ) -> Result<BTreeMap<String, bool>, String> {
+        let read = self.inner.settings.db.call(move |c| {
+            for (name, on) in &mut set {
+                *on = *on && !removals::is_marked(c, name)?;
+            }
+            Ok(set)
+        });
+        read.await
     }
 
     /// Makes sure the folders that turn the plugins `off` do so, when the agent uses them.
@@ -248,9 +266,13 @@ impl Change {
     /// The shelf was free since the plugin was found: a setting must not outlive its plugin.
     fn check_installed(&self, inner: &Inner) -> Result<(), NotSet> {
         let installed = package::installed(&inner.store());
-        in_store(&installed, &self.plugin)
-            .map(|_| ())
-            .ok_or(NotSet::NoPlugin)
+        in_store(&installed, &self.plugin).ok_or(NotSet::NoPlugin)?;
+        let db = &inner.settings.db;
+        let read = db.call_blocking(|c| removals::is_marked(c, &self.plugin));
+        match read.map_err(NotSet::Failed)? {
+            true => Err(NotSet::Removing),
+            false => Ok(()),
+        }
     }
 }
 

@@ -743,6 +743,16 @@ fn unpackage_with(
     Ok(())
 }
 
+/// Whether nothing is left that makes `name` an installed plugin, now or once [`put_right`] has
+/// worked. An error, and one that is there but cannot be read, is not a no.
+pub fn is_gone(store: &Path, name: &str) -> Result<bool, String> {
+    let is_missing = |dir: &PathBuf| {
+        fs::symlink_metadata(dir.join(MARKER_FILE)).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    };
+    let is_old = old_ones(store).iter().any(|(_, of)| same_name(of, name));
+    Ok(!is_old && folders_named(store, name)?.iter().all(is_missing))
+}
+
 /// Deletes what a Hub that stopped half way left in the store: unfinished files, and plugins
 /// without a marker file. What cannot be deleted stays. Call it before anything else uses the
 /// store.

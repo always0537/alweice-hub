@@ -97,23 +97,17 @@ fn rows() {
     forget_new(&conn, "a", "jira").unwrap();
     assert_eq!(find(&conn, "a", "jira").unwrap(), Some(by_name.clone()));
 
-    // Only what is still to be installed is off after a removal.
-    let new = Pending {
-        had_ours: false,
-        ..update("a", "wiki", true)
-    };
-    let had = update("b", "wiki", true);
-    for row in [&new, &had] {
-        add(&conn, row).unwrap();
+    // In every agent, but not the moves.
+    for agent in ["a", "b"] {
+        add(&conn, &update(agent, "wiki", true)).unwrap();
     }
-    for (agent, plugin) in [("a", "WIKI"), ("b", "wiki"), ("a", "jira")] {
-        turn_off_new(&conn, agent, plugin).unwrap();
+    for plugin in ["WIKI", "jira"] {
+        forget_but_moves(&conn, plugin).unwrap();
     }
-    let is_on = |agent: &str, plugin: &str| find(&conn, agent, plugin).unwrap().unwrap().is_on;
-    assert!(!is_on("a", "wiki"));
-    assert!(is_on("b", "wiki"));
-    assert_eq!(find(&conn, "a", "jira").unwrap(), Some(by_name.clone()));
-    forget(&conn, "wiki").unwrap();
+    assert_eq!(
+        all(&conn).unwrap(),
+        [changed.clone(), by_name, moved.clone()]
+    );
 
     done(&conn, "a", "JIRA").unwrap();
     assert_eq!(all(&conn).unwrap(), [changed, moved.clone()]);
