@@ -46,7 +46,7 @@ use crate::auth::{Auth, VIA_BROWSER, VIA_HEADER};
 use crate::error::ApiError;
 use crate::files::upload::idle_limited;
 use crate::lock;
-use crate::server::{AppState, BODY_LIMIT};
+use crate::server::{AppState, BODY_LIMIT, body_limit_of};
 use crate::sessions::LAUNCH_HEADER;
 
 /// The `<rest>` of each request streamed when it is a `PUT` ([`send_upload`]).
@@ -237,7 +237,7 @@ fn policy_of(rest: &str, host: &str) -> HeaderValue {
 }
 
 /// `<rest>` as the client sent it (not decoded): `/api/machines/<id>/api/<rest>`.
-fn raw_rest(path: &str) -> Option<&str> {
+pub(crate) fn raw_rest(path: &str) -> Option<&str> {
     let after = path.strip_prefix("/api/machines/")?;
     let (_, rest) = after.split_once('/')?;
     rest.strip_prefix("api/")
@@ -299,7 +299,8 @@ async fn pass_on(state: &AppState, id: MachineId, rest: String, req: Request) ->
     }
     let (parts, body) = req.into_parts();
     // Whole, so the request can be sent again; the body limit layer bounds it.
-    let body = match axum::body::to_bytes(body, BODY_LIMIT).await {
+    let limit = body_limit_of(parts.uri.path());
+    let body = match axum::body::to_bytes(body, limit).await {
         Ok(body) => body,
         Err(_) => return ApiError::payload_too_large().into_response(),
     };

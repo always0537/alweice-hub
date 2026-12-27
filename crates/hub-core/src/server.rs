@@ -78,10 +78,11 @@ use crate::transfers::wait::{MachineProbe, Waiter};
 use crate::update_api::{self, Updates};
 use crate::web::WebFiles;
 
-/// The largest request body accepted.
+/// The largest request body accepted, but for the paths `body_limit_of` gives more.
 pub const BODY_LIMIT: usize = 64 * 1024;
 
-/// The same where a message of an agent comes in: in JSON its 64 KB may take six times as much.
+/// The same where a message of an agent comes in, whose 64 KB may take six times as much in JSON,
+/// and where an agent's whole prompt does.
 pub(crate) const MESSAGE_BODY_LIMIT: usize = 1024 * 1024;
 
 pub const CSP: &str =
@@ -663,18 +664,14 @@ async fn method_not_allowed() -> ApiError {
 }
 
 /// Every request's body but a streamed upload's (whose route sets a limit if it needs one;
-/// a file's has none, decision 10) is at most [`BODY_LIMIT`] bytes, or [`MESSAGE_BODY_LIMIT`]
-/// where a message of an agent comes in: a longer `Content-Length` is turned away here, and a body
-/// that turns out longer fails whoever reads it, which answers 413.
+/// a file's has none, decision 10) is at most [`body_limit_of`] its path: a longer
+/// `Content-Length` is turned away here, and a body that turns out longer fails whoever reads it,
+/// which answers 413.
 async fn body_limit(req: Request, next: Next) -> Response {
     if guard::is_upload_request(req.method(), req.uri().path(), req.headers()) {
         return next.run(req).await;
     }
-    let limit = if takes_messages(req.uri().path()) {
-        MESSAGE_BODY_LIMIT
-    } else {
-        BODY_LIMIT
-    };
+    let limit = body_limit_of(req.uri().path());
     let declared = req
         .headers()
         .get(header::CONTENT_LENGTH)
@@ -685,6 +682,28 @@ async fn body_limit(req: Request, next: Next) -> Response {
     }
     next.run(req.map(|body| Body::new(Limited::new(body, limit))))
         .await
+}
+
+/// The most bytes the body of a request to `path` may have. The forward asks it too, with the path
+/// this core got, so a request for another machine may be as large as one for this core.
+pub(crate) fn body_limit_of(path: &str) -> usize {
+    if takes_messages(path) || takes_a_prompt(path) {
+        MESSAGE_BODY_LIMIT
+    } else {
+        BODY_LIMIT
+    }
+}
+
+/// `/api/agents/<id>/prompt`, here or on another machine.
+fn takes_a_prompt(path: &str) -> bool {
+    machines::forward::raw_rest(path)
+        .or_else(|| path.strip_prefix("/api/"))
+        .is_some_and(|rest| {
+            matches!(
+                rest.split('/').collect::<Vec<_>>().as_slice(),
+                ["agents", _, "prompt"]
+            )
+        })
 }
 
 fn takes_messages(path: &str) -> bool {

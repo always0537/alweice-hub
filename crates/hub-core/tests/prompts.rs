@@ -1,5 +1,6 @@
 //! Each agent's system prompt (PRD-65) over real HTTP: reading them all (`GET
-//! /api/agents/prompts`), and the same on another machine through the forward.
+//! /api/agents/prompts`) and writing one (`PUT /api/agents/{id}/prompt`), and the same on another
+//! machine through the forward.
 
 #![cfg(feature = "test-hooks")]
 
@@ -377,4 +378,57 @@ fn a_browser_reads_another_cores_prompts() {
         (&json!(id), &json!("over there"))
     );
     assert_eq!(prompts(&a, &cookie), Vec::<Value>::new());
+}
+
+/// The answer to a `PUT` that says its body is `len` bytes. None of it is sent: the core turns it
+/// away before reading, and closing on unread bytes could lose the answer.
+fn put_declared(c: &TestCore, cookie: &str, url: &str, len: usize) -> Resp {
+    let len = len.to_string();
+    let headers = [("Cookie", cookie), JSON, ("Content-Length", &*len)];
+    c.req("PUT", url, &headers, None)
+}
+
+#[test]
+fn a_whole_prompt_goes_to_a_remote() {
+    const PROMPT: &str = "/api/agents/x/prompt";
+    let (a, cookie) = core();
+    let remote = ok_remote(&a);
+    connect_route(&a, "m1", route_to(remote.port, &remote.token));
+    let url = |path: &str| format!("/api/machines/m1{path}");
+    let whole = "x".repeat(200 * 1024);
+    let r = browser(&a, &cookie, "PUT", &url(PROMPT), Some(&whole));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let seen = remote.seen_at(PROMPT);
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].body == whole);
+    assert_eq!(seen[0].header("x-alweice-via"), Some("browser"));
+
+    for (path, len) in [
+        (PROMPT, 1024 * 1024 + 1),
+        ("/api/agents/x", 65 * 1024),
+        ("/api/agents/x/prompts", 65 * 1024),
+    ] {
+        let r = put_declared(&a, &cookie, &url(path), len);
+        assert_error(&r, 413, "PAYLOAD_TOO_LARGE");
+    }
+    // Connecting asks the remote other things.
+    let seen = remote.seen();
+    let agents = seen.iter().filter(|s| s.path.starts_with("/api/agents/x"));
+    assert_eq!(agents.count(), 1);
+}
+
+#[test]
+fn this_cores_token_never_writes_on_a_remote() {
+    let (a, _) = core();
+    let remote = ok_remote(&a);
+    connect_route(&a, "m1", route_to(remote.port, &remote.token));
+    let url = "/api/machines/m1/api/agents/x/prompt";
+    let bearer = ("Authorization", &*a.bearer());
+    for headers in [
+        &[bearer, JSON][..],
+        &[bearer, JSON, ("X-Alweice-Via", "browser")],
+    ] {
+        assert_error(&a.req("PUT", url, headers, Some("{}")), 403, "BROWSER_ONLY");
+    }
+    assert!(remote.seen_at("/api/agents/x/prompt").is_empty());
 }
