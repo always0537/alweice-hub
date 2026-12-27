@@ -201,6 +201,44 @@ export function placeAfter(top: Place, after: Text): Place | 'end' {
   return top.line < after.lines ? top : 'end'
 }
 
+/** The place at the top of what `v` shows. */
+export function topOf(v: EditorView): Place {
+  // Scrolls first to where it was told to and could not yet, as a hidden page draws nothing.
+  v.lineBlockAtHeight(0)
+  const y = v.scrollDOM.scrollTop
+  const block = v.lineBlockAtHeight(y)
+  return { line: v.state.doc.lineAt(block.from).number - 1, offset: Math.max(0, y - block.top) }
+}
+
+/**
+ * Scrolls `v` to `place`, and `left` to the right. Exact, and the way back from `topOf`, only in a
+ * view with `scrollHandler`.
+ */
+export function toPlace(v: EditorView, place: Place | 'end', left = 0): StateEffect<unknown> {
+  if (place === 'end') {
+    return EditorView.scrollIntoView(v.state.doc.length, { y: 'end', yMargin: 0 })
+  }
+  return EditorView.scrollIntoView(v.state.doc.line(place.line + 1).from, {
+    y: 'start',
+    yMargin: -place.offset,
+    x: 'start',
+    xMargin: -left,
+  })
+}
+
+/**
+ * Scrolls to the top of a line. By itself CodeMirror goes by the letters of a line, which start
+ * below its top: each way back to where one was would then scroll a little further.
+ */
+export const scrollHandler: Extension = EditorView.scrollHandler.of(
+  (v, range, { x, y, xMargin, yMargin }) => {
+    if (y !== 'start') return false
+    v.scrollDOM.scrollTop = v.lineBlockAt(range.head).top - yMargin
+    if (x === 'start') v.scrollDOM.scrollLeft = -xMargin
+    return true
+  },
+)
+
 /** `selection` of `before`, put at the same lines and columns of `after`, or as near as it has. */
 export function selectionAfter(
   selection: EditorSelection,
@@ -234,6 +272,38 @@ export function keyboardHeight(
   viewport: { offsetTop: number; height: number },
 ): number {
   return Math.max(0, windowHeight - (viewport.offsetTop + viewport.height))
+}
+
+/**
+ * Tells `onCovered`, now and as it changes, how much of the bottom of the window a phone's keyboard
+ * covers: it does not make the page smaller. When it comes up while the editor has the focus, the
+ * cursor is scrolled to. Returns what ends it.
+ */
+export function followKeyboard(
+  viewOf: () => EditorView | null,
+  onCovered: (px: number) => void = () => {},
+): () => void {
+  const viewport = window.visualViewport
+  if (!viewport) return () => {}
+  let seenHeight = viewport.height
+  function follow() {
+    if (!viewport) return
+    onCovered(keyboardHeight(window.innerHeight, viewport))
+    const shrank = viewport.height < seenHeight
+    seenHeight = viewport.height
+    const view = viewOf()
+    // Not while only reading: zooming in makes it smaller too.
+    if (shrank && view?.hasFocus) {
+      view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head) })
+    }
+  }
+  follow()
+  viewport.addEventListener('resize', follow)
+  viewport.addEventListener('scroll', follow)
+  return () => {
+    viewport.removeEventListener('resize', follow)
+    viewport.removeEventListener('scroll', follow)
+  }
 }
 
 /** Marks the line that starts at this position, and no other one; `null`: none. */
