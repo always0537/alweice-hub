@@ -24,7 +24,7 @@ use super::agents::{Places, ctx};
 use super::list::in_store;
 use super::package;
 use super::project_git::{Exclude, Repo, line_of};
-use super::project_place::{AccountFolders, Place};
+use super::project_place::{AccountFolders, Place, shared};
 use super::projects::{self, ProjectPlugins, Switches, blocking};
 use super::removals;
 use super::service::{Driver, Inner};
@@ -174,6 +174,23 @@ fn forget_kind(c: &Connection, kind: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Which of the projects `keys`, which are one folder, has its files say what is set for it in the
+/// agents of `kind`: one that did so before, else one with a setting. Two at once would undo each
+/// other's.
+fn writer<'k>(
+    c: &Connection,
+    kind: &str,
+    keys: &'k [String],
+) -> rusqlite::Result<Option<&'k String>> {
+    for key in keys {
+        if find(c, kind, key)?.is_some() {
+            return Ok(Some(key));
+        }
+    }
+    let set = projects::of_kind(c, kind)?;
+    Ok(keys.iter().find(|key| set.contains_key(*key)))
+}
+
 /// One kind of agent in one project, with all that writing there needs.
 #[derive(Clone)]
 struct Subject {
@@ -184,6 +201,8 @@ struct Subject {
     /// The registered agents, of every kind.
     records: Arc<Vec<Record>>,
     place: Place,
+    /// The keys of the listed projects that are this folder, when there are more than this one.
+    shared: Vec<String>,
 }
 
 /// What a look at a project found.
@@ -195,6 +214,8 @@ struct Look {
     plan: Result<Plan, ProjectProblem>,
     /// Whether an account ignores the files.
     is_untrusted: bool,
+    /// Whether another project is the same folder, and writes to it.
+    is_others: bool,
 }
 
 impl Subject {
@@ -231,9 +252,11 @@ impl Subject {
                     switches.insert(there.marker.plugin.clone(), on);
                 }
             }
-            Ok((switches, find(&tx, kind, key)?))
+            let writer = writer(&tx, kind, &self.shared)?;
+            let is_others = writer.is_some_and(|writer| writer != key);
+            Ok((switches, find(&tx, kind, key)?, is_others))
         });
-        let (switches, row) = read?;
+        let (switches, row, is_others) = read?;
         let is_known = row.as_ref().is_none_or(|row| row.root == self.place.root());
         let before = row.map(|row| row.written).unwrap_or_default();
         let driver = self.driver.get();
@@ -253,6 +276,7 @@ impl Subject {
             is_known,
             plan,
             is_untrusted,
+            is_others,
         })
     }
 
@@ -275,6 +299,12 @@ impl Subject {
             subject.look()
         });
         let look = look.await??;
+        if look.is_others {
+            let why =
+                "another project in the list is the same folder, and what is set there counts";
+            let problem = (!look.switches.is_empty()).then(|| ProjectProblem::failed(why));
+            return Ok((problem, false));
+        }
         // Nothing is set, and nothing of the Hub's is known to be there: whatever is odd about the
         // project is none of the Hub's business.
         let is_idle = look.switches.is_empty() && look.before.is_empty();
@@ -537,6 +567,7 @@ impl ProjectPlugins {
         kind: &'static dyn AgentKind,
         records: &Arc<Vec<Record>>,
         place: Place,
+        shared: Vec<String>,
     ) -> Result<(Codes, bool), String> {
         let inner = &self.inner;
         let turn = Arc::new(inner.project_sync.writing.clone().lock_owned().await);
@@ -550,6 +581,7 @@ impl ProjectPlugins {
             driver: inner.driver(kind),
             records: records.clone(),
             place,
+            shared,
         };
         let (problem, is_untrusted) = subject.bring(&turn).await?;
         let mut codes: Codes = problem.iter().map(ProjectProblem::code).collect();
@@ -572,12 +604,15 @@ impl ProjectPlugins {
     /// [`ProjectPlugins::bring`] for the project with the key `key`, when it has sessions here.
     pub(super) async fn write_files(&self, kind: &str, key: &str) -> Result<Codes, String> {
         let env = self.inner.settings.agent_env.as_ref();
-        let place = Place::listed(&self.folders.projects(), key);
+        let listed = self.folders.projects();
+        let place = Place::listed(&listed, key);
         let (Some(env), Some(place), Some(kind)) = (env, place, adapters::find(kind)) else {
             return Ok(Codes::new());
         };
         let records = self.records().await?;
-        let (codes, _) = self.bring(env, kind, &records, place).await?;
+        let shared = blocking(move || shared(&listed)).await?;
+        let shared = shared.get(key).cloned().unwrap_or_default();
+        let (codes, _) = self.bring(env, kind, &records, place, shared).await?;
         Ok(codes)
     }
 
@@ -626,9 +661,11 @@ impl ProjectPlugins {
         };
         inner.project_sync.forget(&known, is_looked_at);
 
+        let shared = blocking(move || shared(&listed)).await?;
         let mut is_new = false;
         for (kind, place) in to_do {
-            match self.bring(env, kind, &records, place).await {
+            let shared = shared.get(place.key()).cloned().unwrap_or_default();
+            match self.bring(env, kind, &records, place, shared).await {
                 Ok((_, is_other)) => is_new |= is_other,
                 Err(e) => {
                     inner.internal(e);

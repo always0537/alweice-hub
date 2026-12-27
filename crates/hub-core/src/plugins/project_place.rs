@@ -2,7 +2,7 @@
 //! the projects that have sessions here or from what the Hub wrote down when it wrote there: a
 //! request only ever gives a key, which leads nowhere when it is in neither.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -76,6 +76,21 @@ impl Place {
             false => Ok(()),
         }
     }
+}
+
+/// Of the `projects`, those whose folder is another one's too, by their keys, each with all the keys
+/// of that folder: outside Git a link to a folder and the folder are two projects. Blocks.
+pub(super) fn shared(projects: &[Listed]) -> BTreeMap<String, Vec<String>> {
+    let mut by_folder: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
+    for project in projects {
+        if let Ok(real) = fs::canonicalize(&project.root) {
+            by_folder.entry(real).or_default().push(project.key.clone());
+        }
+    }
+    let shared = by_folder.into_values().filter(|keys| keys.len() > 1);
+    let shared =
+        shared.flat_map(|keys| keys.clone().into_iter().map(move |key| (key, keys.clone())));
+    shared.collect()
 }
 
 fn has_git(root: &Path) -> bool {

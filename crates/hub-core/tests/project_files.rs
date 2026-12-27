@@ -544,6 +544,45 @@ fn a_link_is_not_followed() {
     assert_eq!(contents(&outside), before);
 }
 
+/// Outside Git, a link to a folder is a project of its own.
+#[test]
+fn one_folder_that_is_two_projects() {
+    let hub = Hub::new();
+    let folder = new_dir(&hub.c, "folder");
+    let way = hub.c.dir.path().join("way");
+    link(&folder, &way);
+    for root in [&folder, &way] {
+        hub.listed(root.clone());
+    }
+    let other = hub.other();
+    assert_eq!(hub.set_ok(&way, "claude", json!(false)), json!([]));
+    // The one without a setting does not take it out.
+    let modified = || {
+        fs::metadata(folder.join(CLAUDE))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    let before = modified();
+    hub.wait_for_a_look(&other);
+    assert_eq!(modified(), before);
+    // Nor does one with another change it.
+    assert_eq!(
+        hub.set_ok(&folder, "claude", json!(true)),
+        json!(["failed"])
+    );
+    hub.wait_for_a_look(&other);
+    assert_eq!(modified(), before);
+
+    // Once nothing is set in the first any more, the other's counts.
+    assert_eq!(hub.set_ok(&way, "claude", Value::Null), json!([]));
+    let on = hub.off_files()[0].1.replace("false", "true");
+    wait_until("the other's", || {
+        read(&folder, CLAUDE).as_ref() == Some(&on)
+    });
+    hub.wait_for_problems(&folder, &json!({}));
+}
+
 #[test]
 fn writes_only_in_listed_projects() {
     let hub = Hub::new();
