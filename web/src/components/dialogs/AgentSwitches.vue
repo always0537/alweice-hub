@@ -27,7 +27,7 @@ function turn({ id }: AgentView, on: boolean) {
 <template>
   <ul
     :aria-label="texts.pluginAgents(plugin.name)"
-    class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,112px),1fr))] gap-1.5 @min-[640px]:grid-cols-[repeat(var(--columns),116px)]"
+    class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,112px),1fr))] gap-1.5 @min-[640px]:grid-cols-[repeat(var(--columns),110px)]"
     :style="{ '--columns': columns }"
     data-test="plugin-agents"
   >

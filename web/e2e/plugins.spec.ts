@@ -462,7 +462,7 @@ test.describe('one project', () => {
       expect(await brokenIn(switches.locator('[data-label]'))).toEqual([])
       const widths = (await boxesOf(switches)).map((box) => box.width)
       expectSame(widths)
-      if (size === DESKTOP) expect(widths[0]).toBeCloseTo(116, 0)
+      if (size === DESKTOP) expect(widths[0]).toBeCloseTo(110, 0)
       else expect(widths[0]).toBeGreaterThanOrEqual(112)
       await expectNoSideways(dialog)
 
@@ -479,6 +479,18 @@ test.describe('one project', () => {
       await expectNoSideways(dialog)
     })
   }
+
+  test('the marketplace and the version stay in one line', async ({ page }) => {
+    const { at } = await openProject(page, DESKTOP, {
+      ...shown,
+      marketplaces: [{ ...list.marketplaces[0]!, name: 'qa-agent-skills' }],
+      plugins: [installed('jira', { version: '1.13.0', agents: states('on', 'on', 'on', 'on') })],
+    })
+    const facts = at('plugin-facts')
+    await expect(facts).toHaveText('qa-agent-skills · 1.13.0')
+    const lineHeight = await facts.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight))
+    expect((await boxOf(facts)).height).toBeCloseTo(lineHeight, 0)
+  })
 
   for (const size of [NARROW, DESKTOP]) {
     test(`everything fits and can be pressed: ${size.width}px wide`, async ({ page }) => {
