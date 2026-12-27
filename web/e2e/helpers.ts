@@ -302,3 +302,23 @@ export async function unfold(page: Page) {
   const folded = content.locator('[data-test=group-summary][aria-expanded=false]')
   while ((await folded.count()) > 0) await folded.first().click()
 }
+
+/**
+ * Waits until git has answered for the working folder of the conversation shown (its `folder` is
+ * no longer `unknown`, or says why git could not be read), asked with the page's own sign-in. The
+ * core runs `git -C <folder>` as soon as a conversation is put in a new folder, and on Windows a
+ * folder that is a running process's working folder cannot be removed (EPERM) until it ends.
+ */
+export async function gitAnsweredFor(page: Page) {
+  const id = decodeURIComponent(new URL(page.url()).pathname.slice('/sessions/'.length))
+  await expect
+    .poll(async () => {
+      const res = await page.request.get('/api/sessions')
+      const { sessions } = (await res.json()) as {
+        sessions: { id: string; folder: { kind: string; gitError: string | null } }[]
+      }
+      const folder = sessions.find((s) => s.id === id)?.folder
+      return folder !== undefined && (folder.kind !== 'unknown' || folder.gitError !== null)
+    })
+    .toBe(true)
+}

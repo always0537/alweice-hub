@@ -8,6 +8,7 @@ import {
   closeSettings,
   endShown,
   freshLog,
+  gitAnsweredFor,
   home,
   openAgentSettings,
   openDetails,
@@ -538,26 +539,6 @@ test('removing a running session or its agent says it ends', async ({ page }) =>
   )
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
 })
-
-/**
- * Waits until git has answered for the working folder of the conversation shown (its `folder` is
- * no longer `unknown`, or says why git could not be read), asked with the page's own sign-in. The
- * core runs `git -C <folder>` as soon as a conversation is put in a new folder, and on Windows a
- * folder that is a running process's working folder cannot be removed (EPERM) until it ends.
- */
-async function gitAnsweredFor(page: Page) {
-  const id = decodeURIComponent(new URL(page.url()).pathname.slice('/sessions/'.length))
-  await expect
-    .poll(async () => {
-      const res = await page.request.get('/api/sessions')
-      const { sessions } = (await res.json()) as {
-        sessions: { id: string; folder: { kind: string; gitError: string | null } }[]
-      }
-      const folder = sessions.find((s) => s.id === id)?.folder
-      return folder !== undefined && (folder.kind !== 'unknown' || folder.gitError !== null)
-    })
-    .toBe(true)
-}
 
 test('Resume cannot be pressed when it would not work', async ({ page }) => {
   const gone = join(work, 'gone-e2e')
