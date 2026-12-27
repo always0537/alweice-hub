@@ -198,6 +198,8 @@ fn prompt_a_session() {
     let id = id_of(&session);
     let prompts = path(&id, "prompts");
 
+    // While the first turn runs the agent would get this one as `add_prompt`, not `prompt`.
+    wait_turn(&c, &id, false);
     let r = send(&c, "POST", &prompts, Some(r#"{"text":"more"}"#));
     assert_eq!(r.status, 202, "{}", r.body);
     assert_eq!(r.json(), json!({"queueId": "p2"}));
