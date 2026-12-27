@@ -224,6 +224,27 @@ impl ProjectPlugins {
         Ok(self.write_set(&of, &key).await)
     }
 
+    /// Keeps `on` for the installed plugin `plugin` in the agents of `kind`, and what was set
+    /// before. The files are the caller's to write.
+    pub(super) async fn replace(
+        &self,
+        kind: &str,
+        project: &str,
+        plugin: &str,
+        on: Option<bool>,
+    ) -> Result<Option<bool>, String> {
+        let [kind, project, plugin] = [kind, project, plugin].map(str::to_string);
+        let db = &self.inner.settings.db;
+        db.call(move |c| {
+            let tx = c.transaction()?;
+            let there = of_kind(&tx, &kind)?.remove(&project).unwrap_or_default();
+            set(&tx, &kind, &project, &plugin, on)?;
+            tx.commit()?;
+            Ok(there.get(&plugin).copied())
+        })
+        .await
+    }
+
     /// Writes what was just set to the project's files, and tells every open page. It is set all the
     /// same when that does not work: what is wrong.
     async fn write_set(&self, kind: &str, project: &str) -> Codes {

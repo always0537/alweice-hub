@@ -228,6 +228,21 @@ fn is_written_by_another() -> ProjectProblem {
     ProjectProblem::failed(why)
 }
 
+/// What became of a project's files.
+#[derive(Default)]
+pub(super) struct Brought {
+    /// Why they are not all as is set.
+    pub problem: Option<ProjectProblem>,
+    /// What they were to say.
+    pub switches: Switches,
+    codes: Codes,
+    /// Whether what is wrong is not what was the last time.
+    is_new: bool,
+}
+
+/// The turn of whoever writes to a project. A clone goes along with whatever blocks.
+pub(super) type Turn = Arc<OwnedMutexGuard<()>>;
+
 /// What a look at a project found.
 struct Look {
     switches: Switches,
@@ -367,12 +382,9 @@ impl Subject {
         db.call(move |c| save(c, kind, &place, &written)).await
     }
 
-    /// Leaves the project's files as is set. Why they are not, and whether an account ignores them.
-    /// `turn` goes along with whatever blocks.
-    async fn bring(
-        &self,
-        turn: &Arc<OwnedMutexGuard<()>>,
-    ) -> Result<(Option<ProjectProblem>, bool), String> {
+    /// Leaves the project's files as is set. Why they are not, whether an account ignores them, and
+    /// what is set.
+    async fn bring(&self, turn: &Turn) -> Result<(Option<ProjectProblem>, bool, Switches), String> {
         let shelf = self.inner.read_shelf().await;
         let (subject, held) = (self.clone(), turn.clone());
         let look = blocking(move || {
@@ -382,25 +394,26 @@ impl Subject {
         let look = look.await??;
         if look.is_others {
             let problem = (!look.switches.is_empty()).then(is_written_by_another);
-            return Ok((problem, false));
+            return Ok((problem, false, look.switches));
         }
         // Nothing is set, and nothing of the Hub's is known to be there: whatever is odd about the
         // project is none of the Hub's business.
         let is_idle = look.switches.is_empty() && look.before.is_empty();
         let is_untrusted = look.is_untrusted;
+        let switches = look.switches.clone();
         let problem = match look.plan.clone() {
             Ok(plan) => self.carry_out(turn, look, plan).await?,
             Err(problem) => Some(problem),
         };
         Ok(match problem.filter(|_| !is_idle) {
-            Some(ProjectProblem::Missing) => (Some(ProjectProblem::Missing), false),
-            problem => (problem, is_untrusted),
+            Some(ProjectProblem::Missing) => (Some(ProjectProblem::Missing), false, switches),
+            problem => (problem, is_untrusted, switches),
         })
     }
 
     async fn carry_out(
         &self,
-        turn: &Arc<OwnedMutexGuard<()>>,
+        turn: &Turn,
         look: Look,
         plan: Plan,
     ) -> Result<Option<ProjectProblem>, String> {
@@ -452,11 +465,7 @@ impl Subject {
     }
 
     /// What Git has to do with the paths of `plan`.
-    async fn ask_git(
-        &self,
-        turn: &Arc<OwnedMutexGuard<()>>,
-        plan: &Plan,
-    ) -> Result<Git, ProjectProblem> {
+    async fn ask_git(&self, turn: &Turn, plan: &Plan) -> Result<Git, ProjectProblem> {
         let Some(repo) = self.repo()? else {
             return Ok(Git::default());
         };
@@ -483,11 +492,7 @@ impl Subject {
     }
 
     /// Makes the folders the plugins that are on are copied from, for an agent that needs them.
-    async fn ready_folders(
-        &self,
-        turn: &Arc<OwnedMutexGuard<()>>,
-        switches: &Switches,
-    ) -> Result<(), String> {
+    async fn ready_folders(&self, turn: &Turn, switches: &Switches) -> Result<(), String> {
         if !self.driver.get().uses_folders() {
             return Ok(());
         }
@@ -633,8 +638,33 @@ impl ProjectPlugins {
         records.map(Arc::new).map_err(|e| e.to_string())
     }
 
+    fn subject(
+        &self,
+        env: &AgentEnv,
+        kind: &'static dyn AgentKind,
+        records: &Arc<Vec<Record>>,
+        place: Place,
+        shared: Vec<String>,
+    ) -> Subject {
+        Subject {
+            inner: self.inner.clone(),
+            env: env.clone(),
+            kind,
+            driver: self.inner.driver(kind),
+            records: records.clone(),
+            place,
+            shared,
+        }
+    }
+
+    /// Waits until nobody else writes to a project, and keeps them from it until it is dropped.
+    pub(super) async fn turn(&self) -> Turn {
+        let writing = self.inner.project_sync.writing.clone();
+        Arc::new(writing.lock_owned().await)
+    }
+
     /// Brings the files in `place` to what is set for the agents of `kind`, and keeps what is wrong
-    /// with them; whether that is new.
+    /// with them.
     async fn bring(
         &self,
         env: &AgentEnv,
@@ -642,28 +672,41 @@ impl ProjectPlugins {
         records: &Arc<Vec<Record>>,
         place: Place,
         shared: Vec<String>,
-    ) -> Result<(Codes, bool), String> {
-        let inner = &self.inner;
-        let turn = Arc::new(inner.project_sync.writing.clone().lock_owned().await);
-        if inner.lock().stopping {
-            return Ok((Codes::new(), false));
-        }
-        let subject = Subject {
-            inner: inner.clone(),
-            env: env.clone(),
-            kind,
-            driver: inner.driver(kind),
-            records: records.clone(),
-            place,
-            shared,
+    ) -> Result<Brought, String> {
+        let turn = self.turn().await;
+        let subject = self.subject(env, kind, records, place, shared);
+        self.bring_in_turn(&turn, &subject).await
+    }
+
+    /// [`ProjectPlugins::bring`] for whoever has the `turn`.
+    pub(super) async fn write_in_turn(
+        &self,
+        turn: &Turn,
+        kind: &str,
+        place: &Place,
+    ) -> Result<Brought, String> {
+        let env = self.inner.settings.agent_env.as_ref();
+        let (Some(env), Some(kind)) = (env, adapters::find(kind)) else {
+            return Ok(Brought::default());
         };
-        let (problem, is_untrusted) = subject.bring(&turn).await?;
+        let records = self.records().await?;
+        let shared = self.shared_with(place.key()).await?;
+        let subject = self.subject(env, kind, &records, place.clone(), shared);
+        self.bring_in_turn(turn, &subject).await
+    }
+
+    async fn bring_in_turn(&self, turn: &Turn, subject: &Subject) -> Result<Brought, String> {
+        let inner = &self.inner;
+        if inner.lock().stopping {
+            return Ok(Brought::default());
+        }
+        let (problem, is_untrusted, switches) = subject.bring(turn).await?;
         let mut codes: Codes = problem.iter().map(ProjectProblem::code).collect();
         if is_untrusted {
             codes.push(ProjectProblem::Untrusted.code());
         }
         let key = subject.place.key();
-        let old = inner.project_sync.keep(key, kind.kind(), &codes);
+        let old = inner.project_sync.keep(key, subject.kind.kind(), &codes);
         let is_new = old != codes;
         // Once: it is found again every minute.
         if let Some(ProjectProblem::Failed(why)) = &problem
@@ -672,7 +715,12 @@ impl ProjectPlugins {
             let line = format!("plugins: couldn't write a project's files: {why}");
             inner.settings.log.error(&line);
         }
-        Ok((codes, is_new))
+        Ok(Brought {
+            problem,
+            switches,
+            codes,
+            is_new,
+        })
     }
 
     /// See [`Subject::shared`].
@@ -695,15 +743,8 @@ impl ProjectPlugins {
         let (Some(env), Some(kind)) = (&inner.settings.agent_env, adapters::find(kind)) else {
             return Ok(Tried::default());
         };
-        let subject = Subject {
-            inner: inner.clone(),
-            env: env.clone(),
-            kind,
-            driver: inner.driver(kind),
-            records: self.records().await?,
-            place: place.clone(),
-            shared: self.shared_with(place.key()).await?,
-        };
+        let shared = self.shared_with(place.key()).await?;
+        let subject = self.subject(env, kind, &self.records().await?, place.clone(), shared);
         let shelf = inner.read_shelf().await;
         let looker = subject.clone();
         let looked = blocking(move || {
@@ -755,8 +796,8 @@ impl ProjectPlugins {
         };
         let records = self.records().await?;
         let shared = self.shared_with(key).await?;
-        let (codes, _) = self.bring(env, kind, &records, place, shared).await?;
-        Ok(codes)
+        let brought = self.bring(env, kind, &records, place, shared).await?;
+        Ok(brought.codes)
     }
 
     /// Looks at every project once. What goes wrong with one does not keep the others waiting.
@@ -809,7 +850,7 @@ impl ProjectPlugins {
         for (kind, place) in to_do {
             let shared = shared.get(place.key()).cloned().unwrap_or_default();
             match self.bring(env, kind, &records, place, shared).await {
-                Ok((_, is_other)) => is_new |= is_other,
+                Ok(brought) => is_new |= brought.is_new,
                 Err(e) => {
                     inner.internal(e);
                 }

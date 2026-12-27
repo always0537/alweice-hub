@@ -11,13 +11,18 @@ use serde::{Serialize, Serializer};
 
 use super::agents::{Asked, agents, ask, list_project};
 use super::fill;
+use super::installed::failure;
 use super::list::{Folders, Install, Offered, Whose, outside_of, read_folders};
+use super::moves::{NO_AGENT, NOT_THERE};
 use super::own_copies::{MoveView, OwnView, Target, look_for_saved_data, others, own_views};
 use super::package::Installed;
 use super::pending::{self, Pending};
+use super::project_moves::why_not_written;
 use super::project_place::Place;
 use super::project_sync::Tried;
-use super::service::{Inner, Plugins};
+use super::service::{AgentFailure, Inner, Plugins};
+use super::settle::OTHER_HUB;
+use crate::error::ApiError;
 
 /// The body.
 #[derive(Default, Serialize)]
@@ -85,6 +90,28 @@ enum Blocked {
     InProject(#[serde(serialize_with = "in_project")] ProjectProblem),
 }
 
+impl Blocked {
+    /// For a move that was asked for before this came in its way.
+    fn message(&self) -> String {
+        match self {
+            Blocked::OtherHub => OTHER_HUB.to_string(),
+            Blocked::CantUse => ApiError::agent_cant_use_plugin().message,
+            Blocked::AgentFolder => "It is a folder of the project.".to_string(),
+            Blocked::OwnCopy => {
+                "This agent has a plugin of this name for all projects. Move that one first."
+                    .to_string()
+            }
+            Blocked::InProject(problem) => why_not_written(problem).to_string(),
+            Blocked::CantInstall(Install::SameName) => ApiError::plugin_same_name().message,
+            Blocked::Leftover
+            | Blocked::UnknownSource
+            | Blocked::NoMarketplace
+            | Blocked::NotOffered
+            | Blocked::CantInstall(_) => ApiError::cant_install_plugin().message,
+        }
+    }
+}
+
 fn in_project<S: Serializer>(problem: &ProjectProblem, to: S) -> Result<S::Ok, S::Error> {
     to.serialize_str(match problem {
         // The other one is a plugin that cannot be read in its marketplace.
@@ -134,19 +161,20 @@ struct Looked {
 }
 
 /// Asks the agent with the id `agent` what it has, and what it has for the project in `place` only;
-/// the inner error says why it cannot tell. `None` when there is no such agent.
+/// the inner error is why it cannot tell. `None` when there is no such agent.
 async fn look(
     inner: &Arc<Inner>,
     agent: &str,
     place: Option<&Place>,
-) -> Result<Option<Result<Looked, String>>, String> {
+) -> Result<Option<Result<Looked, AgentFailure>>, String> {
     let mut rest = agents(inner, None).await?;
     let Some(at) = rest.iter().position(|other| other.view.id == agent) else {
         return Ok(None);
     };
     let mut agent = rest.remove(at);
     if agent.driver.is_none() {
-        return Ok(Some(Err(agent.view.reason.unwrap_or_default())));
+        let why = agent.view.reason.clone().unwrap_or_default();
+        return Ok(Some(Err(failure(&agent, why))));
     }
     // Before it is asked, as in every look.
     let left = inner.settings.db.call(|c| pending::all(c)).await?;
@@ -164,12 +192,12 @@ async fn look(
     );
     asked?;
     let mut folders = folders?;
-    if let Some(why) = agent.view.error {
-        return Ok(Some(Err(why)));
+    if let Some(why) = agent.view.error.clone() {
+        return Ok(Some(Err(failure(&agent, why))));
     }
     let mut copies = match copies {
         Ok(copies) => copies,
-        Err(why) => return Ok(Some(Err(why))),
+        Err(why) => return Ok(Some(Err(failure(&agent, why)))),
     };
     copies.sort_by_key(|ProjectCopy { found, .. }| {
         (found.name.to_lowercase(), found.marketplace.clone())
@@ -209,23 +237,55 @@ async fn try_on(
     }
 }
 
-/// Whether the agent with the id `agent` has the plugin `plugin` of the marketplace with the id
-/// `marketplace` for the project in `place` only, and it can be moved to the Hub.
-pub(super) async fn can_move_from(
+/// A plugin an agent has for one project only, that can be moved to the Hub.
+pub(super) struct Movable {
+    pub agent: Asked,
+    pub copy: ProjectCopy,
+}
+
+/// The plugin `plugin` of the marketplace with the id `marketplace` that the agent with the id
+/// `agent` has for the project in `place` only; the inner error is why there is none to move. Changes
+/// nothing.
+pub(super) async fn movable_copy(
     inner: &Arc<Inner>,
     agent: &str,
     place: &Place,
     marketplace: &str,
     plugin: &str,
-) -> Result<bool, String> {
-    let Some(Ok(looked)) = look(inner, agent, Some(place)).await? else {
-        return Ok(false);
+) -> Result<Result<Movable, AgentFailure>, String> {
+    let looked = match look(inner, agent, Some(place)).await? {
+        Some(Ok(looked)) => looked,
+        Some(Err(failed)) => return Ok(Err(failed)),
+        None => {
+            return Ok(Err(AgentFailure {
+                agent: agent.to_string(),
+                name: agent.to_string(),
+                message: NO_AGENT.to_string(),
+            }));
+        }
     };
-    let is_it = |row: &Row| {
-        let to_move = row.to_move.as_ref();
-        row.found.name == plugin && to_move.is_some_and(|(from, _)| from == marketplace)
-    };
-    Ok(looked.project_rows().iter().any(is_it))
+    let mut why = NOT_THERE.to_string();
+    let mut at = None;
+    for (i, row) in looked.project_rows().into_iter().enumerate() {
+        if row.found.name != plugin {
+            continue;
+        }
+        match (row.to_move, row.blocked) {
+            (Some((from, _)), _) if from == marketplace => at = Some(i),
+            (_, Some(blocked)) => why = blocked.message(),
+            _ => {}
+        }
+    }
+    let Looked {
+        agent, mut copies, ..
+    } = looked;
+    Ok(match at {
+        Some(at) => Ok(Movable {
+            copy: copies.swap_remove(at),
+            agent,
+        }),
+        None => Err(failure(&agent, why)),
+    })
 }
 
 impl Looked {
@@ -299,9 +359,9 @@ impl Plugins {
         }
         let looked = match look(inner, agent, place.flatten().as_ref()).await? {
             None => return Ok(None),
-            Some(Err(why)) => {
+            Some(Err(failed)) => {
                 return Ok(Some(Outside {
-                    error: Some(why),
+                    error: Some(failed.message),
                     ..Outside::default()
                 }));
             }

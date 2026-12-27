@@ -80,8 +80,8 @@ pub(super) fn leaving<'a>(agent: &'a Asked, name: &str, from: &str) -> Option<&'
     agent.plugins.iter().find(is_it)
 }
 
-/// The agents that get `target` too, turned on, when moving puts it in the store: those that can
-/// have it and have no copy of the user's own, or of anyone else.
+/// The agents that get `target` too when moving puts it in the store, turned on unless it is moved
+/// for one project: those that can have it and have no copy of the user's own, or of anyone else.
 pub(super) fn others<'a>(agents: &'a [Asked], target: &Target) -> impl Iterator<Item = &'a Asked> {
     let takes =
         |agent: &&Asked| agent.view.error.is_none() && agent.can_take(target.name, target.mcp);

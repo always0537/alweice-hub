@@ -25,6 +25,7 @@ mod own_copies;
 pub mod package;
 mod pending;
 mod project_git;
+mod project_moves;
 mod project_place;
 mod project_sync;
 mod project_view;

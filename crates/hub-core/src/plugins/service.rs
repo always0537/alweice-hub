@@ -35,7 +35,8 @@ use super::project_place::Place;
 use super::projects::ProjectPlugins;
 use super::switch_folders::SwitchFolders;
 use super::{
-    checks, fill, installed, marketplaces, moves, package, pending, project_sync, removals, updates,
+    checks, fill, installed, marketplaces, moves, package, pending, project_moves, project_sync,
+    removals, updates,
 };
 use crate::clock::Clock;
 use crate::error::ApiError;
@@ -1090,9 +1091,20 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
             marketplace,
             plugin,
             agents,
+            project,
             ..
         } => {
-            turn.result = moves::move_to_hub(&run, marketplace, plugin, agents).await;
+            turn.result = match (project, agents.as_slice()) {
+                (Some(project), [agent]) => {
+                    let from = project_moves::From {
+                        marketplace: marketplace.clone(),
+                        plugin: plugin.clone(),
+                        agent: agent.clone(),
+                    };
+                    project_moves::move_to_hub(&run, from, project).await
+                }
+                _ => moves::move_to_hub(&run, marketplace, plugin, agents).await,
+            };
             return;
         }
         Task::Settle {

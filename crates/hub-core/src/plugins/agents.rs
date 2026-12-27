@@ -267,6 +267,11 @@ pub(super) enum Change<'a> {
     Remove,
     /// The user's own from this marketplace is not installed.
     RemoveOwn(&'a str),
+    /// The user's own from the marketplace `from` is not installed for the project at `root`.
+    RemoveFromProject {
+        root: &'a Path,
+        from: &'a str,
+    },
     /// The user's own is copied to this place, where the agent goes by name alone.
     BackUp(&'a Path),
     /// The user's own is installed again from there.
@@ -295,6 +300,9 @@ pub(super) async fn change(
         Change::Set(on) => driver.set_on(ctx, hub, name, on).await,
         Change::Remove => driver.remove(ctx, hub, name).await,
         Change::RemoveOwn(from) => driver.remove_own(ctx, hub, name, from).await,
+        Change::RemoveFromProject { root, from } => {
+            driver.remove_project_copy(ctx, hub, root, name, from).await
+        }
         Change::BackUp(to) => driver.back_up(ctx, name, to).await,
         Change::PutBack(from) => driver.put_back(ctx, hub, name, from).await,
     };

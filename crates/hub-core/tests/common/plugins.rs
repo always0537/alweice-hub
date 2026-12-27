@@ -1278,3 +1278,23 @@ pub fn offer_what_cannot(c: &TestCore, cookie: &str) {
     let skill = [("skills/a/SKILL.md", SKILL)];
     install(c, "01ANOTHER", "taken", &skill);
 }
+
+/// A folder of the repository at `dir` as git spells it, which the core goes by: the temporary
+/// folder can have a short name on Windows.
+pub fn as_git_says(dir: &Path, which: &str) -> PathBuf {
+    let said = sh(dir, &["rev-parse", "--path-format=absolute", which]);
+    hub_platform::normalize_dir(&said, Path::new("/")).unwrap()
+}
+
+/// A link at `at` to the folder `target`: on Windows a junction, which needs no right.
+pub fn link(target: &Path, at: &Path) {
+    #[cfg(windows)]
+    {
+        let mut make = std::process::Command::new("cmd");
+        let paths = [at, target].map(|path| path.to_str().unwrap().replace('/', "\\"));
+        let made = make.args(["/d", "/c", "mklink", "/J"]).args(paths).output();
+        assert!(made.unwrap().status.success());
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at).unwrap();
+}
