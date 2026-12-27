@@ -991,13 +991,16 @@ fn says_when_a_restart_is_needed() {
 }
 
 #[test]
-fn nothing_is_written_to_the_project() {
+fn only_the_agents_own_files_are_written_to_the_project() {
     let (c, cookie, _, ids) = core_with_sessions(&["claude", "agy"], &["agy"]);
     let repo = new_repo(&c, "one");
+    // Whatever this machine's user has Git ignore.
+    sh(&repo, &["config", "core.excludesFile", "none"]);
     fs::write(repo.join("new.txt"), "new").unwrap();
     let look = || {
         let mut files = contents(&repo, &[]);
-        files.retain(|(rel, _)| !rel.starts_with(".git"));
+        let agents = [".git", ".claude", ".agents"];
+        files.retain(|(rel, _)| !agents.iter().any(|folder| rel.starts_with(folder)));
         (files, sh(&repo, &["status", "--porcelain"]))
     };
     let before = look();
@@ -1010,6 +1013,7 @@ fn nothing_is_written_to_the_project() {
         view(&c, &cookie, &id);
         end(&c, &id);
         resume_ok(&c, &id);
+        assert_eq!(look(), before);
     }
     assert_eq!(look(), before);
 }

@@ -164,6 +164,7 @@ impl ProjectPlugins {
         let kind = kind.map_err(NotSet::Failed)?;
         let kind = kind.ok_or_else(|| NotSet::Failed("the agent was removed".to_string()))?;
         let driver = adapters::find(&kind).map(|kind| self.inner.driver(kind));
+        let (of, key) = (kind.clone(), project.clone());
         let change = Change {
             kind,
             project,
@@ -181,9 +182,19 @@ impl ProjectPlugins {
                 false => Ok(None),
             }
         });
-        if let Some(now) = saved.await.map_err(NotSet::Failed)?? {
-            return Ok(now);
+        let now = match saved.await.map_err(NotSet::Failed)?? {
+            Some(now) => now,
+            None => self.make_and_save(change).await?,
+        };
+        // What is wrong with the files is told with the project: it is set all the same.
+        if let Err(e) = self.write_files(&of, &key).await {
+            self.inner.internal(e);
         }
+        self.inner.publish(true);
+        Ok(now)
+    }
+
+    async fn make_and_save(&self, change: Change) -> Result<Switches, NotSet> {
         let shelf = self.inner.write_shelf().await;
         let inner = self.inner.clone();
         let saved = blocking(move || {
@@ -255,7 +266,6 @@ impl Change {
             of_kind(c, &self.kind)
         });
         let mut now = saved.map_err(NotSet::Failed)?;
-        inner.publish(true);
         Ok(now.remove(&self.project).unwrap_or_default())
     }
 

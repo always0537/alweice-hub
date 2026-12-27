@@ -124,7 +124,7 @@ pub struct Written {
     pub folders: BTreeSet<String>,
     /// The plugins the Hub excluded by name.
     pub excluded: BTreeSet<String>,
-    /// The plugins the Hub put a copy of there.
+    /// The folders of the plugins the Hub put a copy of there.
     pub copies: BTreeSet<String>,
     /// The lines the Hub added to Git's `info/exclude`. The caller's: a driver leaves them as they
     /// were.

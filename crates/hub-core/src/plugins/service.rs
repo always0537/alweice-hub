@@ -32,7 +32,9 @@ use super::folder::same_name;
 use super::list::{Inspected, PackedIds};
 use super::pending::Pending;
 use super::switch_folders::SwitchFolders;
-use super::{checks, fill, installed, marketplaces, moves, package, pending, removals, updates};
+use super::{
+    checks, fill, installed, marketplaces, moves, package, pending, project_sync, removals, updates,
+};
 use crate::clock::Clock;
 use crate::error::ApiError;
 use crate::files::manage::place::children;
@@ -546,6 +548,7 @@ pub(super) struct Inner {
     /// Written while a folder of [`Inner::marketplaces`] or the store changes, read while one
     /// is read: Windows cannot move a folder someone reads in.
     shelf: Arc<RwLock<()>>,
+    pub project_sync: project_sync::Syncing,
     /// See [`Inner::turn_of`].
     turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -565,6 +568,7 @@ impl Plugins {
             packed_ids: Mutex::default(),
             busy: Arc::default(),
             shelf: Arc::default(),
+            project_sync: project_sync::Syncing::default(),
             turns: Mutex::default(),
         }));
         let inner = plugins.0.clone();
@@ -589,6 +593,12 @@ impl Plugins {
         plugins.fill();
         fill::keep_looking(&plugins.0, plugins.0.settings.sync);
         Ok(plugins)
+    }
+
+    /// Has the files of the projects brought to what is set for the agents there are now. Does not
+    /// wait for it.
+    pub(crate) fn sync_projects(&self) {
+        self.0.project_sync.wake();
     }
 
     pub(crate) fn progress(&self) -> Progress {
@@ -717,6 +727,7 @@ impl Plugins {
         tasks.shutdown().await;
         drop(self.0.busy.lock().await);
         drop(self.0.shelf.write().await);
+        self.0.project_sync.finished().await;
     }
 }
 
@@ -958,6 +969,7 @@ impl Drop for Turn {
             self.inner.start_next(&mut held)
         };
         self.inner.publish(true);
+        self.inner.project_sync.wake();
         if started || checks {
             self.inner.publish(false);
         }

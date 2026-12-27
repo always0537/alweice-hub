@@ -991,7 +991,7 @@ fn writes_a_project() {
     let expected = Written {
         plugins: set_of(&["jira"]),
         folders: set_of(&[".agents", ".agents/plugins"]),
-        copies: set_of(&["jira"]),
+        copies: set_of(&[JIRA]),
         ..Written::default()
     };
     assert_eq!(on, expected);
@@ -1067,7 +1067,10 @@ fn one_that_makes_no_sense() {
         let switches = [("jira", false), ("wiki", true)];
         let not_written = project.try_write(&switches, &none).unwrap_err();
         assert_eq!(not_written.problem, ProjectProblem::Unreadable);
-        assert_eq!(not_written.written.copies, set_of(&["wiki"]));
+        assert_eq!(
+            not_written.written.copies,
+            set_of(&[".agents/plugins/wiki/"])
+        );
         assert!(not_written.written.excluded.is_empty());
         assert_eq!(project.text(NAMES).unwrap(), text);
         project.try_write(&[], &not_written.written).unwrap();

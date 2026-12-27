@@ -12,6 +12,7 @@ use super::folder::same_name;
 use super::list::{State, state};
 use super::package::{self, Installed};
 use super::pending;
+use super::project_sync;
 use super::projects::{ProjectPlugins, blocking};
 use super::service::{Driver, Inner};
 use super::settings::{self, Setting};
@@ -100,14 +101,23 @@ impl ProjectPlugins {
         };
         let mut set = None;
         let mut excluded = Vec::new();
-        if let Some(Project { key, top, .. }) = &project {
+        if let Some(Project { key, top, root, .. }) = &project {
             // As a session gets it: a switch that says on would do nothing while the plugin is being
             // removed.
             let is_set = self.set_in(asked.kind(), key).await?;
             set = Some(self.given(is_set).await?);
             if let Some(driver) = driver {
                 let (cwd, top) = (cwd.to_path_buf(), top.clone());
+                // The Hub's own files are only in the main checkout.
+                let is_main = hub_platform::dir_key(&top) == hub_platform::dir_key(root);
                 excluded = blocking(move || driver.get().excluded(&cwd, &top)).await?;
+                if is_main && !excluded.is_empty() {
+                    let (kind, key) = (asked.kind().to_string(), key.clone());
+                    let db = &self.inner.settings.db;
+                    let ours = db.call(move |c| project_sync::excluded(c, &kind, &key));
+                    let ours = ours.await?;
+                    excluded.retain(|name| !ours.contains(name));
+                }
             }
         }
         let plugins = installed

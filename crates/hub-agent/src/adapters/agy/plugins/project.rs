@@ -52,6 +52,11 @@ fn copy_of(name: &str) -> String {
     format!("{COPIES}/{name}")
 }
 
+/// [`copy_of`] as the caller is told it.
+fn path_of(name: &str) -> String {
+    copy_of(name) + "/"
+}
+
 fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
@@ -219,7 +224,7 @@ fn written(
         })
         .collect();
     written.excluded = ours.excluded;
-    written.copies = ours.copies;
+    written.copies = ours.copies.iter().map(|name| path_of(name)).collect();
     written
 }
 
@@ -230,7 +235,7 @@ pub(super) fn plan(
 ) -> Result<Plan, ProjectProblem> {
     let look = look(at, switches, before)?;
     let copies = look.copy.iter().chain(&look.delete);
-    let mut paths: BTreeSet<String> = copies.map(|name| copy_of(name) + "/").collect();
+    let mut paths: BTreeSet<String> = copies.map(|name| path_of(name)).collect();
     if !look.add.is_empty() || !look.take.is_empty() {
         paths.insert(FILE.to_string());
     }
@@ -263,8 +268,8 @@ pub(super) fn write(
     };
 
     let delete = |name: &String, ours: &mut Ours, problem: &mut Option<ProjectProblem>| {
-        let deleted = is_tracked(&(copy_of(name) + "/"))
-            .and_then(|()| project.remove_folder(&copy_of(name), FOLDER));
+        let deleted =
+            is_tracked(&path_of(name)).and_then(|()| project.remove_folder(&copy_of(name), FOLDER));
         match deleted {
             Ok(()) => {
                 ours.copies.remove(name);
@@ -286,7 +291,7 @@ pub(super) fn write(
         delete(name, &mut ours, &mut problem);
     }
     for name in &look.copy {
-        let copied = is_tracked(&(copy_of(name) + "/")).and_then(|()| {
+        let copied = is_tracked(&path_of(name)).and_then(|()| {
             folders.extend(project.make_folder(COPIES)?);
             copy(at, &project, name)
         });
