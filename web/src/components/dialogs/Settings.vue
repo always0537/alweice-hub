@@ -2,7 +2,9 @@
 // Settings (PRD-62): one dialog with its parts listed on the left, or above them on a narrow screen.
 // The part shown is `ui.section`. The others are unmounted, and read again when shown, but for
 // Machines: once shown it stays, only hidden, until the dialog is closed, as unmounting it cancels
-// a machine being added.
+// a machine being added. System prompt has the whole pane to itself: it draws its own heading, and only
+// its text scrolls. Enlarged, it is the only thing in the dialog; above a phone's keyboard the list of
+// parts makes room for it.
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { machineOf, machinesState } from '../../machines'
 import { texts } from '../../texts'
@@ -14,6 +16,7 @@ import Agents from './Agents.vue'
 import Devices from './Devices.vue'
 import Machines from './Machines.vue'
 import Plugins from './Plugins.vue'
+import SystemPrompt from './SystemPrompt.vue'
 import ThisDevice from './ThisDevice.vue'
 
 const emit = defineEmits<{ close: [] }>()
@@ -21,6 +24,7 @@ const emit = defineEmits<{ close: [] }>()
 const SECTIONS: { id: SettingsSection; label: string; icon: IconName }[] = [
   { id: 'thisDevice', label: texts.thisDevice, icon: 'screen' },
   { id: 'agents', label: texts.agents, icon: 'terminal' },
+  { id: 'systemPrompt', label: texts.systemPrompt, icon: 'file' },
   { id: 'plugins', label: texts.plugins, icon: 'plug' },
   { id: 'machines', label: texts.machines, icon: 'server' },
   { id: 'devices', label: texts.devices, icon: 'devices' },
@@ -32,6 +36,13 @@ function show(section: SettingsSection, e: MouseEvent) {
   ;(e.currentTarget as HTMLElement).focus()
   ui.section = section
 }
+
+const promptEl = useTemplateRef<InstanceType<typeof SystemPrompt>>('prompt')
+const isBig = ref(false)
+watch(
+  () => ui.section,
+  () => (isBig.value = false),
+)
 
 const contentEl = useTemplateRef<HTMLElement>('content')
 const machinesShown = ref(false)
@@ -50,7 +61,7 @@ watch(
   { flush: 'post' },
 )
 
-// The machine picked in Agents or Plugins was removed. Here, as it can be while Machines is shown.
+// The machine picked in Agents, System prompt or Plugins was removed. Here, as it can be while Machines is shown.
 watch(
   () => machinesState.loaded && ui.machine !== 'local' && machineOf(ui.machine) === null,
   (isGone) => {
@@ -61,10 +72,18 @@ watch(
 </script>
 
 <template>
-  <Modal :title="texts.settings" panes @close="emit('close')">
+  <Modal
+    :title="texts.settings"
+    panes
+    :bare="isBig"
+    :on-escape="() => promptEl?.escape() ?? false"
+    @close="emit('close')"
+  >
     <nav
+      v-show="!isBig"
       :aria-label="texts.settings"
-      class="scroll-thin flex shrink-0 gap-1 border-line p-2 max-md:flex-wrap max-md:border-b md:w-[180px] md:flex-col md:overflow-y-auto md:border-r"
+      class="scroll-thin flex gap-1 border-line p-2 max-md:flex-wrap max-md:border-b md:w-[180px] md:shrink-0 md:flex-col md:overflow-y-auto md:border-r"
+      :class="ui.section === 'systemPrompt' ? 'max-md:overflow-y-auto' : 'max-md:shrink-0'"
     >
       <button
         v-for="{ id, label, icon } in SECTIONS"
@@ -82,10 +101,19 @@ watch(
     </nav>
     <div
       ref="content"
-      class="scroll-thin min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-4"
+      class="min-w-0 flex-1"
+      :class="
+        ui.section === 'systemPrompt'
+          ? [
+              'flex flex-col px-3.5 py-3 max-md:min-h-[270px] md:min-h-0 md:py-3.5',
+              isBig ? 'md:px-[22px]' : 'md:px-4',
+            ]
+          : 'scroll-thin min-h-0 overflow-y-auto px-5 py-4'
+      "
       data-test="settings-content"
     >
-      <h3 class="mb-3 text-[15px] font-semibold" data-test="settings-heading">{{ heading }}</h3>
+      <SystemPrompt v-if="ui.section === 'systemPrompt'" ref="prompt" v-model:big="isBig" />
+      <h3 v-else class="mb-3 text-[15px] font-semibold" data-test="settings-heading">{{ heading }}</h3>
       <ThisDevice v-if="ui.section === 'thisDevice'" />
       <Agents v-else-if="ui.section === 'agents'" />
       <Plugins v-else-if="ui.section === 'plugins'" />

@@ -19,6 +19,8 @@ import { resetSignIns } from '../src/signIns'
 import { resetDrafts } from '../src/files/edit/drafts'
 import { resetEdits } from '../src/files/edit/edits'
 import { resetTransfers } from '../src/files/transfers'
+import { clearPromptDrafts } from '../src/promptDrafts'
+import { resetPrompts } from '../src/prompts'
 import { hideToast } from '../src/toast'
 import { closeDialog, setDrawer, setRightDrawer, type SettingsSection } from '../src/ui'
 
@@ -289,6 +291,14 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
     /^(\/api\/machines\/[^/]+)?\/api\/plugins\/check$/.test(path)
   ) {
     reply = { status: 202 }
+  }
+  // The page of system prompts (PRD-65): no agent, unless a test says.
+  if (
+    reply === undefined &&
+    method === 'GET' &&
+    /^(\/api\/machines\/[^/]+)?\/api\/agents\/prompts$/.test(path)
+  ) {
+    reply = { status: 200, body: { prompts: [] } }
   }
   // The machines dialog has the core look for a new release (PRD-61): done, unless a test says.
   if (reply === undefined && method === 'POST' && path === '/api/update/check') {
@@ -735,6 +745,8 @@ export function useFakeCore() {
     resetTransfers()
     resetDrafts()
     resetEdits()
+    resetPrompts()
+    clearPromptDrafts()
     vi.unstubAllGlobals()
   })
 }

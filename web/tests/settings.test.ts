@@ -131,8 +131,9 @@ const sent = (method: string, path: string) =>
   calls.filter((c) => c.method === method && c.path === path)
 /** What Agents asks for as it is shown. */
 const scans = () => calls.map((c) => c.path).filter((p) => p.endsWith('/agents/scan'))
+const PICKER = '#agents-machine, #system-prompt-machine, #plugins-machine'
 async function pick(name: string) {
-  const picker = wrapper.get('#agents-machine, #plugins-machine')
+  const picker = wrapper.get(PICKER)
   await picker.trigger('click')
   await settle()
   await wrapper
@@ -141,7 +142,7 @@ async function pick(name: string) {
     .trigger('mousedown')
   await settle()
 }
-const picked = () => wrapper.get('#agents-machine, #plugins-machine').text()
+const picked = () => wrapper.get(PICKER).text()
 async function lockAndUnlock(...machines: MachineView[]) {
   lockNow()
   await settle()
@@ -160,6 +161,7 @@ describe('the parts', () => {
     expect(nav.findAll('button').map((b) => b.text())).toEqual([
       'This device',
       'Agents',
+      'System prompt',
       'Plugins',
       'Machines',
       'Devices',
@@ -168,6 +170,7 @@ describe('the parts', () => {
     const shown = {
       thisDevice: ['This device', 'this-device-theme'],
       agents: ['Agents', 'add-form'],
+      systemPrompt: ['System prompt', 'system-prompt'],
       plugins: ['Plugins', 'plugin-manager'],
       machines: ['Machines', 'machine-local-row'],
       devices: ['Devices', 'device'],
@@ -422,14 +425,17 @@ describe('machines', () => {
   })
 })
 
-describe('the machine of Agents and Plugins', () => {
-  it('is the same one in both', async () => {
+describe('the machine of Agents, System prompt and Plugins', () => {
+  it('is the same one in all', async () => {
     await start(machine('a'))
     await openAt(() => openAgentSettings())
     expect(agentNames()).toEqual(['here'])
     calls.length = 0
     await pick('box-a')
     expect(agentNames()).toEqual(['on a'])
+    await go('systemPrompt')
+    expect(picked()).toBe('box-a')
+    expect(sent('GET', '/api/machines/a/api/agents/prompts')).toHaveLength(1)
     await go('plugins')
     expect(picked()).toBe('box-a')
     expect(sent('GET', '/api/machines/a/api/plugins')).toHaveLength(1)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Markdown from an agent. Only this component, MarkdownViewer (sanitized with DOMPurify) and Icon may use v-html.
+// Markdown from an agent, or its system prompt (PRD-65). Only this component, MarkdownViewer (sanitized with DOMPurify) and Icon may use v-html.
 // Inline code that names an existing file or folder only gets link attributes and a class; its text is never changed.
 // Code blocks and code inside links are not checked: a block is a whole program, a link already goes somewhere.
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -22,8 +22,9 @@ import { COPY_RESET_MS, copyText } from '../../useCopy'
 import { partKey } from '../../workspace/partContext'
 import { openFile } from '../../workspace/tabs'
 
-const props = defineProps<{ text: string; streaming?: boolean }>()
-const html = computed(() => md.render(props.text))
+// `sourceLines`: each block says the line of `text` it starts at, for keeping one's place in it.
+const props = defineProps<{ text: string; streaming?: boolean; sourceLines?: boolean }>()
+const html = computed(() => md.render(props.text, { sourceLines: props.sourceLines }))
 
 // Each Copy code button's pending reset back to Copy code.
 const resets = new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>()

@@ -21,8 +21,8 @@ import {
   type BaseOptions,
   changeBase,
   editorBase,
+  followKeyboard,
   indentOf,
-  keyboardHeight,
   languageOf,
   markedLine,
   mountInShadow,
@@ -30,9 +30,12 @@ import {
   type Place,
   placeAfter,
   replaceSetup,
+  scrollHandler,
   selectionAfter,
   setMark,
   shiftScroll,
+  topOf,
+  toPlace,
 } from '../../files/edit/editor'
 import { editHistory, openEdit } from '../../files/edit/edits'
 import { fileTabEntry } from '../../files/fileTabs'
@@ -64,14 +67,7 @@ function extensions(state: EditorState, base: BaseOptions): Extension {
     indentUnit.of(indentOf(state.doc)),
     EditorView.contentAttributes.of(() => ({ 'aria-label': baseName(props.machine, props.path) })),
     markedLine,
-    // By itself CodeMirror goes by the letters of a line, which start below its top: each way back
-    // to the tab would then scroll a little further.
-    EditorView.scrollHandler.of((v, range, { x, y, xMargin, yMargin }) => {
-      if (y !== 'start') return false
-      v.scrollDOM.scrollTop = v.lineBlockAt(range.head).top - yMargin
-      if (x === 'start') v.scrollDOM.scrollLeft = -xMargin
-      return true
-    }),
+    scrollHandler,
   ]
 }
 
@@ -92,33 +88,12 @@ function configured(state: EditorState): EditorState {
 
 // --- Scrolling ---
 
-function topOf(v: EditorView): Place {
-  // Scrolls first to where it was told to and could not yet, as a hidden page draws nothing.
-  v.lineBlockAtHeight(0)
-  const y = v.scrollDOM.scrollTop
-  const block = v.lineBlockAtHeight(y)
-  return { line: v.state.doc.lineAt(block.from).number - 1, offset: Math.max(0, y - block.top) }
-}
-
-const toEnd = (v: EditorView) =>
-  EditorView.scrollIntoView(v.state.doc.length, { y: 'end', yMargin: 0 })
-
-function toPlace(v: EditorView, place: Place | 'end', left = 0) {
-  if (place === 'end') return toEnd(v)
-  return EditorView.scrollIntoView(v.state.doc.line(place.line + 1).from, {
-    y: 'start',
-    yMargin: -place.offset,
-    x: 'start',
-    xMargin: -left,
-  })
-}
-
 /** Shows line `n` (from 1) marked, with a few lines above it; the end when there is none. */
 function goToLine(v: EditorView, n: number) {
   entry.lineShown = n
   const { doc: text } = v.state
   if (n > text.lines) {
-    v.dispatch({ effects: [toEnd(v), setMark.of(null)] })
+    v.dispatch({ effects: [toPlace(v, 'end'), setMark.of(null)] })
     return
   }
   const { from } = text.line(n)
@@ -159,24 +134,12 @@ const stopBarsShift = inject(onBarsShiftKey, null)?.((delta) => {
   if (view) knownTop = shiftScroll(view.scrollDOM, delta, knownTop)
 })
 
-// A phone's keyboard covers the bottom of the page without making it smaller.
-const viewport = window.visualViewport
+/** How much of the bottom of the page a phone's keyboard covers. */
 const covered = ref(0)
-let seenHeight = viewport?.height ?? 0
-
-function followKeyboard() {
-  if (!viewport) return
-  covered.value = keyboardHeight(window.innerHeight, viewport)
-  const shrank = viewport.height < seenHeight
-  seenHeight = viewport.height
-  // Not while only reading: zooming in makes it smaller too.
-  if (shrank && view?.hasFocus) {
-    view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head) })
-  }
-}
-followKeyboard()
-viewport?.addEventListener('resize', followKeyboard)
-viewport?.addEventListener('scroll', followKeyboard)
+const stopKeyboard = followKeyboard(
+  () => view,
+  (px) => (covered.value = px),
+)
 
 // --- Mounting ---
 
@@ -214,8 +177,7 @@ onBeforeUnmount(() => {
   stopBarsShift?.()
   resizer.disconnect()
   if (placeFrame !== null) cancelAnimationFrame(placeFrame)
-  viewport?.removeEventListener('resize', followKeyboard)
-  viewport?.removeEventListener('scroll', followKeyboard)
+  stopKeyboard()
   if (!view) return
   entry.scroll = topOf(view)
   void doc.flush()

@@ -5,7 +5,7 @@
 import createDOMPurify from 'dompurify'
 import MarkdownIt, { type Token } from 'markdown-it'
 import type { MachineId } from '../api'
-import { highlightCode } from '../markdown'
+import { highlightCode, markSourceLine } from '../markdown'
 import { rawUrl } from './api'
 import { joinPath } from './path'
 
@@ -43,9 +43,7 @@ md.core.ruler.push('file_attrs', (state) => {
   const used = new Set<string>()
   const tokens = state.tokens
   tokens.forEach((token, i) => {
-    if (token.block && token.type !== 'inline' && token.nesting !== -1 && token.map) {
-      token.attrSet('data-source-line', String(token.map[0] + 1))
-    }
+    markSourceLine(token)
     if (token.type === 'heading_open') {
       const base = slugify(plainText(tokens[i + 1]))
       if (base === '') return
@@ -184,6 +182,15 @@ export interface BlockBox {
   line: number
   top: number
   bottom: number
+}
+
+/** Every element in `body` that knows its line, in the order of the file, as `scroller` has it. */
+export function boxesIn(scroller: HTMLElement, body: HTMLElement): BlockBox[] {
+  const base = scroller.getBoundingClientRect().top - scroller.scrollTop
+  return [...body.querySelectorAll<HTMLElement>('[data-source-line]')].map((el) => {
+    const { top, bottom } = el.getBoundingClientRect()
+    return { line: Number(el.dataset.sourceLine), top: top - base, bottom: bottom - base }
+  })
 }
 
 /**

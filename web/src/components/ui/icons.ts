@@ -16,6 +16,7 @@ export const iconPaths = {
   minus: '<path d="M3 8h10"/>',
   refresh: '<path d="M13 3.5v3h-3"/><path d="M12.6 6.5A5 5 0 1 0 13 9"/>',
   fit: '<path d="M2.5 5.5v-3h3M10.5 2.5h3v3M13.5 10.5v3h-3M5.5 13.5h-3v-3"/>',
+  shrink: '<path d="M6 2.5V6H2.5M10 2.5V6h3.5M13.5 10H10v3.5M2.5 10H6v3.5"/>',
   chevron: '<path d="M6 4l4 4-4 4"/>',
   home: '<path d="M2.5 7.5L8 2.8l5.5 4.7"/><path d="M4 6.4v7.1h8V6.4"/><path d="M6.6 13.5V10h2.8v3.5"/>',
   folder: '<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/>',

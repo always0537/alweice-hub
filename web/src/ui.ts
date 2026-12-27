@@ -14,7 +14,13 @@ export type UiDialog =
   | 'projectPlugins'
 
 /** The parts of Settings (PRD-62), in the order they are listed. */
-export type SettingsSection = 'thisDevice' | 'agents' | 'plugins' | 'machines' | 'devices'
+export type SettingsSection =
+  | 'thisDevice'
+  | 'agents'
+  | 'systemPrompt'
+  | 'plugins'
+  | 'machines'
+  | 'devices'
 
 /** Where Machines opens (PRD-33): at a machine's fix, or at adding one. */
 export interface MachinesOpts {
@@ -31,7 +37,10 @@ export const ui = reactive({
   section: 'thisDevice' as SettingsSection,
   /** What New conversation starts with: a working folder already filled in. */
   preset: null as { cwd: string } | null,
-  /** The machine Agents and Plugins of Settings, New conversation (PRD-33) and Project plugins are about. */
+  /**
+   * The machine Agents, System prompt and Plugins of Settings, New conversation (PRD-33) and Project
+   * plugins are about.
+   */
   machine: 'local' as MachineId,
   /** The conversation whose project's plugins are shown (PRD-54). */
   session: null as string | null,

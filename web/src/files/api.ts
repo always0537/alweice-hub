@@ -70,7 +70,7 @@ export const BATCH_BYTES = 49152
 /** Another machine answers through its forward, which can take longer. */
 export const timeoutOf = (m: MachineId) => (m === 'local' ? TIMEOUT_MS : SLOW_TIMEOUT_MS)
 
-const bytesOf = (text: string) => new TextEncoder().encode(text).length
+export const bytesOf = (text: string) => new TextEncoder().encode(text).length
 
 /** The size of `body` as JSON, to give `batchBy` as `emptyBodyBytes`. */
 export const bodyBytes = (body: unknown) => bytesOf(JSON.stringify(body))

@@ -67,7 +67,8 @@ days are deleted.
   locked; the developer tools show it, even though the lock screen covers it. The same goes for
   files being edited: text that is not saved yet is kept in this browser (IndexedDB), also after
   the page or the browser is closed, and what an open editor holds stays in the page's memory.
-  Signing out deletes both.
+  An agent's system prompt that is changed and not saved yet is kept the same way (localStorage).
+  Signing out deletes all of them.
 - **A message from another session is only marked, not filtered.** The lines around it tell the
   agent that it is not from the user and may hold a prompt injection; what the agent does with it is
   up to the agent. An agent that was talked into something can so reach the other sessions, and

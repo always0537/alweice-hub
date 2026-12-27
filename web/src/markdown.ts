@@ -1,7 +1,7 @@
 // The Markdown renderer for agent answers, shared by the Markdown component (which shows it) and
 // the conversation's search (which reads the same text out of it). files/markdownFile.ts, which
 // renders Markdown files, uses its highlightCode.
-import MarkdownIt from 'markdown-it'
+import MarkdownIt, { type Token } from 'markdown-it'
 import hljs from 'highlight.js/lib/common'
 import { texts } from './texts'
 import { iconSvg } from './components/ui/icons'
@@ -21,11 +21,31 @@ export function highlightCode(content: string, lang: string): string {
   return esc(content)
 }
 
+/** What `md.render` may be given for one text; without it the output is as it is in a conversation. */
+export interface MdEnv {
+  /** Each block says the line of the text it starts at (from 1), in `data-source-line`. */
+  sourceLines?: boolean
+}
+
+/** Has a block say the line of its text it starts at (from 1). */
+export function markSourceLine(token: Token): void {
+  if (token.block && token.type !== 'inline' && token.nesting !== -1 && token.map) {
+    token.attrSet('data-source-line', String(token.map[0] + 1))
+  }
+}
+
+// Asked for by each call and not a setting of `md`: a conversation and its search use the same one.
+md.core.ruler.push('source_lines', (state) => {
+  if ((state.env as MdEnv | undefined)?.sourceLines) state.tokens.forEach(markSourceLine)
+})
+
 md.renderer.rules.fence = (tokens, idx) => {
   const token = tokens[idx]!
   const lang = md.utils.unescapeAll(token.info).trim().split(/\s+/)[0] ?? ''
+  const at = token.attrGet('data-source-line')
+  const line = at === null ? '' : ` data-source-line="${at}"`
   return (
-    `<div class="code-block"><div class="code-head"><span class="code-lang">${esc(lang || 'code')}</span>` +
+    `<div class="code-block"${line}><div class="code-head"><span class="code-lang">${esc(lang || 'code')}</span>` +
     `<button type="button" class="copy-btn" data-copy aria-label="${esc(texts.copyCode)}">` +
     `${iconSvg('copy')}<span>${esc(texts.copyCode)}</span></button></div>` +
     `<pre><code class="hljs">${highlightCode(token.content, lang)}</code></pre></div>`
