@@ -12,7 +12,8 @@ use common::live::wait_until;
 use common::machines::{browser, with_token};
 use common::plugins::{
     CHECK, FakePlugins, INSTALLED, Repo, SKILL, add, assert_error, core_with_agents_and, ended,
-    events, found, install as put_in_store, jobs, own, refresh, row, sent, started, store,
+    events, found, install as put_in_store, jobs, own, plugins_dir, refresh, row, sent, started,
+    store,
 };
 use common::{Resp, TestCore, sign_in};
 use hub_agent::plugins::{Found, Marker, Stamp};
@@ -1072,4 +1073,86 @@ fn reading_an_agent_keeps_and_puts_back() {
     wait_until("claude", || hub.has(CLAUDE) == ["jira on"]);
     hub.settled();
     assert_eq!(hub.set()[0], "A jira on");
+}
+
+#[test]
+fn a_removal_that_failed_in_one_agent() {
+    let mut hub = Hub::with(|c| c.plugin_sync = Some(SOON));
+    assert_eq!(hub.install("jira"), None);
+    let before = hub.changes().len();
+    hub.fake.fail("codex", "remove", "codex said no");
+    assert!(hub.uninstall("jira").is_some());
+    wait_until("claude", || hub.has(CLAUDE) == ["jira off"]);
+    wait_for_looks(&hub, 3);
+    assert_eq!(hub.has(CLAUDE), ["jira off"]);
+    assert_eq!(hub.has(CODEX), ["jira on"]);
+    assert!(hub.has(AGY).is_empty());
+    assert_eq!(hub.set(), ["A jira off", "B jira on", "C jira off"]);
+    let turned_on = |hub: &Hub| {
+        let changes = hub.changes().split_off(before);
+        changes
+            .iter()
+            .any(|call| call.ends_with("set_on jira true"))
+    };
+    assert!(!turned_on(&hub), "{:?}", hub.changes());
+
+    // Nor does what was still to be installed when it was removed.
+    let sql = "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
+               VALUES (?1, 'jira', 1, NULL, 0, 'no')";
+    hub.c.db().execute(sql, [&hub.ids[AGY]]).unwrap();
+    assert!(hub.uninstall("jira").is_some());
+    hub.c.plugin_sync = None;
+    hub.restart();
+    assert!(hub.has(AGY).is_empty());
+    assert!(!turned_on(&hub), "{:?}", hub.changes());
+
+    hub.fake.mend("codex", "remove");
+    assert_eq!(hub.uninstall("jira"), None);
+    assert!(hub.set().is_empty());
+    for agent in [CLAUDE, CODEX, AGY] {
+        assert!(hub.has(agent).is_empty());
+    }
+}
+
+#[test]
+fn a_copy_of_one_that_is_not_offered_any_more() {
+    let not_listed = |hub: &Hub| {
+        let plugin = json!({ "name": "wiki", "source": "./wiki" });
+        hub.repo
+            .offer(&json!({ "name": "qa", "plugins": [plugin] }));
+        let downloaded = refresh(&hub.c, &hub.cookie, &hub.market);
+        assert_eq!(hub.ended(&downloaded), None);
+    };
+    let not_read = |hub: &Hub| {
+        let folder = plugins_dir(&hub.c, "marketplaces").join(&hub.market);
+        std::fs::remove_file(folder.join(".claude-plugin/marketplace.json")).unwrap();
+        assert!(hub.get(HUB)["marketplaces"][0]["error"].is_string());
+    };
+    let ways: [&dyn Fn(&Hub); 2] = [&not_listed, &not_read];
+    for lose in ways {
+        let hub = Hub::new();
+        hub.put_in_store("jira");
+        lose(&hub);
+        for (agent, from) in [(CLAUDE, Some("qa")), (AGY, None)] {
+            let kind = KINDS[agent];
+            // Another name to the store.
+            hub.fake.put(kind, own("Jira", from, "1.0.0", true));
+            let why = if agent == AGY {
+                "unknown_source"
+            } else {
+                "not_offered"
+            };
+            assert_eq!(hub.blocked(agent), [format!("Jira: {why}")]);
+            hub.fake.reset(kind);
+
+            hub.fake.put(kind, own("jira", from, "1.0.0", true));
+            let rows = hub.outside(agent);
+            let to_move = &rows[0]["move"];
+            assert_eq!(to_move["marketplace"], hub.market.as_str(), "{}", rows[0]);
+            assert_eq!(to_move["others"], json!([]));
+            assert_eq!(hub.move_in(&[agent], "jira"), None);
+            assert_eq!(hub.has(agent), ["jira on"]);
+            assert!(hub.outside(agent).is_empty());
+        }
+    }
 }

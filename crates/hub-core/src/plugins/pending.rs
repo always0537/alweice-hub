@@ -111,6 +111,17 @@ pub(super) fn set_on(
     Ok(changed > 0)
 }
 
+/// The plugin is to be off when it is installed, where one is still to be. A row for a copy the
+/// agent had does nothing once that is gone.
+pub(super) fn turn_off_new(c: &Connection, agent: &str, plugin: &str) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE plugin_pending SET is_on = 0
+         WHERE agent_id = ?1 AND plugin = ?2 AND own IS NULL AND NOT had_ours",
+        [agent, plugin],
+    )?;
+    Ok(())
+}
+
 pub(super) fn set_error(
     c: &Connection,
     agent: &str,

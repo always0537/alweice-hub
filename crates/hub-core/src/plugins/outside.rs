@@ -120,7 +120,7 @@ impl Plugins {
         let (asked, folders) =
             tokio::join!(ask(inner, slice::from_mut(&mut agent)), read_folders(inner));
         asked?;
-        let folders = folders?;
+        let mut folders = folders?;
         if agent.view.error.is_some() {
             return Ok(Some(Outside {
                 error: agent.view.error,
@@ -130,10 +130,11 @@ impl Plugins {
         let agent = slice::from_ref(&agent);
         fill::see_to(inner, agent, &folders.installed, &left).await?;
 
+        let movable = folders.movable();
         let found = outside_of(&agent[0], &folders.installed);
         let mut rows: Vec<Row> = found
             .into_iter()
-            .map(|(found, whose)| row(&agent[0], &rest, found, whose, &folders))
+            .map(|(found, whose)| row(&agent[0], &rest, found, whose, &folders, &movable))
             .collect();
         let to_move = rows.iter_mut().filter_map(|row| {
             let (_, to_move) = row.to_move.as_mut()?;
@@ -163,6 +164,7 @@ fn row<'a>(
     found: &'a Found,
     whose: Whose,
     folders: &Folders,
+    movable: &[Offered],
 ) -> Row<'a> {
     let mut row = Row {
         found,
@@ -174,7 +176,7 @@ fn row<'a>(
     let matching = match whose {
         Whose::Leftover => Err(Blocked::Leftover),
         Whose::OtherHub => Err(Blocked::OtherHub),
-        Whose::Own => find(agent, found, folders),
+        Whose::Own => find(agent, found, folders, movable),
     };
     let there = match matching {
         Ok(there) => there,
@@ -216,8 +218,13 @@ fn row<'a>(
 }
 
 /// The plugin that `found` in `agent` is a copy of, by names that have to be exactly the same.
-fn find<'a>(agent: &Asked, found: &Found, folders: &'a Folders) -> Result<Match<'a>, Blocked> {
-    let same = folders.offered.iter().filter(|row| row.name == found.name);
+fn find<'a>(
+    agent: &Asked,
+    found: &Found,
+    folders: &'a Folders,
+    movable: &'a [Offered],
+) -> Result<Match<'a>, Blocked> {
+    let same = movable.iter().filter(|row| row.name == found.name);
     let mut same = same.map(|offered| Match::new(offered, &folders.installed));
     let driver = agent.driver.as_ref();
     if driver.is_some_and(|driver| driver.get().one_per_name()) {

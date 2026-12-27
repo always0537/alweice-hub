@@ -311,6 +311,26 @@ impl Folders {
         rows.extend(gone);
         rows
     }
+
+    /// Everything that can be moved to the Hub as far as its marketplace goes: what is offered, and
+    /// what the store has of a marketplace that does not offer it any more by that very name, or
+    /// cannot be read.
+    pub fn movable(&mut self) -> Vec<Offered> {
+        let mut rows = std::mem::take(&mut self.offered);
+        for plugin in &self.installed {
+            let Marker {
+                plugin: name,
+                marketplace,
+                ..
+            } = &plugin.marker;
+            let is_known = self.marketplaces.iter().any(|m| m.id == *marketplace);
+            let is_it = |row: &Offered| row.name == *name && row.marketplace == *marketplace;
+            if is_known && !rows.iter().any(is_it) {
+                rows.push(as_offered(plugin));
+            }
+        }
+        rows
+    }
 }
 
 /// What the rows of the plugins are made from.
