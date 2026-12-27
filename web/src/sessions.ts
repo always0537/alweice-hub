@@ -71,6 +71,7 @@ import { lockState } from './lock'
 import { machineReady, machinesState, resetMachines, setUpdateInfo } from './machines'
 import { sessionPath } from './paths'
 import { clearPendingPictures } from './pendingPictures'
+import { clearPromptDrafts } from './promptDrafts'
 import { resetResumes } from './resume'
 import { session } from './session'
 import { showToast } from './toast'
@@ -642,6 +643,7 @@ export function watchSignIn(): void {
       if (!signedOut) return
       clearAllDrafts()
       clearEditDrafts()
+      clearPromptDrafts()
     },
     { immediate: true },
   )

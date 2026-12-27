@@ -21,6 +21,7 @@ import {
 } from '../src/sessions'
 import type { BackgroundItem, Session } from '../src/api'
 import { lockNow, markUnlocked } from '../src/lock'
+import { promptDraftsOf, savePromptDraft } from '../src/promptDrafts'
 import { closeDialog } from '../src/ui'
 import {
   answer,
@@ -135,6 +136,21 @@ const shownTitle = () => {
   return h.exists() ? h.text() : null
 }
 const empty = () => wrapper.find('[data-test=empty]').exists()
+
+it('system prompts not saved yet stay while locked and go on signing out (PRD-65 V8)', async () => {
+  answer('GET /api/auth/state', state(true, true))
+  await open('/')
+  savePromptDraft('local', 'A1', { text: 'x', base: null })
+  lockNow()
+  await settle()
+  expect(promptDraftsOf('local').size).toBe(1)
+  await markUnlocked()
+  await settle()
+  expect(promptDraftsOf('local').size).toBe(1)
+  session.signedIn = false
+  await settle()
+  expect(promptDraftsOf('local').size).toBe(0)
+})
 
 describe('layout', () => {
   it('layout: sidebar and content', async () => {
