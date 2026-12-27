@@ -3,7 +3,7 @@
 import { expect } from '@playwright/test'
 import { openSettings, sidebarOf, signIn, tabTo, test } from './helpers'
 
-const SECTIONS = ['thisDevice', 'agents', 'plugins', 'machines', 'devices'] as const
+const SECTIONS = ['thisDevice', 'agents', 'systemPrompt', 'plugins', 'machines', 'devices'] as const
 
 for (const { name, width, height } of [
   { name: 'desktop', width: 1280, height: 500 },

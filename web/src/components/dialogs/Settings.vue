@@ -2,7 +2,8 @@
 // Settings (PRD-62): one dialog with its parts listed on the left, or above them on a narrow screen.
 // The part shown is `ui.section`. The others are unmounted, and read again when shown, but for
 // Machines: once shown it stays, only hidden, until the dialog is closed, as unmounting it cancels
-// a machine being added.
+// a machine being added. System prompt has the whole pane to itself: it draws its own heading, and only
+// its text scrolls.
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { machineOf, machinesState } from '../../machines'
 import { texts } from '../../texts'
@@ -14,6 +15,7 @@ import Agents from './Agents.vue'
 import Devices from './Devices.vue'
 import Machines from './Machines.vue'
 import Plugins from './Plugins.vue'
+import SystemPrompt from './SystemPrompt.vue'
 import ThisDevice from './ThisDevice.vue'
 
 const emit = defineEmits<{ close: [] }>()
@@ -21,6 +23,7 @@ const emit = defineEmits<{ close: [] }>()
 const SECTIONS: { id: SettingsSection; label: string; icon: IconName }[] = [
   { id: 'thisDevice', label: texts.thisDevice, icon: 'screen' },
   { id: 'agents', label: texts.agents, icon: 'terminal' },
+  { id: 'systemPrompt', label: texts.systemPrompt, icon: 'file' },
   { id: 'plugins', label: texts.plugins, icon: 'plug' },
   { id: 'machines', label: texts.machines, icon: 'server' },
   { id: 'devices', label: texts.devices, icon: 'devices' },
@@ -50,7 +53,7 @@ watch(
   { flush: 'post' },
 )
 
-// The machine picked in Agents or Plugins was removed. Here, as it can be while Machines is shown.
+// The machine picked in Agents, System prompt or Plugins was removed. Here, as it can be while Machines is shown.
 watch(
   () => machinesState.loaded && ui.machine !== 'local' && machineOf(ui.machine) === null,
   (isGone) => {
@@ -82,10 +85,16 @@ watch(
     </nav>
     <div
       ref="content"
-      class="scroll-thin min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-4"
+      class="min-h-0 min-w-0 flex-1"
+      :class="
+        ui.section === 'systemPrompt'
+          ? 'flex flex-col px-3.5 py-3 md:px-4 md:py-3.5'
+          : 'scroll-thin overflow-y-auto px-5 py-4'
+      "
       data-test="settings-content"
     >
-      <h3 class="mb-3 text-[15px] font-semibold" data-test="settings-heading">{{ heading }}</h3>
+      <SystemPrompt v-if="ui.section === 'systemPrompt'" />
+      <h3 v-else class="mb-3 text-[15px] font-semibold" data-test="settings-heading">{{ heading }}</h3>
       <ThisDevice v-if="ui.section === 'thisDevice'" />
       <Agents v-else-if="ui.section === 'agents'" />
       <Plugins v-else-if="ui.section === 'plugins'" />

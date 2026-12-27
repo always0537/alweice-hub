@@ -1059,6 +1059,33 @@ export const texts = {
   // System prompt of Settings (PRD-65).
   /** Why a request failed when the answer does not say. */
   httpStatus: (status: number) => `HTTP ${status}`,
+  systemPrompt: 'System prompt',
+  systemPromptOf: (agent: string) => `System prompt of ${agent}`,
+  promptsUnreadable: (why: string) => `Couldn't read the system prompts: ${why}`,
+  noAgentsHere: 'No agents on this machine yet.',
+  openAgents: 'Open Agents',
+  /** The two ways to see a prompt. */
+  promptView: 'View',
+  readPrompt: 'Read',
+  editPrompt: 'Edit',
+  noPrompt: (agent: string) => `${agent} has no system prompt yet.`,
+  writePrompt: (agent: string) => `${agent} has no system prompt yet. Write one here.`,
+  promptNotSaved: 'Not saved yet',
+  promptSaving: 'Saving…',
+  promptSaved: 'Saved.',
+  promptUsedNext: 'New conversations use it.',
+  promptNotSavedWhy: (why: string) => `Couldn't save: ${why}`,
+  promptUnreadable: (why: string) => `Couldn't read this file: ${why}`,
+  promptFolderMissing: (path: string) => `This agent's folder is missing: ${path}`,
+  promptTooLong: (agent: string, bytes: number) =>
+    `${agent} reads only the first ${bytes.toLocaleString('en-US')} bytes. The rest is ignored.`,
+  promptOverridden: (agent: string, file: string) =>
+    `${agent} reads ${file} instead of this file.`,
+  promptLinkTo: (path: string) => `Link to ${path}`,
+  promptShared: (agents: string[]) =>
+    `Also used by ${agents.join(', ')}: they change together.`,
+  loadTheirPrompt: 'Load the new text',
+  saveMyPrompt: 'Save mine',
   promptJustChanged: 'its file just changed. Check it and copy again.',
   promptChangedAfterCopy: 'its file changed after the copy.',
   promptChangedOutside: 'This file was changed somewhere else while you were editing.',
