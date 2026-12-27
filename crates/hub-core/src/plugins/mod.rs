@@ -24,6 +24,8 @@ mod outside;
 mod own_copies;
 pub mod package;
 mod pending;
+#[cfg_attr(not(test), expect(dead_code))]
+mod project_git;
 mod project_sync;
 mod project_view;
 pub(crate) mod projects;

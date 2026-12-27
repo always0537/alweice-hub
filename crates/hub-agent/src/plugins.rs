@@ -17,6 +17,7 @@ use hub_platform::Finished;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::adapters::project_files::{Edited, Project, folder_of};
 use crate::quota::{BoxFuture, mask};
 use crate::session::AgentCtx;
 
@@ -211,6 +212,28 @@ impl ProjectProblem {
             ProjectProblem::Untrusted => "untrusted",
         }
     }
+}
+
+/// Makes of the text file `rel` in the folder `root` what `edit` says, which gets an empty text
+/// when it is not there, and is asked again when somebody else changes the file meanwhile. No link
+/// is followed on the way from `root`. `work` is a folder of the Hub's. Blocks.
+pub fn change_file(
+    root: &Path,
+    rel: &str,
+    work: &Path,
+    edit: &dyn Fn(&str) -> String,
+) -> Result<(), ProjectProblem> {
+    let folder = Project::new(root, work);
+    folder.make_folder(folder_of(rel))?;
+    let changed = folder.change(rel, &|text| {
+        let text = text.unwrap_or_default();
+        let now = edit(text);
+        Ok(match now == text {
+            true => Edited::Same,
+            false => Edited::To(now),
+        })
+    });
+    changed.map(|_| ())
 }
 
 /// What a CLI said about how a run went, masked: `message` of the JSON object it printed, else

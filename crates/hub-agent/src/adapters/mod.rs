@@ -7,7 +7,7 @@ mod claude;
 mod codex;
 mod jsonrpc;
 mod plugins;
-mod project_files;
+pub(crate) mod project_files;
 mod relative;
 mod rfc3339;
 mod sign_in;
