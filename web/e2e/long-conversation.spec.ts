@@ -78,7 +78,9 @@ test('scrolling up draws more without moving the place', async ({ page }) => {
         })
         return turnsOf(page).count()
       },
-      { timeout: 15_000 },
+      // Each scroll to the top draws one more part, of as many turns as this machine draws in a few
+      // ms. By default the polls end up a second apart, and 15 of them may not reach the first turn.
+      { timeout: 15_000, intervals: [100] },
     )
     .toBe(TURNS)
   await expect(contentOf(page).getByText('question 0 needle platypus', { exact: true })).toBeVisible()
