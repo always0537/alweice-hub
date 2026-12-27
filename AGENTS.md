@@ -8,9 +8,14 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 | :--- | :--- |
 | `crates/hub-core` | HTTP server, request checks, sign-in, database, web files, `core.json`, data folder lock, downloading and reading plugin marketplaces, packing plugins into the store |
 | `crates/hub-platform` | Everything that differs between operating systems |
-| `crates/hub-agent` | Agent kinds (one adapter each in `src/adapters/`), folder and name rules, status, scan, the agents registry, installing and switching plugins |
+| `crates/hub-agent` | The front of the agent crates: the list of agent kinds (`src/adapters/mod.rs`), scan, the agents registry; exports what other crates use of `hub-agent-base` |
+| `crates/hub-agent-base` | What every agent kind shares: the `AgentKind` trait, folder and name rules, status, sessions, quotas, sign-in, installing and switching plugins, and the helpers of the adapters (`src/adapters/`) |
+| `crates/hub-agent-claude` | The Claude Code adapter |
+| `crates/hub-agent-codex` | The Codex CLI adapter |
+| `crates/hub-agent-agy` | The Antigravity CLI adapter |
+| `crates/hub-mask` | Masking e-mail addresses, tokens and the like in text that is shown or logged |
 | `crates/hub-client` | The CLI's way to the core: `core.json`, the token, the API, connection messages; version numbers, the latest version (`latest.json`), release downloads, `SHA256SUMS` and its signature, the web app archive, the install lock |
-| `crates/hub-http` | HTTPS requests to the outside: the TLS setup and the proxy rule, for `hub-client` and `hub-agent` |
+| `crates/hub-http` | HTTPS requests to the outside: the TLS setup and the proxy rule, for `hub-client` and `hub-agent-claude` |
 | `crates/hub-ssh` | SSH to other machines through the system OpenSSH client, run as child processes: targets, host keys, fixed remote commands, the hub's own key, port forwarding; the sshd container the tests use |
 | `crates/hub-cli` | The `alweice-hub` executable |
 | `web/` | Vue 3 web app; builds to `web/dist`, shipped as `alweice-web/` next to the executable |
@@ -36,8 +41,8 @@ only where the changes since the merge-base with `origin/master` (uncommitted on
 2. **OS-specific code lives only in `crates/hub-platform`.** Each difference has three
    implementations: Windows, Linux and a fake for tests. (`xtask` is a build tool, not part of
    the product, and may check the OS itself.) `cargo xtask check-platform` (part of
-   `cargo xtask ci`) scans `hub-core`, `hub-agent`, `hub-client`, `hub-http`, `hub-ssh` and
-   `hub-cli` for `cfg(windows)`, `std::os::...`, OS crates and the like, and fails on any match. What does
+   `cargo xtask ci`) scans `hub-core`, `hub-agent`, `hub-agent-base`, `hub-agent-claude`,
+   `hub-agent-codex`, `hub-agent-agy`, `hub-mask`, `hub-client`, `hub-http`, `hub-ssh` and `hub-cli` for `cfg(windows)`, `std::os::...`, OS crates and the like, and fails on any match. What does
    not ship is skipped: unit test files named `tests.rs`, integration tests in
    `crates/<crate>/tests/` (put tests that differ per OS there) and `build.rs` (which reads the
    target from `CARGO_CFG_TARGET_OS`, not `cfg!`). Texts that differ per OS (the linger and
@@ -50,8 +55,9 @@ only where the changes since the merge-base with `origin/master` (uncommitted on
    characters.
 6. **Do not use `git add -A` or `git add .`;** name the files. Never push `master`.
 7. **Every text the web app shows is in `web/src/texts.ts`.**
-8. **Agent kind names (for example `claude`, `agy`) appear only in `crates/hub-agent/src/adapters/`
-   and in tests.** No other code branches on the kind of an agent. `cargo xtask check-kinds` (part of
+8. **Agent kind names (for example `claude`, `agy`) appear only in the adapter crates
+   (`crates/hub-agent-claude/`, `crates/hub-agent-codex/`, `crates/hub-agent-agy/`), in
+   `crates/hub-agent/src/adapters/` and `crates/hub-agent-base/src/adapters/`, and in tests.** No other code branches on the kind of an agent. `cargo xtask check-kinds` (part of
    `cargo xtask ci`) fails on a string literal equal to a kind name elsewhere; Rust unit tests go in
    separate `tests.rs` files, which it skips.
 9. **The CLI talks to the core only through its API (`hub-client`), with three exceptions**, all

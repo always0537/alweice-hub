@@ -2,7 +2,7 @@
 //!
 //! - `check-kinds`: outside the adapters, no code branches on an agent kind. Any string literal
 //!   that is exactly a kind name (the names come from `hub_agent::adapters::ALL`) (`"claude"`, `'agy'`, `` `Claude` ``, ...) is reported. Scanned:
-//!   `crates/*/src/**/*.rs` except `crates/hub-agent/src/adapters/` and files named `tests.rs`,
+//!   `crates/*/src/**/*.rs` except the adapters ([`KINDS_ALLOWED`]) and files named `tests.rs`,
 //!   and `web/src/**/*.{ts,vue}` except `*.test.ts`. A sentence that mentions a product
 //!   ("Install Claude Code ...") is not a literal equal to a kind name, so it passes.
 //! - `check-cli-core`: in `crates/hub-cli/src`, each file may use only the `hub_core` paths
@@ -148,6 +148,15 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// Where kinds may be named: the list of the kinds, the helpers of the adapters, and the adapters.
+const KINDS_ALLOWED: &[&str] = &[
+    "crates/hub-agent/src/adapters/",
+    "crates/hub-agent-base/src/adapters/",
+    "crates/hub-agent-claude/src/",
+    "crates/hub-agent-codex/src/",
+    "crates/hub-agent-agy/src/",
+];
+
 /// Whether the kind check reads this file (`path` relative to the repo, with `/`).
 pub fn kind_check_covers(path: &str) -> bool {
     let name = file_name(path);
@@ -156,7 +165,7 @@ pub fn kind_check_covers(path: &str) -> bool {
         in_src
             && path.ends_with(".rs")
             && name != "tests.rs"
-            && !path.starts_with("crates/hub-agent/src/adapters/")
+            && !KINDS_ALLOWED.iter().any(|folder| path.starts_with(folder))
     } else if path.starts_with("web/src/") {
         (path.ends_with(".ts") || path.ends_with(".vue")) && !path.ends_with(".test.ts")
     } else {
@@ -223,7 +232,7 @@ pub fn run_kinds() -> bool {
         Ok(found) => report(
             "check-kinds",
             &found,
-            "only crates/hub-agent/src/adapters/ may name an agent kind",
+            &format!("only {} may name an agent kind", KINDS_ALLOWED.join(", ")),
         ),
         Err(e) => {
             eprintln!("check-kinds: cannot read {e}");
@@ -310,6 +319,21 @@ mod tests {
             ("web/e2e/agents.spec.ts", false),
             ("web/tests/app.test.ts", false),
             ("xtask/src/main.rs", false),
+        ] {
+            assert_eq!(kind_check_covers(path), covered, "{path}");
+        }
+    }
+
+    #[test]
+    fn what_the_kind_check_reads_after_the_split() {
+        for (path, covered) in [
+            ("crates/hub-agent-claude/src/lib.rs", false),
+            ("crates/hub-agent-codex/src/live.rs", false),
+            ("crates/hub-agent-agy/src/mod.rs", false),
+            ("crates/hub-agent-base/src/adapters/testing.rs", false),
+            ("crates/hub-agent-base/src/lib.rs", true),
+            ("crates/hub-agent-base/src/session/mod.rs", true),
+            ("crates/hub-mask/src/lib.rs", true),
         ] {
             assert_eq!(kind_check_covers(path), covered, "{path}");
         }
