@@ -1,7 +1,8 @@
 //! Writing a whole file the user edits here, whatever part of the web app the edit comes from: into
 //! the file a link leads to, only over the content the edit was made to (ADR-40-3), one write of a
 //! file at a time, and never half of it. A caller finds the file ([`Target::of`]), checks that the
-//! Hub does not keep it to itself, takes its turn ([`Turns::turn`]) and calls [`write`].
+//! Hub does not keep it to itself, takes its turn ([`Turns::turn`]) and calls [`write`] or
+//! [`remove`].
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -72,6 +73,43 @@ pub(crate) fn write(
     }?;
     remove_leftovers(&target.path);
     Ok(saved)
+}
+
+/// Deletes the file at `target` (what a link leads to, not the link), if its content is still the
+/// one of hash `base`. Call it while holding the file's turn.
+pub(crate) fn remove(ctx: &Ctx, target: &Target, base: &str) -> Result<(), ApiError> {
+    if !target.exists {
+        return Err(ItemError::gone().into_api());
+    }
+    let target = &target.path;
+    if let Some(lock) = ctx.protected.inside_lock_kind(target) {
+        return Err(path_locked(lock));
+    }
+    let (old, read_as) = read_now(ctx, target)?;
+    if hash(&old) != base {
+        return Err(changed());
+    }
+    // A file marked read-only stays, as it does in a write, though its folder would let it go.
+    let opened = File::options().write(true).open(target);
+    drop(opened.map_err(|e| io_error(&e))?);
+    if !fs::metadata(target).is_ok_and(|now| looks_same(&now, &read_as)) {
+        return Err(changed());
+    }
+    fs::remove_file(target).map_err(|e| io_error(&e))
+}
+
+/// What the file at `target` holds, and what it was like when that was read.
+fn read_now(ctx: &Ctx, target: &Path) -> Result<(Vec<u8>, Metadata), ApiError> {
+    // Looked at before it is opened: opening a FIFO waits for a writer.
+    if !fs::metadata(target).map_err(|e| io_error(&e))?.is_file() {
+        return Err(FileError::NotAFile.into_api());
+    }
+    let mut file = File::open(target).map_err(|e| io_error(&e))?;
+    let read_as = file.metadata().map_err(|e| io_error(&e))?;
+    let bytes = read_at_most(&mut file, ctx.limit)
+        .map_err(|e| io_error(&e))?
+        .ok_or_else(too_big)?;
+    Ok((bytes, read_as))
 }
 
 pub(crate) fn changed() -> ApiError {
@@ -231,16 +269,7 @@ fn replace(
     target: &Path,
     make_content: impl FnOnce(Option<&[u8]>) -> Result<Vec<u8>, ApiError>,
 ) -> Result<Saved, ApiError> {
-    // Looked at before it is opened: opening a FIFO waits for a writer.
-    if !fs::metadata(target).map_err(|e| io_error(&e))?.is_file() {
-        return Err(FileError::NotAFile.into_api());
-    }
-    let mut file = File::open(target).map_err(|e| io_error(&e))?;
-    let read_as = file.metadata().map_err(|e| io_error(&e))?;
-    let old = read_at_most(&mut file, ctx.limit)
-        .map_err(|e| io_error(&e))?
-        .ok_or_else(too_big)?;
-    drop(file);
+    let (old, read_as) = read_now(ctx, target)?;
     if hash(&old) != base {
         return Err(changed());
     }

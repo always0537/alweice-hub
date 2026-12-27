@@ -1,5 +1,7 @@
-//! `GET /api/agents/prompts`: the file each agent reads its standing instructions from at the
-//! start of every conversation (PRD-65), such as `~/.claude/CLAUDE.md`.
+//! `GET /api/agents/prompts` and `PUT /api/agents/{id}/prompt`: the file each agent reads its
+//! standing instructions from at the start of every conversation (PRD-65), such as
+//! `~/.claude/CLAUDE.md`. A write is made only over the content the browser last saw
+//! ([`crate::files::write`]).
 //!
 //! Only for a browser ([`crate::auth::allow_browser`]). No route here takes a path: a file is only
 //! ever the one its agent's folder and kind come to. What is in one is never logged or cached.
@@ -11,29 +13,35 @@ use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, put};
 use axum::{Extension, Json, Router};
-use futures_util::future::try_join_all;
+use futures_util::future::{join_all, try_join_all};
 use hub_agent::registry::{self, Record};
-use hub_agent::{adapters, dir_path};
+use hub_agent::{AgentError, adapters, dir_path};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 use tokio::task::{JoinError, spawn_blocking};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::auth::{Auth, allow_browser};
+use crate::body::object;
+use crate::error::ApiError;
 use crate::files::manage::errors::ItemError;
+use crate::files::manage::protect::{path_locked, protected};
 use crate::files::millis;
-use crate::files::write::{Target, hash, read_at_most};
+use crate::files::write::{self, Ctx, Target, hash, read_at_most};
 use crate::server::AppState;
 
 #[cfg(test)]
 mod tests;
 
 pub(crate) const PROMPTS_PATH: &str = "/api/agents/prompts";
+pub(crate) const PROMPT_PATH: &str = "/api/agents/{id}/prompt";
 
 /// The most bytes a prompt may hold to be read or written.
 const MAX_PROMPT: u64 = 512 * 1024;
@@ -44,10 +52,12 @@ const NOT_TEXT: &str = "it is not a text file";
 const READ_LIMIT: Duration = Duration::from_secs(5);
 
 const READING: &str = "read the agents' prompts";
+const SAVING: &str = "save an agent's prompt";
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(PROMPTS_PATH, get(read))
+        .route(PROMPT_PATH, put(save))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
@@ -87,6 +97,17 @@ impl Place {
 
     fn folder_missing(&self) -> bool {
         self.picked && !self.dir.is_dir()
+    }
+
+    fn check_folder(&self) -> Result<(), ApiError> {
+        if self.folder_missing() {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "FOLDER_MISSING",
+                "this agent's folder is missing",
+            ));
+        }
+        Ok(())
     }
 
     fn real_file(&self) -> RealFile {
@@ -327,4 +348,168 @@ async fn read(
         .map(|(i, (place, looked))| place.prompt(looked, shared_with(&places, &keys, i)))
         .collect();
     Json(json!({ "prompts": prompts })).into_response()
+}
+
+/// What a `PUT` asks for.
+struct Change {
+    /// The hash of the content the browser saw; `None` when it saw no file.
+    base: Option<String>,
+    /// The whole new file; `None` deletes it.
+    content: Option<String>,
+}
+
+impl Change {
+    fn parse(body: Result<Bytes, BytesRejection>) -> Result<Change, ApiError> {
+        let mut body = object(body)?;
+        let change = Change {
+            base: text_or_null(&mut body, "base")?,
+            content: text_or_null(&mut body, "content")?,
+        };
+        match &change.content {
+            None if change.base.is_none() => Err(ApiError::bad_request(
+                "\"base\" and \"content\" cannot both be null.",
+            )),
+            Some(text) if text.len() as u64 > MAX_PROMPT => {
+                Err(ApiError::new(StatusCode::BAD_REQUEST, "TOO_BIG", TOO_LARGE))
+            }
+            Some(text) if text.contains('\0') => Err(ApiError::bad_request(NOT_TEXT)),
+            _ => Ok(change),
+        }
+    }
+
+    /// Makes the change; what the file is then. The answer is told from what was written, not
+    /// read again: the browser takes its hash as the base of an undo, which must not be made over
+    /// what someone else wrote right after.
+    fn make(self, ctx: &Ctx, target: &Target) -> Result<Contents, ApiError> {
+        let Some(content) = self.content else {
+            // `parse` lets no deletion without a base through.
+            let base = self.base.unwrap_or_default();
+            write::remove(ctx, target, &base).map_err(not_as_seen)?;
+            return Ok(Contents::default());
+        };
+        let saved = write::write(ctx, target, self.base.as_deref(), |_| {
+            Ok(content.clone().into_bytes())
+        })
+        .map_err(not_as_seen)?;
+        Ok(Contents {
+            size: Some(saved.size as u64),
+            mtime: Some(saved.mtime),
+            hash: Some(saved.hash),
+            content: Some(content),
+            ..Contents::default()
+        })
+    }
+}
+
+/// The key must be there: leaving it out is not the same as `null`.
+fn text_or_null(body: &mut Map<String, Value>, key: &str) -> Result<Option<String>, ApiError> {
+    match body.remove(key) {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text)),
+        _ => Err(ApiError::bad_request(format!(
+            "\"{key}\" must be a string or null."
+        ))),
+    }
+}
+
+/// `base` came from a file that could be read, so one that is gone, has grown too big or is no
+/// file any more has changed since.
+fn not_as_seen(e: ApiError) -> ApiError {
+    match e.code {
+        "ITEM_GONE" | "TOO_BIG" | "NOT_A_FILE" => write::changed(),
+        _ => e,
+    }
+}
+
+/// `PUT /api/agents/{id}/prompt` with `{"base": "<hash>" | null, "content": "<text>" | null}`:
+/// `{"prompt": {...}}`, the agent's [`Prompt`] as this write left it.
+async fn save(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let change = allow_browser(auth.as_deref(), &headers).and_then(|()| Change::parse(body));
+    let change = match change {
+        Ok(change) => change,
+        Err(e) => return e.into_response(),
+    };
+    // A task of its own: when the browser goes away this handler is dropped, while the writing
+    // goes on, and the next write of the file must still wait for it.
+    let state_there = state.clone();
+    match tokio::spawn(async move { save_in_turn(&state_there, &id, change).await }).await {
+        Ok(answer) => answer.unwrap_or_else(|refused| refused),
+        Err(e) => state.internal(SAVING, e).into_response(),
+    }
+}
+
+async fn save_in_turn(state: &AppState, id: &str, change: Change) -> Result<Response, Response> {
+    let places = places(state, SAVING).await?;
+    let Some(at) = places.iter().position(|place| place.id == id) else {
+        let gone = AgentError::NotFound;
+        let gone = ApiError::new(StatusCode::NOT_FOUND, gone.code(), gone.to_string());
+        return Err(gone.into_response());
+    };
+    let ctx = Ctx {
+        protected: protected(state)
+            .await
+            .map_err(IntoResponse::into_response)?,
+        data_dir: state.config.data_dir.clone(),
+        log: state.log.clone(),
+        limit: MAX_PROMPT,
+    };
+    let place = places[at].clone();
+    let (place, ctx, target) = blocking(state, move || {
+        place.check_folder()?;
+        let target = Target::of(&place.path)?;
+        match ctx.protected.inside_lock_kind(&target.path) {
+            Some(lock) => Err(path_locked(lock)),
+            None => Ok((place, ctx, target)),
+        }
+    })
+    .await?;
+    let turn = state
+        .files
+        .edits
+        .turn(hub_platform::dir_key(&target.path))
+        .await;
+    let contents = blocking(state, move || {
+        // Again, after the wait: making the file would make the folder too.
+        place.check_folder()?;
+        change.make(&ctx, &target)
+    })
+    .await?;
+    drop(turn);
+
+    let looking = places.iter().cloned().enumerate().map(|(i, place)| {
+        let looking = spawn_blocking(move || (place.real_file(), i == at && place.overridden()));
+        tokio::time::timeout(READ_LIMIT, looking)
+    });
+    // The write is done: what cannot be told about the files now fails nothing.
+    let mut found: Vec<(RealFile, bool)> = join_all(looking)
+        .await
+        .into_iter()
+        .map(|found| found.ok().and_then(Result::ok).unwrap_or_default())
+        .collect();
+    let keys: Vec<Option<String>> = found.iter().map(|(real, _)| real.key.clone()).collect();
+    let (real, overridden) = found.swap_remove(at);
+    let looked = Looked {
+        contents,
+        real,
+        overridden,
+    };
+    let prompt = places[at].prompt(looked, shared_with(&places, &keys, at));
+    Ok(Json(json!({ "prompt": prompt })).into_response())
+}
+
+async fn blocking<T: Send + 'static>(
+    state: &AppState,
+    work: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, Response> {
+    spawn_blocking(work)
+        .await
+        .map_err(|e| state.internal(SAVING, e))
+        .and_then(|done| done)
+        .map_err(IntoResponse::into_response)
 }

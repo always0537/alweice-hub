@@ -432,3 +432,392 @@ fn this_cores_token_never_writes_on_a_remote() {
     }
     assert!(remote.seen_at("/api/agents/x/prompt").is_empty());
 }
+
+fn put_url(id: &str) -> String {
+    format!("/api/agents/{id}/prompt")
+}
+
+fn put(c: &TestCore, cookie: &str, id: &str, base: Value, content: Value) -> Resp {
+    let body = json!({"base": base, "content": content}).to_string();
+    browser(c, cookie, "PUT", &put_url(id), Some(&body))
+}
+
+/// The answer is `200` with the agent's prompt as `GET` gives it now, and the file at `path` holds
+/// `want`.
+fn assert_written(c: &TestCore, cookie: &str, r: &Resp, id: &str, path: &Path, want: Option<&str>) {
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.all("cache-control"), ["no-store"]);
+    let there = fs::read(path).ok();
+    assert_eq!(there.as_deref(), want.map(str::as_bytes));
+    let answer = r.json()["prompt"].clone();
+    assert_eq!(answer["content"], json!(want));
+    assert_eq!(answer["hash"], json!(want.map(|w| hash(w.as_bytes()))));
+    assert_eq!(answer, prompt(c, cookie, id));
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// What is in every file under `dir`.
+fn contents_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut all: Vec<_> = common::files_under(dir)
+        .into_iter()
+        // The database and the log change by themselves.
+        .filter(|p| !p.to_string_lossy().contains("hub.db") && !p.ends_with("core.log"))
+        .map(|p| (p.clone(), fs::read(&p).unwrap()))
+        .collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn a_prompt_is_saved_as_it_was_sent() {
+    let (c, cookie) = core();
+    let (id, path) = claude(&c, &cookie, "work");
+    let (_, other) = claude(&c, &cookie, "other");
+    fs::write(&path, "old").unwrap();
+    fs::write(&other, "old").unwrap();
+    let new = "\u{feff}one\r\ntwo\n中文";
+    let r = put(&c, &cookie, &id, json!(hash(b"old")), json!(new));
+    assert_written(&c, &cookie, &r, &id, &path, Some(new));
+    assert_eq!(names_in(path.parent().unwrap()), ["CLAUDE.md"]);
+    assert_eq!(fs::read(&other).unwrap(), b"old");
+
+    // The same request again: the file is not the one it was made to any more.
+    let r = put(&c, &cookie, &id, json!(hash(b"old")), json!(new));
+    assert_error(&r, 409, "CHANGED");
+    assert_eq!(fs::read(&path).unwrap(), new.as_bytes());
+    let log = fs::read_to_string(c.data_dir().join("logs").join("core.log")).unwrap_or_default();
+    assert!(!log.contains("中文"), "{log}");
+}
+
+#[test]
+fn a_prompt_that_is_not_there_is_made() {
+    let (c, cookie) = core();
+    let (picked, path) = claude(&c, &cookie, "picked");
+    let r = put(&c, &cookie, &picked, json!(null), json!("new"));
+    assert_written(&c, &cookie, &r, &picked, &path, Some("new"));
+    let default = add(&c, &cookie, "codex", None, "default");
+    let dir = c.home().join(".codex");
+    assert!(!dir.exists());
+    let r = put(&c, &cookie, &default, json!(null), json!(""));
+    assert_written(&c, &cookie, &r, &default, &dir.join("AGENTS.md"), Some(""));
+    let r = put(&c, &cookie, &default, json!(null), json!("again"));
+    assert_error(&r, 409, "CHANGED");
+    assert_eq!(fs::read(dir.join("AGENTS.md")).unwrap(), b"");
+}
+
+#[test]
+fn a_prompt_is_deleted() {
+    let (c, cookie) = core();
+    let (id, path) = claude(&c, &cookie, "work");
+    fs::write(&path, "old").unwrap();
+    let r = put(&c, &cookie, &id, json!(hash(b"old")), json!(null));
+    assert_written(&c, &cookie, &r, &id, &path, None);
+    assert_eq!(names_in(path.parent().unwrap()), Vec::<String>::new());
+
+    let target = folder(&c, "shared").join("rules.md");
+    fs::write(&target, "rules").unwrap();
+    if !link(&target, &path) {
+        return;
+    }
+    let r = put(&c, &cookie, &id, json!(hash(b"rules")), json!(null));
+    assert_written(&c, &cookie, &r, &id, &target, None);
+    assert_eq!(
+        r.json()["prompt"]["linkTo"],
+        json!(target.to_string_lossy())
+    );
+    assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
+}
+
+#[test]
+fn a_prompt_changed_since_is_left_alone() {
+    let (c, cookie) = core();
+    let (id, path) = claude(&c, &cookie, "work");
+    let mine = json!(hash(b"mine"));
+    let refused = |base: &Value, content: Value| {
+        let before = fs::read(&path).ok();
+        let r = put(&c, &cookie, &id, base.clone(), content);
+        assert_error(&r, 409, "CHANGED");
+        assert_eq!(fs::read(&path).ok(), before);
+    };
+    let there = [Some(b"theirs".to_vec()), None, Some(vec![b'a'; LIMIT + 1])];
+    for now in there {
+        match now {
+            Some(bytes) => fs::write(&path, bytes).unwrap(),
+            None => fs::remove_file(&path).unwrap(),
+        }
+        refused(&mine, json!("new"));
+        refused(&mine, json!(null));
+    }
+    refused(&json!(null), json!("new"));
+    assert_eq!(names_in(path.parent().unwrap()), ["CLAUDE.md"]);
+
+    // A folder has taken the name.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    refused(&mine, json!("new"));
+    refused(&mine, json!(null));
+    assert!(path.is_dir());
+}
+
+#[test]
+fn a_picked_folder_is_never_made_again() {
+    let (c, cookie) = core();
+    let (id, path) = claude(&c, &cookie, "work");
+    fs::remove_dir(path.parent().unwrap()).unwrap();
+    for (base, content) in [
+        (json!(null), json!("new")),
+        (json!(hash(b"old")), json!("new")),
+        (json!(hash(b"old")), json!(null)),
+    ] {
+        let r = put(&c, &cookie, &id, base, content);
+        assert_error(&r, 409, "FOLDER_MISSING");
+        let message = &r.json()["error"]["message"];
+        assert_eq!(message, "this agent's folder is missing");
+    }
+    assert!(!path.parent().unwrap().exists());
+}
+
+#[test]
+fn a_bad_write() {
+    let (c, cookie) = core();
+    let (id, path) = claude(&c, &cookie, "work");
+    fs::write(&path, "old").unwrap();
+    let base = hash(b"old");
+    for body in [
+        json!({ "base": base }),
+        json!({"content": "new"}),
+        json!({"base": 1, "content": "new"}),
+        json!({"base": base, "content": ["new"]}),
+        json!({"base": null, "content": null}),
+        json!({"base": base, "content": "a\0b"}),
+        json!([]),
+    ] {
+        let r = browser(&c, &cookie, "PUT", &put_url(&id), Some(&body.to_string()));
+        assert_eq!((r.status, &*r.code()), (400, "BAD_REQUEST"), "{body}");
+    }
+    let r = browser(&c, &cookie, "PUT", &put_url(&id), Some("not json"));
+    assert_error(&r, 400, "BAD_REQUEST");
+    let r = put(&c, &cookie, &id, json!(base), json!("a\0b"));
+    assert_eq!(r.json()["error"]["message"], "it is not a text file");
+
+    let over = "a".repeat(LIMIT + 1);
+    let r = put(&c, &cookie, &id, json!(base), json!(over));
+    assert_error(&r, 400, "TOO_BIG");
+    assert_eq!(r.json()["error"]["message"], "it is larger than 512 KiB");
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+
+    let r = put(&c, &cookie, &id, json!(base), json!(over[1..]));
+    assert_written(&c, &cookie, &r, &id, &path, Some(&over[1..]));
+}
+
+#[test]
+fn an_agent_that_is_not_known() {
+    let (c, cookie) = core();
+    c.db()
+        .execute(
+            "INSERT INTO agents (id, kind, dir, dir_key, name, name_key)
+             VALUES ('gone1', 'gone', NULL, '', 'old', 'old')",
+            [],
+        )
+        .unwrap();
+    for id in ["nope", "gone1"] {
+        let r = put(&c, &cookie, id, json!(null), json!("new"));
+        assert_error(&r, 404, "NOT_FOUND");
+    }
+}
+
+#[test]
+fn what_the_hub_keeps_is_never_written() {
+    let (c, cookie) = core();
+    let kept = c.data_dir().join("notes.md");
+    fs::write(&kept, "kept").unwrap();
+    let inside = c.data_dir().join("inside");
+    fs::create_dir(&inside).unwrap();
+    fs::write(inside.join("CLAUDE.md"), "kept").unwrap();
+    let (file, file_path) = claude(&c, &cookie, "file");
+    if !link(&kept, &file_path) {
+        return;
+    }
+    let (dangling, dangling_path) = claude(&c, &cookie, "dangling");
+    assert!(link(&c.data_dir().join("new.md"), &dangling_path));
+    let at = c.home().join("linked");
+    assert!(link(&inside, &at));
+    let dir = add(&c, &cookie, "claude", Some(&at), "linked");
+
+    let before = contents_under(&c.data_dir());
+    let base = json!(hash(b"kept"));
+    for (id, base, content) in [
+        (&file, &base, json!("new")),
+        (&file, &base, json!(null)),
+        (&dir, &base, json!("new")),
+        (&dir, &base, json!(null)),
+        (&dangling, &json!(null), json!("new")),
+        (&dangling, &base, json!(null)),
+    ] {
+        let r = put(&c, &cookie, id, base.clone(), content);
+        assert_error(&r, 403, "PATH_LOCKED");
+    }
+    assert_eq!(contents_under(&c.data_dir()), before);
+}
+
+fn set_read_only(path: &Path, read_only: bool) {
+    let mut permissions = fs::metadata(path).unwrap().permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(if read_only { 0o444 } else { 0o644 });
+    }
+    #[cfg(windows)]
+    permissions.set_readonly(read_only);
+    fs::set_permissions(path, permissions).unwrap();
+}
+
+#[test]
+fn a_read_only_prompt_stays() {
+    let (c, cookie) = core();
+    #[cfg(unix)]
+    if is_root(&c) {
+        return;
+    }
+    let (id, path) = claude(&c, &cookie, "work");
+    fs::write(&path, "old").unwrap();
+    set_read_only(&path, true);
+    let answers = [json!("new"), json!(null)]
+        .map(|content| put(&c, &cookie, &id, json!(hash(b"old")), content));
+    let there = fs::read(&path);
+    let names = names_in(path.parent().unwrap());
+    if path.exists() {
+        set_read_only(&path, false);
+    }
+    for r in answers {
+        assert_error(&r, 400, "PERMISSION_DENIED");
+    }
+    assert_eq!(there.unwrap(), b"old");
+    assert_eq!(names, ["CLAUDE.md"]);
+}
+
+#[test]
+fn a_link_stays_a_link() {
+    let (c, cookie) = core();
+    let (id, path) = claude(&c, &cookie, "work");
+    let (other, other_path) = claude(&c, &cookie, "other");
+    fs::write(&other_path, "old").unwrap();
+    if !link(&other_path, &path) {
+        return;
+    }
+    let r = put(&c, &cookie, &id, json!(hash(b"old")), json!("new"));
+    assert_written(&c, &cookie, &r, &id, &other_path, Some("new"));
+    assert_eq!(r.json()["prompt"]["sharedWith"], json!([other]));
+    assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
+}
+
+#[test]
+fn writing_takes_a_signed_in_browser() {
+    let (c, cookie) = core();
+    let (id, path) = claude(&c, &cookie, "work");
+    let url = put_url(&id);
+    let body = json!({"base": null, "content": "new"}).to_string();
+    let send =
+        |headers: &[(&str, &str)]| c.req("PUT", &url, &[headers, &[JSON]].concat(), Some(&body));
+    assert_eq!(send(&[]).status, 401);
+    let bearer = ("Authorization", &*c.bearer());
+    assert_error(&send(&[bearer]), 403, "BROWSER_ONLY");
+    let r = c.req("POST", "/api/lock", &[("Cookie", &cookie), JSON], None);
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_error(&send(&[("Cookie", &cookie)]), 423, "LOCKED");
+    assert!(!path.exists());
+    assert_eq!(send(&[bearer, ("X-Alweice-Via", "browser")]).status, 200);
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+}
+
+#[test]
+fn how_much_a_write_may_hold() {
+    let (c, cookie) = core();
+    let (id, path) = claude(&c, &cookie, "work");
+    let big = "a".repeat(200 * 1024);
+    let r = put(&c, &cookie, &id, json!(null), json!(big));
+    assert_written(&c, &cookie, &r, &id, &path, Some(&big));
+    let r = put_declared(&c, &cookie, &put_url(&id), 1024 * 1024 + 1);
+    assert_error(&r, 413, "PAYLOAD_TOO_LARGE");
+    assert_eq!(fs::read(&path).unwrap(), big.as_bytes());
+}
+
+#[test]
+fn a_browser_writes_another_cores_prompt() {
+    let (a, cookie) = core();
+    let (b, b_cookie) = core();
+    connect_to(&a, "m1", &b);
+    let (id, path) = claude(&b, &b_cookie, "work");
+    let (_, here) = claude(&a, &cookie, "work");
+    fs::write(&path, "old").unwrap();
+    fs::write(&here, "old").unwrap();
+    let url = format!("/api/machines/m1{}", put_url(&id));
+    let big = "b".repeat(200 * 1024);
+    let body = json!({"base": hash(b"old"), "content": big}).to_string();
+    let r = browser(&a, &cookie, "PUT", &url, Some(&body));
+    assert_written(&b, &b_cookie, &r, &id, &path, Some(&big));
+    let r = browser(&a, &cookie, "PUT", &url, Some(&body));
+    assert_error(&r, 409, "CHANGED");
+    assert_eq!(fs::read(&here).unwrap(), b"old");
+}
+
+/// The save the editor sends to `/api/files/edit` to put `insert` before `old`.
+fn editor_save(path: &Path, old: &str, insert: &str) -> String {
+    let new = format!("{insert}{old}");
+    let sum = new.encode_utf16().fold(2_166_136_261u32, |h, unit| {
+        (h ^ u32::from(unit)).wrapping_mul(16_777_619)
+    });
+    json!({
+        "path": path.to_string_lossy(),
+        "base": hash(old.as_bytes()),
+        "encoding": "utf-8",
+        "eol": "lf",
+        "changes": [{"from": 0, "to": 0, "insert": insert}],
+        "check": {"length": new.encode_utf16().count(), "sum": sum},
+    })
+    .to_string()
+}
+
+#[test]
+fn the_editor_and_a_prompt_take_turns() {
+    let (c, cookie) = core();
+    let (id, path) = claude(&c, &cookie, "work");
+    // Big enough that the two overlap.
+    let mut old = "line\n".repeat(100_000);
+    fs::write(&path, &old).unwrap();
+    for round in 0..5 {
+        let edit = editor_save(&path, &old, &format!("e{round}"));
+        let mine = format!("p{round}{old}");
+        let (edited, written) = std::thread::scope(|s| {
+            let edited = s.spawn(|| {
+                let headers = [
+                    ("Cookie", &*cookie),
+                    ("Content-Type", "application/octet-stream"),
+                    ("X-Alweice-Upload", "1"),
+                ];
+                c.req("PUT", "/api/files/edit", &headers, Some(&edit))
+            });
+            let written =
+                s.spawn(|| put(&c, &cookie, &id, json!(hash(old.as_bytes())), json!(mine)));
+            (edited.join().unwrap(), written.join().unwrap())
+        });
+        let (lost, want) = if edited.status == 200 {
+            (&written, format!("e{round}{old}"))
+        } else {
+            assert_eq!(written.status, 200, "{}", written.body);
+            (&edited, mine)
+        };
+        assert_error(lost, 409, "CHANGED");
+        assert!(fs::read(&path).unwrap() == want.as_bytes());
+        old = want;
+    }
+    assert_eq!(names_in(path.parent().unwrap()), ["CLAUDE.md"]);
+}
