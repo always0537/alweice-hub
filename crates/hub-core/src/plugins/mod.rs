@@ -26,6 +26,8 @@ pub mod package;
 mod pending;
 #[cfg_attr(not(test), expect(dead_code))]
 mod project_git;
+#[cfg_attr(not(test), expect(dead_code))]
+mod project_place;
 mod project_sync;
 mod project_view;
 pub(crate) mod projects;
