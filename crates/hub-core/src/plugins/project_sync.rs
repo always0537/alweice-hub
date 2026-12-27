@@ -656,6 +656,10 @@ impl ProjectPlugins {
                 if !c.query_row(sql, [&row.kind], |r| r.get(0))? {
                     return Ok(true);
                 }
+                // The line of a file that went could not be taken out with it.
+                if !stale(&row.written.hidden, &row.written).is_empty() {
+                    return Ok(true);
+                }
                 for plugin in &row.written.plugins {
                     if in_store(&installed, plugin).is_none() || removals::is_marked(c, plugin)? {
                         return Ok(true);

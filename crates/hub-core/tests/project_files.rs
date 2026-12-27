@@ -739,6 +739,34 @@ fn what_cannot_be_cleaned_waits() {
 }
 
 #[test]
+fn a_line_that_cannot_be_taken_out_waits() {
+    let hub = Hub::new();
+    let repo = new_repo(&hub.c, "one");
+    hub.set("claude", &repo, "jira", false);
+    let session = start(&hub.c, &hub.ids[0], &repo);
+    let place = ("claude".to_string(), key(&repo));
+    wait_until("the file", || hub.left() == [place.clone()]);
+    wait_until("the line", || hidden(&repo) == [format!("/{CLAUDE}")]);
+    let other = hub.other();
+    end(&hub.c, &session);
+    forget(&hub.c, &session);
+    wait_for_projects(&hub.c, &hub.cookie, &[&other]);
+    let exclude = repo.join(".git/info/exclude");
+    let writable = fs::metadata(&exclude).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&exclude, read_only).unwrap();
+    assert_eq!(hub.uninstall("jira"), None);
+    wait_until("the file to go", || !repo.join(CLAUDE).exists());
+    wait_until("only one to be left", || hub.left() == [place.clone()]);
+    assert_eq!(hidden(&repo).len(), 1);
+
+    fs::set_permissions(&exclude, writable).unwrap();
+    wait_until("nothing to be left", || hub.left().is_empty());
+    assert!(hidden(&repo).is_empty());
+}
+
+#[test]
 fn a_stop_while_writing() {
     let mut hub = Hub::new();
     let repo = new_repo(&hub.c, "one");
