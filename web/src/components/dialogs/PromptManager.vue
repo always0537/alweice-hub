@@ -15,6 +15,7 @@ import {
   watch,
 } from 'vue'
 import type { MachineId } from '../../api'
+import { bytesOf } from '../../files/api'
 import { baseName, parentOf } from '../../files/path'
 import { useKeptFocus } from '../../keptFocus'
 import type { Spot } from '../../promptPlace'
@@ -169,7 +170,11 @@ watch(
   { flush: 'sync' },
 )
 
-/** Says what came of something begun in `since` with `agent`: only failures, if typed in since. */
+/**
+ * Says what came of something begun in `since` with `agent`: only failures, if typed in since.
+ * Nothing at all once another agent is shown, failures included: that was decided (PRD-65), as a
+ * result is about the agent it was asked for, and is gone when that one is left.
+ */
 function tell(agent: string, since: number, parts: Part[]) {
   if (current.value !== agent) return
   result.value = since === turn ? parts : parts.filter(({ tone }) => tone === 'error')
@@ -287,10 +292,10 @@ watch(canCopy, (can) => {
 const targets = computed<CopyTarget[]>(() => {
   const from = item.value
   if (!from) return []
-  const size = bytesOf(fullOf(from))
+  const size = bytesOf(fullOf(from) ?? '')
   return others.value.map((other) => {
     const limit = other.maxBytes
-    const isCut = limit !== null && Math.max(size, bytesOf(other.content)) > limit
+    const isCut = limit !== null && Math.max(size, bytesOf(other.content ?? '')) > limit
     return {
       item: other,
       relation: prompts.relation(from.id, other.id),
@@ -349,8 +354,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 // --- What there is to say about it ---
 
-const bytesOf = (text: string | null) => new TextEncoder().encode(text ?? '').length
-
 /** What of it the agent does not read; `isCut`: it is longer than the agent reads. */
 function notesOf({ name, maxBytes, instead, overrides }: PromptItem, isCut: boolean): string[] {
   const said = []
@@ -368,7 +371,7 @@ const notices = computed(() => {
   const about = item.value
   if (about?.state !== 'ok') return []
   const { maxBytes } = about
-  const said = notesOf(about, maxBytes !== null && bytesOf(fullOf(about)) > maxBytes)
+  const said = notesOf(about, maxBytes !== null && bytesOf(fullOf(about) ?? '') > maxBytes)
   return [...said, ...sharedNote(about)]
 })
 
