@@ -107,6 +107,26 @@ fn sign_in_paths() {
 }
 
 #[test]
+fn prompt_paths() {
+    // Decoded, as sent: either being one is enough.
+    for (rest, raw) in [
+        ("agents/prompts", "agents/prompts"),
+        ("agents/x/prompt", "agents/x/prompt"),
+        ("agents/prompts", "agents/%70rompts"),
+        ("agents/x/prompt", "%61gents/x/prompt"),
+        ("agents/x/prompt", "agents/x%2Fprompt"),
+        // One segment as sent, two once decoded.
+        ("agents/x/y/prompt", "agents/x%2Fy/prompt"),
+    ] {
+        assert!(is_browser_only(rest) || is_browser_only(raw), "{raw}");
+        assert!(is_forwarded(rest) && is_forwarded(raw), "{raw}");
+    }
+    for rest in ["agents", "agents/x", "agents/x/prompts", "agents/prompt"] {
+        assert!(!is_browser_only(rest), "{rest}");
+    }
+}
+
+#[test]
 fn plugin_paths() {
     // Decoded, as sent: either being one is enough.
     for (rest, raw) in [

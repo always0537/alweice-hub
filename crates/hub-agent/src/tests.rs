@@ -371,6 +371,13 @@ impl AgentKind for Plain {
     fn default_dir(&self, home: &Path) -> PathBuf {
         home.join(".plain")
     }
+    fn prompt_file(&self) -> PromptFile {
+        PromptFile {
+            name: "PROMPT.md",
+            instead: None,
+            max_bytes: None,
+        }
+    }
     fn candidate_dirs(&self, _home: &Path) -> Vec<PathBuf> {
         Vec::new()
     }
@@ -420,4 +427,24 @@ fn sign_in_changed_does_nothing_by_default() {
     Plain.sign_in_changed(&env);
     assert!(Plain.signed_in(&env, None));
     assert_eq!(fs::read_dir(m.home.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn where_each_kind_keeps_its_prompt() {
+    let found: Vec<_> = adapters::ALL
+        .iter()
+        .map(|k| {
+            let file = k.prompt_file();
+            (k.kind(), file.name, file.instead, file.max_bytes)
+        })
+        .collect();
+    let want = [
+        ("claude", "CLAUDE.md", None, None),
+        ("codex", "AGENTS.md", Some("AGENTS.override.md"), None),
+        ("agy", "AGENTS.md", None, Some(24_000)),
+    ];
+    assert_eq!(found.len(), want.len());
+    for kind in want {
+        assert!(found.contains(&kind), "{kind:?}: {found:?}");
+    }
 }

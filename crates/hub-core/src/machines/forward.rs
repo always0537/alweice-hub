@@ -8,11 +8,12 @@
 //! The routes that only make sense for this core (its events, stopping it, signing in, the
 //! browser's devices) are not passed on: [`is_forwarded`].
 //!
-//! A remote machine's files (`files/*`, PRD-37), signing in to its agents' accounts (PRD-45) and
-//! its plugins (`plugins*`, PRD-53) are a browser's only ([`is_browser_only`]): the request must
-//! come with this core's sign-in cookie, and what goes out says so with `X-Alweice-Via: browser`
-//! (ADR-37-3). Without that check, this core's token would read every connected machine's disk,
-//! and the links and codes of the sign-ins there, and change what its agents run.
+//! A remote machine's files (`files/*`, PRD-37), signing in to its agents' accounts (PRD-45), its
+//! plugins (`plugins*`, PRD-53) and its agents' prompts (`agents/prompts`, `agents/<id>/prompt`,
+//! PRD-65) are a browser's only ([`is_browser_only`]): the request must come with this core's
+//! sign-in cookie, and what goes out says so with `X-Alweice-Via: browser` (ADR-37-3). Without that
+//! check, this core's token would read every connected machine's disk, and the links and codes of
+//! the sign-ins there, and change what its agents run and are told.
 //!
 //! A request's body is read whole so it can be sent again with a new token, except an upload
 //! (`PUT files/upload`, ADR-38-3), a save (`PUT files/edit`) and a picture for an agent
@@ -45,7 +46,7 @@ use crate::auth::{Auth, VIA_BROWSER, VIA_HEADER};
 use crate::error::ApiError;
 use crate::files::upload::idle_limited;
 use crate::lock;
-use crate::server::{AppState, BODY_LIMIT};
+use crate::server::{AppState, BODY_LIMIT, body_limit_of};
 use crate::sessions::LAUNCH_HEADER;
 
 /// The `<rest>` of each request streamed when it is a `PUT` ([`send_upload`]).
@@ -112,8 +113,8 @@ fn is_browser_only(rest: &str) -> bool {
         || under(rest, "plugins")
         || matches!(
             rest.split('/').collect::<Vec<_>>().as_slice(),
-            ["agents", "sign-ins"]
-                | ["agents", _, "sign-in"]
+            ["agents", "sign-ins" | "prompts"]
+                | ["agents", _, "sign-in" | "prompt"]
                 | ["agents", _, "sign-in", "code"]
                 | ["quotas", _, "allow-extra"]
         )
@@ -236,7 +237,7 @@ fn policy_of(rest: &str, host: &str) -> HeaderValue {
 }
 
 /// `<rest>` as the client sent it (not decoded): `/api/machines/<id>/api/<rest>`.
-fn raw_rest(path: &str) -> Option<&str> {
+pub(crate) fn raw_rest(path: &str) -> Option<&str> {
     let after = path.strip_prefix("/api/machines/")?;
     let (_, rest) = after.split_once('/')?;
     rest.strip_prefix("api/")
@@ -298,7 +299,8 @@ async fn pass_on(state: &AppState, id: MachineId, rest: String, req: Request) ->
     }
     let (parts, body) = req.into_parts();
     // Whole, so the request can be sent again; the body limit layer bounds it.
-    let body = match axum::body::to_bytes(body, BODY_LIMIT).await {
+    let limit = body_limit_of(parts.uri.path());
+    let body = match axum::body::to_bytes(body, limit).await {
         Ok(body) => body,
         Err(_) => return ApiError::payload_too_large().into_response(),
     };

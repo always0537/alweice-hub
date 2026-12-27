@@ -25,6 +25,7 @@ mod messages;
 mod passkey;
 mod pictures;
 pub mod plugins;
+mod prompts;
 mod push;
 #[cfg(feature = "test-hooks")]
 pub use push::testing as push_testing;

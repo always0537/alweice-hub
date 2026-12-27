@@ -13,7 +13,8 @@ use crate::quota::BoxFuture;
 use crate::session::{AgentCtx, SessionDriver};
 use crate::sign_in::{SignInError, SignInIo};
 use crate::{
-    AgentEnv, AgentKind, Status, cli_not_found_hint, dir_missing_hint, not_signed_in_hint,
+    AgentEnv, AgentKind, PromptFile, Status, cli_not_found_hint, dir_missing_hint,
+    not_signed_in_hint,
 };
 
 mod account;
@@ -75,6 +76,14 @@ impl AgentKind for Codex {
 
     fn default_dir(&self, home: &Path) -> PathBuf {
         home.join(DIR_NAME)
+    }
+
+    fn prompt_file(&self) -> PromptFile {
+        PromptFile {
+            name: "AGENTS.md",
+            instead: Some("AGENTS.override.md"),
+            max_bytes: None,
+        }
     }
 
     fn candidate_dirs(&self, home: &Path) -> Vec<PathBuf> {

@@ -54,6 +54,13 @@ impl AgentKind for FakeKind {
     fn default_dir(&self, home: &Path) -> PathBuf {
         home.join(".fake")
     }
+    fn prompt_file(&self) -> hub_agent::PromptFile {
+        hub_agent::PromptFile {
+            name: "PROMPT.md",
+            instead: None,
+            max_bytes: None,
+        }
+    }
     fn candidate_dirs(&self, _home: &Path) -> Vec<PathBuf> {
         Vec::new()
     }
