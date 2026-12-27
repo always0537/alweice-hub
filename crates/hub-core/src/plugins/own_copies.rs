@@ -1,5 +1,5 @@
 //! The plugins users installed in their agents themselves, and which of them the Hub's can take
-//! the place of: what the list says of that, and what the job that does it goes by.
+//! the place of: what the lists say of that, and what the job that does it goes by.
 
 use std::collections::BTreeMap;
 
@@ -112,12 +112,12 @@ pub(super) struct OwnView {
     /// Its marketplace.
     from: Option<String>,
     /// Whether the agent does not say where it came from.
-    unknown_source: bool,
+    pub unknown_source: bool,
     /// Whether it has saved data, which the Hub's does not get.
-    saved_data: bool,
-    also_hub: bool,
+    pub saved_data: bool,
+    pub also_hub: bool,
     /// The marketplace of another copy, which stays.
-    stays: Option<String>,
+    pub stays: Option<String>,
 }
 
 /// Every agent with a copy of `target` that is the user's own; [`look_for_saved_data`] is still

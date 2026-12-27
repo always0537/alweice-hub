@@ -56,8 +56,8 @@ pub(crate) struct List {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct MarketplaceView {
-    id: String,
-    name: String,
+    pub id: String,
+    pub name: String,
     url: String,
     refreshed_at: String,
     error: Option<String>,
@@ -137,9 +137,9 @@ struct PendingView {
 }
 
 /// Whose a plugin is that is not one the store holds.
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Whose {
+pub(super) enum Whose {
     Own,
     OtherHub,
     /// This Hub installed it, but the store does not have it any more.
@@ -200,7 +200,7 @@ pub(super) struct Content {
     description: Option<String>,
     skills: usize,
     pub mcp: BTreeMap<String, Value>,
-    extras: Vec<String>,
+    pub extras: Vec<String>,
     claude_only_text: bool,
 }
 
@@ -838,24 +838,34 @@ pub(super) fn state(
 
 /// Every plugin in the agents that is not one the store holds.
 fn outside(agents: &[Asked], installed: &[Installed]) -> Vec<OutsideView> {
-    let mut found = Vec::new();
-    for agent in agents {
-        let is_outside =
-            |plugin: &&InAgent| !plugin.ours || in_store(installed, &plugin.name).is_none();
-        let mut plugins: Vec<&InAgent> = agent.plugins.iter().filter(is_outside).collect();
-        plugins.sort_by_key(|plugin| (plugin.name.to_lowercase(), plugin.marketplace.clone()));
-        found.extend(plugins.into_iter().map(|plugin| OutsideView {
+    let of = |agent| {
+        let found = outside_of(agent, installed).into_iter();
+        found.map(|(plugin, kind)| OutsideView {
             agent: agent.view.id.clone(),
-            kind: match plugin {
-                InAgent { ours: true, .. } => Whose::Leftover,
-                plugin if plugin.from_other_hub => Whose::OtherHub,
-                _ => Whose::Own,
-            },
+            kind,
             name: plugin.name.clone(),
             marketplace: plugin.marketplace.clone(),
             version: plugin.version.clone(),
             enabled: plugin.enabled,
-        }));
-    }
-    found
+        })
+    };
+    agents.iter().flat_map(of).collect()
+}
+
+/// Those in `agent`, by name.
+pub(super) fn outside_of<'a>(
+    agent: &'a Asked,
+    installed: &[Installed],
+) -> Vec<(&'a InAgent, Whose)> {
+    let is_outside =
+        |plugin: &&InAgent| !plugin.ours || in_store(installed, &plugin.name).is_none();
+    let mut plugins: Vec<&InAgent> = agent.plugins.iter().filter(is_outside).collect();
+    plugins.sort_by_key(|plugin| (plugin.name.to_lowercase(), plugin.marketplace.clone()));
+    let whose = |plugin: &InAgent| match plugin {
+        InAgent { ours: true, .. } => Whose::Leftover,
+        plugin if plugin.from_other_hub => Whose::OtherHub,
+        _ => Whose::Own,
+    };
+    let found = plugins.into_iter().map(|plugin| (plugin, whose(plugin)));
+    found.collect()
 }

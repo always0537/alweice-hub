@@ -2,8 +2,8 @@
 //! Hub's there gets it back as it is set, one that lacks a plugin the store holds gets it (PRD-63),
 //! turned off when nothing is set, and one that holds an old copy gets the store's.
 //!
-//! It is looked for when the core starts, when a page asks, when an agent is registered and once
-//! a minute. Looking runs the agents' CLIs, so it is done beside the jobs. What it finds only says
+//! It is looked for when the core starts, when a page asks, when an agent is registered, when one
+//! is asked for its own plugins ([`super::outside`]) and once a minute. Looking runs the agents' CLIs, so it is done beside the jobs. What it finds only says
 //! whether a job is needed: the job looks again.
 
 use std::collections::HashMap;
@@ -117,15 +117,32 @@ impl Drop for Looking {
 async fn look(inner: Arc<Inner>, look_at: Look) {
     let _looking = Looking(inner.clone());
     match unlike(&inner, look_at).await {
-        Ok(unlike) if unlike.is_empty() => {}
-        Ok(_) => {
-            // Refused only when the core stops.
-            let _ = Plugins(inner).enqueue(Task::Fill(Vec::new()));
-        }
+        Ok(unlike) => have_changed(&inner, &unlike),
         Err(e) => {
             inner.internal(e);
         }
     }
+}
+
+/// Has a job change what is `unlike` what is set, when there is any.
+fn have_changed(inner: &Arc<Inner>, unlike: &[Unlike]) {
+    if !unlike.is_empty() {
+        // Refused only when the core stops.
+        let _ = Plugins(inner.clone()).enqueue(Task::Fill(Vec::new()));
+    }
+}
+
+/// A look at agents that were `asked` for something else. `left` is what was still to be done
+/// before that.
+pub(super) async fn see_to(
+    inner: &Arc<Inner>,
+    asked: &[Asked],
+    installed: &[Installed],
+    left: &[Pending],
+) -> Result<(), String> {
+    let unlike = compare(inner, asked, installed, left).await?;
+    have_changed(inner, &unlike);
+    Ok(())
 }
 
 /// What is not as it is set in the agents, but for what is written down for them already: one that

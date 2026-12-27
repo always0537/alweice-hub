@@ -11,8 +11,8 @@ use std::time::Duration;
 use common::live::wait_until;
 use common::machines::{browser, with_token};
 use common::plugins::{
-    CHECK, FakePlugins, INSTALLED, Repo, SKILL, add, core_with_agents_and, ended, found,
-    install as put_in_store, jobs, own, refresh, row, started, store,
+    CHECK, FakePlugins, INSTALLED, Repo, SKILL, add, assert_error, core_with_agents_and, ended,
+    events, found, install as put_in_store, jobs, own, refresh, row, sent, started, store,
 };
 use common::{Resp, TestCore, sign_in};
 use hub_agent::plugins::{Found, Marker, Stamp};
@@ -753,4 +753,323 @@ fn the_whole_answer() {
             "checks": [],
         })
     );
+}
+
+/// A plugin's files, but for its skill.
+type More = &'static [(&'static str, &'static str)];
+
+/// Its extras, or whatever else stops each from being installed.
+const CANNOT: [(&str, More, &str); 7] = [
+    (
+        "with-agents",
+        &[("skills/a/SKILL.md", SKILL), ("agents/x.md", "x")],
+        "extras",
+    ),
+    (
+        "needs-settings",
+        &[("skills/a/SKILL.md", SKILL)],
+        "settings",
+    ),
+    (
+        "needs-others",
+        &[("skills/a/SKILL.md", SKILL)],
+        "dependencies",
+    ),
+    ("empty", &[("README.md", "x")], "empty"),
+    ("npm", &[], "source"),
+    ("missing", &[], "unreadable"),
+    ("taken", &[("skills/a/SKILL.md", SKILL)], "same_name"),
+];
+
+impl Hub {
+    fn outside_path(&self, agent: usize) -> String {
+        format!("/api/plugins/outside/{}", self.ids[agent])
+    }
+
+    /// The agent's own plugins, each with either `move` or `blocked`.
+    fn outside(&self, agent: usize) -> Vec<Value> {
+        let listed = self.get(&self.outside_path(agent));
+        assert_eq!(listed["error"], Value::Null);
+        let rows = listed["plugins"].as_array().unwrap().clone();
+        for row in &rows {
+            assert_ne!(row["move"].is_null(), row["blocked"].is_null(), "{row}");
+            let has_extras = row["extras"] != json!([]);
+            assert_eq!(has_extras, row["blocked"] == "extras", "{row}");
+            assert_eq!(row["project"], false);
+        }
+        rows
+    }
+
+    /// `name: blocked` of each of the agent's own plugins, or `name: move`.
+    fn blocked(&self, agent: usize) -> Vec<String> {
+        let rows = self.outside(agent).into_iter();
+        let text = |row: Value| {
+            let why = row["blocked"].as_str().unwrap_or("move").to_string();
+            format!("{}: {why}", row["name"].as_str().unwrap())
+        };
+        rows.map(text).collect()
+    }
+
+    /// Adds the marketplace `name`, which offers these plugins; its id.
+    fn add_market(&self, name: &str, plugins: Value, files: &[(&str, &str)]) -> String {
+        let offered = json!({ "name": name, "plugins": plugins });
+        let repo = Repo::market(&self.c, name, &offered, files);
+        add(&self.c, &self.cookie, &repo.url())
+    }
+
+    /// `more` offers everything in [`CANNOT`].
+    fn add_what_cannot(&self) {
+        let plugins = CANNOT.map(|(name, ..)| match name {
+            "needs-settings" => json!({ "name": name, "source": format!("./{name}"),
+                                        "userConfig": { "token": {} } }),
+            "needs-others" => json!({ "name": name, "source": format!("./{name}"),
+                                      "dependencies": ["other"] }),
+            "npm" => json!({ "name": name, "source": { "source": "npm", "package": "x" } }),
+            _ => json!({ "name": name, "source": format!("./{name}") }),
+        });
+        let files = CANNOT.iter().flat_map(|(name, files, _)| {
+            files
+                .iter()
+                .map(move |(path, text)| (format!("{name}/{path}"), *text))
+        });
+        let files: Vec<(String, &str)> = files.collect();
+        let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), *t)).collect();
+        self.add_market("more", json!(plugins), &files);
+        let skill = [("skills/a/SKILL.md", SKILL)];
+        put_in_store(&self.c, "01ANOTHER", "taken", &skill);
+    }
+}
+
+#[test]
+fn why_a_copy_cannot_be_moved() {
+    let hub = Hub::new();
+    hub.add_what_cannot();
+    // One that says where its plugins are from, and one that does not.
+    for (name, ..) in CANNOT {
+        hub.fake
+            .put("claude", own(name, Some("more"), "1.0.0", true));
+        hub.fake.put("agy", own(name, None, "1.0.0", false));
+    }
+    let mut cannot: Vec<String> = CANNOT
+        .iter()
+        .map(|(name, _, why)| format!("{name}: {why}"))
+        .collect();
+    cannot.sort();
+    assert_eq!(hub.blocked(CLAUDE), cannot);
+    assert_eq!(hub.blocked(AGY), cannot);
+    let rows = hub.outside(CLAUDE);
+    let extra = rows.iter().find(|row| row["name"] == "with-agents");
+    assert_eq!(
+        *extra.unwrap(),
+        json!({ "name": "with-agents", "marketplace": "more", "version": "1.0.0", "enabled": true,
+                "kind": "own", "project": false, "move": null, "blocked": "extras",
+                "extras": ["agents"] })
+    );
+
+    for kind in ["claude", "agy"] {
+        hub.fake.reset(kind);
+    }
+    let other_hub = |from: Option<&str>| Found {
+        from_other_hub: true,
+        ..own("jira", from, "1.0.0", true)
+    };
+    hub.fake.put("claude", found("left", true, true));
+    hub.fake.put("claude", other_hub(Some("alweice-hub-zq81")));
+    hub.fake
+        .put("claude", own("jira", Some("nobodys"), "1.0.0", true));
+    hub.fake
+        .put("claude", own("Jira", Some("qa"), "1.0.0", true));
+    hub.fake
+        .put("claude", own("other", Some("qa"), "1.0.0", true));
+    let rows = hub.outside(CLAUDE);
+    let texts = rows.iter().map(|row| {
+        let text = |key: &str| row[key].as_str().unwrap().to_string();
+        [text("name"), text("kind"), text("blocked")].join(" ")
+    });
+    assert_eq!(
+        texts.collect::<Vec<_>>(),
+        [
+            "jira other_hub other_hub",
+            "jira own no_marketplace",
+            "Jira own not_offered",
+            "left leftover leftover",
+            "other own not_offered",
+        ]
+    );
+    hub.fake.put("agy", other_hub(None));
+    hub.fake.put("agy", own("Wiki", None, "1.0.0", true));
+    assert_eq!(
+        hub.blocked(AGY),
+        ["jira: other_hub", "Wiki: unknown_source"]
+    );
+
+    // Nothing but the agent stands in the way.
+    let mcp = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
+    hub.repo.commit(&[("wiki/.mcp.json", mcp)]);
+    let downloaded = refresh(&hub.c, &hub.cookie, &hub.market);
+    assert_eq!(hub.ended(&downloaded), None);
+    for (agent, from) in [(CLAUDE, Some("qa")), (AGY, None)] {
+        hub.fake.reset(KINDS[agent]);
+        hub.fake.put(KINDS[agent], own("wiki", from, "1.0.0", true));
+        assert_eq!(hub.blocked(agent), ["wiki: move"]);
+        hub.fake.cannot_use(KINDS[agent], "odd");
+        assert_eq!(hub.blocked(agent), ["wiki: cant_use"]);
+    }
+}
+
+#[test]
+fn a_copy_that_can_be_moved() {
+    let hub = Hub::new();
+    hub.repo
+        .commit(&[("jira/.claude-plugin/plugin.json", r#"{"version":"3.0.0"}"#)]);
+    let downloaded = refresh(&hub.c, &hub.cookie, &hub.market);
+    assert_eq!(hub.ended(&downloaded), None);
+    let far = json!([{ "name": "far", "source": { "source": "github", "repo": "owner/far" } }]);
+    let elsewhere = hub.add_market("far", far, &[]);
+    hub.fake
+        .put("claude", own("jira", Some("qa"), "1.0.0", false));
+    hub.fake
+        .put("claude", own("jira", Some("another"), "0.9.0", true));
+    hub.fake
+        .put("claude", own("far", Some("far"), "1.0.0", true));
+    hub.fake.save_data("claude", "jira", "qa");
+    // Nobody asks it, so nobody knows that it has one.
+    hub.fake
+        .put("codex", own("jira", Some("qa"), "1.0.0", true));
+    let rows = hub.outside(CLAUDE);
+    let to_move: Vec<&Value> = rows.iter().map(|row| &row["move"]).collect();
+    let others = json!([hub.ids[CODEX], hub.ids[AGY]]);
+    assert_eq!(
+        to_move,
+        [
+            &json!({ "marketplace": elsewhere, "plugin": "far", "version": null, "unchecked": true,
+                     "savedData": false, "unknownSource": false, "alsoHub": false, "stays": null,
+                     "others": others }),
+            &Value::Null,
+            &json!({ "marketplace": hub.market, "plugin": "jira", "version": "3.0.0",
+                     "unchecked": false, "savedData": true, "unknownSource": false,
+                     "alsoHub": false, "stays": "another", "others": others }),
+        ]
+    );
+    assert_eq!(rows[1]["blocked"], "no_marketplace");
+
+    // As it is sent.
+    let post = |to_move: &Value, agent: usize| {
+        let body = json!({ "marketplace": to_move["marketplace"], "plugin": to_move["plugin"],
+                           "agents": [hub.ids[agent]] });
+        hub.ended(&hub.post("/api/plugins/move", body))
+    };
+    assert_eq!(post(to_move[2], CLAUDE), None);
+    assert_eq!(hub.has(CLAUDE), ["jira off"]);
+    // The job found it.
+    assert!(hub.has(CODEX).is_empty());
+
+    // In the store already.
+    let rows = hub.outside(CODEX);
+    let there = &rows[0]["move"];
+    assert_eq!(there["others"], json!([]));
+    assert_eq!(there["alsoHub"], false);
+    hub.put(CODEX, "jira", true);
+    let rows = hub.outside(CODEX);
+    assert_eq!(rows[0]["move"]["alsoHub"], true);
+    assert_eq!(post(&rows[0]["move"], CODEX), None);
+    assert!(hub.outside(CODEX).is_empty());
+
+    // One that does not say where it is from: the first that can be had, or what the store has.
+    hub.add_what_cannot();
+    let plugin = |name: &str| json!({ "name": name, "source": format!("./{name}") });
+    let files = ["with-agents/skills/a/SKILL.md", "jira/skills/a/SKILL.md"];
+    let last = hub.add_market(
+        "last",
+        json!([plugin("with-agents"), plugin("jira")]),
+        &files.map(|path| (path, SKILL)),
+    );
+    assert_eq!(hub.switch(AGY, "jira", false), None);
+    hub.fake.put("agy", own("with-agents", None, "1.0.0", true));
+    hub.fake.put("agy", own("jira", None, "1.0.0", true));
+    let rows = hub.outside(AGY);
+    let from = |row: &Value| row["move"]["marketplace"].clone();
+    assert_eq!(from(&rows[0]), hub.market.as_str());
+    assert_eq!(from(&rows[1]), last.as_str());
+    assert_eq!(rows[1]["move"]["unknownSource"], true);
+    assert_eq!(rows[1]["marketplace"], Value::Null);
+    assert_eq!(post(&rows[1]["move"], AGY), None);
+    assert_eq!(hub.has(AGY), ["with-agents on"]);
+}
+
+#[test]
+fn asks_one_agent() {
+    let hub = Hub::new();
+    hub.fake
+        .put("codex", own("jira", Some("qa"), "1.0.0", true));
+    let held = hub.fake.hold("claude", "list");
+    std::thread::scope(|s| {
+        let slow = s.spawn(|| hub.outside(CLAUDE));
+        wait_until("claude", || hub.fake.has_waited("claude", "list"));
+        let calls = hub.fake.calls();
+        assert_eq!(hub.blocked(CODEX), ["jira: move"]);
+        assert_eq!(hub.fake.calls()[calls.len()..], ["codex list"]);
+        held.add_permits(9);
+        assert!(slow.join().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn an_agent_that_cannot_be_read() {
+    let hub = Hub::new();
+    hub.fake
+        .put("claude", own("jira", Some("qa"), "1.0.0", true));
+    let secret = "claude said no to me@example.com";
+    hub.fake.fail("claude", "list", secret);
+    let listed = hub.get(&hub.outside_path(CLAUDE));
+    let why = listed["error"].as_str().unwrap();
+    assert!(why.starts_with("claude said no"), "{why}");
+    assert!(!why.contains("me@example.com"), "{why}");
+    assert_eq!(listed, json!({ "error": why, "plugins": [] }));
+
+    hub.remove_cli("agy");
+    let reason = hub.get(HUB)["agents"][AGY]["reason"].clone();
+    assert!(reason.is_string());
+    let calls = hub.fake.calls();
+    let listed = hub.get(&hub.outside_path(AGY));
+    assert_eq!(listed, json!({ "error": reason, "plugins": [] }));
+    assert_eq!(hub.fake.calls(), calls);
+
+    let r = browser(
+        &hub.c,
+        &hub.cookie,
+        "GET",
+        "/api/plugins/outside/none",
+        None,
+    );
+    assert_error(&r, 404, "NOT_FOUND");
+}
+
+#[test]
+fn reading_an_agent_keeps_and_puts_back() {
+    let hub = Hub::new();
+    hub.put_in_store("jira");
+    hub.put(CLAUDE, "jira", true);
+    let mut socket = events(&hub.c);
+    sent(&hub.c, &mut socket);
+    assert!(hub.outside(CLAUDE).is_empty());
+    assert_eq!(hub.set(), ["A jira on"]);
+    let changed = |events: Vec<Value>| {
+        let mut events = events;
+        events.retain(|event| event["type"] == "plugins.changed");
+        events.iter().map(|event| event["data"].clone()).collect()
+    };
+    let told: Vec<Value> = changed(sent(&hub.c, &mut socket));
+    assert_eq!(told, [json!({ "done": true })]);
+    // It is known now.
+    hub.outside(CLAUDE);
+    let told: Vec<Value> = changed(sent(&hub.c, &mut socket));
+    assert!(told.is_empty(), "{told:?}");
+    assert!(hub.changes().is_empty());
+
+    hub.change_in_agent(CLAUDE, "jira", Some(false));
+    hub.outside(CLAUDE);
+    wait_until("claude", || hub.has(CLAUDE) == ["jira on"]);
+    hub.settled();
+    assert_eq!(hub.set()[0], "A jira on");
 }
