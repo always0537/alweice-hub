@@ -67,48 +67,56 @@ const box = 'size-[18px] shrink-0 accent-accent'
     ref="root"
     role="group"
     :aria-labelledby="`${id}-title`"
-    class="scroll-thin absolute right-0 bottom-0 z-10 max-h-full w-[min(350px,100%)] overflow-y-auto overscroll-contain rounded-[10px] border border-line-strong bg-surface px-3.5 py-3 text-[13.5px] shadow-md"
+    class="scroll-thin absolute right-0 bottom-0 z-10 flex max-h-full w-[min(350px,100%)] flex-col overflow-y-auto overscroll-contain rounded-[10px] border border-line-strong bg-surface py-3 text-[13.5px] shadow-md"
     data-test="prompt-copy-list"
   >
-    <p :id="`${id}-title`" class="font-semibold break-words">{{ texts.copyPromptTo(from.name) }}</p>
-    <label v-if="pickable.length > 1" class="cursor-pointer" :class="row">
-      <input
-        type="checkbox"
-        :class="box"
-        :checked="picked.length === pickable.length"
-        data-test="prompt-copy-all"
-        @change="pickAll(isOn($event))"
-      />
-      {{ texts.promptCopyAll }}
-    </label>
-    <div v-for="target in targets" :key="target.item.id" data-test="prompt-copy-target">
-      <label :class="[row, canPick(target) ? 'cursor-pointer' : 'text-muted']">
+    <p :id="`${id}-title`" class="shrink-0 px-3.5 font-semibold break-words">{{ texts.copyPromptTo(from.name) }}</p>
+    <!-- Gives way first when there is little room, then what is lost; the buttons never do. -->
+    <div class="scroll-thin min-h-11 shrink-[1000000] overflow-y-auto overscroll-contain px-3.5">
+      <label v-if="pickable.length > 1" class="cursor-pointer" :class="row">
         <input
           type="checkbox"
           :class="box"
-          :checked="chosen.has(target.item.id)"
-          :disabled="!canPick(target)"
-          @change="pick(target.item.id, isOn($event))"
+          :checked="picked.length === pickable.length"
+          data-test="prompt-copy-all"
+          @change="pickAll(isOn($event))"
         />
-        <span class="min-w-0 truncate" :title="target.item.name">{{ target.item.name }}</span>
-        <span class="ml-auto flex shrink-0 gap-2 text-muted">
-          <span v-if="target.item.dirty" class="text-waiting-ink">{{ texts.promptUnsaved }}</span>
-          <span v-if="target.relation !== 'unreadable'">
-            {{ texts.promptRelation[target.relation] }}
-          </span>
-        </span>
+        {{ texts.promptCopyAll }}
       </label>
-      <p v-if="target.whyNot" class="pb-1 pl-7 text-xs break-words text-error">
-        {{ target.whyNot }}
-      </p>
-      <p v-for="note in target.notes" :key="note" class="pb-1 pl-7 text-xs break-words text-muted">
-        {{ note }}
+      <div v-for="target in targets" :key="target.item.id" data-test="prompt-copy-target">
+        <label :class="[row, canPick(target) ? 'cursor-pointer' : 'text-muted']">
+          <input
+            type="checkbox"
+            :class="box"
+            :checked="chosen.has(target.item.id)"
+            :disabled="!canPick(target)"
+            @change="pick(target.item.id, isOn($event))"
+          />
+          <span class="min-w-0 truncate" :title="target.item.name">{{ target.item.name }}</span>
+          <span class="ml-auto flex shrink-0 gap-2 text-muted">
+            <span v-if="target.item.dirty" class="text-waiting-ink">{{ texts.promptUnsaved }}</span>
+            <span v-if="target.relation !== 'unreadable'">
+              {{ texts.promptRelation[target.relation] }}
+            </span>
+          </span>
+        </label>
+        <p v-if="target.whyNot" class="pb-1 pl-7 text-xs break-words text-error">
+          {{ target.whyNot }}
+        </p>
+        <p v-for="note in target.notes" :key="note" class="pb-1 pl-7 text-xs break-words text-muted">
+          {{ note }}
+        </p>
+      </div>
+    </div>
+    <div
+      v-if="warnings.length > 0"
+      class="scroll-thin min-h-11 overflow-y-auto overscroll-contain px-3.5"
+    >
+      <p v-for="warning in warnings" :key="warning" class="mt-1 break-words text-muted">
+        {{ warning }}
       </p>
     </div>
-    <p v-for="warning in warnings" :key="warning" class="mt-1 break-words text-muted">
-      {{ warning }}
-    </p>
-    <div class="mt-2 flex flex-wrap justify-end gap-2">
+    <div class="mt-2 flex shrink-0 flex-wrap justify-end gap-2 px-3.5">
       <Btn data-test="prompt-copy-cancel" @click="emit('cancel')">{{ texts.cancel }}</Btn>
       <Btn
         variant="primary"

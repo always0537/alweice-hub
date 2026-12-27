@@ -252,6 +252,51 @@ test('320 px wide: all of it fits, also above a keyboard (V34)', async ({ page }
   await dialog.getByTestId('prompt-copy-cancel').click()
 })
 
+test('320 px wide: what a copy replaces and its button are seen at once (V34)', async ({ page }) => {
+  // The core of these tests has folders for two agents only.
+  const prompts = ['work', 'codex', 'notes', 'weichung'].map((name, i) => ({
+    id: `P${i}`,
+    name,
+    path: `/none/${name}/CLAUDE.md`,
+    linkTo: null,
+    state: 'ok',
+    error: null,
+    size: null,
+    mtime: null,
+    content: `rules of ${name}`,
+    hash: `h${i}`,
+    maxBytes: null,
+    instead: null,
+    overrides: null,
+    sharedWith: [],
+  }))
+  await page.route('**/api/agents/prompts', (route) => route.fulfill({ json: { prompts } }))
+  await signIn(page)
+  const dialog = await openSettings(page, 'systemPrompt')
+  for (const name of ['codex', 'work']) {
+    await dialog.getByRole('tab', { name }).click()
+    await see(dialog, 'edit')
+    await page.keyboard.type('x')
+  }
+  await page.setViewportSize({ width: 320, height: 640 })
+  await dialog.getByTestId('prompt-copy-to').click()
+  await dialog.getByTestId('prompt-copy-all').check()
+  const list = dialog.getByTestId('prompt-copy-list')
+  await expect(dialog.getByTestId('prompt-copy-go')).toHaveText('Save and copy to 3 agents')
+  for (const seen of [
+    dialog.getByTestId('prompt-copy-go'),
+    dialog.getByTestId('prompt-copy-cancel'),
+    list.getByText('Replaces the whole prompt of codex, notes, weichung.'),
+    list.getByText('Unsaved text of codex will be replaced too.'),
+  ]) {
+    await expect(seen).toBeInViewport({ ratio: 1 })
+  }
+  expect(await list.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0)
+  // The agents are what scrolls.
+  await dialog.getByTestId('prompt-copy-target').last().getByRole('checkbox').uncheck()
+  await expect(dialog.getByTestId('prompt-copy-go')).toHaveText('Save and copy to 2 agents')
+})
+
 async function letters(page: Page) {
   const dialog = page.getByRole('dialog', { name: 'Settings', exact: true })
   await see(dialog, 'edit')
