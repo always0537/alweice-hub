@@ -23,6 +23,7 @@ use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{Next, from_fn_with_state, map_response};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use futures_util::StreamExt;
 use http_body_util::Limited;
 use hub_agent::AgentEnv;
 use hub_agent::session::SessionDriver;
@@ -676,6 +677,12 @@ async fn method_not_allowed() -> ApiError {
     ApiError::method_not_allowed()
 }
 
+/// How long the client of a refused request may send nothing before its connection is let go.
+const REFUSED_IDLE: Duration = Duration::from_secs(1);
+
+/// How long the body of a refused request is read at most.
+const REFUSED_LIMIT: Duration = Duration::from_secs(3);
+
 /// Every request's body but a streamed upload's (whose route sets a limit if it needs one;
 /// a file's has none, decision 10) is at most [`body_limit_of`] its path: a longer
 /// `Content-Length` is turned away here, and a body that turns out longer fails whoever reads it,
@@ -691,10 +698,22 @@ async fn body_limit(req: Request, next: Next) -> Response {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
     if declared.is_some_and(|len| len > limit as u64) {
+        tokio::spawn(read_away(req.into_body()));
         return ApiError::payload_too_large().into_response();
     }
     next.run(req.map(|body| Body::new(Limited::new(body, limit))))
         .await
+}
+
+/// Reads the body of a request already refused, and throws it away; the answer does not wait for
+/// it. Bytes that come after the connection is closed reset it, and the client's system may then
+/// drop what it has not read of the answer (Windows does).
+async fn read_away(body: Body) {
+    let mut data = body.into_data_stream();
+    let read = async {
+        while let Ok(Some(Ok(_))) = tokio::time::timeout(REFUSED_IDLE, data.next()).await {}
+    };
+    let _ = tokio::time::timeout(REFUSED_LIMIT, read).await;
 }
 
 /// The most bytes the body of a request to `path` may have. The forward asks it too, with the path
@@ -1397,3 +1416,6 @@ pub async fn serve(
         task,
     })
 }
+
+#[cfg(test)]
+mod tests;

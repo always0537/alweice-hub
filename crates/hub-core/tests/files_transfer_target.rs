@@ -308,7 +308,6 @@ fn a_cut_connection_keeps_what_was_written() {
     c.restart();
     let cookie = sign_in(&c);
     let quiet = c.home().join("in").join("quiet.bin");
-    let start = Instant::now();
     let mut s = partial(
         &c,
         &cookie,
@@ -316,6 +315,13 @@ fn a_cut_connection_keeps_what_was_written() {
         1000,
         &[7u8; 10],
     );
+    // Only the quiet time is timed: a disk that stalls can hold up opening the part for seconds.
+    eventually(
+        Duration::from_secs(10),
+        "the part has the bytes sent",
+        || fs::metadata(part_of(ID, &quiet)).is_ok_and(|m| m.len() == 10),
+    );
+    let start = Instant::now();
     read_all(&mut s);
     assert!(
         start.elapsed() < Duration::from_secs(3),
