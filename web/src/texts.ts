@@ -182,6 +182,10 @@ export const texts = {
   noPluginsInstalled: 'No plugins are installed.',
   everyPluginInstalled: 'Every plugin is installed.',
   unknownMarketplace: 'Unknown marketplace',
+  /** `n`: `null` while it is not known. */
+  marketplaces: (n: number | null) => withCount('Marketplaces', n),
+  /** On the button that shows them. */
+  marketplaceProblem: 'Problem',
   addMarketplace: 'Add a marketplace',
   marketplacePlaceholder: 'owner/repo or Git address',
   pluginsTrust: 'Only install plugins you trust. They can run programs on this machine.',

@@ -29,6 +29,7 @@ import { projectPluginsSupport } from '../../projectPlugins'
 import { tabAfter } from '../../tabKeys'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
+import Icon from '../ui/Icon.vue'
 import InfoTip from '../ui/InfoTip.vue'
 import AddMarketplace from './AddMarketplace.vue'
 import MarketplaceRow from './MarketplaceRow.vue'
@@ -80,6 +81,24 @@ watch(
   { immediate: true },
 )
 onBeforeUnmount(() => clearTimeout(slow))
+
+const areMarketsOpen = ref(false)
+// Without one there is nothing else to do here.
+watch(
+  () => state.list !== null,
+  () => (areMarketsOpen.value = state.list?.marketplaces.length === 0),
+  { once: true },
+)
+/** Something is wrong with one, which is said where they are. */
+const hasMarketProblem = computed(
+  () =>
+    state.list?.git === false ||
+    state.list?.marketplaces.some(({ error }) => error !== null) ||
+    state.checks.some(({ error }) => error !== null) ||
+    state.jobs.some(
+      ({ kind, state }) => state === 'failed' && (kind === 'refresh' || kind === 'add_marketplace'),
+    ),
+)
 
 type Side = 'installed' | 'not-installed'
 type Tab = Side | 'outside'
@@ -241,22 +260,46 @@ const outdated = computed(() =>
           </p>
         </div>
       </InfoTip>
+      <Btn
+        class="ml-auto"
+        size="sm"
+        :aria-expanded="areMarketsOpen"
+        :aria-controls="`${id}-marketplaces`"
+        data-test="marketplaces-button"
+        @click="areMarketsOpen = !areMarketsOpen"
+      >
+        {{ texts.marketplaces(state.list?.marketplaces.length ?? null) }}
+        <span
+          v-if="hasMarketProblem"
+          class="inline-flex items-center gap-1 text-error"
+          data-test="marketplaces-problem"
+        >
+          <Icon name="alert" :size="14" />
+          {{ texts.marketplaceProblem }}
+        </span>
+      </Btn>
     </div>
-    <AddMarketplace :context="context" />
-    <ul
-      v-if="state.list?.marketplaces.length"
-      class="divide-y divide-line rounded-lg border border-line"
+    <div
+      v-show="areMarketsOpen"
+      :id="`${id}-marketplaces`"
+      role="group"
+      :aria-label="texts.marketplaces(null)"
+      class="flex flex-col gap-3 rounded-lg border border-line bg-bg p-3"
+      data-test="marketplaces"
     >
-      <MarketplaceRow
-        v-for="marketplace in state.list.marketplaces"
-        :key="marketplace.id"
-        :marketplace="marketplace"
-        :context="context"
-      />
-    </ul>
-    <p v-else-if="state.list" class="text-[13px] text-muted" data-test="no-marketplaces">
-      {{ texts.noMarketplaces }}
-    </p>
+      <ul v-if="state.list?.marketplaces.length" class="divide-y divide-line">
+        <MarketplaceRow
+          v-for="marketplace in state.list.marketplaces"
+          :key="marketplace.id"
+          :marketplace="marketplace"
+          :context="context"
+        />
+      </ul>
+      <p v-else-if="state.list" class="text-[13px] text-muted" data-test="no-marketplaces">
+        {{ texts.noMarketplaces }}
+      </p>
+      <AddMarketplace :context="context" />
+    </div>
 
     <div
       role="tablist"

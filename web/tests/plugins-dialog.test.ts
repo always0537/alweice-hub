@@ -17,6 +17,7 @@ import {
   failed,
   goTo,
   has,
+  type Hub,
   hub,
   inRow,
   inside,
@@ -173,6 +174,69 @@ describe('marketplaces', () => {
     await dialog().get('[data-test=marketplace-form]').trigger('submit')
     await settle()
   }
+  const button = () => dialog().get('[data-test=marketplaces-button]')
+  const isShown = () => {
+    const shown = dialog().get('[data-test=marketplaces]').isVisible()
+    expect(button().attributes('aria-expanded')).toBe(String(shown))
+    return shown
+  }
+
+  it('are behind a button that says how many', async () => {
+    await openPlugins({ marketplaces: [market('M1'), market('M2')] })
+    expect(button().text()).toBe('Marketplaces (2)')
+    expect(button().attributes('aria-controls')).toBe(
+      dialog().get('[data-test=marketplaces]').attributes('id'),
+    )
+    expect(isShown()).toBe(false)
+    await press('marketplaces-button')
+    expect(isShown()).toBe(true)
+    // Adding one comes after them.
+    const last = marketRow('M2').element
+    expect(last.compareDocumentPosition(field().element)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    await field().setValue('x/qa')
+    await press('marketplaces-button')
+    expect(isShown()).toBe(false)
+    await press('marketplaces-button')
+    expect(field().element.value).toBe('x/qa')
+  })
+
+  it('show by themselves when there is none at first', async () => {
+    await openPlugins({ marketplaces: [] })
+    expect(button().text()).toBe('Marketplaces (0)')
+    expect(isShown()).toBe(true)
+    expect(textOf('no-marketplaces')).toBe('No marketplaces yet. Add one to see its plugins.')
+    await change(true, { marketplaces: [market('M1')] })
+    expect(isShown()).toBe(true)
+    await press('marketplaces-button')
+    await change(true, { marketplaces: [] })
+    expect(isShown()).toBe(false)
+  })
+
+  it.each<[string, Partial<Hub>, boolean]>([
+    ['nothing', {}, false],
+    ['one that cannot be read', { marketplaces: [market('M1', { error: 'broken' })] }, true],
+    ['a check', { checks: [{ marketplace: 'M1', checking: false, error: 'fatal: no' }] }, true],
+    [
+      'a check that goes on',
+      { checks: [{ marketplace: 'M1', checking: true, error: null }] },
+      false,
+    ],
+    ['a refresh', { jobs: [failed('TIMED_OUT', '', { kind: 'refresh', marketplace: 'M1' })] }, true],
+    ['adding one', { jobs: [failed('TIMED_OUT', '', { kind: 'add_marketplace', url: 'x' })] }, true],
+    [
+      'a plugin',
+      { plugins: [plugin('jira')], jobs: [failed('TIMED_OUT', '', { plugin: 'jira', marketplace: 'M1' })] },
+      false,
+    ],
+    ['no Git', { git: false }, true],
+  ])('say on the button that something is wrong: %s', async (_, over, isWrong) => {
+    await openPlugins(over)
+    expect(isShown()).toBe(false)
+    expect(button().text().split(/\s{2,}/)).toEqual([
+      'Marketplaces (1)',
+      ...(isWrong ? ['Problem'] : []),
+    ])
+  })
 
   it('adds a marketplace', async () => {
     await openPlugins({ marketplaces: [] })
@@ -256,6 +320,7 @@ describe('marketplaces', () => {
       marketplaces: [market('M1'), market('M2', { error: 'marketplace.json <b>broken</b>' })],
       plugins: [plugin('jira')],
     })
+    await press('marketplaces-button')
     expect(marketRow('M2').get('[data-test=marketplace-error]').text()).toBe(
       'marketplace.json <b>broken</b>',
     )

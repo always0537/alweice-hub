@@ -79,7 +79,7 @@ async function remove() {
   <li
     ref="row"
     tabindex="-1"
-    class="flex flex-col gap-2 px-3.5 py-2.5 outline-none"
+    class="flex flex-col gap-2 py-2.5 outline-none first:pt-0"
     :aria-label="marketplace.name"
     data-test="marketplace"
     :data-id="marketplace.id"
