@@ -99,7 +99,7 @@ export function keepPromptMachines(machines: readonly MachineId[]): void {
   }
 }
 
-/** Forgets every draft. */
+/** On signing out; those storage refused go too. */
 export function clearPromptDrafts(): void {
   cleared++
   unstored.clear()

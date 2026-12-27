@@ -40,6 +40,9 @@ describe('the line endings of a file', () => {
     ['a BOM', `${BOM}a\r\nb`, 'a\nB\n', `${BOM}a\r\nB\r\n`],
     ['a BOM, emptied', `${BOM}a\r\nb`, '', BOM],
     ['old Mac endings', 'a\rb\rc', 'a\nx\nb\nc', 'a\rx\rb\rc'],
+    ['an empty line after a lone CR', 'a\rb\nc\nd\n', 'a\n\nb\nc\nd\n', 'a\r\rb\nc\nd\n'],
+    ['a new line before an empty one with LF', 'a\rb\rc\rd\n\ne', 'a\nb\nc\nd\nx\n\ne', 'a\rb\rc\rd\nx\r\n\ne'],
+    ['only the line between a lone CR and an empty one removed', 'a\rb\n\nc', 'a\n\nc', 'a\r\rc'],
     ['a new file', null, 'a\nb\n', 'a\nb\n'],
     ['an empty file', '', 'a\nb', 'a\nb'],
   ])('%s (V6)', (_, full, shown, written) => {
@@ -68,6 +71,19 @@ describe('the line endings of a file', () => {
       for (const [i, { text, end }] of after.entries()) {
         if (end !== undefined) expect(lines[i]).toBe(text + end)
       }
+    }
+  })
+
+  it('never make one line of two, whatever mix the file has', () => {
+    let seed = 11
+    const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+    const line = () => ['', '', 'a', 'b', 'c'][random(5)]!
+    for (let round = 0; round < 3000; round++) {
+      const before = Array.from({ length: 1 + random(8) }, line)
+      const full = before.map((text) => text + ['\r', '\n', '\r\n'][random(3)]!).join('')
+      const after = toShown(full).split('\n')
+      after.splice(random(after.length), random(3), ...Array.from({ length: random(3) }, line))
+      expect(toShown(toFull(full, after.join('\n')))).toBe(after.join('\n'))
     }
   })
 

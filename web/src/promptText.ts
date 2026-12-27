@@ -77,12 +77,17 @@ export function toFull(full: string | null, shown: string): string {
   const lines = shown.split('\n')
   const from = unchanged(old.split('\n'), lines)
   const usual = mostUsed(endings)
-  const last = lines.length - 1
-  let out = full.startsWith(BOM) ? BOM : ''
-  for (const [i, line] of lines.entries()) {
-    out += line
-    // The last line of the old file had no ending to keep.
-    if (i < last) out += (from[i] === undefined ? undefined : endings[from[i]]) ?? usual
+  // The last line of the old file had no ending to keep.
+  const kept = from.map((at) => (at === undefined ? undefined : endings[at]))
+  const ends = kept.map((ending) => ending ?? usual)
+  // The last line gets none.
+  ends[ends.length - 1] = ''
+  for (let i = 1; i < ends.length; i++) {
+    // With nothing between them, these two would be read as the one ending of a single line.
+    if (lines[i] !== '' || ends[i - 1] !== '\r' || ends[i] !== '\n') continue
+    // A line nobody touched keeps its own, where one of the two is new.
+    if (kept[i] !== undefined && kept[i - 1] === undefined) ends[i - 1] = '\r\n'
+    else ends[i] = '\r'
   }
-  return out
+  return (full.startsWith(BOM) ? BOM : '') + lines.map((line, i) => line + ends[i]).join('')
 }
