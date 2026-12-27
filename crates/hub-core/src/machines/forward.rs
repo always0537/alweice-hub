@@ -8,11 +8,12 @@
 //! The routes that only make sense for this core (its events, stopping it, signing in, the
 //! browser's devices) are not passed on: [`is_forwarded`].
 //!
-//! A remote machine's files (`files/*`, PRD-37), signing in to its agents' accounts (PRD-45) and
-//! its plugins (`plugins*`, PRD-53) are a browser's only ([`is_browser_only`]): the request must
-//! come with this core's sign-in cookie, and what goes out says so with `X-Alweice-Via: browser`
-//! (ADR-37-3). Without that check, this core's token would read every connected machine's disk,
-//! and the links and codes of the sign-ins there, and change what its agents run.
+//! A remote machine's files (`files/*`, PRD-37), signing in to its agents' accounts (PRD-45), its
+//! plugins (`plugins*`, PRD-53) and its agents' prompts (`agents/prompts`, `agents/<id>/prompt`,
+//! PRD-65) are a browser's only ([`is_browser_only`]): the request must come with this core's
+//! sign-in cookie, and what goes out says so with `X-Alweice-Via: browser` (ADR-37-3). Without that
+//! check, this core's token would read every connected machine's disk, and the links and codes of
+//! the sign-ins there, and change what its agents run and are told.
 //!
 //! A request's body is read whole so it can be sent again with a new token, except an upload
 //! (`PUT files/upload`, ADR-38-3), a save (`PUT files/edit`) and a picture for an agent
@@ -112,8 +113,8 @@ fn is_browser_only(rest: &str) -> bool {
         || under(rest, "plugins")
         || matches!(
             rest.split('/').collect::<Vec<_>>().as_slice(),
-            ["agents", "sign-ins"]
-                | ["agents", _, "sign-in"]
+            ["agents", "sign-ins" | "prompts"]
+                | ["agents", _, "sign-in" | "prompt"]
                 | ["agents", _, "sign-in", "code"]
                 | ["quotas", _, "allow-extra"]
         )

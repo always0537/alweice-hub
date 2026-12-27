@@ -727,6 +727,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(agents::routes())
         .merge(sign_ins::api::routes())
         .merge(plugins::api::routes())
+        .merge(crate::prompts::routes())
         .merge(dirs::routes())
         .merge(files::routes())
         .merge(sessions_api::routes())
