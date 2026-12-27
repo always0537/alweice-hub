@@ -5,6 +5,7 @@ import {
   addAgent,
   agentIdOf,
   home,
+  lastFolderFilledIn,
   openNewConversation,
   removeAgents,
   rowsOf,
@@ -106,6 +107,7 @@ async function newSession(page: Page, agent?: string): Promise<string> {
     await dialog.getByRole('option', { name: agent, exact: true }).click()
     await expect(dialog.locator('#new-conversation-agent')).toContainText(agent)
   }
+  await lastFolderFilledIn(page, dialog)
   await dialog.getByLabel('Working folder').fill(work)
   await dialog.getByTestId('start-conversation').click()
   await expect(dialog).toBeHidden()

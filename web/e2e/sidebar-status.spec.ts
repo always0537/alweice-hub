@@ -288,8 +288,10 @@ test('statuses on the cards', async ({ page, browser }) => {
   expect(await agentStatus()).toBe('ok')
   rmSync(join(pinHome, '.credentials.json'))
   await staysIdle('not_signed_in')
-  writeFileSync(join(pinHome, '.credentials.json'), '{}')
+  // Signed in again only once it is moved: Windows moves no folder with a file open in it, and the
+  // core opens this one each time it looks whether the agent is signed in.
   renameSync(pinHome, `${pinHome}-gone`)
+  writeFileSync(join(`${pinHome}-gone`, '.credentials.json'), '{}')
   try {
     await staysIdle('dir_missing')
   } finally {

@@ -1040,6 +1040,31 @@ describe('a conversation whose width changes (V20)', () => {
     expect(topOf(3)).toBe(-15)
   })
 
+  it('goes by the last scroll, not by an event that came while it was narrow', async () => {
+    const { size, resized, frame, scroller, topOf } = await opened()
+    scrollTo(scroller, 330)
+    frame()
+    size.width = 400
+    resized()
+    scrollTo(scroller, scroller.scrollTop)
+    frame()
+    const line = scroller.querySelector('[data-turn-key="3"]')!
+    // As git's answer for the folder of a conversation just added: it changes nothing shown.
+    lastSocket().serverSend({
+      machine: 'local',
+      seq: 6,
+      type: 'session.patch',
+      session: 'S1',
+      data: { folder: null },
+    })
+    await settle()
+    frame()
+    expect(scroller.contains(line)).toBe(true)
+    size.width = 1600
+    resized()
+    expect(topOf(3)).toBe(-15)
+  })
+
   it('goes by the whole turn once what was at the top is gone', async () => {
     const { size, resized, frame, scroller, topOf } = await opened()
     scrollTo(scroller, 330)

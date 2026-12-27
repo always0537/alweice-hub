@@ -922,6 +922,15 @@ function notePlace() {
   })
 }
 
+/**
+ * A change of width scrolled last, not the reader, and what they had at the top is still there: noted
+ * again at this width, it would be a line off at the next one.
+ */
+const keepsPlace = () =>
+  keptTop !== null &&
+  scroller.value?.scrollTop === keptTop &&
+  scroller.value.contains(place?.block?.el ?? null)
+
 function toBottom(smooth = false) {
   const el = scroller.value
   if (!el) return
@@ -963,7 +972,7 @@ watch(
     if (!changedInPlace(now, before)) return
     if (!scrolledUp.value) toBottom()
     // The answer at the top may just have been drawn again, as other elements.
-    else notePlace()
+    else if (!keepsPlace()) notePlace()
   },
   { deep: true, flush: 'post' },
 )

@@ -98,7 +98,8 @@ async function openCard(page: Page) {
 
 test('background work above the composer', async ({ page }) => {
   const mixed = [
-    bg('a1', 'subagent', 'wait 2 minutes', ago(45_000), true),
+    // Shown in seconds up to a minute, which the test's own time limit does not reach.
+    bg('a1', 'subagent', 'wait 2 minutes', ago(10_000), true),
     bg('b1', 'shell', 'sleep 120', ago(3 * 60_000), true),
     bg('m1', 'monitor', 'watch the log', ago(65 * 60_000), true),
     bg('c1', 'scheduled', 'reply tick', null, false),

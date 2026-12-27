@@ -53,8 +53,9 @@ test('a file uploaded from the page shows in the tree, the same on disk', async 
 })
 
 test('the progress bar coming and going leaves the tree where it was', async ({ page }) => {
+  // '-' sorts before the '.' that the name of the file still being sent starts with.
   for (let i = 1; i <= 150; i++) {
-    writeFileSync(join(folder, `f${String(i).padStart(3, '0')}.txt`), 'x')
+    writeFileSync(join(folder, `-f${String(i).padStart(3, '0')}.txt`), 'x')
   }
   await panelAtFolder(page)
   await expect(treeOf(page).getByText('f001.txt')).toBeVisible()
@@ -62,7 +63,8 @@ test('the progress bar coming and going leaves the tree where it was', async ({ 
   const top = await scrollTopOf(page)
   expect(top).toBeGreaterThan(1000)
 
-  // Named to sort after every row: its row coming does not move those above it.
+  // Named to sort after every row, also while it is being sent: its row coming and going does not
+  // move those above it.
   await upload(page, { name: 'zz-big.bin', buffer: Buffer.alloc(20 * 1024 * 1024, 1) })
   await expect(page.getByTestId('upload-progress')).toBeVisible()
   expect(Math.abs((await scrollTopOf(page)) - top)).toBeLessThanOrEqual(1)

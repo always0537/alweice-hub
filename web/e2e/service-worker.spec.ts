@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { expect, type Page, type Worker } from '@playwright/test'
 import {
   addAgent,
+  gitAnsweredFor,
   removeAgents,
   signIn,
   startConversation,
@@ -45,6 +46,8 @@ async function controlled(page: Page): Promise<Worker> {
 async function start(page: Page, words: string): Promise<string> {
   await startConversation(page, root, words)
   await expect(page).toHaveURL(/\/sessions\/[^/?]+$/)
+  // The folder is deleted after the test.
+  await gitAnsweredFor(page)
   return decodeURIComponent(new URL(page.url()).pathname.slice('/sessions/'.length))
 }
 

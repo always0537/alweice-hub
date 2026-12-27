@@ -8,7 +8,9 @@ import {
   closeSettings,
   endShown,
   freshLog,
+  gitAnsweredFor,
   home,
+  lastFolderFilledIn,
   openAgentSettings,
   openDetails,
   openNewConversation,
@@ -111,6 +113,7 @@ async function signedInWithAgent(page: Page) {
  */
 async function newSession(page: Page, first: string, folder = work) {
   const dialog = await openNewConversation(page)
+  await lastFolderFilledIn(page, dialog)
   await dialog.getByLabel('Working folder').fill(folder)
   await dialog.getByTestId('start-conversation').click()
   await expect(dialog).toBeHidden()
@@ -157,6 +160,7 @@ test('a new session answers piece by piece', async ({ page }) => {
   })
   await signedInWithAgent(page)
   const dialog = await openNewConversation(page)
+  await lastFolderFilledIn(page, dialog)
   await dialog.getByLabel('Working folder').fill(work)
   // Nothing is started before Start conversation.
   expect(callsIn(log).filter((c) => c.call === 'start')).toHaveLength(0)
@@ -209,6 +213,7 @@ test('starting a session: the form and its errors', async ({ page }) => {
   const start = dialog.getByTestId('start-conversation')
   await expect(start).toHaveText('Start conversation')
   await expect(start).toBeDisabled()
+  await lastFolderFilledIn(page, dialog)
   await dialog.getByLabel('Working folder').fill('   ')
   await expect(start).toBeDisabled()
 
@@ -538,26 +543,6 @@ test('removing a running session or its agent says it ends', async ({ page }) =>
   )
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
 })
-
-/**
- * Waits until git has answered for the working folder of the conversation shown (its `folder` is
- * no longer `unknown`, or says why git could not be read), asked with the page's own sign-in. The
- * core runs `git -C <folder>` as soon as a conversation is put in a new folder, and on Windows a
- * folder that is a running process's working folder cannot be removed (EPERM) until it ends.
- */
-async function gitAnsweredFor(page: Page) {
-  const id = decodeURIComponent(new URL(page.url()).pathname.slice('/sessions/'.length))
-  await expect
-    .poll(async () => {
-      const res = await page.request.get('/api/sessions')
-      const { sessions } = (await res.json()) as {
-        sessions: { id: string; folder: { kind: string; gitError: string | null } }[]
-      }
-      const folder = sessions.find((s) => s.id === id)?.folder
-      return folder !== undefined && (folder.kind !== 'unknown' || folder.gitError !== null)
-    })
-    .toBe(true)
-}
 
 test('Resume cannot be pressed when it would not work', async ({ page }) => {
   const gone = join(work, 'gone-e2e')
