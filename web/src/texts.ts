@@ -240,7 +240,10 @@ export const texts = {
       : 'The Hub installs its own copy, turned off, then removes yours.'
   },
   /** Where the machine's Hub knows about projects (PRD-54). */
-  pluginsPerProject: 'A project can have its own setting: type /plugins in a conversation.',
+  pluginsPerProject:
+    'A project can have its own setting: choose the project above the tabs, or type /plugins in a conversation.',
+  /** The same where there is no project to choose. */
+  pluginsPerProjectTyped: 'A project can have its own setting: type /plugins in a conversation.',
   // One project on the plugins page (PRD-64). `kind`: a kind of agent.
   pluginsProject: 'Project',
   allProjects: 'All projects',
@@ -394,7 +397,10 @@ export const texts = {
   pluginTimedOut: 'It took longer than 5 minutes. Try again.',
   // The plugins of a conversation's project (PRD-54). `machine` as above.
   projectPlugins: 'Project plugins',
+  /** Of an older Hub, which writes nothing to the project. */
   projectPluginsScope: 'Only for conversations in Alweice Hub. Nothing is written to the project.',
+  projectPluginsScopeTerminal:
+    'For this project only, in conversations from the Hub and in the terminal.',
   projectPluginsOutside: "Plugins installed outside the Hub aren't shown here.",
   noProjectPlugins: (machine: string) => `No plugins are installed from the Hub on ${machine}.`,
   openPlugins: 'Open Plugins',

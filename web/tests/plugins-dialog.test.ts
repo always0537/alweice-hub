@@ -870,6 +870,14 @@ describe('other machines', () => {
     expect(has('plugins-per-project')).toBe(false)
   })
 
+  it("a project's own setting: where to choose one, once there is one", async () => {
+    const projects = [{ key: 'p', name: 'hub', root: '/w/hub', set: {}, problems: {} }]
+    await openPlugins({ projects })
+    expect(textOf('plugins-per-project')).toBe(
+      'A project can have its own setting: choose the project above the tabs, or type /plugins in a conversation.',
+    )
+  })
+
   it.each<[string, Partial<MachineView>, string]>([
     [
       'offline',

@@ -112,9 +112,28 @@ describe('what it says on top', () => {
     expect(has('plugins-loading')).toBe(false)
     expect(textOf('project-place')).toBe('hub · work')
     expect(dialog().get('[data-test=project-about]').findAll('p').map((p) => p.text())).toEqual([
-      'Only for conversations in Alweice Hub. Nothing is written to the project.',
+      'For this project only, in conversations from the Hub and in the terminal.',
       "Plugins installed outside the Hub aren't shown here.",
     ])
+  })
+
+  it.each([
+    [
+      'an older one',
+      ['plugins', 'project-plugins'],
+      'Only for conversations in Alweice Hub. Nothing is written to the project.',
+    ],
+    [
+      'one that writes to the project',
+      ['plugins', 'project-plugins', 'plugin-settings'],
+      'For this project only, in conversations from the Hub and in the terminal.',
+    ],
+  ])('says where it counts on another machine: %s', async (_, features, scope) => {
+    answer(REMOTE_LIST, listed())
+    await start(machine('a', { features }))
+    openProjectPlugins('a', 'S1')
+    await settle()
+    expect(dialog().get('[data-test=project-about] p').text()).toBe(scope)
   })
 
   it('on another machine', async () => {

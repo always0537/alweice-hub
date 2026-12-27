@@ -279,7 +279,7 @@ const outdated = computed(() =>
           <p data-test="plugins-trust">{{ texts.pluginsTrust }}</p>
           <p data-test="plugins-when">{{ texts.pluginsWhen }}</p>
           <p v-if="projectPluginsSupport(machine) === 'ok'" data-test="plugins-per-project">
-            {{ texts.pluginsPerProject }}
+            {{ projects.length > 0 ? texts.pluginsPerProject : texts.pluginsPerProjectTyped }}
           </p>
         </div>
       </InfoTip>

@@ -257,7 +257,7 @@ const failure = computed(() => {
     <!-- The last column is as wide in every row, so that the switches are in one place. -->
     <div
       class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2"
-      :class="agents.length > 0 && '@min-[600px]:grid-cols-[minmax(0,1fr)_auto_160px]'"
+      :class="agents.length > 0 && '@min-[640px]:grid-cols-[minmax(0,1fr)_auto_160px]'"
     >
       <div class="col-start-1 row-start-1 min-w-0">
         <div class="flex items-center gap-1">
@@ -294,12 +294,12 @@ const failure = computed(() => {
       </div>
       <AgentSwitches
         v-if="agents.length > 0"
-        class="col-span-2 row-start-2 @min-[600px]:col-span-1 @min-[600px]:col-start-2 @min-[600px]:row-start-1"
+        class="col-span-2 row-start-2 @min-[640px]:col-span-1 @min-[640px]:col-start-2 @min-[640px]:row-start-1"
         :plugin="plugin"
         :agents="agents"
         :context="context"
       />
-      <div class="col-start-2 row-start-1 flex items-center justify-end gap-1.5 @min-[600px]:-col-end-1 @min-[600px]:col-start-auto">
+      <div class="col-start-2 row-start-1 flex items-center justify-end gap-1.5 @min-[640px]:-col-end-1 @min-[640px]:col-start-auto">
         <Btn
           v-if="plugin.installed && !isHalfRemoved && (canUpdate(plugin) || doingOf('update'))"
           size="sm"
