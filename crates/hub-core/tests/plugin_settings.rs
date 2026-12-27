@@ -715,20 +715,8 @@ fn the_whole_answer() {
                 "extras": [], "installed": installed, "update": null, "updateError": null,
                 "agents": agents, "removing": null })
     };
-    let mut listed = hub.get(HUB);
-    // As the other list has it, whatever a plugin without a version is said to be.
-    let other = hub.get("/api/plugins");
-    for (at, row) in listed["plugins"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .enumerate()
-    {
-        assert_eq!(row["version"], other["plugins"][at]["version"]);
-        row["version"] = Value::Null;
-    }
     assert_eq!(
-        listed,
+        hub.get(HUB),
         json!({
             "git": true,
             "agents": [

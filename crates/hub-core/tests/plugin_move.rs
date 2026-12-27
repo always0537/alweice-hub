@@ -14,8 +14,8 @@ use common::machines::{browser, connect_to, with_token};
 use common::plugins::{
     FakePlugins, Files, INSTALLED, NotedGit, Repo, SKILL, add, assert_error, core_with_agents,
     core_with_agents_and, default_dir, ended, found, install as put_in_store, job, jobs, list,
-    marketplaces, names_in, own, plugins_dir, read_files, refresh, row, some_files, started, store,
-    write,
+    marketplaces, names_in, outside, own, plugins_dir, read_files, refresh, row, some_files,
+    started, store, write,
 };
 use common::{Resp, TestCore, sign_in};
 use hub_agent::plugins::{Found, Marker};
@@ -30,15 +30,28 @@ fn offering(name: &str, plugins: &[&str]) -> Value {
     json!({ "name": name, "plugins": plugins })
 }
 
-/// `move` of the plugin `name` in the list.
-fn to_move(c: &TestCore, cookie: &str, name: &str) -> Value {
-    row(&list(c, cookie), name)["move"].clone()
+/// The plugins the agent has that are not the Hub's.
+fn theirs(c: &TestCore, cookie: &str, agent: &str) -> Vec<Value> {
+    let answer = outside(c, cookie, agent);
+    assert_eq!(answer["error"], Value::Null);
+    answer["plugins"].as_array().unwrap().clone()
 }
 
-/// An agent of which the only thing to say is that its copy can be moved.
-fn movable(id: &str, version: &str, from: &str) -> Value {
-    json!({ "id": id, "version": version, "blocked": null, "from": from, "unknownSource": false,
-            "savedData": false, "alsoHub": false, "stays": null })
+/// `move` of each of [`theirs`], or why it cannot be moved.
+fn moves(c: &TestCore, cookie: &str, agent: &str) -> Vec<Value> {
+    let rows = theirs(c, cookie, agent).into_iter();
+    let what = |row: Value| match &row["move"] {
+        Value::Null => row["blocked"].clone(),
+        to_move => to_move.clone(),
+    };
+    rows.map(what).collect()
+}
+
+/// A `move` of which there is nothing more to say.
+fn movable(market: &str, plugin: &str, version: Value, others: &[&String]) -> Value {
+    json!({ "marketplace": market, "plugin": plugin, "version": version, "unchecked": false,
+            "savedData": false, "unknownSource": false, "alsoHub": false, "stays": null,
+            "others": others })
 }
 
 /// `row` with other values in `fields`.
@@ -67,32 +80,19 @@ fn says_what_can_be_moved() {
     let id = add(&c, &cookie, &repo.url());
     fake.put("claude", own("jira", Some("qa"), "1.12.1", true));
     fake.put("codex", own("jira", Some("team-tools"), "1.9.0", false));
-    let agents = json!([
-        movable(&ids[0], "1.12.1", "qa"),
-        with(
-            movable(&ids[1], "1.9.0", "team-tools"),
-            json!({ "blocked": "other_source" })
-        ),
-    ]);
-    assert_eq!(
-        to_move(&c, &cookie, "jira"),
-        json!({
-            "version": "1.13.0", "unchecked": false, "agents": agents, "others": [ids[2]],
-        })
-    );
-    // Only one that can have it.
-    fake.fail("agy", "list", "it cannot be read");
-    assert_eq!(to_move(&c, &cookie, "jira")["others"], json!([]));
-    fake.mend("agy", "list");
+    let jira = theirs(&c, &cookie, &ids[0])[0].clone();
+    assert_eq!(jira["version"], "1.12.1");
+    let can_be = movable(&id, "jira", json!("1.13.0"), &[&ids[1], &ids[2]]);
+    assert_eq!(jira["move"], can_be);
+    let jira = theirs(&c, &cookie, &ids[1])[0].clone();
+    assert_eq!(jira["version"], "1.9.0");
+    assert_eq!(jira["marketplace"], "team-tools");
+    assert_eq!(jira["blocked"], "no_marketplace");
 
     fake.put("agy", own("far", Some("qa"), "3.0.0", true));
-    assert_eq!(
-        to_move(&c, &cookie, "far"),
-        json!({
-            "version": null, "unchecked": true, "agents": [movable(&ids[2], "3.0.0", "qa")],
-            "others": [ids[0], ids[1]],
-        })
-    );
+    let far = movable(&id, "far", Value::Null, &[&ids[0], &ids[1]]);
+    let far = with(far, json!({ "unchecked": true }));
+    assert_eq!(moves(&c, &cookie, &ids[2]), [far]);
 
     // Installed: what the store has counts, not what the marketplace has now.
     let files = [
@@ -105,15 +105,13 @@ fn says_what_can_be_moved() {
     assert_eq!(ended(&c, &cookie, &job), None);
     let listed = list(&c, &cookie);
     assert_eq!(row(&listed, "jira")["update"]["version"], "1.14.0");
-    assert_eq!(
-        row(&listed, "jira")["move"],
-        json!({ "version": "1.13.0", "unchecked": false, "agents": agents, "others": [] })
-    );
+    let there = movable(&id, "jira", json!("1.13.0"), &[]);
+    assert_eq!(moves(&c, &cookie, &ids[0]), [there]);
 }
 
 #[test]
-fn says_nothing_when_nothing_can_be_moved() {
-    let (c, cookie, fake, _) = core_with_agents(&["claude", "agy"]);
+fn says_why_nothing_can_be_moved() {
+    let (c, cookie, fake, ids) = core_with_agents(&["claude", "agy"]);
     fake.have_one_per_name("agy");
     let names = ["extra", "taken", "nobody", "left"];
     let mut files = names
@@ -133,44 +131,40 @@ fn says_nothing_when_nothing_can_be_moved() {
         fake.put("agy", own(name, None, "1.0.0", true));
     }
     fake.put("claude", found("left", true, true));
-
-    let listed = list(&c, &cookie);
-    assert_eq!(row(&listed, "left")["agents"][0]["state"], "leftover");
-    let plugins = listed["plugins"].as_array().unwrap();
-    assert_eq!(plugins.len(), 5);
-    for plugin in plugins {
-        assert_eq!(plugin["move"], Value::Null, "{plugin}");
-    }
+    assert_eq!(
+        moves(&c, &cookie, &ids[0]),
+        ["extras", "leftover", "same_name"]
+    );
+    assert_eq!(moves(&c, &cookie, &ids[1]), ["extras", "same_name"]);
 }
 
 #[test]
 fn an_agent_that_does_not_say_where_it_came_from() {
     let (c, cookie, fake, ids) = core_with_agents(&["agy"]);
     fake.have_one_per_name("agy");
-    for name in ["one", "two"] {
+    let markets = ["one", "two"].map(|name| {
         let files = [("jira/skills/a/SKILL.md", SKILL)];
         let repo = Repo::market(&c, name, &offering(name, &["jira"]), &files);
-        add(&c, &cookie, &repo.url());
-    }
+        add(&c, &cookie, &repo.url())
+    });
     fake.put("agy", own("jira", None, "1.0.0", true));
-    let mut agent = with(
-        movable(&ids[0], "1.0.0", ""),
-        json!({ "from": null, "unknownSource": true }),
-    );
-    let listed = list(&c, &cookie);
-    let rows = listed["plugins"].as_array().unwrap();
-    assert_eq!(rows.len(), 2);
-    for row in rows {
-        assert_eq!(row["move"]["agents"], json!([agent]), "{row}");
-    }
+    let version = row_of(&list(&c, &cookie), &markets[0])["version"].clone();
+    let there = movable(&markets[0], "jira", version, &[]);
+    let there = with(there, json!({ "unknownSource": true }));
+    assert_eq!(moves(&c, &cookie, &ids[0]), [there]);
 
     // Another name to the store, and the same one to some file systems.
     fake.take("agy", "jira");
     fake.put("agy", own("Jira", None, "1.0.0", true));
-    agent["blocked"] = json!("other_source");
-    for row in list(&c, &cookie)["plugins"].as_array().unwrap() {
-        assert_eq!(row["move"]["agents"], json!([agent]), "{row}");
-    }
+    assert_eq!(moves(&c, &cookie, &ids[0]), ["unknown_source"]);
+}
+
+/// The only row of the marketplace with the id `market`.
+fn row_of(list: &Value, market: &str) -> Value {
+    let rows = list["plugins"].as_array().unwrap().iter();
+    let rows: Vec<&Value> = rows.filter(|row| row["marketplace"] == market).collect();
+    assert_eq!(rows.len(), 1, "{list}");
+    rows[0].clone()
 }
 
 /// A core with one agent, whose marketplace `qa` offers `jira` with an MCP server.
@@ -182,53 +176,51 @@ fn one_agent() -> (TestCore, String, FakePlugins, String) {
     (c, cookie, fake, ids[0].clone())
 }
 
-/// The only agent in `move` of `jira`.
-fn only_agent(c: &TestCore, cookie: &str) -> Value {
-    let agents = to_move(c, cookie, "jira")["agents"].clone();
-    assert_eq!(agents.as_array().unwrap().len(), 1, "{agents}");
-    agents[0].clone()
-}
-
 #[test]
 fn why_an_agent_is_not_moved() {
-    let (c, cookie, fake, _) = one_agent();
+    let (c, cookie, fake, id) = one_agent();
     let other_hub = Found {
         from_other_hub: true,
         ..own("jira", Some("alweice-hub-zq81"), "1.0.0", true)
     };
     fake.put("claude", other_hub.clone());
-    assert_eq!(only_agent(&c, &cookie)["blocked"], "other_hub");
+    assert_eq!(moves(&c, &cookie, &id), ["other_hub"]);
     fake.cannot_use("claude", "odd");
-    assert_eq!(only_agent(&c, &cookie)["blocked"], "other_hub");
+    assert_eq!(moves(&c, &cookie, &id), ["other_hub"]);
     fake.take("claude", "jira");
     fake.put("claude", own("jira", Some("qa"), "1.0.0", true));
-    assert_eq!(only_agent(&c, &cookie)["blocked"], "cant_use");
+    assert_eq!(moves(&c, &cookie, &id), ["cant_use"]);
     fake.put("claude", other_hub);
-    assert_eq!(only_agent(&c, &cookie)["blocked"], "cant_use");
+    assert_eq!(moves(&c, &cookie, &id), ["other_hub", "cant_use"]);
 }
 
 #[test]
 fn several_copies_in_one_agent() {
     let (c, cookie, fake, id) = one_agent();
+    let market = marketplaces(&c)[0]["id"].as_str().unwrap().to_string();
     fake.save_data("claude", "jira", "elsewhere");
     fake.put("claude", own("jira", Some("elsewhere"), "0.9.0", true));
     fake.put("claude", own("jira", Some("another"), "0.8.0", true));
-    let blocked = with(
-        movable(&id, "0.8.0", "another"),
-        json!({ "blocked": "other_source" }),
-    );
-    assert_eq!(only_agent(&c, &cookie), blocked);
+    let blocked = [json!("no_marketplace"), json!("no_marketplace")];
+    assert_eq!(moves(&c, &cookie, &id), blocked);
 
     fake.put("claude", own("jira", Some("qa"), "1.0.0", false));
-    let agent = with(movable(&id, "1.0.0", "qa"), json!({ "stays": "another" }));
-    assert_eq!(only_agent(&c, &cookie), agent);
+    let shown = moves(&c, &cookie, &id);
+    assert_eq!(shown[..2], blocked);
+    let version = shown[2]["version"].clone();
+    let there = with(
+        movable(&market, "jira", version, &[]),
+        json!({ "stays": "another" }),
+    );
+    assert_eq!(shown[2], there);
 
     fake.save_data("claude", "jira", "qa");
-    let market = marketplaces(&c)[0]["id"].as_str().unwrap().to_string();
     put_in_store(&c, &market, "jira", &[("skills/a/SKILL.md", SKILL)]);
     fake.put("claude", found("jira", true, true));
-    let agent = with(agent, json!({ "savedData": true, "alsoHub": true }));
-    assert_eq!(only_agent(&c, &cookie), agent);
+    let there = with(there, json!({ "savedData": true, "alsoHub": true }));
+    let shown = moves(&c, &cookie, &id);
+    let there = with(there, json!({ "version": shown[2]["version"] }));
+    assert_eq!(shown[2], there);
 }
 
 /// Goes on `BESIDE` the user's own.
@@ -421,7 +413,7 @@ fn a_move_that_fails_side_by_side() {
     assert_eq!(hub.settle().as_deref(), Some("codex said no"));
     assert_eq!(hub.has(), [users(false), ours(true)]);
     assert_eq!(hub.row().as_deref(), Some("0 qa 0"));
-    let left = json!({ "ownLeft": true, "error": "codex said no" });
+    let left = json!({ "error": "codex said no" });
     assert_eq!(hub.pending(), left);
     hub.fake.mend(BESIDE, "remove");
     hub.fake.mend(BESIDE, "set_on");
@@ -483,7 +475,7 @@ fn a_move_that_fails_side_by_side() {
     assert_eq!(hub.settle().as_deref(), Some("it is in use"));
     assert_eq!(hub.has(), [users(true), ours(true)]);
     assert_eq!(hub.row().as_deref(), Some("1 qa 0"));
-    let left = json!({ "ownLeft": true, "error": "it is in use" });
+    let left = json!({ "error": "it is in use" });
     assert_eq!(hub.pending(), left);
     hub.fake.mend(BESIDE, "remove_own");
     assert_eq!(hub.settle(), None);
@@ -637,7 +629,7 @@ fn a_move_of_the_only_copy_that_fails() {
         hub.fake.fail(ONLY, "put_back", "nor this");
         let why = "Your own copy couldn't be put back: nor this";
         assert_eq!(hub.settle().as_deref(), Some(why), "{what}");
-        assert_eq!(hub.pending(), json!({ "ownLeft": false, "error": why }));
+        assert_eq!(hub.pending(), json!({ "error": why }));
         hub.fake.mend(ONLY, "put_back");
         hub.fake.fail(ONLY, "install_copy", "agy said no");
         let before = hub.fake.calls().len();
@@ -865,6 +857,13 @@ impl Three {
         row(&list(&self.c, &self.cookie), "jira")
     }
 
+    /// `move` of the only plugin of the user's own in the agent.
+    fn to_move(&self, agent: usize) -> Value {
+        let mut moves = moves(&self.c, &self.cookie, &self.ids[agent]);
+        assert_eq!(moves.len(), 1, "{moves:?}");
+        moves.remove(0)
+    }
+
     /// Writes down that the user's own is to be moved in the agent, which did not have the Hub's.
     fn put_row(&self, at: usize, on: bool) {
         let from = if at == 2 { "" } else { "qa" };
@@ -959,12 +958,8 @@ fn moves_to_the_hub() {
         let hub = Three::new(&own);
         own.pop_if(|(kind, _)| *kind == "codex");
         hub.set_in_project();
-        let others = if has_own {
-            json!([])
-        } else {
-            json!([hub.ids[1]])
-        };
-        assert_eq!(hub.row()["move"]["others"], others);
+        // Nobody asked them: the job finds out which has one.
+        assert_eq!(hub.to_move(0)["others"], json!([hub.ids[1], hub.ids[2]]));
         // The same agent twice is once.
         assert_eq!(hub.move_in(&[2, 0, 2]), None);
         assert_eq!(hub.has("claude"), ["ours 3.0.0 true"]);
@@ -981,10 +976,10 @@ fn moves_to_the_hub() {
         assert_eq!(row["installed"], true);
         assert_eq!(row["version"], "3.0.0");
         let left = match has_own {
-            true => json!([movable(&hub.ids[1], "1.0.0", "qa")]),
-            false => Value::Null,
+            true => vec![movable(&hub.market, "jira", json!("3.0.0"), &[])],
+            false => vec![],
         };
-        assert_eq!(row["move"]["agents"], left);
+        assert_eq!(moves(&hub.c, &hub.cookie, &hub.ids[1]), left);
         assert_eq!(hub.count("project_plugins"), 0);
         assert_eq!(hub.count("plugin_pending"), 0);
         assert!(hub.has_folder());
@@ -1041,7 +1036,7 @@ fn the_others_get_it_once_it_is_moved() {
     // Off where it was off, and on in the others.
     let hub = Three::new(&[("claude", false)]);
     let others = json!([hub.ids[1], hub.ids[2]]);
-    assert_eq!(hub.row()["move"]["others"], others);
+    assert_eq!(hub.to_move(0)["others"], others);
     // What is left of an earlier plugin of this name does not count.
     let sql = "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
                VALUES (?1, 'jira', 0, NULL, 1, 'old')";
@@ -1061,7 +1056,7 @@ fn the_others_get_it_once_it_is_moved() {
     // It was in the store before: only what was asked for.
     let hub = Three::new(&[("claude", true)]);
     hub.install();
-    assert_eq!(hub.row()["move"]["others"], json!([]));
+    assert_eq!(hub.to_move(0)["others"], json!([]));
     assert_eq!(hub.move_in(&[0]), None);
     assert_eq!(hub.has("claude"), ["ours 2.0.0 true"]);
     assert!(hub.has("codex").is_empty() && hub.has("agy").is_empty());
@@ -1234,7 +1229,7 @@ fn far(more: &[(&str, &str)]) -> (Three, Repo, NotedGit) {
     hub.repo.offer(&offered);
     let job = started(&refresh(&hub.c, &hub.cookie, &hub.market));
     assert_eq!(ended(&hub.c, &hub.cookie, &job), None);
-    assert_eq!(hub.row()["move"]["unchecked"], true);
+    assert_eq!(hub.to_move(0)["unchecked"], true);
     (hub, far, git.unwrap())
 }
 

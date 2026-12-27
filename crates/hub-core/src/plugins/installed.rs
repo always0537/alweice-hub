@@ -378,10 +378,7 @@ async fn keep_setting(inner: &Inner, agent: &str, plugin: &str, on: bool) -> Res
 async fn is_outside(inner: &Arc<Inner>, agent: &str, there: &Installed) -> bool {
     let asked = ask_agents(inner, Some(agent)).await;
     let asked = asked.ok().and_then(|mut asked| asked.pop());
-    asked.is_some_and(|asked| {
-        let state = state(&asked, &there.marker.plugin, true, true, Some(&there.mcp));
-        matches!(state, State::OutsideOn | State::OutsideOff)
-    })
+    asked.is_some_and(|asked| state(&asked, &there.marker.plugin, &there.mcp) == State::Outside)
 }
 
 /// Before an agent reads the store.

@@ -19,7 +19,7 @@ use common::plugins::{
     write,
 };
 use common::{Resp, TestCore, sign_in};
-use hub_agent::plugins::{Found, Marker};
+use hub_agent::plugins::Marker;
 use serde_json::{Value, json};
 
 const MCP: &str = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
@@ -690,11 +690,9 @@ fn one_agent_does_not_stop_the_rest() {
     assert_eq!(hub.in_store(), "4");
     assert_eq!(hub.copy("agy"), Some((true, true)));
     assert!(hub.pending().is_empty());
-    assert_eq!(hub.shown("old"), [Value::Null, Value::Null, Value::Null]);
-    hub.fake.mend("claude", "list");
-    hub.fake.mend("codex", "list");
-    let old = json!({ "version": "3.0.0" });
-    assert_eq!(hub.shown("old"), [Value::Null, old, Value::Null]);
+    assert_eq!(hub.copy("codex"), Some((false, true)));
+    let version = hub.fake.plugins("codex")[0].version.clone();
+    assert_eq!(version.as_deref(), Some("3.0.0"));
 }
 
 /// Where an update of an agent can be cut off: before and after its copy is installed, and once
@@ -1013,91 +1011,6 @@ fn a_removed_plugin_does_not_come_back() {
 }
 
 #[test]
-fn says_which_agents_are_old() {
-    let (c, cookie, fake, _) = core_with_agents(&["claude", "codex", "agy"]);
-    fake.turn_on_copies("codex");
-    fake.have_no_off("agy");
-    let versioned = r#"{"version":"1.13.0"}"#;
-    let names = [
-        "same", "raised", "bare", "equal", "unknown", "made-up", "none", "outside",
-    ];
-    for name in names {
-        let files = [
-            ("skills/a/SKILL.md", SKILL),
-            (".claude-plugin/plugin.json", versioned),
-        ];
-        put_in_store(&c, "01GONE", name, &files);
-    }
-    let packed = |name: &str| Marker::read(&store(&c).join("plugins").join(name)).unwrap();
-    let earlier = |name: &str| Marker {
-        packed_at: "2026-01-01T00:00:00Z".into(),
-        ..packed(name)
-    };
-    let put = |kind: &str, name: &str, packed: Option<Marker>, version: Option<&str>| {
-        let version = version.map(str::to_string);
-        let plugin = found(name, true, true);
-        fake.put(
-            kind,
-            Found {
-                packed,
-                version,
-                ..plugin
-            },
-        );
-    };
-    put("codex", "same", Some(packed("same")), Some("1.12.1"));
-    put("codex", "raised", Some(earlier("raised")), Some("1.12.1"));
-    put("codex", "bare", None, Some("1.12.1"));
-    put("codex", "equal", Some(earlier("equal")), Some("1.13.0"));
-    put("codex", "unknown", None, None);
-    put("codex", "made-up", None, Some("0.0.0-g2de0088"));
-    fake.put("codex", found("outside", false, true));
-    // It keeps no copy.
-    put("claude", "raised", None, Some("1.12.1"));
-
-    let old_in = |agent: usize, name: &str| {
-        let row = row(&list(&c, &cookie), name);
-        assert_eq!(row["agents"][agent]["pending"], Value::Null);
-        row["agents"][agent]["old"].clone()
-    };
-    let unknown = json!({ "version": null });
-    for (name, old) in [
-        ("same", Value::Null),
-        ("raised", json!({ "version": "1.12.1" })),
-        ("bare", json!({ "version": "1.12.1" })),
-        ("equal", unknown.clone()),
-        ("unknown", unknown.clone()),
-        ("made-up", unknown.clone()),
-        ("none", Value::Null),
-        ("outside", Value::Null),
-    ] {
-        assert_eq!(old_in(1, name), old, "{name}");
-        assert_eq!(old_in(0, name), Value::Null, "{name}");
-    }
-
-    // The folder of the projects: missing, and from an earlier packing.
-    assert_eq!(old_in(2, "raised"), Value::Null);
-    let folder = |name: &str| {
-        let folder = format!("projects/on/{name}/.agents/plugins/{name}");
-        let folder = plugins_dir(&c, &folder);
-        write(&folder, "plugin.json", "{}");
-        let marker = json!(earlier(name)).to_string();
-        write(&folder, ".alweice-hub.json", &marker);
-    };
-    folder("raised");
-    folder("outside");
-    fake.put("agy", found("outside", false, true));
-    assert_eq!(old_in(2, "raised"), unknown);
-    assert_eq!(old_in(2, "outside"), Value::Null);
-    assert_eq!(old_in(1, "same"), Value::Null);
-
-    fake.fail("codex", "list", "cannot read it");
-    assert_eq!(old_in(1, "raised"), Value::Null);
-    fs::remove_dir_all(c.bin()).unwrap();
-    assert_eq!(old_in(2, "raised"), Value::Null);
-}
-
-#[test]
 fn says_what_is_left() {
     let mut hub = Hub::new();
     let none = [Value::Null, Value::Null, Value::Null];
@@ -1106,10 +1019,10 @@ fn says_what_is_left() {
     hub.fake
         .fail_times("codex", "install_copy", "codex said no", 2);
     failures(&hub.update());
-    let left = json!({ "ownLeft": false, "error": "codex said no" });
+    let left = json!({ "error": "codex said no" });
     let left = [Value::Null, left, Value::Null];
     assert_eq!(hub.shown("pending"), left);
-    assert_eq!(hub.shown("old")[1], json!({ "version": "1.0.0" }));
+    assert_eq!(hub.copy("codex"), Some((false, true)));
 
     let held = hub.fake.hold("codex", "install_copy");
     let path = format!("jira/agents/{}/settle", hub.ids[1]);
@@ -1118,11 +1031,11 @@ fn says_what_is_left() {
     held.add_permits(9);
     assert_eq!(ended(&hub.c, &hub.cookie, &id), None);
     assert_eq!(hub.shown("pending"), none);
-    assert_eq!(hub.shown("old"), none);
+    assert_eq!(hub.copy("codex"), Some((true, true)));
 
     // Not tried yet; and the job of a start is about all of them.
     put_pending(&hub.c, &hub.ids[2], "JIRA", true);
-    let untried = json!({ "ownLeft": false, "error": null });
+    let untried = json!({ "error": null });
     assert_eq!(hub.shown("pending")[2], untried);
     let held = hub.fake.hold("agy", "set_on");
     hub.restart();
