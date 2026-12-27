@@ -1412,6 +1412,91 @@ fn nothing_else_changes_one_that_is_going() {
 }
 
 #[test]
+fn installing_it_again_keeps_it() {
+    let hub = Hub::with_one_left(|_| {});
+    let marker = Marker::read(&store(&hub.c).join("plugins/jira"));
+    let plugin = |name: &str| json!({ "name": name, "source": format!("./{name}") });
+    let files = [("jira/skills/a/SKILL.md", SKILL)];
+    let other = hub.add_market("other", json!([plugin("jira")]), &files);
+    let press = |market: &str| {
+        let body = json!({ "marketplace": market, "plugin": "jira" });
+        hub.post(INSTALLED, body)
+    };
+    assert_error(&press(&other), 409, "SAME_NAME");
+    assert_eq!(hub.marked(), ["jira: B: codex said no"]);
+
+    // A job is about to remove it, or waits to.
+    let held = hub.fake.hold("codex", "remove");
+    let again = hub.remove("jira");
+    wait_until("codex", || hub.fake.has_waited("codex", "remove"));
+    assert_error(&press(&hub.market), 409, "ALREADY_INSTALLED");
+    assert_error(&press(&other), 409, "SAME_NAME");
+    assert_eq!(hub.marked(), ["jira"]);
+    held.add_permits(9);
+    assert!(hub.ended(&again).is_some());
+    let held = hub.fake.hold("claude", "turn_on");
+    let body = json!({ "marketplace": hub.market, "plugin": "wiki" });
+    let before_it = hub.post(INSTALLED, body);
+    wait_until("claude", || hub.fake.has_waited("claude", "turn_on"));
+    let waiting = hub.remove("jira");
+    assert_error(&press(&hub.market), 409, "ALREADY_INSTALLED");
+    assert_eq!(hub.marked(), ["jira"]);
+    held.add_permits(9);
+    assert_eq!(hub.ended(&before_it), None);
+    assert!(hub.ended(&waiting).is_some());
+
+    // One is set to be off, one has no setting, and one will say no.
+    hub.fake.fail("agy", "install_copy", "agy said no");
+    hub.put_setting(CODEX, "jira", false);
+    let sql = "DELETE FROM plugin_settings WHERE agent_id = ?1";
+    hub.c.db().execute(sql, [&hub.ids[CLAUDE]]).unwrap();
+    // The marketplace does not offer it any more, and cannot be downloaded.
+    let left = json!({ "name": "qa", "plugins": [plugin("wiki")] });
+    hub.repo.offer(&left);
+    assert_eq!(hub.ended(&refresh(&hub.c, &hub.cookie, &hub.market)), None);
+    std::fs::rename(&hub.repo.dir, hub.repo.dir.with_file_name("away")).unwrap();
+    let before = hub.changes().len();
+    let job = press(&hub.market);
+    let id = started(&job);
+    assert!(hub.marked().is_empty());
+    let failed = hub.ended(&job).unwrap();
+    assert_eq!(failed["kind"], "settle");
+    assert_eq!(failed["failures"][0]["message"], "agy said no");
+    // Why it could not be removed is old.
+    let left = jobs(&hub.c, &hub.cookie);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0]["id"], id.as_str());
+    let set = hub.set();
+    let of_jira: Vec<&String> = set.iter().filter(|row| row.contains("jira")).collect();
+    assert_eq!(of_jira, ["A jira on", "B jira on", "C jira on"]);
+    assert_eq!(hub.has(CLAUDE), ["jira on", "wiki on"]);
+    assert_eq!(hub.has(CODEX), ["jira on", "wiki on"]);
+    assert_eq!(hub.why(AGY, "jira"), Some("agy said no".into()));
+    assert_eq!(Marker::read(&store(&hub.c).join("plugins/jira")), marker);
+    let changes = hub.changes().split_off(before);
+    assert!(!changes.iter().any(|c| c.contains("remove")), "{changes:?}");
+    hub.fake.mend("agy", "install_copy");
+    assert_eq!(hub.try_again(AGY, "jira"), None);
+    assert_error(&press(&hub.market), 404, "NOT_FOUND");
+}
+
+#[test]
+fn an_agent_that_cannot_use_it_stays_without_it() {
+    let hub = Hub::new();
+    let mcp = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
+    hub.repo.commit(&[("jira/.mcp.json", mcp)]);
+    assert_eq!(hub.ended(&refresh(&hub.c, &hub.cookie, &hub.market)), None);
+    hub.fake.cannot_use("claude", "odd");
+    assert_eq!(hub.install("jira"), None);
+    hub.fake.fail("codex", "remove", "codex said no");
+    assert!(hub.uninstall("jira").is_some());
+    assert_eq!(hub.install("jira"), None);
+    assert_eq!(hub.set(), ["B jira on", "C jira on"]);
+    assert!(hub.has(CLAUDE).is_empty());
+    assert_eq!(hub.has(AGY), ["jira on"]);
+}
+
+#[test]
 fn the_list_says_what_is_being_removed() {
     let hub = Hub::new();
     assert_eq!(hub.install("jira"), None);

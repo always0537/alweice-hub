@@ -35,12 +35,17 @@ use crate::ids::new_hex_id;
 
 impl Plugins {
     /// Starts installing `plugin` of the marketplace with the id `marketplace`; the id of the
-    /// job. Poll this on a Tokio worker: it runs the agents' CLIs.
+    /// job. One that is being removed is kept instead. Poll this on a Tokio worker: it runs the
+    /// agents' CLIs.
     pub(crate) async fn install(
         &self,
         marketplace: String,
         plugin: String,
     ) -> Result<String, Refused> {
+        // First: its marketplace may not offer it any more.
+        if let Some(job) = self.keep(&marketplace, &plugin).await? {
+            return Ok(job);
+        }
         let shelf = self.0.read_shelf().await;
         let inner = self.0.clone();
         let found = tokio::task::spawn_blocking(move || {

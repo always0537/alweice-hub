@@ -515,7 +515,7 @@ impl Held {
 
     /// Drops what failed before `task`, which is about the same or about the same plugin. A switch
     /// is about one agent: why others failed stays, as they can be pressed one right after another.
-    fn forget_failures(&mut self, task: &Task) {
+    pub fn forget_failures(&mut self, task: &Task) {
         if let Task::Switch { agent, .. } = task {
             self.jobs
                 .retain_mut(|job| !job.task.has_plugin_of(task) || !job.forget_failure_in(agent));

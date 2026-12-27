@@ -3,15 +3,17 @@
 //! that removes it.
 //!
 //! A mark outlives the core: the next start goes on with it, once. After a failure nobody else
-//! tries again unasked.
+//! tries again unasked. Installing the plugin again takes the mark back.
 
 use hub_agent::quota::mask;
+use hub_agent::{adapters, registry};
 use rusqlite::{Connection, params};
 
 use super::list::in_store;
 use super::package;
 use super::pending;
 use super::service::{Failure, Inner, Plugins, Refused, Task};
+use super::settings;
 
 pub(super) struct Removal {
     pub plugin: String,
@@ -71,6 +73,75 @@ pub(super) async fn keep_error(inner: &Inner, plugin: &str, why: &Failure) {
     if let Err(e) = kept.await {
         inner.internal(e);
     }
+}
+
+impl Plugins {
+    /// Keeps `plugin` of the marketplace with the id `marketplace`, which was to be removed: it is
+    /// to be on in every agent that can use it, as after an install, and the store has it still.
+    /// The id of the job that brings the agents to that; `None` when the plugin is not marked, or a
+    /// job is about to remove it.
+    pub(super) async fn keep(
+        &self,
+        marketplace: &str,
+        plugin: &str,
+    ) -> Result<Option<String>, Refused> {
+        let shelf = self.0.read_shelf().await;
+        let inner = self.0.clone();
+        let install = Task::Install {
+            marketplace: marketplace.to_string(),
+            plugin: plugin.to_string(),
+            is_far: false,
+        };
+        let (marketplace, plugin) = (marketplace.to_string(), plugin.to_string());
+        let kept = tokio::task::spawn_blocking(move || {
+            // Until it is written: the plugin cannot leave the store meanwhile.
+            let _shelf = shelf;
+            keep_marked(&inner, &marketplace, &plugin)
+        });
+        let kept = kept.await.map_err(|e| Refused::Internal(e.to_string()))?;
+        if !kept.map_err(Refused::Internal)? {
+            return Ok(None);
+        }
+        // As any install does: why it could not be removed is old now.
+        self.0.lock().forget_failures(&install);
+        self.0.publish(true);
+        self.enqueue(Task::Fill(Vec::new())).map(Some)
+    }
+}
+
+/// Whether it was marked, and is not any more. Blocks, with the shelf held.
+fn keep_marked(inner: &Inner, marketplace: &str, plugin: &str) -> Result<bool, String> {
+    let installed = package::installed(&inner.store());
+    let there = in_store(&installed, plugin);
+    let Some(there) = there.filter(|there| there.marker.marketplace == marketplace) else {
+        return Ok(false);
+    };
+    let name = &there.marker.plugin;
+    let tasks = inner.lock().unfinished_tasks();
+    if tasks.iter().any(|task| task.removes(name)) {
+        return Ok(false);
+    }
+    let db = &inner.settings.db;
+    let records = db.call_blocking(|c| Ok(registry::records(c)))?;
+    let records = records.map_err(|e| e.to_string())?;
+    // Whether or not its CLI is there now.
+    let users = records.iter().filter(|record| {
+        let kind = adapters::find(&record.kind);
+        kind.is_some_and(|kind| inner.driver(kind).get().usable(&there.mcp))
+    });
+    let users: Vec<&str> = users.map(|record| record.id.as_str()).collect();
+    db.call_blocking(|c| {
+        let tx = c.transaction()?;
+        if !is_marked(&tx, name)? {
+            return Ok(false);
+        }
+        forget(&tx, name)?;
+        for agent in users {
+            settings::set(&tx, agent, name, true)?;
+        }
+        tx.commit()?;
+        Ok(true)
+    })
 }
 
 /// Before `plugin` is changed by a request, or by a job that does not remove it.
