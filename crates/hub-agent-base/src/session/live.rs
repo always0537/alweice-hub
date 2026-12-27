@@ -38,7 +38,7 @@ pub struct PluginSwitches {
 impl PluginSwitches {
     /// Each plugin's id in an agent that tells plugins apart by marketplace, and whether it is
     /// on.
-    pub(crate) fn by_id(&self) -> impl Iterator<Item = (String, bool)> {
+    pub fn by_id(&self) -> impl Iterator<Item = (String, bool)> {
         self.switches
             .iter()
             .map(|(name, on)| (format!("{name}@{}", self.market), *on))

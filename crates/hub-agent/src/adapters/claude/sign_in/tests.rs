@@ -3,12 +3,12 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
+use hub_agent_base::adapters::sign_in::testing::{Fake, check_dropping, check_folders, is_alive};
+use hub_agent_base::sign_in::{SignInError, SignInStep};
 use hub_platform::testing::{CliScript, read_recording};
 
 use super::command;
 use crate::adapters::claude::Claude;
-use crate::adapters::sign_in::testing::{Fake, check_dropping, check_folders, is_alive};
-use crate::sign_in::{SignInError, SignInStep};
 
 const URL: &str = "https://claude.ai/oauth/authorize?code=true&client_id=x&state=y";
 

@@ -9,10 +9,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::quota::BoxFuture;
-use crate::session::{AgentCtx, SessionDriver};
-use crate::sign_in::{SignInError, SignInIo};
-use crate::{
+use hub_agent_base::quota::BoxFuture;
+use hub_agent_base::session::{AgentCtx, SessionDriver};
+use hub_agent_base::sign_in::{SignInError, SignInIo};
+use hub_agent_base::{
     AgentEnv, AgentKind, PromptFile, Status, cli_not_found_hint, dir_missing_hint,
     not_signed_in_hint,
 };
@@ -105,7 +105,7 @@ impl AgentKind for Codex {
     }
 
     fn signed_in(&self, env: &AgentEnv, dir: Option<&Path>) -> bool {
-        let folder = crate::dir_path(self, &env.home, dir);
+        let folder = hub_agent_base::dir_path(self, &env.home, dir);
         folder.join(AUTH_FILE).exists() || keyring_store(&folder)
     }
 
@@ -122,11 +122,11 @@ impl AgentKind for Codex {
         &sessions::CODEX_SESSIONS
     }
 
-    fn plugins(&self) -> &dyn crate::plugins::PluginDriver {
+    fn plugins(&self) -> &dyn hub_agent_base::plugins::PluginDriver {
         &plugins::CODEX_PLUGINS
     }
 
-    fn quota(&self) -> Option<&dyn crate::quota::QuotaReader> {
+    fn quota(&self) -> Option<&dyn hub_agent_base::quota::QuotaReader> {
         Some(&quota::CODEX_QUOTA)
     }
 

@@ -12,11 +12,13 @@
 use std::path::Path;
 use std::time::Duration;
 
+use hub_agent_base::quota::{
+    BoxFuture, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow, mask,
+};
+use hub_agent_base::{AgentEnv, AgentKind, cli_not_found_hint};
 use serde_json::{Map, Value};
 
 use super::{Agy, token_files};
-use crate::quota::{BoxFuture, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow, mask};
-use crate::{AgentEnv, AgentKind, cli_not_found_hint};
 
 #[cfg(test)]
 mod tests;
@@ -363,7 +365,7 @@ fn to_window(bucket: &Map<String, Value>) -> Option<(&str, QuotaWindow)> {
     let resets_at = bucket
         .get("reset_time")
         .and_then(Value::as_str)
-        .and_then(crate::adapters::rfc3339::parse)
+        .and_then(hub_agent_base::adapters::rfc3339::parse)
         .filter(|&at| at >= EARLIEST_RESET);
     Some((
         id,

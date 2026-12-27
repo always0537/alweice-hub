@@ -1,10 +1,10 @@
 //! Signing in to Antigravity CLI, against a fake `agy` that prints what 1.6.3 does.
 
+use hub_agent_base::adapters::sign_in::testing::{Fake, check_dropping, check_folders};
+use hub_agent_base::sign_in::{SignInError, SignInStep};
 use hub_platform::testing::{CliScript, read_recording};
 
 use crate::adapters::agy::Agy;
-use crate::adapters::sign_in::testing::{Fake, check_dropping, check_folders};
-use crate::sign_in::{SignInError, SignInStep};
 
 const URL: &str = "https://accounts.google.com/o/oauth2/auth?client_id=x&state=y";
 

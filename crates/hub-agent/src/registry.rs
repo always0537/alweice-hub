@@ -11,15 +11,16 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use hub_agent_base::{
+    AgentEnv, AgentError, AgentKind, Status, clean_name, cli_not_found_hint, dir_key, dir_path,
+    name_key, resolve_dir, status_but_sign_in, status_with_cli,
+};
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 use serde::Serialize;
 
-use crate::{
-    AgentEnv, AgentError, AgentKind, Status, adapters, clean_name, cli_not_found_hint, dir_key,
-    dir_path, name_key, resolve_dir, status_but_sign_in, status_with_cli,
-};
+use crate::adapters;
 
 /// An agent as the API shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

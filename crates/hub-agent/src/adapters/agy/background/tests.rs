@@ -1,9 +1,9 @@
 //! The rules for agy's open tool calls, on made-up updates.
 
+use hub_agent_base::session::{BackgroundItem, BackgroundKind};
 use serde_json::{Value, json};
 
 use super::OpenCalls;
-use crate::session::{BackgroundItem, BackgroundKind};
 
 /// A `tool_call` with `id`, `name`, `status` and `raw` as its `rawInput`.
 fn call(id: &str, name: &str, status: &str, raw: Value) -> Value {

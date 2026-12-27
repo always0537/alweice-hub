@@ -20,9 +20,8 @@
 
 use std::collections::HashMap;
 
+use hub_agent_base::session::{BackgroundItem, BackgroundKind, valid_session_id};
 use serde_json::Value;
-
-use crate::session::{BackgroundItem, BackgroundKind, valid_session_id};
 
 #[cfg(test)]
 mod tests;

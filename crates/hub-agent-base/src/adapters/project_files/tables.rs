@@ -28,7 +28,7 @@ fn plugins<'a>(file: &'a Parsed<'_>) -> Option<&'a dyn TableLike> {
 }
 
 /// Leaves, of the plugins whose id ends in `ending`, those in `wanted`, on or off as it says.
-pub(crate) fn set_tables(
+pub fn set_tables(
     text: Option<&str>,
     ending: &str,
     wanted: &BTreeMap<String, bool>,

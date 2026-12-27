@@ -4,13 +4,13 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use hub_agent_base::adapters::plugins::testing::{
+    DEMO, MARKET, ProjectRig, Rig, assert_same_folder, check_limits, runs,
+};
 use hub_platform::testing::{Change, StateRule};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::adapters::plugins::testing::{
-    DEMO, MARKET, ProjectRig, Rig, assert_same_folder, check_limits, fixture, runs,
-};
 
 const LIST: &str = "plugin list --json";
 const ADD_STORE: &str = "plugin marketplace add <store> --json";
@@ -18,6 +18,11 @@ const INSTALL: &str = "plugin install demo@alweice-hub-a1b2c3 --scope user --jso
 const ENABLE: &str = "plugin enable demo@alweice-hub-a1b2c3 --scope user --json";
 const DISABLE: &str = "plugin disable demo@alweice-hub-a1b2c3 --scope user --json";
 const UNINSTALL: &str = "plugin uninstall demo@alweice-hub-a1b2c3 --scope user --json";
+
+fn fixture(name: &str) -> String {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    hub_agent_base::adapters::plugins::testing::fixture(&folder, name)
+}
 
 fn sample(name: &str) -> String {
     fixture(&format!("claude/plugins/{name}.json"))
@@ -892,7 +897,7 @@ fn lists(all: &[Value]) -> StateRule {
 /// `name files enabled` of each of the project's plugins.
 async fn copies(project: &ProjectRig) -> Vec<String> {
     let copies = project.list().await.unwrap().into_iter();
-    let text = |copy: crate::plugins::ProjectCopy| {
+    let text = |copy: hub_agent_base::plugins::ProjectCopy| {
         let files = copy.files.join(" ");
         format!("{} {files} {}", copy.found.name, copy.found.enabled)
     };
@@ -938,7 +943,7 @@ async fn lists_what_a_project_has() {
         packed: None,
         error: None,
     };
-    let copy = |found: Found, files: &[&str]| crate::plugins::ProjectCopy {
+    let copy = |found: Found, files: &[&str]| hub_agent_base::plugins::ProjectCopy {
         found,
         files: files.iter().map(|file| file.to_string()).collect(),
     };
@@ -985,7 +990,7 @@ async fn lists_what_a_project_has() {
     std::fs::rename(root.join(".claude"), &away).unwrap();
     std::fs::write(away.join("settings.json"), on).unwrap();
     assert_eq!(copies(&project).await, [format!("a {SETTINGS} false")]);
-    crate::adapters::testing::link(&away, &root.join(".claude"));
+    hub_agent_base::adapters::testing::link(&away, &root.join(".claude"));
     assert_eq!(copies(&project).await, [format!("a {SETTINGS} false")]);
 }
 

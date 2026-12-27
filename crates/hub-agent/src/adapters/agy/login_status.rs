@@ -10,9 +10,10 @@ use std::process::Command;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use hub_agent_base::AgentEnv;
+use hub_agent_base::account::clean_email;
+
 use super::{Agy, token_files};
-use crate::AgentEnv;
-use crate::account::clean_email;
 
 #[cfg(test)]
 mod tests;

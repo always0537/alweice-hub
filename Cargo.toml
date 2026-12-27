@@ -4,6 +4,7 @@ members = [
     "crates/hub-core",
     "crates/hub-platform",
     "crates/hub-agent",
+    "crates/hub-agent-base",
     "crates/hub-client",
     "crates/hub-http",
     "crates/hub-mask",
@@ -19,6 +20,7 @@ license = "MIT"
 
 [workspace.dependencies]
 hub-agent = { path = "crates/hub-agent" }
+hub-agent-base = { path = "crates/hub-agent-base" }
 hub-client = { path = "crates/hub-client" }
 hub-core = { path = "crates/hub-core" }
 hub-http = { path = "crates/hub-http" }

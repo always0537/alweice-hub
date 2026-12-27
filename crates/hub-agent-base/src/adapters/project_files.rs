@@ -17,9 +17,9 @@ mod tables;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use json::{change_names, member_flag, names, set_members};
-pub(crate) use single::SingleFile;
-pub(crate) use tables::set_tables;
+pub use json::{change_names, member_flag, names, set_members};
+pub use single::SingleFile;
+pub use tables::set_tables;
 
 /// The most read of a file.
 const MAX_FILE: u64 = 1024 * 1024;
@@ -40,7 +40,7 @@ const FAR_COPIES: &str = "old-project-files";
 
 /// What is to become of a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Edited {
+pub enum Edited {
     Same,
     To(String),
     /// Nothing is left in it.
@@ -49,7 +49,7 @@ pub(crate) enum Edited {
 
 /// What became of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Changed {
+pub enum Changed {
     Same,
     /// It has new content; `true` when it was not there before.
     Written(bool),
@@ -57,7 +57,7 @@ pub(crate) enum Changed {
 }
 
 /// The folder of a project. Nothing else knows the whole path of what is in it.
-pub(crate) struct Project<'a> {
+pub struct Project<'a> {
     root: &'a Path,
     /// Outside the project, for a copy of a file whose own folder takes none.
     work: &'a Path,

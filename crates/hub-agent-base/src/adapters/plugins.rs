@@ -22,8 +22,8 @@ use crate::quota::BoxFuture;
 use crate::session::AgentCtx;
 use crate::{AgentKind, cli_not_found_hint};
 
-#[cfg(test)]
-pub(super) mod testing;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;
 
@@ -37,13 +37,13 @@ const KEEP_BYTES: usize = 4 * 1024 * 1024;
 
 /// The agent account and the Hub a call is about.
 #[derive(Clone, Copy)]
-pub(super) struct At<'a> {
+pub struct At<'a> {
     pub ctx: AgentCtx<'a>,
     pub hub: Hub<'a>,
 }
 
 /// How a step that changes something went.
-pub(super) struct Ran {
+pub struct Ran {
     /// The command, for a message.
     pub command: String,
     pub ok: bool,
@@ -75,7 +75,7 @@ impl Ran {
 
 /// How one kind's CLI does each step. A step that ran is `Ok`, whatever came of it.
 #[async_trait::async_trait]
-pub(super) trait PluginCli: Send + Sync {
+pub trait PluginCli: Send + Sync {
     fn kind(&self) -> &'static dyn AgentKind;
     /// See [`PluginDriver::keeps_copy`].
     fn keeps_copy(&self) -> bool {
@@ -198,7 +198,7 @@ pub(super) trait PluginCli: Send + Sync {
 
 /// Runs `<cli> <verb> <rest>` in the folder `dir` and returns the command (without `rest`) and how
 /// it ended. `dir` is the Hub's work folder, but for a change of one project.
-pub(super) async fn run_cli(
+pub async fn run_cli(
     cli: &dyn PluginCli,
     at: At<'_>,
     dir: &Path,
@@ -226,13 +226,13 @@ pub(super) async fn run_cli(
     Ok((command, run))
 }
 
-pub(super) fn make_work_folder(hub: Hub<'_>) -> Result<(), PluginError> {
+pub fn make_work_folder(hub: Hub<'_>) -> Result<(), PluginError> {
     std::fs::create_dir_all(hub.work)
         .map_err(|e| PluginError::new(&format!("couldn't make {}: {e}", hub.work.display())))
 }
 
 /// The JSON a listing command printed: all of stdout is one value, over many lines.
-pub(super) fn listed<T: serde::de::DeserializeOwned>(
+pub fn listed<T: serde::de::DeserializeOwned>(
     command: &str,
     run: &Finished,
 ) -> Result<T, PluginError> {
@@ -253,7 +253,7 @@ pub(super) fn listed<T: serde::de::DeserializeOwned>(
 }
 
 /// `<name>@<marketplace>` in two; the name may hold an `@` itself.
-pub(super) fn split_id(id: &str) -> (String, Option<String>) {
+pub fn split_id(id: &str) -> (String, Option<String>) {
     match id.rsplit_once('@') {
         Some((name, marketplace)) => (name.to_string(), Some(marketplace.to_string())),
         None => (id.to_string(), None),
@@ -261,7 +261,7 @@ pub(super) fn split_id(id: &str) -> (String, Option<String>) {
 }
 
 /// Runs `work`, which reads or copies files, off the async threads.
-pub(super) async fn reading<T: Send + 'static>(
+pub async fn reading<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, PluginError> + Send + 'static,
 ) -> Result<T, PluginError> {
     tokio::task::spawn_blocking(work)
@@ -273,12 +273,12 @@ pub(super) async fn reading<T: Send + 'static>(
 const HUB_MARKET: &str = "alweice-hub-";
 
 /// Whether `marketplace` is that of a Hub other than the one whose is `market`.
-pub(super) fn is_other_hubs(marketplace: Option<&str>, market: &str) -> bool {
+pub fn is_other_hubs(marketplace: Option<&str>, market: &str) -> bool {
     marketplace.is_some_and(|m| m != market && m.starts_with(HUB_MARKET))
 }
 
 /// The id the Hub's plugin `name` has in an agent that tells plugins apart by marketplace.
-pub(super) fn plugin_id(at: At<'_>, name: &str) -> String {
+pub fn plugin_id(at: At<'_>, name: &str) -> String {
     format!("{name}@{}", at.hub.market)
 }
 
@@ -290,7 +290,7 @@ const RUNNERS: [&str; 4] = ["npx", "uvx", "bunx", "docker"];
 /// them, or one of [`RUNNERS`]. Neither may hold a `${`, which only Claude Code fills in, apart
 /// from `filled_in`, which the agent does too. What has not been seen to work counts as not
 /// working.
-pub(super) fn known_to_load(server: &Value, filled_in: Option<&str>) -> bool {
+pub fn known_to_load(server: &Value, filled_in: Option<&str>) -> bool {
     let has = |key: &str| server.get(key).is_some();
     let kind = match server.get("type") {
         Some(kind) => kind.as_str(),
@@ -577,7 +577,7 @@ async fn within<T>(
 }
 
 /// The [`PluginDriver`] of a kind whose CLI is `C`.
-pub(super) struct Driver<C>(pub C);
+pub struct Driver<C>(pub C);
 
 impl<C: PluginCli> PluginDriver for Driver<C> {
     fn usable(&self, mcp: &BTreeMap<String, Value>) -> bool {

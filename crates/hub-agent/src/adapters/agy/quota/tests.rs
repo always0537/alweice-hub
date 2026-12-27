@@ -4,13 +4,13 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use hub_agent_base::quota::{Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow};
+use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, Recording, read_recording, write_recording_cli};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::{AGY_QUOTA, judge_run, parse_usage, run_probe};
-use crate::quota::{Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow};
-use crate::{AgentEnv, AgentKind};
 
 /// What agy 1.5.27 printed for `agy -p /usage --output-format json` (one line).
 fn fixture() -> String {

@@ -4,15 +4,17 @@
 use std::path::Path;
 use std::time::Duration;
 
+use hub_agent_base::adapters::sign_in::testing::{
+    Fake, Running, check_dropping, check_folders, is_alive,
+};
+use hub_agent_base::adapters::testing::assert_gone;
+use hub_agent_base::session::AgentCtx;
+use hub_agent_base::sign_in::{SignInError, SignInStep};
 use hub_platform::testing::{CliScript, read_recording};
 use serde_json::{Value, json};
 
 use super::sign_in_within;
 use crate::adapters::codex::Codex;
-use crate::adapters::sign_in::testing::{Fake, Running, check_dropping, check_folders, is_alive};
-use crate::adapters::testing::assert_gone;
-use crate::session::AgentCtx;
-use crate::sign_in::{SignInError, SignInStep};
 
 /// The `result` of Codex 0.149.1's `initialize` response.
 const INIT: &str = include_str!(concat!(

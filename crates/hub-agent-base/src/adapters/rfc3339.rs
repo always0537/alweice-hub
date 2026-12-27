@@ -3,7 +3,7 @@
 /// Unix seconds of an RFC 3339 time such as `2026-12-08T11:04:05.123+08:00`: date, `T` (or `t`
 /// or a space), time with optional fractional seconds (dropped), then `Z`, `z` or `±HH:MM`.
 /// `None` when it is not one.
-pub(crate) fn parse(s: &str) -> Option<i64> {
+pub fn parse(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[13] != b':' || b[16] != b':' {
         return None;

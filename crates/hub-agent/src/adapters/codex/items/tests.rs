@@ -3,13 +3,13 @@
 
 use std::path::Path;
 
-use serde_json::{Value, json};
-
-use super::{todos, tool_call, tool_result};
-use crate::session::{
+use hub_agent_base::session::{
     MAX_OUTPUT_BYTES, PictureCall, PictureShown, SessionEvent, TodoEntry, TodoOp, TodoStatus,
     ToolDiff, ToolKind, ToolTodos, input_json,
 };
+use serde_json::{Value, json};
+
+use super::{todos, tool_call, tool_result};
 
 /// The working folder the fixtures' paths are under.
 fn cwd() -> &'static Path {

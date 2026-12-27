@@ -3,14 +3,14 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use hub_agent_base::session::AgentCtx;
+use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::email_of;
 use crate::adapters::codex::Codex;
-use crate::session::AgentCtx;
-use crate::{AgentEnv, AgentKind};
 
 /// The `result` of Codex 0.149.1's `initialize` response.
 const INIT: &str = include_str!(concat!(

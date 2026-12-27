@@ -1,20 +1,25 @@
 //! agy's plugins against a fake `agy` that copies them into its home folder, its output taken
 //! from agy 1.6.4.
 
+use hub_agent_base::adapters::plugins::testing::{
+    HUB_ID, MARKET, ProjectRig, Rig, assert_same_folder, check_limits, runs,
+};
+use hub_agent_base::adapters::testing::{link, tree};
+use hub_agent_base::plugins::MARKER_FILE;
 use hub_platform::testing::{Change, StateRule};
 use serde_json::json;
 
 use super::*;
-use crate::adapters::plugins::testing::{
-    HUB_ID, MARKET, ProjectRig, Rig, assert_same_folder, check_limits, fixture, runs,
-};
-use crate::adapters::testing::{link, tree};
-use crate::plugins::MARKER_FILE;
 
 const LIST: &str = "plugin list --json";
 const INSTALL: &str = "plugin install <store>/plugins/demo";
 const ENABLE: &str = "plugin enable demo";
 const UNINSTALL: &str = "plugin uninstall demo";
+
+fn fixture(name: &str) -> String {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    hub_agent_base::adapters::plugins::testing::fixture(&folder, name)
+}
 
 fn sample(name: &str) -> String {
     fixture(&format!("agy/plugins/{name}"))

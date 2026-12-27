@@ -5,19 +5,21 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use hub_agent_base::adapters::jsonrpc::{
+    METHOD_NOT_FOUND, MessageOrExit, RpcClient, RpcError, RpcMessage,
+};
+use hub_agent_base::adapters::relative::relative_to;
+use hub_agent_base::agent_mcp::SERVER_NAME;
+use hub_agent_base::session::{
+    AgentCtx, AgentMcpSpec, Answer, BackgroundItem, BackgroundKind, Choice, DriverError,
+    HubCommand, LiveSession, PluginSwitches, Prompt, Reply, Request, RequestOutcome, SessionEvent,
+    StartSpec, ToolKind, Trigger, TurnEnd, valid_session_id,
+};
 use serde_json::{Value, json};
 
 use super::background::Tracker;
 use super::server::{call, handshake, spawn};
 use super::{history, items, limits, requests};
-use crate::adapters::jsonrpc::{METHOD_NOT_FOUND, MessageOrExit, RpcClient, RpcError, RpcMessage};
-use crate::adapters::relative::relative_to;
-use crate::agent_mcp::SERVER_NAME;
-use crate::session::{
-    AgentCtx, AgentMcpSpec, Answer, BackgroundItem, BackgroundKind, Choice, DriverError,
-    HubCommand, LiveSession, PluginSwitches, Prompt, Reply, Request, RequestOutcome, SessionEvent,
-    StartSpec, ToolKind, Trigger, TurnEnd, valid_session_id,
-};
 
 #[cfg(test)]
 mod tests;
@@ -1324,7 +1326,7 @@ fn modes() -> Vec<Choice> {
 }
 
 /// Starts `codex app-server` in `spec.cwd` for a new conversation or to go on with
-/// `spec.resume`: see [`crate::session::SessionDriver::start`]. Keeps no timer: the caller
+/// `spec.resume`: see [`hub_agent_base::session::SessionDriver::start`]. Keeps no timer: the caller
 /// bounds the wait.
 pub(super) async fn start(
     ctx: AgentCtx<'_>,

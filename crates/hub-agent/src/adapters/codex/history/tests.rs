@@ -3,6 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
+use hub_agent_base::adapters::testing::{
+    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, picture_line, user_items,
+};
+use hub_agent_base::session::{AgentCtx, DriverError, Item, ToolDiff, ToolKind};
+use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -10,9 +15,6 @@ use tempfile::TempDir;
 use super::{content, page, read};
 use crate::adapters::codex::Codex;
 use crate::adapters::codex::server::ShortLived;
-use crate::adapters::testing::{AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, picture_line, user_items};
-use crate::session::{AgentCtx, DriverError, Item, ToolDiff, ToolKind};
-use crate::{AgentEnv, AgentKind};
 
 const ID: &str = "01a27250-adad-7470-b315-78e2f547426a";
 

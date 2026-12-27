@@ -4,9 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use hub_agent_base::adapters::testing::{tree, write_project_settings};
 use hub_platform::testing::{write_failing_cli, write_fake_cli};
 
-use super::testing::{tree, write_project_settings};
 use super::{ALL, find};
 use crate::plugins::{PluginDriver, UNSUPPORTED};
 use crate::session::AgentCtx;

@@ -7,6 +7,16 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use hub_agent_base::adapters::jsonrpc::{
+    METHOD_NOT_FOUND, MessageOrExit, RpcClient, RpcError, RpcMessage,
+};
+use hub_agent_base::agent_mcp::SERVER_NAME;
+use hub_agent_base::session::{
+    AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, HubCommand, ListReply, LiveSession,
+    Prompt, Reply, Request, RequestKind, RequestOption, RequestOutcome, SessionEvent, StartSpec,
+    Trigger, TurnEnd, command, title_as_written, valid_session_id,
+};
+use hub_agent_base::{AgentEnv, AgentKind};
 use serde_json::{Value, json};
 
 use super::Agy;
@@ -17,14 +27,6 @@ use super::sessions::{
     Replay, Updates, check_initialized, entries_of, in_folder, initialize_params, spawn_acp,
     text_of,
 };
-use crate::adapters::jsonrpc::{METHOD_NOT_FOUND, MessageOrExit, RpcClient, RpcError, RpcMessage};
-use crate::agent_mcp::SERVER_NAME;
-use crate::session::{
-    AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, HubCommand, ListReply, LiveSession,
-    Prompt, Reply, Request, RequestKind, RequestOption, RequestOutcome, SessionEvent, StartSpec,
-    Trigger, TurnEnd, command, title_as_written, valid_session_id,
-};
-use crate::{AgentEnv, AgentKind};
 
 #[cfg(test)]
 mod tests;
@@ -735,7 +737,7 @@ fn now_ms() -> i64 {
 const AUTO_MODE: &str = "auto";
 
 /// Starts `agy acp` in `spec.cwd` for a new session or to go on with `spec.resume`: see
-/// [`crate::session::SessionDriver::start`]. Keeps no timer: the caller bounds the wait.
+/// [`hub_agent_base::session::SessionDriver::start`]. Keeps no timer: the caller bounds the wait.
 pub(super) async fn start(
     env: &AgentEnv,
     spec: StartSpec,
@@ -913,7 +915,7 @@ async fn load_session(
     cwd: &Path,
     mount: Option<&Mount<'_>>,
     folders: &[PathBuf],
-) -> Result<(Value, Vec<crate::session::Item>), DriverError> {
+) -> Result<(Value, Vec<hub_agent_base::session::Item>), DriverError> {
     let mut replay = Replay::new(cwd);
     let mut params = json!({"sessionId": id, "cwd": cwd.to_string_lossy(), "mcpServers": []});
     if let Some(mount) = mount {

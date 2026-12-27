@@ -14,7 +14,7 @@ fn same_segment(a: &str, b: &str) -> bool {
 
 /// `path` relative to the folder `cwd`, joined with `/`, when it is inside it; `None`
 /// otherwise (and for `cwd` itself).
-pub(crate) fn relative_to(path: &str, cwd: &str) -> Option<String> {
+pub fn relative_to(path: &str, cwd: &str) -> Option<String> {
     let mut rest = segments(path);
     let mut base = segments(cwd).peekable();
     base.peek()?;

@@ -3,6 +3,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use hub_agent_base::AgentEnv;
+use hub_agent_base::adapters::testing::{
+    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, mail_prompt, picture_id, picture_line, user_items,
+};
+use hub_agent_base::session::{
+    AgentCtx, DriverError, ExistingSession, Item, MAX_INPUT_BYTES, MAX_NEW_TEXT_BYTES,
+    MAX_OUTPUT_BYTES, PictureCall, PictureShown, Renamed, SessionDriver, SessionEvent, TodoEntry,
+    TodoOp, TodoStatus, ToolDiff, ToolKind, ToolPicture, ToolTodos, Trigger, fold, input_json,
+};
 use serde_json::json;
 
 use super::paths::{
@@ -12,15 +21,6 @@ use super::title::{LITE_READ_BUF_SIZE, head_and_tail, title_of};
 use super::tool_details::{tool_call_event, tool_result_event};
 use super::tool_title::tool_title;
 use super::transcript::transcript_items;
-use crate::AgentEnv;
-use crate::adapters::testing::{
-    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, mail_prompt, picture_id, picture_line, user_items,
-};
-use crate::session::{
-    AgentCtx, DriverError, ExistingSession, Item, MAX_INPUT_BYTES, MAX_NEW_TEXT_BYTES,
-    MAX_OUTPUT_BYTES, PictureCall, PictureShown, Renamed, SessionDriver, SessionEvent, TodoEntry,
-    TodoOp, TodoStatus, ToolDiff, ToolKind, ToolPicture, ToolTodos, Trigger, fold, input_json,
-};
 
 const ID: &str = "0b5c1e1a-2f3d-4c5b-9a8e-7f6d5c4b3a21";
 

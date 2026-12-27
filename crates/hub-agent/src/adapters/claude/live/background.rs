@@ -20,9 +20,8 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use hub_agent_base::session::{BackgroundItem, BackgroundKind};
 use serde_json::Value;
-
-use crate::session::{BackgroundItem, BackgroundKind};
 
 #[cfg(test)]
 mod tests;

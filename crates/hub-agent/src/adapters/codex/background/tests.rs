@@ -3,10 +3,10 @@
 
 use std::path::Path;
 
+use hub_agent_base::session::{BackgroundItem, BackgroundKind};
 use serde_json::{Value, json};
 
 use super::Tracker;
-use crate::session::{BackgroundItem, BackgroundKind};
 
 fn fixture(name: &str) -> Vec<Value> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

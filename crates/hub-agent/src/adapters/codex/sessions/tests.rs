@@ -3,6 +3,11 @@
 
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
+use hub_agent_base::adapters::testing::mail_prompt;
+use hub_agent_base::session::{
+    AgentCtx, DriverError, ExistingSession, SessionDriver, StartSpec, Transcript,
+};
+use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -10,11 +15,6 @@ use tempfile::TempDir;
 use super::CODEX_SESSIONS;
 use crate::adapters::codex::Codex;
 use crate::adapters::codex::tests::saved_conversation;
-use crate::adapters::testing::mail_prompt;
-use crate::session::{
-    AgentCtx, DriverError, ExistingSession, SessionDriver, StartSpec, Transcript,
-};
-use crate::{AgentEnv, AgentKind};
 
 const ID: &str = "01a27250-adad-7470-b315-78e2f547426a";
 
@@ -439,7 +439,7 @@ async fn sessions_driver_is_codex_sessions() {
 
 #[test]
 fn a_title_never_shows_the_line_of_a_picture() {
-    let line = crate::adapters::testing::picture_line("01");
+    let line = hub_agent_base::adapters::testing::picture_line("01");
     let title =
         |name: Value, preview: String| super::title_of(&json!({"name": name, "preview": preview}));
     let made = |title: &str| Some((title.to_string(), false));

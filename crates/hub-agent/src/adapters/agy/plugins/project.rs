@@ -7,14 +7,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use serde_json::Value;
-
-use super::{CONVERTED, copy_all, is_someone_elses};
-use crate::adapters::project_files::{Changed, Project, change_names, names};
-use crate::plugins::{
+use hub_agent_base::adapters::project_files::{Changed, Project, change_names, names};
+use hub_agent_base::plugins::{
     Found, MARKER_FILE, Marker, NotWritten, Plan, PluginError, ProjectAt, ProjectCopy,
     ProjectProblem, Written,
 };
+use serde_json::Value;
+
+use super::{CONVERTED, copy_all, is_someone_elses};
 
 const FOLDER: &str = ".agents";
 const FILE: &str = ".agents/plugins.json";

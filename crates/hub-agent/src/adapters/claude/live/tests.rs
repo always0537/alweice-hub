@@ -6,6 +6,16 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use hub_agent_base::adapters::testing::{
+    plugin_switches, tree, with_two_pictures, write_project_settings,
+};
+use hub_agent_base::session::{
+    AgentCtx, AgentMcpSpec, BackgroundItem, BackgroundKind, Choice, DriverError, HubCommand, Item,
+    LiveSession, PluginSwitches, Prompt, Reply, SessionDriver, SessionEvent, StartSpec,
+    StdioProcess, TodoEntry, TodoOp, TodoStatus, ToolKind, ToolTodos, Trigger, TurnEnd, fold,
+    valid_session_id,
+};
+use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -16,14 +26,6 @@ use super::super::tests::{
 };
 use super::super::transcript::transcript_items;
 use super::{ChildEnv, ClaudeLive, Launch, args, child_env};
-use crate::adapters::testing::{plugin_switches, tree, with_two_pictures, write_project_settings};
-use crate::session::{
-    AgentCtx, AgentMcpSpec, BackgroundItem, BackgroundKind, Choice, DriverError, HubCommand, Item,
-    LiveSession, PluginSwitches, Prompt, Reply, SessionDriver, SessionEvent, StartSpec,
-    StdioProcess, TodoEntry, TodoOp, TodoStatus, ToolKind, ToolTodos, Trigger, TurnEnd, fold,
-    valid_session_id,
-};
-use crate::{AgentEnv, AgentKind};
 
 /// A temporary home folder, an empty `bin/` that is the whole PATH, and a working folder.
 struct Fake {
@@ -1232,7 +1234,7 @@ fn claude_on(fake: &Fake, rules: Vec<(String, Vec<String>)>) -> PathBuf {
 async fn prompt_until_request(
     live: &mut Box<dyn LiveSession>,
     prompt: &str,
-) -> crate::session::Request {
+) -> hub_agent_base::session::Request {
     live.prompt(&Prompt::from(prompt)).await.unwrap();
     loop {
         match live.next_event().await.expect("an event") {
@@ -1254,8 +1256,8 @@ async fn responses_after_close(live: &mut Box<dyn LiveSession>, cli: &Path) -> V
         .collect()
 }
 
-fn opt(id: &str, label: &str) -> crate::session::RequestOption {
-    crate::session::RequestOption {
+fn opt(id: &str, label: &str) -> hub_agent_base::session::RequestOption {
+    hub_agent_base::session::RequestOption {
         id: id.to_string(),
         label: label.to_string(),
     }
@@ -1274,9 +1276,9 @@ async fn live_permission_request_options() {
     let request = prompt_until_request(&mut live, "go.").await;
     assert_eq!(
         request,
-        crate::session::Request {
+        hub_agent_base::session::Request {
             request_id: "p1".to_string(),
-            kind: crate::session::RequestKind::Permission,
+            kind: hub_agent_base::session::RequestKind::Permission,
             title: "Run git init hub-fixture-repo".to_string(),
             body: None,
             options: vec![
@@ -1346,7 +1348,7 @@ async fn live_answers_permission_requests() {
         assert_eq!(request.request_id, id);
         live.answer(
             &id,
-            crate::session::Answer::Option {
+            hub_agent_base::session::Answer::Option {
                 option_id: case.to_string(),
             },
         )
@@ -1356,7 +1358,7 @@ async fn live_answers_permission_requests() {
             live.next_event().await,
             Some(SessionEvent::RequestClosed {
                 request_id: id.clone(),
-                outcome: crate::session::RequestOutcome::Answered,
+                outcome: hub_agent_base::session::RequestOutcome::Answered,
                 label: Some(label.to_string()),
             })
         );
@@ -1368,7 +1370,7 @@ async fn live_answers_permission_requests() {
     assert!(matches!(
         live.answer(
             "p-allow",
-            crate::session::Answer::Option {
+            hub_agent_base::session::Answer::Option {
                 option_id: "allow".to_string()
             }
         )
@@ -1379,8 +1381,8 @@ async fn live_answers_permission_requests() {
 }
 
 /// An answer to a question request.
-fn answers(pairs: &[(&str, &[&str])]) -> crate::session::Answer {
-    crate::session::Answer::Answers {
+fn answers(pairs: &[(&str, &[&str])]) -> hub_agent_base::session::Answer {
+    hub_agent_base::session::Answer::Answers {
         answers: pairs
             .iter()
             .map(|(q, ids)| (q.to_string(), ids.iter().map(|i| i.to_string()).collect()))
@@ -1420,13 +1422,13 @@ async fn live_answers_questions() {
     let request = prompt_until_request(&mut live, "one.").await;
     assert_eq!(
         request,
-        crate::session::Request {
+        hub_agent_base::session::Request {
             request_id: "q1".to_string(),
-            kind: crate::session::RequestKind::Question,
+            kind: hub_agent_base::session::RequestKind::Question,
             title: super::super::tool_title::tool_title("AskUserQuestion", input),
             body: None,
             options: vec![],
-            questions: vec![crate::session::Question {
+            questions: vec![hub_agent_base::session::Question {
                 id: "0".to_string(),
                 text: text.to_string(),
                 options: labels
@@ -1443,7 +1445,7 @@ async fn live_answers_questions() {
         live.next_event().await,
         Some(SessionEvent::RequestClosed {
             request_id: "q1".to_string(),
-            outcome: crate::session::RequestOutcome::Answered,
+            outcome: hub_agent_base::session::RequestOutcome::Answered,
             label: Some(labels[1].to_string()),
         })
     );
@@ -1463,7 +1465,7 @@ async fn live_answers_questions() {
         live.next_event().await,
         Some(SessionEvent::RequestClosed {
             request_id: "q2".to_string(),
-            outcome: crate::session::RequestOutcome::Answered,
+            outcome: hub_agent_base::session::RequestOutcome::Answered,
             label: Some("A, B; L".to_string()),
         })
     );
@@ -1505,9 +1507,9 @@ async fn live_plan_requests() {
         let request = prompt_until_request(&mut live, &format!("{case}.")).await;
         assert_eq!(
             request,
-            crate::session::Request {
+            hub_agent_base::session::Request {
                 request_id: id.clone(),
-                kind: crate::session::RequestKind::Plan,
+                kind: hub_agent_base::session::RequestKind::Plan,
                 title: super::super::tool_title::tool_title("ExitPlanMode", &input),
                 body: Some(input["plan"].as_str().unwrap().to_string()),
                 options: vec![opt("allow", "Approve"), opt("deny", "Keep planning")],
@@ -1516,7 +1518,7 @@ async fn live_plan_requests() {
         );
         live.answer(
             &id,
-            crate::session::Answer::Option {
+            hub_agent_base::session::Answer::Option {
                 option_id: case.to_string(),
             },
         )
@@ -1526,7 +1528,7 @@ async fn live_plan_requests() {
             live.next_event().await,
             Some(SessionEvent::RequestClosed {
                 request_id: id.clone(),
-                outcome: crate::session::RequestOutcome::Answered,
+                outcome: hub_agent_base::session::RequestOutcome::Answered,
                 label: Some(label.to_string()),
             })
         );
@@ -1554,14 +1556,14 @@ async fn live_cancelled_requests() {
         live.next_event().await,
         Some(SessionEvent::RequestClosed {
             request_id: "c1".to_string(),
-            outcome: crate::session::RequestOutcome::Cancelled,
+            outcome: hub_agent_base::session::RequestOutcome::Cancelled,
             label: None,
         })
     );
     assert!(matches!(
         live.answer(
             "c1",
-            crate::session::Answer::Option {
+            hub_agent_base::session::Answer::Option {
                 option_id: "allow".to_string()
             }
         )
@@ -1622,7 +1624,7 @@ async fn live_interrupt_replies_like_the_sdk() {
         live.next_event().await,
         Some(SessionEvent::RequestClosed {
             request_id: waiting_id.clone(),
-            outcome: crate::session::RequestOutcome::Cancelled,
+            outcome: hub_agent_base::session::RequestOutcome::Cancelled,
             label: None,
         })
     );
@@ -1858,7 +1860,7 @@ async fn live_agent_mode_changes() {
     );
     live.answer(
         &request_id,
-        crate::session::Answer::Option {
+        hub_agent_base::session::Answer::Option {
             option_id: "allow".to_string(),
         },
     )
@@ -2188,7 +2190,7 @@ async fn edit_live_has_details() {
         .await
         .unwrap();
     let events = turn(&mut live).await;
-    let live_tools: Vec<Item> = crate::session::fold(&events)
+    let live_tools: Vec<Item> = hub_agent_base::session::fold(&events)
         .into_iter()
         .filter(|item| matches!(item, Item::Tool { .. }))
         .collect();
@@ -2670,8 +2672,8 @@ async fn live_model_switch_keeps_usage() {
 /// What Claude Code 2.1.345 printed for `claude -p` (PRD-17 recording).
 const RATE_LIMIT_LINE: &str = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1797109200,"rateLimitType":"seven_day","utilization":0.86,"overageStatus":"allowed","overageResetsAt":1798761600,"isUsingOverage":false,"surpassedThreshold":0.75,"unifiedWindows":{"five_hour":{"utilization":0.15,"resetsAt":1796979600,"status":"allowed"},"seven_day":{"utilization":0.86,"resetsAt":1797109200,"status":"allowed_warning","surpassedThreshold":0.75}},"overageEnabled":true},"uuid":"a69deca2-d575-4154-ba48-2d760ac60833","session_id":"c3339f91-d4a3-42d5-9c2e-d419e5ffc7fe","written_at":"2026-12-11T04:56:07.158Z"}"#;
 
-fn window(id: &str, used_bp: u64, resets_at: Option<i64>) -> crate::quota::QuotaWindow {
-    crate::quota::QuotaWindow {
+fn window(id: &str, used_bp: u64, resets_at: Option<i64>) -> hub_agent_base::quota::QuotaWindow {
+    hub_agent_base::quota::QuotaWindow {
         id: id.to_string(),
         label: id.to_string(),
         used_bp,
@@ -2680,7 +2682,7 @@ fn window(id: &str, used_bp: u64, resets_at: Option<i64>) -> crate::quota::Quota
 }
 
 /// `quota_of_rate_limit` of a line whose `rate_limit_info` is `info`.
-fn quota_of_info(info: Value) -> Option<Vec<crate::quota::QuotaWindow>> {
+fn quota_of_info(info: Value) -> Option<Vec<hub_agent_base::quota::QuotaWindow>> {
     super::stream::quota_of_rate_limit(
         &json!({"type": "rate_limit_event", "rate_limit_info": info}),
     )
@@ -2883,7 +2885,7 @@ async fn live_turn_reports_quota() {
                 window("5h", 2400, Some(1796979600)),
                 window("7d", 8700, Some(1797109200)),
             ],
-            extra: Some(crate::quota::ExtraUsage {
+            extra: Some(hub_agent_base::quota::ExtraUsage {
                 available: true,
                 spending_until: None,
             }),
@@ -4155,7 +4157,7 @@ async fn live_picture_matches_history() {
         .await
         .unwrap();
     let events = turn(&mut live).await;
-    let live_tools: Vec<Item> = crate::session::fold(&events)
+    let live_tools: Vec<Item> = hub_agent_base::session::fold(&events)
         .into_iter()
         .filter(|item| matches!(item, Item::Tool { .. }))
         .collect();

@@ -4,19 +4,19 @@
 use std::path::Path;
 use std::time::Duration;
 
+use hub_agent_base::AgentEnv;
+use hub_agent_base::adapters::jsonrpc::{Header, RpcClient, RpcError};
+use hub_agent_base::adapters::rfc3339;
+use hub_agent_base::session::{
+    AgentCtx, DriverError, ExistingSession, Folder, Item, LiveSession, SessionDriver, SessionEvent,
+    StartSpec, StdioProcess, Transcript, split_mail, split_pictures, starts_with_picture,
+    title_as_written, valid_session_id,
+};
 use serde_json::{Value, json};
 use tokio::process::Command;
 
 use super::Agy;
 use super::tools::Tools;
-use crate::AgentEnv;
-use crate::adapters::jsonrpc::{Header, RpcClient, RpcError};
-use crate::adapters::rfc3339;
-use crate::session::{
-    AgentCtx, DriverError, ExistingSession, Folder, Item, LiveSession, SessionDriver, SessionEvent,
-    StartSpec, StdioProcess, Transcript, split_mail, split_pictures, starts_with_picture,
-    title_as_written, valid_session_id,
-};
 
 /// How long a process may take to end once its stdin is closed before it is killed.
 const END_WAIT: Duration = Duration::from_secs(3);

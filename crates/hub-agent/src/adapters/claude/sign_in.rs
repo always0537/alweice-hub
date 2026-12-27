@@ -4,13 +4,13 @@
 
 use std::path::Path;
 
+use hub_agent_base::adapters::sign_in::{LINK_LIMIT, REFUSAL_LIMIT, run};
+use hub_agent_base::make_default_dir;
+use hub_agent_base::session::AgentCtx;
+use hub_agent_base::sign_in::{SignInError, SignInIo};
 use tokio::process::Command;
 
 use super::{Claude, set_account};
-use crate::adapters::sign_in::{LINK_LIMIT, REFUSAL_LIMIT, run};
-use crate::make_default_dir;
-use crate::session::AgentCtx;
-use crate::sign_in::{SignInError, SignInIo};
 
 #[cfg(test)]
 mod tests;

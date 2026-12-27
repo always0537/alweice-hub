@@ -6,10 +6,10 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+use hub_agent_base::session::{DriverError, Renamed};
 use serde::Serialize;
 
 use super::paths::find_session;
-use crate::session::{DriverError, Renamed};
 
 /// The line, with its keys in the order Claude Code writes them (a derived `Serialize` keeps
 /// the field order; `serde_json` objects here are sorted by key).

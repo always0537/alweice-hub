@@ -10,12 +10,12 @@
 //! - with `--replay-user-messages` the prompt itself, `isReplay`, when it is read: before its
 //!   `started` in the middle of a turn, after it when it opens one.
 //!
-//! [`LiveSession::add_prompt`]: crate::session::LiveSession::add_prompt
+//! [`LiveSession::add_prompt`]: hub_agent_base::session::LiveSession::add_prompt
 
+use hub_agent_base::session::{SessionEvent, TurnEnd};
 use serde_json::Value;
 
 use super::{ClaudeLive, Pending};
-use crate::session::{SessionEvent, TurnEnd};
 
 /// Why a prompt will not be read, when Claude Code gave it up without saying why (a hook that
 /// blocks it, for example).

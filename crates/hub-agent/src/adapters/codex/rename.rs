@@ -3,10 +3,10 @@
 //! is its public way to write one, and it works on a conversation it has not loaded without
 //! loading it.
 
+use hub_agent_base::session::{AgentCtx, DriverError, Renamed, valid_session_id};
 use serde_json::json;
 
 use super::server::ShortLived;
-use crate::session::{AgentCtx, DriverError, Renamed, valid_session_id};
 
 /// Gives the conversation `id` the name `title`, as it is. Codex's errors come back as they
 /// are: a refusal is `Rejected`, never `HistoryMissing`, so the caller sees why.

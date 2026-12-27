@@ -10,9 +10,9 @@ use std::path::Path;
 
 use serde_json::Value;
 
-pub(super) use crate::adapters::relative::relative_to;
-use crate::agent_mcp::{RENDER_HTML, SERVER_NAME};
-use crate::session::{
+pub(super) use hub_agent_base::adapters::relative::relative_to;
+use hub_agent_base::agent_mcp::{RENDER_HTML, SERVER_NAME};
+use hub_agent_base::session::{
     Cutter, SessionEvent, TodoEntry, TodoOp, TodoStatus, ToolDiff, ToolKind, ToolTodos, input_json,
     picture_card, shown_picture, target_text,
 };

@@ -10,10 +10,10 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::quota::BoxFuture;
-use crate::session::{AgentCtx, SessionDriver};
-use crate::sign_in::{SignInError, SignInIo};
-use crate::{
+use hub_agent_base::quota::BoxFuture;
+use hub_agent_base::session::{AgentCtx, SessionDriver};
+use hub_agent_base::sign_in::{SignInError, SignInIo};
+use hub_agent_base::{
     AgentEnv, AgentKind, PromptFile, Status, cli_not_found_hint, dir_missing_hint,
     not_signed_in_hint,
 };
@@ -99,11 +99,11 @@ impl AgentKind for Agy {
         &sessions::AGY_SESSIONS
     }
 
-    fn plugins(&self) -> &dyn crate::plugins::PluginDriver {
+    fn plugins(&self) -> &dyn hub_agent_base::plugins::PluginDriver {
         &plugins::AGY_PLUGINS
     }
 
-    fn quota(&self) -> Option<&dyn crate::quota::QuotaReader> {
+    fn quota(&self) -> Option<&dyn hub_agent_base::quota::QuotaReader> {
         Some(&quota::AGY_QUOTA)
     }
 

@@ -4,10 +4,10 @@
 //! Amazon Bedrock sign-ins have none, and `account` is null when signed out (Codex 0.149.1).
 //! Anything else, a failed start or an error included, is no e-mail and is not logged.
 
+use hub_agent_base::session::AgentCtx;
 use serde_json::{Value, json};
 
 use super::server::ShortLived;
-use crate::session::AgentCtx;
 
 /// The e-mail in the result of `account/read`. Only the type and the e-mail are read.
 fn email_of(result: &Value) -> Option<String> {
@@ -15,7 +15,7 @@ fn email_of(result: &Value) -> Option<String> {
     if account.get("type")?.as_str()? != "chatgpt" {
         return None;
     }
-    crate::account::clean_email(account.get("email")?.as_str()?)
+    hub_agent_base::account::clean_email(account.get("email")?.as_str()?)
 }
 
 /// The account's e-mail. Takes no time limit of its own: the caller drops it when it gives up,

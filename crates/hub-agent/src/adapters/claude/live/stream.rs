@@ -1,5 +1,7 @@
 //! Claude Code's stream-json messages as session events.
 
+use hub_agent_base::quota::{ExtraUsage, QuotaWindow};
+use hub_agent_base::session::{SessionEvent, Trigger, TurnEnd};
 use serde_json::{Map, Value};
 
 use super::control::py_truthy;
@@ -7,8 +9,6 @@ use super::unread::{STOPPED_TO_READ, StepStop};
 use super::{ClaudeLive, background};
 use crate::adapters::claude::tool_details::{tool_call_event, tool_result_event};
 use crate::adapters::claude::transcript::py_strip;
-use crate::quota::{ExtraUsage, QuotaWindow};
-use crate::session::{SessionEvent, Trigger, TurnEnd};
 
 /// The context a turn ended with, `(used, size)`, from its `result`: `used` is the sum of
 /// `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` and

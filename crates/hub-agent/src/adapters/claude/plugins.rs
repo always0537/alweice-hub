@@ -14,23 +14,23 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use hub_agent_base::adapters::plugins::{
+    At, Driver, PluginCli, Ran, is_other_hubs, listed, plugin_id, reading, run_cli, split_id,
+};
+use hub_agent_base::adapters::project_files::{Project, SingleFile, member_flag, set_members};
+use hub_agent_base::plugins::{
+    Found, NotWritten, Plan, PluginError, ProjectAt, ProjectCopy, ProjectProblem, Stamp, Written,
+    unsupported,
+};
+use hub_agent_base::quota::mask;
+use hub_agent_base::session::AgentCtx;
+use hub_agent_base::{AgentKind, dir_path};
 use hub_platform::{dir_key, normalize_dir};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::process::Command;
 
 use super::{Claude, set_account};
-use crate::adapters::plugins::{
-    At, Driver, PluginCli, Ran, is_other_hubs, listed, plugin_id, reading, run_cli, split_id,
-};
-use crate::adapters::project_files::{Project, SingleFile, member_flag, set_members};
-use crate::plugins::{
-    Found, NotWritten, Plan, PluginError, ProjectAt, ProjectCopy, ProjectProblem, Stamp, Written,
-    unsupported,
-};
-use crate::quota::mask;
-use crate::session::AgentCtx;
-use crate::{AgentKind, dir_path};
 
 #[cfg(test)]
 mod tests;

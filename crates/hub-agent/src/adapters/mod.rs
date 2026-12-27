@@ -1,19 +1,11 @@
 //! One adapter per kind of agent. The only place that knows kinds by name.
 
-use crate::AgentKind;
+use hub_agent_base::AgentKind;
 
 mod agy;
 mod claude;
 mod codex;
-mod jsonrpc;
-mod plugins;
-pub(crate) mod project_files;
-mod relative;
-mod rfc3339;
-mod sign_in;
 
-#[cfg(test)]
-mod testing;
 #[cfg(test)]
 mod tests;
 

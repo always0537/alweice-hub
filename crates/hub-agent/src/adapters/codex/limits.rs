@@ -1,8 +1,7 @@
 //! Codex's rate limits as Hub's quota windows.
 
+use hub_agent_base::quota::{ExtraUsage, QuotaWindow};
 use serde_json::Value;
-
-use crate::quota::{ExtraUsage, QuotaWindow};
 
 /// The windows Hub shows, by their length in minutes, in the order they are returned.
 const WINDOWS: [(u64, &str); 2] = [(300, "5h"), (10080, "7d")];

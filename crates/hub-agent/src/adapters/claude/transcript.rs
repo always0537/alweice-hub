@@ -6,12 +6,12 @@
 
 use std::collections::{HashMap, HashSet};
 
+use hub_agent_base::session::{
+    Folder, Item, SessionEvent, Trigger, may_hold_mail, split_mail, split_pictures,
+};
 use serde_json::Value;
 
 use super::tool_details::{tool_call_event, tool_result_event};
-use crate::session::{
-    Folder, Item, SessionEvent, Trigger, may_hold_mail, split_mail, split_pictures,
-};
 
 /// Whether `c` is whitespace to Python's `str.strip()` and `\s`: Unicode `White_Space` plus the
 /// four separators `\x1c`..`\x1f`, which Python counts and Rust does not.

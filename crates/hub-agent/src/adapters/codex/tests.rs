@@ -4,11 +4,11 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use hub_agent_base::session::{AgentCtx, Item, Trigger, not_supported};
+use hub_agent_base::{AgentEnv, AgentKind, Status};
 use serde_json::Value;
 
 use super::Codex;
-use crate::session::{AgentCtx, Item, Trigger, not_supported};
-use crate::{AgentEnv, AgentKind, Status};
 
 fn write(path: &Path, content: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -134,11 +134,11 @@ fn codex_hints() {
     }
     assert_eq!(
         Codex.hint(Status::CliNotFound, d, false),
-        Some(crate::cli_not_found_hint("codex"))
+        Some(hub_agent_base::cli_not_found_hint("codex"))
     );
     assert_eq!(
         Codex.hint(Status::DirMissing, d, false),
-        Some(crate::dir_missing_hint(d))
+        Some(hub_agent_base::dir_missing_hint(d))
     );
 }
 

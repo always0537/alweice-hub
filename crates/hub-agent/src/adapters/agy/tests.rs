@@ -3,6 +3,16 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use hub_agent_base::adapters::jsonrpc::{Header, MessageOrExit, RpcClient, RpcError, RpcMessage};
+use hub_agent_base::adapters::rfc3339;
+use hub_agent_base::adapters::testing::{
+    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, mail_prompt, picture_id, picture_line, user_items,
+};
+use hub_agent_base::session::{
+    AgentCtx, DriverError, ExistingSession, Item, Renamed, SessionEvent, StdioProcess, TodoEntry,
+    TodoOp, TodoStatus, ToolKind, ToolPicture, ToolTodos, input_json,
+};
+use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -10,16 +20,6 @@ use tokio::process::Command;
 
 use super::Agy;
 use super::sessions::{self, ShortLived};
-use crate::adapters::jsonrpc::{Header, MessageOrExit, RpcClient, RpcError, RpcMessage};
-use crate::adapters::rfc3339;
-use crate::adapters::testing::{
-    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, mail_prompt, picture_id, picture_line, user_items,
-};
-use crate::session::{
-    AgentCtx, DriverError, ExistingSession, Item, Renamed, SessionEvent, StdioProcess, TodoEntry,
-    TodoOp, TodoStatus, ToolKind, ToolPicture, ToolTodos, input_json,
-};
-use crate::{AgentEnv, AgentKind};
 
 /// Strings for `CliScript`.
 pub(super) fn lines(items: &[&str]) -> Vec<String> {

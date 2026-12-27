@@ -5,19 +5,24 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
+use hub_agent_base::adapters::plugins::testing::{
+    DEMO, HUB_ID, MARKET, ProjectRig, Rig, assert_same_folder, check_limits, runs,
+};
+use hub_agent_base::plugins::MARKER_FILE;
 use hub_platform::testing::{Change, StateRule};
 
 use super::*;
-use crate::adapters::plugins::testing::{
-    DEMO, HUB_ID, MARKET, ProjectRig, Rig, assert_same_folder, check_limits, fixture, runs,
-};
-use crate::plugins::MARKER_FILE;
 
 const ADD_STORE: &str = "plugin marketplace add <store> --json";
 const REMOVE_STORE: &str = "plugin marketplace remove alweice-hub-a1b2c3 --json";
 const ADD: &str = "plugin add demo@alweice-hub-a1b2c3 --json";
 const REMOVE: &str = "plugin remove demo@alweice-hub-a1b2c3 --json";
 const SERVER: &str = "app-server";
+
+fn fixture(name: &str) -> String {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    hub_agent_base::adapters::plugins::testing::fixture(&folder, name)
+}
 
 fn sample(name: &str) -> String {
     fixture(&format!("codex/plugins/{name}"))

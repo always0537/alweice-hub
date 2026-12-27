@@ -4,6 +4,17 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use hub_agent_base::adapters::testing::{
+    assert_gone, picture_line, plugin_switches, tree, with_two_pictures, write_project_settings,
+};
+use hub_agent_base::plugins::{MARKER_FILE, Marker};
+use hub_agent_base::session::{
+    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, HubCommand, Item,
+    LiveSession, PictureCall, PictureShown, PluginSwitches, Prompt, Request, RequestKind,
+    RequestOption, RequestOutcome, SessionDriver, SessionEvent, StartSpec, ToolDiff, ToolKind,
+    Trigger, TurnEnd,
+};
+use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -15,17 +26,6 @@ use super::super::tests::{
     early_exit_agy, init_rule, plain_items, recorded, slash_drive,
 };
 use super::super::tools::relative_to;
-use crate::adapters::testing::{
-    assert_gone, picture_line, plugin_switches, tree, with_two_pictures, write_project_settings,
-};
-use crate::plugins::{MARKER_FILE, Marker};
-use crate::session::{
-    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, HubCommand, Item,
-    LiveSession, PictureCall, PictureShown, PluginSwitches, Prompt, Request, RequestKind,
-    RequestOption, RequestOutcome, SessionDriver, SessionEvent, StartSpec, ToolDiff, ToolKind,
-    Trigger, TurnEnd,
-};
-use crate::{AgentEnv, AgentKind};
 
 /// The session id the fixtures use.
 const ID: &str = "5d0f3c2a-8b1e-4f6a-9c7d-2e4b6a8c0f13";
@@ -1832,7 +1832,7 @@ async fn live_usage_updates() {
 async fn live_update_steps_become_todos() {
     // What agy 1.5.27 printed when asked to make three files one by one (`turn_steps.jsonl`):
     // an `update_steps` before each file and one after the last.
-    use crate::session::{TodoEntry, TodoOp, TodoStatus, ToolTodos};
+    use hub_agent_base::session::{TodoEntry, TodoOp, TodoStatus, ToolTodos};
     let fake = Fake::new();
     let events = tool_events_of(&fake, "turn_steps.jsonl").await;
 
@@ -2577,7 +2577,7 @@ fn picture_events(id: &str, ok: bool, output: String, shown: Option<&str>) -> [S
             title: PICTURE_TITLE.into(),
             kind: Some(ToolKind::Picture),
             target: Some(PICTURE_TITLE.into()),
-            input: crate::session::input_json(&input),
+            input: hub_agent_base::session::input_json(&input),
             diff: None,
             todos: None,
             picture: Some(Box::new(PictureCall {
@@ -2686,7 +2686,7 @@ async fn live_picture_calls() {
     }
 
     // Folded, the same items as the history's replay of the same session.
-    let pictures: Vec<Item> = crate::session::fold(&events)
+    let pictures: Vec<Item> = hub_agent_base::session::fold(&events)
         .into_iter()
         .filter(|item| {
             matches!(
@@ -2745,7 +2745,7 @@ async fn live_other_mcp_tool_is_plain() {
             })
             .collect();
         let title = "MCP Tool render_html";
-        let input = crate::session::input_json(&call["params"]["update"]["rawInput"]);
+        let input = hub_agent_base::session::input_json(&call["params"]["update"]["rawInput"]);
         let id = "call_1531491226780995126";
         assert_eq!(
             events,

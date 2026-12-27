@@ -1,10 +1,10 @@
 //! The background work rules, on messages written by hand in the shapes Claude Code 2.1.345
 //! sent (the PRD-19 recordings).
 
+use hub_agent_base::session::{BackgroundItem, BackgroundKind};
 use serde_json::{Value, json};
 
 use super::Work;
-use crate::session::{BackgroundItem, BackgroundKind};
 
 const NOW: i64 = 1_000;
 

@@ -17,11 +17,11 @@ use serde_json::{Value, json};
 use crate::session::{DriverError, ExitInfo, LineOrExit, StdioProcess};
 
 /// The error code for a request the client does not know.
-pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
+pub const METHOD_NOT_FOUND: i64 = -32601;
 
 /// Whether a line read must carry `"jsonrpc":"2.0"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Header {
+pub enum Header {
     /// A line without it is skipped.
     Required,
     /// Taken by its shape alone, whatever `jsonrpc` holds or whether it is there.
@@ -29,7 +29,7 @@ pub(crate) enum Header {
 }
 
 /// A JSON-RPC client on a running agent CLI.
-pub(crate) struct RpcClient {
+pub struct RpcClient {
     process: StdioProcess,
     header: Header,
     /// The id of the next request; the first is 1.
@@ -38,7 +38,7 @@ pub(crate) struct RpcClient {
 
 /// One message from the agent.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum RpcMessage {
+pub enum RpcMessage {
     /// The response to a request we sent.
     Response {
         id: u64,
@@ -56,7 +56,7 @@ pub(crate) enum RpcMessage {
 
 /// What [`RpcClient::next_message_or_exit`] got.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum MessageOrExit {
+pub enum MessageOrExit {
     Message(RpcMessage),
     /// The process has exited, and every message it printed was handed out before.
     Exited(ExitInfo),
@@ -64,7 +64,7 @@ pub(crate) enum MessageOrExit {
 
 /// The `error` of a JSON-RPC response.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RpcError {
+pub struct RpcError {
     pub code: i64,
     pub message: String,
 }

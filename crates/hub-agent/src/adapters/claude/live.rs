@@ -20,6 +20,13 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use hub_agent_base::AgentKind;
+use hub_agent_base::agent_mcp::SERVER_NAME;
+use hub_agent_base::session::{
+    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, HubCommand, LineOrExit, LiveSession,
+    PluginSwitches, Prompt, Reply, RequestOutcome, SessionEvent, StartSpec, StdioProcess, Trigger,
+    command, valid_session_id,
+};
 use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::task::JoinHandle;
@@ -28,13 +35,6 @@ use super::Claude;
 use super::paths::read_session_file;
 use super::sessions::{account_dir, read_history};
 use super::title::{agent_title_of, custom_title_of, head_and_tail};
-use crate::AgentKind;
-use crate::agent_mcp::SERVER_NAME;
-use crate::session::{
-    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, HubCommand, LineOrExit, LiveSession,
-    PluginSwitches, Prompt, Reply, RequestOutcome, SessionEvent, StartSpec, StdioProcess, Trigger,
-    command, valid_session_id,
-};
 
 mod background;
 mod control;
@@ -816,7 +816,7 @@ fn pick_model(models: &[Model], id: &str) -> String {
 }
 
 /// Starts `claude` for a new session or to go on with `spec.resume`: see
-/// [`crate::session::SessionDriver::start`].
+/// [`hub_agent_base::session::SessionDriver::start`].
 ///
 /// ported from claude-agent-sdk 0.2.190 _internal/transport/subprocess_cli.py connect and
 /// _internal/query.py initialize, as the SDK client's `connect()` runs them.

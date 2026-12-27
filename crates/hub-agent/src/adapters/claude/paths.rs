@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use crate::session::valid_session_id;
+use hub_agent_base::session::valid_session_id;
 
 /// ported from claude-agent-sdk 0.2.190 _internal/sessions.py MAX_SANITIZED_LENGTH
 pub(super) const MAX_SANITIZED_LENGTH: usize = 200;

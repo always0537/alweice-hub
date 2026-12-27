@@ -5,14 +5,13 @@
 
 use std::path::Path;
 
-use serde_json::Value;
-
-use crate::adapters::relative::relative_to;
-use crate::agent_mcp::{RENDER_HTML, SERVER_NAME};
-use crate::session::{
+use hub_agent_base::adapters::relative::relative_to;
+use hub_agent_base::agent_mcp::{RENDER_HTML, SERVER_NAME};
+use hub_agent_base::session::{
     Cutter, PictureCall, SessionEvent, TodoEntry, TodoOp, TodoStatus, ToolDiff, ToolKind,
     ToolTodos, input_json, picture_card, shown_picture, target_text,
 };
+use serde_json::Value;
 
 /// Item types that are not tool cards.
 const NOT_CARDS: &[&str] = &[

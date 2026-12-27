@@ -8,7 +8,7 @@ use crate::plugins::{NotWritten, Plan, ProjectAt, ProjectProblem, Written};
 /// Leaves in a file's text, of the plugins whose id has this ending, those of the map.
 type Edit = fn(Option<&str>, &str, &BTreeMap<String, bool>) -> Result<Edited, ProjectProblem>;
 
-pub(crate) struct SingleFile {
+pub struct SingleFile {
     /// Where it is in the project.
     pub path: &'static str,
     pub edit: Edit,

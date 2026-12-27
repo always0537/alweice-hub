@@ -548,7 +548,7 @@ pub struct Unsupported;
 pub static UNSUPPORTED: Unsupported = Unsupported;
 
 /// The error of what an agent cannot do.
-pub(crate) fn unsupported() -> PluginError {
+pub fn unsupported() -> PluginError {
     PluginError::new("plugins are not supported for this agent yet")
 }
 

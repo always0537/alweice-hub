@@ -4,6 +4,15 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use hub_agent_base::adapters::testing::{
+    plugin_switches, tree, with_two_pictures, write_project_settings,
+};
+use hub_agent_base::session::{
+    AgentCtx, AgentMcpSpec, Answer, BackgroundItem, BackgroundKind, Choice, DriverError,
+    HubCommand, Item, LiveSession, PluginSwitches, Prompt, Reply, Request, RequestOutcome,
+    SessionEvent, StartSpec, TodoOp, ToolKind, TurnEnd, fold,
+};
+use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_failing_cli, write_recording_cli};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -11,13 +20,6 @@ use tempfile::TempDir;
 use super::super::tests::saved_conversation;
 use super::super::{Codex, items};
 use super::COMPACTION;
-use crate::adapters::testing::{plugin_switches, tree, with_two_pictures, write_project_settings};
-use crate::session::{
-    AgentCtx, AgentMcpSpec, Answer, BackgroundItem, BackgroundKind, Choice, DriverError,
-    HubCommand, Item, LiveSession, PluginSwitches, Prompt, Reply, Request, RequestOutcome,
-    SessionEvent, StartSpec, TodoOp, ToolKind, TurnEnd, fold,
-};
-use crate::{AgentEnv, AgentKind};
 
 /// The main conversation's thread id in every fixture.
 const ID: &str = "01a27250-adad-7470-b315-78e2f547426a";

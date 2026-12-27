@@ -8,13 +8,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use hub_agent_base::AgentEnv;
+use hub_agent_base::quota::{
+    ExtraUsage, MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow,
+};
 use serde_json::{Value, json};
 
 use super::{CLAUDE_QUOTA, USAGE_URL, credentials, read_with, retry_after_seconds};
-use crate::AgentEnv;
-use crate::quota::{
-    ExtraUsage, MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow,
-};
 
 /// A token no real account has; long enough that `mask` would hide it.
 const TOKEN: &str = "test-token-not-real-0123456789abcdef";

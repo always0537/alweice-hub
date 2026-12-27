@@ -2,10 +2,10 @@
 
 use std::path::Path;
 
+use hub_agent_base::quota::QuotaWindow;
 use serde_json::{Value, json};
 
 use super::{extra, windows};
-use crate::quota::QuotaWindow;
 
 fn window(id: &str, used_bp: u64, resets_at: Option<i64>) -> QuotaWindow {
     QuotaWindow {

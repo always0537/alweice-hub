@@ -26,6 +26,7 @@ pub struct Fake {
 }
 
 impl Fake {
+    #[expect(clippy::new_without_default)]
     pub fn new() -> Fake {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");

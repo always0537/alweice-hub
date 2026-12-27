@@ -186,10 +186,9 @@ pub fn runs(cli: &Path) -> Vec<Recording> {
     read_runs(cli).unwrap()
 }
 
-/// A file of the kind's recorded output.
-pub fn fixture(path: &str) -> String {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    std::fs::read_to_string(folder.join(path)).unwrap()
+/// The file `name` of a kind's recorded output; `dir` is the fixtures folder of the adapter's crate.
+pub fn fixture(dir: &Path, name: &str) -> String {
+    std::fs::read_to_string(dir.join(name)).unwrap()
 }
 
 pub fn assert_same_folder(a: &Path, b: &Path) {

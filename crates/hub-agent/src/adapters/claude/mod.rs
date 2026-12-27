@@ -14,18 +14,17 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::de::{IgnoredAny, MapAccess, Visitor};
-use serde::{Deserialize, Deserializer};
-use tokio::process::Command;
-
-use crate::account::clean_email;
-use crate::quota::BoxFuture;
-use crate::session::{AgentCtx, SessionDriver};
-use crate::sign_in::{SignInError, SignInIo};
-use crate::{
+use hub_agent_base::account::clean_email;
+use hub_agent_base::quota::BoxFuture;
+use hub_agent_base::session::{AgentCtx, SessionDriver};
+use hub_agent_base::sign_in::{SignInError, SignInIo};
+use hub_agent_base::{
     AgentEnv, AgentKind, PromptFile, Status, cli_not_found_hint, dir_missing_hint,
     not_signed_in_hint,
 };
+use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+use tokio::process::Command;
 
 mod live;
 mod paths;
@@ -184,11 +183,11 @@ impl AgentKind for Claude {
         &sessions::CLAUDE_SESSIONS
     }
 
-    fn plugins(&self) -> &dyn crate::plugins::PluginDriver {
+    fn plugins(&self) -> &dyn hub_agent_base::plugins::PluginDriver {
         &plugins::CLAUDE_PLUGINS
     }
 
-    fn quota(&self) -> Option<&dyn crate::quota::QuotaReader> {
+    fn quota(&self) -> Option<&dyn hub_agent_base::quota::QuotaReader> {
         Some(&quota::CLAUDE_QUOTA)
     }
 

@@ -154,7 +154,7 @@ fn parse(text: &str) -> Result<(Value, Node), ProjectProblem> {
 
 /// Leaves in the object `field` of the file's object, of the members whose key ends in `ending`,
 /// those in `wanted`.
-pub(crate) fn set_members(
+pub fn set_members(
     text: Option<&str>,
     field: &str,
     ending: &str,
@@ -200,7 +200,7 @@ pub(crate) fn set_members(
 
 /// Adds the strings `add` to the array `field` of the file's object, and takes each of `take` out
 /// of it once.
-pub(crate) fn change_names(
+pub fn change_names(
     text: Option<&str>,
     field: &str,
     add: &[String],
@@ -240,7 +240,7 @@ pub(crate) fn change_names(
 }
 
 /// The strings in the array `field` of the file's object; none when it is not there.
-pub(crate) fn names(text: Option<&str>, field: &str) -> Result<Vec<String>, ProjectProblem> {
+pub fn names(text: Option<&str>, field: &str) -> Result<Vec<String>, ProjectProblem> {
     let Some(text) = text else {
         return Ok(Vec::new());
     };
@@ -255,11 +255,7 @@ pub(crate) fn names(text: Option<&str>, field: &str) -> Result<Vec<String>, Proj
 
 /// What the member `key` of the object `field` of the file's object says; `None` when that is not
 /// there, or is neither true nor false.
-pub(crate) fn member_flag(
-    text: &str,
-    field: &str,
-    key: &str,
-) -> Result<Option<bool>, ProjectProblem> {
+pub fn member_flag(text: &str, field: &str, key: &str) -> Result<Option<bool>, ProjectProblem> {
     let (file, _) = parse(text)?;
     let member = file.get(field).and_then(|field| field.get(key));
     Ok(member.and_then(Value::as_bool))

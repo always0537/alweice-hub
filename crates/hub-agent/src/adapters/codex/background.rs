@@ -13,9 +13,8 @@
 //! A child's commands are covered by the subagent while its turn runs; one still running after
 //! that turn ended is listed like a command of the main conversation.
 
+use hub_agent_base::session::{BackgroundItem, BackgroundKind};
 use serde_json::Value;
-
-use crate::session::{BackgroundItem, BackgroundKind};
 
 const COMMAND: &str = "commandExecution";
 const SUBAGENT: &str = "subAgentActivity";

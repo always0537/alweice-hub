@@ -17,17 +17,17 @@ use tokio::time::Instant;
 
 use crate::sign_in::{SignInError, SignInIo, SignInStep};
 
-#[cfg(test)]
-pub(super) mod testing;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;
 
 /// How long after its start a CLI may take to give the link.
-pub(super) const LINK_LIMIT: Duration = Duration::from_secs(60);
+pub const LINK_LIMIT: Duration = Duration::from_secs(60);
 
 /// How long a CLI that says why it refuses a code may take to end after that. One that still
 /// runs then waits for another code.
-pub(super) const REFUSAL_LIMIT: Duration = Duration::from_secs(1);
+pub const REFUSAL_LIMIT: Duration = Duration::from_secs(1);
 
 /// Bytes kept of the end of stdout and of stderr each.
 const KEEP_BYTES: usize = 64 * 1024;
@@ -42,7 +42,7 @@ const SCHEME: &str = "https://";
 /// any code it cannot use. Dropping the future ends the CLI and everything it started.
 ///
 /// Must be polled on a thread that lives on (a Tokio worker): see `spawn_grouped_tied`.
-pub(super) async fn run(
+pub async fn run(
     mut cmd: Command,
     refusal_limit: Option<Duration>,
     mut io: SignInIo,

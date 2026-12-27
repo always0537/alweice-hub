@@ -6,6 +6,11 @@ use std::fs;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use hub_agent_base::session::{
+    AgentCtx, DriverError, ExistingSession, LiveSession, Renamed, SessionDriver, StartSpec,
+    Transcript, valid_session_id,
+};
+
 use super::Claude;
 use super::paths::{canonicalize_path, find_project_dir, modified_secs, read_session_file};
 use super::rename::rename_session;
@@ -14,10 +19,6 @@ use super::title::{
     title_of,
 };
 use super::transcript::transcript_items;
-use crate::session::{
-    AgentCtx, DriverError, ExistingSession, LiveSession, Renamed, SessionDriver, StartSpec,
-    Transcript, valid_session_id,
-};
 
 /// Reads Claude Code's sessions. Keeps no timer: callers bound each call.
 #[derive(Debug, Clone, Copy, Default)]
@@ -33,7 +34,7 @@ const SESSION_EXT: &str = ".jsonl";
 /// Difference from the SDK, on purpose: the SDK reads `CLAUDE_CONFIG_DIR`; the Hub picks the
 /// account itself and passes its folder.
 pub(super) fn account_dir(ctx: AgentCtx<'_>) -> PathBuf {
-    crate::dir_path(&Claude, &ctx.env.home, ctx.dir)
+    hub_agent_base::dir_path(&Claude, &ctx.env.home, ctx.dir)
 }
 
 /// A session file's head, tail and last change, read without reading the rest.

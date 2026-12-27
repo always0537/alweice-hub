@@ -4,6 +4,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use hub_agent_base::session::{AgentCtx, DriverError};
+use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -11,8 +13,6 @@ use tempfile::TempDir;
 use super::{CLIENT_NAME, ShortLived, command, handshake, spawn};
 use crate::adapters::codex::Codex;
 use crate::adapters::codex::tests::{early_exit_codex, wait_gone};
-use crate::session::{AgentCtx, DriverError};
-use crate::{AgentEnv, AgentKind};
 
 /// The `result` of Codex 0.149.1's `initialize` response.
 fn init_result() -> String {

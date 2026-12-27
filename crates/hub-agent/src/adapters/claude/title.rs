@@ -4,10 +4,10 @@
 
 use std::io::{self, BufRead, Read};
 
+use hub_agent_base::session::title_as_written;
 use serde_json::Value;
 
 use super::transcript::{command_name, is_py_space, is_skipped_prompt, py_strip};
-use crate::session::title_as_written;
 
 /// How much of the start and of the end of a file is searched.
 ///

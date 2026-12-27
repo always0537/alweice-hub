@@ -3,10 +3,10 @@
 
 use std::path::Path;
 
+use hub_agent_base::session::{Answer, Question, Request, RequestKind, RequestOption};
 use serde_json::{Value, json};
 
 use super::{on_interrupt, to_request, to_result};
-use crate::session::{Answer, Question, Request, RequestKind, RequestOption};
 
 /// A recorded request: its method and params.
 fn fixture(name: &str) -> (String, Value) {

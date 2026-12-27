@@ -13,20 +13,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
+use hub_agent_base::AgentKind;
+use hub_agent_base::adapters::plugins::{
+    At, Driver, PluginCli, Ran, known_to_load, listed, reading, run_cli,
+};
+use hub_agent_base::plugins::{
+    Found, MARKER_FILE, Marker, NotWritten, Plan, PluginError, ProjectAt, ProjectCopy,
+    ProjectProblem, Written,
+};
+use hub_agent_base::session::{AgentCtx, PluginSwitches};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::process::Command;
 
 use super::Agy;
-use crate::AgentKind;
-use crate::adapters::plugins::{
-    At, Driver, PluginCli, Ran, known_to_load, listed, reading, run_cli,
-};
-use crate::plugins::{
-    Found, MARKER_FILE, Marker, NotWritten, Plan, PluginError, ProjectAt, ProjectCopy,
-    ProjectProblem, Written,
-};
-use crate::session::{AgentCtx, PluginSwitches};
 
 mod project;
 #[cfg(test)]

@@ -3,6 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use hub_agent_base::quota::{
+    ExtraUsage, MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow,
+};
+use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -10,10 +14,6 @@ use tempfile::TempDir;
 use super::{CODEX_QUOTA, read_with};
 use crate::adapters::codex::Codex;
 use crate::adapters::codex::tests::{early_exit_codex, wait_gone};
-use crate::quota::{
-    ExtraUsage, MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow,
-};
-use crate::{AgentEnv, AgentKind};
 
 /// The `result` of Codex 0.149.1's `initialize` response.
 const INIT: &str = include_str!(concat!(

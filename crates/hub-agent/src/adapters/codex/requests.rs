@@ -1,9 +1,8 @@
 //! Codex's requests to the person (approvals, questions, MCP forms) as Hub requests, the Hub's
 //! answers as the results Codex waits for, and what to send back when the turn is stopped.
 
+use hub_agent_base::session::{Answer, Question, Request, RequestKind, RequestOption};
 use serde_json::{Value, json};
-
-use crate::session::{Answer, Question, Request, RequestKind, RequestOption};
 
 const COMMAND: &str = "item/commandExecution/requestApproval";
 const FILE_CHANGE: &str = "item/fileChange/requestApproval";

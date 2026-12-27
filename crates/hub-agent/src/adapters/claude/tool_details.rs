@@ -2,15 +2,15 @@
 //! input, its output and the diff of the file it changes. The Hub's own rule; the SDK has no
 //! tool cards. A session's history and a live session both make their tool events here.
 
+use hub_agent_base::agent_mcp::{RENDER_HTML, SERVER_NAME};
+use hub_agent_base::session::{
+    Cutter, SessionEvent, TodoEntry, TodoOp, TodoStatus, ToolDiff, ToolKind, ToolTodos, input_json,
+    picture_card, shown_picture, target_text,
+};
 use serde_json::Value;
 
 use super::tool_title::{first_string_field, tool_title};
 use super::transcript::truthy;
-use crate::agent_mcp::{RENDER_HTML, SERVER_NAME};
-use crate::session::{
-    Cutter, SessionEvent, TodoEntry, TodoOp, TodoStatus, ToolDiff, ToolKind, ToolTodos, input_json,
-    picture_card, shown_picture, target_text,
-};
 
 /// The kind of the tool `name`, and the field of its input that says what it acts on (`None`:
 /// no field; [`ToolKind::Other`] takes the first string field instead):

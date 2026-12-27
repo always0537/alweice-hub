@@ -10,21 +10,21 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use hub_agent_base::adapters::plugins::{
+    At, Driver, PluginCli, Ran, is_other_hubs, known_to_load, make_work_folder, plugin_id, reading,
+    run_cli, split_id,
+};
+use hub_agent_base::adapters::project_files::{SingleFile, set_tables};
+use hub_agent_base::plugins::{
+    Found, Marker, NotWritten, Plan, PluginError, ProjectAt, ProjectProblem, Written,
+};
+use hub_agent_base::session::{AgentCtx, DriverError};
+use hub_agent_base::{AgentKind, cli_not_found_hint, dir_path};
 use serde_json::{Value, json};
 use tokio::process::Command;
 
 use super::server::{ShortLived, set_account};
 use super::{CONFIG_FILE, Codex};
-use crate::adapters::plugins::{
-    At, Driver, PluginCli, Ran, is_other_hubs, known_to_load, make_work_folder, plugin_id, reading,
-    run_cli, split_id,
-};
-use crate::adapters::project_files::{SingleFile, set_tables};
-use crate::plugins::{
-    Found, Marker, NotWritten, Plan, PluginError, ProjectAt, ProjectProblem, Written,
-};
-use crate::session::{AgentCtx, DriverError};
-use crate::{AgentKind, cli_not_found_hint, dir_path};
 
 #[cfg(test)]
 mod tests;
