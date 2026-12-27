@@ -188,3 +188,59 @@ describe('images in answers', () => {
     expect(img.attributes('alt')).toBe('a')
   })
 })
+
+describe('the line each block starts at (PRD-65)', () => {
+  const TEXT = [
+    '# Title', // 1
+    '',
+    'first',
+    'second', // 3-4
+    '',
+    '- one', // 6
+    '- two',
+    '  - inner', // 8
+    '',
+    '| a | b |', // 10
+    '| - | - |',
+    '| 1 | 2 |', // 12
+    '',
+    '```js', // 14
+    'let x',
+    '```',
+    '',
+    '> quote', // 18
+    '',
+    '---', // 20
+    '',
+    '    indented', // 22
+  ].join('\n')
+  const show = (sourceLines?: boolean) => {
+    const w = mount(Markdown, { props: { text: TEXT, sourceLines } })
+    mounted.push(w)
+    return w
+  }
+
+  it('is on it when asked for (V5)', () => {
+    const w = show(true)
+    const lines = (selector: string) =>
+      w.findAll(`.md ${selector}`).map((el) => el.attributes('data-source-line'))
+    expect(lines('h1')).toEqual(['1'])
+    expect(lines('> p')).toEqual(['3'])
+    expect(lines('li')).toEqual(['6', '7', '8'])
+    expect(lines('table')).toEqual(['10'])
+    expect(lines('tbody tr')).toEqual(['12'])
+    expect(lines('.code-block')).toEqual(['14'])
+    expect(lines('blockquote')).toEqual(['18'])
+    expect(lines('hr')).toEqual(['20'])
+    expect(lines('> pre')).toEqual(['22'])
+  })
+
+  it('is not there otherwise, also after a text that had it (V5)', () => {
+    const before = show().get('.md').element.innerHTML
+    expect(before).not.toContain('data-source-line')
+    expect(before).toContain('<div class="code-block"><div class="code-head">')
+    const marked = show(true).get('.md').element.innerHTML
+    expect(show(false).get('.md').element.innerHTML).toBe(before)
+    expect(marked.replace(/ data-source-line="\d+"/g, '')).toBe(before)
+  })
+})
