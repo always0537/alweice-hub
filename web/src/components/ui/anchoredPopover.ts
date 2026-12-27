@@ -14,13 +14,21 @@ export function useAnchoredPopover(
   focusOnOpen: () => HTMLElement | null | undefined | 'stay' = () => null,
   /** While it answers `true` (a question asked over the panel), nothing elsewhere closes it. */
   staysOpen: () => boolean = () => false,
+  /**
+   * A scroll that did not move the button since it opened does not close it. The browser tells of a
+   * scroll later than it does it: the one that brought the button into view, as it got the focus,
+   * can be told of only after the key that opened the panel.
+   */
+  staysWhileInPlace = false,
 ) {
   const open = ref(false)
   const place = ref<Record<string, string>>({})
+  let openedAt: DOMRect | undefined
 
   async function show() {
     if (open.value) return
-    place.value = placeFor(button.value!.getBoundingClientRect())
+    openedAt = button.value!.getBoundingClientRect()
+    place.value = placeFor(openedAt)
     open.value = true
     panel.value?.showPopover()
     await nextTick()
@@ -58,10 +66,15 @@ export function useAnchoredPopover(
     if (!open.value || staysOpen()) return
     if (e.relatedTarget !== null && !inside(e.relatedTarget)) hide(false)
   }
+  function isInPlace() {
+    const now = button.value?.getBoundingClientRect()
+    return now?.left === openedAt?.left && now?.top === openedAt?.top
+  }
   // A resize's target is the window, not a node.
   function onScroll(e: Event) {
     if (!open.value) return
     if (e.target instanceof Node && button.value && !e.target.contains(button.value)) return
+    if (staysWhileInPlace && e.type === 'scroll' && isInPlace()) return
     hide(false)
   }
   document.addEventListener('pointerdown', onPointerDown, true)
