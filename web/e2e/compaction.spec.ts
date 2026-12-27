@@ -2,6 +2,7 @@ import { expect, type Browser, type BrowserContext, type Page } from '@playwrigh
 import {
   addAgent,
   freshLog,
+  lastFolderFilledIn,
   openNewConversation,
   removeAgents,
   rowsOf,
@@ -60,6 +61,7 @@ async function signedInWithAgent(page: Page) {
 /** Starts a session in the work folder; waits for the composer. */
 async function newSession(page: Page) {
   const dialog = await openNewConversation(page)
+  await lastFolderFilledIn(page, dialog)
   await dialog.getByLabel('Working folder').fill(work)
   await dialog.getByTestId('start-conversation').click()
   await expect(dialog).toBeHidden()

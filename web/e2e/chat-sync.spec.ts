@@ -4,6 +4,7 @@ import {
   endShown,
   openNewConversation,
   freshLog,
+  lastFolderFilledIn,
   removeAgents,
   rowsOf,
   sidebarOf,
@@ -110,6 +111,7 @@ async function twoWindows(browser: import('@playwright/test').Browser, name: str
   const [a, b] = pages as [Page, Page]
   await addAgent(a, '~/.claude-e2e', AGENT)
   const dialog = await openNewConversation(a)
+  await lastFolderFilledIn(a, dialog)
   await dialog.getByLabel('Working folder').fill(work)
   await dialog.getByTestId('start-conversation').click()
   await expect(a).toHaveURL(/\/sessions\/[^/]+$/)

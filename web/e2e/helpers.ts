@@ -196,6 +196,21 @@ export async function openNewConversation(page: Page, opener = sidebarOf(page).g
 }
 
 /**
+ * Waits until New conversation, open with an agent that is ready, has filled in the folder that
+ * agent used last (nothing, when it has none), as the core says it. Call it before typing a folder:
+ * the dialog reads the folder after it opens, and one that comes just as another is typed leaves
+ * both in the field.
+ */
+export async function lastFolderFilledIn(page: Page, dialog: Locator) {
+  const agent = await dialog.locator('#new-conversation-agent').innerText()
+  const path = `/api/agents/${await agentIdOf(page, agent.trim())}/recent-folders`
+  const res = await page.request.get(path)
+  await expectOk(res, `GET ${path}`)
+  const { folders } = (await res.json()) as { folders: { path: string }[] }
+  await expect(dialog.getByLabel('Working folder')).toHaveValue(folders[0]?.path ?? '')
+}
+
+/**
  * Puts the earlier conversation titled `title` ("New conversation": one without a title) that the
  * default agent (or the first ready one) has in `folder` on Hub's list, and opens it. It is ended:
  * `/resume` would go back to it at once, so this asks the core directly.

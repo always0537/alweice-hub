@@ -4,6 +4,7 @@ import {
   addExisting,
   endShown,
   freshLog,
+  lastFolderFilledIn,
   openNewConversation,
   removeAgents,
   signIn,
@@ -100,6 +101,7 @@ test('agent steps drive the tasks card', async ({ page }) => {
   await signIn(page)
   await addAgent(page, '~/.claude-e2e', AGENT)
   const dialog = await openNewConversation(page)
+  await lastFolderFilledIn(page, dialog)
   await dialog.getByLabel('Working folder').fill(work)
   await dialog.getByTestId('start-conversation').click()
   await expect(dialog).toBeHidden()

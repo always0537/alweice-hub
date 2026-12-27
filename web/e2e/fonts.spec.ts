@@ -4,6 +4,7 @@ import { expect, type Locator, type Page } from '@playwright/test'
 import {
   addAgent,
   addExisting,
+  lastFolderFilledIn,
   openAgentSettings,
   openDetails,
   openNewConversation,
@@ -230,6 +231,7 @@ const cardOf = (page: Page, title: string) => rowsOf(page).filter({ hasText: tit
 /** Starts a conversation in the work folder and sends `first` from the composer. */
 async function newSession(page: Page, first: string) {
   const dialog = await openNewConversation(page)
+  await lastFolderFilledIn(page, dialog)
   await dialog.getByLabel('Working folder').fill(work)
   await dialog.getByTestId('start-conversation').click()
   await expect(dialog).toBeHidden()
@@ -342,6 +344,7 @@ test.describe('in the browser', () => {
     await expect(page.locator('#new-conversation-agent-list')).toBeHidden()
     await expect(dialog).toBeVisible()
     const folder = dialog.getByLabel('Working folder')
+    await lastFolderFilledIn(page, dialog)
     await folder.fill('a->b')
     await expect(folder).toHaveValue('a->b')
     await folder.fill('中文資料夾 abc')

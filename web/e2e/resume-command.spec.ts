@@ -3,6 +3,7 @@ import {
   addAgent,
   callsIn,
   freshLog,
+  lastFolderFilledIn,
   openNewConversation,
   removeAgents,
   rowsOf,
@@ -86,6 +87,7 @@ test('/resume goes back to earlier conversations, an empty one giving way', asyn
   await signIn(page)
   await addAgent(page, '~/.claude-e2e', AGENT)
   const dialog = await openNewConversation(page)
+  await lastFolderFilledIn(page, dialog)
   await dialog.getByLabel('Working folder').fill(work)
   await dialog.getByTestId('start-conversation').click()
   await expect(inputOf(page)).toBeVisible()

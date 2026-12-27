@@ -10,6 +10,7 @@ import {
   freshLog,
   gitAnsweredFor,
   home,
+  lastFolderFilledIn,
   openAgentSettings,
   openDetails,
   openNewConversation,
@@ -112,6 +113,7 @@ async function signedInWithAgent(page: Page) {
  */
 async function newSession(page: Page, first: string, folder = work) {
   const dialog = await openNewConversation(page)
+  await lastFolderFilledIn(page, dialog)
   await dialog.getByLabel('Working folder').fill(folder)
   await dialog.getByTestId('start-conversation').click()
   await expect(dialog).toBeHidden()
@@ -158,6 +160,7 @@ test('a new session answers piece by piece', async ({ page }) => {
   })
   await signedInWithAgent(page)
   const dialog = await openNewConversation(page)
+  await lastFolderFilledIn(page, dialog)
   await dialog.getByLabel('Working folder').fill(work)
   // Nothing is started before Start conversation.
   expect(callsIn(log).filter((c) => c.call === 'start')).toHaveLength(0)
@@ -210,6 +213,7 @@ test('starting a session: the form and its errors', async ({ page }) => {
   const start = dialog.getByTestId('start-conversation')
   await expect(start).toHaveText('Start conversation')
   await expect(start).toBeDisabled()
+  await lastFolderFilledIn(page, dialog)
   await dialog.getByLabel('Working folder').fill('   ')
   await expect(start).toBeDisabled()
 

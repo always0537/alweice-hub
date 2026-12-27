@@ -7,6 +7,7 @@ import {
   closeSettings,
   endShown,
   freshLog,
+  lastFolderFilledIn,
   openAgentSettings,
   openDetails,
   openNewConversation,
@@ -70,6 +71,7 @@ async function signedInWithAgent(page: Page) {
  */
 async function newConversation(page: Page, first: string) {
   const dialog = await openNewConversation(page)
+  await lastFolderFilledIn(page, dialog)
   await dialog.getByLabel('Working folder').fill(work)
   await dialog.getByTestId('start-conversation').click()
   await expect(dialog).toBeHidden()
