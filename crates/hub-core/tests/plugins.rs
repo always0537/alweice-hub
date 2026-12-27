@@ -827,6 +827,7 @@ fn the_whole_list() {
             ],
             "jobs": [failed],
             "checks": [],
+            "projects": [],
         })
     );
 }
@@ -845,7 +846,7 @@ fn nothing_is_there() {
     let (mut c, cookie) = core();
     let empty = |git: bool| {
         json!({ "git": git, "agents": [], "marketplaces": [], "plugins": [],
-                "jobs": [], "checks": [] })
+                "jobs": [], "checks": [], "projects": [] })
     };
     assert_eq!(list(&c, &cookie), empty(true));
     agent(&c, "claude", "A", None);
