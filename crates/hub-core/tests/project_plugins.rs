@@ -407,6 +407,29 @@ fn starts_with_the_projects_plugins() {
 }
 
 #[test]
+fn one_that_is_being_removed_is_off() {
+    let (c, cookie, fake, ids) = core_with_sessions(&["claude", "agy"], &["agy"]);
+    let work = new_dir(&c, "work");
+    let key = dir_key(&work);
+    for id in &ids {
+        put_row(&c, id, &key, "Jira", true);
+        put_row(&c, id, &key, "jenkins", true);
+    }
+    fake.fail("claude", "remove", "claude said no");
+    assert!(uninstall(&c, &cookie, "jira").is_some());
+    fs::remove_dir_all(folder(&c, "off/jira")).unwrap();
+    for id in &ids {
+        start_ok(&c, id, &work);
+        let switches = json!({ "Jira": false, "jenkins": true });
+        assert_eq!(given(&c)["switches"], switches);
+    }
+    // The folder that turns it off is there for the agent that needs one.
+    assert!(off_file(&c, "Jira").is_file());
+    // What is set stays.
+    assert_eq!(rows(&c).len(), 4);
+}
+
+#[test]
 fn only_this_project_and_agent() {
     let (c, _, _, ids) = core_with_sessions(&["claude", "codex"], &[]);
     let other_dir = new_dir(&c, "home/.claude-other");

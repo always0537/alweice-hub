@@ -11,9 +11,9 @@ use std::time::Duration;
 use common::live::wait_until;
 use common::machines::{browser, with_token};
 use common::plugins::{
-    CHECK, FakePlugins, INSTALLED, Repo, SKILL, add, assert_error, core_with_agents_and, ended,
-    events, found, install as put_in_store, jobs, own, plugins_dir, refresh, row, sent, started,
-    store,
+    CHECK, FakePlugins, INSTALLED, Repo, SKILL, add, agent, assert_error, core_with_agents_and,
+    ended, events, found, install as put_in_store, jobs, own, plugins_dir, read_files, refresh,
+    row, sent, started, store,
 };
 use common::{Resp, TestCore, sign_in};
 use hub_agent::plugins::{Found, Marker, Stamp};
@@ -1075,43 +1075,158 @@ fn reading_an_agent_keeps_and_puts_back() {
     assert_eq!(hub.set()[0], "A jira on");
 }
 
+impl Hub {
+    /// `jira: why` for each plugin that is marked as one to be removed.
+    fn marked(&self) -> Vec<String> {
+        let db = self.c.db();
+        let sql = "SELECT plugin || ifnull(': ' || error, '') FROM plugin_removals ORDER BY 1";
+        let mut rows = db.prepare(sql).unwrap();
+        let rows = rows.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    fn count(&self, table: &str) -> i64 {
+        let sql = format!("SELECT count(*) FROM {table}");
+        self.c.db().query_row(&sql, [], |r| r.get(0)).unwrap()
+    }
+
+    fn is_in_store(&self, plugin: &str) -> bool {
+        store(&self.c).join("plugins").join(plugin).exists()
+    }
+}
+
 #[test]
 fn a_removal_that_failed_in_one_agent() {
-    let mut hub = Hub::with(|c| c.plugin_sync = Some(SOON));
+    let hub = Hub::with(|c| c.plugin_sync = Some(SOON));
     assert_eq!(hub.install("jira"), None);
+    let sql = "INSERT INTO project_plugins (agent_id, project_key, plugin, is_on)
+               VALUES (?1, 'p', 'jira', 1)";
+    hub.c.db().execute(sql, [&hub.ids[CLAUDE]]).unwrap();
+    let set = hub.set();
     let before = hub.changes().len();
     hub.fake.fail("codex", "remove", "codex said no");
-    assert!(hub.uninstall("jira").is_some());
-    wait_until("claude", || hub.has(CLAUDE) == ["jira off"]);
-    wait_for_looks(&hub, 3);
-    assert_eq!(hub.has(CLAUDE), ["jira off"]);
-    assert_eq!(hub.has(CODEX), ["jira on"]);
-    assert!(hub.has(AGY).is_empty());
-    assert_eq!(hub.set(), ["A jira off", "B jira on", "C jira off"]);
-    let turned_on = |hub: &Hub| {
-        let changes = hub.changes().split_off(before);
-        changes
-            .iter()
-            .any(|call| call.ends_with("set_on jira true"))
+    assert!(hub.uninstall("JIRA").is_some());
+    let removals = ["claude remove jira", "codex remove jira", "agy remove jira"];
+    let assert_left_alone = || {
+        assert!(hub.has(CLAUDE).is_empty());
+        assert_eq!(hub.has(CODEX), ["jira on"]);
+        assert!(hub.has(AGY).is_empty());
+        assert_eq!(hub.changes()[before..], removals);
+        assert_eq!(hub.set(), set);
+        assert_eq!(hub.count("plugin_pending"), 0);
+        assert_eq!(hub.marked().len(), 1);
     };
-    assert!(!turned_on(&hub), "{:?}", hub.changes());
+    wait_for_looks(&hub, 4);
+    assert_left_alone();
 
-    // Nor does what was still to be installed when it was removed.
-    let sql = "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
-               VALUES (?1, 'jira', 1, NULL, 0, 'no')";
-    hub.c.db().execute(sql, [&hub.ids[AGY]]).unwrap();
-    assert!(hub.uninstall("jira").is_some());
-    hub.c.plugin_sync = None;
-    hub.restart();
-    assert!(hub.has(AGY).is_empty());
-    assert!(!turned_on(&hub), "{:?}", hub.changes());
+    // Whatever else has the agents looked at.
+    assert_eq!(hub.post(CHECK, json!({})).status, 202);
+    wait_for_looks(&hub, 3);
+    assert_left_alone();
+    let away = hub.c.home().join(".claude-other");
+    std::fs::create_dir(&away).unwrap();
+    let new = agent(&hub.c, "claude", "D", Some(&away));
+    wait_for_looks(&hub, 3);
+    assert_left_alone();
+    for agent in [CLAUDE, CODEX, AGY] {
+        hub.outside(agent);
+    }
+    hub.get(&format!("/api/plugins/outside/{new}"));
+    wait_for_looks(&hub, 3);
+    assert_left_alone();
+    // Nor is one that is not as it is set put back.
+    hub.change_in_agent(CODEX, "jira", Some(false));
+    wait_for_looks(&hub, 3);
+    assert_eq!(hub.has(CODEX), ["jira off"]);
+    assert_eq!(hub.changes()[before..], removals);
 
     hub.fake.mend("codex", "remove");
     assert_eq!(hub.uninstall("jira"), None);
-    assert!(hub.set().is_empty());
+    assert!(!hub.is_in_store("jira"));
     for agent in [CLAUDE, CODEX, AGY] {
         assert!(hub.has(agent).is_empty());
     }
+    for table in [
+        "plugin_removals",
+        "plugin_settings",
+        "plugin_pending",
+        "project_plugins",
+    ] {
+        assert_eq!(hub.count(table), 0, "{table}");
+    }
+}
+
+#[test]
+fn what_was_seen_before_it_was_removed() {
+    // The job has begun, and is about to put it in one agent as the other's turn comes.
+    let hub = Hub::new();
+    assert_eq!(hub.install("jira"), None);
+    for agent in [CLAUDE, CODEX] {
+        hub.change_in_agent(agent, "jira", None);
+    }
+    let held = hub.fake.hold("claude", "install_copy");
+    hub.fake.fail("codex", "remove", "codex said no");
+    let before = hub.changes().len();
+    let r = hub.post(CHECK, json!({}));
+    assert_eq!(r.status, 202, "{}", r.body);
+    wait_until("claude", || hub.fake.has_waited("claude", "install_copy"));
+    let path = format!("{INSTALLED}/jira");
+    let removing = browser(&hub.c, &hub.cookie, "DELETE", &path, None);
+    assert_eq!(hub.marked(), ["jira"]);
+    held.add_permits(9);
+    hub.ended(&removing);
+    hub.settled();
+    let changes = hub.changes().split_off(before);
+    let installs = changes.iter().filter(|call| call.contains("install_copy"));
+    assert_eq!(installs.count(), 1, "{changes:?}");
+    assert!(hub.has(CLAUDE).is_empty());
+    assert!(hub.has(CODEX).is_empty());
+}
+
+#[test]
+fn what_was_left_when_it_is_removed() {
+    let mut hub = Hub::new();
+    assert_eq!(hub.install("jira"), None);
+    // An update that was not finished, and one still to be installed.
+    hub.put_failed(CLAUDE, "jira", true);
+    hub.change_in_agent(AGY, "jira", None);
+    hub.put_failed(AGY, "jira", true);
+    let new = "UPDATE plugin_pending SET had_ours = 0, error = NULL WHERE agent_id = ?1";
+    hub.c.db().execute(new, [&hub.ids[AGY]]).unwrap();
+    // They are gone before the job has changed anything.
+    let held = hub.fake.hold("claude", "remove");
+    hub.fake.fail("codex", "remove", "codex said no");
+    let path = format!("{INSTALLED}/jira");
+    let removing = browser(&hub.c, &hub.cookie, "DELETE", &path, None);
+    assert_eq!(hub.count("plugin_pending"), 0);
+    assert_eq!(hub.marked(), ["jira"]);
+    held.add_permits(9);
+    assert!(hub.ended(&removing).is_some());
+    hub.restart();
+    assert!(hub.has(CLAUDE).is_empty());
+    assert!(hub.has(AGY).is_empty());
+
+    // A move that took the user's own away stays until that is back.
+    let hub = Hub::new();
+    hub.fake.put("agy", own("wiki", None, "1.0.0", true));
+    let files = hub.fake.files("agy", "wiki");
+    hub.fake.break_own("agy", None);
+    hub.fake.fail("agy", "install_copy", "agy said no");
+    hub.fake.fail("agy", "put_back", "nor this");
+    assert!(hub.move_in(&[AGY], "wiki").is_some());
+    let backup = plugins_dir(&hub.c, "backup")
+        .join(&hub.ids[AGY])
+        .join("wiki");
+    assert!(hub.uninstall("wiki").is_some());
+    assert!(hub.why(AGY, "wiki").is_some());
+    assert_eq!(read_files(&backup), files);
+    hub.fake.mend("agy", "put_back");
+    assert_eq!(hub.uninstall("wiki"), None);
+    assert_eq!(hub.fake.plugins("agy"), [own("wiki", None, "1.0.0", true)]);
+    assert_eq!(hub.fake.files("agy", "wiki"), files);
+    assert!(!backup.exists());
+    assert_eq!(hub.count("plugin_pending"), 0);
+    assert!(hub.marked().is_empty());
 }
 
 #[test]

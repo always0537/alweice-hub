@@ -1,6 +1,7 @@
 //! Bringing every agent to what is set for it (ADR-64-1): one whose user changed a plugin of the
 //! Hub's there gets it back as it is set, one that lacks a plugin the store holds gets it (PRD-63),
-//! turned off when nothing is set, and one that holds an old copy gets the store's.
+//! turned off when nothing is set, and one that holds an old copy gets the store's. A plugin that is
+//! being removed ([`super::removals`]) is left alone.
 //!
 //! It is looked for when the core starts, when a page asks, when an agent is registered, when one
 //! is asked for its own plugins ([`super::outside`]) and once a minute. Looking runs the agents' CLIs, so it is done beside the jobs. What it finds only says
@@ -18,6 +19,7 @@ use super::installed::rebuild_index;
 use super::list::in_store;
 use super::package::{self, Installed};
 use super::pending::{self, Pending};
+use super::removals;
 use super::service::{AgentFailure, Failure, Held, Inner, Plugins, Task};
 use super::settings::{self, Setting};
 use super::settle::{is_old, settle};
@@ -190,6 +192,7 @@ async fn compare(
     installed: &[Installed],
     left: &[Pending],
 ) -> Result<Vec<Unlike>, String> {
+    let installed = &but_removed(inner, installed).await?;
     settings::keep(inner, asked, installed, left).await?;
     let set = inner.settings.db.call(|c| settings::all(c)).await?;
     let mut unlike = Vec::new();
@@ -214,6 +217,21 @@ async fn installed(inner: &Arc<Inner>) -> Result<Vec<Installed>, String> {
         package::installed(&store)
     });
     read.await.map_err(|e| e.to_string())
+}
+
+/// Those of `installed` that are not being removed.
+async fn but_removed(inner: &Inner, installed: &[Installed]) -> Result<Vec<Installed>, String> {
+    let installed = installed.to_vec();
+    let read = inner.settings.db.call(move |c| {
+        let mut left = Vec::new();
+        for there in installed {
+            if !removals::is_marked(c, &there.marker.plugin)? {
+                left.push(there);
+            }
+        }
+        Ok(left)
+    });
+    read.await
 }
 
 /// Whether the plugin is to be on in the agent; `None` when it is there as it is set, or is to be
@@ -274,9 +292,9 @@ pub(super) async fn fill(
     Failure::in_agents(failures)
 }
 
-/// Writes down what `plugin` is to become in the agent; `false` when it is as it is set by now.
-/// Before the agent is changed: Claude Code turns on what it installs, and after a stop only the
-/// row says that it is to be off.
+/// Writes down what `plugin` is to become in the agent; `false` when it is as it is set by now, or
+/// is being removed. Before the agent is changed: Claude Code turns on what it installs, and after a
+/// stop only the row says that it is to be off.
 async fn write_down(inner: &Arc<Inner>, agent: &str, plugin: &str) -> Result<bool, String> {
     let installed = installed(inner).await?;
     let db = &inner.settings.db;
@@ -297,8 +315,16 @@ async fn write_down(inner: &Arc<Inner>, agent: &str, plugin: &str) -> Result<boo
         had_ours: false,
         error: None,
     };
-    db.call(move |c| pending::add(c, &row)).await?;
-    Ok(true)
+    let written = db.call(move |c| {
+        let tx = c.transaction()?;
+        if removals::is_marked(&tx, &row.plugin)? {
+            return Ok(false);
+        }
+        pending::add(&tx, &row)?;
+        tx.commit()?;
+        Ok(true)
+    });
+    written.await
 }
 
 #[cfg(test)]

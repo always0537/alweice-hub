@@ -13,6 +13,7 @@ use rusqlite::{Connection, params};
 
 use super::list::in_store;
 use super::package;
+use super::removals;
 use super::service::{Driver, Inner, Plugins};
 use crate::folders::Folders;
 
@@ -40,8 +41,8 @@ impl ProjectPlugins {
 
     /// What the agent with the id `agent` is given when it starts in `cwd`; `None` when nothing
     /// is set there, or nobody can tell which project that is. A plugin that is off is in it
-    /// whatever the store holds. `Err` is why the agent must not start: it would have a plugin
-    /// the user turned off. Poll it on a Tokio worker: it runs git.
+    /// whatever the store holds, and one that is being removed is off. `Err` is why the agent must
+    /// not start: it would have a plugin the user turned off. Poll it on a Tokio worker: it runs git.
     pub async fn for_launch(
         &self,
         agent: &str,
@@ -69,9 +70,16 @@ impl ProjectPlugins {
                 return Ok(None);
             }
         };
-        let Some(switches) = set.remove(&project.key) else {
+        let Some(mut switches) = set.remove(&project.key) else {
             return Ok(None);
         };
+        let read = self.inner.settings.db.call(move |c| {
+            for (name, on) in &mut switches {
+                *on = *on && !removals::is_marked(c, name)?;
+            }
+            Ok(switches)
+        });
+        let switches = read.await?;
         let off = switches.iter().filter(|(_, on)| !**on);
         let off: Vec<String> = off.map(|(name, _)| name.clone()).collect();
         self.check_off(agent, off).await?;
