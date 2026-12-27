@@ -19,6 +19,7 @@ use std::time::Duration;
 use hub_agent::plugins::PluginDriver;
 use hub_agent::quota::mask;
 use hub_agent::{AgentEnv, AgentKind, adapters, registry};
+pub(super) use hub_platform::patiently;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
@@ -1145,28 +1146,6 @@ pub(super) async fn in_time(
     let work = work.to_path_buf();
     let _ = inner.blocking(move || remove_folder(&work)).await;
     result
-}
-
-/// How often something is tried that Windows refuses while a program looks at a file: one just
-/// ended, or a virus scanner at files just written.
-const TRIES: u32 = 20;
-const TRY_AGAIN: Duration = Duration::from_millis(100);
-
-/// Blocks.
-pub(super) fn patiently(mut f: impl FnMut() -> io::Result<()>) -> io::Result<()> {
-    for _ in 1..TRIES {
-        match f() {
-            Err(e)
-                if e.kind() == ErrorKind::PermissionDenied
-                    || e.kind() == ErrorKind::DirectoryNotEmpty
-                    || hub_platform::is_file_in_use(&e) =>
-            {
-                std::thread::sleep(TRY_AGAIN);
-            }
-            result => return result,
-        }
-    }
-    f()
 }
 
 /// Deletes the folder `path`; one that is not there is fine. Blocks.

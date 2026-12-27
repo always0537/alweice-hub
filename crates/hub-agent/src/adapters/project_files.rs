@@ -7,7 +7,7 @@ use std::io::{self, ErrorKind, Read};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use hub_platform::{ReplacePaths, Replaced};
+use hub_platform::{ReplacePaths, Replaced, patiently};
 
 use crate::plugins::ProjectProblem;
 
@@ -17,9 +17,7 @@ mod tables;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use json::set_members;
-#[cfg(test)]
-pub(crate) use json::{change_names, names};
+pub(crate) use json::{change_names, names, set_members};
 pub(crate) use single::SingleFile;
 pub(crate) use tables::set_tables;
 
@@ -194,6 +192,50 @@ impl<'a> Project<'a> {
             }
         }
         Ok(made)
+    }
+
+    /// Puts the folder that `make` makes in place of `rel`, which is as it was after an error.
+    /// `beside` is a folder on the way to it that is there; the new one is made in that, where the
+    /// agent does not look.
+    pub fn place_folder(
+        &self,
+        rel: &str,
+        beside: &str,
+        make: &dyn Fn(&Path) -> Result<(), ProjectProblem>,
+    ) -> Result<(), ProjectProblem> {
+        self.sweep(beside)?;
+        let [new, old] = [(); 2].map(|()| format!("{beside}/{}", tmp_name()));
+        let placed = make(&self.at(&new)?).and_then(|()| {
+            let is_there = self.move_away(rel, &old)?;
+            let to = self.at(rel)?;
+            let from = self.at(&new)?;
+            let moved = patiently(|| hub_platform::rename_no_replace(&from, &to));
+            if moved.is_err() && is_there {
+                let _ = hub_platform::rename_no_replace(&self.at(&old)?, &to);
+            }
+            moved.map_err(|e| failed("write", rel, &e))
+        });
+        // Also what is only half made. What cannot be deleted now goes with the next change.
+        let _ = self.sweep(beside);
+        placed
+    }
+
+    /// Deletes the folder `rel`, with `beside` as in [`Project::place_folder`]. It is gone at once
+    /// or stays whole.
+    pub fn remove_folder(&self, rel: &str, beside: &str) -> Result<(), ProjectProblem> {
+        self.move_away(rel, &format!("{beside}/{}", tmp_name()))?;
+        let _ = self.sweep(beside);
+        Ok(())
+    }
+
+    /// Whether there was anything at `rel` to move.
+    fn move_away(&self, rel: &str, to: &str) -> Result<bool, ProjectProblem> {
+        let (from, to) = (self.at(rel)?, self.at(to)?);
+        match patiently(|| hub_platform::rename_no_replace(&from, &to)) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(failed("move", rel, &e)),
+        }
     }
 
     /// The folder `rel` and those above it that are not there, topmost first.

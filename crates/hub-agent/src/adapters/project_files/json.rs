@@ -200,7 +200,6 @@ pub(crate) fn set_members(
 
 /// Adds the strings `add` to the array `field` of the file's object, and takes each of `take` out
 /// of it once.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn change_names(
     text: Option<&str>,
     field: &str,
@@ -241,7 +240,6 @@ pub(crate) fn change_names(
 }
 
 /// The strings in the array `field` of the file's object; none when it is not there.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn names(text: Option<&str>, field: &str) -> Result<Vec<String>, ProjectProblem> {
     let Some(text) = text else {
         return Ok(Vec::new());
