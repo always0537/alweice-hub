@@ -239,6 +239,32 @@ export const texts = {
     return `Without a setting here: ${each.join(', ')}.`
   },
   pluginBeingRemoved: 'This plugin is being removed.',
+  /** On the "i" that tells of them. */
+  projectProblems: 'Problems in this project',
+  projectProblemsHere: 'Conversations from the Hub still use what you set here.',
+  /** Of a kind of agent. `code`: the core's; a newer Hub can have others. */
+  projectProblem: (code: string): string => {
+    switch (code) {
+      case 'tracked':
+        return "Its settings file here is shared in Git, so the Hub doesn't change it. In the terminal, the team's settings are used."
+      case 'untrusted':
+        return "It ignores this project's settings until you trust the folder in it. Until then, the terminal uses the settings for all projects."
+      case 'link':
+        return "Its settings folder here is a link, so the Hub doesn't write to it. The terminal may use other settings."
+      case 'unreadable':
+        return "The Hub can't read its settings file here, so it doesn't change it. The terminal may use other settings."
+      case 'same_name':
+        return 'It has another plugin with the same name, so the Hub leaves that one alone in the terminal.'
+      case 'busy':
+        return 'Its settings file here keeps changing. The Hub tries again in a minute.'
+      case 'missing':
+        return "The project's folder is not there."
+      case 'account_folder':
+        return "This folder holds its own settings for all projects, so the Hub doesn't write project settings here."
+      default:
+        return "The Hub couldn't write its settings file here. The reason is in logs/core.log."
+    }
+  },
   pluginSkills: (n: number) => counted(n, 'skill', 'skills'),
   pluginMcpServers: (n: number) => counted(n, 'MCP server', 'MCP servers'),
   pluginClaudeOnly: 'Some skills use Claude-only text and may not fully work in other agents.',

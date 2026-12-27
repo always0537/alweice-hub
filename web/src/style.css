@@ -15,8 +15,8 @@
 }
 
 /* The V1 themes. New components use only the semantic colors below; waiting (amber) is
-   reserved for "needs you"; caution (the same amber) warns that the context usage nears its
-   limit. Themes only swap the raw variables. Tailwind's built-in palette
+   reserved for "needs you"; caution (the same amber) warns, as when the context usage
+   nears its limit. Themes only swap the raw variables. Tailwind's built-in palette
    and shadows are off (see @theme). */
 
 /* ---------- Raw values, one set per theme ---------- */

@@ -416,3 +416,80 @@ describe('only switches in a project', () => {
     expect(said('jira', 'plugin-being-removed')).toEqual(['This plugin is being removed.'])
   })
 })
+
+describe('what is wrong in a project', () => {
+  const tip = () => dialog().find<HTMLElement>('[aria-label="Problems in this project"]')
+  const problems = () => dialog().findAll('[data-test=project-problem]').map((one) => one.text())
+  const HERE = 'Conversations from the Hub still use what you set here.'
+  const OTHER = "The Hub couldn't write its settings file here. The reason is in logs/core.log."
+
+  it.each([
+    [
+      'tracked',
+      "Its settings file here is shared in Git, so the Hub doesn't change it. In the terminal, the team's settings are used.",
+    ],
+    [
+      'untrusted',
+      "It ignores this project's settings until you trust the folder in it. Until then, the terminal uses the settings for all projects.",
+    ],
+    [
+      'link',
+      "Its settings folder here is a link, so the Hub doesn't write to it. The terminal may use other settings.",
+    ],
+    [
+      'unreadable',
+      "The Hub can't read its settings file here, so it doesn't change it. The terminal may use other settings.",
+    ],
+    [
+      'same_name',
+      'It has another plugin with the same name, so the Hub leaves that one alone in the terminal.',
+    ],
+    ['busy', 'Its settings file here keeps changing. The Hub tries again in a minute.'],
+    ['missing', "The project's folder is not there."],
+    [
+      'account_folder',
+      "This folder holds its own settings for all projects, so the Hub doesn't write project settings here.",
+    ],
+    ['failed', OTHER],
+    ['a newer one', OTHER],
+  ])('%s', async (code, text) => {
+    await start({}, { problems: { codex: [code] } })
+    expect(problems()).toEqual([`Codex: ${text}`])
+    expect(dialog().get('[data-test=project-problems]').text().endsWith(HERE)).toBe(true)
+    // It does not open by itself.
+    expect(tip().attributes('aria-expanded')).toBe('false')
+  })
+
+  it('of more than one kind of agent, in their order', async () => {
+    await start({}, { problems: { codex: ['missing', 'busy'], claude: ['missing'], gone: ['busy'] } })
+    expect(problems()).toEqual([
+      "Claude Code: The project's folder is not there.",
+      "Codex: The project's folder is not there.",
+      'Codex: Its settings file here keeps changing. The Hub tries again in a minute.',
+    ])
+  })
+
+  it('only of the project that is chosen', async () => {
+    await start({ projects: [project(HUB), project(WEB, { problems: { codex: ['missing'] } })] })
+    expect(tip().exists()).toBe(false)
+    await choose(2)
+    expect(tip().exists()).toBe(true)
+    await choose(0)
+    expect(tip().exists()).toBe(false)
+  })
+
+  it('as the core says when something is set, and once it is over', async () => {
+    await start({}, { problems: { codex: ['busy'] } })
+    answer(PUT, saved(true, 'untrusted'))
+    await press('jira', 'claude')
+    expect(problems()).toHaveLength(2)
+    expect(problems()[0]).toContain('Claude Code: It ignores')
+    expect(onOf('jira', 'claude')).toBe('on')
+    answer(PUT, saved(true))
+    await press('jira', 'codex')
+    expect(problems()).toHaveLength(1)
+    // The user trusted the folder, which the core found out by itself.
+    await change(true, { projects: [project(HUB, { set: { claude: { jira: true } } })] })
+    expect(tip().exists()).toBe(false)
+  })
+})

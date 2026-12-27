@@ -33,11 +33,14 @@ interface Turn {
   refused: string | null
 }
 
+const problemKey = (project: string, kind: string) => `${project}\n${kind}`
 const keyOf = ({ project, kind, plugin }: ProjectSwitch) => [project, kind, plugin].join('\n')
 
 export function useProjectSwitches(m: MachineId, followed: PluginsFollowed) {
   const { state } = followed
   const turns = reactive(new Map<string, Turn>())
+  /** What the core said of a kind in a project with its last answer, by both; as `Turn.made`. */
+  const problems = reactive(new Map<string, { codes: string[]; until: number }>())
 
   function inList({ project, kind, plugin }: ProjectSwitch): Setting {
     const set = state.list?.projects?.find(({ key }) => key === project)?.set[kind]
@@ -54,8 +57,10 @@ export function useProjectSwitches(m: MachineId, followed: PluginsFollowed) {
     for (;;) {
       const on = turn.wanted
       try {
-        const { set } = await setProjectSwitch(m, one, on)
-        turn.made = { on: set, until: followed.nextReading() }
+        const { set, problems: codes } = await setProjectSwitch(m, one, on)
+        const until = followed.nextReading()
+        turn.made = { on: set, until }
+        problems.set(problemKey(one.project, one.kind), { codes, until })
       } catch (e) {
         void takeRefusal(e, followed, ({ message }) => {
           // Of what is not wanted any more there is nothing to say.
@@ -89,6 +94,11 @@ export function useProjectSwitches(m: MachineId, followed: PluginsFollowed) {
     forget(one: ProjectSwitch) {
       const turn = turns.get(keyOf(one))
       if (turn) turn.refused = null
+    },
+    /** Codes for what is wrong with a kind of agent in `project`. */
+    problemsOf(project: PluginProject, kind: string): string[] {
+      const said = problems.get(problemKey(project.key, kind))
+      return said && state.shown < said.until ? said.codes : (project.problems[kind] ?? [])
     },
   }
 }

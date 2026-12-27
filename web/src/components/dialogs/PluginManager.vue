@@ -39,6 +39,7 @@ import OutsideAgents from './OutsideAgents.vue'
 import PluginOutside, { type OutsideView } from './PluginOutside.vue'
 import PluginRow from './PluginRow.vue'
 import ProjectPicker from './ProjectPicker.vue'
+import ProjectProblems from './ProjectProblems.vue'
 import ProjectSwitchRow from './ProjectSwitchRow.vue'
 
 const { machine, machineName } = defineProps<{ machine: MachineId; machineName: string }>()
@@ -321,12 +322,15 @@ const outdated = computed(() =>
       <AddMarketplace :context="context" />
     </div>
 
-    <ProjectPicker
-      v-if="projects.length > 0"
-      :id="`${id}-project`"
-      v-model="projectKey"
-      :projects="projects"
-    />
+    <div v-if="projects.length > 0" class="flex items-center gap-2">
+      <ProjectPicker
+        :id="`${id}-project`"
+        v-model="projectKey"
+        class="flex-1"
+        :projects="projects"
+      />
+      <ProjectProblems v-if="project" :key="project.key" :project="project" :context="context" />
+    </div>
 
     <div
       role="tablist"
