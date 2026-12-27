@@ -4,6 +4,7 @@ import { reactive, ref, watch } from 'vue'
 import { ApiError, type MachineId } from './api'
 import { machineOf, machineReady, machinesState } from './machines'
 import type { PluginTurns } from './pluginTurns'
+import type { ProjectSwitches } from './projectSwitches'
 import {
   type FoundPlugin,
   type HubAgent,
@@ -31,6 +32,8 @@ export interface PluginsContext {
   /** Bringing single agents to what the Hub has. */
   settles: AgentRequests
   moves: PluginMoves
+  /** What is set for the project the page is about. */
+  projectSwitches: ProjectSwitches
   /** Goes to what an agent (its id) has beside the Hub's plugins. */
   showOutside: (agent: string) => void
 }
@@ -84,6 +87,25 @@ export const isSameName = (a: string, b: string) => a.toLowerCase() === b.toLowe
 export const marketplaceNameOf = (plugin: Plugin, { followed }: PluginsContext): string =>
   followed.state.list?.marketplaces.find(({ id }) => id === plugin.marketplace)?.name ??
   texts.unknownMarketplace
+
+/** The line under the plugin's name. */
+export const pluginFacts = (plugin: Plugin, context: PluginsContext): string =>
+  [marketplaceNameOf(plugin, context), plugin.version].filter((fact) => fact !== null).join(' · ')
+
+/** What is in it; empty when nobody has looked, or there is nothing. */
+export const contentsText = ({ skills, mcpServers }: Plugin): string =>
+  [
+    skills ? texts.pluginSkills(skills) : null,
+    mcpServers ? texts.pluginMcpServers(mcpServers) : null,
+  ]
+    .filter((part) => part !== null)
+    .join(' · ')
+
+/** What to know before using it. */
+export const pluginNotes = ({ claudeOnlyText, mcpServers }: Plugin): string[] => [
+  ...(claudeOnlyText ? [texts.pluginClaudeOnly] : []),
+  ...(mcpServers ? [texts.pluginMcpSignIn] : []),
+]
 
 /** Words that go on the sentence `texts.cantInstallNewer`. */
 function whyNot(install: Installable, extras: string[]): string {

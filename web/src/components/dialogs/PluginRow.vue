@@ -10,6 +10,7 @@ import {
   agentNameOf,
   canUpdate,
   type Change,
+  contentsText,
   failureText,
   hasOwnCopy,
   inAgent,
@@ -18,7 +19,8 @@ import {
   jobsOf,
   jobText,
   keyOf,
-  marketplaceNameOf,
+  pluginFacts,
+  pluginNotes,
   type PluginsContext,
   type SwitchHint,
   updateFailureText,
@@ -41,9 +43,7 @@ const { plugin, context } = defineProps<{ plugin: Plugin; context: PluginsContex
 const rowEl = useTemplateRef<HTMLElement>('row')
 useKeptFocus(rowEl)
 
-const facts = computed(() =>
-  [marketplaceNameOf(plugin, context), plugin.version].filter((fact) => fact !== null).join(' · '),
-)
+const facts = computed(() => pluginFacts(plugin, context))
 
 /** The last job that changes it. */
 const job = computed(() =>
@@ -94,18 +94,13 @@ const about = computed(() => {
   const isNewer = plugin.installed && canUpdate(plugin)
   const adds = isNewer ? plugin.update!.addsMcpServers : 0
   const isUnchecked = !plugin.installed && plugin.install === 'unchecked'
-  const contents = [
-    plugin.skills ? texts.pluginSkills(plugin.skills) : null,
-    plugin.mcpServers ? texts.pluginMcpServers(plugin.mcpServers) : null,
-  ]
   const lines: [test: string, text: string | null][] = [
-    ['plugin-contents', contents.filter((part) => part !== null).join(' · ')],
+    ['plugin-contents', contentsText(plugin)],
     ['plugin-newer', plugin.installed ? updateText(plugin) : null],
     ['plugin-newer-mcp', adds > 0 ? texts.newerAddsMcpServers(adds) : null],
     ['plugin-why', whyNot.value],
     ['plugin-unchecked', isUnchecked ? texts.pluginNotChecked : null],
-    ['plugin-note', plugin.claudeOnlyText ? texts.pluginClaudeOnly : null],
-    ['plugin-note', plugin.mcpServers ? texts.pluginMcpSignIn : null],
+    ...pluginNotes(plugin).map((note): [string, string] => ['plugin-note', note]),
   ]
   return lines.flatMap(([test, text]) => (text ? [{ test, text }] : []))
 })

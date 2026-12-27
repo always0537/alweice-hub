@@ -11,6 +11,7 @@ import type {
   OutsideMove,
   Plugin,
   PluginJob,
+  PluginProject,
   PluginState,
 } from '../src/plugins'
 import { answer, calls, lastSocket, open, openSection, settle, state, useFakeCore, wrapper } from './harness'
@@ -105,6 +106,8 @@ export interface Hub {
   agents: HubAgent[]
   marketplaces: Marketplace[]
   plugins: Plugin[]
+  /** Not there: as an older Hub. */
+  projects?: PluginProject[]
   /** What the agents answer, by their ids; one not named has nothing beside the Hub's. */
   outside: Record<string, AgentOutside>
   jobs: PluginJob[]

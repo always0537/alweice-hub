@@ -225,7 +225,7 @@ const btn = computed(() =>
         <span class="block truncate" :class="o.id === model ? 'font-medium text-accent' : ''">{{
           o.label
         }}</span>
-        <span v-if="o.description" class="block text-xs text-muted">{{ o.description }}</span>
+        <span v-if="o.description" class="block text-xs wrap-anywhere text-muted">{{ o.description }}</span>
       </span>
       <Icon v-if="o.id === model" name="check" :size="14" class="mt-0.5 text-accent" />
     </li>

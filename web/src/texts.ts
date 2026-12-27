@@ -226,6 +226,19 @@ export const texts = {
     `${agent}: installs ${version ?? 'it'}, on`,
   /** Where the machine's Hub knows about projects (PRD-54). */
   pluginsPerProject: 'A project can have its own setting: type /plugins in a conversation.',
+  // One project on the plugins page (PRD-64). `kind`: a kind of agent.
+  pluginsProject: 'Project',
+  allProjects: 'All projects',
+  setForProject: (kind: string) => `${kind}, set for this project`,
+  setForThisProject: (kinds: string[]) => `Set for this project: ${kinds.join(', ')}`,
+  /** `isOn`: `null` when it is not known. */
+  withoutSetting: (agents: { name: string; isOn: boolean | null }[]) => {
+    const each = agents.map(
+      ({ name, isOn }) => `${name} is ${isOn === null ? 'not known' : isOn ? 'on' : 'off'}`,
+    )
+    return `Without a setting here: ${each.join(', ')}.`
+  },
+  pluginBeingRemoved: 'This plugin is being removed.',
   pluginSkills: (n: number) => counted(n, 'skill', 'skills'),
   pluginMcpServers: (n: number) => counted(n, 'MCP server', 'MCP servers'),
   pluginClaudeOnly: 'Some skills use Claude-only text and may not fully work in other agents.',

@@ -1,0 +1,418 @@
+// The plugins page about one project (PRD-64): choosing it, its switches, what is wrong there, and the
+// plugins only it has.
+import { describe, expect, it } from 'vitest'
+import type { HubAgent, Plugin, PluginProject, PluginState } from '../src/plugins'
+import { answer, calls, error, later, settle } from './harness'
+import {
+  agent,
+  answerHub,
+  change,
+  changes,
+  dialog,
+  event,
+  goTo,
+  has,
+  type Hub,
+  hub,
+  installed,
+  isOff,
+  LIST,
+  machine,
+  openPlugins,
+  openWith,
+  pick,
+  plugin,
+  row,
+  rowNames,
+  sent,
+  states,
+  tabOf,
+  usePlugins,
+} from './plugins-helpers'
+
+usePlugins()
+
+const PUT = 'PUT /api/plugins/project'
+const HUB = 'd:\\work\\hub\\.git'
+const WEB = 'd:\\work\\web\\.git'
+const project = (key: string, over: Partial<PluginProject> = {}): PluginProject => ({
+  key,
+  name: 'hub',
+  root: key.replace('d:', 'D:').replace('\\.git', ''),
+  set: {},
+  problems: {},
+  ...over,
+})
+const codex = (id: string, over: Partial<HubAgent> = {}) =>
+  agent(id, { kind: 'codex', kindName: 'Codex', ...over })
+const saved = (set: boolean | null, ...problems: string[]) => ({
+  status: 200,
+  body: { set, problems },
+})
+
+const select = () => dialog().find<HTMLElement>('[data-test=plugins-project] button')
+const options = () => dialog().findAll('[data-test=plugins-project] [role=option]')
+async function choose(nth: number) {
+  await select().trigger('click')
+  await settle()
+  await options()[nth]!.trigger('mousedown')
+  await settle()
+}
+const line = (name: string) => dialog().get<HTMLElement>(`[data-test=project-switches][data-name=${name}]`)
+const lines = () => dialog().findAll('[data-test=project-switches]')
+const kinds = (name: string) => line(name).findAll('[data-test=plugin-kind]')
+const chip = (name: string, kind: string) =>
+  line(name).get<HTMLButtonElement>(`[data-kind=${kind}] button`)
+const onOf = (name: string, kind: string) => {
+  const mark = chip(name, kind).find('[data-test=chip-check], [data-test=chip-unknown]')
+  if (!mark.exists()) return 'off'
+  return mark.attributes('data-test') === 'chip-check' ? 'on' : 'unknown'
+}
+const isBusy = (name: string, kind: string) => chip(name, kind).attributes('aria-busy') === 'true'
+const press = async (name: string, kind: string) => {
+  await chip(name, kind).trigger('click')
+  await settle()
+}
+const said = (name: string, test: string) =>
+  line(name)
+    .findAll(`[data-test=${test}]`)
+    .map((one) => one.text())
+const useDefault = (name: string) => line(name).find<HTMLElement>('[data-test=plugin-use-default]')
+const bodies = () => sent(PUT).map((call) => JSON.parse(call.body!))
+
+/** Open on one project; two accounts of one kind, and another kind. */
+async function start(over: Partial<Hub> = {}, own: Partial<PluginProject> = {}) {
+  await openPlugins({
+    agents: [agent('A1', { name: 'work' }), codex('A2'), agent('A3', { name: 'weichung' })],
+    plugins: [installed('jira', { agents: states('on', 'off', 'on') })],
+    projects: [project(HUB, own)],
+    ...over,
+  })
+  await choose(1)
+}
+
+describe('picks a project', () => {
+  const both = [project(WEB), project(HUB)]
+
+  it('all of them first, then in the order of the core, with where they are', async () => {
+    await openPlugins({ projects: both })
+    expect(select().text()).toBe('All projects')
+    expect(options().map((one) => one.text())).toEqual([
+      'All projects',
+      'hubD:\\work\\web',
+      'hubD:\\work\\hub',
+    ])
+    const label = dialog().get('[data-test=plugins-project] .sr-only')
+    expect(label.text()).toBe('Project')
+    // Above the tabs.
+    const order = select().element.compareDocumentPosition(tabOf('installed').element)
+    expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await choose(2)
+    expect(select().text()).toBe('hub')
+    expect(options()[2]!.attributes('aria-selected')).toBe('true')
+  })
+
+  it.each([[[]], [undefined]])('not without projects: %s', async (projects) => {
+    await openPlugins({ projects, plugins: [installed('jira')] })
+    expect(has('plugins-project')).toBe(false)
+    expect(rowNames()).toEqual(['jira'])
+  })
+
+  it('goes back to all of them when it is gone', async () => {
+    await start({ projects: both })
+    expect(lines()).toHaveLength(1)
+    await change(true, { projects: [project(HUB)] })
+    expect(select().text()).toBe('All projects')
+    expect(lines()).toHaveLength(0)
+    expect(rowNames()).toEqual(['jira'])
+  })
+
+  it('goes back to all of them on another machine', async () => {
+    hub.projects = both
+    await openWith(machine('a'))
+    answerHub('a')
+    await choose(1)
+    expect(select().text()).toBe('hub')
+    await pick('box-a')
+    expect(select().text()).toBe('All projects')
+  })
+})
+
+describe("a project's switches", () => {
+  it('one for each kind of agent, as all projects have it', async () => {
+    await start()
+    expect(kinds('jira').map((one) => one.text())).toEqual(['Claude Code', 'Codex'])
+    expect([onOf('jira', 'claude'), onOf('jira', 'codex')]).toEqual(['on', 'off'])
+    expect(said('jira', 'plugin-facts')).toEqual(['market-M1 · 1.0.0'])
+    expect(has('plugin-set')).toBe(false)
+    expect(useDefault('jira').exists()).toBe(false)
+  })
+
+  it('follow all projects when those change, but for what is set', async () => {
+    await start({}, { set: { codex: { jira: false } } })
+    await change(true, { plugins: [installed('jira', { agents: states('off', 'on', 'off') })] })
+    expect([onOf('jira', 'claude'), onOf('jira', 'codex')]).toEqual(['off', 'off'])
+  })
+
+  it('go before all projects where they are set', async () => {
+    await start({}, { set: { claude: { jira: false }, codex: { jira: true, other: false } } })
+    expect([onOf('jira', 'claude'), onOf('jira', 'codex')]).toEqual(['off', 'on'])
+  })
+
+  it('a plugin with the name of something every object has', async () => {
+    await start(
+      { plugins: [installed('constructor', { agents: states('on', 'off', 'on') })] },
+      { set: { claude: {} } },
+    )
+    expect(onOf('constructor', 'claude')).toBe('on')
+    expect(has('plugin-set')).toBe(false)
+  })
+})
+
+describe('follows all projects', () => {
+  const NOT_ALIKE = 'Without a setting here: work is on, weichung is off.'
+  it.each<[string, PluginState, PluginState, string, string[]]>([
+    ['both on', 'on', 'on', 'on', []],
+    ['both off', 'off', 'off', 'off', []],
+    ['not alike', 'on', 'off', 'unknown', [NOT_ALIKE]],
+    [
+      'one is not known',
+      'on',
+      'unknown',
+      'unknown',
+      ['Without a setting here: work is on, weichung is not known.'],
+    ],
+    [
+      'one is not available',
+      'unavailable',
+      'off',
+      'unknown',
+      ['Without a setting here: work is not known, weichung is off.'],
+    ],
+    [
+      'neither is known',
+      'unknown',
+      'unknown',
+      'unknown',
+      ['Without a setting here: work is not known, weichung is not known.'],
+    ],
+  ])('%s', async (_, first, second, shown, hints) => {
+    await start({ plugins: [installed('jira', { agents: states(first, 'off', second) })] })
+    expect(onOf('jira', 'claude')).toBe(shown)
+    expect(said('jira', 'plugin-kind-hint')).toEqual(hints)
+    expect(isOff(chip('jira', 'claude'))).toBe(false)
+    answer(PUT, 'pending')
+    await press('jira', 'claude')
+    expect(bodies()).toEqual([{ project: HUB, kind: 'claude', plugin: 'jira', on: shown !== 'on' }])
+  })
+
+  it('none of them can use it: takes no press, whatever is set', async () => {
+    await start(
+      { plugins: [installed('jira', { agents: states('cant_use', 'on', 'cant_use') })] },
+      { set: { claude: { jira: true } } },
+    )
+    expect(onOf('jira', 'claude')).toBe('off')
+    expect(isOff(chip('jira', 'claude'))).toBe(true)
+    expect(said('jira', 'plugin-kind-hint')).toEqual([
+      "Claude Code can't use this plugin's MCP server.",
+    ])
+    await press('jira', 'claude')
+    expect(changes()).toEqual([])
+  })
+
+  it('a setting says it for all of them', async () => {
+    await start(
+      { plugins: [installed('jira', { agents: states('on', 'off', 'unknown') })] },
+      { set: { claude: { jira: false } } },
+    )
+    expect(onOf('jira', 'claude')).toBe('off')
+    expect(said('jira', 'plugin-kind-hint')).toEqual([])
+  })
+})
+
+describe('sets a project', () => {
+  it('shows at once, and tells what is set', async () => {
+    await start()
+    const slow = later()
+    answer(PUT, slow.reply)
+    await press('jira', 'claude')
+    expect(bodies()).toEqual([{ project: HUB, kind: 'claude', plugin: 'jira', on: false }])
+    expect(onOf('jira', 'claude')).toBe('off')
+    expect(isBusy('jira', 'claude')).toBe(true)
+    slow.give(saved(false))
+    await settle()
+    expect(onOf('jira', 'claude')).toBe('off')
+    expect(isBusy('jira', 'claude')).toBe(false)
+    expect(said('jira', 'plugin-set')).toEqual(['Set for this project: Claude Code'])
+    expect(chip('jira', 'claude').attributes('aria-label')).toBe('Claude Code, set for this project')
+    expect(chip('jira', 'claude').find('[data-test=chip-mark]').exists()).toBe(true)
+    expect(chip('jira', 'codex').attributes('aria-label')).toBe('Codex')
+    expect(chip('jira', 'codex').find('[data-test=chip-mark]').exists()).toBe(false)
+    answer(PUT, saved(true))
+    await press('jira', 'codex')
+    expect(said('jira', 'plugin-set')).toEqual(['Set for this project: Claude Code, Codex'])
+  })
+
+  it('stays when a reading that began before says what was', async () => {
+    await start()
+    const [list, put] = [later(), later()]
+    answer(LIST, list.reply)
+    answer(PUT, put.reply)
+    await press('jira', 'claude')
+    const { outside: _, ...before } = structuredClone(hub)
+    await event('plugins.changed', { done: true })
+    put.give(saved(false))
+    await settle()
+    list.give({ status: 200, body: before })
+    await settle()
+    expect(onOf('jira', 'claude')).toBe('off')
+    // A later one counts, as when another page changed it.
+    await change(true)
+    expect(onOf('jira', 'claude')).toBe('on')
+  })
+
+  it('Use default takes back all that is set in the row', async () => {
+    await start({}, { set: { claude: { jira: false }, codex: { jira: true } } })
+    answer(PUT, 'pending')
+    useDefault('jira').element.focus()
+    await useDefault('jira').trigger('click')
+    await settle()
+    expect(bodies()).toEqual([
+      { project: HUB, kind: 'claude', plugin: 'jira', on: null },
+      { project: HUB, kind: 'codex', plugin: 'jira', on: null },
+    ])
+    expect([onOf('jira', 'claude'), onOf('jira', 'codex')]).toEqual(['on', 'off'])
+    expect(has('plugin-set')).toBe(false)
+    expect(useDefault('jira').exists()).toBe(false)
+    expect(document.activeElement).toBe(line('jira').element)
+  })
+
+  it('Use default: one that fails leaves the others', async () => {
+    await start({}, { set: { claude: { jira: false }, codex: { jira: true } } })
+    answer(PUT, saved(null), error(500, 'INTERNAL', 'disk full'))
+    await useDefault('jira').trigger('click')
+    await settle()
+    expect([onOf('jira', 'claude'), onOf('jira', 'codex')]).toEqual(['on', 'on'])
+    expect(said('jira', 'plugin-set')).toEqual(['Set for this project: Codex'])
+    expect(said('jira', 'plugin-not-saved')).toEqual(["Couldn't save: disk full"])
+  })
+})
+
+describe('a setting that fails', () => {
+  const FULL = error(507, 'DISK_FULL', '<b>disk full</b>')
+
+  it('pressed again meanwhile: one request at a time, and the last press counts', async () => {
+    await start()
+    const [first, second] = [later(), later()]
+    answer(PUT, first.reply, second.reply)
+    await press('jira', 'claude')
+    await press('jira', 'claude')
+    expect(onOf('jira', 'claude')).toBe('on')
+    expect(bodies().map(({ on }) => on)).toEqual([false])
+    first.give(saved(false))
+    await settle()
+    expect(bodies().map(({ on }) => on)).toEqual([false, true])
+    expect(onOf('jira', 'claude')).toBe('on')
+    second.give(saved(true))
+    await settle()
+    expect(isBusy('jira', 'claude')).toBe(false)
+    expect(onOf('jira', 'claude')).toBe('on')
+  })
+
+  it('pressed back to what the first made of it: nothing is left to ask for', async () => {
+    await start()
+    const first = later()
+    answer(PUT, first.reply)
+    for (let i = 0; i < 3; i++) await press('jira', 'claude')
+    first.give(saved(false))
+    await settle()
+    expect(bodies()).toHaveLength(1)
+    expect(onOf('jira', 'claude')).toBe('off')
+    expect(isBusy('jira', 'claude')).toBe(false)
+  })
+
+  it('goes on after the page is closed', async () => {
+    await start()
+    const first = later()
+    answer(PUT, first.reply, saved(true))
+    await press('jira', 'claude')
+    await press('jira', 'claude')
+    await dialog().get('[aria-label=Close]').trigger('click')
+    first.give(saved(false))
+    await settle()
+    expect(bodies().map(({ on }) => on)).toEqual([false, true])
+  })
+
+  it('is taken back, says why, until the next press', async () => {
+    await start()
+    answer(PUT, FULL)
+    await press('jira', 'claude')
+    expect(onOf('jira', 'claude')).toBe('on')
+    expect(said('jira', 'plugin-not-saved')).toEqual(["Couldn't save: <b>disk full</b>"])
+    expect(has('plugin-set')).toBe(false)
+    answer(PUT, 'pending')
+    await press('jira', 'codex')
+    expect(said('jira', 'plugin-not-saved')).toEqual([])
+  })
+
+  it('and something else was pressed meanwhile: that counts, and nothing is said', async () => {
+    await start({}, { set: { claude: { jira: true } } })
+    const first = later()
+    answer(PUT, first.reply)
+    await press('jira', 'claude')
+    await press('jira', 'claude')
+    first.give(FULL)
+    await settle()
+    expect(bodies()).toHaveLength(1)
+    expect(onOf('jira', 'claude')).toBe('on')
+    expect(said('jira', 'plugin-not-saved')).toEqual([])
+  })
+
+  it.each([
+    ['not there any more', 404, 'NOT_FOUND'],
+    ['being removed', 409, 'PLUGIN_REMOVING'],
+  ])('%s: reads the list again, and says nothing', async (_, status, code) => {
+    await start()
+    calls.length = 0
+    answer(PUT, error(status, code, 'no'))
+    await press('jira', 'claude')
+    expect(sent(LIST)).toHaveLength(1)
+    expect(onOf('jira', 'claude')).toBe('on')
+    expect(said('jira', 'plugin-not-saved')).toEqual([])
+  })
+})
+
+describe('only switches in a project', () => {
+  const newer = { version: '2.0.0', blocked: null, extras: [], addsMcpServers: 1 }
+  const some = (over: Partial<Plugin> = {}) =>
+    ['jira', 'docs'].map((name) =>
+      installed(name, { agents: states('on', 'off', 'on'), update: newer, ...over }),
+    )
+
+  it('no updating, no removing, and nothing of what failed for all projects', async () => {
+    await start({ plugins: [...some({ updateError: 'fatal' }), plugin('new')] })
+    for (const test of ['plugin-update', 'plugin-update-all', 'plugin-remove', 'plugin-update-error']) {
+      const shown = dialog().findAll(`[data-test=plugins-panel-installed] [data-test=${test}]`)
+      expect(shown).toHaveLength(0)
+    }
+    expect(has('plugin-update-all')).toBe(false)
+    expect(lines()).toHaveLength(2)
+    await goTo('not-installed')
+    expect(row('new').find('[data-test=plugin-install]').exists()).toBe(true)
+    await goTo('installed')
+    await choose(0)
+    expect(lines()).toHaveLength(0)
+    expect(has('plugin-update-all')).toBe(true)
+    expect(row('jira').find('[data-test=plugin-remove]').exists()).toBe(true)
+  })
+
+  it.each([[null], ['locked']])('one that is being removed takes no setting: %s', async (why) => {
+    await start(
+      { plugins: [installed('jira', { agents: states('on', 'off', 'on'), removing: { error: why } })] },
+      { set: { claude: { jira: false } } },
+    )
+    expect(kinds('jira')).toHaveLength(0)
+    expect(useDefault('jira').exists()).toBe(false)
+    expect(said('jira', 'plugin-being-removed')).toEqual(['This plugin is being removed.'])
+  })
+})
