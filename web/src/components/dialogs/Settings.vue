@@ -38,7 +38,6 @@ function show(section: SettingsSection, e: MouseEvent) {
 }
 
 const promptEl = useTemplateRef<InstanceType<typeof SystemPrompt>>('prompt')
-/** Whether System prompt is enlarged. */
 const isBig = ref(false)
 watch(
   () => ui.section,

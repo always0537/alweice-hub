@@ -10,7 +10,7 @@ import {
   promptDraftsOf,
   savePromptDraft,
 } from '../src/promptDrafts'
-import { type Prompts, usePrompts } from '../src/prompts'
+import { leftToUndo, type Prompts, usePrompts } from '../src/prompts'
 import { session } from '../src/session'
 import { filesChanged, openEvents } from './file-tab-helpers'
 import { calls, error, useFakeCore } from './harness'
@@ -672,6 +672,41 @@ describe('taking a copy back', () => {
     expect(core.contentOf('A2')).toBe('changed since')
     expect(core.contentOf('A3')).toBe('text of A3')
   })
+
+  it('what failed for another reason than a change can be tried again, and only that', async () => {
+    const { core, prompts, record } = await copied([{ id: 'A2' }, { id: 'A3' }, { id: 'A4' }])
+    core.set('A2', 'changed since')
+    core.failSaves('A4', error(403, 'PATH_LOCKED', 'No.'))
+    const left = leftToUndo(record, await prompts.undoCopy(record))!
+    expect(left.targets.map(({ id }) => id)).toEqual(['A4'])
+    core.failSaves('A4', null)
+    calls.length = 0
+    const failed = await prompts.undoCopy(left)
+    expect(failed).toEqual([])
+    expect(core.saves()).toEqual([{ id: 'A4', base: hashOf(MIXED), content: 'text of A4' }])
+    expect(leftToUndo(left, failed)).toBeNull()
+    expect(leftToUndo(record, [{ id: 'A2', error: AFTER }])).toBeNull()
+  })
+
+  it.each(['theirs', null])(
+    'tried again, one that was put back to %j without an answer has worked',
+    async (content) => {
+      const { core, prompts, record } = await copied([{ id: 'A2', content }], (prompts) =>
+        prompts.edit('A2', 'unsaved'),
+      )
+      core.loseSaves('written')
+      core.failReads(error(500, 'INTERNAL', 'No.'))
+      const left = leftToUndo(record, await prompts.undoCopy(record))!
+      expect(core.contentOf('A2')).toBe(content)
+      expect(draft('A2')).toBeUndefined()
+
+      core.loseSaves(null)
+      core.failReads(null)
+      expect(await prompts.undoCopy(left)).toEqual([])
+      expect(core.contentOf('A2')).toBe(content)
+      expect(seen(prompts, 'A2')).toEqual(typed('unsaved'))
+    },
+  )
 
   it('a file two agents share is written once; each gets its own draft back (V21)', async () => {
     const shared = { linkTo: '/h/shared', content: 'ours' }

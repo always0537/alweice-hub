@@ -18,7 +18,13 @@ import type { MachineId } from '../../api'
 import { baseName, parentOf } from '../../files/path'
 import { useKeptFocus } from '../../keptFocus'
 import type { Spot } from '../../promptPlace'
-import { type CopyRecord, fullOf, type PromptItem, usePrompts } from '../../prompts'
+import {
+  type CopyRecord,
+  fullOf,
+  leftToUndo,
+  type PromptItem,
+  usePrompts,
+} from '../../prompts'
 import { texts } from '../../texts'
 import { ui } from '../../ui'
 import Btn from '../ui/Btn.vue'
@@ -261,6 +267,7 @@ async function undoCopy(record: CopyRecord) {
     parts.unshift({ text: texts.copyUndone + (failed.length > 0 ? '.' : ''), tone: 'plain' })
   }
   tell(agent, since, parts)
+  if (since === turn) copied.value = leftToUndo(record, failed)
 }
 
 // --- Copying to other agents ---

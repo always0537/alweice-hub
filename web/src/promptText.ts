@@ -12,7 +12,6 @@ const ENDING = /\r\n|\r|\n/g
 const CHUNK_LIMITS = { scanLimit: 500, timeout: 200 }
 const LINE_LIMITS = { maxEditLength: 1000 }
 
-/** What is shown of the file `full`. */
 export function toShown(full: string): string {
   return (full.startsWith(BOM) ? full.slice(1) : full).replace(ENDING, '\n')
 }

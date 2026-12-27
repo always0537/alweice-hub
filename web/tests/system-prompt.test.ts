@@ -820,6 +820,35 @@ describe('copying to other agents', () => {
       expect(has('prompt-undo')).toBe(false)
     })
 
+    it('Undo stays for those it could not reach, and is then only about them', async () => {
+      const core = await start(MORE)
+      await copy('home', 'codex')
+      core.failSaves('A3', error(403, 'PATH_LOCKED', 'No.'))
+      await press('prompt-undo')
+      expect(status()).toBe('Copy undone. codex was not changed back: No.')
+      expect(core.contentOf('A2')).toBe('home rules')
+      core.failSaves('A3', null)
+      calls.length = 0
+      await press('prompt-undo')
+      expect(core.saves().map(({ id }) => id)).toEqual(['A3'])
+      expect([status(), has('prompt-undo')]).toEqual(['Copy undone', false])
+      expect(core.contentOf('A3')).toBeNull()
+    })
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['another agent', () => goTo('home').then(() => goTo('work'))],
+      ['typing', () => type('x').then(() => press('prompt-undo'))],
+    ])('nor can one that failed after %s', async (_, act) => {
+      const core = await start(MORE)
+      await press('prompt-view-edit')
+      await copy('home')
+      core.failSaves('A2', error(403, 'PATH_LOCKED', 'No.'))
+      await press('prompt-undo')
+      expect(has('prompt-undo')).toBe(true)
+      await act()
+      expect(has('prompt-undo')).toBe(false)
+    })
+
     it('nor once another window typed in it: Undo is about that then', async () => {
       const core = await start(MORE)
       await copy('home')

@@ -510,6 +510,19 @@ async function undoCopy(
   })
 }
 
+/**
+ * What of `record` can be tried again after `undoCopy` gave `failed`; `null`: nothing. A file changed
+ * since the copy is not among it: that would be over what someone else wrote.
+ */
+export function leftToUndo(
+  record: CopyRecord,
+  failed: { id: string; error: string }[],
+): CopyRecord | null {
+  const again = failed.filter(({ error }) => error !== texts.promptChangedAfterCopy)
+  const targets = record.targets.filter(({ id }) => again.some((other) => other.id === id))
+  return targets.length > 0 ? { targets } : null
+}
+
 function relation(from: PromptItem | undefined, to: PromptItem | undefined): Relation {
   if (!from || to?.state !== 'ok') return 'unreadable'
   if (fullOf(from) === to.content) return 'same'
