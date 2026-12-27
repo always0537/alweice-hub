@@ -63,11 +63,12 @@ const box = 'size-[18px] shrink-0 accent-accent'
 </script>
 
 <template>
+  <!-- 43px: up over the row of the heading too, which on a small phone is what makes it all fit. -->
   <div
     ref="root"
     role="group"
     :aria-labelledby="`${id}-title`"
-    class="scroll-thin absolute right-0 bottom-0 z-10 flex max-h-full w-[min(350px,100%)] flex-col overflow-y-auto overscroll-contain rounded-[10px] border border-line-strong bg-surface py-3 text-[13.5px] shadow-md"
+    class="scroll-thin absolute right-0 bottom-0 z-10 flex max-h-[calc(100%+43px)] w-[min(350px,100%)] flex-col overflow-y-auto overscroll-contain rounded-[10px] border border-line-strong bg-surface py-3 text-[13.5px] shadow-md"
     data-test="prompt-copy-list"
   >
     <p :id="`${id}-title`" class="shrink-0 px-3.5 font-semibold break-words">{{ texts.copyPromptTo(from.name) }}</p>

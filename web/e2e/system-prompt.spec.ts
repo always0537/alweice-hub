@@ -292,6 +292,11 @@ test('320 px wide: what a copy replaces and its button are seen at once (V34)', 
     await expect(seen).toBeInViewport({ ratio: 1 })
   }
   expect(await list.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0)
+  const [box, content] = [
+    (await list.boundingBox())!,
+    (await dialog.getByTestId('settings-content').boundingBox())!,
+  ]
+  expect(box.y).toBeGreaterThanOrEqual(content.y)
   // The agents are what scrolls.
   await dialog.getByTestId('prompt-copy-target').last().getByRole('checkbox').uncheck()
   await expect(dialog.getByTestId('prompt-copy-go')).toHaveText('Save and copy to 2 agents')
