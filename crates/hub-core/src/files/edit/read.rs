@@ -13,11 +13,12 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::text::decode;
-use super::{MAX_EDITED, MAX_OPEN, check_encoding, hash, read_at_most, too_big};
+use super::{MAX_EDITED, MAX_OPEN, check_encoding};
 use crate::auth::{Auth, allow_browser};
 use crate::error::ApiError;
 use crate::files::content::{ENCODING_SAMPLE, Kind, sniff};
 use crate::files::manage::protect::{Protected, protected};
+use crate::files::write::{hash, read_at_most, too_big};
 use crate::files::{FileError, millis, normalize_path, open_regular};
 use crate::server::AppState;
 

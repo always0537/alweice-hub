@@ -21,6 +21,7 @@ pub(crate) mod trash;
 pub(crate) mod upload;
 pub(crate) mod view;
 pub(crate) mod watch;
+pub(crate) mod write;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -46,8 +47,8 @@ pub(crate) struct Files {
     pub(crate) jobs: Arc<jobs::Jobs>,
     /// The parts of files coming from another machine, one writer each (PRD-39).
     pub(crate) transfer_parts: Arc<transfer::target::Parts>,
-    /// The files being saved from the editor (PRD-40).
-    edits: Arc<edit::save::Turns>,
+    /// The files being written from the web app (PRD-40, PRD-65).
+    pub(crate) edits: Arc<write::Turns>,
 }
 
 /// What the trash and the jobs need to be made.
