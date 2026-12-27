@@ -25,6 +25,7 @@ use super::installed::{
 use super::list::{Install, content_of, in_store, installable};
 use super::market::Source;
 use super::marketplaces;
+use super::outside;
 use super::own_copies::{Blocked, OwnCopy, Target, others, own_copy};
 use super::package;
 use super::pending::{self, Pending};
@@ -52,14 +53,20 @@ struct Offer {
 
 impl Plugins {
     /// Starts moving `plugin` of the marketplace with the id `marketplace` to the Hub in those of
-    /// `agents` (their ids) that have a copy of the user's own; the id of the job. Poll this on
-    /// a Tokio worker: it runs the agents' CLIs.
+    /// `agents` (their ids) that have a copy of the user's own; the id of the job. With `project`,
+    /// the key of one, it is the copy the only one of `agents` has for that project alone. Poll this
+    /// on a Tokio worker: it runs the agents' CLIs.
     pub(crate) async fn move_to_hub(
         &self,
         marketplace: String,
         plugin: String,
         mut agents: Vec<String>,
+        project: Option<String>,
     ) -> Result<String, Refused> {
+        let place = match &project {
+            Some(key) => Some(self.0.place(key).ok_or(Refused::NotFound)?),
+            None => None,
+        };
         let shelf = self.0.read_shelf().await;
         let (inner, id) = (self.0.clone(), marketplace.clone());
         let offer = tokio::task::spawn_blocking(move || {
@@ -80,11 +87,19 @@ impl Plugins {
             marketplace,
             plugin: offer.name.clone(),
             agents: agents.clone(),
+            project,
             is_far: offer.is_far,
         };
         // Once it has begun there is less to move, but the job goes on.
         if let Some(job) = self.unfinished(&task) {
             return Ok(job);
+        }
+        if let (Some(place), Some(agent)) = (&place, agents.first()) {
+            // Whatever else stands in the way is among the reasons it is listed with.
+            let (from, name) = (task.marketplace().unwrap_or_default(), &offer.name);
+            let can_be = outside::can_move_from(&self.0, agent, place, from, name).await;
+            can_be.map_err(Refused::Internal)?;
+            return Err(Refused::NothingToMove);
         }
         if let Some(refused) = offer.refused {
             return Err(refused);

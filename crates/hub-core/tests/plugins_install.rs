@@ -93,7 +93,8 @@ fn installs_in_every_agent() {
         jobs(&c, &cookie),
         [json!({
             "id": id, "kind": "install", "plugin": "jira", "marketplace": market,
-            "agent": null, "url": null, "state": "running", "step": "installing",
+            "agent": null, "project": null, "url": null, "state": "running",
+            "step": "installing",
             "error": null, "failures": [],
         })]
     );
@@ -700,7 +701,8 @@ fn switches_one_agent() {
         jobs(&c, &cookie),
         [json!({
             "id": id, "kind": "turn_off", "plugin": "jira", "marketplace": market,
-            "agent": ids[1], "url": null, "state": "running", "step": "changing",
+            "agent": ids[1], "project": null, "url": null, "state": "running",
+            "step": "changing",
             "error": null, "failures": [],
         })]
     );
@@ -942,7 +944,8 @@ fn removes_from_every_agent() {
         jobs(&c, &cookie),
         [json!({
             "id": id, "kind": "remove", "plugin": "jira", "marketplace": market,
-            "agent": null, "url": null, "state": "running", "step": "removing",
+            "agent": null, "project": null, "url": null, "state": "running",
+            "step": "removing",
             "error": null, "failures": [],
         })]
     );

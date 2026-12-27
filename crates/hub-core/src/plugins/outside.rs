@@ -209,6 +209,25 @@ async fn try_on(
     }
 }
 
+/// Whether the agent with the id `agent` has the plugin `plugin` of the marketplace with the id
+/// `marketplace` for the project in `place` only, and it can be moved to the Hub.
+pub(super) async fn can_move_from(
+    inner: &Arc<Inner>,
+    agent: &str,
+    place: &Place,
+    marketplace: &str,
+    plugin: &str,
+) -> Result<bool, String> {
+    let Some(Ok(looked)) = look(inner, agent, Some(place)).await? else {
+        return Ok(false);
+    };
+    let is_it = |row: &Row| {
+        let to_move = row.to_move.as_ref();
+        row.found.name == plugin && to_move.is_some_and(|(from, _)| from == marketplace)
+    };
+    Ok(looked.project_rows().iter().any(is_it))
+}
+
 impl Looked {
     fn rows(&self) -> Vec<Row<'_>> {
         let found = outside_of(&self.agent, &self.folders.installed).into_iter();

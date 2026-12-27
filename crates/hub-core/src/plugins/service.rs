@@ -234,6 +234,9 @@ pub(super) enum Task {
         plugin: String,
         /// Their ids, in order, each once.
         agents: Vec<String>,
+        /// The key of the only project it is moved in, of one agent; `None` for what the agents
+        /// have in the account.
+        project: Option<String>,
         /// Whether it is kept in another repository and is not installed.
         is_far: bool,
     },
@@ -292,7 +295,7 @@ impl Task {
             | (Task::Update { .. }, Task::Update { .. })
             | (Task::Remove { .. }, Task::Remove { .. }) => self.has_plugin_of(other),
             (Task::Move { agents: a, .. }, Task::Move { agents: b, .. }) => {
-                a == b && self.has_plugin_of(other)
+                a == b && self.project() == other.project() && self.has_plugin_of(other)
             }
             (Task::Switch { agent: a, .. }, Task::Switch { agent: b, .. })
             | (Task::Settle { agent: a, .. }, Task::Settle { agent: b, .. }) => {
@@ -310,7 +313,7 @@ impl Task {
     }
 
     /// The id of the marketplace it is about.
-    fn marketplace(&self) -> Option<&str> {
+    pub fn marketplace(&self) -> Option<&str> {
         match self {
             Task::Add(_) | Task::GoOn | Task::Fill(_) => None,
             Task::Refresh(id) => Some(id),
@@ -358,6 +361,13 @@ impl Task {
     fn agent(&self) -> Option<&str> {
         match self {
             Task::Switch { agent, .. } | Task::Settle { agent, .. } => Some(agent),
+            _ => None,
+        }
+    }
+
+    fn project(&self) -> Option<&str> {
+        match self {
+            Task::Move { project, .. } => project.as_deref(),
             _ => None,
         }
     }
@@ -423,6 +433,7 @@ impl Job {
             "plugin": self.task.plugin(),
             "marketplace": self.task.marketplace(),
             "agent": self.task.agent(),
+            "project": self.task.project(),
             "url": url,
             "state": state,
             "step": step,

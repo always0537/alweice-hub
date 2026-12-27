@@ -93,6 +93,12 @@ fn requests() -> Vec<(&'static str, &'static str, Option<&'static str>, u16)> {
             Some(r#"{"marketplace":"x","plugin":"x","agents":[]}"#),
             404,
         ),
+        (
+            "POST",
+            "/api/plugins/move",
+            Some(r#"{"marketplace":"x","plugin":"x","agents":["x"],"project":"x"}"#),
+            404,
+        ),
         ("GET", "/api/plugins/sessions/x", None, 404),
         (
             "PUT",
@@ -159,6 +165,9 @@ fn only_an_unlocked_browser() {
     c.db().execute(insert, [&ids[0], &cwd]).unwrap();
     fake.put("claude", own("good", Some("good"), "1.0.0", true));
     let to_move = json!({ "marketplace": id, "plugin": "good", "agents": ids }).to_string();
+    let move_from_project = json!({ "marketplace": id, "plugin": "good", "agents": ids,
+                                    "project": dir_key(&c.home()) });
+    let move_from_project = move_from_project.to_string();
     let in_project = json!({ "project": dir_key(&c.home()), "kind": "claude",
                              "plugin": "there", "on": false });
     let in_project = in_project.to_string();
@@ -176,6 +185,7 @@ fn only_an_unlocked_browser() {
         ("POST", "/api/plugins/installed/there/update", Some("{}")),
         ("POST", &settle, Some("{}")),
         ("POST", "/api/plugins/move", Some(&to_move)),
+        ("POST", "/api/plugins/move", Some(&move_from_project)),
         ("GET", LIST, None),
         ("PUT", "/api/plugins/project", Some(in_project.as_str())),
         ("GET", &outside, None),
@@ -313,7 +323,8 @@ fn adds_a_marketplace() {
         jobs(&c, &cookie),
         [json!({
             "id": id, "kind": "add_marketplace", "plugin": null, "marketplace": null,
-            "agent": null, "url": repo.url(), "state": "running", "step": "downloading",
+            "agent": null, "project": null, "url": repo.url(), "state": "running",
+            "step": "downloading",
             "error": null, "failures": [],
         })]
     );

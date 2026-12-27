@@ -28,6 +28,7 @@ async fn no_update_or_move_while_its_marketplace_is_removed() {
         marketplace: "01M".into(),
         plugin: "jira".into(),
         agents: agents.iter().map(|id| id.to_string()).collect(),
+        project: None,
         is_far: false,
     };
     let removing = Removing::new(&plugins.0, "01M".into());

@@ -9,14 +9,16 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use common::live::wait_until;
 use common::machines::browser;
 use common::plugins::{
-    CANNOT, FakePlugins, LIST, NotedGit, Repo, SKILL, add, assert_error, core_with_agents_and,
-    default_dir, found, install as put_in_store, offer_what_cannot, outside, own, sh, write,
+    CANNOT, FakePlugins, LIST, MARKETPLACES, NotedGit, Repo, SKILL, add, assert_error,
+    core_with_agents_and, default_dir, ended, file_url, found, install as put_in_store, jobs,
+    marketplaces, offer_what_cannot, outside, own, sh, started, write,
 };
-use common::{Resp, TestCore, sign_in};
+use common::{Resp, TestCore, files_under, sign_in};
 use hub_agent::plugins::{Found, ProjectCopy};
 use hub_platform::dir_key;
 use serde_json::{Value, json};
@@ -69,6 +71,8 @@ impl Hub {
             let noted = NotedGit::new(c);
             c.git = Some(noted.path.clone());
             git = Some(noted);
+            // On a busy machine git can take too long, and is asked again only some looks later.
+            c.folders_poll = Some(Duration::from_millis(200));
         });
         fake.have_one_per_name("agy");
         let plugin = |name: &str| json!({ "name": name, "source": format!("./{name}") });
@@ -161,6 +165,17 @@ impl Hub {
 
     fn blocked(&self) -> Vec<String> {
         self.blocked_in(0, &self.root)
+    }
+
+    fn post(&self, body: &Value) -> Resp {
+        let path = "/api/plugins/move";
+        browser(&self.c, &self.cookie, "POST", path, Some(&body.to_string()))
+    }
+
+    /// What moves `plugin` of the project at `root`.
+    fn body(&self, plugin: &str, root: &Path) -> Value {
+        json!({ "marketplace": self.market, "plugin": plugin, "agents": [self.ids[0]],
+                "project": key(root) })
     }
 
     fn put(&self, copy: ProjectCopy) {
@@ -361,4 +376,100 @@ fn only_a_listed_project() {
     let r = hub.get(&format!("/api/plugins/outside/none?project={there}"));
     assert_error(&r, 404, "NOT_FOUND");
     assert_eq!(hub.fake.calls(), calls);
+}
+
+#[test]
+fn moves_that_are_refused() {
+    let hub = Hub::new();
+    let nobodys = Repo::new(&hub.c, "nobodys", &[("a.txt", "a")]).dir;
+    for root in [&nobodys, &hub.root] {
+        hub.fake
+            .put_in_project(CLAUDE, root, copy("wiki", "qa", true, &[LOCAL]));
+    }
+    hub.put(copy("jira", "elsewhere", true, &[LOCAL]));
+    // The account's own can be moved, but not as the project's.
+    hub.fake.put(CLAUDE, own("jira", Some("qa"), "1.0.0", true));
+    offer_what_cannot(&hub.c, &hub.cookie);
+    let more = marketplaces(&hub.c)[1]["id"].clone();
+    for (name, ..) in CANNOT {
+        hub.put(copy(name, "more", true, &[LOCAL]));
+    }
+    let with = |plugin: &str, field: &str, value: Value| {
+        let mut body = hub.body(plugin, &hub.root);
+        body[field] = value;
+        body
+    };
+    let (claude, codex) = (&hub.ids[0], &hub.ids[1]);
+    let mut refused = vec![
+        (with("wiki", "project", json!(1)), 400, "BAD_REQUEST"),
+        (with("wiki", "project", Value::Null), 400, "BAD_REQUEST"),
+        (with("wiki", "agents", json!([])), 400, "BAD_REQUEST"),
+        (
+            with("wiki", "agents", json!([claude, codex])),
+            400,
+            "BAD_REQUEST",
+        ),
+        (hub.body("wiki", &nobodys), 404, "NOT_FOUND"),
+        (with("wiki", "project", json!(hub.root)), 404, "NOT_FOUND"),
+        (with("wiki", "marketplace", json!("x")), 404, "NOT_FOUND"),
+        (hub.body("none", &hub.root), 404, "NOT_FOUND"),
+        (hub.body("jira", &hub.root), 409, "NOTHING_TO_MOVE"),
+        (
+            with("wiki", "agents", json!([codex])),
+            409,
+            "NOTHING_TO_MOVE",
+        ),
+        (with("wiki", "agents", json!(["x"])), 409, "NOTHING_TO_MOVE"),
+    ];
+    for (name, ..) in CANNOT {
+        let body = with(name, "marketplace", more.clone());
+        refused.push((body, 409, "NOTHING_TO_MOVE"));
+    }
+    let untouched = files_under(&hub.root);
+    let refuses = |refused: &[(Value, u16, &str)]| {
+        for (body, status, code) in refused {
+            let r = hub.post(body);
+            assert_eq!((r.status, r.code().as_str()), (*status, *code), "{body}");
+        }
+    };
+    refuses(&refused);
+    write(&hub.root, TEAM, "{}");
+    sh(&hub.root, &["add", TEAM]);
+    hub.fake.clear_project(CLAUDE, &hub.root);
+    hub.put(copy("wiki", "qa", true, &[LOCAL, TEAM]));
+    refuses(&[(hub.body("wiki", &hub.root), 409, "NOTHING_TO_MOVE")]);
+    fs::remove_file(hub.root.join(TEAM)).unwrap();
+
+    // The Hub's is on its way out.
+    let skill = [("skills/a/SKILL.md", SKILL)];
+    put_in_store(&hub.c, &hub.market, "wiki", &skill);
+    let mark = "INSERT INTO plugin_removals (plugin) VALUES ('wiki')";
+    hub.c.db().execute(mark, []).unwrap();
+    refuses(&[(hub.body("wiki", &hub.root), 409, "PLUGIN_REMOVING")]);
+
+    assert!(jobs(&hub.c, &hub.cookie).is_empty());
+    let calls = hub.fake.calls();
+    let changes = calls.iter().filter(|call| !call.contains(" list"));
+    assert_eq!(changes.count(), 0, "{calls:?}");
+    // Git's own index has changed.
+    let is_ours = |file: &&PathBuf| !file.starts_with(hub.root.join(".git"));
+    let now = files_under(&hub.root);
+    assert_eq!(
+        now.iter().filter(is_ours).collect::<Vec<_>>(),
+        untouched.iter().filter(is_ours).collect::<Vec<_>>()
+    );
+    let count =
+        "SELECT (SELECT count(*) FROM project_switches) + (SELECT count(*) FROM plugin_pending)";
+    let rows: i64 = hub.c.db().query_row(count, [], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[test]
+fn a_job_says_its_project() {
+    let hub = Hub::new();
+    // Another job: nothing in it is about a project.
+    let nowhere = json!({ "url": file_url(&hub.c.dir.path().join("none")) }).to_string();
+    let r = browser(&hub.c, &hub.cookie, "POST", MARKETPLACES, Some(&nowhere));
+    let failed = ended(&hub.c, &hub.cookie, &started(&r)).unwrap();
+    assert_eq!(failed["project"], Value::Null);
 }
