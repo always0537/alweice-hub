@@ -3,7 +3,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hub_agent_base::AgentEnv;
 use hub_agent_base::adapters::testing::{
     AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, mail_prompt, picture_id, picture_line, user_items,
 };
@@ -12,6 +11,7 @@ use hub_agent_base::session::{
     MAX_OUTPUT_BYTES, PictureCall, PictureShown, Renamed, SessionDriver, SessionEvent, TodoEntry,
     TodoOp, TodoStatus, ToolDiff, ToolKind, ToolPicture, ToolTodos, Trigger, fold, input_json,
 };
+use hub_agent_base::{AgentEnv, AgentKind};
 use serde_json::json;
 
 use super::paths::{
@@ -754,7 +754,7 @@ fn env(home: &Path) -> AgentEnv {
 }
 
 fn driver() -> &'static dyn SessionDriver {
-    crate::adapters::find("claude").unwrap().sessions()
+    (&super::Claude as &dyn AgentKind).sessions()
 }
 
 /// A fixture with `__CWD__` replaced by `cwd` (as a JSON string's content) and `__SESSION__`

@@ -4,7 +4,7 @@ use hub_agent_base::adapters::sign_in::testing::{Fake, check_dropping, check_fol
 use hub_agent_base::sign_in::{SignInError, SignInStep};
 use hub_platform::testing::{CliScript, read_recording};
 
-use crate::adapters::agy::Agy;
+use crate::Agy;
 
 const URL: &str = "https://accounts.google.com/o/oauth2/auth?client_id=x&state=y";
 

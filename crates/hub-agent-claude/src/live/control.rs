@@ -7,7 +7,7 @@
 use hub_agent_base::session::{Answer, Question, Request, RequestKind, RequestOption};
 use serde_json::{Value, json};
 
-use crate::adapters::claude::tool_title::tool_title;
+use crate::tool_title::tool_title;
 
 /// The callback id of the Hub's one hook, a Stop hook (DESIGN-19 I3): the SDK numbers its
 /// callbacks `hook_<n>` from 0 in the order it registers them, and the Hub registers one.

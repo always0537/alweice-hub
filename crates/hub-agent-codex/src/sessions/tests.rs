@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::CODEX_SESSIONS;
-use crate::adapters::codex::Codex;
-use crate::adapters::codex::tests::saved_conversation;
+use crate::Codex;
+use crate::tests::saved_conversation;
 
 const ID: &str = "01a27250-adad-7470-b315-78e2f547426a";
 

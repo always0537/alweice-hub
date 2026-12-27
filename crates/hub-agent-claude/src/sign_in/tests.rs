@@ -8,7 +8,7 @@ use hub_agent_base::sign_in::{SignInError, SignInStep};
 use hub_platform::testing::{CliScript, read_recording};
 
 use super::command;
-use crate::adapters::claude::Claude;
+use crate::Claude;
 
 const URL: &str = "https://claude.ai/oauth/authorize?code=true&client_id=x&state=y";
 

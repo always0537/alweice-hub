@@ -14,7 +14,7 @@ use hub_platform::testing::{CliScript, read_recording};
 use serde_json::{Value, json};
 
 use super::sign_in_within;
-use crate::adapters::codex::Codex;
+use crate::Codex;
 
 /// The `result` of Codex 0.149.1's `initialize` response.
 const INIT: &str = include_str!(concat!(

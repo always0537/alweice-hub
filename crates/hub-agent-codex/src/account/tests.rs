@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::email_of;
-use crate::adapters::codex::Codex;
+use crate::Codex;
 
 /// The `result` of Codex 0.149.1's `initialize` response.
 const INIT: &str = include_str!(concat!(

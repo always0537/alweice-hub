@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::{CODEX_QUOTA, read_with};
-use crate::adapters::codex::Codex;
-use crate::adapters::codex::tests::{early_exit_codex, wait_gone};
+use crate::Codex;
+use crate::tests::{early_exit_codex, wait_gone};
 
 /// The `result` of Codex 0.149.1's `initialize` response.
 const INIT: &str = include_str!(concat!(

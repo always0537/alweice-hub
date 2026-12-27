@@ -10,8 +10,8 @@ use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::adapters::codex::Codex;
-use crate::adapters::codex::sessions::CODEX_SESSIONS;
+use crate::Codex;
+use crate::sessions::CODEX_SESSIONS;
 
 const ID: &str = "01a27251-d0e2-7ba0-9cac-4bd786bbe1e3";
 
