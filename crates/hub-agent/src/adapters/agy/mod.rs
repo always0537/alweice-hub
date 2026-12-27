@@ -14,7 +14,8 @@ use crate::quota::BoxFuture;
 use crate::session::{AgentCtx, SessionDriver};
 use crate::sign_in::{SignInError, SignInIo};
 use crate::{
-    AgentEnv, AgentKind, Status, cli_not_found_hint, dir_missing_hint, not_signed_in_hint,
+    AgentEnv, AgentKind, PromptFile, Status, cli_not_found_hint, dir_missing_hint,
+    not_signed_in_hint,
 };
 
 mod background;
@@ -61,6 +62,15 @@ impl AgentKind for Agy {
 
     fn default_dir(&self, home: &Path) -> PathBuf {
         home.join(DIR_NAME)
+    }
+
+    fn prompt_file(&self) -> PromptFile {
+        PromptFile {
+            name: "AGENTS.md",
+            instead: None,
+            // Measured with agy 1.6.4: what comes after is cut off.
+            max_bytes: Some(24_000),
+        }
     }
 
     fn candidate_dirs(&self, home: &Path) -> Vec<PathBuf> {

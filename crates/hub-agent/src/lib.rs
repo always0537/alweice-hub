@@ -44,6 +44,8 @@ pub trait AgentKind: Send + Sync {
     /// default folder can be used.
     fn custom_dir(&self) -> Option<&'static str>;
     fn default_dir(&self, home: &Path) -> PathBuf;
+    /// The file this kind reads its standing instructions from at the start of every conversation.
+    fn prompt_file(&self) -> PromptFile;
     /// Folders that look like this kind's; only folders that exist.
     fn candidate_dirs(&self, home: &Path) -> Vec<PathBuf>;
     /// Whether the account in `dir` (`None`: the default folder) is signed in: whether files or
@@ -83,6 +85,17 @@ pub trait AgentKind: Send + Sync {
         ctx: AgentCtx<'a>,
         io: SignInIo,
     ) -> BoxFuture<'a, Result<(), SignInError>>;
+}
+
+/// Where a kind keeps an agent's standing instructions (its system prompt).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptFile {
+    /// In the agent's folder.
+    pub name: &'static str,
+    /// Read instead of `name` when it says anything.
+    pub instead: Option<&'static str>,
+    /// The CLI reads no more of the file than this.
+    pub max_bytes: Option<u64>,
 }
 
 /// An agent's state, checked each time agents are listed, in this order.
