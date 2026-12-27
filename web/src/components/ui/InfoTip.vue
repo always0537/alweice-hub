@@ -107,13 +107,15 @@ onBeforeUnmount(() => {
       <Icon name="info" />
     </span>
   </button>
+  <!-- It takes the focus of a press in it, which would go to what is around it and close it. -->
   <div
     :id="id"
     ref="panel"
     popover="manual"
+    tabindex="-1"
     role="group"
     :aria-label="label"
-    class="scroll-thin fixed inset-auto m-0 w-max max-w-[min(360px,calc(100vw-16px))] overflow-y-auto rounded-lg border border-line-strong bg-surface px-3 py-2.5 text-[13px] text-fg-2 shadow-md"
+    class="scroll-thin fixed inset-auto m-0 w-max max-w-[min(360px,calc(100vw-16px))] overflow-y-auto rounded-lg border border-line-strong bg-surface px-3 py-2.5 text-[13px] text-fg-2 shadow-md outline-none"
     :style="place"
     data-test="info-panel"
     @pointerenter="onEnter"

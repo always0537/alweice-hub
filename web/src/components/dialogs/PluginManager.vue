@@ -249,7 +249,7 @@ const outdated = computed(() =>
     class="@container flex flex-col gap-3 outline-none"
     data-test="plugin-manager"
   >
-    <div class="flex min-h-8 items-center gap-1">
+    <div class="flex min-h-8 flex-wrap items-center gap-x-1 gap-y-2">
       <slot />
       <InfoTip :label="texts.aboutPlugins">
         <div class="flex flex-col gap-1.5">
@@ -304,7 +304,7 @@ const outdated = computed(() =>
     <div
       role="tablist"
       :aria-label="texts.plugins"
-      class="flex flex-wrap gap-x-1 border-b border-line"
+      class="flex flex-wrap gap-x-1 border-b border-line @max-[340px]:gap-x-0"
       @keydown="onTabKey"
     >
       <button
@@ -314,7 +314,7 @@ const outdated = computed(() =>
         ref="tabs"
         type="button"
         role="tab"
-        class="-mb-px min-h-9 cursor-pointer border-b-2 px-3 text-[13px] font-medium focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none focus-visible:ring-inset max-sm:px-2"
+        class="-mb-px min-h-9 cursor-pointer border-b-2 px-3 text-[13px] font-medium focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none focus-visible:ring-inset @max-[340px]:px-1 @max-[340px]:text-xs"
         :class="
           tab === one ? 'border-accent text-fg' : 'border-transparent text-muted hover:text-fg'
         "

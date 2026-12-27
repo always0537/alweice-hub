@@ -1,57 +1,45 @@
 import type { Locator, Page } from '@playwright/test'
 import { expect, openSettings, signIn, test } from './helpers'
 
-// The plugins page (PRD-53, PRD-55, PRD-63): that nothing in it is wider than the screen, that every
-// control can be reached, and that the focus shows, only a real layout and keyboard tell. What there is to show
-// is a fixed list the page is given in place of the core's (`page.route`): nothing is downloaded
-// and no agent is asked.
+// The plugins page (PRD-53, PRD-55, PRD-63, PRD-64): that nothing in it is wider than the screen, that
+// every control can be reached and is in the same place in every row, and what a mouse, a finger and the
+// keyboard do with the "i", only a real browser tells. What there is to show is fixed: the page is given
+// it in place of the core's (`page.route`), so nothing is downloaded and no agent is asked.
 
 const long = (word: string) => Array(12).fill(word).join('-')
 const agents = ['A1', 'A2', 'A3'].map((id) => ({
   id,
   name: id === 'A3' ? long('account') : `agent ${id}`,
+  kind: 'claude',
+  kindName: 'Claude Code',
   available: true,
   reason: null,
-  error: null,
 }))
 /** 1,700 characters, some of them a word wider than the screen. */
 const longText = `${long('unbroken')} ${'Reads tickets and writes them. '.repeat(60)}`.slice(0, 1700)
-const newer = long('9')
-const plugin = (name: string, installed: boolean, description: string, over = {}) => ({
+const newer = { version: long('9'), blocked: null, extras: [], addsMcpServers: 2 }
+type State = [state: string, pending?: { error: string | null }]
+const inAgents = (...states: State[]) =>
+  states.map(([state, pending = null], i) => ({ id: agents[i]!.id, state, pending }))
+const plugin = (name: string, over = {}) => ({
   marketplace: 'M1',
   name,
-  description,
+  description: 'First line.\nSecond line.',
   version: '1.12.1',
   skills: 5,
   mcpServers: 1,
   claudeOnlyText: true,
   install: 'yes',
   extras: [],
-  installed,
-  update: installed
-    ? { version: newer, blocked: null, extras: [], addsMcpServers: 2 }
-    : null,
-  updateError: installed ? `fatal: ${long('unreachable')}` : null,
-  agents: agents.map(({ id }) => ({
-    id,
-    state: installed ? 'on' : 'off',
-    old: null,
-    pending: null,
-  })),
-  move: null,
+  installed: false,
+  removing: null,
+  update: null,
+  updateError: null,
+  agents: inAgents(['unknown'], ['unknown'], ['unknown']),
   ...over,
 })
-const own = (id: string, over = {}) => ({
-  id,
-  version: long('8'),
-  blocked: null,
-  from: 'qa',
-  unknownSource: false,
-  savedData: true,
-  alsoHub: false,
-  stays: long('other'),
-  ...over,
-})
+const installed = (name: string, over = {}) =>
+  plugin(name, { installed: true, agents: inAgents(['on'], ['off'], ['on']), ...over })
 const list = {
   git: true,
   agents,
@@ -65,48 +53,17 @@ const list = {
     },
   ],
   plugins: [
-    plugin(long('installed'), true, longText, {
-      agents: [
-        { id: 'A1', state: 'on', old: { version: long('7') }, pending: null },
-        {
-          id: 'A2',
-          state: 'on',
-          old: null,
-          pending: { ownLeft: true, error: `${long('folder')} is locked` },
-        },
-        { id: 'A3', state: 'on', old: null, pending: null },
-      ],
+    installed('jira', { description: longText, update: newer }),
+    installed(long('installed'), {
+      update: newer,
+      updateError: `fatal: ${long('unreachable')}`,
+      agents: inAgents(['on'], ['off', { error: `${long('folder')} is locked` }], ['unknown']),
     }),
-    plugin(long('second'), true, 'First line.\nSecond line.'),
-    plugin(long('offered'), false, 'First line.\nSecond line.', {
-      agents: [
-        { id: 'A1', state: 'off', old: null, pending: null },
-        { id: 'A2', state: 'outside_on', old: null, pending: null },
-        { id: 'A3', state: 'outside_on', old: null, pending: null },
-      ],
-      move: {
-        version: newer,
-        unchecked: true,
-        agents: [own('A2', { blocked: 'other_source', from: long('team') }), own('A3')],
-        others: ['A1'],
-      },
-    }),
-    plugin(long('stuck'), false, 'First line.', {
-      install: 'extras',
-      extras: ['agents'],
-      agents: [{ id: 'A3', state: 'outside_off', old: null, pending: null }],
-    }),
-    plugin(long('new'), false, 'First line.'),
-  ],
-  outside: [
-    {
-      agent: 'A3',
-      kind: 'own',
-      name: long('outside'),
-      marketplace: long('elsewhere'),
-      version: '1.9.3',
-      enabled: true,
-    },
+    installed('docs'),
+    installed('left', { removing: { error: `agent A1: ${long('folder')} is locked` } }),
+    plugin(long('offered')),
+    plugin('stuck', { install: 'extras', extras: ['agents'] }),
+    plugin('new', { install: 'unchecked', version: null }),
   ],
   checks: [{ marketplace: 'M1', checking: false, error: `fatal: ${long('host')} not found` }],
   jobs: [
@@ -124,6 +81,38 @@ const list = {
     },
   ],
 }
+const found = (name: string, over = {}) => ({
+  name,
+  marketplace: 'qa',
+  version: long('8'),
+  enabled: true,
+  kind: 'own',
+  project: false,
+  move: null,
+  blocked: 'no_marketplace',
+  extras: [],
+  ...over,
+})
+const movable = (name: string) =>
+  found(name, {
+    blocked: null,
+    move: {
+      marketplace: 'M1',
+      plugin: name,
+      version: newer.version,
+      unchecked: true,
+      savedData: true,
+      unknownSource: true,
+      alsoHub: false,
+      stays: long('other'),
+      others: ['A1', 'A2'],
+    },
+  })
+const outside: Record<string, unknown> = {
+  A1: { error: null, plugins: [found('mine'), movable('novel'), found(long('outside')), movable(long('own'))] },
+  A2: { error: `${long('settings')} cannot be read`, plugins: [] },
+  A3: { error: null, plugins: [found(long('installed'), { enabled: false, marketplace: long('elsewhere') })] },
+}
 
 const NARROW = { width: 320, height: 640 }
 const DESKTOP = { width: 1280, height: 800 }
@@ -131,7 +120,10 @@ const DESKTOP = { width: 1280, height: 800 }
 /** The page open on `list`, on a screen of this size. */
 async function open(page: Page, size: typeof NARROW): Promise<Locator> {
   await page.setViewportSize(DESKTOP)
-  await page.route('**/api/plugins', (route) => route.fulfill({ json: list }))
+  await page.route('**/api/plugins/hub', (route) => route.fulfill({ json: list }))
+  await page.route('**/api/plugins/outside/*', (route) =>
+    route.fulfill({ json: outside[route.request().url().split('/').at(-1)!] }),
+  )
   await page.route('**/api/plugins/jobs', (route) =>
     route.fulfill({ json: { jobs: list.jobs, checks: list.checks } }),
   )
@@ -140,7 +132,7 @@ async function open(page: Page, size: typeof NARROW): Promise<Locator> {
   await page.setViewportSize(size)
   if (size === NARROW) await page.getByRole('button', { name: 'Open conversation list' }).click()
   const dialog = await openSettings(page, 'plugins')
-  await expect(dialog.getByTestId('plugin')).toHaveCount(5)
+  await expect(dialog.getByTestId('plugins-tab-installed')).toHaveText('Installed (4)')
   return dialog
 }
 
@@ -153,63 +145,89 @@ async function expectNoSideways(dialog: Locator) {
   for (const [content, shown] of widths) expect(content).toBeLessThanOrEqual(shown)
 }
 
-test('everything fits a narrow screen and can be pressed', async ({ page }) => {
-  const dialog = await open(page, NARROW)
-  const expectToFit = () => expectNoSideways(dialog)
-  await expectToFit()
-
-  // Only the description longer than two lines is cut.
-  const more = dialog.getByTestId('plugin-more')
-  await expect(more).toHaveCount(1)
-  const heights = () =>
-    dialog.getByTestId('plugin-description').evaluateAll((all) => all.map((e) => e.clientHeight))
-  const [cut, whole] = await heights()
-  expect(cut).toBe(whole)
-  await more.click()
-  await expect(more).toHaveText('Show less')
-  await expect(more).toBeFocused()
-  expect((await heights())[0]).toBeGreaterThan(10 * cut!)
-  await expectToFit()
-  await more.click()
-  await expect(more).toHaveText('Show more')
-  await expect(more).toBeInViewport({ ratio: 1 })
-  expect((await heights())[0]).toBe(cut)
-
-  const switches = dialog.getByRole('switch')
-  await expect(switches).toHaveCount(6)
-  for (const control of [
-    dialog.getByTestId('marketplace-add'),
-    dialog.getByTestId('marketplace-refresh'),
-    dialog.getByTestId('marketplace-remove'),
-    dialog.getByTestId('plugin-update-all'),
-    ...(await dialog.getByTestId('plugin-remove').all()),
-    ...(await dialog.getByTestId('plugin-update').all()),
-    ...(await dialog.getByTestId('plugin-settle').all()),
-    dialog.getByTestId('plugin-move'),
-    ...(await switches.all()),
-  ]) {
-    await control.click({ trial: true })
-  }
-  for (const one of await switches.all()) {
-    expect((await one.boundingBox())!.height).toBeGreaterThanOrEqual(32)
-  }
-
-  await dialog.getByTestId('plugin-move').click()
-  await expect(dialog.getByTestId('plugin-cancel-move')).toBeFocused()
-  await expectToFit()
-  await dialog.getByTestId('plugin-cancel-move').click({ trial: true })
-  await dialog.getByTestId('plugin-confirm-move').click({ trial: true })
-})
+const boxOf = async (el: Locator) => (await el.boundingBox())!
+const boxesOf = async (all: Locator) => Promise.all((await all.all()).map(boxOf))
+/** All of `values` are the same, but for parts of a pixel. */
+function expectSame(values: number[]) {
+  expect(values.length).toBeGreaterThan(1)
+  for (const value of values) expect(Math.abs(value - values[0]!)).toBeLessThan(1)
+}
 
 for (const size of [NARROW, DESKTOP]) {
-  test(`the keyboard reaches the tabs and the agents: ${size.width}px wide`, async ({ page }) => {
+  test(`everything fits, can be pressed and is in line: ${size.width}px wide`, async ({ page }) => {
+    const dialog = await open(page, size)
+    const at = (test: string) => dialog.getByTestId(test).filter({ visible: true })
+    /** Each can be pressed, and all end at the same place. */
+    async function expectInLine(test: string) {
+      for (const one of await at(test).all()) await one.click({ trial: true })
+      expectSame((await boxesOf(at(test))).map((box) => box.x + box.width))
+    }
+
+    await expectNoSideways(dialog)
+    for (const test of ['plugin-update', 'plugin-remove', 'plugin-install']) {
+      if (test === 'plugin-install') await expect(at(test)).toHaveCount(1)
+      else await expectInLine(test)
+    }
+    const switches = dialog.getByTestId('plugin-agent').locator('button')
+    await expect(switches).toHaveCount(9)
+    const boxes = await boxesOf(switches)
+    expectSame(boxes.map((box) => box.width))
+    for (const box of boxes) expect(box.height).toBeGreaterThanOrEqual(32)
+    for (const i of [0, 1, 2]) expectSame([0, 3, 6].map((row) => boxes[row + i]!.x))
+    const name = await boxOf(dialog.getByTestId('plugin-name').first())
+    const isBeside = boxes[0]!.y < name.y + name.height
+    expect(isBeside).toBe(size === DESKTOP)
+    for (const one of await switches.all()) await one.click({ trial: true, force: true })
+    for (const test of ['info-tip', 'plugin-settle', 'plugin-try-again', 'plugin-update-all']) {
+      for (const one of await at(test).all()) await one.click({ trial: true })
+    }
+    for (const box of await boxesOf(at('info-tip'))) {
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(32)
+    }
+    await at('plugin-remove').first().click()
+    await expect(at('plugin-cancel-remove')).toBeFocused()
+    await at('plugin-confirm-remove').click({ trial: true })
+    await expectNoSideways(dialog)
+
+    await at('marketplaces-button').click()
+    for (const test of ['marketplace-refresh', 'marketplace-remove', 'marketplace-add']) {
+      await at(test).click({ trial: true })
+    }
+    await expectNoSideways(dialog)
+    await at('marketplaces-button').click()
+
+    await at('plugins-tab-not-installed').click()
+    await expect(at('plugin-cant-install')).toHaveCount(1)
+    await expectInLine('plugin-install')
+    await expectNoSideways(dialog)
+
+    await at('plugins-tab-outside').click()
+    await expect(at('outside-plugin')).toHaveCount(4)
+    await expectInLine('plugin-move')
+    await expectNoSideways(dialog)
+    await at('plugin-move').first().click()
+    await expect(at('plugin-cancel-move')).toBeFocused()
+    await at('plugin-cancel-move').click({ trial: true })
+    await at('plugin-confirm-move').click({ trial: true })
+    await expectNoSideways(dialog)
+    for (const agent of await at('outside-agent').all()) {
+      await agent.click()
+      await expectNoSideways(dialog)
+    }
+    await at('outside-agent').nth(1).click()
+    await at('outside-retry').click({ trial: true })
+  })
+
+  test(`the keyboard reaches everything: ${size.width}px wide`, async ({ page }) => {
     const dialog = await open(page, size)
     await page.route('**/api/plugins/installed/*/agents/*', () => {
       // Never answered: what a press shows does not wait for it.
     })
-    await expectNoSideways(dialog)
-
-    const ring = (el: Locator) => el.evaluate((e) => getComputedStyle(e).boxShadow)
+    /** What shows the focus: the "i" does so inside its larger place to press. */
+    const ring = (el: Locator) =>
+      el.evaluate((e) =>
+        [e, e.firstElementChild ?? e].map((one) => getComputedStyle(one).boxShadow).join(),
+      )
     /** Goes on with Tab until `el` has the focus, which has to show. */
     async function tabTo(el: Locator) {
       const before = await ring(el)
@@ -221,31 +239,106 @@ for (const size of [NARROW, DESKTOP]) {
       await expect.poll(() => ring(el)).not.toBe(before)
       await expect(el).toBeInViewport({ ratio: 1 })
     }
-    const installed = dialog.getByTestId('plugins-tab-installed')
-    const others = dialog.getByTestId('plugins-tab-not-installed')
-    await dialog.getByTestId('plugin-search').focus()
-    await tabTo(installed)
-    await page.keyboard.press('ArrowRight')
-    await expect(others).toBeFocused()
-    await expect(others).toHaveAttribute('aria-selected', 'true')
-    await expect(dialog.getByTestId('plugins-panel-not-installed')).toBeVisible()
-    await expect(dialog.getByTestId('plugins-panel-installed')).toBeHidden()
-    await expectNoSideways(dialog)
-    await page.keyboard.press('ArrowLeft')
-    await expect(installed).toBeFocused()
+    const tab = (name: string) => dialog.getByTestId(`plugins-tab-${name}`)
+    await dialog.getByTestId('marketplaces-button').focus()
+    await tabTo(tab('installed'))
+    for (const name of ['not-installed', 'outside', 'installed']) {
+      await page.keyboard.press('ArrowRight')
+      await expect(tab(name)).toBeFocused()
+      await expect(tab(name)).toHaveAttribute('aria-selected', 'true')
+      await expect(dialog.getByTestId(`plugins-panel-${name}`)).toBeVisible()
+      await expect(dialog.getByRole('tabpanel')).toHaveCount(1)
+    }
 
+    // The second row says that an agent has a copy of its own.
     const row = dialog.getByTestId('plugin').nth(1)
-    const [first, second] = [row.getByRole('switch').nth(0), row.getByRole('switch').nth(1)]
-    await tabTo(first)
-    const place = await second.boundingBox()
+    const tip = row.getByTestId('info-tip')
+    const panel = row.getByTestId('info-panel')
+    await tabTo(tip)
+    await page.keyboard.press('Enter')
+    await expect(panel).toBeVisible()
+    await expect(tip).toBeFocused()
+    await tabTo(panel.getByTestId('plugin-own-copy'))
+    await page.keyboard.press('Escape')
+    await expect(panel).toBeHidden()
+    await expect(tip).toBeFocused()
+    await expect(dialog).toBeVisible()
+
+    const switches = row.getByRole('switch')
+    await tabTo(switches.nth(0))
+    const place = await switches.nth(1).boundingBox()
     await page.keyboard.press('Space')
-    await expect(first).toHaveAttribute('aria-checked', 'false')
-    await expect(first).toHaveAttribute('aria-busy', 'true')
-    await expect(first).toBeFocused()
+    await expect(switches.nth(0)).toHaveAttribute('aria-checked', 'false')
+    await expect(switches.nth(0)).toHaveAttribute('aria-busy', 'true')
+    await expect(switches.nth(0)).toBeFocused()
     // The ones after it do not move.
-    expect(await second.boundingBox()).toEqual(place)
+    expect(await switches.nth(1).boundingBox()).toEqual(place)
     await page.keyboard.press('Space')
-    await expect(first).toHaveAttribute('aria-checked', 'true')
+    await expect(switches.nth(0)).toHaveAttribute('aria-checked', 'true')
+
+    await tip.focus()
+    await page.keyboard.press('Space')
+    await tabTo(panel.getByTestId('plugin-own-copy'))
+    await page.keyboard.press('Enter')
+    const agentTabs = dialog.getByTestId('outside-agent')
+    await expect(agentTabs.nth(2)).toBeFocused()
+    await expect(dialog.getByTestId('outside-plugin')).toHaveCount(1)
+    await page.keyboard.press('ArrowRight')
+    await expect(agentTabs.nth(0)).toBeFocused()
+    await expect(dialog.getByTestId('outside-plugin')).toHaveCount(4)
     await expectNoSideways(dialog)
   })
 }
+
+test('a mouse opens the "i" by being over it, and can go into it', async ({ page }) => {
+  const dialog = await open(page, DESKTOP)
+  const row = dialog.getByTestId('plugin').first()
+  const panel = row.getByTestId('info-panel')
+  await row.getByTestId('info-tip').hover()
+  await expect(panel).toBeVisible()
+  const box = await boxOf(panel)
+  expect(box.width).toBeLessThanOrEqual(360)
+  expect(box.y + box.height).toBeLessThanOrEqual(DESKTOP.height)
+  await panel.hover()
+  await page.mouse.wheel(0, 200)
+  await expect.poll(() => panel.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+  await expect(panel).toBeVisible()
+  await dialog.getByTestId('plugin-search').hover()
+  await expect(panel).toBeHidden()
+
+  // Nothing in it has the focus, and Escape closes only it.
+  await row.getByTestId('info-tip').hover()
+  await expect(panel).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(panel).toBeHidden()
+  await expect(dialog).toBeVisible()
+})
+
+test.describe('with a finger', () => {
+  test.use({ hasTouch: true })
+
+  test('a tap opens the "i", and one elsewhere closes it', async ({ page }) => {
+    const dialog = await open(page, NARROW)
+    const [first, second] = [0, 1].map((i) => dialog.getByTestId('plugin').nth(i))
+    const panel = first!.getByTestId('info-panel')
+    await first!.getByTestId('info-tip').tap()
+    await expect(panel).toBeVisible()
+    const box = await boxOf(panel)
+    expect(box.x).toBeGreaterThanOrEqual(0)
+    expect(box.x + box.width).toBeLessThanOrEqual(NARROW.width)
+    expect(box.y).toBeGreaterThanOrEqual(0)
+    expect(box.y + box.height).toBeLessThanOrEqual(NARROW.height)
+    // A tap in it is not one elsewhere.
+    await panel.tap({ position: { x: 10, y: 10 } })
+    await expect(panel).toBeVisible()
+    await dialog.getByTestId('settings-heading').tap()
+    await expect(panel).toBeHidden()
+
+    await first!.getByTestId('info-tip').tap()
+    await expect(panel).toBeVisible()
+    await first!.getByTestId('info-tip').tap()
+    await expect(panel).toBeHidden()
+    await second!.getByTestId('info-tip').tap()
+    await expect(second!.getByTestId('info-panel')).toBeVisible()
+  })
+})
