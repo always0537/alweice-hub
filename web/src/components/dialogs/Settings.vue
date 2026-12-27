@@ -3,7 +3,8 @@
 // The part shown is `ui.section`. The others are unmounted, and read again when shown, but for
 // Machines: once shown it stays, only hidden, until the dialog is closed, as unmounting it cancels
 // a machine being added. System prompt has the whole pane to itself: it draws its own heading, and only
-// its text scrolls.
+// its text scrolls. Enlarged, it is the only thing in the dialog; above a phone's keyboard the list of
+// parts makes room for it.
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { machineOf, machinesState } from '../../machines'
 import { texts } from '../../texts'
@@ -36,6 +37,14 @@ function show(section: SettingsSection, e: MouseEvent) {
   ui.section = section
 }
 
+const promptEl = useTemplateRef<InstanceType<typeof SystemPrompt>>('prompt')
+/** Whether System prompt is enlarged. */
+const isBig = ref(false)
+watch(
+  () => ui.section,
+  () => (isBig.value = false),
+)
+
 const contentEl = useTemplateRef<HTMLElement>('content')
 const machinesShown = ref(false)
 watch(
@@ -64,10 +73,18 @@ watch(
 </script>
 
 <template>
-  <Modal :title="texts.settings" panes @close="emit('close')">
+  <Modal
+    :title="texts.settings"
+    panes
+    :bare="isBig"
+    :on-escape="() => promptEl?.escape() ?? false"
+    @close="emit('close')"
+  >
     <nav
+      v-show="!isBig"
       :aria-label="texts.settings"
-      class="scroll-thin flex shrink-0 gap-1 border-line p-2 max-md:flex-wrap max-md:border-b md:w-[180px] md:flex-col md:overflow-y-auto md:border-r"
+      class="scroll-thin flex gap-1 border-line p-2 max-md:flex-wrap max-md:border-b md:w-[180px] md:shrink-0 md:flex-col md:overflow-y-auto md:border-r"
+      :class="ui.section === 'systemPrompt' ? 'max-md:overflow-y-auto' : 'max-md:shrink-0'"
     >
       <button
         v-for="{ id, label, icon } in SECTIONS"
@@ -85,15 +102,18 @@ watch(
     </nav>
     <div
       ref="content"
-      class="min-h-0 min-w-0 flex-1"
+      class="min-w-0 flex-1"
       :class="
         ui.section === 'systemPrompt'
-          ? 'flex flex-col px-3.5 py-3 md:px-4 md:py-3.5'
-          : 'scroll-thin overflow-y-auto px-5 py-4'
+          ? [
+              'flex flex-col px-3.5 py-3 max-md:min-h-[270px] md:min-h-0 md:py-3.5',
+              isBig ? 'md:px-[22px]' : 'md:px-4',
+            ]
+          : 'scroll-thin min-h-0 overflow-y-auto px-5 py-4'
       "
       data-test="settings-content"
     >
-      <SystemPrompt v-if="ui.section === 'systemPrompt'" />
+      <SystemPrompt v-if="ui.section === 'systemPrompt'" ref="prompt" v-model:big="isBig" />
       <h3 v-else class="mb-3 text-[15px] font-semibold" data-test="settings-heading">{{ heading }}</h3>
       <ThisDevice v-if="ui.section === 'thisDevice'" />
       <Agents v-else-if="ui.section === 'agents'" />

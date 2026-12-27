@@ -1068,6 +1068,8 @@ export const texts = {
   promptView: 'View',
   readPrompt: 'Read',
   editPrompt: 'Edit',
+  makeBigger: 'Make bigger',
+  makeSmaller: 'Make smaller',
   noPrompt: (agent: string) => `${agent} has no system prompt yet.`,
   writePrompt: (agent: string) => `${agent} has no system prompt yet. Write one here.`,
   promptNotSaved: 'Not saved yet',
@@ -1086,6 +1088,23 @@ export const texts = {
     `Also used by ${agents.join(', ')}: they change together.`,
   loadTheirPrompt: 'Load the new text',
   saveMyPrompt: 'Save mine',
+  copyTo: 'Copy to…',
+  copyPromptTo: (agent: string) => `Copy ${agent}'s prompt to`,
+  promptCopyAll: 'All',
+  promptRelation: { same: 'Same', different: 'Different', empty: 'Empty' },
+  promptUnsaved: 'Not saved',
+  promptReplaces: (agents: string[]) => `Replaces the whole prompt of ${agents.join(', ')}.`,
+  promptReplacesUnsaved: (agents: string[]) =>
+    `Unsaved text of ${agents.join(', ')} will be replaced too.`,
+  /** `count`: how many agents are chosen. */
+  copyPrompt: (savesFirst: boolean, count: number) =>
+    (savesFirst ? 'Save and copy' : 'Copy') +
+    (count === 0 ? '' : ` to ${count} agent${count === 1 ? '' : 's'}`),
+  promptCopying: 'Copying…',
+  promptCopied: (agents: string[]) => `Copied to ${agents.join(', ')}.`,
+  promptNotCopied: (agent: string, why: string) => `Not copied to ${agent}: ${why}`,
+  copyUndone: 'Copy undone',
+  copyNotUndone: (agent: string, why: string) => `${agent} was not changed back: ${why}`,
   promptJustChanged: 'its file just changed. Check it and copy again.',
   promptChangedAfterCopy: 'its file changed after the copy.',
   promptChangedOutside: 'This file was changed somewhere else while you were editing.',

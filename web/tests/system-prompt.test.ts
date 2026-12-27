@@ -574,3 +574,312 @@ describe('a place in the text', () => {
     expect(scrollTopOf(boxes, { line: 9, offset: 0 }, lines)).toBe('end')
   })
 })
+
+describe('copying to other agents', () => {
+  const items = () => wrapper.findAll('[data-test=prompt-copy-target]')
+  const rowOf = (name: string) => items().find((row) => row.get('.truncate').text() === name)!
+  const boxOf = (name: string) => rowOf(name).get<HTMLInputElement>('input')
+  const rows = () =>
+    items().map((row) => {
+      const { checked, disabled } = row.get<HTMLInputElement>('input').element
+      const said = row.findAll('.truncate, .ml-auto > span, p').map((el) => el.text())
+      return [said.join(' '), disabled ? 'off' : checked]
+    })
+  const go = () => byTest('prompt-copy-go')
+  const all = () => byTest('prompt-copy-all')
+  const list = () => byTest('prompt-copy-list')
+  async function choose(...names: string[]) {
+    for (const name of names) await boxOf(name).setValue(true)
+    await arrive()
+  }
+  const MORE: FakeAgent[] = [
+    { id: 'A1', name: 'work', content: 'rules' },
+    { id: 'A2', name: 'home', content: 'home rules' },
+    { id: 'A3', name: 'codex', content: null },
+    { id: 'A4', name: 'twin', content: 'rules' },
+  ]
+
+  describe('the list (V28)', () => {
+    it('says what each has, and none is chosen', async () => {
+      await start([
+        ...MORE,
+        { id: 'A5', name: 'locked', state: 'unreadable', error: 'permission denied' },
+        { id: 'A6', name: 'lost', state: 'folder_missing' },
+      ])
+      await press('prompt-copy-to')
+      expect(list().text()).toContain("Copy work's prompt to")
+      expect(rows()).toEqual([
+        ['home Different', false],
+        ['codex Empty', false],
+        ['twin Same', 'off'],
+        ["locked Couldn't read this file: permission denied", 'off'],
+        ["lost This agent's folder is missing: /h/A6", 'off'],
+      ])
+      expect([go().text(), isOff('prompt-copy-go')]).toEqual(['Copy', true])
+      expect(list().text()).not.toContain('Replaces')
+      expect(document.activeElement).toBe(boxOf('home').element)
+      await press('prompt-copy-cancel')
+      expect(list().exists()).toBe(false)
+      expect(document.activeElement).toBe(byTest('prompt-copy-to').element)
+    })
+
+    it('All is all that can be chosen; what is lost is said of those chosen', async () => {
+      await start(MORE)
+      await edit('twin', 'typed ')
+      await goTo('work')
+      await press('prompt-copy-to')
+      expect(rows()).toEqual([
+        ['home Different', false],
+        ['codex Empty', false],
+        ['twin Not saved Same', false],
+      ])
+      await choose('codex')
+      expect(go().text()).toBe('Copy to 1 agent')
+      expect(list().text()).not.toContain('replace')
+      await all().setValue(true)
+      expect(rows().map(([, on]) => on)).toEqual([true, true, true])
+      expect(go().text()).toBe('Copy to 3 agents')
+      expect(list().text()).toContain('Replaces the whole prompt of home.')
+      expect(list().text()).toContain('Unsaved text of twin will be replaced too.')
+      await all().setValue(false)
+      expect(isOff('prompt-copy-go')).toBe(true)
+    })
+
+    it('there is no All for one, and Cancel has the focus when there is none', async () => {
+      await start([MORE[0]!, MORE[3]!])
+      await press('prompt-copy-to')
+      expect(rows()).toEqual([['twin Same', 'off']])
+      expect(all().exists()).toBe(false)
+      expect(document.activeElement).toBe(byTest('prompt-copy-cancel').element)
+    })
+
+    it('there is no button with one agent, and none to press with nothing to copy', async () => {
+      await start([MORE[0]!])
+      expect(has('prompt-copy-to')).toBe(false)
+      closeDialog()
+      await arrive()
+      fakePrompts(MORE)
+      await show()
+      expect(isOff('prompt-copy-to')).toBe(false)
+      await goTo('codex')
+      expect(isOff('prompt-copy-to')).toBe(true)
+      await type('x')
+      expect(isOff('prompt-copy-to')).toBe(false)
+    })
+
+    it('says what an agent does not read', async () => {
+      await start([
+        MORE[0]!,
+        { id: 'B1', name: 'short', content: null, maxBytes: 4 },
+        { id: 'B2', name: 'other', content: 'x', instead: '/h/B2/AGENTS.override.md', overrides: true },
+        { id: 'B3', name: 'fits', content: 'x', maxBytes: 5 },
+      ])
+      await press('prompt-copy-to')
+      expect(rowOf('short').text()).toContain('short reads only the first 4 bytes.')
+      expect(rowOf('other').text()).toContain('other reads AGENTS.override.md instead of this file.')
+      expect(rowOf('fits').text()).not.toContain('reads')
+    })
+
+    it('follows the files; what can no longer be chosen no longer is', async () => {
+      const core = await start(MORE)
+      await press('prompt-copy-to')
+      await choose('home', 'codex')
+      core.set('A2', 'rules')
+      filesChanged('/h/A2/CLAUDE.md')
+      await arrive()
+      expect(rows()[0]).toEqual(['home Same', 'off'])
+      expect(go().text()).toBe('Copy to 1 agent')
+      core.set('A2', 'other')
+      filesChanged('/h/A2/CLAUDE.md')
+      await arrive()
+      expect(rows()[0]).toEqual(['home Different', false])
+    })
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['the other view', () => press('prompt-view-read')],
+      ['another agent', () => goTo('home')],
+      ['typing', () => type('x')],
+      ['making it bigger', () => press('prompt-bigger')],
+      ['its own button', () => press('prompt-copy-to')],
+    ])('is closed by %s', async (_, act) => {
+      await start(MORE)
+      await press('prompt-view-edit')
+      await press('prompt-copy-to')
+      expect(list().exists()).toBe(true)
+      await act()
+      expect(list().exists()).toBe(false)
+    })
+  })
+
+  describe('the copy (V29)', () => {
+    async function copy(...names: string[]) {
+      await press('prompt-copy-to')
+      await choose(...names)
+      await press('prompt-copy-go')
+    }
+
+    it('is made, said, and taken back', async () => {
+      const core = await start(MORE)
+      await goTo('codex')
+      expect(pressed()).toEqual(['edit'])
+      await goTo('work')
+      const open = core.holdSaves()
+      await copy('home', 'codex')
+      expect(list().exists()).toBe(false)
+      expect(status()).toBe('Copying…')
+      expect(isOff('prompt-copy-to')).toBe(true)
+      open()
+      await arrive()
+      expect(status()).toBe('Copied to home, codex. New conversations use it.')
+      expect(document.activeElement).toBe(byTest('prompt-copy-to').element)
+      expect([core.contentOf('A2'), core.contentOf('A3')]).toEqual(['rules', 'rules'])
+
+      await press('prompt-undo')
+      expect(status()).toBe('Copy undone')
+      expect(has('prompt-undo')).toBe(false)
+      expect([core.contentOf('A2'), core.contentOf('A3')]).toEqual(['home rules', null])
+    })
+
+    it('an agent it was made to is seen as if for the first time', async () => {
+      await start(MORE)
+      await goTo('codex')
+      await goTo('work')
+      await copy('codex')
+      await goTo('codex')
+      expect(pressed()).toEqual(['read'])
+      expect(byTest('prompt-reader').text()).toBe('rules')
+    })
+
+    it('saves first what is not saved', async () => {
+      const core = await start(MORE)
+      await edit('work', 'x')
+      await press('prompt-copy-to')
+      expect(go().text()).toBe('Save and copy')
+      await choose('home', 'codex')
+      expect(go().text()).toBe('Save and copy to 2 agents')
+      await press('prompt-copy-go')
+      expect(core.saves().map(({ id, content }) => [id, content])).toEqual([
+        ['A1', 'xrules'],
+        ['A2', 'xrules'],
+        ['A3', 'xrules'],
+      ])
+      expect(unsaved()).toEqual([])
+      expect(status()).toBe('Copied to home, codex. New conversations use it.')
+    })
+
+    it('what cannot be saved is not copied', async () => {
+      const core = await start(MORE)
+      await edit('work', 'x')
+      core.failSaves('A1', error(500, 'DISK_FULL', 'the disk is full'))
+      await copy('home')
+      expect(status()).toBe("Couldn't save: the disk is full")
+      expect(core.contentOf('A2')).toBe('home rules')
+    })
+
+    it('says of each that did not get it why, and which was not changed back', async () => {
+      const core = await start(MORE)
+      core.failSaves('A3', error(403, 'PATH_LOCKED', 'No'))
+      await goTo('twin')
+      await edit('twin', 'typed ')
+      await goTo('work')
+      await press('prompt-copy-to')
+      await choose('home', 'codex', 'twin')
+      core.set('A4', 'just now')
+      await press('prompt-copy-go')
+      expect(status()).toBe(
+        'Copied to home. Not copied to codex: No. Not copied to twin: its file just changed. Check it and copy again.',
+      )
+      core.set('A2', 'since then')
+      await press('prompt-undo')
+      expect(status()).toBe('home was not changed back: its file changed after the copy.')
+      expect(core.contentOf('A2')).toBe('since then')
+    })
+
+    it('one of two not changed back; none copied', async () => {
+      const core = await start(MORE)
+      await copy('home', 'codex')
+      core.set('A2', 'since then')
+      await press('prompt-undo')
+      expect(status()).toBe(
+        'Copy undone. home was not changed back: its file changed after the copy.',
+      )
+      core.failSaves('A3', error(403, 'PATH_LOCKED', 'No.'))
+      await copy('codex')
+      expect(status()).toBe('Not copied to codex: No.')
+      expect(has('prompt-undo')).toBe(false)
+    })
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['another agent', () => goTo('home').then(() => goTo('work'))],
+      ['typing and taking that back', () => type('x').then(() => press('prompt-undo'))],
+      [
+        'another part',
+        () => press('settings-nav-agents').then(() => press('settings-nav-systemPrompt')),
+      ],
+    ])('cannot be taken back any more after %s', async (_, act) => {
+      await start(MORE)
+      await press('prompt-view-edit')
+      await copy('home')
+      expect(has('prompt-undo')).toBe(true)
+      await act()
+      expect(has('prompt-undo')).toBe(false)
+      expect(status()).toBe('')
+    })
+  })
+})
+
+describe('enlarged (V30)', () => {
+  const isShown = (selector: string) => wrapper.find(selector).isVisible()
+  const heading = () => byTest('settings-heading').text()
+  const PARTS = ['nav[aria-label=Settings]', '[data-test=system-prompt-machine]', '[role=dialog] [role=tablist]']
+  const label = () => byTest('prompt-bigger').attributes('aria-label')
+
+  it('only the prompt is left, the same editor in it; and back', async () => {
+    await start(AGENTS, [machine('a')])
+    await edit('work', 'x')
+    const { element } = byTest('prompt-editor')
+    const view = editor()
+    for (const isBig of [true, false]) {
+      await press('prompt-bigger')
+      expect(PARTS.map(isShown)).toEqual(PARTS.map(() => !isBig))
+      expect(wrapper.find('dialog > header').exists()).toBe(!isBig)
+      expect([heading(), label()]).toEqual(
+        isBig ? ['work', 'Make smaller'] : ['System prompt', 'Make bigger'],
+      )
+      expect(wrapper.get('dialog').attributes('aria-label')).toBe(isBig ? 'Settings' : undefined)
+      expect(byTest('prompt-editor').element).toBe(element)
+      expect(editor()).toBe(view)
+      expect(text()).toBe('x# Rules\n\nBe brief.\n')
+      for (const test of ['prompt-path', 'prompt-save']) expect(has(test)).toBe(true)
+    }
+    undo(editor())
+    await arrive()
+    expect(unsaved()).toEqual([])
+  })
+
+  it('Escape closes the list, then makes it smaller, then closes Settings', async () => {
+    await start()
+    await press('prompt-bigger')
+    await press('prompt-copy-to')
+    expect(await key({ key: 'Escape' })).toBe(true)
+    expect([has('prompt-copy-list'), heading()]).toEqual([false, 'work'])
+    expect(await key({ key: 'Escape' })).toBe(true)
+    expect(heading()).toBe('System prompt')
+    expect(await key({ key: 'Escape' })).toBe(false)
+  })
+
+  it.each<[string, () => void]>([
+    ['another part is shown', () => (ui.section = 'agents')],
+    ['the machine cannot be used', () => (ui.machine = 'b')],
+  ])('is over when %s', async (_, leave) => {
+    await start(AGENTS, [machine('b', { state: 'offline', reason: 'unreachable' })])
+    await press('prompt-bigger')
+    leave()
+    await arrive()
+    expect(isShown(PARTS[0]!)).toBe(true)
+    ui.machine = 'local'
+    ui.section = 'systemPrompt'
+    await arrive()
+    expect(heading()).toBe('System prompt')
+  })
+})
