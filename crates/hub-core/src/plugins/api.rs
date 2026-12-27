@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::address::{self, Address, AddressError};
 use super::hub_list::HubList;
@@ -39,6 +39,7 @@ pub(crate) const UPDATE_PATH: &str = "/api/plugins/installed/{name}/update";
 pub(crate) const SWITCH_PATH: &str = "/api/plugins/installed/{name}/agents/{agent}";
 pub(crate) const SETTLE_PATH: &str = "/api/plugins/installed/{name}/agents/{agent}/settle";
 pub(crate) const MOVE_PATH: &str = "/api/plugins/move";
+pub(crate) const PROJECT_PATH: &str = "/api/plugins/project";
 pub(crate) const SESSION_PATH: &str = "/api/plugins/sessions/{id}";
 pub(crate) const SESSION_ONE_PATH: &str = "/api/plugins/sessions/{id}/{name}";
 
@@ -57,6 +58,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(SWITCH_PATH, put(switch))
         .route(SETTLE_PATH, post(settle))
         .route(MOVE_PATH, post(move_to_hub))
+        .route(PROJECT_PATH, put(set_in_listed))
         .route(SESSION_PATH, get(in_session))
         .route(SESSION_ONE_PATH, put(set_in_project))
 }
@@ -377,11 +379,7 @@ async fn set_in_project(
 ) -> Response {
     let read = || {
         allow_browser(auth.as_deref(), &headers)?;
-        match object(body)?.get("on") {
-            Some(Value::Bool(on)) => Ok(Some(*on)),
-            Some(Value::Null) => Ok(None),
-            _ => Err(ApiError::bad_request("\"on\" must be true, false or null.")),
-        }
+        on_field(&object(body)?)
     };
     let on = match read() {
         Ok(on) => on,
@@ -391,23 +389,63 @@ async fn set_in_project(
         Ok(place) => place,
         Err(e) => return state.session_error("plugins", e).into_response(),
     };
-    let e = match state.project_plugins.set(&agent, &cwd, name, on).await {
-        Ok(set) => {
-            return match needs_restart(&state, &id, set).await {
-                Ok(restart) => Json(json!({ "set": on, "restart": restart })).into_response(),
-                Err(e) => e.into_response(),
-            };
-        }
-        Err(NotSet::NoPlugin) => ApiError::not_found(),
-        Err(NotSet::Removing) => ApiError::plugin_removing(),
-        Err(NotSet::NoProject(why)) => ApiError::no_project(&why),
-        Err(NotSet::Failed(why)) => {
+    match state.project_plugins.set(&agent, &cwd, name, on).await {
+        Ok(set) => match needs_restart(&state, &id, set).await {
+            Ok(restart) => Json(json!({ "set": on, "restart": restart })).into_response(),
+            Err(e) => e.into_response(),
+        },
+        Err(why) => not_set(&state, why),
+    }
+}
+
+/// `PUT /api/plugins/project` with `{"project":"…","kind":"…","plugin":"jira","on":true}`, or
+/// `null` to follow what is set everywhere: for a project in `GET /api/plugins/hub`, by its key, in
+/// every agent of the kind. `{"set":true,"problems":[…]}`: what keeps its files from saying so.
+async fn set_in_listed(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let read = || {
+        allow_browser(auth.as_deref(), &headers)?;
+        let body = object(body)?;
+        let text = |key: &str| string_field(&body, key).map(str::to_string);
+        let on = on_field(&body)?;
+        Ok::<_, ApiError>((text("project")?, text("kind")?, text("plugin")?, on))
+    };
+    let (project, kind, plugin, on) = match read() {
+        Ok(read) => read,
+        Err(e) => return e.into_response(),
+    };
+    let plugins = &state.project_plugins;
+    match plugins.set_listed(project, kind, plugin, on).await {
+        Ok(problems) => Json(json!({ "set": on, "problems": problems })).into_response(),
+        Err(why) => not_set(&state, why),
+    }
+}
+
+/// What a project's plugin is to be; `None` when nothing is to be set.
+fn on_field(body: &Map<String, Value>) -> Result<Option<bool>, ApiError> {
+    match body.get("on") {
+        Some(Value::Bool(on)) => Ok(Some(*on)),
+        Some(Value::Null) => Ok(None),
+        _ => Err(ApiError::bad_request("\"on\" must be true, false or null.")),
+    }
+}
+
+fn not_set(state: &AppState, why: NotSet) -> Response {
+    match why {
+        NotSet::NotFound => ApiError::not_found(),
+        NotSet::Removing => ApiError::plugin_removing(),
+        NotSet::NoProject(why) => ApiError::no_project(&why),
+        NotSet::Failed(why) => {
             let e = ApiError::internal_because(&why);
             state.internal("set a project's plugin", &e.message);
             e
         }
-    };
-    e.into_response()
+    }
+    .into_response()
 }
 
 /// Whether the session `id` would be given other switches if it started now. `set` is what is set

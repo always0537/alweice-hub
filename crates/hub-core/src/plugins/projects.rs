@@ -1,18 +1,20 @@
 //! The plugins turned on and off for one project in every agent of a kind (PRD-54), kept in the
-//! `project_switches` table. Neither the project's files nor the agent's own settings hold them:
-//! an agent is given them when it starts (ADR-54-1).
+//! `project_switches` table. An agent the Hub starts is given them then, and [`super::project_sync`]
+//! writes them to the project's files too, for one that is started elsewhere (ADR-64-1).
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use hub_agent::adapters;
+use hub_agent::plugins::ProjectProblem;
 use hub_agent::quota::mask;
 use hub_agent::session::PluginSwitches;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::list::in_store;
 use super::package;
+use super::project_sync::Codes;
 use super::removals;
 use super::service::{Driver, Inner, Plugins};
 use crate::folders::Folders;
@@ -25,7 +27,8 @@ pub(crate) struct ProjectPlugins {
 }
 
 pub(crate) enum NotSet {
-    NoPlugin,
+    /// There is no such plugin, project or kind of agent here.
+    NotFound,
     /// The plugin is being removed.
     Removing,
     /// Why nobody can tell which project it is.
@@ -149,14 +152,7 @@ impl ProjectPlugins {
         name: String,
         on: Option<bool>,
     ) -> Result<Switches, NotSet> {
-        let shelf = self.inner.read_shelf().await;
-        let store = self.inner.store();
-        let there = blocking(move || {
-            let _shelf = shelf;
-            in_store(&package::installed(&store), &name).map(|there| there.marker.plugin.clone())
-        });
-        let plugin = there.await.map_err(NotSet::Failed)?;
-        let plugin = plugin.ok_or(NotSet::NoPlugin)?;
+        let plugin = self.installed(name).await?;
         let project = self.folders.project_of(cwd).await;
         let project = project.map_err(NotSet::NoProject)?.key;
         let id = agent.to_string();
@@ -186,12 +182,67 @@ impl ProjectPlugins {
             Some(now) => now,
             None => self.make_and_save(change).await?,
         };
-        // What is wrong with the files is told with the project: it is set all the same.
-        if let Err(e) = self.write_files(&of, &key).await {
-            self.inner.internal(e);
-        }
-        self.inner.publish(true);
+        // What is wrong with the files is told with the project.
+        self.write_set(&of, &key).await;
         Ok(now)
+    }
+
+    /// [`ProjectPlugins::set`] for the agents of `kind` in the project with the key `project`, which
+    /// has to have sessions here: what is wrong with its files then.
+    pub async fn set_listed(
+        &self,
+        project: String,
+        kind: String,
+        name: String,
+        on: Option<bool>,
+    ) -> Result<Codes, NotSet> {
+        let is_listed = self.folders.projects().iter().any(|p| p.key == project);
+        let records = self.records().await.map_err(NotSet::Failed)?;
+        let has_agent = records.iter().any(|record| record.kind == kind);
+        if !is_listed || !has_agent || adapters::find(&kind).is_none() {
+            return Err(NotSet::NotFound);
+        }
+        let plugin = self.installed(name).await?;
+        let (of, key) = (kind.clone(), project.clone());
+        let change = Change {
+            kind,
+            project,
+            plugin,
+            on,
+            // It is set whether or not the folder can be made: that is a problem of the files.
+            driver: None,
+        };
+        let shelf = self.inner.read_shelf().await;
+        let inner = self.inner.clone();
+        let saved = blocking(move || {
+            let _shelf = shelf;
+            change.save(&inner)
+        });
+        saved.await.map_err(NotSet::Failed)??;
+        Ok(self.write_set(&of, &key).await)
+    }
+
+    /// Writes what was just set to the project's files, and tells every open page. It is set all the
+    /// same when that does not work: what is wrong.
+    async fn write_set(&self, kind: &str, project: &str) -> Codes {
+        let written = self.write_files(kind, project).await;
+        self.inner.publish(true);
+        written.unwrap_or_else(|e| {
+            self.inner.internal(e);
+            vec![ProjectProblem::failed("").code()]
+        })
+    }
+
+    /// The installed plugin `name`, in any case, as the store spells it.
+    async fn installed(&self, name: String) -> Result<String, NotSet> {
+        let shelf = self.inner.read_shelf().await;
+        let store = self.inner.store();
+        let there = blocking(move || {
+            let _shelf = shelf;
+            in_store(&package::installed(&store), &name).map(|there| there.marker.plugin.clone())
+        });
+        let there = there.await.map_err(NotSet::Failed)?;
+        there.ok_or(NotSet::NotFound)
     }
 
     async fn make_and_save(&self, change: Change) -> Result<Switches, NotSet> {
@@ -272,7 +323,7 @@ impl Change {
     /// The shelf was free since the plugin was found: a setting must not outlive its plugin.
     fn check_installed(&self, inner: &Inner) -> Result<(), NotSet> {
         let installed = package::installed(&inner.store());
-        in_store(&installed, &self.plugin).ok_or(NotSet::NoPlugin)?;
+        in_store(&installed, &self.plugin).ok_or(NotSet::NotFound)?;
         let db = &inner.settings.db;
         let read = db.call_blocking(|c| removals::is_marked(c, &self.plugin));
         match read.map_err(NotSet::Failed)? {

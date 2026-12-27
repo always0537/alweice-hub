@@ -888,13 +888,20 @@ impl PluginDriver for FakeDriver {
         self.real().plan_project(at, switches, before)
     }
 
-    /// One that is to fail ends as a core does that stops right after it.
+    /// One that is to fail ends as a core does that stops right after it; with `busy` to fail,
+    /// somebody else keeps changing the file.
     fn write_project(
         &self,
         at: ProjectAt<'_>,
         switches: &BTreeMap<String, bool>,
         before: &Written,
     ) -> Result<Written, NotWritten> {
+        if self.outcome(&format!("{} busy", self.kind)).is_err() {
+            return Err(NotWritten {
+                problem: ProjectProblem::Busy,
+                written: Box::new(before.clone()),
+            });
+        }
         let written = self.real().write_project(at, switches, before);
         if let Err(e) = self.outcome(&format!("{} write_project", self.kind)) {
             panic!("{e}");

@@ -72,6 +72,23 @@ impl Syncing {
         self.problems.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Drops those of the problems `known` that are not looked at any more.
+    fn forget(&self, known: &Problems, is_looked_at: impl Fn(&str, &str) -> bool) {
+        for (project, kinds) in known {
+            for kind in kinds.keys().filter(|kind| !is_looked_at(project, kind)) {
+                self.keep(project, kind, &Codes::new());
+            }
+        }
+    }
+
+    /// Whether the files of `kind` in a project could not be written the last time, for a reason
+    /// that is in the log.
+    fn has_failed(&self, project: &str, kind: &str) -> bool {
+        let problems = self.problems();
+        let codes = problems.get(project).and_then(|kinds| kinds.get(kind));
+        codes.is_some_and(|codes| codes.contains(&ProjectProblem::failed("").code()))
+    }
+
     /// Keeps the problems of `kind` in a project; what they were.
     fn keep(&self, project: &str, kind: &str, now: &Codes) -> Codes {
         let mut problems = self.problems();
@@ -380,9 +397,13 @@ impl Subject {
         blocking(move || {
             let _held = (shelf, held);
             let inner = &subject.inner;
+            let (key, kind) = (subject.place.key(), subject.kind.kind());
+            let is_told = inner.project_sync.has_failed(key, kind);
             for name in &old {
                 // The driver sees that it is not ready.
-                if let Err(why) = inner.switch_folders().make_on(name, subject.driver.get()) {
+                if let Err(why) = inner.switch_folders().make_on(name, subject.driver.get())
+                    && !is_told
+                {
                     let line = format!("plugins: {}", mask(&why));
                     inner.settings.log.error(&line);
                 }
@@ -493,7 +514,7 @@ impl ProjectPlugins {
         Ok(views.collect())
     }
 
-    async fn records(&self) -> Result<Arc<Vec<Record>>, String> {
+    pub(super) async fn records(&self) -> Result<Arc<Vec<Record>>, String> {
         let db = &self.inner.settings.db;
         let records = db.call(|c| Ok(registry::records(c))).await?;
         records.map(Arc::new).map_err(|e| e.to_string())
@@ -554,6 +575,8 @@ impl ProjectPlugins {
     /// Looks at every project once. What goes wrong with one does not keep the others waiting.
     async fn round(&self) -> Result<(), String> {
         let inner = &self.inner;
+        // Before the projects are read: a request can find a problem in one that is newer.
+        let known = inner.project_sync.problems().clone();
         let forgotten = inner.settings.db.call(|c| {
             let tx = c.transaction()?;
             for kind in adapters::ALL {
@@ -588,10 +611,14 @@ impl ProjectPlugins {
             }
         }
 
+        let is_looked_at = |project: &str, kind: &str| {
+            let mut to_do = to_do.iter();
+            to_do.any(|(of, place)| of.kind() == kind && place.key() == project)
+        };
+        inner.project_sync.forget(&known, is_looked_at);
+
         let mut is_new = false;
-        let mut looked_at = BTreeSet::new();
         for (kind, place) in to_do {
-            looked_at.insert((place.key().to_string(), kind.kind().to_string()));
             match self.bring(env, kind, &records, place).await {
                 Ok((_, is_other)) => is_new |= is_other,
                 Err(e) => {
@@ -599,10 +626,6 @@ impl ProjectPlugins {
                 }
             }
         }
-        inner.project_sync.problems().retain(|project, kinds| {
-            kinds.retain(|kind, _| looked_at.contains(&(project.clone(), kind.clone())));
-            !kinds.is_empty()
-        });
         if is_new {
             inner.publish(true);
         }
@@ -640,3 +663,6 @@ impl ProjectPlugins {
         left.await?
     }
 }
+
+#[cfg(test)]
+mod tests;

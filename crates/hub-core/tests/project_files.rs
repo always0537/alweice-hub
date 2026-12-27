@@ -15,10 +15,10 @@ use std::time::{Duration, Instant};
 use common::live::{calls, live, script_path, send, wait_until, write_script};
 use common::machines::browser;
 use common::plugins::{
-    FakePlugins, INSTALLED, NotedGit, Repo, SKILL, add, agent, core_with_agents_and, default_dir,
-    ended, events, refresh, sent, sh, started,
+    FakePlugins, INSTALLED, NotedGit, Repo, SKILL, add, agent, assert_error, core_with_agents_and,
+    default_dir, ended, events, refresh, sent, sh, started,
 };
-use common::{TestCore, files_under, sign_in};
+use common::{Resp, TestCore, files_under, sign_in};
 use hub_platform::dir_key;
 use serde_json::{Value, json};
 
@@ -168,6 +168,7 @@ const CLAUDE: &str = ".claude/settings.local.json";
 const CODEX: &str = ".codex/config.toml";
 const NAMES: &str = ".agents/plugins.json";
 const COPY: &str = ".agents/plugins/jira/skills/a/SKILL.md";
+const PROJECT: &str = "/api/plugins/project";
 const KINDS: [&str; 3] = ["claude", "codex", "agy"];
 
 /// A core that looks often, with an agent of each of [`KINDS`], and `jira` and `wiki` installed.
@@ -267,6 +268,41 @@ impl Hub {
         let mut rows = db.prepare(sql).unwrap();
         let rows = rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         rows.map(Result::unwrap).collect()
+    }
+
+    fn put(&self, root: &Path, kind: &str, plugin: &str, on: Value) -> Resp {
+        let body = json!({ "project": key(root), "kind": kind, "plugin": plugin, "on": on });
+        self.put_body(&body.to_string())
+    }
+
+    fn put_body(&self, body: &str) -> Resp {
+        browser(&self.c, &self.cookie, "PUT", PROJECT, Some(body))
+    }
+
+    /// Sets `jira`, which works; what is wrong with the files, as the project tells it too.
+    fn set_ok(&self, root: &Path, kind: &str, on: Value) -> Value {
+        let r = self.put(root, kind, "jira", on.clone());
+        assert_eq!(r.status, 200, "{}", r.body);
+        let body = r.json();
+        let problems = body["problems"].clone();
+        assert_eq!(body, json!({ "set": on, "problems": problems }));
+        let shown = self.problems(root)[kind].clone();
+        let expected = match problems == json!([]) {
+            true => Value::Null,
+            false => problems.clone(),
+        };
+        assert_eq!(shown, expected);
+        problems
+    }
+
+    /// The project `root`, with a session.
+    fn listed(&self, root: PathBuf) -> PathBuf {
+        start(&self.c, &self.ids[0], &root);
+        wait_until("the project to be listed", || {
+            let shown = projects(&self.c, &self.cookie);
+            shown.iter().any(|project| project["key"] == key(&root))
+        });
+        root
     }
 
     fn problems(&self, root: &Path) -> Value {
@@ -688,4 +724,206 @@ fn a_stop_while_writing() {
     wait_until("nothing to be left", || hub.left().is_empty());
     assert!(!repo.join(".agents").exists());
     assert!(hidden(&repo).is_empty());
+}
+
+#[test]
+fn sets_a_project() {
+    let hub = Hub::new();
+    let repo = hub.listed(new_repo(&hub.c, "one"));
+    let mut socket = events(&hub.c);
+    sent(&hub.c, &mut socket);
+    let calls = hub.fake.calls().len();
+    assert_eq!(hub.set_ok(&repo, "claude", json!(false)), json!([]));
+    assert_eq!(hub.set_ok(&repo, "agy", json!(false)), json!([]));
+    assert_eq!(
+        hub.set_ok(&repo, "codex", json!(false)),
+        json!(["untrusted"])
+    );
+    assert!(hub.is_all_off(&repo));
+    let done = json!({ "type": "plugins.changed", "data": { "done": true } });
+    let told = sent(&hub.c, &mut socket);
+    let is_it = |event: &&Value| event["type"] == done["type"] && event["data"] == done["data"];
+    assert!(told.iter().filter(is_it).count() >= 3);
+    let shown = projects(&hub.c, &hub.cookie)[0]["set"].clone();
+    let off = json!({ "jira": false });
+    assert_eq!(shown, json!({ "claude": off, "codex": off, "agy": off }));
+
+    let r = hub.put(&repo, "agy", "JIRA", json!(true));
+    assert_eq!(r.json(), json!({ "set": true, "problems": [] }));
+    assert_eq!(read(&repo, COPY).unwrap(), SKILL);
+    assert!(!repo.join(NAMES).exists());
+    let text = hub.off_files()[0].1.replace("false", "true");
+    hub.set_ok(&repo, "claude", json!(true));
+    assert_eq!(read(&repo, CLAUDE).unwrap(), text);
+    for kind in KINDS {
+        assert_eq!(hub.set_ok(&repo, kind, Value::Null), json!([]));
+    }
+    for folder in [".claude", ".codex", ".agents"] {
+        assert!(!repo.join(folder).exists(), "{folder}");
+    }
+    assert_eq!(status(&repo), "");
+    assert_eq!(projects(&hub.c, &hub.cookie)[0]["set"], json!({}));
+    // Files, and nothing in the agents.
+    let mut calls = hub.fake.calls().split_off(calls);
+    calls.retain(|call| !call.ends_with(" list"));
+    assert!(calls.is_empty(), "{calls:?}");
+
+    // What is not there, a path in place of a key among it.
+    let unlisted = new_repo(&hub.c, "two");
+    assert_error(
+        &hub.put(&unlisted, "claude", "jira", json!(true)),
+        404,
+        "NOT_FOUND",
+    );
+    assert_error(
+        &hub.put(&repo, "claude", "none", json!(true)),
+        404,
+        "NOT_FOUND",
+    );
+    assert_error(
+        &hub.put(&repo, "none", "jira", json!(true)),
+        404,
+        "NOT_FOUND",
+    );
+    let by_path = json!({ "project": repo, "kind": "claude", "plugin": "jira", "on": true });
+    assert_error(&hub.put_body(&by_path.to_string()), 404, "NOT_FOUND");
+    let by_path = json!({ "project": key(&repo), "kind": "claude", "plugin": "../x", "on": true });
+    assert_error(&hub.put_body(&by_path.to_string()), 404, "NOT_FOUND");
+    let r = send(
+        &hub.c,
+        "DELETE",
+        &format!("/api/agents/{}", hub.ids[1]),
+        None,
+    );
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_error(
+        &hub.put(&repo, "codex", "jira", json!(true)),
+        404,
+        "NOT_FOUND",
+    );
+    for body in [
+        "",
+        "[]",
+        r#"{"kind":"claude","plugin":"jira","on":true}"#,
+        r#"{"project":"x","plugin":"jira","on":true}"#,
+        r#"{"project":"x","kind":"claude","on":true}"#,
+        r#"{"project":"x","kind":"claude","plugin":"jira"}"#,
+        r#"{"project":"x","kind":"claude","plugin":"jira","on":"true"}"#,
+        r#"{"project":1,"kind":"claude","plugin":"jira","on":true}"#,
+    ] {
+        assert_error(&hub.put_body(body), 400, "BAD_REQUEST");
+    }
+    assert!(!unlisted.join(CLAUDE).exists() && !repo.join(CLAUDE).exists());
+
+    // One that is being removed.
+    hub.set_ok(&repo, "claude", json!(false));
+    hub.fake.fail("claude", "remove", "claude said no");
+    assert!(hub.uninstall("jira").is_some());
+    let r = hub.put(&repo, "claude", "jira", json!(true));
+    assert_error(&r, 409, "PLUGIN_REMOVING");
+    wait_until("its files to go", || !repo.join(CLAUDE).exists());
+}
+
+#[test]
+fn says_what_is_wrong() {
+    let hub = Hub::new();
+    let off = || json!(false);
+    let repo = |name: &str| hub.listed(new_repo(&hub.c, name));
+
+    let tracked = repo("tracked");
+    common::plugins::write(&tracked, CLAUDE, "{}");
+    sh(&tracked, &["add", "--force", "."]);
+    assert_eq!(hub.set_ok(&tracked, "claude", off()), json!(["tracked"]));
+
+    let linked = repo("linked");
+    link(&new_dir(&hub.c, "outside"), &linked.join(".claude"));
+    assert_eq!(hub.set_ok(&linked, "claude", off()), json!(["link"]));
+
+    let odd = repo("odd");
+    common::plugins::write(&odd, CLAUDE, "{ // mine\n}");
+    assert_eq!(hub.set_ok(&odd, "claude", off()), json!(["unreadable"]));
+    // Nothing is set there: it is nobody's business.
+    assert_eq!(hub.set_ok(&odd, "claude", Value::Null), json!([]));
+    common::plugins::write(&odd, ".agents/plugins/jira/x", "own");
+    assert_eq!(hub.set_ok(&odd, "agy", off()), json!(["same_name"]));
+    hub.fake.fail("claude", "busy", "someone writes");
+    fs::write(odd.join(CLAUDE), "{}").unwrap();
+    assert_eq!(hub.set_ok(&odd, "claude", off()), json!(["busy"]));
+    hub.fake.mend("claude", "busy");
+    assert_eq!(hub.set_ok(&odd, "claude", off()), json!([]));
+
+    // A bare repository has no files; the worktree with the session is not written to.
+    let bare = hub.c.dir.path().join("bare.git");
+    let from = hub.repo.dir.to_str().unwrap();
+    let clone = ["clone", "-q", "--bare", from, bare.to_str().unwrap()];
+    sh(&hub.repo.dir, &clone);
+    let tree = hub.c.dir.path().join("tree");
+    sh(
+        &bare,
+        &["worktree", "add", "-q", tree.to_str().unwrap(), "-b", "x"],
+    );
+    start(&hub.c, &hub.ids[0], &tree);
+    let shown = || projects(&hub.c, &hub.cookie).into_iter();
+    wait_until("the bare one", || shown().any(|p| p["root"] == json!(bare)));
+    let r = hub.put_body(
+        &json!({ "project": dir_key(&bare), "kind": "claude", "plugin": "jira", "on": false })
+            .to_string(),
+    );
+    assert_eq!(r.json(), json!({ "set": false, "problems": ["missing"] }));
+    assert!(!tree.join(CLAUDE).exists() && !bare.join(CLAUDE).exists());
+
+    let home = hub.listed(hub.c.home());
+    assert_eq!(
+        hub.set_ok(&home, "claude", off()),
+        json!(["account_folder"])
+    );
+
+    // The folder to copy from cannot be made: it is set all the same.
+    let agy = repo("agy");
+    fs::remove_dir_all(hub.c.data_dir().join("plugins/projects/on/jira")).unwrap();
+    hub.fake.fail("agy", "convert", "agy cannot have it");
+    assert_eq!(hub.set_ok(&agy, "agy", json!(true)), json!(["failed"]));
+    // It is tried again every time, and told once.
+    let converts = || hub.fake.converted().len();
+    let before = converts();
+    wait_until("more tries", || converts() > before + 2);
+    let log = fs::read_to_string(hub.c.data_dir().join("logs/core.log")).unwrap();
+    for why in ["agy cannot have it", "folder for jira is not ready"] {
+        assert_eq!(log.matches(why).count(), 1, "{log}");
+    }
+    let set = shown().find(|project| project["key"] == key(&agy)).unwrap();
+    assert_eq!(set["set"], json!({ "agy": { "jira": true } }));
+    hub.fake.mend("agy", "convert");
+    wait_until("the copy", || agy.join(COPY).exists());
+
+    // Written, but not read until the user trusts the folder.
+    let codex = repo("codex");
+    assert_eq!(hub.set_ok(&codex, "codex", off()), json!(["untrusted"]));
+    assert!(codex.join(CODEX).exists());
+    let trust = format!(
+        "[projects.'{}']\ntrust_level = \"trusted\"\n",
+        codex.display()
+    );
+    fs::write(default_dir(&hub.c, "codex").join("config.toml"), trust).unwrap();
+    hub.wait_for_problems(&codex, &json!({}));
+    assert_eq!(hub.set_ok(&codex, "codex", off()), json!([]));
+}
+
+#[test]
+fn what_the_hub_turned_off_can_be_turned_on() {
+    let hub = Hub::new();
+    let repo = new_repo(&hub.c, "one");
+    common::plugins::write(&repo, NAMES, r#"{"exclude":["wiki"]}"#);
+    let session = start(&hub.c, &hub.ids[2], &repo);
+    wait_for_projects(&hub.c, &hub.cookie, &[&repo]);
+    hub.set_ok(&repo, "agy", json!(false));
+    assert_eq!(
+        read(&repo, NAMES).unwrap(),
+        r#"{"exclude":["wiki","jira"]}"#
+    );
+    let path = format!("/api/plugins/sessions/{session}");
+    let shown = browser(&hub.c, &hub.cookie, "GET", &path, None).json();
+    let blocked = |at: usize| shown["plugins"][at]["blocked"].clone();
+    assert_eq!(shown["plugins"][0]["set"], false);
+    assert_eq!((blocked(0), blocked(1)), (Value::Null, json!("excluded")));
 }
