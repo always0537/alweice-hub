@@ -20,3 +20,20 @@ it.each([
   expect(shown.map((mark) => mark.attributes('data-test'))).toEqual(marks)
   for (const mark of shown) expect(mark.element.closest('[aria-hidden=true]')).not.toBeNull()
 })
+
+it('says neither on nor off while that is not known, and takes no press', async () => {
+  const why = "agent-A1 isn't available."
+  const chip = mount(ToggleChip, { props: { on: null, label: 'agent-A1', why } })
+  expect(chip.attributes()).toMatchObject({
+    'aria-label': "agent-A1: agent-A1 isn't available.",
+    'aria-disabled': 'true',
+  })
+  expect(chip.attributes()).not.toHaveProperty('role')
+  expect(chip.attributes()).not.toHaveProperty('aria-checked')
+  expect(chip.text()).toBe('agent-A1')
+  expect(chip.findAll('[data-test]').map((mark) => mark.attributes('data-test'))).toEqual([
+    'chip-unknown',
+  ])
+  await chip.trigger('click')
+  expect(chip.emitted('change')).toBeUndefined()
+})
