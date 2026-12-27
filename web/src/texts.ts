@@ -1055,4 +1055,8 @@ export const texts = {
   notificationsBlocked:
     "Notifications are blocked for this site. Allow them in your browser's site settings, then try again.",
   notificationsStopped: 'Notifications stopped on this device.',
+
+  // System prompt of Settings (PRD-65).
+  /** Why a request failed when the answer does not say. */
+  httpStatus: (status: number) => `HTTP ${status}`,
 } as const
