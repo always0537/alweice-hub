@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hub_agent::plugins::{Found, Hub, Stamp};
+use hub_agent::plugins::{Found, Hub, ProjectCopy, Stamp};
 use hub_agent::registry::{self, Record};
 use hub_agent::session::AgentCtx;
 use hub_agent::{AgentEnv, Status, adapters, dir_path};
@@ -192,6 +192,26 @@ pub(super) async fn ask(inner: &Arc<Inner>, agents: &mut [Asked]) -> Result<(), 
     Ok(())
 }
 
+/// The plugins `agent` has for the project at `root` only, or why nobody can tell. Can wait beside
+/// [`ask`]. Poll this on a Tokio worker, as [`ask_agents`].
+pub(super) fn list_project(
+    inner: &Arc<Inner>,
+    agent: &Asked,
+    root: &Path,
+) -> impl Future<Output = Result<Vec<ProjectCopy>, String>> + Send + use<> {
+    let (inner, root) = (inner.clone(), root.to_path_buf());
+    let (record, driver) = (agent.record.clone(), agent.driver.clone());
+    async move {
+        let (Some(env), Some(driver)) = (&inner.settings.agent_env, driver) else {
+            return Ok(Vec::new());
+        };
+        let places = Places::of(&inner);
+        let (ctx, hub) = (ctx(env, &record), places.hub(&inner));
+        let listed = driver.get().list_project(ctx, hub, &root).await;
+        listed.map_err(|e| e.message)
+    }
+}
+
 /// What the plugin `plugin` from `marketplace` saved in an agent.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct SavedData {
@@ -247,6 +267,11 @@ pub(super) enum Change<'a> {
     Remove,
     /// The user's own from this marketplace is not installed.
     RemoveOwn(&'a str),
+    /// The user's own from the marketplace `from` is not installed for the project at `root`.
+    RemoveFromProject {
+        root: &'a Path,
+        from: &'a str,
+    },
     /// The user's own is copied to this place, where the agent goes by name alone.
     BackUp(&'a Path),
     /// The user's own is installed again from there.
@@ -275,6 +300,9 @@ pub(super) async fn change(
         Change::Set(on) => driver.set_on(ctx, hub, name, on).await,
         Change::Remove => driver.remove(ctx, hub, name).await,
         Change::RemoveOwn(from) => driver.remove_own(ctx, hub, name, from).await,
+        Change::RemoveFromProject { root, from } => {
+            driver.remove_project_copy(ctx, hub, root, name, from).await
+        }
         Change::BackUp(to) => driver.back_up(ctx, name, to).await,
         Change::PutBack(from) => driver.put_back(ctx, hub, name, from).await,
     };

@@ -17,7 +17,7 @@ mod tables;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use json::{change_names, names, set_members};
+pub(crate) use json::{change_names, member_flag, names, set_members};
 pub(crate) use single::SingleFile;
 pub(crate) use tables::set_tables;
 
@@ -116,6 +116,11 @@ impl<'a> Project<'a> {
     pub fn read(&self, rel: &str) -> Result<Option<String>, ProjectProblem> {
         let text = self.bytes(rel)?.map(String::from_utf8).transpose();
         text.map_err(|_| ProjectProblem::Unreadable)
+    }
+
+    /// Whether there is a folder at `rel`, without a link on the way or in its place.
+    pub fn has_folder(&self, rel: &str) -> bool {
+        self.at(rel).is_ok_and(|path| path.is_dir())
     }
 
     /// Makes of the file `rel` what `edit` says, which gets its text and is asked again when

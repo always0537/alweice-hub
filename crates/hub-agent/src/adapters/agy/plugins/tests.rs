@@ -1179,3 +1179,63 @@ fn a_link_is_not_followed() {
         assert_eq!(tree(&outside), before, "{at}");
     }
 }
+
+#[tokio::test]
+async fn lists_what_a_project_has() {
+    let project = ProjectRig::new(&Agy);
+    let cli = project.rig.cli(&[]);
+    assert_eq!(project.list().await.unwrap(), []);
+
+    let folder = |name: &str| project.root.join(".agents/plugins").join(name);
+    write_plugin(&folder("team"), None, "");
+    project.put(
+        ".agents/plugins/team/plugin.json",
+        r#"{"version": "1.2.0"}"#,
+    );
+    write_plugin(&folder("ours"), Some(HUB_ID), "");
+    write_plugin(&folder("neighbour"), Some("01JANOTHERHUB"), "");
+    write_plugin(&folder("off"), None, "");
+    project.put(".agents/plugins/off/plugin.json", "[");
+    project.put(".agents/plugins/file", "");
+    let away = project.rig.dir.path().join("away");
+    write_plugin(&away, None, "");
+    link(&away, &folder("linked"));
+    project.put(".agents/plugins.json", r#"{"exclude": ["off", "ours"]}"#);
+
+    let copy = |name: &str, version: Option<&str>, enabled| ProjectCopy {
+        found: Found {
+            name: name.into(),
+            marketplace: None,
+            version: version.map(str::to_string),
+            enabled,
+            ours: false,
+            from_other_hub: false,
+            packed: None,
+            error: None,
+        },
+        files: Vec::new(),
+    };
+    let mut neighbour = copy("neighbour", None, true);
+    neighbour.found.from_other_hub = true;
+    neighbour.found.packed = Marker::read(&folder("neighbour"));
+    assert!(neighbour.found.packed.is_some());
+    assert_eq!(
+        project.list().await.unwrap(),
+        [
+            neighbour,
+            copy("off", None, false),
+            copy("team", Some("1.2.0"), true),
+        ]
+    );
+
+    // They are files of the project: not the Hub's to remove.
+    assert!(project.remove_copy().await.is_err());
+    assert!(runs(&cli).is_empty());
+
+    // The way there is a link.
+    let agents = project.root.join(".agents");
+    let moved = project.rig.dir.path().join("agents");
+    std::fs::rename(&agents, &moved).unwrap();
+    link(&moved, &agents);
+    assert_eq!(project.list().await.unwrap(), []);
+}

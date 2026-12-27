@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use common::live::{calls, live, script_path, send, wait_until, write_script};
 use common::machines::browser;
 use common::plugins::{
-    FakePlugins, INSTALLED, NotedGit, Repo, SKILL, add, agent, assert_error, core_with_agents_and,
-    default_dir, ended, events, refresh, sent, sh, started,
+    FakePlugins, INSTALLED, NotedGit, Repo, SKILL, add, agent, as_git_says, assert_error,
+    core_with_agents_and, default_dir, ended, events, link, refresh, sent, sh, started,
 };
 use common::{Resp, TestCore, files_under, sign_in};
 use hub_platform::dir_key;
@@ -83,13 +83,6 @@ fn new_repo(c: &TestCore, name: &str) -> PathBuf {
     // Whatever this machine's user has Git ignore.
     sh(&dir, &["config", "core.excludesFile", "none"]);
     as_git_says(&dir, "--show-toplevel")
-}
-
-/// A folder of the repository at `dir` as git spells it, which the core goes by: the temporary
-/// folder can have a short name on Windows.
-fn as_git_says(dir: &Path, which: &str) -> PathBuf {
-    let said = sh(dir, &["rev-parse", "--path-format=absolute", which]);
-    hub_platform::normalize_dir(&said, Path::new("/")).unwrap()
 }
 
 /// The key of the project at `root`.
@@ -504,19 +497,6 @@ fn a_tracked_file_is_left_alone() {
     hub.wait_for_problems(&repo, &tracked);
     assert_eq!(contents(&repo), before);
     assert!(hidden(&repo).is_empty());
-}
-
-/// A link at `at` to the folder `target`: on Windows a junction, which needs no right.
-fn link(target: &Path, at: &Path) {
-    #[cfg(windows)]
-    {
-        let mut make = std::process::Command::new("cmd");
-        let paths = [at, target].map(|path| path.to_str().unwrap().replace('/', "\\"));
-        let made = make.args(["/d", "/c", "mklink", "/J"]).args(paths).output();
-        assert!(made.unwrap().status.success());
-    }
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(target, at).unwrap();
 }
 
 #[test]

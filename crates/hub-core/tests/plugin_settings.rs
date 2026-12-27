@@ -11,9 +11,9 @@ use std::time::Duration;
 use common::live::wait_until;
 use common::machines::{browser, with_token};
 use common::plugins::{
-    CHECK, FakePlugins, INSTALLED, Repo, SKILL, add, agent, assert_error, core_with_agents_and,
-    ended, events, found, install as put_in_store, jobs, own, plugins_dir, read_files, refresh,
-    row, sent, started, store, write,
+    CANNOT, CHECK, FakePlugins, INSTALLED, Repo, SKILL, add, agent, assert_error,
+    core_with_agents_and, ended, events, found, install as put_in_store, jobs, offer_what_cannot,
+    own, plugins_dir, read_files, refresh, row, sent, started, store, write,
 };
 use common::{Resp, TestCore, sign_in};
 use hub_agent::plugins::{Found, Marker, Stamp};
@@ -745,32 +745,6 @@ fn the_whole_answer() {
     );
 }
 
-/// A plugin's files, but for its skill.
-type More = &'static [(&'static str, &'static str)];
-
-/// Its extras, or whatever else stops each from being installed.
-const CANNOT: [(&str, More, &str); 7] = [
-    (
-        "with-agents",
-        &[("skills/a/SKILL.md", SKILL), ("agents/x.md", "x")],
-        "extras",
-    ),
-    (
-        "needs-settings",
-        &[("skills/a/SKILL.md", SKILL)],
-        "settings",
-    ),
-    (
-        "needs-others",
-        &[("skills/a/SKILL.md", SKILL)],
-        "dependencies",
-    ),
-    ("empty", &[("README.md", "x")], "empty"),
-    ("npm", &[], "source"),
-    ("missing", &[], "unreadable"),
-    ("taken", &[("skills/a/SKILL.md", SKILL)], "same_name"),
-];
-
 impl Hub {
     fn outside_path(&self, agent: usize) -> String {
         format!("/api/plugins/outside/{}", self.ids[agent])
@@ -807,26 +781,9 @@ impl Hub {
         add(&self.c, &self.cookie, &repo.url())
     }
 
-    /// `more` offers everything in [`CANNOT`].
+    /// See [`offer_what_cannot`].
     fn add_what_cannot(&self) {
-        let plugins = CANNOT.map(|(name, ..)| match name {
-            "needs-settings" => json!({ "name": name, "source": format!("./{name}"),
-                                        "userConfig": { "token": {} } }),
-            "needs-others" => json!({ "name": name, "source": format!("./{name}"),
-                                      "dependencies": ["other"] }),
-            "npm" => json!({ "name": name, "source": { "source": "npm", "package": "x" } }),
-            _ => json!({ "name": name, "source": format!("./{name}") }),
-        });
-        let files = CANNOT.iter().flat_map(|(name, files, _)| {
-            files
-                .iter()
-                .map(move |(path, text)| (format!("{name}/{path}"), *text))
-        });
-        let files: Vec<(String, &str)> = files.collect();
-        let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), *t)).collect();
-        self.add_market("more", json!(plugins), &files);
-        let skill = [("skills/a/SKILL.md", SKILL)];
-        put_in_store(&self.c, "01ANOTHER", "taken", &skill);
+        offer_what_cannot(&self.c, &self.cookie);
     }
 }
 

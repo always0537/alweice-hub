@@ -15,8 +15,8 @@ use serde_json::Value;
 use tokio::process::Command;
 
 use crate::plugins::{
-    Found, Hub, Marker, NotWritten, Plan, PluginDriver, PluginError, ProjectAt, ProjectProblem,
-    Stamp, Written, message_of, unsupported,
+    Found, Hub, Marker, NotWritten, Plan, PluginDriver, PluginError, ProjectAt, ProjectCopy,
+    ProjectProblem, Stamp, Written, message_of, unsupported,
 };
 use crate::quota::BoxFuture;
 use crate::session::AgentCtx;
@@ -117,6 +117,24 @@ pub(super) trait PluginCli: Send + Sync {
         let _ = (at, name, marketplace);
         Err(unsupported())
     }
+    /// See [`PluginDriver::list_project`].
+    async fn list_project(&self, at: At<'_>, root: &Path) -> Result<Vec<ProjectCopy>, PluginError> {
+        let _ = (at, root);
+        Ok(Vec::new())
+    }
+    /// Uninstalls `copy`, which is from `marketplace`, from the project at `root` in every way it
+    /// is installed there, keeping the data it saved. Never asked of an agent with
+    /// [`PluginCli::one_per_name`].
+    async fn uninstall_from_project(
+        &self,
+        at: At<'_>,
+        root: &Path,
+        copy: &ProjectCopy,
+        marketplace: &str,
+    ) -> Result<Ran, PluginError> {
+        let _ = (at, root, copy, marketplace);
+        Err(unsupported())
+    }
     /// See [`PluginDriver::has_saved_data`].
     fn has_saved_data(&self, ctx: AgentCtx<'_>, name: &str, marketplace: &str) -> bool {
         let _ = (ctx, name, marketplace);
@@ -178,11 +196,12 @@ pub(super) trait PluginCli: Send + Sync {
     }
 }
 
-/// Runs `<cli> <verb> <rest>` in the work folder and returns the command (without `rest`) and
-/// how it ended.
+/// Runs `<cli> <verb> <rest>` in the folder `dir` and returns the command (without `rest`) and how
+/// it ended. `dir` is the Hub's work folder, but for a change of one project.
 pub(super) async fn run_cli(
     cli: &dyn PluginCli,
     at: At<'_>,
+    dir: &Path,
     verb: &[&str],
     rest: &[&OsStr],
 ) -> Result<(String, Finished), PluginError> {
@@ -195,7 +214,7 @@ pub(super) async fn run_cli(
     make_work_folder(at.hub)?;
     let command = format!("{} {}", kind.executable(), verb.join(" "));
     let mut cmd = Command::new(exe);
-    cmd.args(verb).args(rest).current_dir(at.hub.work);
+    cmd.args(verb).args(rest).current_dir(dir);
     cli.set_env(&mut cmd, at.ctx.dir);
     // The time limit of the whole call is up first.
     let run = hub_platform::run_once(cmd, CHANGE_LIMIT, KEEP_BYTES)
@@ -512,6 +531,34 @@ async fn remove_own(
     }
 }
 
+async fn remove_project_copy(
+    cli: &dyn PluginCli,
+    at: At<'_>,
+    root: &Path,
+    name: &str,
+    marketplace: &str,
+) -> Result<(), PluginError> {
+    if cli.one_per_name() {
+        return Err(unsupported());
+    }
+    let find = |copies: Vec<ProjectCopy>| {
+        let is_it = |copy: &ProjectCopy| {
+            copy.found.name == name && copy.found.marketplace.as_deref() == Some(marketplace)
+        };
+        copies.into_iter().find(is_it)
+    };
+    let Some(there) = find(cli.list_project(at, root).await?) else {
+        return Ok(());
+    };
+    let ran = cli
+        .uninstall_from_project(at, root, &there, marketplace)
+        .await?;
+    match find(cli.list_project(at, root).await?) {
+        Some(_) => Err(ran.error()),
+        None => Ok(()),
+    }
+}
+
 fn too_slow(limit: Duration) -> PluginError {
     PluginError::new(&format!(
         "the agent's CLI did not finish within {} seconds",
@@ -617,6 +664,28 @@ impl<C: PluginCli> PluginDriver for Driver<C> {
         marketplace: &'a str,
     ) -> BoxFuture<'a, Result<(), PluginError>> {
         let work = remove_own(&self.0, At { ctx, hub }, name, marketplace);
+        Box::pin(within(CHANGE_LIMIT, work))
+    }
+
+    fn list_project<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        root: &'a Path,
+    ) -> BoxFuture<'a, Result<Vec<ProjectCopy>, PluginError>> {
+        let work = self.0.list_project(At { ctx, hub }, root);
+        Box::pin(within(LIST_LIMIT, work))
+    }
+
+    fn remove_project_copy<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        root: &'a Path,
+        name: &'a str,
+        marketplace: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let work = remove_project_copy(&self.0, At { ctx, hub }, root, name, marketplace);
         Box::pin(within(CHANGE_LIMIT, work))
     }
 

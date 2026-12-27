@@ -253,6 +253,18 @@ pub(crate) fn names(text: Option<&str>, field: &str) -> Result<Vec<String>, Proj
     }
 }
 
+/// What the member `key` of the object `field` of the file's object says; `None` when that is not
+/// there, or is neither true nor false.
+pub(crate) fn member_flag(
+    text: &str,
+    field: &str,
+    key: &str,
+) -> Result<Option<bool>, ProjectProblem> {
+    let (file, _) = parse(text)?;
+    let member = file.get(field).and_then(|field| field.get(key));
+    Ok(member.and_then(Value::as_bool))
+}
+
 fn new_file(field: &str, value: Value, is_empty: bool) -> Edited {
     match is_empty {
         true => Edited::Same,

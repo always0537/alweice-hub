@@ -37,7 +37,9 @@ pub(crate) enum NotSet {
 }
 
 impl ProjectPlugins {
+    /// Lets `plugins` know the projects too.
     pub fn new(plugins: &Plugins, folders: Arc<Folders>) -> ProjectPlugins {
+        let _ = plugins.0.folders.set(folders.clone());
         ProjectPlugins {
             inner: plugins.0.clone(),
             folders,
@@ -220,6 +222,27 @@ impl ProjectPlugins {
         });
         saved.await.map_err(NotSet::Failed)??;
         Ok(self.write_set(&of, &key).await)
+    }
+
+    /// Keeps `on` for the installed plugin `plugin` in the agents of `kind`, and what was set
+    /// before. The files are the caller's to write.
+    pub(super) async fn replace(
+        &self,
+        kind: &str,
+        project: &str,
+        plugin: &str,
+        on: Option<bool>,
+    ) -> Result<Option<bool>, String> {
+        let [kind, project, plugin] = [kind, project, plugin].map(str::to_string);
+        let db = &self.inner.settings.db;
+        db.call(move |c| {
+            let tx = c.transaction()?;
+            let there = of_kind(&tx, &kind)?.remove(&project).unwrap_or_default();
+            set(&tx, &kind, &project, &plugin, on)?;
+            tx.commit()?;
+            Ok(there.get(&plugin).copied())
+        })
+        .await
     }
 
     /// Writes what was just set to the project's files, and tells every open page. It is set all the

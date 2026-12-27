@@ -6,13 +6,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::rejection::BytesRejection;
-use axum::extract::{Path, State};
+use axum::extract::rejection::{BytesRejection, QueryRejection};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::address::{self, Address, AddressError};
@@ -116,17 +116,27 @@ async fn hub_list(
     }
 }
 
-/// `GET /api/plugins/outside/{agent}`: see [`super::outside`]. Runs the CLI of that agent.
+#[derive(Deserialize)]
+struct OutsideQuery {
+    project: Option<String>,
+}
+
+/// `GET /api/plugins/outside/{agent}`, or with `?project=<key>` for a project in
+/// `GET /api/plugins/hub`: see [`super::outside`]. Runs the CLI of that agent.
 async fn outside(
     State(state): State<Arc<AppState>>,
     auth: Option<Extension<Auth>>,
     headers: HeaderMap,
     Path(agent): Path<String>,
+    query: Result<Query<OutsideQuery>, QueryRejection>,
 ) -> Response {
     if let Err(e) = allow_browser(auth.as_deref(), &headers) {
         return e.into_response();
     }
-    match state.plugins.outside(&agent).await {
+    let Ok(Query(OutsideQuery { project })) = query else {
+        return ApiError::bad_request("Bad query.").into_response();
+    };
+    match state.plugins.outside(&agent, project.as_deref()).await {
         Ok(Some(outside)) => Json(outside).into_response(),
         Ok(None) => ApiError::not_found().into_response(),
         Err(e) => state
@@ -291,7 +301,9 @@ async fn settle(
 
 /// `POST /api/plugins/move` with `{"marketplace":"…","plugin":"jira","agents":["01H…"]}`: a job
 /// that puts the Hub's plugin in the place of the user's own in those agents, and installs one
-/// that is new in the Hub in the others too. Asks every agent first, which runs their CLIs.
+/// that is new in the Hub in the others too. Asks every agent first, which runs their CLIs. With
+/// `"project":"<key>"` and exactly one agent, it is about what that agent has for this one project
+/// only; no other agent is asked then.
 async fn move_to_hub(
     State(state): State<Arc<AppState>>,
     auth: Option<Extension<Auth>>,
@@ -309,12 +321,21 @@ async fn move_to_hub(
         });
         let agents =
             agents.ok_or_else(|| ApiError::bad_request("\"agents\" must be a list of strings."))?;
-        Ok::<_, ApiError>((text("marketplace")?, text("plugin")?, agents))
+        let project = match body.contains_key("project") {
+            true => Some(text("project")?),
+            false => None,
+        };
+        if project.is_some() && agents.len() != 1 {
+            let why = "\"agents\" must be exactly one for a project.";
+            return Err(ApiError::bad_request(why));
+        }
+        Ok::<_, ApiError>((text("marketplace")?, text("plugin")?, agents, project))
     };
     match read() {
-        Ok((marketplace, plugin, agents)) => {
-            let job = state.plugins.move_to_hub(marketplace, plugin, agents).await;
-            started(&state, job)
+        Ok((marketplace, plugin, agents, project)) => {
+            let plugins = &state.plugins;
+            let job = plugins.move_to_hub(marketplace, plugin, agents, project);
+            started(&state, job.await)
         }
         Err(e) => e.into_response(),
     }

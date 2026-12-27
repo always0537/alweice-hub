@@ -1180,7 +1180,8 @@ fn a_move_is_a_job() {
         jobs(&hub.c, &hub.cookie),
         [json!({
             "id": id, "kind": "move", "plugin": "jira", "marketplace": hub.market,
-            "agent": null, "url": null, "state": "running", "step": "moving",
+            "agent": null, "project": null, "url": null, "state": "running",
+            "step": "moving",
             "error": null, "failures": [],
         })]
     );

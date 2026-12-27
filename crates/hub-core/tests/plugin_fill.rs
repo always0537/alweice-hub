@@ -171,7 +171,8 @@ fn it_is_a_job_like_that_of_a_start() {
         shown,
         [json!({
             "id": shown[0]["id"], "kind": "settle", "plugin": null, "marketplace": null,
-            "agent": null, "url": null, "state": "running", "step": "updating",
+            "agent": null, "project": null, "url": null, "state": "running",
+            "step": "updating",
             "error": null, "failures": [],
         })]
     );

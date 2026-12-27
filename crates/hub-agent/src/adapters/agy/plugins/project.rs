@@ -7,9 +7,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::{copy_all, is_someone_elses};
+use serde_json::Value;
+
+use super::{CONVERTED, copy_all, is_someone_elses};
 use crate::adapters::project_files::{Changed, Project, change_names, names};
-use crate::plugins::{MARKER_FILE, Marker, NotWritten, Plan, ProjectAt, ProjectProblem, Written};
+use crate::plugins::{
+    Found, MARKER_FILE, Marker, NotWritten, Plan, PluginError, ProjectAt, ProjectCopy,
+    ProjectProblem, Written,
+};
 
 const FOLDER: &str = ".agents";
 const FILE: &str = ".agents/plugins.json";
@@ -64,6 +69,52 @@ fn same_name(a: &str, b: &str) -> bool {
 /// The marker the plugin `name` has in the store.
 fn packed(at: ProjectAt<'_>, name: &str) -> Option<Marker> {
     Marker::read(&at.hub.store.join("plugins").join(name))
+}
+
+/// The plugins in the project at `root` that the Hub with the id `hub` did not put there. Whoever
+/// wrote the project made them: no link is followed.
+pub(super) fn others(root: &Path, hub: &str) -> Result<Vec<ProjectCopy>, PluginError> {
+    let project = Project::new(root, root);
+    if !project.has_folder(COPIES) {
+        return Ok(Vec::new());
+    }
+    let mut there = project
+        .names_in(COPIES)
+        .map_err(|_| PluginError::new(&format!("cannot read {COPIES} of the project")))?;
+    there.sort();
+    there.retain(|name| project.has_folder(&copy_of(name)));
+    let excluded = project.read(FILE);
+    let excluded = excluded.and_then(|text| names(text.as_deref(), EXCLUDE));
+    let excluded = excluded.unwrap_or_default();
+    let copies = there.into_iter().filter_map(|name| {
+        let text = |file: &str| {
+            let text = project.read(&format!("{}/{file}", copy_of(&name)));
+            text.ok().flatten()
+        };
+        let marker = text(MARKER_FILE);
+        let packed = marker.and_then(|text| serde_json::from_str::<Marker>(&text).ok());
+        if packed.as_ref().is_some_and(|marker| marker.hub == hub) {
+            return None;
+        }
+        let manifest = text(CONVERTED);
+        let manifest = manifest.and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let version = manifest.as_ref().and_then(|json| json.get("version"));
+        let found = Found {
+            version: version.and_then(Value::as_str).map(str::to_string),
+            enabled: !excluded.contains(&name),
+            ours: false,
+            from_other_hub: packed.is_some(),
+            marketplace: None,
+            packed,
+            error: None,
+            name,
+        };
+        Some(ProjectCopy {
+            found,
+            files: Vec::new(),
+        })
+    });
+    Ok(copies.collect())
 }
 
 fn whose(at: ProjectAt<'_>, project: &Project<'_>, name: &str) -> Whose {

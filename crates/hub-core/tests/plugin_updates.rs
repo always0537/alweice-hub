@@ -473,7 +473,8 @@ fn an_update_is_a_job() {
         jobs(&hub.c, &hub.cookie),
         [json!({
             "id": id, "kind": "update", "plugin": "jira", "marketplace": hub.market,
-            "agent": null, "url": null, "state": "running", "step": "updating",
+            "agent": null, "project": null, "url": null, "state": "running",
+            "step": "updating",
             "error": null, "failures": [],
         })]
     );
@@ -799,7 +800,8 @@ fn tries_one_agent_again() {
         jobs(&hub.c, &hub.cookie),
         [json!({
             "id": id, "kind": "settle", "plugin": "jira", "marketplace": hub.market,
-            "agent": hub.ids[1], "url": null, "state": "running", "step": "updating",
+            "agent": hub.ids[1], "project": null, "url": null, "state": "running",
+            "step": "updating",
             "error": null, "failures": [],
         })]
     );
@@ -901,7 +903,8 @@ fn the_start_goes_on_with_what_was_left() {
         shown[0],
         json!({
             "id": first, "kind": "settle", "plugin": null, "marketplace": null,
-            "agent": null, "url": null, "state": "running", "step": "updating",
+            "agent": null, "project": null, "url": null, "state": "running",
+            "step": "updating",
             "error": null, "failures": [],
         })
     );

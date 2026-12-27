@@ -56,6 +56,15 @@ pub struct Found {
     pub error: Option<String>,
 }
 
+/// A plugin only one project has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectCopy {
+    pub found: Found,
+    /// The files, relative to the project, that say it is there: more than one when it is
+    /// installed for the project in two ways. Empty for one that is a folder of the project.
+    pub files: Vec<String>,
+}
+
 /// What some files were like at one moment. Two that are equal mean that nobody has changed the
 /// files in between.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -376,6 +385,32 @@ pub trait PluginDriver: Send + Sync {
         marketplace: &'a str,
     ) -> BoxFuture<'a, Result<(), PluginError>> {
         let _ = (ctx, hub, name, marketplace);
+        not_supported()
+    }
+
+    /// The plugins that only the project at `root` has, but for the Hub's.
+    fn list_project<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        root: &'a Path,
+    ) -> BoxFuture<'a, Result<Vec<ProjectCopy>, PluginError>> {
+        let _ = (ctx, hub, root);
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Leaves the plugin `name` from `marketplace` not installed for the project at `root`,
+    /// keeping its data and everything else. The names are to be checked as for
+    /// [`PluginDriver::remove_own`].
+    fn remove_project_copy<'a>(
+        &'a self,
+        ctx: AgentCtx<'a>,
+        hub: Hub<'a>,
+        root: &'a Path,
+        name: &'a str,
+        marketplace: &'a str,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let _ = (ctx, hub, root, name, marketplace);
         not_supported()
     }
 

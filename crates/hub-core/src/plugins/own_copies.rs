@@ -80,8 +80,8 @@ pub(super) fn leaving<'a>(agent: &'a Asked, name: &str, from: &str) -> Option<&'
     agent.plugins.iter().find(is_it)
 }
 
-/// The agents that get `target` too, turned on, when moving puts it in the store: those that can
-/// have it and have no copy of the user's own, or of anyone else.
+/// The agents that get `target` too when moving puts it in the store, turned on unless it is moved
+/// for one project: those that can have it and have no copy of the user's own, or of anyone else.
 pub(super) fn others<'a>(agents: &'a [Asked], target: &Target) -> impl Iterator<Item = &'a Asked> {
     let takes =
         |agent: &&Asked| agent.view.error.is_none() && agent.can_take(target.name, target.mcp);
@@ -113,6 +113,21 @@ pub(super) struct OwnView {
     pub also_hub: bool,
     /// The marketplace of another copy, which stays.
     pub stays: Option<String>,
+}
+
+impl OwnView {
+    /// Of `found`, which `agent` has for one project only and which can be moved.
+    pub fn in_project(agent: &Asked, found: &Found) -> OwnView {
+        OwnView {
+            id: agent.view.id.clone(),
+            blocked: None,
+            from: found.marketplace.clone(),
+            unknown_source: false,
+            saved_data: false,
+            also_hub: agent.plugin(&found.name, true).is_some(),
+            stays: None,
+        }
+    }
 }
 
 /// Every agent with a copy of `target` that is the user's own; [`look_for_saved_data`] is still
