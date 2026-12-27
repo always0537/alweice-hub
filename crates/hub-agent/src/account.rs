@@ -1,6 +1,6 @@
 //! The check every account e-mail passes before the usage panel shows it.
 
-use crate::quota::{is_dropped_control, is_email};
+use hub_mask::{is_dropped_control, is_email};
 
 /// Longest e-mail address the standards allow.
 const MAX_EMAIL_CHARS: usize = 320;

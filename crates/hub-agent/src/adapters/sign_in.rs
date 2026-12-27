@@ -9,12 +9,12 @@
 use std::process::Stdio;
 use std::time::Duration;
 
+use hub_mask::strip_controls;
 use hub_platform::KillOnDrop;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStdin, Command};
 use tokio::time::Instant;
 
-use crate::quota::strip_controls;
 use crate::sign_in::{SignInError, SignInIo, SignInStep};
 
 #[cfg(test)]

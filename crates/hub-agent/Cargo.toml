@@ -13,6 +13,7 @@ fake = []
 [dependencies]
 async-trait = "0.1.92"
 hub-http.workspace = true
+hub-mask.workspace = true
 hub-platform = { workspace = true, features = ["process"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde.workspace = true
