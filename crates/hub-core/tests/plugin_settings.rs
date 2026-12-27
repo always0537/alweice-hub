@@ -12,7 +12,7 @@ use common::live::wait_until;
 use common::machines::{browser, with_token};
 use common::plugins::{
     CHECK, FakePlugins, INSTALLED, Repo, SKILL, add, core_with_agents_and, ended, found,
-    install as put_in_store, jobs, own, refresh, started, store,
+    install as put_in_store, jobs, own, refresh, row, started, store,
 };
 use common::{Resp, TestCore, sign_in};
 use hub_agent::plugins::{Found, Marker, Stamp};
@@ -499,12 +499,7 @@ fn others_are_left_alone() {
     hub.fake.fail("codex", "list", "codex cannot be read");
     hub.put(CODEX, "jira", false);
     // Its CLI is gone.
-    for entry in std::fs::read_dir(hub.c.bin()).unwrap() {
-        let path = entry.unwrap().path();
-        if path.file_stem().unwrap() == "agy" {
-            std::fs::remove_file(path).unwrap();
-        }
-    }
+    hub.remove_cli("agy");
     let before = KINDS.map(|kind| hub.fake.plugins(kind));
     hub.restart();
     // The Hub's own goes by what is set, whatever is beside it.
@@ -596,4 +591,166 @@ fn a_press_is_not_undone() {
     wait_for_looks(&hub, 3);
     assert_eq!(hub.has(CLAUDE), ["jira on"]);
     assert!(hub.set().contains(&"A jira on".to_string()));
+}
+
+const HUB: &str = "/api/plugins/hub";
+
+impl Hub {
+    fn get(&self, path: &str) -> Value {
+        let r = browser(&self.c, &self.cookie, "GET", path, None);
+        assert_eq!(r.status, 200, "{}", r.body);
+        r.json()
+    }
+
+    /// `on` for each agent, as the Hub's list has the plugin; `on: why` when it is still to be
+    /// done.
+    fn states(&self, plugin: &str) -> Vec<String> {
+        let row = row(&self.get(HUB), plugin);
+        let agents = row["agents"].as_array().unwrap().iter().zip(&self.ids);
+        let text = |(agent, id): (&Value, &String)| {
+            assert_eq!(agent["id"], id.as_str());
+            let state = agent["state"].as_str().unwrap();
+            match &agent["pending"] {
+                Value::Null => state.to_string(),
+                pending => format!("{state}: {}", pending["error"]),
+            }
+        };
+        agents.map(text).collect()
+    }
+
+    fn remove_cli(&self, kind: &str) {
+        for entry in std::fs::read_dir(self.c.bin()).unwrap() {
+            let path = entry.unwrap().path();
+            if path.file_stem().unwrap() == kind {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn the_hubs_own_list_waits_for_no_agent() {
+    let mut hub = Hub::new();
+    assert_eq!(hub.install("jira"), None);
+    assert_eq!(hub.switch(CODEX, "jira", false), None);
+    let held = KINDS.map(|kind| hub.fake.hold(kind, "list"));
+    hub.c.restart();
+    hub.cookie = sign_in(&hub.c);
+    wait_until("the start to ask", || {
+        KINDS.iter().all(|kind| hub.fake.has_waited(kind, "list"))
+    });
+    let calls = hub.fake.calls();
+    assert_eq!(hub.states("jira"), ["on", "off", "on"]);
+    let listed = hub.get(HUB);
+    assert_eq!(listed["marketplaces"][0]["name"], "qa");
+    assert_eq!(row(&listed, "jira")["installed"], true);
+    assert_eq!(row(&listed, "wiki")["install"], "yes");
+    assert_eq!(hub.fake.calls(), calls);
+    held.iter().for_each(|permits| permits.add_permits(99));
+}
+
+#[test]
+fn the_state_by_the_setting() {
+    let hub = Hub::new();
+    assert_eq!(hub.install("jira"), None);
+    hub.put_setting(AGY, "JIRA", false);
+    assert_eq!(hub.states("jira"), ["on", "on", "off"]);
+    // Not installed.
+    assert_eq!(hub.states("wiki"), ["unknown"; 3]);
+
+    // What is still to be done goes before what is set.
+    hub.put_failed(CODEX, "jira", false);
+    assert_eq!(hub.states("jira"), ["on", "off: \"no\"", "off"]);
+    let untried = "UPDATE plugin_pending SET error = NULL";
+    hub.c.db().execute(untried, []).unwrap();
+    assert_eq!(hub.states("jira"), ["on", "off: null", "off"]);
+    let held = hub.fake.hold("codex", "set_on");
+    let path = format!("{INSTALLED}/jira/agents/{}/settle", hub.ids[CODEX]);
+    let job = hub.post(&path, json!({}));
+    wait_until("the job", || hub.fake.has_waited("codex", "set_on"));
+    assert_eq!(hub.states("jira"), ["on", "off", "off"]);
+    held.add_permits(9);
+    assert_eq!(hub.ended(&job), None);
+    assert_eq!(hub.states("jira"), ["on", "off", "off"]);
+
+    // One the agent cannot use, installed or not.
+    let mcp = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
+    let files = [("skills/a/SKILL.md", SKILL), (".mcp.json", mcp)];
+    put_in_store(&hub.c, &hub.market, "odd", &files);
+    hub.fake.cannot_use("claude", "odd");
+    hub.put_setting(CLAUDE, "odd", true);
+    hub.put_setting(AGY, "odd", true);
+    assert_eq!(hub.states("odd"), ["cant_use", "unknown", "on"]);
+    hub.repo.commit(&[("wiki/.mcp.json", mcp)]);
+    let downloaded = refresh(&hub.c, &hub.cookie, &hub.market);
+    assert_eq!(hub.ended(&downloaded), None);
+    assert_eq!(hub.states("wiki"), ["cant_use", "unknown", "unknown"]);
+
+    hub.remove_cli("claude");
+    for plugin in ["jira", "odd", "wiki"] {
+        assert_eq!(hub.states(plugin)[CLAUDE], "unavailable");
+    }
+}
+
+#[test]
+fn the_whole_answer() {
+    let hub = Hub::new();
+    assert_eq!(hub.install("jira"), None);
+    hub.put_failed(CLAUDE, "jira", true);
+    hub.remove_cli("agy");
+    hub.fake
+        .put("claude", own("jenkins", Some("qa"), "1.0.0", true));
+    let shown = with_token(&hub.c, "GET", "/api/agents", None).json();
+    let hint = shown["agents"][AGY]["hint"].clone();
+    assert!(hint.is_string());
+    let agent = |at: usize, name: &str, kind_name: &str, reason: Value| {
+        json!({ "id": hub.ids[at], "name": name, "kind": KINDS[at], "kindName": kind_name,
+                "available": reason.is_null(), "reason": reason })
+    };
+    let state = |at: usize, state: &str, pending: Value| json!({ "id": hub.ids[at], "state": state, "pending": pending });
+    let plugin = |name: &str, installed: bool, agents: Value| {
+        json!({ "marketplace": hub.market, "name": name, "description": null, "version": null,
+                "skills": 1, "mcpServers": 0, "claudeOnlyText": false, "install": "yes",
+                "extras": [], "installed": installed, "update": null, "updateError": null,
+                "agents": agents })
+    };
+    let mut listed = hub.get(HUB);
+    // As the other list has it, whatever a plugin without a version is said to be.
+    let other = hub.get("/api/plugins");
+    for (at, row) in listed["plugins"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        assert_eq!(row["version"], other["plugins"][at]["version"]);
+        row["version"] = Value::Null;
+    }
+    assert_eq!(
+        listed,
+        json!({
+            "git": true,
+            "agents": [
+                agent(CLAUDE, "A", "Claude Code", Value::Null),
+                agent(CODEX, "B", "Codex", Value::Null),
+                agent(AGY, "C", shown["agents"][AGY]["kindName"].as_str().unwrap(), hint),
+            ],
+            "marketplaces": [{ "id": hub.market, "name": "qa", "url": hub.repo.url(),
+                               "refreshedAt": "2027-01-15T08:00:00Z", "error": null }],
+            "plugins": [
+                plugin("jira", true, json!([
+                    state(CLAUDE, "on", json!({ "error": "no" })),
+                    state(CODEX, "on", Value::Null),
+                    state(AGY, "unavailable", Value::Null),
+                ])),
+                plugin("wiki", false, json!([
+                    state(CLAUDE, "unknown", Value::Null),
+                    state(CODEX, "unknown", Value::Null),
+                    state(AGY, "unavailable", Value::Null),
+                ])),
+            ],
+            "jobs": [],
+            "checks": [],
+        })
+    );
 }

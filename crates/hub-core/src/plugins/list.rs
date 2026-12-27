@@ -1,9 +1,10 @@
 //! `GET /api/plugins`: every plugin the marketplaces offer and the store holds, and what each
 //! agent says of it.
 //!
-//! What is installed is what the store holds; whether it is on is asked from every agent each
-//! time (ADR-53-3), all of them at once. An agent or a marketplace that cannot be read says so
-//! itself and does not stop the others.
+//! What is installed is what the store holds. Whether it is on is what the Hub has set
+//! ([`super::settings`], ADR-64-1), but this list says what the agents have right now, so it asks
+//! every one of them each time, all at once; [`super::hub_list`] asks none. An agent or a
+//! marketplace that cannot be read says so itself and does not stop the others.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -24,7 +25,7 @@ use super::marketplaces::{self, Row, why_not_read};
 use super::own_copies::{MoveView, Target, leaving, look_for_saved_data, others, own_views};
 use super::package::{self, Installed};
 use super::pending::{self, Pending};
-use super::service::{Inner, Plugins, Progress};
+use super::service::{Inner, Plugins, Progress, Task};
 use super::settle::is_old;
 
 /// What was found in the plugins of a marketplace at one commit, by the plugin's name.
@@ -63,8 +64,19 @@ pub(super) struct MarketplaceView {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct PluginView {
+    #[serde(flatten)]
+    plugin: Shown,
+    agents: Vec<StateView>,
+    /// Set when the Hub can have the plugin and an agent has a copy that is the user's own.
+    #[serde(rename = "move")]
+    to_move: Option<MoveView>,
+}
+
+/// What there is to say of a plugin without asking an agent.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Shown {
     marketplace: String,
     name: String,
     description: Option<String>,
@@ -79,14 +91,10 @@ struct PluginView {
     update: Option<Update>,
     /// Why nobody could look for a newer one, where it is kept outside the marketplace.
     update_error: Option<String>,
-    agents: Vec<StateView>,
-    /// Set when the Hub can have the plugin and an agent has a copy that is the user's own.
-    #[serde(rename = "move")]
-    to_move: Option<MoveView>,
 }
 
 /// What the marketplace has in place of the installed plugin.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Update {
     version: Option<String>,
@@ -197,14 +205,48 @@ pub(super) struct Content {
 }
 
 /// A plugin a marketplace offers.
-struct Offered {
-    marketplace: String,
-    name: String,
+pub(super) struct Offered {
+    pub marketplace: String,
+    pub name: String,
     description: Option<String>,
     /// `Err` says why nobody knows.
-    content: Result<Content, Install>,
+    pub content: Result<Content, Install>,
     update: Option<Update>,
     update_error: Option<String>,
+}
+
+impl Offered {
+    /// This very plugin, when the store has it.
+    pub fn installed<'a>(&self, installed: &'a [Installed]) -> Option<&'a Installed> {
+        let there = in_store(installed, &self.name);
+        there.filter(|plugin| plugin.marker.marketplace == self.marketplace)
+    }
+
+    /// The MCP servers of what the store has (`own`), else of what is offered; `None` when nobody
+    /// knows them.
+    pub fn mcp<'a>(&'a self, own: Option<&'a Installed>) -> Option<&'a BTreeMap<String, Value>> {
+        match own {
+            Some(plugin) => Some(&plugin.mcp),
+            None => self.content.as_ref().ok().map(|content| &content.mcp),
+        }
+    }
+
+    /// Whether it can be installed. `own` is what the store has of it.
+    pub fn install(&self, own: Option<&Installed>, installed: &[Installed]) -> Install {
+        let is_taken = own.is_none() && in_store(installed, &self.name).is_some();
+        installable(&self.content, is_taken)
+    }
+
+    /// An installed one is of the version it is, not of the one that is offered.
+    pub fn version(&self, own: Option<&Installed>) -> Option<String> {
+        match own {
+            Some(plugin) => plugin.version.clone(),
+            None => {
+                let content = self.content.as_ref().ok();
+                content.and_then(|content| content.version.clone())
+            }
+        }
+    }
 }
 
 impl Plugins {
@@ -212,12 +254,13 @@ impl Plugins {
     pub(crate) async fn list(&self) -> Result<List, String> {
         let inner = &self.0;
         let (agents, read) = tokio::join!(ask_agents(inner, None), read_folders(inner));
-        let (agents, folders) = (agents?, read?);
+        let (agents, mut folders) = (agents?, read?);
+        let rows = folders.rows();
         let Folders {
             marketplaces,
-            offered,
             installed,
             old,
+            ..
         } = folders;
         let known = Known {
             installed: &installed,
@@ -227,24 +270,10 @@ impl Plugins {
             marketplaces: &marketplaces,
         };
 
-        let mut plugins: Vec<PluginView> = offered
-            .into_iter()
-            .map(|offered| view(offered, &known))
-            .collect();
-        let is_listed = |plugin: &&Installed| {
-            plugins
-                .iter()
-                .any(|listed| listed.installed && same_name(&listed.name, &plugin.marker.plugin))
-        };
-        let gone: Vec<PluginView> = installed
-            .iter()
-            .filter(|plugin| !is_listed(plugin))
-            .map(|plugin| view(as_offered(plugin), &known))
-            .collect();
-        plugins.extend(gone);
+        let mut plugins: Vec<PluginView> = rows.iter().map(|row| view(row, &known)).collect();
         let to_move = plugins.iter_mut().filter_map(|plugin| {
             let row = plugin.to_move.as_mut()?;
-            Some((plugin.name.clone(), row))
+            Some((plugin.plugin.name.clone(), row))
         });
         look_for_saved_data(inner, &agents, to_move.collect()).await?;
 
@@ -262,10 +291,26 @@ impl Plugins {
 /// The marketplaces, what they offer, and what the store holds.
 pub(super) struct Folders {
     pub marketplaces: Vec<MarketplaceView>,
-    offered: Vec<Offered>,
-    installed: Vec<Installed>,
+    pub offered: Vec<Offered>,
+    pub installed: Vec<Installed>,
     /// The installed plugins whose folder for projects is from an earlier packing.
     old: HashSet<String>,
+}
+
+impl Folders {
+    /// Takes every plugin there is something to say of: those that are offered, and after them the
+    /// installed ones that are not any more.
+    pub fn rows(&mut self) -> Vec<Offered> {
+        let mut rows = std::mem::take(&mut self.offered);
+        let is_offered = |plugin: &&Installed| {
+            let mut own = rows.iter().filter_map(|row| row.installed(&self.installed));
+            own.any(|own| same_name(&own.marker.plugin, &plugin.marker.plugin))
+        };
+        let gone = self.installed.iter().filter(|plugin| !is_offered(plugin));
+        let gone: Vec<Offered> = gone.map(as_offered).collect();
+        rows.extend(gone);
+        rows
+    }
 }
 
 /// What the rows of the plugins are made from.
@@ -282,8 +327,13 @@ async fn left_undone(inner: &Inner) -> Result<Vec<Pending>, String> {
     // Before the rows are read: a job that ends in between has deleted its rows by then.
     let tasks = inner.lock().unfinished_tasks();
     let mut left = inner.settings.db.call(|c| pending::all(c)).await?;
-    left.retain(|row| !tasks.iter().any(|task| task.settles(row)));
+    left.retain(|row| !is_in_hand(&tasks, row));
     Ok(left)
+}
+
+/// Whether one of `tasks`, which are not finished, does what `row` says is still to be done.
+pub(super) fn is_in_hand(tasks: &[Task], row: &Pending) -> bool {
+    tasks.iter().any(|task| task.settles(row))
 }
 
 pub(super) async fn read_folders(inner: &Arc<Inner>) -> Result<Folders, String> {
@@ -627,38 +677,57 @@ fn as_offered(plugin: &Installed) -> Offered {
     }
 }
 
-fn view(offered: Offered, known: &Known) -> PluginView {
-    let in_store = in_store(known.installed, &offered.name);
-    let own = in_store.filter(|plugin| plugin.marker.marketplace == offered.marketplace);
-    let install = installable(&offered.content, in_store.is_some() && own.is_none());
-    let content = offered.content.ok();
-    let mcp = match own {
-        Some(plugin) => Some(&plugin.mcp),
-        None => content.as_ref().map(|content| &content.mcp),
-    };
+/// `own` is what the store has of it.
+pub(super) fn show(offered: &Offered, own: Option<&Installed>, installed: &[Installed]) -> Shown {
+    let content = offered.content.as_ref().ok();
+    Shown {
+        marketplace: offered.marketplace.clone(),
+        name: own
+            .map_or(&offered.name, |plugin| &plugin.marker.plugin)
+            .clone(),
+        description: content
+            .and_then(|content| content.description.clone())
+            .or_else(|| offered.description.clone()),
+        version: offered.version(own),
+        skills: match own {
+            Some(plugin) => Some(plugin.skills),
+            None => content.map(|content| content.skills),
+        },
+        mcp_servers: offered.mcp(own).map(BTreeMap::len),
+        claude_only_text: match own {
+            Some(plugin) => Some(plugin.claude_only_text),
+            None => content.map(|content| content.claude_only_text),
+        },
+        install: offered.install(own, installed),
+        extras: content.map_or(Vec::new(), |content| content.extras.clone()),
+        installed: own.is_some(),
+        update: offered.update.clone(),
+        update_error: offered.update_error.clone(),
+    }
+}
+
+fn view(offered: &Offered, known: &Known) -> PluginView {
+    let own = offered.installed(known.installed);
+    let is_in_store = in_store(known.installed, &offered.name).is_some();
+    let mcp = offered.mcp(own);
+    let plugin = show(offered, own, known.installed);
     let states = known
         .agents
         .iter()
         .map(|agent| StateView {
             id: agent.view.id.clone(),
-            state: state(agent, &offered.name, own.is_some(), in_store.is_some(), mcp),
+            state: state(agent, &offered.name, own.is_some(), is_in_store, mcp),
             old: own.and_then(|own| old(agent, own, known.old.contains(&own.marker.plugin))),
             pending: own.and_then(|own| pending_of(agent, own, known.left)),
         })
         .collect();
-    let name = own.map_or(&offered.name, |plugin| &plugin.marker.plugin);
-    // An installed one is shown as it is, not as a newer one would be.
-    let version = match own {
-        Some(plugin) => plugin.version.clone(),
-        None => content.as_ref().and_then(|content| content.version.clone()),
-    };
-    let unchecked = own.is_none() && install == Install::Unchecked;
-    let can_have_it = own.is_some() || unchecked || install == Install::Yes;
+    let unchecked = own.is_none() && plugin.install == Install::Unchecked;
+    let can_have_it = own.is_some() || unchecked || plugin.install == Install::Yes;
     let mut marketplaces = known.marketplaces.iter();
     let from = marketplaces.find(|from| from.id == offered.marketplace);
     let to_move = from.filter(|_| can_have_it).and_then(|from| {
         let target = Target {
-            name,
+            name: &plugin.name,
             from: &from.name,
             mcp,
         };
@@ -666,36 +735,16 @@ fn view(offered: Offered, known: &Known) -> PluginView {
         let others = others(known.agents, &target).filter(|_| own.is_none());
         let others = others.map(|agent| agent.view.id.clone()).collect();
         (!agents.is_empty()).then(|| MoveView {
-            version: version.clone(),
+            version: plugin.version.clone(),
             unchecked,
             agents,
             others,
         })
     });
     PluginView {
+        plugin,
         agents: states,
         to_move,
-        name: name.clone(),
-        install,
-        installed: own.is_some(),
-        update: offered.update,
-        update_error: offered.update_error,
-        version,
-        skills: match own {
-            Some(plugin) => Some(plugin.skills),
-            None => content.as_ref().map(|content| content.skills),
-        },
-        mcp_servers: mcp.map(BTreeMap::len),
-        claude_only_text: match own {
-            Some(plugin) => Some(plugin.claude_only_text),
-            None => content.as_ref().map(|content| content.claude_only_text),
-        },
-        description: content
-            .as_ref()
-            .and_then(|content| content.description.clone())
-            .or(offered.description),
-        extras: content.map(|content| content.extras).unwrap_or_default(),
-        marketplace: offered.marketplace,
     }
 }
 
