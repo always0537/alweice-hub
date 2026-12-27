@@ -137,9 +137,12 @@ fn events_stream_and_replay() {
     let session = create(&c, &agent, "hi");
     let events = until_kind(&mut socket, "session.turn_started");
     // The `session.patch` of the marks (`lastSentAt`) is tested in `tests/marks.rs`.
+    // The core learns in the background that there is a new project (`plugins.changed`), at any
+    // moment.
+    let is_projects = |e: &Value| e["type"] == "plugins.changed";
     let without_patches: Vec<Value> = events
         .iter()
-        .filter(|e| e["type"] != "session.patch")
+        .filter(|e| e["type"] != "session.patch" && !is_projects(e))
         .cloned()
         .collect();
     assert_eq!(
@@ -156,7 +159,9 @@ fn events_stream_and_replay() {
     let mut seq = 0;
     for e in &events {
         assert_eq!(e["machine"], "local", "{e}");
-        assert_eq!(e["session"], session["id"], "{e}");
+        if !is_projects(e) {
+            assert_eq!(e["session"], session["id"], "{e}");
+        }
         let this = e["seq"].as_u64().unwrap();
         assert!(this > seq, "{e}");
         seq = this;
@@ -167,7 +172,8 @@ fn events_stream_and_replay() {
         v.as_object_mut().unwrap().remove("folder");
         v
     };
-    assert_eq!(without_folder(&events[0]["data"]), without_folder(&session));
+    let added = &without_patches[0]["data"];
+    assert_eq!(without_folder(added), without_folder(&session));
 
     // Back from where it left off: the events again, from the first one.
     let first = events[0]["seq"].as_u64().unwrap();
