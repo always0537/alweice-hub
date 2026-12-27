@@ -22,7 +22,6 @@ import { offsetIn, type Spot } from '../../promptPlace'
 import { touchPrimary } from '../../touch'
 
 const props = defineProps<{
-  /** Whose prompt it is. */
   id: string
   text: string
   label: string
@@ -30,7 +29,6 @@ const props = defineProps<{
   empty: string
   /** Where it was left, kept up to date. */
   spot: Spot
-  /** Whether it is shown. */
   active: boolean
 }>()
 const emit = defineEmits<{ edit: [text: string] }>()

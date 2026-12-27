@@ -365,7 +365,6 @@ const notices = computed(() => {
   return [...said, ...sharedNote(about)]
 })
 
-/** Why there is nothing to read or edit. */
 function whyNotOf(about: PromptItem): string | null {
   if (about.state === 'ok') return null
   if (about.state === 'unreadable') return texts.promptUnreadable(about.error ?? '')

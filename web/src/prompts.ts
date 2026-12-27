@@ -52,7 +52,6 @@ export interface PromptFile {
 export interface PromptItem extends PromptFile {
   /** What is shown: the draft, or the file without its BOM and with `\n` for every line ending. */
   text: string
-  /** Whether there is a draft. */
   dirty: boolean
   /** Whether the file is no longer the one the draft was made of. */
   changedOutside: boolean
@@ -66,7 +65,6 @@ interface Replaced {
   id: string
   content: string | null
   draft: PromptDraft | null
-  /** The hash of what was written. */
   hash: string | null
   sharedWith: string[]
 }
@@ -91,10 +89,8 @@ export interface Prompts {
   /** Why there is no list. */
   readonly loadError: string | null
   readonly busy: 'saving' | 'copying' | 'undoing' | null
-  /** Reads the list again after `loadError`. */
   retry(): void
   edit(id: string, text: string): void
-  /** Drops the draft. */
   revert(id: string): void
   /** Drops the draft for what someone else wrote. */
   loadTheirs(id: string): void
@@ -122,7 +118,6 @@ interface MachinePrompts {
     busy: Prompts['busy']
     /** The drafts as the page shows them; storage has the last word at each reading. */
     drafts: Record<string, PromptDraft>
-    /** The agents whose file is being written. */
     writing: string[]
   }
   /** Goes up as each write ends, here or in another window. */
@@ -206,7 +201,6 @@ function settle(mp: MachinePrompts) {
   }
 }
 
-/** Another window changed the drafts. */
 function followDrafts(mp: MachinePrompts) {
   const { drafts } = mp.state
   const now = promptDraftsOf(mp.m)
@@ -439,7 +433,6 @@ async function during<T>(
   }
 }
 
-/** Writes the draft of `id`; `null` when there is none. */
 async function saveDraft(mp: MachinePrompts, id: string): Promise<Written | null> {
   const file = fileOf(mp, id)
   const draft = mp.state.drafts[id]

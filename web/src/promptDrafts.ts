@@ -68,7 +68,6 @@ function readAll(): Map<string, PromptDraft> {
   return drafts
 }
 
-/** The drafts of machine `m`, by agent id. */
 export function promptDraftsOf(m: MachineId): Map<string, PromptDraft> {
   const prefix = keyOf(m, '')
   return new Map(
@@ -86,12 +85,12 @@ export function forgetPromptDraft(m: MachineId, id: string): void {
   put(keyOf(m, id), null)
 }
 
-/** Forgets the drafts of machine `m`'s agents that are not among `ids`. */
+/** The agents left out are gone, and their drafts with them. */
 export function keepPromptDrafts(m: MachineId, ids: readonly string[]): void {
   for (const id of promptDraftsOf(m).keys()) if (!ids.includes(id)) forgetPromptDraft(m, id)
 }
 
-/** Forgets the drafts of the other machines that are not among `machines`. */
+/** `local` is always there, whether `machines` has it or not. */
 export function keepPromptMachines(machines: readonly MachineId[]): void {
   for (const key of readAll().keys()) {
     const m = key.slice(0, key.indexOf('/'))
