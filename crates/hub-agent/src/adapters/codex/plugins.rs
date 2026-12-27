@@ -138,7 +138,14 @@ impl CodexPlugins {
         verb: &[&str],
         what: impl AsRef<OsStr> + Send,
     ) -> Result<Ran, PluginError> {
-        let (command, run) = run_cli(self, at, verb, &[what.as_ref(), "--json".as_ref()]).await?;
+        let (command, run) = run_cli(
+            self,
+            at,
+            at.hub.work,
+            verb,
+            &[what.as_ref(), "--json".as_ref()],
+        )
+        .await?;
         Ok(Ran::new(command, &run))
     }
 

@@ -12,7 +12,8 @@ use tempfile::TempDir;
 
 use super::{CHANGE_LIMIT, LIST_LIMIT, too_slow};
 use crate::plugins::{
-    Found, Hub, Marker, NotWritten, Plan, PluginError, ProjectAt, ProjectProblem, Written,
+    Found, Hub, Marker, NotWritten, Plan, PluginError, ProjectAt, ProjectCopy, ProjectProblem,
+    Written,
 };
 use crate::session::AgentCtx;
 use crate::{AgentEnv, AgentKind};
@@ -283,6 +284,21 @@ impl ProjectRig {
         let mut names: Vec<String> = names.collect();
         names.sort();
         names
+    }
+
+    pub async fn list(&self) -> Result<Vec<ProjectCopy>, PluginError> {
+        let (rig, root) = (&self.rig, &self.root);
+        let driver = rig.kind.plugins();
+        driver.list_project(rig.ctx(), rig.hub(), root).await
+    }
+
+    /// Removes the `demo` of the marketplace `team`.
+    pub async fn remove_copy(&self) -> Result<(), PluginError> {
+        let (rig, root) = (&self.rig, &self.root);
+        let driver = rig.kind.plugins();
+        driver
+            .remove_project_copy(rig.ctx(), rig.hub(), root, "demo", "team")
+            .await
     }
 
     fn with<T>(&self, f: impl FnOnce(ProjectAt<'_>) -> T) -> T {

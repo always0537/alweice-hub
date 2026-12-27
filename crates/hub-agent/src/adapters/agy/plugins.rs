@@ -23,7 +23,8 @@ use crate::adapters::plugins::{
     At, Driver, PluginCli, Ran, known_to_load, listed, reading, run_cli,
 };
 use crate::plugins::{
-    Found, MARKER_FILE, Marker, NotWritten, Plan, PluginError, ProjectAt, ProjectProblem, Written,
+    Found, MARKER_FILE, Marker, NotWritten, Plan, PluginError, ProjectAt, ProjectCopy,
+    ProjectProblem, Written,
 };
 use crate::session::{AgentCtx, PluginSwitches};
 
@@ -57,8 +58,14 @@ struct Listed {
 
 impl AgyPlugins {
     async fn install_from(&self, at: At<'_>, folder: &Path) -> Result<Ran, PluginError> {
-        let (command, run) =
-            run_cli(self, at, &["plugin", "install"], &[folder.as_os_str()]).await?;
+        let (command, run) = run_cli(
+            self,
+            at,
+            at.hub.work,
+            &["plugin", "install"],
+            &[folder.as_os_str()],
+        )
+        .await?;
         Ok(Ran::new(command, &run))
     }
 }
@@ -83,7 +90,14 @@ impl PluginCli for AgyPlugins {
     }
 
     async fn list(&self, at: At<'_>) -> Result<Vec<Found>, PluginError> {
-        let (command, run) = run_cli(self, at, &["plugin", "list"], &["--json".as_ref()]).await?;
+        let (command, run) = run_cli(
+            self,
+            at,
+            at.hub.work,
+            &["plugin", "list"],
+            &["--json".as_ref()],
+        )
+        .await?;
         let all: Vec<Listed> = listed(&command, &run)?;
         let (id, market) = (at.hub.id.to_string(), at.hub.market.to_string());
         reading(move || {
@@ -116,7 +130,14 @@ impl PluginCli for AgyPlugins {
     }
 
     async fn enable(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError> {
-        let (command, run) = run_cli(self, at, &["plugin", "enable"], &[name.as_ref()]).await?;
+        let (command, run) = run_cli(
+            self,
+            at,
+            at.hub.work,
+            &["plugin", "enable"],
+            &[name.as_ref()],
+        )
+        .await?;
         Ok(Ran::new(command, &run))
     }
 
@@ -125,7 +146,14 @@ impl PluginCli for AgyPlugins {
     }
 
     async fn uninstall(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError> {
-        let (command, run) = run_cli(self, at, &["plugin", "uninstall"], &[name.as_ref()]).await?;
+        let (command, run) = run_cli(
+            self,
+            at,
+            at.hub.work,
+            &["plugin", "uninstall"],
+            &[name.as_ref()],
+        )
+        .await?;
         Ok(Ran::new(command, &run))
     }
 
@@ -185,6 +213,11 @@ impl PluginCli for AgyPlugins {
             fill_in_root(server, &root);
         }
         write_json(dir, "mcp_config.json", &json!({"mcpServers": servers}))
+    }
+
+    async fn list_project(&self, at: At<'_>, root: &Path) -> Result<Vec<ProjectCopy>, PluginError> {
+        let (root, id) = (root.to_path_buf(), at.hub.id.to_string());
+        reading(move || project::others(&root, &id)).await
     }
 
     fn plan_project(

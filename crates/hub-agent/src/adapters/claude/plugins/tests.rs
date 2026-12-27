@@ -873,3 +873,202 @@ fn a_tracked_file_is_left_alone() {
     assert_eq!(*not_written.written, none);
     assert_eq!(project.text(SETTINGS).unwrap(), "{}");
 }
+
+const TEAM_SETTINGS: &str = ".claude/settings.json";
+
+/// A plugin as Claude lists it for the project at `root`.
+fn in_project(id: &str, scope: &str, root: &Path) -> Value {
+    // What it says of `enabled` is never right here.
+    json!({"id": id, "version": "1.0.0", "scope": scope, "enabled": true, "projectPath": root})
+}
+
+fn lists(all: &[Value]) -> StateRule {
+    StateRule {
+        stdout: json!(all).to_string(),
+        ..StateRule::args(&["plugin", "list", "--json"])
+    }
+}
+
+/// `name files enabled` of each of the project's plugins.
+async fn copies(project: &ProjectRig) -> Vec<String> {
+    let copies = project.list().await.unwrap().into_iter();
+    let text = |copy: crate::plugins::ProjectCopy| {
+        let files = copy.files.join(" ");
+        format!("{} {files} {}", copy.found.name, copy.found.enabled)
+    };
+    copies.map(text).collect()
+}
+
+#[tokio::test]
+async fn lists_what_a_project_has() {
+    let project = ProjectRig::new(&Claude);
+    let root = &project.root;
+    let other = project.rig.dir.path().join("other");
+    let mut newer = in_project("local@team", "local", root);
+    newer["folderVersion"] = json!("2.0.0");
+    let shouted = PathBuf::from(root.to_str().unwrap().to_uppercase());
+    let no_path = json!({"id": "none@team", "scope": "local", "enabled": true});
+    project.rig.cli(&[lists(&[
+        json!({"id": "mine@team", "scope": "user", "enabled": true}),
+        in_project("both@team", "project", root),
+        in_project("team@team", "project", root),
+        newer,
+        in_project("both@team", "local", root),
+        in_project("away@team", "local", &other),
+        in_project(DEMO, "local", root),
+        in_project("theirs@alweice-hub-ffffff", "local", root),
+        in_project("x@builtin", "local", root),
+        in_project("managed@team", "managed", root),
+        in_project("shouted@team", "local", &shouted),
+        no_path,
+    ])]);
+    // The local file goes before the team's.
+    let local = json!({"enabledPlugins": {"local@team": true, "both@team": false, DEMO: true}});
+    project.put(SETTINGS, &local.to_string());
+    let team = json!({"enabledPlugins": {"team@team": true, "both@team": true}});
+    project.put(TEAM_SETTINGS, &team.to_string());
+
+    let found = |name: &str, market: &str, version: &str, enabled| Found {
+        name: name.into(),
+        marketplace: Some(market.into()),
+        version: Some(version.into()),
+        enabled,
+        ours: false,
+        from_other_hub: market.starts_with("alweice-hub-"),
+        packed: None,
+        error: None,
+    };
+    let copy = |found: Found, files: &[&str]| crate::plugins::ProjectCopy {
+        found,
+        files: files.iter().map(|file| file.to_string()).collect(),
+    };
+    let mut expected = vec![
+        copy(found("local", "team", "2.0.0", true), &[SETTINGS]),
+        copy(
+            found("both", "team", "1.0.0", false),
+            &[SETTINGS, TEAM_SETTINGS],
+        ),
+        copy(
+            found("theirs", "alweice-hub-ffffff", "1.0.0", false),
+            &[SETTINGS],
+        ),
+        copy(found("team", "team", "1.0.0", true), &[TEAM_SETTINGS]),
+    ];
+    if dir_key(&shouted) == dir_key(root) {
+        let shouted = copy(found("shouted", "team", "1.0.0", false), &[SETTINGS]);
+        expected.insert(3, shouted);
+    }
+    assert_eq!(project.list().await.unwrap(), expected);
+    // The user's are what they were.
+    let names = project.rig.list().await.unwrap().into_iter();
+    let names: Vec<String> = names.map(|found| found.name).collect();
+    assert_eq!(names, ["mine"]);
+
+    project
+        .rig
+        .cli(&[lists(&[in_project("a@team", "local", root)])]);
+    let on = r#"{"enabledPlugins": {"a@team": true}}"#;
+    // A file that makes no sense says nothing.
+    for (local, team, is_on) in [
+        ("{}", on, true),
+        ("{ // mine\n}", on, true),
+        (r#"{"enabledPlugins": {"a@team": "yes"}}"#, on, true),
+        ("{}", "[]", false),
+    ] {
+        project.put(SETTINGS, local);
+        project.put(TEAM_SETTINGS, team);
+        let shown = copies(&project).await;
+        assert_eq!(shown, [format!("a {SETTINGS} {is_on}")], "{local} {team}");
+    }
+    // Nor does one that is reached through a link.
+    let away = project.rig.dir.path().join("away");
+    std::fs::rename(root.join(".claude"), &away).unwrap();
+    std::fs::write(away.join("settings.json"), on).unwrap();
+    assert_eq!(copies(&project).await, [format!("a {SETTINGS} false")]);
+    crate::adapters::testing::link(&away, &root.join(".claude"));
+    assert_eq!(copies(&project).await, [format!("a {SETTINGS} false")]);
+}
+
+#[tokio::test]
+async fn removes_a_projects_copy() {
+    let project = ProjectRig::new(&Claude);
+    let (rig, root) = (&project.rig, &project.root);
+    let [local, team] = ["local", "team"].map(|name| rig.state(name));
+    let uninstall = |scope: &str| {
+        let args = ["plugin", "uninstall", "demo@team", "--scope", scope];
+        StateRule::args(&[&args[..], &["--keep-data", "--json"]].concat())
+    };
+    let gone = |scope: &str, state: &PathBuf| StateRule {
+        changes: vec![Change::Remove(state.clone())],
+        ..uninstall(scope)
+    };
+    // What stays whatever is removed.
+    let rest = [
+        json!({"id": "demo@team", "scope": "user", "enabled": true}),
+        in_project("demo@elsewhere", "local", root),
+    ];
+    let with = |scopes: &[&str]| {
+        let own = scopes.iter();
+        let own = own.map(|scope| in_project("demo@team", scope, root));
+        lists(&own.chain(rest.iter().cloned()).collect::<Vec<Value>>())
+    };
+    let states = |rules: Vec<StateRule>| {
+        let mut all = rules;
+        all.extend([
+            StateRule {
+                exists: vec![local.clone(), team.clone()],
+                ..with(&["local", "project"])
+            },
+            StateRule {
+                exists: vec![local.clone()],
+                ..with(&["local"])
+            },
+            StateRule {
+                exists: vec![team.clone()],
+                ..with(&["project"])
+            },
+            with(&[]),
+            gone("local", &local),
+            gone("project", &team),
+        ]);
+        rig.cli(&all)
+    };
+    const LOCAL: &str = "plugin uninstall demo@team --scope local --keep-data --json";
+    const TEAM: &str = "plugin uninstall demo@team --scope project --keep-data --json";
+    let cli = states(Vec::new());
+    for (there, commands) in [
+        (&["local"][..], &[LIST, LOCAL, LIST][..]),
+        (&["team"], &[LIST, TEAM, LIST]),
+        (&["local", "team"], &[LIST, LOCAL, TEAM, LIST]),
+        (&[], &[LIST]),
+    ] {
+        rig.set_state(there);
+        let before = runs(&cli).len();
+        project.remove_copy().await.unwrap();
+        assert_eq!(rig.commands(&cli, before), commands);
+        for run in &runs(&cli)[before..] {
+            let is_change = run.args[1] == "uninstall";
+            assert_same_folder(&run.cwd, if is_change { root } else { &rig.work });
+        }
+    }
+
+    // What the CLI says of how it went does not count: only whether it is still there.
+    rig.set_state(&["local"]);
+    let says_no = r#"{"outcome":"failed","message":"it is in use"}"#;
+    states(vec![StateRule {
+        stdout: says_no.into(),
+        exit_code: 1,
+        ..uninstall("local")
+    }]);
+    let failed = project.remove_copy().await.unwrap_err();
+    assert_eq!(failed.message, "it is in use");
+    states(vec![uninstall("local")]);
+    let failed = project.remove_copy().await.unwrap_err();
+    assert_eq!(failed.message, "claude plugin uninstall had no effect");
+    states(vec![StateRule {
+        stdout: says_no.into(),
+        exit_code: 1,
+        ..gone("local", &local)
+    }]);
+    project.remove_copy().await.unwrap();
+}
