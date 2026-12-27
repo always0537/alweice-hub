@@ -1,8 +1,8 @@
-// The plugins of the agents on one machine (PRD-53): the core's calls, and a reading of them kept
-// up to date for as long as something shows it. What is installed or changed is a job of the
-// core; its events say only that something changed. Reading everything runs a CLI of every
-// agent and takes seconds, so while jobs go on only they are read, and the rest once one ended
-// (ADR-53-3).
+// The plugins of one machine (PRD-53, PRD-64): the core's calls, and a reading kept up to date for as
+// long as something shows it. What the Hub has it says at once; what an agent has beside that only the
+// agent can say, which runs its CLI and takes seconds. What is installed or changed is a job of the
+// core; its events say only that something changed, so while jobs go on only they are read, and the
+// rest once one ended (ADR-53-3).
 import { reactive } from 'vue'
 import { ApiError, type MachineId, request, SLOW_TIMEOUT_MS } from './api'
 import { onAgentEvent, onMachineResync, onResync } from './events'
@@ -10,6 +10,7 @@ import { timeoutOf } from './files/api'
 import { machineOf } from './machines'
 import { texts } from './texts'
 
+/** The agent of a conversation, which was asked (projectPlugins.ts). */
 export interface PluginAgent {
   id: string
   name: string
@@ -41,18 +42,6 @@ export type Installable =
   | 'unreadable'
   | 'same_name'
 
-/** A plugin in one agent. */
-export type PluginState =
-  | 'on'
-  | 'off'
-  | 'outside_on'
-  | 'outside_off'
-  /** This Hub's, but not in its store any more. */
-  | 'leftover'
-  | 'cant_use'
-  | 'unavailable'
-  | 'unknown'
-
 /** What the marketplace has in place of an installed plugin. */
 export interface PluginUpdate {
   version: string | null
@@ -61,81 +50,6 @@ export interface PluginUpdate {
   extras: string[]
   /** How many MCP servers it has that the installed one does not. */
   addsMcpServers: number
-}
-
-/**
- * An installed plugin in one agent. An older Hub says neither `old` nor `pending`; either one
- * is something `settlePlugin` can put right.
- */
-export interface AgentPlugin {
-  id: string
-  state: PluginState
-  /** Set when it still has an earlier packing; `version` is `null` when that says nothing. */
-  old?: { version: string | null } | null
-  /** What a job left undone. `ownLeft`: the user's own copy is still there beside the Hub's. */
-  pending?: { ownLeft: boolean; error: string | null } | null
-}
-
-/** The user's own copy of a plugin in one agent. */
-export interface OwnCopy {
-  /** The agent's id. */
-  id: string
-  version: string | null
-  /** Why it is not moved. */
-  blocked: 'other_source' | 'other_hub' | 'cant_use' | null
-  /** Its marketplace. */
-  from: string | null
-  /** The agent does not say where it came from. */
-  unknownSource: boolean
-  /** It has saved data, which the Hub's copy does not get. */
-  savedData: boolean
-  /** The agent has the Hub's copy too. */
-  alsoHub: boolean
-  /** The marketplace of another copy, which stays. */
-  stays: string | null
-}
-
-export interface PluginMove {
-  /** What the agents would have then; `null` when nobody knows. */
-  version: string | null
-  /** Nobody has looked into the plugin yet. */
-  unchecked: boolean
-  agents: OwnCopy[]
-  /** The ids of the agents without a copy that get it too, turned on; an older Hub does not say. */
-  others?: string[]
-}
-
-/** An older Hub does not say `update`, `updateError` and `move`. */
-export interface Plugin {
-  /** Its marketplace's id. */
-  marketplace: string
-  name: string
-  description: string | null
-  version: string | null
-  /** This and the two below are `null` when nobody has looked into the plugin. */
-  skills: number | null
-  mcpServers: number | null
-  claudeOnlyText: boolean | null
-  install: Installable
-  extras: string[]
-  installed: boolean
-  update?: PluginUpdate | null
-  /** Why nobody could look for a newer one, where it is kept outside the marketplace. */
-  updateError?: string | null
-  agents: AgentPlugin[]
-  /** Set when the Hub can have it and an agent has a copy that is the user's own. */
-  move?: PluginMove | null
-}
-
-export interface OutsidePlugin {
-  /** The agent's id. */
-  agent: string
-  /** Whose it is; an older Hub does not say. `leftover`: this Hub's, but no longer in its store. */
-  kind?: 'own' | 'other_hub' | 'leftover'
-  name: string
-  marketplace: string | null
-  version: string | null
-  enabled: boolean
 }
 
 /** An agent as the Hub knows it, without asking it. */
@@ -150,7 +64,7 @@ export interface HubAgent {
 }
 
 /** How a plugin is to be in an agent. */
-export type HubState =
+export type PluginState =
   | 'on'
   | 'off'
   /** The agent would not load one of its MCP servers. */
@@ -159,15 +73,15 @@ export type HubState =
   /** Nothing is set yet, or the plugin is not installed. */
   | 'unknown'
 
-export interface HubAgentPlugin {
+export interface AgentPlugin {
   id: string
-  state: HubState
+  state: PluginState
   /** Something is left to be done there, and no job is about to do it. */
   pending: { error: string | null } | null
 }
 
 /** A plugin as the Hub has it (PRD-64). */
-export interface HubPlugin {
+export interface Plugin {
   /** Its marketplace's id. */
   marketplace: string
   name: string
@@ -185,7 +99,7 @@ export interface HubPlugin {
   update: PluginUpdate | null
   /** Why nobody could look for a newer one, where it is kept outside the marketplace. */
   updateError: string | null
-  agents: HubAgentPlugin[]
+  agents: AgentPlugin[]
 }
 
 /** Why a plugin of an agent cannot be moved to the Hub. A newer Hub can have others. */
@@ -285,21 +199,12 @@ export interface PluginProgress {
   checks?: MarketplaceCheck[]
 }
 
-export interface PluginList extends PluginProgress {
-  /** Whether the machine has Git. */
-  git: boolean
-  agents: PluginAgent[]
-  marketplaces: Marketplace[]
-  plugins: Plugin[]
-  outside: OutsidePlugin[]
-}
-
 export interface HubList extends PluginProgress {
   /** Whether the machine has Git. */
   git: boolean
   agents: HubAgent[]
   marketplaces: Marketplace[]
-  plugins: HubPlugin[]
+  plugins: Plugin[]
 }
 
 export type PluginsSupport = 'ok' | 'offline' | 'incompatible' | 'outdated'
@@ -317,15 +222,6 @@ export function pluginsSupport(m: MachineId, feature = 'plugins'): PluginsSuppor
 }
 
 const at = (...parts: string[]) => ['/api/plugins', ...parts.map(encodeURIComponent)].join('/')
-
-export async function listPlugins(m: MachineId): Promise<PluginList> {
-  const res = await request('GET', at(), undefined, SLOW_TIMEOUT_MS, {
-    machine: m,
-    quiet: true,
-    apiErrors: true,
-  })
-  return (await res.json()) as PluginList
-}
 
 /** What the Hub itself knows: it asks no agent. */
 export async function listHubPlugins(m: MachineId): Promise<HubList> {
@@ -357,8 +253,7 @@ export async function listPluginJobs(m: MachineId): Promise<PluginProgress> {
 }
 
 /**
- * Asks the core to look for newer plugins in the background: `checks` says how that goes. Only
- * for a Hub with `plugin-updates`.
+ * Asks the core to look for newer plugins in the background: `checks` says how that goes.
  */
 export async function checkPlugins(m: MachineId): Promise<void> {
   await request('POST', at('check'), {}, timeoutOf(m), { machine: m, quiet: true, apiErrors: true })
@@ -411,163 +306,6 @@ export const movePlugin = (m: MachineId, marketplace: string, plugin: string, ag
 export const removePlugin = (m: MachineId, plugin: string) =>
   start(m, 'DELETE', at('installed', plugin))
 
-export interface PluginsRead {
-  /** `null` until read. Kept while it is read again, also when that fails. */
-  list: PluginList | null
-  /** Newer than `list.jobs`. */
-  jobs: PluginJob[]
-  /** The ids of those that worked, kept in `jobs` until what they changed is read. */
-  ended: string[]
-  /** Which reading of everything `list` is from: they are numbered as they begin. */
-  shown: number
-  /** Newer than `list.checks`. */
-  checks: MarketplaceCheck[]
-  /** Why there is no list. */
-  error: string | null
-  /** The machine's Hub does not know the plugin routes. */
-  outdated: boolean
-}
-
-export type PluginsFollowed = ReturnType<typeof followPlugins>
-
-/** Reads the plugins of machine `m` and keeps them up to date until `stop`. */
-export function followPlugins(m: MachineId) {
-  const state = reactive<PluginsRead>({
-    list: null,
-    jobs: [],
-    ended: [],
-    shown: 0,
-    checks: [],
-    error: null,
-    outdated: false,
-  })
-  let wanted: 'jobs' | 'all' | null = null
-  /** Reads the jobs before everything, which takes longer. */
-  let jobsFirst = false
-  let reading: Promise<void> | null = null
-  let stopped = false
-  /** How many readings of everything have begun. */
-  let wholes = 0
-
-  /** Resolves once a reading that began after this call is in `state`. */
-  function read(what: 'jobs' | 'all'): Promise<void> {
-    if (stopped) return Promise.resolve()
-    if (wanted !== 'all') wanted = what
-    reading ??= readWanted()
-    return reading
-  }
-
-  async function readWanted() {
-    while (wanted !== null && !stopped) {
-      const what = wanted
-      wanted = null
-      if (what === 'jobs' || jobsFirst) {
-        jobsFirst = false
-        await readJobs()
-        if (what === 'all') wanted = 'all'
-      } else await readAll()
-    }
-    reading = null
-  }
-
-  async function readAll() {
-    const number = ++wholes
-    try {
-      const list = await listPlugins(m)
-      if (stopped) return
-      state.list = list
-      state.shown = number
-      state.checks = list.checks ?? []
-      state.error = null
-      state.outdated = false
-      // One that ended while this was read may not be in the list yet; it is read again then.
-      if (wanted === 'all') {
-        keepEnded(list.jobs)
-        return
-      }
-      state.jobs = list.jobs
-    } catch (e) {
-      if (stopped) return
-      state.jobs = state.jobs.filter((job) => !state.ended.includes(job.id))
-      // Whether the rest still go on is not known either. This comes to an end: a job found to
-      // have ended is let go of above when everything fails to be read once more, and what the
-      // checks do is read with the jobs.
-      const isGoingOn =
-        state.jobs.some((job) => job.state !== 'failed') ||
-        state.checks.some((check) => check.checking)
-      if (isGoingOn) wanted ??= 'jobs'
-      if (state.list === null) {
-        state.outdated = m !== 'local' && e instanceof ApiError && e.code === 'NOT_FOUND'
-        state.error = e instanceof ApiError ? e.message : texts.unreachable
-      }
-    }
-    state.ended = []
-  }
-
-  async function readJobs() {
-    let progress: PluginProgress
-    try {
-      progress = await listPluginJobs(m)
-    } catch {
-      return
-    }
-    if (stopped) return
-    state.checks = progress.checks ?? []
-    keepEnded(progress.jobs)
-    if (state.ended.length > 0) wanted = 'all'
-  }
-
-  /**
-   * Takes `jobs`, but keeps those no longer among them, which have worked, until the list says so
-   * too: their rows would offer Install again for a moment.
-   */
-  function keepEnded(jobs: PluginJob[]) {
-    const gone = state.jobs.filter(
-      (old) => old.state !== 'failed' && !jobs.some((job) => job.id === old.id),
-    )
-    state.ended = gone.map((job) => job.id)
-    state.jobs = [...jobs, ...gone]
-  }
-
-  /** Shows the job `id`, just started; its event can have come before its answer. */
-  async function started(id: string) {
-    const before = wholes
-    await read('jobs')
-    const isOver = !state.jobs.some((job) => job.id === id)
-    if (isOver && wholes === before) await read('all')
-  }
-
-  /** Reads from the beginning, after an error. */
-  function retry() {
-    state.error = null
-    return read('all')
-  }
-
-  const stops = [
-    onAgentEvent((e) => {
-      if (e.type !== 'plugins.changed' || e.machine !== m) return
-      const isDone = e.data?.done === true
-      // A switch only waits to hear that its job is over: it shows already what that did.
-      if (isDone) jobsFirst = state.jobs.some((job) => isTurn(job) && job.state !== 'failed')
-      void read(isDone ? 'all' : 'jobs')
-    }),
-    onResync(() => {
-      if (m === 'local') void read('all')
-    }),
-    onMachineResync((id) => {
-      if (id === m) void read('all')
-    }),
-  ]
-  function stop() {
-    stopped = true
-    for (const end of stops) end()
-  }
-
-  void read('all')
-  /** `nextReading`: the number of the next reading of everything to begin. */
-  return { state, read, started, retry, stop, nextReading: () => wholes + 1 }
-}
-
 export interface OutsideRead {
   isAsking: boolean
   /** `null` until the agent has answered. Kept while it is asked again. */
@@ -576,7 +314,7 @@ export interface OutsideRead {
   moved: PluginJob[]
 }
 
-export interface HubRead {
+export interface PluginsRead {
   /** `null` until read. Kept while it is read again, also when that fails. */
   list: HubList | null
   /** Newer than `list.jobs`. */
@@ -604,15 +342,15 @@ const CHANGES_OUTSIDE = new Set<PluginJob['kind']>([
   'remove',
 ])
 
-export type HubFollowed = ReturnType<typeof followHub>
+export type PluginsFollowed = ReturnType<typeof followPlugins>
 
 /**
  * Reads the Hub's plugins of machine `m`, and then what each agent has beside them, and keeps both
  * up to date until `stop`. The agents answer each in its own time. Asking one can make the core say
  * that something changed, so that alone is no reason to ask again: only a job that is over is.
  */
-export function followHub(m: MachineId) {
-  const state = reactive<HubRead>({
+export function followPlugins(m: MachineId) {
+  const state = reactive<PluginsRead>({
     list: null,
     jobs: [],
     ended: [],

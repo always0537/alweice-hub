@@ -1,80 +1,80 @@
 <script setup lang="ts">
-// What moving a plugin to the Hub will do, in its row, before anything is sent: the version each
-// agent with a copy of the user's own gets, which copies stay, and which other agents get it too.
+// What moving a plugin of an agent to the Hub will do, under its row, before anything is sent: the
+// version the agent gets, what becomes of its own copy, and which other agents get the plugin too.
 import { computed, onMounted, useId, useTemplateRef } from 'vue'
-import { canMove, type PluginsContext, waitingButton, whyNotMoved } from '../../pluginView'
-import type { OwnCopy, PluginMove } from '../../plugins'
+import { agentNameOf, hasOwnCopy, type PluginsContext, waitingButton } from '../../pluginView'
+import type { FoundPlugin, OutsideMove } from '../../plugins'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 
-const { name, move, context, busy } = defineProps<{
-  /** The plugin's. */
-  name: string
-  move: PluginMove
+const { found, move, agent, context, busy } = defineProps<{
+  found: FoundPlugin
+  /** `found.move`. */
+  move: OutsideMove
+  /** The id of the agent that has it. */
+  agent: string
   context: PluginsContext
   /** The plugin is being changed: moving it has to wait. */
   busy: boolean
 }>()
-const emit = defineEmits<{ cancel: []; move: [agents: string[]] }>()
+const emit = defineEmits<{ cancel: []; move: [] }>()
 
 const titleId = useId()
 const cancelEl = useTemplateRef<InstanceType<typeof Btn>>('cancel')
 onMounted(() => cancelEl.value?.$el.focus())
 
-function outcome(own: OwnCopy, agentName: string): string {
-  if (!canMove(own)) {
-    return texts.staysAsItIs(agentName, whyNotMoved(own, context, texts.staysBecause) ?? '')
-  }
-  const [from, to] = [own.version, move.version]
-  if (from !== null && to !== null && from !== to) return texts.movesFromTo(agentName, from, to)
+const outcome = computed(() => {
+  const name = agentNameOf(agent, context)
+  const [from, to] = [found.version, move.version]
+  if (from !== null && to !== null && from !== to) return texts.movesFromTo(name, from, to)
   const version = to ?? from
-  return version === null ? agentName : texts.movesTo(agentName, version)
-}
+  return version === null ? name : texts.movesTo(name, version)
+})
 
-function notes(own: OwnCopy, agentName: string): string[] {
-  if (!canMove(own)) return []
+const others = computed(() =>
+  move.others
+    .filter((id) => !hasOwnCopy(context, id, found.name))
+    .map((id) => ({ id, text: texts.alsoInstalls(agentNameOf(id, context), move.version) })),
+)
+
+const notes = computed(() => {
   const said = []
-  if (own.savedData) said.push(texts.savedDataStays)
-  if (own.unknownSource) said.push(texts.unknownSource(agentName))
-  if (own.stays !== null) said.push(texts.otherCopyStays(own.stays))
+  if (move.savedData) said.push(texts.savedDataStays)
+  if (move.unknownSource) {
+    const { list } = context.followed.state
+    const from = list?.marketplaces.find(({ id }) => id === move.marketplace)?.name
+    const whose = texts.unknownSource(agentNameOf(agent, context))
+    said.push(from === undefined ? whose : `${whose} ${texts.usesTheOneFrom(from)}`)
+  }
+  if (move.stays !== null) said.push(texts.otherCopyStays(move.stays))
+  if (move.unchecked) said.push(texts.moveNotChecked)
   return said
-}
-
-const nameOf = (id: string) =>
-  context.followed.state.list?.agents.find((agent) => agent.id === id)?.name ?? id
-const agents = computed(() => [
-  ...move.agents.map((own) => {
-    const agentName = nameOf(own.id)
-    return { id: own.id, text: outcome(own, agentName), notes: notes(own, agentName) }
-  }),
-  ...(move.others ?? []).map((id) => ({
-    id,
-    text: texts.alsoInstalls(nameOf(id), move.version),
-    notes: [],
-  })),
-])
-
-const submit = () => emit('move', move.agents.filter(canMove).map((own) => own.id))
+})
 </script>
 
 <template>
   <div
-    class="flex flex-col gap-2 rounded-lg border border-line bg-surface px-3 py-2.5"
+    class="flex flex-col gap-2 rounded-lg border border-line bg-bg px-3 py-2.5"
     role="group"
     :aria-labelledby="titleId"
     data-test="plugin-move-confirm"
   >
     <p :id="titleId" class="text-[13px] font-medium break-words" data-test="plugin-move-title">
-      {{ texts.movePluginConfirm(name) }}
+      {{ texts.movePluginConfirm(found.name) }}
     </p>
-    <ul class="flex flex-col gap-1.5">
-      <li v-for="agent in agents" :key="agent.id" class="text-xs" data-test="plugin-move-agent">
-        <p class="break-words">{{ agent.text }}</p>
-        <p v-for="note in agent.notes" :key="note" class="break-words text-fg-2">{{ note }}</p>
+    <ul class="flex flex-col gap-1.5 text-xs break-words">
+      <li data-test="plugin-move-agent">{{ outcome }}</li>
+      <li v-for="other in others" :key="other.id" data-test="plugin-move-agent">
+        {{ other.text }}
       </li>
     </ul>
-    <p v-if="move.unchecked" class="text-xs text-fg-2" data-test="plugin-move-unchecked">
-      {{ texts.moveNotChecked }}
+    <p
+      v-for="note in notes"
+      :key="note"
+      class="text-xs break-words text-fg-2"
+      data-test="plugin-move-note"
+    >
+      {{ note }}
     </p>
     <p class="text-xs text-fg-2" data-test="plugin-move-text">{{ texts.movePluginExplained }}</p>
     <div class="flex justify-end gap-2">
@@ -92,7 +92,7 @@ const submit = () => emit('move', move.agents.filter(canMove).map((own) => own.i
         :class="waitingButton"
         :aria-disabled="busy || undefined"
         data-test="plugin-confirm-move"
-        @click="submit"
+        @click="!busy && emit('move')"
       >
         {{ texts.movePlugin }}
       </Btn>

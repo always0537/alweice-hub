@@ -24,7 +24,7 @@ const noGit = computed(() => context.followed.state.list?.git === false)
 
 function submit() {
   if (noGit.value) return
-  void run(async () => {
+  void run('add_marketplace', async () => {
     const sent = url.value
     const job = await addMarketplace(context.machine, sent)
     if (url.value === sent) url.value = ''

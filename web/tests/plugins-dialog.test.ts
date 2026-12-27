@@ -1,22 +1,17 @@
-// The plugins dialog (PRD-53): marketplaces, and the plugins they offer to the agents.
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+// The plugins page (PRD-53, PRD-64): marketplaces, and the plugins they offer to the agents.
+import { describe, expect, it, vi } from 'vitest'
 import type { MachineView } from '../src/api'
-import type { OutsidePlugin, Plugin } from '../src/plugins'
-import { textLines } from '../src/textLines'
 import { texts } from '../src/texts'
 import { ui } from '../src/ui'
 import { answer, calls, error, lastSocket, later, openSection, settle, setScreenWidth, wrapper } from './harness'
 import {
   accepted,
   agent,
-  agentsIn,
   answerHub,
   asked,
   canInstall,
   change,
   changes,
-  chipOf,
-  chipsIn,
   dialog,
   event,
   failed,
@@ -30,7 +25,6 @@ import {
   isOff,
   job,
   LIST,
-  listed,
   machine,
   market,
   marketRow,
@@ -75,13 +69,21 @@ describe('the plugins dialog', () => {
   })
 
   it('what it shows without a list', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const first = later()
     await start()
     answer(LIST, first.reply)
     await openSection('plugins')
+    expect(has('plugins-loading')).toBe(false)
+    vi.advanceTimersByTime(299)
+    await settle()
+    expect(has('plugins-loading')).toBe(false)
+    vi.advanceTimersByTime(1)
+    await settle()
     expect(textOf('plugins-loading')).toBe('Loading plugins…')
     first.give(error(500, 'INTERNAL', 'Something went wrong; see logs/core.log.'))
     await settle()
+    vi.useRealTimers()
     expect(has('plugins-loading')).toBe(false)
     expect(has('no-marketplaces')).toBe(false)
     expect(textOf('plugins-error')).toBe('Something went wrong; see logs/core.log.')
@@ -101,60 +103,24 @@ describe('the plugins dialog', () => {
         plugin('docs', { version: null, skills: null, mcpServers: null, install: 'unchecked' }),
         plugin('jira', { description: 'Reads <b>tickets</b>', version: '1.12.1', skills: 5 }),
         installed('linear', { version: '2.0.0', skills: 1, mcpServers: 1 }),
+        installed('bare', { skills: null }),
       ],
     })
-    expect(rowNames()).toEqual(['linear', 'docs', 'jira'])
-    expect(inRow('linear', 'plugin-facts')).toEqual(['2.0.0 · 1 skill · 1 MCP server'])
-    expect(inRow('jira', 'plugin-facts')).toEqual(['1.12.1 · 5 skills'])
-    expect(inRow('docs', 'plugin-facts')).toEqual([])
+    const facts = (name: string) => inRow(name, 'plugin-facts')
+    const contents = (name: string) => inRow(name, 'plugin-contents')
+    expect([facts('linear'), contents('linear')]).toEqual([
+      ['market-M1 · 2.0.0'],
+      ['1 skill · 1 MCP server'],
+    ])
+    expect([facts('jira'), contents('jira')]).toEqual([['market-M1 · 1.12.1'], ['5 skills']])
+    expect([facts('docs'), contents('docs')]).toEqual([['market-M1'], []])
     // Words from outside are text, not HTML.
     expect(inRow('jira', 'plugin-description')).toEqual(['Reads <b>tickets</b>'])
     expect(install('linear').exists()).toBe(false)
-  })
-
-  it.each<[string, Partial<Plugin>, string]>([
-    ['one extra', { install: 'extras', extras: ['hooks'] }, "Can't install: it also has hooks."],
-    [
-      'two extras',
-      { install: 'extras', extras: ['agents', 'hooks'] },
-      "Can't install: it also has agents and hooks.",
-    ],
-    [
-      'three extras, and shared files',
-      { install: 'extras', extras: ['agents', 'hooks', 'commands', 'shared files'] },
-      "Can't install: it also has agents, hooks and commands.",
-    ],
-    [
-      'only shared files',
-      { install: 'extras', extras: ['shared files'] },
-      "Can't install: its skills share files outside their folders.",
-    ],
-    ['settings', { install: 'settings' }, "Can't install: it needs settings."],
-    ['dependencies', { install: 'dependencies' }, "Can't install: it needs other plugins."],
-    ['empty', { install: 'empty' }, "Can't install: it has no skills or MCP servers."],
-    ['source', { install: 'source' }, "Can't install: this source type isn't supported."],
-    ['unreadable', { install: 'unreadable' }, "Can't install: couldn't read this plugin."],
-    ['same name', { install: 'same_name' }, 'Another plugin named "jira" is installed.'],
-  ])('why a plugin cannot be installed: %s', async (_, over, why) => {
-    await openPlugins({ plugins: [plugin('jira', over)] })
-    expect(install('jira').exists()).toBe(false)
-    expect(inRow('jira', 'plugin-why')).toEqual([why])
-  })
-
-  it('why a plugin cannot be installed: not checked is no reason', async () => {
-    const unknown = { version: null, skills: null, mcpServers: null, claudeOnlyText: null }
-    await openPlugins({
-      plugins: [
-        plugin('jira', { install: 'unchecked', ...unknown }),
-        // Installed, and its marketplace was refreshed since.
-        installed('docs', { install: 'unchecked' }),
-      ],
-    })
-    expect(inRow('jira', 'plugin-unchecked')).toEqual(['Not checked yet'])
-    expect(canInstall('jira')).toBe(true)
-    expect(inRow('jira', 'plugin-why')).toEqual([])
-    expect(inRow('docs', 'plugin-unchecked')).toEqual([])
-    expect(install('docs').exists()).toBe(false)
+    expect(row('jira').get('[data-test=info-tip]').attributes('aria-label')).toBe('About jira')
+    // Only where there is something to say.
+    expect(row('bare').find('[data-test=info-tip]').exists()).toBe(false)
+    expect(inRow('jira', 'plugin-name')).toEqual(['jira'])
   })
 
   it('notes about a plugin', async () => {
@@ -191,142 +157,12 @@ describe('the plugins dialog', () => {
     expect(has('no-plugins-match')).toBe(false)
   })
 
-  describe('a long description', () => {
-    /** How many characters fit on a line: jsdom has no layout. */
-    let perLine: number
-    let resized: (() => void)[]
-    beforeEach(() => {
-      perLine = 100
-      resized = []
-      vi.spyOn(textLines, 'isOver').mockImplementation(
-        (el, lines) => el.textContent!.trim().length > lines * perLine,
-      )
-      const observer = class {
-        constructor(report: () => void) {
-          resized.push(report)
-        }
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      }
-      vi.stubGlobal('ResizeObserver', observer)
-    })
-    afterEach(() => void vi.restoreAllMocks())
-
-    async function fit(characters: number) {
-      perLine = characters
-      for (const report of resized) report()
-      await settle()
-    }
+  it('a long description is all there, and searched whole', async () => {
     const long = `${'word '.repeat(339)}last.`
-    const more = (name: string) => row(name).find<HTMLElement>('[data-test=plugin-more]')
-    const isCut = (name: string) =>
-      row(name).get('[data-test=plugin-description]').classes('line-clamp-2')
-
-    it('shows two lines of it, and the rest on request', async () => {
-      expect(long).toHaveLength(1700)
-      await openPlugins({
-        plugins: [
-          plugin('jira', { description: long }),
-          plugin('two', { description: 'x'.repeat(200) }),
-          plugin('one', { description: 'short' }),
-          plugin('none'),
-        ],
-      })
-      for (const name of ['two', 'one', 'none']) expect(more(name).exists()).toBe(false)
-      expect(more('jira').text()).toBe('Show more')
-      expect(more('jira').attributes('aria-expanded')).toBe('false')
-      expect(isCut('jira')).toBe(true)
-
-      const button = more('jira').element
-      button.focus()
-      await more('jira').trigger('click')
-      expect(more('jira').text()).toBe('Show less')
-      expect(more('jira').attributes('aria-expanded')).toBe('true')
-      expect(isCut('jira')).toBe(false)
-      expect(document.activeElement).toBe(button)
-      await more('jira').trigger('click')
-      expect(more('jira').text()).toBe('Show more')
-      expect(isCut('jira')).toBe(true)
-      expect(document.activeElement).toBe(button)
-    })
-
-    it('is searched whole', async () => {
-      await openPlugins({ plugins: [plugin('jira', { description: long }), plugin('docs')] })
-      await dialog().get('[data-test=plugin-search]').setValue('LAST.')
-      expect(rowNames()).toEqual(['jira'])
-    })
-
-    it('stays open or closed when the list is read again', async () => {
-      const plugins = [
-        plugin('jira', { description: long }),
-        plugin('docs', { description: long }),
-      ]
-      await openPlugins({ plugins })
-      await more('jira').trigger('click')
-      await change(true, { plugins: plugins.map((p) => ({ ...p, description: `${long} New.` })) })
-      expect([isCut('jira'), isCut('docs')]).toEqual([false, true])
-      await change(true, { plugins: plugins.map((p) => ({ ...p, description: 'short' })) })
-      expect([more('jira').exists(), more('docs').exists()]).toEqual([false, false])
-    })
-
-    it('is measured again when the width changes', async () => {
-      await openPlugins({ plugins: [plugin('jira', { description: 'x'.repeat(150) })] })
-      expect(more('jira').exists()).toBe(false)
-      await fit(50)
-      expect(more('jira').text()).toBe('Show more')
-      await more('jira').trigger('click')
-      await fit(40)
-      expect(more('jira').text()).toBe('Show less')
-      expect(isCut('jira')).toBe(false)
-      await fit(100)
-      expect(more('jira').exists()).toBe(false)
-      await fit(50)
-      expect(more('jira').text()).toBe('Show less')
-    })
-  })
-
-  it('installed outside the Hub', async () => {
-    const found = (name: string, over: Partial<OutsidePlugin> = {}): OutsidePlugin => ({
-      agent: 'A1',
-      name,
-      marketplace: 'own',
-      version: '1.0.0',
-      enabled: true,
-      ...over,
-    })
-    await openPlugins({
-      agents: [agent('A1'), agent('A2')],
-      plugins: [
-        plugin('jira', {
-          agents: [
-            { id: 'A1', state: 'outside_on' },
-            { id: 'A2', state: 'outside_off' },
-          ],
-        }),
-        plugin('left', {
-          agents: [
-            { id: 'A1', state: 'leftover' },
-            { id: 'A2', state: 'off' },
-          ],
-        }),
-      ],
-      outside: [found('JIRA'), found('left'), found('mine'), found('theirs', { enabled: false })],
-    })
-    expect(chipsIn('jira')).toEqual(['agent-A1: your copy · On', 'agent-A2: your copy · Off'])
-    expect(inRow('jira', 'plugin-agent-note')).toEqual([])
-    expect(inRow('left', 'plugin-agent-note')).toEqual(['agent-A1 · Installed outside the Hub'])
-    expect(canInstall('left')).toBe(true)
-
-    const others = dialog().findAll('[data-test=outside-plugin]')
-    expect(others.map((o) => o.get('p').text())).toEqual(['mine', 'theirs'])
-    expect(others.map((o) => o.get('[data-test=outside-state]').text())).toEqual(['On', 'Off'])
-    for (const other of others) {
-      expect(other.text()).toContain('Installed outside the Hub')
-      expect(other.find('button').exists()).toBe(false)
-    }
-    const last = row('jira').element
-    expect(last.compareDocumentPosition(others[0]!.element)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    await openPlugins({ plugins: [plugin('jira', { description: long }), plugin('docs')] })
+    expect(inRow('jira', 'plugin-description')).toEqual([long])
+    await dialog().get('[data-test=plugin-search]').setValue('LAST.')
+    expect(rowNames()).toEqual(['jira'])
   })
 })
 
@@ -538,46 +374,6 @@ describe('changing plugins', () => {
     expect(rowNames()).toEqual(['docs', 'linear', 'jira'])
   })
 
-  it('no agent to install in: none is registered', async () => {
-    await openPlugins({ agents: [], plugins: [plugin('jira', { agents: [] })] })
-    expect(install('jira').attributes('disabled')).toBeDefined()
-    expect(inRow('jira', 'plugin-why')).toEqual(['Add an agent in Agent settings first.'])
-  })
-
-  it('no agent to install in: all have their own', async () => {
-    await openPlugins({
-      agents: [...two, agent('A3', { available: false, reason: 'CLI not found.' })],
-      plugins: [
-        plugin('jira', { agents: [...states('outside_on', 'outside_off'), { id: 'A3', state: 'off' }] }),
-      ],
-    })
-    expect(install('jira').exists()).toBe(false)
-    expect(inRow('jira', 'plugin-why')).toEqual([])
-    expect(chipsIn('jira')).toEqual(['agent-A1: your copy · On', 'agent-A2: your copy · Off'])
-  })
-
-  it('no agent to install in: each says why', async () => {
-    await openPlugins({
-      agents: [agent('A1', { available: false, reason: 'CLI not found.' }), agent('A2')],
-      plugins: [plugin('jira', { agents: states('off', 'cant_use') })],
-    })
-    expect(install('jira').attributes('disabled')).toBeDefined()
-    expect(inRow('jira', 'plugin-why')).toEqual([])
-    expect(inRow('jira', 'plugin-agent-note')).toEqual([
-      "agent-A1 isn't available: CLI not found.",
-      "agent-A2 can't use this plugin's MCP server.",
-    ])
-  })
-
-  it('no agent to install in: none of them is available', async () => {
-    await openPlugins({
-      agents: [agent('A1', { available: false, reason: 'CLI not found.' })],
-      plugins: [plugin('jira')],
-    })
-    expect(install('jira').attributes('disabled')).toBeDefined()
-    expect(inRow('jira', 'plugin-agent-note')).toEqual(["agent-A1 isn't available: CLI not found."])
-  })
-
   it('no agent to install in: found out by the core', async () => {
     await openPlugins({ plugins: [plugin('jira')] })
     answer(INSTALL, error(409, 'NO_AGENTS', 'No agent can take this plugin.'))
@@ -586,7 +382,7 @@ describe('changing plugins', () => {
     calls.length = 0
     await inside('jira', 'plugin-install')
     expect(sent(LIST)).toHaveLength(1)
-    expect(inRow('jira', 'plugin-agent-note')).toEqual(["agent-A1 isn't available: CLI not found."])
+    expect(inRow('jira', 'plugin-why')).toEqual(['None of your agents can use this plugin now.'])
     expect(dialog().text()).not.toContain('Add an agent')
     expect(has('plugin-failure')).toBe(false)
     // The same when a job found out: the row says why, there is nothing to try again.
@@ -649,8 +445,8 @@ describe('changing plugins', () => {
     failure.get<HTMLElement>('button').element.focus()
     await failure.get('button').trigger('click')
     await settle()
-    // The button pressed is gone; the focus stays with the agents.
-    expect(document.activeElement).toBe(agentsIn('jira'))
+    // The button pressed is gone; the focus stays in the row.
+    expect(document.activeElement).toBe(row('jira').element)
     expect(sent(OFF)).toHaveLength(2)
     expect(JSON.parse(sent(OFF)[1]!.body!)).toEqual({ on: false })
     expect(switchOf('jira', 'A2').attributes('aria-checked')).toBe('false')
@@ -670,47 +466,11 @@ describe('changing plugins', () => {
     again.element.focus()
     await again.trigger('click')
     await settle()
-    expect(document.activeElement).toBe(agentsIn('jira'))
+    expect(document.activeElement).toBe(row('jira').element)
     expect(sent(switchKey('jira', 'A1')).map((c) => c.body)).toEqual([
       '{"on":false}',
       '{"on":false}',
     ])
-  })
-
-  it('agents that cannot be switched', async () => {
-    const agents = [
-      agent('A1'),
-      agent('A2', { available: false, reason: 'CLI not found.' }),
-      agent('A3', { error: 'It timed out.' }),
-      agent('A4'),
-    ]
-    await openPlugins({
-      agents,
-      plugins: [
-        installed('jira', {
-          agents: [
-            { id: 'A1', state: 'cant_use' },
-            { id: 'A2', state: 'unavailable' },
-            { id: 'A3', state: 'unknown' },
-            { id: 'A4', state: 'outside_on' },
-          ],
-        }),
-        plugin('docs'),
-      ],
-    })
-    const said = (id: string) => notesOf('jira', id).map((note) => note.text())
-    expect(said('A1')).toEqual(["agent-A1 can't use this plugin's MCP server."])
-    expect(said('A2')).toEqual(["agent-A2 isn't available: CLI not found."])
-    expect(said('A3')).toEqual(["agent-A3 isn't available: It timed out."])
-    expect(said('A4')).toEqual([])
-    for (const id of ['A1', 'A2', 'A3']) {
-      expect(isOff(switchOf('jira', id))).toBe(true)
-      await switchOf('jira', id).trigger('click')
-    }
-    expect(changes()).toEqual([])
-    expect(chipOf('jira', 'A4').text()).toBe('agent-A4: your copy · On')
-    expect(chipOf('jira', 'A4').find('[role=switch]').exists()).toBe(false)
-    expect(switchesIn('docs')).toHaveLength(0)
   })
 
   it('removes a plugin', async () => {
@@ -723,7 +483,9 @@ describe('changing plugins', () => {
     expect(row('jira').get('[data-test=plugin-remove-text]').text()).toBe(
       'Remove "jira" from every agent on this computer?',
     )
+    expect(document.activeElement?.getAttribute('data-test')).toBe('plugin-cancel-remove')
     await inside('jira', 'plugin-cancel-remove')
+    expect(document.activeElement).toBe(row('jira').get('[data-test=plugin-remove]').element)
     expect(row('jira').find('[data-test=plugin-remove-text]').exists()).toBe(false)
     expect(changes()).toEqual([])
 
@@ -747,12 +509,127 @@ describe('changing plugins', () => {
       "Couldn't change agent-A2: busy",
     )
     hub.jobs = []
-    hub.plugins = [plugin('jira', { agents: states('off', 'off') }), plugin('docs')]
+    hub.plugins = [plugin('jira', { agents: states('unknown', 'unknown') }), plugin('docs')]
     answerHub()
     await inside('jira', 'plugin-try-again')
     expect(sent(REMOVE)).toHaveLength(2)
     expect(rowNames()).toEqual(['jira', 'docs'])
     expect(canInstall('jira')).toBe(true)
+  })
+
+  describe('a removal that did not work everywhere', () => {
+    const REMOVE = 'DELETE /api/plugins/installed/jira'
+    const why = "Couldn't remove it from every agent."
+    const left = (error: string | null) =>
+      installed('jira', {
+        agents: states('on', 'on'),
+        removing: { error },
+        update: { version: '2.0.0', blocked: null, extras: [], addsMcpServers: 0 },
+      })
+    const removing = { kind: 'remove', plugin: 'jira', marketplace: 'M1' } as const
+
+    it.each([
+      ['agent-A2: <b>busy</b>', `${why} agent-A2: <b>busy</b>`],
+      [null, why],
+    ])('can only be kept or tried again: %s', async (error, said) => {
+      const failures = [{ agent: 'A2', message: '<b>busy</b>' }]
+      await openPlugins({
+        agents: two,
+        plugins: [left(error), installed('docs')],
+        // Said once.
+        jobs: [failed('AGENTS_FAILED', '', { ...removing, failures })],
+      })
+      expect(textOf('plugins-tab-installed')).toBe('Installed (2)')
+      expect(row('jira').get('[data-test=plugin-half-removed] p').text()).toBe(said)
+      expect(row('jira').findAll('[role=alert]')).toHaveLength(1)
+      expect(switchesIn('jira')).toEqual([])
+      for (const test of ['plugin-agents', 'plugin-update', 'plugin-remove']) {
+        expect(inRow('jira', test)).toEqual([])
+      }
+      expect(inRow('jira', 'plugin-install')).toEqual(['Install'])
+    })
+
+    it('is not updated with the others', async () => {
+      const { update } = left(null)
+      const others = ['docs', 'chat'].map((name) => installed(name, { update }))
+      await openPlugins({ agents: two, plugins: [left('no'), ...others] })
+      expect(textOf('plugin-update-all')).toBe('Update all (2)')
+    })
+
+    it('tries again without asking', async () => {
+      await openPlugins({ agents: two, plugins: [left('no')] })
+      answer(REMOVE, accepted())
+      hub.jobs = [job({ ...removing, step: 'removing' })]
+      hub.plugins = [left(null)]
+      answerHub()
+      await inside('jira', 'plugin-try-again')
+      expect(changes().map((c) => `${c.method} ${c.path}`)).toEqual([REMOVE])
+      expect(has('plugin-remove-text')).toBe(false)
+      expect(has('plugin-half-removed')).toBe(false)
+      expect(inRow('jira', 'plugin-remove')).toEqual(['Removing…'])
+      for (const one of switchesIn('jira')) expect(isOff(one)).toBe(true)
+      expect(isOff(row('jira').get('[data-test=plugin-update]'))).toBe(true)
+      // The trash is where that is said.
+      expect(row('jira').find('[data-test=plugin-remove] svg').exists()).toBe(false)
+    })
+
+    it('is kept with Install', async () => {
+      await openPlugins({ agents: two, plugins: [left('no')] })
+      answer(INSTALL, accepted())
+      hub.plugins = [installed('jira', { agents: states('on', 'on') })]
+      answerHub()
+      await inside('jira', 'plugin-install')
+      expect(changes().map((c) => [`${c.method} ${c.path}`, JSON.parse(c.body!)])).toEqual([
+        [INSTALL, { marketplace: 'M1', plugin: 'jira' }],
+      ])
+      expect(has('plugin-half-removed')).toBe(false)
+      expect(switchesIn('jira')).toHaveLength(2)
+    })
+
+    it.each([
+      ['plugin-install', INSTALL, 1],
+      ['plugin-try-again', REMOVE, 0],
+    ])('says why the core refused it: %s', async (test, key, retries) => {
+      await openPlugins({ agents: two, plugins: [left('no')] })
+      answer(key, error(500, 'INTERNAL', 'the core said'))
+      await inside('jira', test)
+      expect(has('plugin-half-removed')).toBe(true)
+      const failure = row('jira').get('[data-test=plugin-failure]')
+      expect(failure.get('p').text()).toBe('the core said')
+      expect(failure.findAll('button')).toHaveLength(retries)
+    })
+
+    it('found out when something else is asked for', async () => {
+      await openPlugins({ agents: two, plugins: [installed('jira', { agents: states('on', 'on') })] })
+      answer(switchKey('jira', 'A1'), error(409, 'PLUGIN_REMOVING', 'core'))
+      hub.plugins = [left('no')]
+      answerHub()
+      await switchOf('jira', 'A1').trigger('click')
+      await settle()
+      expect(row('jira').get('[data-test=plugin-half-removed] p').text()).toBe(`${why} no`)
+      expect(has('plugin-failure')).toBe(false)
+    })
+  })
+
+  it('waits with removing for a change that goes on', async () => {
+    const REMOVE = 'DELETE /api/plugins/installed/jira'
+    await openPlugins({ plugins: [installed('jira')] })
+    await inside('jira', 'plugin-remove')
+    await change(false, { jobs: [job({ kind: 'update', plugin: 'jira', marketplace: 'M1' })] })
+    const yes = () => row('jira').get('[data-test=plugin-confirm-remove]')
+    expect(isOff(yes())).toBe(true)
+    await inside('jira', 'plugin-confirm-remove')
+    expect(has('plugin-remove-text')).toBe(true)
+    expect(changes()).toEqual([])
+
+    await change(true, { jobs: [] })
+    expect(isOff(yes())).toBe(false)
+    answer(REMOVE, 'pending')
+    await inside('jira', 'plugin-confirm-remove')
+    expect(sent(REMOVE)).toHaveLength(1)
+    expect(has('plugin-remove-text')).toBe(false)
+    expect(inRow('jira', 'plugin-remove')).toEqual(['Waiting…'])
+    expect(document.activeElement).toBe(row('jira').get('[data-test=plugin-remove]').element)
   })
 
   describe('tries the failed agents again', () => {
@@ -766,7 +643,7 @@ describe('changing plugins', () => {
       await openPlugins({
         agents: [...two, agent('A3')],
         plugins: [
-          installed('jira', { agents: [...states('off', 'off'), { id: 'A3', state: 'on' }] }),
+          installed('jira', { agents: states('off', 'off', 'on') }),
         ],
         jobs: [failed('AGENTS_FAILED', '', { ...mine, failures })],
       })
@@ -829,7 +706,7 @@ describe('changing plugins', () => {
     it('removing again when that was refused, whatever failed before', async () => {
       const failures = [{ agent: 'A1', message: 'first' }]
       await openPlugins({
-        plugins: [installed('jira', { agents: [{ id: 'A1', state: 'off' }] })],
+        plugins: [installed('jira', { agents: states('off') })],
         jobs: [failed('AGENTS_FAILED', '', { ...mine, failures })],
       })
       const REMOVE = 'DELETE /api/plugins/installed/jira'
@@ -887,15 +764,15 @@ describe('other machines', () => {
     expect(picker().text()).toBe('This computer')
     expect(rowNames()).toEqual(['here'])
     const slow = later()
-    answer(`GET ${remote('a')}/plugins`, slow.reply)
+    answer(`GET ${remote('a')}/plugins/hub`, slow.reply)
     await pick('box-a')
     expect(rowNames()).toEqual([])
-    expect(has('plugins-loading')).toBe(true)
+    expect(textOf('plugins-tab-installed')).toBe('Installed')
     // The picker is the same one, with the focus.
     expect(document.activeElement).toBe(picker().element)
 
     hub.plugins = [installed('there')]
-    answer(`GET ${remote('b')}/plugins`, listed())
+    answerHub('b')
     await pick('box-b')
     expect(rowNames()).toEqual(['there'])
     slow.give({ status: 200, body: { ...hub, plugins: [plugin('late')] } })
@@ -917,10 +794,10 @@ describe('other machines', () => {
   })
 
   it("a project's own setting: said where the Hub knows it", async () => {
-    await openWith(machine('a', { features: ['plugins', 'project-plugins'] }), machine('b'))
+    await openWith(machine('a', { features: ['plugins', 'plugin-settings', 'project-plugins'] }), machine('b'))
     const said = 'A project can have its own setting: type /plugins in a conversation.'
     expect(textOf('plugins-per-project')).toBe(said)
-    for (const id of ['a', 'b']) answer(`GET ${remote(id)}/plugins`, listed())
+    for (const id of ['a', 'b']) answerHub(id)
     await pick('box-a')
     expect(textOf('plugins-per-project')).toBe(said)
     await pick('box-b')
@@ -940,8 +817,8 @@ describe('other machines', () => {
       "Version doesn't match: this Hub 0.8.0, the machine 0.2.0",
     ],
     [
-      'no plugins feature',
-      { features: ['files'], remoteVersion: '0.13.0' },
+      'an older Hub, which only knows plugins',
+      { features: ['files', 'plugins', 'plugin-updates'], remoteVersion: '0.13.0' },
       'box-a runs Hub 0.13.0. Update it in Machines to manage its plugins.',
     ],
     [
@@ -959,7 +836,7 @@ describe('other machines', () => {
 
     // Read by itself once it can be.
     hub.plugins = [plugin('there')]
-    answer(`GET ${remote('a')}/plugins`, listed())
+    answerHub('a')
     await event('machine.state', machine('a'))
     expect(has('plugins-notice')).toBe(false)
     expect(rowNames()).toEqual(['there'])
@@ -967,7 +844,7 @@ describe('other machines', () => {
 
   it('a machine that cannot be read: it does not know the route', async () => {
     await openWith(machine('a', { remoteVersion: '0.13.0' }))
-    answer(`GET ${remote('a')}/plugins`, error(404, 'NOT_FOUND', 'Not found.'))
+    answer(`GET ${remote('a')}/plugins/hub`, error(404, 'NOT_FOUND', 'Not found.'))
     await pick('box-a')
     expect(textOf('plugins-outdated')).toBe(
       'box-a runs Hub 0.13.0. Update it in Machines to manage its plugins.',
@@ -978,7 +855,7 @@ describe('other machines', () => {
 
   it('goes back to this computer when the machine is removed', async () => {
     await openWith(machine('a'))
-    answer(`GET ${remote('a')}/plugins`, listed())
+    answerHub('a')
     await pick('box-a')
     await event('machine.removed', { id: 'a' })
     expect(picker().exists()).toBe(false)

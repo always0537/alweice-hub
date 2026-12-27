@@ -36,7 +36,7 @@ const machine = (id: string, over: Partial<MachineView> = {}): MachineView => ({
   compatible: true,
   remoteVersion: '0.14.0',
   remoteApi: 1,
-  features: ['files', 'plugins'],
+  features: ['files', 'plugins', 'plugin-settings'],
   ...over,
 })
 const offline = (id: string, over: Partial<MachineView> = {}) =>
@@ -65,7 +65,6 @@ const NO_PLUGINS = {
   agents: [],
   marketplaces: [],
   plugins: [],
-  outside: [],
   jobs: [],
   checks: [],
 }
@@ -95,7 +94,7 @@ async function start(...machines: MachineView[]) {
   answer('GET /api/devices', ok({ devices: [THIS] }))
   answer('GET /api/agents', ok({ agents: [agent('here')] }))
   for (const at of ['', ...machines.map((m) => `/api/machines/${m.id}`)]) {
-    answer(`GET ${at}/api/plugins`, ok(NO_PLUGINS))
+    answer(`GET ${at}/api/plugins/hub`, ok(NO_PLUGINS))
     answer(`GET ${at}/api/plugins/jobs`, ok({ jobs: [], checks: [] }))
   }
   for (const { id } of machines) {
@@ -336,7 +335,7 @@ describe('where it opens', () => {
     expect(agentNames()).toEqual(['on a'])
     await openAt(() => openPlugins('a'))
     expect(at()).toEqual(['Plugins', 'a'])
-    expect(sent('GET', '/api/machines/a/api/plugins')).toHaveLength(1)
+    expect(sent('GET', '/api/machines/a/api/plugins/hub')).toHaveLength(1)
     await openAt(() => openMachines({ machine: 'a' }))
     expect(at()).toEqual(['Machines', 'local'])
     await openAt(() => openSettings('devices'))
@@ -438,7 +437,7 @@ describe('the machine of Agents, System prompt and Plugins', () => {
     expect(sent('GET', '/api/machines/a/api/agents/prompts')).toHaveLength(1)
     await go('plugins')
     expect(picked()).toBe('box-a')
-    expect(sent('GET', '/api/machines/a/api/plugins')).toHaveLength(1)
+    expect(sent('GET', '/api/machines/a/api/plugins/hub')).toHaveLength(1)
     await go('agents')
     expect(picked()).toBe('box-a')
     expect(agentNames()).toEqual(['on a'])

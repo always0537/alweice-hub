@@ -1,4 +1,4 @@
-// The plugins of a machine (PRD-53 I4): the requests, and when what was read is read again.
+// The plugins of a machine (PRD-53 I4, PRD-64): the requests, and when what was read is read again.
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SLOW_TIMEOUT_MS, TIMEOUT_MS } from '../src/api'
@@ -7,21 +7,17 @@ import {
   addMarketplace,
   checkPlugins,
   type AgentOutside,
-  followHub,
   followPlugins,
   type FoundPlugin,
   type HubAgent,
-  type HubFollowed,
   type HubList,
   installPlugin,
   listHubPlugins,
   listOutside,
   listPluginJobs,
-  listPlugins,
   type MarketplaceCheck,
   movePlugin,
   type PluginJob,
-  type PluginList,
   type PluginsFollowed,
   refreshMarketplace,
   removeMarketplace,
@@ -36,7 +32,7 @@ import { answer, calls, error, lastSocket, later, useFakeCore } from './harness'
 
 useFakeCore()
 
-const LIST = 'GET /api/plugins'
+const LIST = 'GET /api/plugins/hub'
 const JOBS = 'GET /api/plugins/jobs'
 
 const job = (id: string, over: Partial<PluginJob> = {}): PluginJob => ({
@@ -52,9 +48,9 @@ const job = (id: string, over: Partial<PluginJob> = {}): PluginJob => ({
   failures: [],
   ...over,
 })
-const listed = (over: Partial<PluginList> = {}) => ({
+const listed = (over: Partial<HubList> = {}) => ({
   status: 200,
-  body: { git: true, agents: [], marketplaces: [], plugins: [], outside: [], jobs: [], ...over },
+  body: { git: true, agents: [], marketplaces: [], plugins: [], jobs: [], ...over },
 })
 const jobsAre = (...jobs: PluginJob[]) => ({ status: 200, body: { jobs } })
 const accepted = { status: 202, body: { job: 'J1' } }
@@ -68,7 +64,6 @@ describe('calls', () => {
   ])('go to machine %s', async (m, prefix) => {
     const other = m === 'local' ? TIMEOUT_MS : SLOW_TIMEOUT_MS
     const cases: [() => Promise<unknown>, string, string, unknown, number][] = [
-      [() => listPlugins(m), 'GET', '/api/plugins', undefined, SLOW_TIMEOUT_MS],
       [() => listHubPlugins(m), 'GET', '/api/plugins/hub', undefined, other],
       [
         () => listOutside(m, 'a/b c'),
@@ -245,14 +240,14 @@ describe('following a machine', () => {
     })
 
     it('follows another machine by its own events', async () => {
-      answer('GET /api/machines/m1/api/plugins', listed())
+      answer('GET /api/machines/m1/api/plugins/hub', listed())
       await follow('m1')
       changed(true)
       await flushPromises()
       expect(asked()).toEqual([])
       changed(true, 'm1')
       await flushPromises()
-      expect(asked()).toEqual(['GET /api/machines/m1/api/plugins'])
+      expect(asked()).toEqual(['GET /api/machines/m1/api/plugins/hub'])
     })
   })
 
@@ -313,14 +308,14 @@ describe('following a machine', () => {
     })
 
     it('of another machine', async () => {
-      answer('GET /api/machines/m1/api/plugins', listed())
+      answer('GET /api/machines/m1/api/plugins/hub', listed())
       await follow('m1')
       send('resync', {})
       await flushPromises()
       expect(asked()).toEqual([])
       send('machine.resync', { id: 'm1' })
       await flushPromises()
-      expect(asked()).toEqual(['GET /api/machines/m1/api/plugins'])
+      expect(asked()).toEqual(['GET /api/machines/m1/api/plugins/hub'])
     })
 
     it('not once stopped, nor is a late answer taken', async () => {
@@ -413,19 +408,18 @@ describe('following a machine', () => {
     answer(LIST, listed())
     await follow()
     answer(JOBS, jobsAre(job('J1')))
-    await followed.started('J1')
+    await followed.started('J1', 'install')
     expect(asked()).toEqual([JOBS])
     calls.length = 0
-    await followed.started('J2')
+    await followed.started('J2', 'install')
     expect(asked()).toEqual([JOBS, LIST])
   })
 })
 
 describe('following the Hub and its agents', () => {
-  const HUB = 'GET /api/plugins/hub'
   const outsideOf = (id: string) => `GET /api/plugins/outside/${id}`
   const [A1, A2] = [outsideOf('A1'), outsideOf('A2')]
-  let followed: HubFollowed
+  let followed: PluginsFollowed
   let seq = 0
 
   const agent = (id: string, available = true): HubAgent => ({
@@ -464,7 +458,7 @@ describe('following the Hub and its agents', () => {
     session.signedIn = true
     startEvents(0, 'R')
     lastSocket().serverOpen()
-    answer(HUB, hub())
+    answer(LIST, hub())
     answer(JOBS, jobsAre())
     answer(A1, has('one'))
     answer(A2, has('two'))
@@ -480,19 +474,19 @@ describe('following the Hub and its agents', () => {
   }
   const changed = (done: boolean) => send('plugins.changed', { done })
   async function follow() {
-    followed = followHub('local')
+    followed = followPlugins('local')
     await flushPromises()
   }
 
   it('asks each agent that is available once the list is there, all at once', async () => {
     const list = later()
-    answer(HUB, list.reply)
+    answer(LIST, list.reply)
     answer(A1, 'pending')
     await follow()
-    expect(asked()).toEqual([HUB])
+    expect(asked()).toEqual([LIST])
     list.give(hub({ agents: [...both, agent('A3', false)] }))
     await flushPromises()
-    expect(asked()).toEqual([HUB, A1, A2])
+    expect(asked()).toEqual([LIST, A1, A2])
     expect(followed.state.outside.get('A1')).toEqual({ isAsking: true, read: null, moved: [] })
     expect(namesIn('A2')).toEqual(['two'])
     expect(followed.state.outside.has('A3')).toBe(false)
@@ -507,10 +501,10 @@ describe('following the Hub and its agents', () => {
       await changed(false)
       expect(asked()).toEqual([JOBS])
       await changed(true)
-      expect(asked()).toEqual([JOBS, HUB, A1, A2])
+      expect(asked()).toEqual([JOBS, LIST, A1, A2])
       // The core noticed something by itself, as when it asks an agent.
       await changed(true)
-      expect(asked()).toEqual([JOBS, HUB, A1, A2, HUB])
+      expect(asked()).toEqual([JOBS, LIST, A1, A2, LIST])
     },
   )
 
@@ -518,10 +512,10 @@ describe('following the Hub and its agents', () => {
     await follow()
     calls.length = 0
     const jobs = [job('J1', { state: 'failed', error: { code: 'AGENTS_FAILED', message: '' } })]
-    answer(HUB, hub({ jobs }))
+    answer(LIST, hub({ jobs }))
     await changed(true)
     await changed(true)
-    expect(asked()).toEqual([HUB, A1, A2, HUB])
+    expect(asked()).toEqual([LIST, A1, A2, LIST])
   })
 
   it.each(['turn_on', 'turn_off', 'refresh', 'add_marketplace'] as const)(
@@ -532,7 +526,7 @@ describe('following the Hub and its agents', () => {
       answer(JOBS, jobsAre(job('J1', { kind })), jobsAre())
       await changed(false)
       await changed(true)
-      expect(asked()).toContain(HUB)
+      expect(asked()).toContain(LIST)
       expect(asked().filter((call) => call.includes('/outside/'))).toEqual([])
     },
   )
@@ -541,7 +535,7 @@ describe('following the Hub and its agents', () => {
     await follow()
     calls.length = 0
     await send('resync', {})
-    expect(asked()).toEqual([HUB, A1, A2])
+    expect(asked()).toEqual([LIST, A1, A2])
   })
 
   it('asks one agent alone', async () => {
@@ -582,12 +576,12 @@ describe('following the Hub and its agents', () => {
   })
 
   it('asks an agent that has become available, and forgets one that no longer is', async () => {
-    answer(HUB, hub({ agents: [agent('A1'), agent('A2', false)] }))
+    answer(LIST, hub({ agents: [agent('A1'), agent('A2', false)] }))
     await follow()
     calls.length = 0
-    answer(HUB, hub({ agents: [agent('A1', false), agent('A2')] }))
+    answer(LIST, hub({ agents: [agent('A1', false), agent('A2')] }))
     await changed(true)
-    expect(asked()).toEqual([HUB, A2])
+    expect(asked()).toEqual([LIST, A2])
     expect([...followed.state.outside.keys()]).toEqual(['A2'])
   })
 
@@ -610,9 +604,9 @@ describe('following the Hub and its agents', () => {
     await follow()
     calls.length = 0
     await followed.started('J1', 'remove')
-    expect(asked()).toEqual([JOBS, HUB, A1, A2])
+    expect(asked()).toEqual([JOBS, LIST, A1, A2])
     calls.length = 0
     await followed.started('J2', 'refresh')
-    expect(asked()).toEqual([JOBS, HUB])
+    expect(asked()).toEqual([JOBS, LIST])
   })
 })

@@ -11,6 +11,7 @@ import {
   dialog,
   event,
   failed,
+  found,
   goTo,
   hub,
   installed,
@@ -21,6 +22,7 @@ import {
   noteOf,
   notesOf,
   openPlugins,
+  outside,
   sent,
   states,
   switchOf,
@@ -31,7 +33,7 @@ import {
 usePlugins()
 
 const KEY = 'PUT /api/plugins/installed/jira/agents/A1'
-const jira = (state: 'on' | 'off' | 'cant_use' | 'outside_on', over: Partial<Plugin> = {}) =>
+const jira = (state: 'on' | 'off' | 'cant_use' | 'unknown', over: Partial<Plugin> = {}) =>
   installed('jira', { agents: states(state, 'on'), ...over })
 const turning = (kind: 'turn_on' | 'turn_off', over: Partial<PluginJob> = {}) =>
   job({ kind, plugin: 'jira', marketplace: 'M1', agent: 'A1', step: 'changing', ...over })
@@ -166,8 +168,9 @@ describe('a press that fails', () => {
 
   it.each([
     ['CANT_USE', 'cant_use', ["agent-A1 can't use this plugin's MCP server."]],
-    ['OUTSIDE', 'outside_on', []],
+    ['OUTSIDE', 'unknown', []],
   ] as const)('as the agent is not what it was: %s', async (code, state, notes) => {
+    if (state === 'unknown') hub.outside.A1 = outside(found('jira'))
     await start('off')
     answer(KEY, error(409, code, 'the core said'))
     hub.plugins = [jira(state)]
