@@ -59,9 +59,26 @@ impl<'a> Project<'a> {
         Project { root, work }
     }
 
-    /// The path of `rel`, which is `/`-separated.
+    /// The path of `rel`, which is `/`-separated. Whoever wrote the project can have made a link of
+    /// any part of it, to a place that is none of the project's: that is an error, so nothing is
+    /// read, written or deleted there. Ask it anew right before each step, never keep it.
     fn at(&self, rel: &str) -> Result<PathBuf, ProjectProblem> {
-        Ok(self.root.join(rel))
+        let mut path = self.root.to_path_buf();
+        let mut parts = rel.split('/').filter(|part| !part.is_empty()).peekable();
+        while let Some(part) = parts.next() {
+            path.push(part);
+            match fs::symlink_metadata(&path) {
+                // On Windows a junction too.
+                Ok(meta) if meta.is_symlink() => return Err(ProjectProblem::Link),
+                Ok(meta) if parts.peek().is_some() && !meta.is_dir() => {
+                    return Err(ProjectProblem::Unreadable);
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(failed("look at", rel, &e)),
+            }
+        }
+        Ok(path)
     }
 
     /// The bytes of the file `rel`; `None` when nothing is there.

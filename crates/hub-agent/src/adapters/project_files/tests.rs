@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use tempfile::TempDir;
 
 use super::*;
+use crate::adapters::testing::{link, tree};
 
 const MARKET: &str = "@alweice-hub-a1b2c3";
 
@@ -373,4 +374,66 @@ fn someone_else_writes_too() {
     });
     assert_eq!(gone, Ok(Changed::Same));
     assert_eq!(fs::read_to_string(&file).unwrap(), "{\"user\": 1}");
+}
+
+#[test]
+fn a_link_is_not_followed() {
+    let link_error = Err(ProjectProblem::Link);
+    // Each part of the way in turn: a folder above, the folder, the file.
+    for at in ["a", "a/b", "a/b/x"] {
+        let (dir, root) = project();
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(outside.join("b/.alweice-hub-1")).unwrap();
+        fs::create_dir_all(outside.join(".alweice-hub-1")).unwrap();
+        for file in ["x", "b/x", "secret"] {
+            fs::write(outside.join(file), "{\"enabledPlugins\": {}}").unwrap();
+        }
+        let target = match at {
+            "a/b/x" => outside.join("x"),
+            _ => outside.clone(),
+        };
+        let link_at = root.join(at);
+        fs::create_dir_all(link_at.parent().unwrap()).unwrap();
+        if !link(&target, &link_at) {
+            continue;
+        }
+        let before = tree(&outside);
+        let project = Project::new(&root, dir.path());
+        assert_eq!(project.read("a/b/x"), Err(ProjectProblem::Link), "{at}");
+        for edited in [Edited::To("new".into()), Edited::Gone, Edited::Same] {
+            let changed = project.change("a/b/x", &move |_| Ok(edited.clone()));
+            assert_eq!(changed, Err(ProjectProblem::Link), "{at}");
+        }
+        if at != "a/b/x" {
+            assert_eq!(project.make_folder("a/b/c"), Err(ProjectProblem::Link));
+            assert_eq!(project.names_in("a/b"), Err(ProjectProblem::Link));
+            assert_eq!(project.remove_empty("a/b"), Err(ProjectProblem::Link));
+            assert_eq!(project.sweep("a/b"), link_error, "{at}");
+        }
+        assert_eq!(tree(&outside), before, "{at}");
+    }
+}
+
+#[test]
+fn a_link_that_comes_meanwhile() {
+    for has_file in [false, true] {
+        let (dir, root) = project();
+        let outside = dir.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        if has_file {
+            fs::write(root.join("f/x"), "old").unwrap();
+            fs::write(outside.join("x"), "old").unwrap();
+        }
+        let before = tree(&outside);
+        let project = Project::new(&root, dir.path());
+        let changed = project.change("f/x", &|_| {
+            if fs::symlink_metadata(root.join("f")).unwrap().is_dir() {
+                fs::remove_dir_all(root.join("f")).unwrap();
+                assert!(link(&outside, &root.join("f")));
+            }
+            Ok(Edited::To("new".into()))
+        });
+        assert_eq!(changed, Err(ProjectProblem::Link));
+        assert_eq!(tree(&outside), before);
+    }
 }
