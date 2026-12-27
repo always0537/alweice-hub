@@ -22,6 +22,7 @@ import {
   refreshMarketplace,
   removeMarketplace,
   removePlugin,
+  setProjectSwitch,
   settlePlugin,
   switchPlugin,
   updatePlugin,
@@ -54,6 +55,9 @@ const listed = (over: Partial<HubList> = {}) => ({
 })
 const jobsAre = (...jobs: PluginJob[]) => ({ status: 200, body: { jobs } })
 const accepted = { status: 202, body: { job: 'J1' } }
+
+const saved = { status: 200, body: { set: true, problems: ['tracked'] } }
+const PROJECT = 'd:\\work\\a b&c\\.git'
 
 const asked = () => calls.map((c) => `${c.method} ${c.path}`)
 
@@ -131,6 +135,27 @@ describe('calls', () => {
         { marketplace: 'M1', plugin: 'a/b c', agents: ['A1', 'A2'] },
         SLOW_TIMEOUT_MS,
       ],
+      [
+        () => movePlugin(m, 'M1', 'jira', ['A1'], PROJECT),
+        'POST',
+        '/api/plugins/move',
+        { marketplace: 'M1', plugin: 'jira', agents: ['A1'], project: PROJECT },
+        SLOW_TIMEOUT_MS,
+      ],
+      [
+        () => listOutside(m, 'A1', PROJECT),
+        'GET',
+        '/api/plugins/outside/A1?project=d%3A%5Cwork%5Ca%20b%26c%5C.git',
+        undefined,
+        SLOW_TIMEOUT_MS,
+      ],
+      ...[true, false, null].map((on): (typeof cases)[number] => [
+        () => setProjectSwitch(m, { project: PROJECT, kind: 'claude', plugin: 'a/b c' }, on),
+        'PUT',
+        '/api/plugins/project',
+        { project: PROJECT, kind: 'claude', plugin: 'a/b c', on },
+        SLOW_TIMEOUT_MS,
+      ]),
     ]
     const timer = vi.spyOn(globalThis, 'setTimeout')
     for (const [call, method, path, body, timeout] of cases) {
@@ -141,7 +166,9 @@ describe('calls', () => {
             ? { status: 204 }
             : path.endsWith('/check')
               ? { status: 202 }
-              : accepted
+              : path.endsWith('/project')
+                ? saved
+                : accepted
       answer(`${method} ${prefix}${path}`, reply)
       timer.mockClear()
       const got = await call()
@@ -150,6 +177,7 @@ describe('calls', () => {
       expect(sent.body === undefined ? undefined : JSON.parse(sent.body)).toEqual(body)
       expect(timer.mock.calls[0]![1]).toBe(timeout)
       if (reply === accepted) expect(got).toBe('J1')
+      if (reply === saved) expect(got).toEqual(saved.body)
     }
     timer.mockRestore()
   })
@@ -598,6 +626,85 @@ describe('following the Hub and its agents', () => {
     slow.give(has())
     await flushPromises()
     expect(moved('A1')).toEqual([])
+  })
+
+  describe('about one project', () => {
+    const projects = ['p1', 'p2'].map((key) => ({ key, name: key, root: key, set: {}, problems: {} }))
+    const of = (key: string) => `${A1}?project=${key}`
+    const own = (name: string) => ({
+      status: 200,
+      body: { error: null, plugins: [found('one'), { ...found(name), project: true }] },
+    })
+    beforeEach(() => {
+      answer(LIST, hub({ agents: [agent('A1')], projects }))
+      answer(of('p1'), own('first'))
+      answer(of('p2'), own('second'))
+    })
+
+    it("asks each agent again, and lets go of the other project's at once", async () => {
+      await follow()
+      calls.length = 0
+      followed.choose('p1')
+      followed.choose('p1')
+      await flushPromises()
+      expect(asked()).toEqual([of('p1')])
+      expect(namesIn('A1')).toEqual(['one', 'first'])
+      followed.choose('p2')
+      expect(namesIn('A1')).toEqual(['one'])
+      await flushPromises()
+      expect(namesIn('A1')).toEqual(['one', 'second'])
+      followed.choose(null)
+      expect(namesIn('A1')).toEqual(['one'])
+      await flushPromises()
+      expect(asked()).toEqual([of('p1'), of('p2'), A1])
+      expect(namesIn('A1')).toEqual(['one'])
+    })
+
+    it('drops what an agent said of the project before', async () => {
+      await follow()
+      const slow = later()
+      answer(of('p1'), slow.reply)
+      followed.choose('p1')
+      followed.choose('p2')
+      await flushPromises()
+      slow.give(own('first'))
+      await flushPromises()
+      expect(namesIn('A1')).toEqual(['one', 'second'])
+    })
+
+    it('goes back to all of them when the project is gone', async () => {
+      await follow()
+      followed.choose('p1')
+      await flushPromises()
+      calls.length = 0
+      answer(LIST, hub({ agents: [agent('A1')], projects: [projects[1]!] }))
+      await changed(true)
+      expect(followed.state.project).toBe(null)
+      expect(asked()).toEqual([LIST, A1])
+      expect(namesIn('A1')).toEqual(['one'])
+    })
+
+    it('finds out from an agent that the project is gone', async () => {
+      await follow()
+      calls.length = 0
+      answer(of('p1'), error(404, 'NOT_FOUND', 'no such project'))
+      answer(LIST, hub({ agents: [agent('A1')] }))
+      followed.choose('p1')
+      await flushPromises()
+      expect(asked()).toEqual([of('p1'), LIST, A1])
+      expect(followed.state.project).toBe(null)
+      expect(followed.state.outside.get('A1')).toMatchObject({ isAsking: false, read: { error: null } })
+    })
+
+    it('says so when the project is still there all the same', async () => {
+      await follow()
+      calls.length = 0
+      answer(of('p1'), error(404, 'NOT_FOUND', 'no such project'))
+      followed.choose('p1')
+      await flushPromises()
+      expect(asked()).toEqual([of('p1'), LIST])
+      expect(followed.state.outside.get('A1')!.read!.error).toBe('no such project')
+    })
   })
 
   it('asks the agents after a job of its own that was over before anybody saw it', async () => {
