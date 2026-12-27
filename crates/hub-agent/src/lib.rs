@@ -169,16 +169,24 @@ pub fn status_with_cli(
     dir: Option<&Path>,
     cli_found: bool,
 ) -> Status {
+    let is_signed_in = || dir_path(kind, &env.home, dir).is_dir() && kind.signed_in(env, dir);
+    match status_but_sign_in(kind, env, dir, cli_found) {
+        Status::Ok if !is_signed_in() => Status::NotSignedIn,
+        status => status,
+    }
+}
+
+/// [`status_with_cli`], but [`Status::Ok`] also for one that is not signed in. Runs no CLI.
+pub(crate) fn status_but_sign_in(
+    kind: &dyn AgentKind,
+    env: &AgentEnv,
+    dir: Option<&Path>,
+    cli_found: bool,
+) -> Status {
     if !cli_found {
         Status::CliNotFound
-    } else if !dir_path(kind, &env.home, dir).is_dir() {
-        if dir.is_some() {
-            Status::DirMissing
-        } else {
-            Status::NotSignedIn
-        }
-    } else if !kind.signed_in(env, dir) {
-        Status::NotSignedIn
+    } else if dir.is_some() && !dir_path(kind, &env.home, dir).is_dir() {
+        Status::DirMissing
     } else {
         Status::Ok
     }

@@ -36,9 +36,15 @@ pub(super) struct Asked {
     /// Empty when it was not asked, and when they could not be read.
     pub plugins: Vec<Found>,
     record: Record,
+    /// What its kind is called.
+    pub kind_name: String,
 }
 
 impl Asked {
+    pub fn kind(&self) -> &str {
+        &self.record.kind
+    }
+
     /// This Hub's plugin called `name` (`ours`), or someone else's.
     pub fn plugin(&self, name: &str, ours: bool) -> Option<&Found> {
         let mut plugins = self.plugins.iter();
@@ -56,7 +62,8 @@ impl Asked {
 }
 
 /// Every agent, by name, or only the one with the id `only`; none when the home folder is
-/// unknown. Nobody is asked for plugins yet.
+/// unknown. Nobody is asked for plugins yet, and no CLI runs: one that is not signed in can have
+/// plugins all the same, so that is not looked at.
 pub(super) async fn agents(inner: &Inner, only: Option<&str>) -> Result<Vec<Asked>, String> {
     let Some(env) = inner.settings.agent_env.clone() else {
         return Ok(Vec::new());
@@ -66,8 +73,7 @@ pub(super) async fn agents(inner: &Inner, only: Option<&str>) -> Result<Vec<Aske
     records.retain(|record| only.is_none_or(|id| record.id == id));
     let shown = {
         let records = records.clone();
-        // It may run CLIs to see who is signed in.
-        tokio::task::spawn_blocking(move || registry::show(records, &env))
+        tokio::task::spawn_blocking(move || registry::show_but_sign_in(records, &env))
             .await
             .map_err(|e| e.to_string())?
     };
@@ -89,6 +95,7 @@ pub(super) async fn agents(inner: &Inner, only: Option<&str>) -> Result<Vec<Aske
             driver,
             plugins: Vec::new(),
             record,
+            kind_name: agent.kind_name,
         }
     });
     Ok(agents.collect())

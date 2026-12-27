@@ -54,7 +54,7 @@ pub(crate) struct List {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct MarketplaceView {
+pub(super) struct MarketplaceView {
     id: String,
     name: String,
     url: String,
@@ -260,8 +260,8 @@ impl Plugins {
 }
 
 /// The marketplaces, what they offer, and what the store holds.
-struct Folders {
-    marketplaces: Vec<MarketplaceView>,
+pub(super) struct Folders {
+    pub marketplaces: Vec<MarketplaceView>,
     offered: Vec<Offered>,
     installed: Vec<Installed>,
     /// The installed plugins whose folder for projects is from an earlier packing.
@@ -286,7 +286,7 @@ async fn left_undone(inner: &Inner) -> Result<Vec<Pending>, String> {
     Ok(left)
 }
 
-async fn read_folders(inner: &Arc<Inner>) -> Result<Folders, String> {
+pub(super) async fn read_folders(inner: &Arc<Inner>) -> Result<Folders, String> {
     // Before the rows are read: a refresh changes both, with the shelf held.
     let shelf = inner.read_shelf().await;
     let inner = inner.clone();

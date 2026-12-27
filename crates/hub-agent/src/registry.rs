@@ -17,8 +17,8 @@ use rusqlite::{
 use serde::Serialize;
 
 use crate::{
-    AgentEnv, AgentError, Status, adapters, clean_name, cli_not_found_hint, dir_key, dir_path,
-    name_key, resolve_dir, status_with_cli,
+    AgentEnv, AgentError, AgentKind, Status, adapters, clean_name, cli_not_found_hint, dir_key,
+    dir_path, name_key, resolve_dir, status_but_sign_in, status_with_cli,
 };
 
 /// An agent as the API shows it.
@@ -63,6 +63,19 @@ fn db(e: rusqlite::Error) -> AgentError {
 
 /// The agents with their statuses checked now. Each kind's CLI is looked for on PATH once.
 pub fn show(records: Vec<Record>, env: &AgentEnv) -> Vec<Agent> {
+    show_with(records, env, status_with_cli)
+}
+
+/// [`show`], with [`Status::Ok`] also for an agent that is not signed in. Runs no CLI.
+pub fn show_but_sign_in(records: Vec<Record>, env: &AgentEnv) -> Vec<Agent> {
+    show_with(records, env, status_but_sign_in)
+}
+
+fn show_with(
+    records: Vec<Record>,
+    env: &AgentEnv,
+    status_of: impl Fn(&dyn AgentKind, &AgentEnv, Option<&Path>, bool) -> Status,
+) -> Vec<Agent> {
     let mut cli_found: HashMap<String, bool> = HashMap::new();
     records
         .into_iter()
@@ -85,7 +98,7 @@ pub fn show(records: Vec<Record>, env: &AgentEnv) -> Vec<Agent> {
                 .or_insert_with(|| env.find_cli(kind).is_some());
             let dir = record.dir.as_deref().map(Path::new);
             let path = dir_path(kind, &env.home, dir);
-            let state = status_with_cli(kind, env, dir, found);
+            let state = status_of(kind, env, dir, found);
             Agent {
                 hint: kind.hint(state, &path, dir.is_none()),
                 id: record.id,
