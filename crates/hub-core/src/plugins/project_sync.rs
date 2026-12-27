@@ -1,7 +1,8 @@
 //! Bringing the files of the projects to what is set for them (ADR-64-1): every project that has
 //! sessions here says in each kind of agent's own file there which of the Hub's plugins are on, so
-//! that an agent started outside the Hub has them too. What was changed in the files is put back,
-//! and what is not the Hub's in them is never read for that, nor changed.
+//! that an agent started outside the Hub has them too. A setting that was changed in the files is put
+//! back; a copy of a plugin is only looked at for which packing it is. What is not the Hub's in the
+//! files is never read for that, nor changed.
 //!
 //! It is looked at when the core starts, once a minute, when the list of projects changes, after
 //! every job, and when an agent is added or removed. A project that leaves the list is left as it
@@ -641,10 +642,6 @@ impl ProjectPlugins {
             let _shelf = shelf;
             let place = listed.unwrap_or_else(|| Place::written(&row.project, &row.root));
             let db = &inner.settings.db;
-            if !place.root().is_dir() {
-                db.call_blocking(|c| delete(c, &row.kind, &row.project))?;
-                return Ok(None);
-            }
             let installed = package::installed(&inner.store());
             let is_needed = db.call_blocking(|c| {
                 let sql = "SELECT EXISTS (SELECT 1 FROM agents WHERE kind = ?1)";
@@ -658,6 +655,11 @@ impl ProjectPlugins {
                 }
                 Ok(false)
             })?;
+            // Not before: a folder that is only away for a while, as on a drive, comes back.
+            if is_needed && !place.root().is_dir() {
+                db.call_blocking(|c| delete(c, &row.kind, &row.project))?;
+                return Ok(None);
+            }
             Ok(is_needed.then_some(place))
         });
         left.await?

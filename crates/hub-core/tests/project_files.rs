@@ -638,6 +638,31 @@ fn removing_a_plugin_cleans_every_project() {
 }
 
 #[test]
+fn a_folder_that_was_away_is_cleaned_too() {
+    let hub = Hub::new();
+    let repo = new_repo(&hub.c, "one");
+    hub.all_off(&repo);
+    let session = start(&hub.c, &hub.ids[0], &repo);
+    wait_until("the files", || {
+        hub.is_all_off(&repo) && hub.left().len() == 3
+    });
+    let other = hub.other();
+    end(&hub.c, &session);
+    forget(&hub.c, &session);
+    wait_for_projects(&hub.c, &hub.cookie, &[&other]);
+    let away = hub.c.dir.path().join("away");
+    wait_until("the folder to be free", || fs::rename(&repo, &away).is_ok());
+    hub.wait_for_a_look(&other);
+    wait_until("it to be back", || fs::rename(&away, &repo).is_ok());
+    assert_eq!(hub.left().len(), 4);
+    assert_eq!(hub.uninstall("jira"), None);
+    wait_until("nothing to be left", || hub.left().is_empty());
+    assert_eq!(status(&repo), "");
+    assert!(hidden(&repo).is_empty());
+    assert!(!repo.join(NAMES).exists());
+}
+
+#[test]
 fn the_last_agent_of_a_kind() {
     let hub = Hub::new();
     let repo = new_repo(&hub.c, "one");
