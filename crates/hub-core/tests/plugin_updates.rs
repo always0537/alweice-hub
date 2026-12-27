@@ -318,14 +318,14 @@ fn what_was_off_stays_off() {
     let mut hub = Hub::new();
     hub.switch(0, false);
     hub.switch(1, false);
-    let set = "INSERT INTO project_plugins (agent_id, project_key, plugin, is_on)
+    let set = "INSERT INTO project_switches (kind, project_key, plugin, is_on)
                VALUES (?1, ?2, 'jira', ?3)";
-    for (agent, on) in [(0, true), (1, true), (2, false)] {
-        hub.c.db().execute(set, (&hub.ids[agent], "p", on)).unwrap();
+    for (kind, on) in [("claude", true), ("codex", true), ("agy", false)] {
+        hub.c.db().execute(set, (kind, "p", on)).unwrap();
     }
     let rows = |hub: &Hub| -> String {
-        let sql = "SELECT group_concat(agent_id || project_key || plugin || is_on, ' ')
-                   FROM (SELECT * FROM project_plugins ORDER BY agent_id)";
+        let sql = "SELECT group_concat(kind || project_key || plugin || is_on, ' ')
+                   FROM (SELECT * FROM project_switches ORDER BY kind)";
         hub.c.db().query_row(sql, [], |r| r.get(0)).unwrap()
     };
     let before = rows(&hub);

@@ -3,7 +3,8 @@
 //!
 //! These are commands of the CLI, not part of the Agent SDK: the SDK (0.2.205) only loads plugin
 //! folders for one session (`ClaudeAgentOptions.plugins`) and has nothing that installs or
-//! switches them.
+//! switches them. Nor does it write a project's settings, so the Hub does that itself, in
+//! `.claude/settings.local.json`, the user's own of the project's settings files.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -16,7 +17,10 @@ use super::{Claude, set_account};
 use crate::adapters::plugins::{
     At, Driver, PluginCli, Ran, is_other_hubs, listed, plugin_id, run_cli, split_id,
 };
-use crate::plugins::{Found, PluginError, Stamp};
+use crate::adapters::project_files::{SingleFile, set_members};
+use crate::plugins::{
+    Found, NotWritten, Plan, PluginError, ProjectAt, ProjectProblem, Stamp, Written,
+};
 use crate::quota::mask;
 use crate::session::AgentCtx;
 use crate::{AgentKind, dir_path};
@@ -29,6 +33,11 @@ pub(super) static CLAUDE_PLUGINS: Driver<ClaudePlugins> = Driver(ClaudePlugins);
 pub(super) struct ClaudePlugins;
 
 const BUILT_IN: &str = "builtin";
+
+const PROJECT_FILE: SingleFile = SingleFile {
+    path: ".claude/settings.local.json",
+    edit: |text, ending, wanted| set_members(text, "enabledPlugins", ending, wanted),
+};
 
 /// A plugin in `claude plugin list --json`.
 #[derive(Deserialize)]
@@ -158,5 +167,22 @@ impl PluginCli for ClaudePlugins {
             .collect();
         let data = dir_path(&Claude, &ctx.env.home, ctx.dir).join("plugins/data");
         std::fs::read_dir(data.join(folder)).is_ok_and(|mut all| all.next().is_some())
+    }
+    fn plan_project(
+        &self,
+        at: ProjectAt<'_>,
+        switches: &BTreeMap<String, bool>,
+        before: &Written,
+    ) -> Result<Plan, ProjectProblem> {
+        PROJECT_FILE.plan(at, switches, before)
+    }
+
+    fn write_project(
+        &self,
+        at: ProjectAt<'_>,
+        switches: &BTreeMap<String, bool>,
+        before: &Written,
+    ) -> Result<Written, NotWritten> {
+        PROJECT_FILE.write(at, switches, before)
     }
 }

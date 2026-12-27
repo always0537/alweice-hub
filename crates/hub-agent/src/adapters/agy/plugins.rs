@@ -22,9 +22,12 @@ use crate::AgentKind;
 use crate::adapters::plugins::{
     At, Driver, PluginCli, Ran, known_to_load, listed, reading, run_cli,
 };
-use crate::plugins::{Found, MARKER_FILE, Marker, PluginError};
+use crate::plugins::{
+    Found, MARKER_FILE, Marker, NotWritten, Plan, PluginError, ProjectAt, ProjectProblem, Written,
+};
 use crate::session::{AgentCtx, PluginSwitches};
 
+mod project;
 #[cfg(test)]
 mod tests;
 
@@ -182,6 +185,24 @@ impl PluginCli for AgyPlugins {
             fill_in_root(server, &root);
         }
         write_json(dir, "mcp_config.json", &json!({"mcpServers": servers}))
+    }
+
+    fn plan_project(
+        &self,
+        at: ProjectAt<'_>,
+        switches: &BTreeMap<String, bool>,
+        before: &Written,
+    ) -> Result<Plan, ProjectProblem> {
+        project::plan(at, switches, before)
+    }
+
+    fn write_project(
+        &self,
+        at: ProjectAt<'_>,
+        switches: &BTreeMap<String, bool>,
+        before: &Written,
+    ) -> Result<Written, NotWritten> {
+        project::write(at, switches, before)
     }
 
     fn excluded(&self, cwd: &Path, top: &Path) -> Vec<String> {

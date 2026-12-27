@@ -134,6 +134,7 @@ fn plugin_paths() {
         ("plugins/jobs", "plugins/jobs"),
         ("plugins/hub", "plugins/hub"),
         ("plugins/outside/x", "plugins/outside/x"),
+        ("plugins/project", "plugins/project"),
         ("plugins/marketplaces", "plugins/marketplaces"),
         (
             "plugins/marketplaces/x/refresh",

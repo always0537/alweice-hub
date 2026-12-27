@@ -281,7 +281,7 @@ pub(super) async fn change(
     changed.map_err(|e| e.message)
 }
 
-fn ctx<'a>(env: &'a AgentEnv, record: &'a Record) -> AgentCtx<'a> {
+pub(super) fn ctx<'a>(env: &'a AgentEnv, record: &'a Record) -> AgentCtx<'a> {
     AgentCtx {
         env,
         dir: record.dir.as_deref().map(Path::new),
@@ -289,20 +289,20 @@ fn ctx<'a>(env: &'a AgentEnv, record: &'a Record) -> AgentCtx<'a> {
 }
 
 /// The folders a [`Hub`] borrows.
-struct Places {
+pub(super) struct Places {
     store: PathBuf,
     work: PathBuf,
 }
 
 impl Places {
-    fn of(inner: &Inner) -> Places {
+    pub fn of(inner: &Inner) -> Places {
         Places {
             store: inner.store(),
             work: inner.work(),
         }
     }
 
-    fn hub<'a>(&'a self, inner: &'a Inner) -> Hub<'a> {
+    pub fn hub<'a>(&'a self, inner: &'a Inner) -> Hub<'a> {
         Hub {
             id: &inner.hub_id,
             market: &inner.market,

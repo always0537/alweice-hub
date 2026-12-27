@@ -9,7 +9,7 @@ use hub_platform::testing::{Change, StateRule};
 
 use super::*;
 use crate::adapters::plugins::testing::{
-    DEMO, HUB_ID, MARKET, Rig, assert_same_folder, check_limits, fixture, runs,
+    DEMO, HUB_ID, MARKET, ProjectRig, Rig, assert_same_folder, check_limits, fixture, runs,
 };
 use crate::plugins::MARKER_FILE;
 
@@ -707,4 +707,96 @@ async fn without_the_cli() {
     write_config(&rig, &config(Some(true), ""));
     assert_eq!(rig.demo().await, Some(true));
     assert_eq!(rig.turn_off().await, hint);
+}
+
+const PROJECT_CONFIG: &str = ".codex/config.toml";
+
+#[test]
+fn writes_a_project() {
+    let project = ProjectRig::new(&Codex);
+    let none = Written::default();
+    assert_eq!(project.write(&[], &none, &[]), none);
+
+    let ours = project.write(&[("jira", true), ("wiki", false)], &none, &[PROJECT_CONFIG]);
+    let text = "[plugins.\"jira@alweice-hub-a1b2c3\"]\nenabled = true\n\n[plugins.\"wiki@alweice-hub-a1b2c3\"]\nenabled = false\n";
+    assert_eq!(project.text(PROJECT_CONFIG).unwrap(), text);
+    let expected = Written {
+        plugins: ["jira", "wiki"].map(String::from).into(),
+        files: [(PROJECT_CONFIG.to_string(), true)].into(),
+        folders: [".codex".to_string()].into(),
+        ..Written::default()
+    };
+    assert_eq!(ours, expected);
+
+    // A file of the user's, with plugins of others in it.
+    let own = "# ours\r\nmodel = \"x\" # why\r\n\r\n[plugins.\"jira@team\"]\r\nenabled = false\r\n";
+    project.put(PROJECT_CONFIG, own);
+    let theirs = project.write(&[("jira", true)], &none, &[PROJECT_CONFIG]);
+    let with = format!("{own}\r\n[plugins.\"jira@alweice-hub-a1b2c3\"]\r\nenabled = true\r\n");
+    assert_eq!(project.text(PROJECT_CONFIG).unwrap(), with);
+    assert_eq!(theirs.files, [(PROJECT_CONFIG.to_string(), false)].into());
+    let off = project.write(&[("jira", false)], &theirs, &[PROJECT_CONFIG]);
+    let with_off = with.replace("enabled = true", "enabled = false");
+    assert_eq!(project.text(PROJECT_CONFIG).unwrap(), with_off);
+    assert_eq!(project.write(&[], &off, &[PROJECT_CONFIG]), none);
+    assert_eq!(project.text(PROJECT_CONFIG).unwrap(), own);
+}
+
+#[test]
+fn leaves_nothing_behind() {
+    let project = ProjectRig::new(&Codex);
+    let none = Written::default();
+    let ours = project.write(&[("jira", true)], &none, &[PROJECT_CONFIG]);
+    assert_eq!(project.write(&[], &ours, &[PROJECT_CONFIG]), none);
+    assert!(project.names_in("").is_empty());
+
+    project.put(PROJECT_CONFIG, "# mine\n");
+    let ours = project.write(&[("jira", true)], &none, &[PROJECT_CONFIG]);
+    assert_eq!(project.write(&[], &ours, &[PROJECT_CONFIG]), none);
+    assert_eq!(project.text(PROJECT_CONFIG).unwrap(), "# mine\n");
+}
+
+#[test]
+fn one_that_makes_no_sense() {
+    let project = ProjectRig::new(&Codex);
+    let none = Written::default();
+    for text in ["a = ", "plugins = 1\n", "a = 1\na = 2\n"] {
+        project.put(PROJECT_CONFIG, text);
+        for switches in [&[("jira", true)][..], &[]] {
+            let not_written = project.try_write(switches, &none).unwrap_err();
+            assert_eq!(not_written.problem, ProjectProblem::Unreadable);
+            assert_eq!(project.text(PROJECT_CONFIG).unwrap(), text);
+        }
+    }
+}
+
+#[test]
+fn whether_a_project_is_trusted() {
+    let mut project = ProjectRig::new(&Codex);
+    let root = project.root.to_str().unwrap().to_string();
+    let is_untrusted = |project: &ProjectRig| {
+        let driver = project.rig.kind.plugins();
+        driver.is_untrusted(project.rig.ctx(), &project.root)
+    };
+    assert!(is_untrusted(&project));
+    let account = project.rig.dir.path().join("account");
+    std::fs::create_dir(&account).unwrap();
+    project.rig.account = Some(account.clone());
+    let level = |root: &str, level: &str| {
+        let text = format!("[projects.'{root}']\ntrust_level = \"{level}\"\n");
+        std::fs::write(account.join(CONFIG_FILE), text).unwrap();
+    };
+    level("/elsewhere", "trusted");
+    assert!(is_untrusted(&project));
+    level(&root, "untrusted");
+    assert!(is_untrusted(&project));
+    level(&root, "trusted");
+    assert!(!is_untrusted(&project));
+    let ignores_case = hub_platform::dir_key(Path::new("A")) == "a";
+    level(&root.to_uppercase(), "trusted");
+    assert_eq!(is_untrusted(&project), !ignores_case);
+    level(&format!(r"\\?\{root}"), "trusted");
+    assert!(!is_untrusted(&project));
+    std::fs::write(account.join(CONFIG_FILE), "projects = ").unwrap();
+    assert!(is_untrusted(&project));
 }

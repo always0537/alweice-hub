@@ -22,6 +22,7 @@ use common::remote::ok_remote;
 use common::{JSON, Resp, TestCore, files_under, next, sign_in};
 use hub_agent::plugins::Found;
 use hub_core::machines::{Reason, Route};
+use hub_platform::dir_key;
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
 
@@ -50,6 +51,12 @@ fn requests() -> Vec<(&'static str, &'static str, Option<&'static str>, u16)> {
         ("GET", LIST, None, 200),
         ("GET", JOBS, None, 200),
         ("GET", "/api/plugins/outside/x", None, 404),
+        (
+            "PUT",
+            "/api/plugins/project",
+            Some(r#"{"project":"x","kind":"claude","plugin":"x","on":true}"#),
+            404,
+        ),
         ("POST", CHECK, Some("{}"), 202),
         // Allowed, and then refused: the test starts no download.
         ("POST", MARKETPLACES, Some(r#"{"url":"-x"}"#), 400),
@@ -152,6 +159,9 @@ fn only_an_unlocked_browser() {
     c.db().execute(insert, [&ids[0], &cwd]).unwrap();
     fake.put("claude", own("good", Some("good"), "1.0.0", true));
     let to_move = json!({ "marketplace": id, "plugin": "good", "agents": ids }).to_string();
+    let in_project = json!({ "project": dir_key(&c.home()), "kind": "claude",
+                             "plugin": "there", "on": false });
+    let in_project = in_project.to_string();
     let calls = fake.calls();
     let token = ("Authorization", bearer.as_str());
     for (method, path, body) in [
@@ -167,6 +177,7 @@ fn only_an_unlocked_browser() {
         ("POST", &settle, Some("{}")),
         ("POST", "/api/plugins/move", Some(&to_move)),
         ("GET", LIST, None),
+        ("PUT", "/api/plugins/project", Some(in_project.as_str())),
         ("GET", &outside, None),
         ("GET", "/api/plugins/sessions/s1", None),
         (
@@ -185,7 +196,7 @@ fn only_an_unlocked_browser() {
     }
     assert!(jobs(&c, &cookie).is_empty());
     assert_eq!(fake.calls(), calls);
-    let set = "SELECT count(*) FROM project_plugins";
+    let set = "SELECT count(*) FROM project_switches";
     let count = || -> i64 { c.db().query_row(set, [], |r| r.get(0)).unwrap() };
     assert_eq!(count(), 0);
     let body = Some(r#"{"on":false}"#);
@@ -236,6 +247,7 @@ fn another_machines_plugins() {
         ("POST", "/api/plugins/move", Some("{}")),
         ("GET", "/api/plugins/sessions/x", None),
         ("PUT", "/api/plugins/sessions/x/x", Some("{}")),
+        ("PUT", "/api/plugins/project", Some("{}")),
     ] {
         let send = |auth: &[(&str, &str)]| {
             let mut headers = auth.to_vec();
@@ -271,7 +283,7 @@ fn another_machines_plugins() {
         .iter()
         .filter(|s| s.path.contains("lugins"))
         .count();
-    assert_eq!(asked, 15);
+    assert_eq!(asked, 16);
 }
 
 #[test]
@@ -815,6 +827,7 @@ fn the_whole_list() {
             ],
             "jobs": [failed],
             "checks": [],
+            "projects": [],
         })
     );
 }
@@ -833,7 +846,7 @@ fn nothing_is_there() {
     let (mut c, cookie) = core();
     let empty = |git: bool| {
         json!({ "git": git, "agents": [], "marketplaces": [], "plugins": [],
-                "jobs": [], "checks": [] })
+                "jobs": [], "checks": [], "projects": [] })
     };
     assert_eq!(list(&c, &cookie), empty(true));
     agent(&c, "claude", "A", None);

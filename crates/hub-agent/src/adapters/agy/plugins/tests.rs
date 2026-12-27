@@ -6,9 +6,9 @@ use serde_json::json;
 
 use super::*;
 use crate::adapters::plugins::testing::{
-    HUB_ID, MARKET, Rig, assert_same_folder, check_limits, fixture, runs,
+    HUB_ID, MARKET, ProjectRig, Rig, assert_same_folder, check_limits, fixture, runs,
 };
-use crate::adapters::testing::tree;
+use crate::adapters::testing::{link, tree};
 use crate::plugins::MARKER_FILE;
 
 const LIST: &str = "plugin list --json";
@@ -936,4 +936,246 @@ fn excluded_opens_no_link_and_no_fifo() {
     std::thread::spawn(move || done.send(Agy.plugins().excluded(&piped, &piped)));
     let names = answer.recv_timeout(std::time::Duration::from_secs(5));
     assert_eq!(names.unwrap(), [""; 0]);
+}
+
+const NAMES: &str = ".agents/plugins.json";
+const JIRA: &str = ".agents/plugins/jira/";
+const EXCLUDES_JIRA: &str = "{\n  \"exclude\": [\n    \"jira\"\n  ]\n}\n";
+
+/// Packs `jira` and `wiki` anew, with the folders that turn them on.
+fn pack(project: &ProjectRig, commit: &str) {
+    for name in ["jira", "wiki"] {
+        let on = project.folders.join("on").join(name);
+        let on = on.join(".agents/plugins").join(name);
+        for folder in [project.rig.store.join("plugins").join(name), on.clone()] {
+            write_plugin(&folder, Some(HUB_ID), commit);
+            let marker = folder.join(MARKER_FILE);
+            let text = std::fs::read_to_string(&marker).unwrap();
+            std::fs::write(marker, text.replace("0a1b2c3", commit)).unwrap();
+        }
+        std::fs::write(on.join("plugin.json"), "{}").unwrap();
+    }
+}
+
+fn packed_project() -> ProjectRig {
+    let project = ProjectRig::new(&Agy);
+    pack(&project, "1111111");
+    project
+}
+
+/// Whether the copy of `jira` is what turns it on, as a whole.
+fn assert_copied(project: &ProjectRig) {
+    let on = project.folders.join("on/jira/.agents/plugins/jira");
+    let relative = |root: &Path| -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+        let all = tree(root).into_iter();
+        all.map(|(path, content)| (path.strip_prefix(root).unwrap().to_path_buf(), content))
+            .collect()
+    };
+    let copy = project.root.join(".agents/plugins/jira");
+    assert_eq!(relative(&copy), relative(&on));
+}
+
+fn set_of(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|name| name.to_string()).collect()
+}
+
+#[test]
+fn writes_a_project() {
+    let project = packed_project();
+    let none = Written::default();
+    assert_eq!(project.write(&[], &none, &[]), none);
+
+    let on = project.write(&[("jira", true)], &none, &[JIRA]);
+    assert_copied(&project);
+    assert_eq!(project.names_in(".agents"), ["plugins"]);
+    let expected = Written {
+        plugins: set_of(&["jira"]),
+        folders: set_of(&[".agents", ".agents/plugins"]),
+        copies: set_of(&[JIRA]),
+        ..Written::default()
+    };
+    assert_eq!(on, expected);
+
+    let off = project.write(&[("jira", false)], &on, &[NAMES, JIRA]);
+    assert_eq!(project.text(NAMES).unwrap(), EXCLUDES_JIRA);
+    assert_eq!(project.names_in(".agents"), ["plugins.json"]);
+    let expected = Written {
+        plugins: set_of(&["jira"]),
+        files: [(NAMES.to_string(), true)].into(),
+        folders: set_of(&[".agents"]),
+        excluded: set_of(&["jira"]),
+        ..Written::default()
+    };
+    assert_eq!(off, expected);
+    let on = project.write(&[("jira", true)], &off, &[NAMES, JIRA]);
+    assert_copied(&project);
+    assert_eq!(project.names_in(".agents"), ["plugins"]);
+
+    // The store has another by now.
+    pack(&project, "2222222");
+    let on = project.write(&[("jira", true)], &on, &[JIRA]);
+    assert_copied(&project);
+    let both = [("jira", true), ("wiki", false)];
+    let both = project.write(&both, &on, &[NAMES]);
+    assert_eq!(project.write(&[], &both, &[NAMES, JIRA]), none);
+    assert!(project.names_in("").is_empty());
+
+    // What the user excludes stays, also what the Hub would.
+    let own = "{ \"exclude\": [\"own\", \"wiki\"] }";
+    project.put(NAMES, own);
+    let switches = [("jira", false), ("wiki", false)];
+    let theirs = project.write(&switches, &none, &[NAMES]);
+    let with = "{ \"exclude\": [\"own\", \"wiki\", \"jira\"] }";
+    assert_eq!(project.text(NAMES).unwrap(), with);
+    assert_eq!(theirs.excluded, set_of(&["jira"]));
+    assert_eq!(theirs.files, [(NAMES.to_string(), false)].into());
+    assert_eq!(project.write(&[], &theirs, &[NAMES]), none);
+    assert_eq!(project.text(NAMES).unwrap(), own);
+}
+
+#[test]
+fn leaves_nothing_behind() {
+    let project = packed_project();
+    let none = Written::default();
+    for on in [true, false] {
+        let path = if on { JIRA } else { NAMES };
+        let ours = project.write(&[("jira", on)], &none, &[path]);
+        assert_eq!(project.write(&[], &ours, &[path]), none);
+        assert!(project.names_in("").is_empty());
+    }
+    // Someone else's things stay, and so does an empty file the Hub took nothing out of.
+    project.put(".agents/plugins/own/SKILL.md", "own");
+    project.put(NAMES, "{}");
+    let ours = project.write(&[("jira", true)], &none, &[JIRA]);
+    assert_eq!(project.write(&[], &ours, &[JIRA]), none);
+    assert_eq!(project.names_in(".agents"), ["plugins", "plugins.json"]);
+    assert_eq!(project.names_in(".agents/plugins"), ["own"]);
+
+    // A copy is known by its marker, whatever was written down.
+    project.write(&[("jira", true)], &none, &[JIRA]);
+    assert_eq!(project.write(&[], &none, &[JIRA]), none);
+    assert_eq!(project.names_in(".agents/plugins"), ["own"]);
+}
+
+#[test]
+fn one_that_makes_no_sense() {
+    let project = packed_project();
+    let none = Written::default();
+    for text in ["{", "{\"exclude\": \"jira\"}", "{\"exclude\": [1]}"] {
+        project.put(NAMES, text);
+        // What does not need the file is done.
+        let switches = [("jira", false), ("wiki", true)];
+        let not_written = project.try_write(&switches, &none).unwrap_err();
+        assert_eq!(not_written.problem, ProjectProblem::Unreadable);
+        assert_eq!(
+            not_written.written.copies,
+            set_of(&[".agents/plugins/wiki/"])
+        );
+        assert!(not_written.written.excluded.is_empty());
+        assert_eq!(project.text(NAMES).unwrap(), text);
+        project.try_write(&[], &not_written.written).unwrap();
+    }
+    // What the Hub wrote there is not forgotten.
+    let before = Written {
+        excluded: set_of(&["jira"]),
+        ..Written::default()
+    };
+    let not_written = project.try_write(&[], &before).unwrap_err();
+    assert_eq!(not_written.problem, ProjectProblem::Unreadable);
+    assert_eq!(not_written.written.excluded, before.excluded);
+}
+
+#[test]
+fn leaves_another_of_the_name() {
+    let none = Written::default();
+    let refused = |project: &ProjectRig, on: bool, before: &Written| {
+        let not_written = project.try_write(&[("jira", on), ("wiki", on)], before);
+        let not_written = not_written.unwrap_err();
+        assert_eq!(not_written.problem, ProjectProblem::SameName);
+        // The other plugin is as it is to be.
+        assert_eq!(not_written.written.plugins, set_of(&["wiki"]));
+        *not_written.written
+    };
+    // In the user's agy: also what was written before it came.
+    let project = packed_project();
+    let ours = project.write(&[("jira", false)], &none, &[NAMES]);
+    write_plugin(&installed(&project.rig, "jira"), None, "own");
+    let before = tree(&installed(&project.rig, "jira"));
+    let wiki = refused(&project, false, &ours);
+    assert!(!project.text(NAMES).unwrap().contains("jira"));
+    refused(&project, true, &wiki);
+    assert_eq!(project.names_in(".agents/plugins"), ["wiki"]);
+    assert_eq!(tree(&installed(&project.rig, "jira")), before);
+
+    // In the project, from nobody or from another Hub, whatever the case of its name.
+    for (name, hub) in [("jira", None), ("Jira", Some("01JOTHER"))] {
+        let project = packed_project();
+        let own = project.root.join(".agents/plugins").join(name);
+        write_plugin(&own, hub, "own");
+        let before = tree(&own);
+        let wiki = refused(&project, true, &none);
+        refused(&project, false, &wiki);
+        assert_eq!(tree(&own), before);
+    }
+
+    // The user excludes it.
+    let project = packed_project();
+    project.put(NAMES, "{\"exclude\": [\"jira\"]}");
+    refused(&project, true, &none);
+    assert_eq!(project.names_in(".agents/plugins"), ["wiki"]);
+    assert_eq!(project.text(NAMES).unwrap(), "{\"exclude\": [\"jira\"]}");
+}
+
+#[test]
+fn a_copy_that_is_not_ready() {
+    let project = packed_project();
+    let none = Written::default();
+    let old = project.write(&[("jira", true)], &none, &[JIRA]);
+    let copy = tree(&project.root);
+    std::fs::remove_dir_all(project.folders.join("on/jira")).unwrap();
+    let marker = project.rig.store.join("plugins/jira").join(MARKER_FILE);
+    let text = std::fs::read_to_string(&marker).unwrap();
+    std::fs::write(&marker, text.replace("1111111", "2222222")).unwrap();
+    let not_written = project.try_write(&[("jira", true)], &old).unwrap_err();
+    assert_eq!(not_written.problem.code(), "failed");
+    // The older one serves.
+    assert_eq!(*not_written.written, old);
+    assert_eq!(tree(&project.root), copy);
+}
+
+#[test]
+fn what_git_tracks_stays() {
+    let mut project = packed_project();
+    let none = Written::default();
+    let ours = project.write(&[("jira", true)], &none, &[JIRA]);
+    project.put(NAMES, "{}");
+    project.tracked = set_of(&[JIRA, NAMES]);
+    let before = tree(&project.root);
+    let not_written = project.try_write(&[("jira", false)], &ours).unwrap_err();
+    assert_eq!(not_written.problem, ProjectProblem::Tracked);
+    assert_eq!(*not_written.written, ours);
+    assert_eq!(tree(&project.root), before);
+}
+
+#[test]
+fn a_link_is_not_followed() {
+    let none = Written::default();
+    for at in [".agents", ".agents/plugins", ".agents/plugins/jira"] {
+        let project = packed_project();
+        let outside = project.rig.dir.path().join("outside");
+        // It looks like the Hub's, and old.
+        for folder in ["jira", "plugins/jira", "."] {
+            write_plugin(&outside.join(folder), Some(HUB_ID), "old");
+        }
+        let before = tree(&outside);
+        std::fs::create_dir_all(project.root.join(at).parent().unwrap()).unwrap();
+        assert!(link(&outside, &project.root.join(at)));
+        for on in [true, false] {
+            let not_written = project.try_write(&[("jira", on)], &none).unwrap_err();
+            assert_eq!(not_written.problem, ProjectProblem::Link, "{at}");
+            assert_eq!(*not_written.written, none, "{at}");
+        }
+        let _ = project.try_write(&[], &none);
+        assert_eq!(tree(&outside), before, "{at}");
+    }
 }

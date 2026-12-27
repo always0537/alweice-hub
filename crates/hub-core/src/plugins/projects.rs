@@ -1,18 +1,20 @@
-//! The plugins turned on and off for one project in one agent (PRD-54), kept in the
-//! `project_plugins` table. Neither the project's files nor the agent's own settings hold them:
-//! an agent is given them when it starts (ADR-54-1).
+//! The plugins turned on and off for one project in every agent of a kind (PRD-54), kept in the
+//! `project_switches` table. An agent the Hub starts is given them then, and [`super::project_sync`]
+//! writes them to the project's files too, for one that is started elsewhere (ADR-64-1).
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use hub_agent::adapters;
+use hub_agent::plugins::ProjectProblem;
 use hub_agent::quota::mask;
 use hub_agent::session::PluginSwitches;
-use hub_agent::{adapters, registry};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::list::in_store;
 use super::package;
+use super::project_sync::Codes;
 use super::removals;
 use super::service::{Driver, Inner, Plugins};
 use crate::folders::Folders;
@@ -25,7 +27,8 @@ pub(crate) struct ProjectPlugins {
 }
 
 pub(crate) enum NotSet {
-    NoPlugin,
+    /// There is no such plugin, project or kind of agent here.
+    NotFound,
     /// The plugin is being removed.
     Removing,
     /// Why nobody can tell which project it is.
@@ -55,7 +58,10 @@ impl ProjectPlugins {
             .inner
             .settings
             .db
-            .call(move |c| of_agent(c, &id))
+            .call(move |c| match kind_of(c, &id)? {
+                Some(kind) => of_kind(c, &kind),
+                None => Ok(BTreeMap::new()),
+            })
             .await?;
         // Without any setting nothing else is looked at, so that starting takes no longer.
         if set.is_empty() {
@@ -88,10 +94,7 @@ impl ProjectPlugins {
     }
 
     /// What an agent that starts now is given where `set` is set for the project.
-    pub async fn given(
-        &self,
-        mut set: BTreeMap<String, bool>,
-    ) -> Result<BTreeMap<String, bool>, String> {
+    pub async fn given(&self, mut set: Switches) -> Result<Switches, String> {
         let read = self.inner.settings.db.call(move |c| {
             for (name, on) in &mut set {
                 *on = *on && !removals::is_marked(c, name)?;
@@ -128,51 +131,42 @@ impl ProjectPlugins {
         .await?
     }
 
-    pub(super) async fn set_in(
-        &self,
-        agent: &str,
-        project: &str,
-    ) -> Result<BTreeMap<String, bool>, String> {
-        let agent = agent.to_string();
+    pub(super) async fn set_in(&self, kind: &str, project: &str) -> Result<Switches, String> {
+        let kind = kind.to_string();
         let mut set = self
             .inner
             .settings
             .db
-            .call(move |c| of_agent(c, &agent))
+            .call(move |c| of_kind(c, &kind))
             .await?;
         Ok(set.remove(project).unwrap_or_default())
     }
 
-    /// Turns the installed plugin `name` on or off in the agent with the id `agent`, for the
-    /// project `cwd` belongs to; `None` leaves it as it is everywhere else. Answers everything
-    /// set there now. No agent is asked. Poll it on a Tokio worker: it runs git.
+    /// Turns the installed plugin `name` on or off in the agents of the kind of the one with the id
+    /// `agent`, for the project `cwd` belongs to; `None` leaves it as it is everywhere else. Answers
+    /// everything set there now. No agent is asked. Poll it on a Tokio worker: it runs git.
     pub async fn set(
         &self,
         agent: &str,
         cwd: &Path,
         name: String,
         on: Option<bool>,
-    ) -> Result<BTreeMap<String, bool>, NotSet> {
-        let shelf = self.inner.read_shelf().await;
-        let store = self.inner.store();
-        let there = blocking(move || {
-            let _shelf = shelf;
-            in_store(&package::installed(&store), &name).map(|there| there.marker.plugin.clone())
-        });
-        let plugin = there.await.map_err(NotSet::Failed)?;
-        let plugin = plugin.ok_or(NotSet::NoPlugin)?;
+    ) -> Result<Switches, NotSet> {
+        let plugin = self.installed(name).await?;
         let project = self.folders.project_of(cwd).await;
         let project = project.map_err(NotSet::NoProject)?.key;
-        let driver = match on {
-            Some(_) => self.driver_of(agent).await.map_err(NotSet::Failed)?,
-            None => None,
-        };
+        let id = agent.to_string();
+        let kind = self.inner.settings.db.call(move |c| kind_of(c, &id)).await;
+        let kind = kind.map_err(NotSet::Failed)?;
+        let kind = kind.ok_or_else(|| NotSet::Failed("the agent was removed".to_string()))?;
+        let driver = adapters::find(&kind).map(|kind| self.inner.driver(kind));
+        let (of, key) = (kind.clone(), project.clone());
         let change = Change {
-            agent: agent.to_string(),
+            kind,
             project,
             plugin,
             on,
-            driver: driver.filter(|driver| driver.get().uses_folders()),
+            driver: driver.filter(|driver| on.is_some() && driver.get().uses_folders()),
         };
 
         let shelf = self.inner.read_shelf().await;
@@ -184,9 +178,74 @@ impl ProjectPlugins {
                 false => Ok(None),
             }
         });
-        if let Some(now) = saved.await.map_err(NotSet::Failed)?? {
-            return Ok(now);
+        let now = match saved.await.map_err(NotSet::Failed)?? {
+            Some(now) => now,
+            None => self.make_and_save(change).await?,
+        };
+        // What is wrong with the files is told with the project.
+        self.write_set(&of, &key).await;
+        Ok(now)
+    }
+
+    /// [`ProjectPlugins::set`] for the agents of `kind` in the project with the key `project`, which
+    /// has to have sessions here: what is wrong with its files then.
+    pub async fn set_listed(
+        &self,
+        project: String,
+        kind: String,
+        name: String,
+        on: Option<bool>,
+    ) -> Result<Codes, NotSet> {
+        let is_listed = self.folders.projects().iter().any(|p| p.key == project);
+        let records = self.records().await.map_err(NotSet::Failed)?;
+        let has_agent = records.iter().any(|record| record.kind == kind);
+        if !is_listed || !has_agent || adapters::find(&kind).is_none() {
+            return Err(NotSet::NotFound);
         }
+        let plugin = self.installed(name).await?;
+        let (of, key) = (kind.clone(), project.clone());
+        let change = Change {
+            kind,
+            project,
+            plugin,
+            on,
+            // It is set whether or not the folder can be made: that is a problem of the files.
+            driver: None,
+        };
+        let shelf = self.inner.read_shelf().await;
+        let inner = self.inner.clone();
+        let saved = blocking(move || {
+            let _shelf = shelf;
+            change.save(&inner)
+        });
+        saved.await.map_err(NotSet::Failed)??;
+        Ok(self.write_set(&of, &key).await)
+    }
+
+    /// Writes what was just set to the project's files, and tells every open page. It is set all the
+    /// same when that does not work: what is wrong.
+    async fn write_set(&self, kind: &str, project: &str) -> Codes {
+        let written = self.write_files(kind, project).await;
+        self.inner.publish(true);
+        written.unwrap_or_else(|e| {
+            self.inner.internal(e);
+            vec![ProjectProblem::failed("").code()]
+        })
+    }
+
+    /// The installed plugin `name`, in any case, as the store spells it.
+    async fn installed(&self, name: String) -> Result<String, NotSet> {
+        let shelf = self.inner.read_shelf().await;
+        let store = self.inner.store();
+        let there = blocking(move || {
+            let _shelf = shelf;
+            in_store(&package::installed(&store), &name).map(|there| there.marker.plugin.clone())
+        });
+        let there = there.await.map_err(NotSet::Failed)?;
+        there.ok_or(NotSet::NotFound)
+    }
+
+    async fn make_and_save(&self, change: Change) -> Result<Switches, NotSet> {
         let shelf = self.inner.write_shelf().await;
         let inner = self.inner.clone();
         let saved = blocking(move || {
@@ -200,11 +259,9 @@ impl ProjectPlugins {
     /// How the plugins of the agent with the id `agent` are managed; `None` when it is gone, or
     /// of a kind this version does not have.
     async fn driver_of(&self, agent: &str) -> Result<Option<Driver>, String> {
-        let db = &self.inner.settings.db;
-        let records = db.call(|c| Ok(registry::records(c))).await?;
-        let records = records.map_err(|e| e.to_string())?;
-        let kind = records.iter().find(|record| record.id == agent);
-        let kind = kind.and_then(|record| adapters::find(&record.kind));
+        let id = agent.to_string();
+        let kind = self.inner.settings.db.call(move |c| kind_of(c, &id));
+        let kind = kind.await?.and_then(|kind| adapters::find(&kind));
         Ok(kind.map(|kind| self.inner.driver(kind)))
     }
 }
@@ -212,12 +269,13 @@ impl ProjectPlugins {
 /// A change of what is set for a project. All of it blocks, and is done with the shelf held.
 #[derive(Clone)]
 struct Change {
-    agent: String,
+    /// The kind of agent.
+    kind: String,
     /// The project's key.
     project: String,
     plugin: String,
     on: Option<bool>,
-    /// The agent's, when it is given folders and the change needs one.
+    /// The kind's, when it is given folders and the change needs one.
     driver: Option<Driver>,
 }
 
@@ -252,21 +310,20 @@ impl Change {
     }
 
     /// Everything set for the project then.
-    fn save(&self, inner: &Inner) -> Result<BTreeMap<String, bool>, NotSet> {
+    fn save(&self, inner: &Inner) -> Result<Switches, NotSet> {
         self.check_installed(inner)?;
         let saved = inner.settings.db.call_blocking(|c| {
-            set(c, &self.agent, &self.project, &self.plugin, self.on)?;
-            of_agent(c, &self.agent)
+            set(c, &self.kind, &self.project, &self.plugin, self.on)?;
+            of_kind(c, &self.kind)
         });
         let mut now = saved.map_err(NotSet::Failed)?;
-        inner.publish(true);
         Ok(now.remove(&self.project).unwrap_or_default())
     }
 
     /// The shelf was free since the plugin was found: a setting must not outlive its plugin.
     fn check_installed(&self, inner: &Inner) -> Result<(), NotSet> {
         let installed = package::installed(&inner.store());
-        in_store(&installed, &self.plugin).ok_or(NotSet::NoPlugin)?;
+        in_store(&installed, &self.plugin).ok_or(NotSet::NotFound)?;
         let db = &inner.settings.db;
         let read = db.call_blocking(|c| removals::is_marked(c, &self.plugin));
         match read.map_err(NotSet::Failed)? {
@@ -284,47 +341,72 @@ pub(super) async fn blocking<T: Send + 'static>(
     done.map_err(|e| e.to_string())
 }
 
-/// What is set in the agent with the id `agent`: each project's plugins by the project's key,
-/// and whether each is on.
-pub(super) fn of_agent(
+/// The kind of the agent with the id `agent`; `None` when it is gone.
+fn kind_of(conn: &Connection, agent: &str) -> rusqlite::Result<Option<String>> {
+    let sql = "SELECT kind FROM agents WHERE id = ?1";
+    conn.query_row(sql, [agent], |r| r.get(0)).optional()
+}
+
+/// What is set in the agents of `kind`: each project's plugins by the project's key, and whether
+/// each is on.
+pub(super) fn of_kind(
     conn: &Connection,
-    agent: &str,
-) -> rusqlite::Result<BTreeMap<String, BTreeMap<String, bool>>> {
+    kind: &str,
+) -> rusqlite::Result<BTreeMap<String, Switches>> {
     let mut rows =
-        conn.prepare("SELECT project_key, plugin, is_on FROM project_plugins WHERE agent_id = ?1")?;
-    let mut found: BTreeMap<String, BTreeMap<String, bool>> = BTreeMap::new();
-    for row in rows.query_map([agent], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
+        conn.prepare("SELECT project_key, plugin, is_on FROM project_switches WHERE kind = ?1")?;
+    let mut found: BTreeMap<String, Switches> = BTreeMap::new();
+    for row in rows.query_map([kind], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
         let (project, plugin, on) = row?;
         found.entry(project).or_default().insert(plugin, on);
     }
     Ok(found)
 }
 
+/// Each plugin that is set, and whether it is on.
+pub(super) type Switches = BTreeMap<String, bool>;
+
+/// What is set, by the project's key and the kind of agent.
+pub(super) fn all(
+    conn: &Connection,
+) -> rusqlite::Result<BTreeMap<String, BTreeMap<String, Switches>>> {
+    let mut rows = conn.prepare("SELECT project_key, kind, plugin, is_on FROM project_switches")?;
+    let mut found: BTreeMap<String, BTreeMap<String, Switches>> = BTreeMap::new();
+    for row in rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))? {
+        let (project, kind, plugin, on) = row?;
+        let kinds = found.entry(project).or_default();
+        kinds.entry(kind).or_default().insert(plugin, on);
+    }
+    Ok(found)
+}
+
+/// Writes none for a kind whose last agent was removed meanwhile.
 pub(super) fn set(
     conn: &Connection,
-    agent: &str,
+    kind: &str,
     project: &str,
     plugin: &str,
     on: Option<bool>,
 ) -> rusqlite::Result<()> {
     match on {
         Some(on) => conn.execute(
-            "INSERT INTO project_plugins (agent_id, project_key, plugin, is_on)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT DO UPDATE SET plugin = excluded.plugin, is_on = excluded.is_on",
-            params![agent, project, plugin, on],
+            "INSERT INTO project_switches (kind, project_key, plugin, is_on)
+             SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM agents WHERE kind = ?1)
+             ON CONFLICT (kind, project_key, plugin)
+             DO UPDATE SET plugin = excluded.plugin, is_on = excluded.is_on",
+            params![kind, project, plugin, on],
         ),
         None => conn.execute(
-            "DELETE FROM project_plugins
-             WHERE agent_id = ?1 AND project_key = ?2 AND plugin = ?3",
-            [agent, project, plugin],
+            "DELETE FROM project_switches
+             WHERE kind = ?1 AND project_key = ?2 AND plugin = ?3",
+            [kind, project, plugin],
         ),
     }?;
     Ok(())
 }
 
 pub(super) fn forget(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM project_plugins WHERE plugin = ?1", [plugin])?;
+    conn.execute("DELETE FROM project_switches WHERE plugin = ?1", [plugin])?;
     Ok(())
 }
 

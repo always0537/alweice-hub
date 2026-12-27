@@ -740,6 +740,7 @@ fn the_whole_answer() {
             ],
             "jobs": [],
             "checks": [],
+            "projects": [],
         })
     );
 }
@@ -1087,9 +1088,9 @@ impl Hub {
 fn a_removal_that_failed_in_one_agent() {
     let hub = Hub::with(|c| c.plugin_sync = Some(SOON));
     assert_eq!(hub.install("jira"), None);
-    let sql = "INSERT INTO project_plugins (agent_id, project_key, plugin, is_on)
-               VALUES (?1, 'p', 'jira', 1)";
-    hub.c.db().execute(sql, [&hub.ids[CLAUDE]]).unwrap();
+    let sql = "INSERT INTO project_switches (kind, project_key, plugin, is_on)
+               VALUES ('claude', 'p', 'jira', 1)";
+    hub.c.db().execute(sql, []).unwrap();
     let set = hub.set();
     let before = hub.changes().len();
     hub.fake.fail("codex", "remove", "codex said no");
@@ -1138,7 +1139,7 @@ fn a_removal_that_failed_in_one_agent() {
         "plugin_removals",
         "plugin_settings",
         "plugin_pending",
-        "project_plugins",
+        "project_switches",
     ] {
         assert_eq!(hub.count(table), 0, "{table}");
     }

@@ -7,7 +7,7 @@
 //! remember nothing between calls, and ask the agent each time what is installed and what is on.
 //! Every message an error carries went through [`mask`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,7 @@ use hub_platform::Finished;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::adapters::project_files::{Edited, Project, folder_of};
 use crate::quota::{BoxFuture, mask};
 use crate::session::AgentCtx;
 
@@ -95,6 +96,153 @@ impl fmt::Display for PluginError {
 }
 
 impl std::error::Error for PluginError {}
+
+/// A project whose files are to say which of the Hub's plugins are on there.
+#[derive(Debug, Clone, Copy)]
+pub struct ProjectAt<'a> {
+    /// The main checkout, or the folder itself outside Git.
+    pub root: &'a Path,
+    pub hub: Hub<'a>,
+    /// Where the folder `on/<name>` of each plugin is.
+    pub folders: &'a Path,
+    /// Every registered account of this kind.
+    pub accounts: &'a [AgentCtx<'a>],
+    /// Of the paths `plan_project` named, those Git tracks (a folder: anything in it).
+    pub tracked: &'a BTreeSet<String>,
+}
+
+/// What the Hub left in a project. Every path is relative to its root, with `/`; that of a folder
+/// that is hidden or in [`Plan::paths`] ends in one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Written {
+    /// The Hub's plugins the files say something about.
+    pub plugins: BTreeSet<String>,
+    /// The files with something of the Hub's in them, and whether the Hub made each.
+    pub files: BTreeMap<String, bool>,
+    /// The folders the Hub made for them.
+    pub folders: BTreeSet<String>,
+    /// The plugins the Hub excluded by name.
+    pub excluded: BTreeSet<String>,
+    /// The folders of the plugins the Hub put a copy of there.
+    pub copies: BTreeSet<String>,
+    /// The lines the Hub added to Git's `info/exclude`. The caller's: a driver leaves them as they
+    /// were.
+    pub hidden: BTreeSet<String>,
+}
+
+impl Written {
+    pub fn is_empty(&self) -> bool {
+        *self == Written::default()
+    }
+
+    /// Everything that is in this one or in `other`.
+    pub fn with(mut self, other: Written) -> Written {
+        self.plugins.extend(other.plugins);
+        for (file, is_ours) in other.files {
+            *self.files.entry(file).or_default() |= is_ours;
+        }
+        self.folders.extend(other.folders);
+        self.excluded.extend(other.excluded);
+        self.copies.extend(other.copies);
+        self.hidden.extend(other.hidden);
+        self
+    }
+}
+
+/// What writing to a project would do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// The files and folders that would change; none when they are as they are to be.
+    pub paths: BTreeSet<String>,
+    /// What the Hub would have there then.
+    pub written: Written,
+    /// Why a part of it cannot be done.
+    pub problem: Option<ProjectProblem>,
+}
+
+/// Why a project's files are not all as they are to be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotWritten {
+    pub problem: ProjectProblem,
+    /// What the Hub has there now.
+    pub written: Box<Written>,
+}
+
+/// Why the files of a project do not say what is set for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectProblem {
+    /// Git tracks the file: it is the team's.
+    Tracked,
+    /// A link is on the way to the file.
+    Link,
+    /// The file makes no sense.
+    Unreadable,
+    /// The agent or the project has someone else's plugin of the name.
+    SameName,
+    /// Somebody else keeps changing the file.
+    Busy,
+    /// The folder is not there, or is no work tree.
+    Missing,
+    /// The folder is an account's own.
+    AccountFolder,
+    /// Anything else: why, masked.
+    Failed(String),
+    /// The files are as they are to be, but an account does not read them.
+    Untrusted,
+}
+
+impl ProjectProblem {
+    /// [`ProjectProblem::Failed`] saying `text`, which is masked here.
+    pub fn failed(text: &str) -> ProjectProblem {
+        ProjectProblem::Failed(mask(text))
+    }
+
+    /// What the API calls it.
+    pub fn code(&self) -> &'static str {
+        match self {
+            ProjectProblem::Tracked => "tracked",
+            ProjectProblem::Link => "link",
+            ProjectProblem::Unreadable => "unreadable",
+            ProjectProblem::SameName => "same_name",
+            ProjectProblem::Busy => "busy",
+            ProjectProblem::Missing => "missing",
+            ProjectProblem::AccountFolder => "account_folder",
+            ProjectProblem::Failed(_) => "failed",
+            ProjectProblem::Untrusted => "untrusted",
+        }
+    }
+}
+
+/// The text of the file `rel` in the folder `root`, empty when it is not there. No link is followed
+/// on the way from `root`. Blocks.
+pub fn read_file(root: &Path, rel: &str) -> Result<String, ProjectProblem> {
+    // Only a change needs a folder of the Hub's.
+    let text = Project::new(root, root).read(rel)?;
+    Ok(text.unwrap_or_default())
+}
+
+/// Makes of the text file `rel` in the folder `root` what `edit` says, which gets an empty text
+/// when it is not there, and is asked again when somebody else changes the file meanwhile. No link
+/// is followed on the way from `root`. `work` is a folder of the Hub's. Blocks.
+pub fn change_file(
+    root: &Path,
+    rel: &str,
+    work: &Path,
+    edit: &dyn Fn(&str) -> String,
+) -> Result<(), ProjectProblem> {
+    let folder = Project::new(root, work);
+    folder.make_folder(folder_of(rel))?;
+    let changed = folder.change(rel, &|text| {
+        let text = text.unwrap_or_default();
+        let now = edit(text);
+        Ok(match now == text {
+            true => Edited::Same,
+            false => Edited::To(now),
+        })
+    });
+    changed.map(|_| ())
+}
 
 /// What a CLI said about how a run went, masked: `message` of the JSON object it printed, else
 /// the last line of stderr (a CLI may print warnings before it). `None` when it said nothing.
@@ -271,6 +419,36 @@ pub trait PluginDriver: Send + Sync {
     ) -> BoxFuture<'a, Result<(), PluginError>> {
         let _ = (ctx, hub, name, from);
         not_supported()
+    }
+
+    /// What [`PluginDriver::write_project`] would do. Changes nothing. Blocks, as the other two
+    /// for a project do: call it in `spawn_blocking`.
+    fn plan_project(
+        &self,
+        at: ProjectAt<'_>,
+        switches: &BTreeMap<String, bool>,
+        before: &Written,
+    ) -> Result<Plan, ProjectProblem> {
+        let _ = (at, switches, before);
+        Ok(Plan::default())
+    }
+
+    /// Leaves the project at `root` saying exactly `switches` about the Hub's plugins. `before` is
+    /// what an earlier call left there. What can be done is, also when something else cannot.
+    fn write_project(
+        &self,
+        at: ProjectAt<'_>,
+        switches: &BTreeMap<String, bool>,
+        before: &Written,
+    ) -> Result<Written, NotWritten> {
+        let _ = (at, switches, before);
+        Ok(Written::default())
+    }
+
+    /// Whether the account ignores the project's files, as its user has not trusted the folder.
+    fn is_untrusted(&self, ctx: AgentCtx<'_>, root: &Path) -> bool {
+        let _ = (ctx, root);
+        false
     }
 
     /// Whether a project's plugin switches reach the agent as folders

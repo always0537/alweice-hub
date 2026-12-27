@@ -3,6 +3,8 @@
 //!
 //! What is installed is read from the account's `config.toml`, never written there:
 //! `codex plugin list` has taken more than two minutes.
+//!
+//! For one project they are in the project's `.codex/config.toml`, which no command writes.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -17,8 +19,11 @@ use crate::adapters::plugins::{
     At, Driver, PluginCli, Ran, is_other_hubs, known_to_load, make_work_folder, plugin_id, reading,
     run_cli, split_id,
 };
-use crate::plugins::{Found, Marker, PluginError};
-use crate::session::DriverError;
+use crate::adapters::project_files::{SingleFile, set_tables};
+use crate::plugins::{
+    Found, Marker, NotWritten, Plan, PluginError, ProjectAt, ProjectProblem, Written,
+};
+use crate::session::{AgentCtx, DriverError};
 use crate::{AgentKind, cli_not_found_hint, dir_path};
 
 #[cfg(test)]
@@ -31,6 +36,11 @@ pub(super) struct CodexPlugins;
 /// What Codex says when it knows the marketplace from another folder. The only text of a CLI
 /// that is looked at: nothing else tells this failure from others.
 const OTHER_SOURCE: &str = "different source";
+
+const PROJECT_FILE: SingleFile = SingleFile {
+    path: ".codex/config.toml",
+    edit: set_tables,
+};
 
 /// How a version starts that the Hub made up, from the commit, for a plugin that names none.
 const MADE_UP: &str = "0.0.0-g";
@@ -69,6 +79,27 @@ fn installed(dir: &Path, market: &str) -> Result<Vec<Found>, PluginError> {
         }
     });
     Ok(found.collect())
+}
+
+/// Whether the account in the folder `dir` trusts the project at `root`: only then does Codex read
+/// the project's own `config.toml`.
+fn is_trusted(dir: &Path, root: &Path) -> bool {
+    let text = std::fs::read_to_string(dir.join(CONFIG_FILE)).unwrap_or_default();
+    let config: toml::Table = toml::from_str(&text).unwrap_or_default();
+    let projects = config.get("projects").and_then(toml::Value::as_table);
+    let mut projects = projects.into_iter().flatten();
+    let key = |path: &Path| {
+        let path = path.to_string_lossy();
+        // As Windows spells a path it has resolved.
+        let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
+        let path = hub_platform::normalize_dir(path, dir).unwrap_or_else(|_| path.into());
+        hub_platform::dir_key(&path)
+    };
+    let root = key(root);
+    projects.any(|(path, settings)| {
+        let level = settings.get("trust_level").and_then(toml::Value::as_str);
+        level == Some("trusted") && key(Path::new(path)) == root
+    })
 }
 
 /// The copy Codex keeps of a plugin, in a folder named after its version. An update while the
@@ -204,5 +235,26 @@ impl PluginCli for CodexPlugins {
     ) -> Result<Ran, PluginError> {
         let id = format!("{name}@{marketplace}");
         self.plugin(at, &["plugin", "remove"], id).await
+    }
+    fn plan_project(
+        &self,
+        at: ProjectAt<'_>,
+        switches: &BTreeMap<String, bool>,
+        before: &Written,
+    ) -> Result<Plan, ProjectProblem> {
+        PROJECT_FILE.plan(at, switches, before)
+    }
+
+    fn write_project(
+        &self,
+        at: ProjectAt<'_>,
+        switches: &BTreeMap<String, bool>,
+        before: &Written,
+    ) -> Result<Written, NotWritten> {
+        PROJECT_FILE.write(at, switches, before)
+    }
+
+    fn is_untrusted(&self, ctx: AgentCtx<'_>, root: &Path) -> bool {
+        !is_trusted(&dir_path(&Codex, &ctx.env.home, ctx.dir), root)
     }
 }

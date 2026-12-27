@@ -19,6 +19,7 @@ use std::time::Duration;
 use hub_agent::plugins::PluginDriver;
 use hub_agent::quota::mask;
 use hub_agent::{AgentEnv, AgentKind, adapters, registry};
+pub(super) use hub_platform::patiently;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
@@ -31,7 +32,9 @@ use super::folder::same_name;
 use super::list::{Inspected, PackedIds};
 use super::pending::Pending;
 use super::switch_folders::SwitchFolders;
-use super::{checks, fill, installed, marketplaces, moves, package, pending, removals, updates};
+use super::{
+    checks, fill, installed, marketplaces, moves, package, pending, project_sync, removals, updates,
+};
 use crate::clock::Clock;
 use crate::error::ApiError;
 use crate::files::manage::place::children;
@@ -545,6 +548,7 @@ pub(super) struct Inner {
     /// Written while a folder of [`Inner::marketplaces`] or the store changes, read while one
     /// is read: Windows cannot move a folder someone reads in.
     shelf: Arc<RwLock<()>>,
+    pub project_sync: project_sync::Syncing,
     /// See [`Inner::turn_of`].
     turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -564,6 +568,7 @@ impl Plugins {
             packed_ids: Mutex::default(),
             busy: Arc::default(),
             shelf: Arc::default(),
+            project_sync: project_sync::Syncing::default(),
             turns: Mutex::default(),
         }));
         let inner = plugins.0.clone();
@@ -588,6 +593,12 @@ impl Plugins {
         plugins.fill();
         fill::keep_looking(&plugins.0, plugins.0.settings.sync);
         Ok(plugins)
+    }
+
+    /// Has the files of the projects brought to what is set for the agents there are now. Does not
+    /// wait for it.
+    pub(crate) fn sync_projects(&self) {
+        self.0.project_sync.wake();
     }
 
     pub(crate) fn progress(&self) -> Progress {
@@ -716,6 +727,7 @@ impl Plugins {
         tasks.shutdown().await;
         drop(self.0.busy.lock().await);
         drop(self.0.shelf.write().await);
+        self.0.project_sync.finished().await;
     }
 }
 
@@ -957,6 +969,7 @@ impl Drop for Turn {
             self.inner.start_next(&mut held)
         };
         self.inner.publish(true);
+        self.inner.project_sync.wake();
         if started || checks {
             self.inner.publish(false);
         }
@@ -1145,28 +1158,6 @@ pub(super) async fn in_time(
     let work = work.to_path_buf();
     let _ = inner.blocking(move || remove_folder(&work)).await;
     result
-}
-
-/// How often something is tried that Windows refuses while a program looks at a file: one just
-/// ended, or a virus scanner at files just written.
-const TRIES: u32 = 20;
-const TRY_AGAIN: Duration = Duration::from_millis(100);
-
-/// Blocks.
-pub(super) fn patiently(mut f: impl FnMut() -> io::Result<()>) -> io::Result<()> {
-    for _ in 1..TRIES {
-        match f() {
-            Err(e)
-                if e.kind() == ErrorKind::PermissionDenied
-                    || e.kind() == ErrorKind::DirectoryNotEmpty
-                    || hub_platform::is_file_in_use(&e) =>
-            {
-                std::thread::sleep(TRY_AGAIN);
-            }
-            result => return result,
-        }
-    }
-    f()
 }
 
 /// Deletes the folder `path`; one that is not there is fine. Blocks.

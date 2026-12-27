@@ -254,6 +254,7 @@ async fn add(State(state): State<Arc<AppState>>, body: Result<Bytes, BytesReject
                 .with_db("add agent", move |c| registry::insert(c, &prepared))
                 .await?;
             state.plugins.fill();
+            state.plugins.sync_projects();
             let agent = state.show_one(env, record).await?;
             Ok((StatusCode::CREATED, Json(agent)).into_response())
         }
@@ -290,6 +291,7 @@ async fn remove(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> R
     match state.sessions.remove_agent(&id).await {
         Ok(()) => {
             state.sign_ins.forget(&id);
+            state.plugins.sync_projects();
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => state.session_error("remove agent", e),

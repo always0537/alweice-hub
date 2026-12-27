@@ -690,6 +690,7 @@ async fn projects_of_their_own() {
         key: hub_platform::dir_key(dir),
         name: name.to_string(),
         top: dir.to_path_buf(),
+        root: dir.to_path_buf(),
     };
     let (one, two) = (tmp.path().join("one"), tmp.path().join("two"));
     for dir in [&one, &two] {
@@ -729,6 +730,7 @@ async fn a_project_git_cannot_read() {
         key: "k".into(),
         name: "r".into(),
         top: tmp.path().join("r"),
+        root: "/r".into(),
     };
     let key = hub_platform::dir_key(&web);
     folders.lock().loaded.insert(key, main_known("main"));

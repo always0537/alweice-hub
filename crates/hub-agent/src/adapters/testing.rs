@@ -50,6 +50,28 @@ pub fn write_project_settings(dir: &Path) {
     }
 }
 
+/// A link at `at` to `target`. Where this Windows user may not make one, a folder gets a junction,
+/// which needs no right; for a file it is `false`, and says so.
+pub fn link(target: &Path, at: &Path) -> bool {
+    use std::io::ErrorKind::Unsupported;
+    match hub_platform::make_link(target.to_str().unwrap(), at) {
+        Ok(()) => true,
+        Err(e) if e.kind() == Unsupported && target.is_dir() => {
+            let mut make = std::process::Command::new("cmd");
+            make.args(["/d", "/c", "mklink", "/J"]);
+            let paths = [at, target].map(|path| path.to_str().unwrap().replace('/', "\\"));
+            let made = make.args(paths).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
+            true
+        }
+        Err(e) if e.kind() == Unsupported => {
+            eprintln!("skipped: cannot make links here: {e}");
+            false
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
 /// Every file and folder under `dir`; a file with its content.
 pub fn tree(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     let mut all = BTreeMap::new();

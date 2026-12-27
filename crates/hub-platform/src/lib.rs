@@ -95,6 +95,29 @@ pub fn is_file_in_use(error: &io::Error) -> bool {
     os::is_file_in_use(error)
 }
 
+/// How often something is tried that Windows refuses while a program looks at a file: one just
+/// ended, or a virus scanner at files just written.
+const TRIES: u32 = 20;
+const TRY_AGAIN: Duration = Duration::from_millis(100);
+
+/// Calls `f` again, for up to two seconds, while it fails as it does when another program has a
+/// file open for a moment. Blocks.
+pub fn patiently(mut f: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    for _ in 1..TRIES {
+        match f() {
+            Err(e)
+                if e.kind() == io::ErrorKind::PermissionDenied
+                    || e.kind() == io::ErrorKind::DirectoryNotEmpty
+                    || is_file_in_use(&e) =>
+            {
+                std::thread::sleep(TRY_AGAIN);
+            }
+            result => return result,
+        }
+    }
+    f()
+}
+
 /// Renames `from` to `to` only when nothing is at `to`: when something is (a file, a folder, a
 /// link), the error is `ErrorKind::AlreadyExists` and nothing has changed. A link is renamed
 /// itself, not what it points to. It never crosses drives or file systems: such a move fails

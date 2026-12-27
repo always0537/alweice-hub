@@ -891,9 +891,9 @@ impl Three {
     }
 
     fn set_in_project(&self) {
-        let sql = "INSERT INTO project_plugins (agent_id, project_key, plugin, is_on)
-                   VALUES (?1, 'p', 'jira', 0)";
-        self.c.db().execute(sql, [&self.ids[0]]).unwrap();
+        let sql = "INSERT INTO project_switches (kind, project_key, plugin, is_on)
+                   VALUES ('claude', 'p', 'jira', 0)";
+        self.c.db().execute(sql, []).unwrap();
     }
 
     fn count(&self, table: &str) -> i64 {
@@ -980,7 +980,7 @@ fn moves_to_the_hub() {
             false => vec![],
         };
         assert_eq!(moves(&hub.c, &hub.cookie, &hub.ids[1]), left);
-        assert_eq!(hub.count("project_plugins"), 0);
+        assert_eq!(hub.count("project_switches"), 0);
         assert_eq!(hub.count("plugin_pending"), 0);
         assert!(hub.has_folder());
         assert!(!hub.backup().exists());
@@ -1012,7 +1012,7 @@ fn moves_to_the_installed_one() {
     assert_eq!(hub.has("codex"), ["own 1.0.0 false"]);
     assert_eq!(hub.fake.plugins("agy"), [found("jira", true, true)]);
     assert_eq!(packed(), before);
-    assert_eq!(hub.count("project_plugins"), 1);
+    assert_eq!(hub.count("project_switches"), 1);
 
     // Its marketplace does not offer it any more.
     hub.repo.offer(&offering("qa", &[]));
@@ -1335,7 +1335,7 @@ fn nothing_moved_leaves_nothing() {
     failures(hub.move_in(&[1, 2]));
     assert_eq!(hub.row()["installed"], true);
     assert!(hub.has_folder());
-    assert_eq!(hub.count("project_plugins"), 1);
+    assert_eq!(hub.count("project_switches"), 1);
     assert_eq!(hub.has("codex"), ["own 1.0.0 true"]);
 
     // Something is still to be done: it can only be tried again while it is installed.

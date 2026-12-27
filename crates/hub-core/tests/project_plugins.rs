@@ -52,12 +52,12 @@ fn uninstall(c: &TestCore, cookie: &str, plugin: &str) -> Option<Value> {
     ended(c, cookie, &started(&r))
 }
 
-fn put_row(c: &TestCore, agent: &str, project: &str, plugin: &str, on: bool) {
+fn put_row(c: &TestCore, kind: &str, project: &str, plugin: &str, on: bool) {
     c.db()
         .execute(
-            "INSERT INTO project_plugins (agent_id, project_key, plugin, is_on)
+            "INSERT INTO project_switches (kind, project_key, plugin, is_on)
              VALUES (?1, ?2, ?3, ?4)",
-            (agent, project, plugin, on),
+            (kind, project, plugin, on),
         )
         .unwrap();
 }
@@ -67,7 +67,7 @@ fn rows(c: &TestCore) -> Vec<String> {
     let db = c.db();
     let mut rows = db
         .prepare(
-            "SELECT project_key || ' ' || plugin || ' ' || is_on FROM project_plugins ORDER BY 1",
+            "SELECT project_key || ' ' || plugin || ' ' || is_on FROM project_switches ORDER BY 1",
         )
         .unwrap();
     let rows = rows.query_map([], |r| r.get(0)).unwrap();
@@ -85,10 +85,10 @@ fn core_with_plugins(kinds: &[&str]) -> (TestCore, String, FakePlugins, Vec<Stri
 
 #[test]
 fn removing_a_plugin_forgets_its_settings() {
-    let (c, cookie, fake, ids, _) = core_with_plugins(&["claude", "codex"]);
-    put_row(&c, &ids[0], "one", "jira", true);
-    put_row(&c, &ids[1], "two", "JIRA", false);
-    put_row(&c, &ids[1], "two", "jenkins", false);
+    let (c, cookie, fake, _, _) = core_with_plugins(&["claude", "codex"]);
+    put_row(&c, "claude", "one", "jira", true);
+    put_row(&c, "codex", "two", "JIRA", false);
+    put_row(&c, "codex", "two", "jenkins", false);
     let before = rows(&c);
 
     fake.fail("codex", "remove", "codex said no");
@@ -102,17 +102,17 @@ fn removing_a_plugin_forgets_its_settings() {
 
 #[test]
 fn installing_starts_without_settings() {
-    let (c, cookie, _, ids) = core_with_agents(&["claude"]);
+    let (c, cookie, _, _) = core_with_agents(&["claude"]);
     let market = add_market(&c, &cookie, &["jira", "jenkins"]);
-    put_row(&c, &ids[0], "one", "Jira", false);
-    put_row(&c, &ids[0], "two", "jira", true);
-    put_row(&c, &ids[0], "two", "jenkins", true);
+    put_row(&c, "claude", "one", "Jira", false);
+    put_row(&c, "claude", "two", "jira", true);
+    put_row(&c, "claude", "two", "jenkins", true);
     install_ok(&c, &cookie, &market, "jira");
     assert_eq!(rows(&c), ["two jenkins 1"]);
 
     // They cannot be forgotten: nothing is installed.
     c.db()
-        .execute("ALTER TABLE project_plugins RENAME TO away", [])
+        .execute("ALTER TABLE project_switches RENAME TO away", [])
         .unwrap();
     let id = started(&install(&c, &cookie, &market, "jenkins"));
     let failed = ended(&c, &cookie, &id).unwrap();
@@ -380,7 +380,7 @@ fn starts_with_the_projects_plugins() {
     end(&c, &id);
 
     let key = dir_key(&work);
-    put_row(&c, &ids[0], &key, "jira", false);
+    put_row(&c, "claude", &key, "jira", false);
     let hub_id = hub_core::store::hub_id(&c.db()).unwrap().unwrap();
     let market = format!("alweice-hub-{}", hub_id[hub_id.len() - 6..].to_lowercase());
     let expected = |switches: Value| {
@@ -391,7 +391,7 @@ fn starts_with_the_projects_plugins() {
     };
     start_ok(&c, &ids[0], &work);
     assert_eq!(given(&c), expected(json!({ "jira": false })));
-    put_row(&c, &ids[0], &key, "jenkins", true);
+    put_row(&c, "claude", &key, "jenkins", true);
     let both = expected(json!({ "jira": false, "jenkins": true }));
     resume_ok(&c, &id);
     assert_eq!(
@@ -411,9 +411,9 @@ fn one_that_is_being_removed_is_off() {
     let (c, cookie, fake, ids) = core_with_sessions(&["claude", "agy"], &["agy"]);
     let work = new_dir(&c, "work");
     let key = dir_key(&work);
-    for id in &ids {
-        put_row(&c, id, &key, "Jira", true);
-        put_row(&c, id, &key, "jenkins", true);
+    for kind in ["claude", "agy"] {
+        put_row(&c, kind, &key, "Jira", true);
+        put_row(&c, kind, &key, "jenkins", true);
     }
     let running = start_ok(&c, &ids[0], &work);
     let restart = |id: &str| view(&c, &cookie, id)["restart"].clone();
@@ -460,7 +460,7 @@ fn one_that_is_being_removed_cannot_be_set() {
 }
 
 #[test]
-fn only_this_project_and_agent() {
+fn only_this_project_and_kind() {
     let (c, _, _, ids) = core_with_sessions(&["claude", "codex"], &[]);
     let other_dir = new_dir(&c, "home/.claude-other");
     sign_in_to(&other_dir);
@@ -473,14 +473,14 @@ fn only_this_project_and_agent() {
     );
     let deep = linked.join("deep");
     fs::create_dir(&deep).unwrap();
-    put_row(&c, &ids[0], &repo_key(&repo), "jira", false);
+    put_row(&c, "claude", &repo_key(&repo), "jira", false);
     for (agent, cwd, is_given) in [
         (&ids[0], &repo, true),
         (&ids[0], &linked, true),
         (&ids[0], &deep, true),
         (&ids[0], &other, false),
         (&ids[1], &repo, false),
-        (&same_kind, &repo, false),
+        (&same_kind, &repo, true),
     ] {
         start_ok(&c, agent, cwd);
         let expected = match is_given {
@@ -495,7 +495,7 @@ fn only_this_project_and_agent() {
 fn what_stops_a_start() {
     let (mut c, _, _, ids) = core_with_sessions(&["claude"], &[]);
     let work = new_dir(&c, "work");
-    put_row(&c, &ids[0], &dir_key(&work), "jira", false);
+    put_row(&c, "claude", &dir_key(&work), "jira", false);
     let id = start_ok(&c, &ids[0], &work);
     assert_eq!(given(&c)["switches"], json!({ "jira": false }));
     end(&c, &id);
@@ -506,7 +506,7 @@ fn what_stops_a_start() {
     // Nobody can tell which project it is: as if nothing were set.
     let (_, why) = break_git(&mut c);
     let unknown = new_dir(&c, "unknown");
-    put_row(&c, &ids[0], &dir_key(&unknown), "jira", false);
+    put_row(&c, "claude", &dir_key(&unknown), "jira", false);
     start_ok(&c, &ids[0], &unknown);
     assert_eq!(given(&c), Value::Null);
     assert!(log(&c).contains(why), "{}", log(&c));
@@ -515,7 +515,7 @@ fn what_stops_a_start() {
     assert_eq!(given(&c)["switches"], json!({ "jira": false }));
 
     c.db()
-        .execute("ALTER TABLE project_plugins RENAME TO away", [])
+        .execute("ALTER TABLE project_switches RENAME TO away", [])
         .unwrap();
     let (before, listed) = (calls(&c), common::live::list(&c).len());
     assert_not_started(&start(&c, &ids[0], &work));
@@ -529,8 +529,8 @@ fn what_stops_a_start() {
 fn the_off_folder_is_checked_before_a_start() {
     let (c, _, _, ids) = core_with_sessions(&["agy", "claude"], &["agy"]);
     let work = new_dir(&c, "work");
-    for id in &ids {
-        put_row(&c, id, &dir_key(&work), "jira", false);
+    for kind in ["agy", "claude"] {
+        put_row(&c, kind, &dir_key(&work), "jira", false);
     }
     let file = off_file(&c, "jira");
     let id = start_ok(&c, &ids[0], &work);
@@ -561,7 +561,7 @@ fn the_off_folder_is_checked_before_a_start() {
     start_ok(&c, &ids[1], &work);
     assert_eq!(given(&c)["switches"], json!({ "jira": false }));
     c.db()
-        .execute("UPDATE project_plugins SET is_on = 1", [])
+        .execute("UPDATE project_switches SET is_on = 1", [])
         .unwrap();
     start_ok(&c, &ids[0], &work);
     assert_eq!(given(&c)["switches"], json!({ "jira": true }));
@@ -581,6 +581,17 @@ fn put(c: &TestCore, cookie: &str, id: &str, plugin: &str, on: Value) -> Resp {
     let path = format!("{}/{plugin}", session_path(id));
     let body = json!({ "on": on }).to_string();
     browser(c, cookie, "PUT", &path, Some(&body))
+}
+
+/// Waits until the core lists the project at `root`: its pages are told of that too.
+fn wait_until_listed(c: &TestCore, cookie: &str, root: &Path) {
+    wait_until("the project to be listed", || {
+        let shown = browser(c, cookie, "GET", "/api/plugins/hub", None).json();
+        let projects = shown["projects"].as_array().unwrap();
+        projects
+            .iter()
+            .any(|project| project["root"] == json!(root))
+    });
 }
 
 /// Sets it, which works; whether the session has to start again.
@@ -650,7 +661,7 @@ fn the_whole_answer() {
     put_in_store(&c, "01M", "jira", &files[..1]);
     fake.put("claude", found("Zed", true, true));
     fake.put("claude", found("jira", true, false));
-    put_row(&c, &ids[0], &repo_key(&repo), "zed", false);
+    put_row(&c, "claude", &repo_key(&repo), "zed", false);
     let expected = |restart: bool| {
         json!({
             "project": project,
@@ -803,7 +814,7 @@ fn without_a_project() {
     let (mut c, _, fake, ids) = core_with_sessions(&["claude"], &[]);
     let (cookie, why) = break_git(&mut c);
     let work = new_dir(&c, "work");
-    put_row(&c, &ids[0], &dir_key(&work), "jira", false);
+    put_row(&c, "claude", &dir_key(&work), "jira", false);
     fake.exclude("claude", &["jira"]);
     let id = start_ok(&c, &ids[0], &work);
     let shown = view(&c, &cookie, &id);
@@ -824,11 +835,54 @@ fn without_a_project() {
 }
 
 #[test]
+fn accounts_of_a_kind_share_what_is_set() {
+    let (c, cookie, _, ids) = core_with_sessions(&["claude", "codex"], &[]);
+    let other_dir = new_dir(&c, "home/.claude-other");
+    sign_in_to(&other_dir);
+    let same_kind = agent(&c, "claude", "C", Some(&other_dir));
+    let work = new_dir(&c, "work");
+    let first = start_ok(&c, &ids[0], &work);
+    let second = start_ok(&c, &same_kind, &work);
+    let other = start_ok(&c, &ids[1], &work);
+    put_ok(&c, &cookie, &first, "jira", json!(false));
+    let set = |id: &str| each(&view(&c, &cookie, id), "set")[1].1.clone();
+    assert_eq!(set(&second), false);
+    assert_eq!(set(&other), Value::Null);
+    put_ok(&c, &cookie, &second, "jira", Value::Null);
+    assert_eq!(set(&first), Value::Null);
+}
+
+#[test]
+fn the_default_is_what_is_set_for_the_agent() {
+    let (c, cookie, fake, ids) = core_with_sessions(&["claude"], &[]);
+    let id = start_ok(&c, &ids[0], &new_dir(&c, "work"));
+    let default = || each(&view(&c, &cookie, &id), "default")[1].1.clone();
+    let run = |sql: &str| c.db().execute_batch(sql).unwrap();
+    assert_eq!(default(), "on");
+    run("UPDATE plugin_settings SET is_on = 0");
+    assert_eq!(default(), "off");
+    // What is still to be done there goes first.
+    run(
+        "INSERT INTO plugin_pending (agent_id, plugin, is_on, had_ours)
+         SELECT id, 'JIRA', 1, 1 FROM agents",
+    );
+    assert_eq!(default(), "on");
+    // Nobody knows: as the agent has it.
+    run("DELETE FROM plugin_pending; DELETE FROM plugin_settings");
+    assert_eq!(default(), "on");
+    // The agent does not have the Hub's.
+    run("INSERT INTO plugin_settings (agent_id, plugin, is_on) SELECT id, 'jira', 1 FROM agents");
+    fake.take("claude", "jira");
+    assert_eq!(default(), "off");
+}
+
+#[test]
 fn changes_a_setting() {
     let (c, cookie, fake, ids) = core_with_sessions(&["claude"], &[]);
     let work = new_dir(&c, "work");
     let id = start_ok(&c, &ids[0], &work);
     let key = dir_key(&work);
+    wait_until_listed(&c, &cookie, &work);
     let mut socket = events(&c);
     sent(&c, &mut socket);
     let calls = fake.calls();
@@ -855,6 +909,7 @@ fn changes_that_are_refused() {
     let work = new_dir(&c, "work");
     let id = start_ok(&c, &ids[0], &work);
     let with_folders = start_ok(&c, &ids[1], &work);
+    wait_until_listed(&c, &cookie, &work);
     let mut socket = events(&c);
     sent(&c, &mut socket);
 
@@ -936,13 +991,16 @@ fn says_when_a_restart_is_needed() {
 }
 
 #[test]
-fn nothing_is_written_to_the_project() {
+fn only_the_agents_own_files_are_written_to_the_project() {
     let (c, cookie, _, ids) = core_with_sessions(&["claude", "agy"], &["agy"]);
     let repo = new_repo(&c, "one");
+    // Whatever this machine's user has Git ignore.
+    sh(&repo, &["config", "core.excludesFile", "none"]);
     fs::write(repo.join("new.txt"), "new").unwrap();
     let look = || {
         let mut files = contents(&repo, &[]);
-        files.retain(|(rel, _)| !rel.starts_with(".git"));
+        let agents = [".git", ".claude", ".agents"];
+        files.retain(|(rel, _)| !agents.iter().any(|folder| rel.starts_with(folder)));
         (files, sh(&repo, &["status", "--porcelain"]))
     };
     let before = look();
@@ -955,6 +1013,7 @@ fn nothing_is_written_to_the_project() {
         view(&c, &cookie, &id);
         end(&c, &id);
         resume_ok(&c, &id);
+        assert_eq!(look(), before);
     }
     assert_eq!(look(), before);
 }

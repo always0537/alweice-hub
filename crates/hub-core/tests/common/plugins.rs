@@ -9,7 +9,10 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hub_agent::plugins::{Found, Hub, Marker, PluginDriver, PluginError, Stamp};
+use hub_agent::plugins::{
+    Found, Hub, Marker, NotWritten, Plan, PluginDriver, PluginError, ProjectAt, ProjectProblem,
+    Stamp, Written,
+};
 use hub_agent::quota::BoxFuture;
 use hub_agent::session::AgentCtx;
 use hub_core::plugins::inspect::inspect;
@@ -537,6 +540,11 @@ impl FakeDriver {
         }
     }
 
+    /// The kind's own: only for what works on the files of a project, and runs no CLI.
+    fn real(&self) -> &'static dyn PluginDriver {
+        hub_agent::adapters::find(&self.kind).unwrap().plugins()
+    }
+
     fn is_in(&self, kinds: impl FnOnce(&Fakes) -> &HashSet<String>) -> bool {
         self.fakes.with(|f| kinds(f).contains(&self.kind))
     }
@@ -865,9 +873,44 @@ impl PluginDriver for FakeDriver {
         self.outcome(&format!("{} convert", self.kind))
     }
 
-    fn excluded(&self, _cwd: &Path, _top: &Path) -> Vec<String> {
+    /// What the test has set, and else what the project's real files say.
+    fn excluded(&self, cwd: &Path, top: &Path) -> Vec<String> {
         let excluded = self.fakes.with(|f| f.excluded.get(&self.kind).cloned());
-        excluded.unwrap_or_default()
+        excluded.unwrap_or_else(|| self.real().excluded(cwd, top))
+    }
+
+    fn plan_project(
+        &self,
+        at: ProjectAt<'_>,
+        switches: &BTreeMap<String, bool>,
+        before: &Written,
+    ) -> Result<Plan, ProjectProblem> {
+        self.real().plan_project(at, switches, before)
+    }
+
+    /// One that is to fail ends as a core does that stops right after it; with `busy` to fail,
+    /// somebody else keeps changing the file.
+    fn write_project(
+        &self,
+        at: ProjectAt<'_>,
+        switches: &BTreeMap<String, bool>,
+        before: &Written,
+    ) -> Result<Written, NotWritten> {
+        if self.outcome(&format!("{} busy", self.kind)).is_err() {
+            return Err(NotWritten {
+                problem: ProjectProblem::Busy,
+                written: Box::new(before.clone()),
+            });
+        }
+        let written = self.real().write_project(at, switches, before);
+        if let Err(e) = self.outcome(&format!("{} write_project", self.kind)) {
+            panic!("{e}");
+        }
+        written
+    }
+
+    fn is_untrusted(&self, ctx: AgentCtx<'_>, root: &Path) -> bool {
+        self.real().is_untrusted(ctx, root)
     }
 }
 

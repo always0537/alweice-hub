@@ -99,6 +99,7 @@ pub(super) fn keep_looking(inner: &Arc<Inner>, every: Duration) {
                 return;
             };
             start(&inner, &mut inner.lock(), Look::Changed);
+            inner.project_sync.wake();
         }
     });
 }

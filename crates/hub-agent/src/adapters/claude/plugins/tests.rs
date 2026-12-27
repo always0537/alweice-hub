@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::adapters::plugins::testing::{
-    DEMO, MARKET, Rig, assert_same_folder, check_limits, fixture, runs,
+    DEMO, MARKET, ProjectRig, Rig, assert_same_folder, check_limits, fixture, runs,
 };
 
 const LIST: &str = "plugin list --json";
@@ -773,4 +773,103 @@ async fn without_the_cli() {
     });
     assert_eq!(rig.turn_on(true).await, hint);
     assert_eq!(rig.list().await.map(|_| ()), hint);
+}
+
+const SETTINGS: &str = ".claude/settings.local.json";
+
+#[test]
+fn writes_a_project() {
+    let project = ProjectRig::new(&Claude);
+    let none = Written::default();
+    assert_eq!(project.write(&[], &none, &[]), none);
+
+    let ours = project.write(&[("jira", true), ("wiki", false)], &none, &[SETTINGS]);
+    let text = "{\n  \"enabledPlugins\": {\n    \"jira@alweice-hub-a1b2c3\": true,\n    \"wiki@alweice-hub-a1b2c3\": false\n  }\n}\n";
+    assert_eq!(project.text(SETTINGS).unwrap(), text);
+    assert_eq!(project.names_in(".claude"), ["settings.local.json"]);
+    let expected = Written {
+        plugins: ["jira", "wiki"].map(String::from).into(),
+        files: [(SETTINGS.to_string(), true)].into(),
+        folders: [".claude".to_string()].into(),
+        ..Written::default()
+    };
+    assert_eq!(ours, expected);
+
+    // A file of the user's, with plugins of others in it.
+    let own = "{\r\n  \"model\": \"opus\",\r\n  \"enabledPlugins\": {\r\n    \"jira@team\": false,\r\n    \"jira@alweice-hub-ffffff\": true\r\n  },\r\n  \"env\": {}\r\n}";
+    project.put(SETTINGS, own);
+    let theirs = project.write(&[("jira", true)], &none, &[SETTINGS]);
+    let with = own.replace(
+        "ffffff\": true",
+        "ffffff\": true,\r\n    \"jira@alweice-hub-a1b2c3\": true",
+    );
+    assert_eq!(project.text(SETTINGS).unwrap(), with);
+    assert_eq!(theirs.files, [(SETTINGS.to_string(), false)].into());
+    assert!(theirs.folders.is_empty());
+    let off = project.write(&[("jira", false)], &theirs, &[SETTINGS]);
+    let with_off = with.replace("a1b2c3\": true", "a1b2c3\": false");
+    assert_eq!(project.text(SETTINGS).unwrap(), with_off);
+    assert_eq!(project.write(&[], &off, &[SETTINGS]), none);
+    assert_eq!(project.text(SETTINGS).unwrap(), own);
+}
+
+#[test]
+fn leaves_nothing_behind() {
+    let project = ProjectRig::new(&Claude);
+    let none = Written::default();
+    let ours = project.write(&[("jira", true)], &none, &[SETTINGS]);
+    assert_eq!(project.write(&[], &ours, &[SETTINGS]), none);
+    assert!(project.names_in("").is_empty());
+
+    // The folder was there, or someone put something in it.
+    project.put(".claude/settings.json", "{}");
+    let ours = project.write(&[("jira", true)], &none, &[SETTINGS]);
+    assert_eq!(project.write(&[], &ours, &[SETTINGS]), none);
+    assert_eq!(project.names_in(".claude"), ["settings.json"]);
+    let with_folder = Written {
+        folders: [".claude".to_string()].into(),
+        ..project.write(&[("jira", true)], &none, &[SETTINGS])
+    };
+    assert_eq!(project.write(&[], &with_folder, &[SETTINGS]), none);
+    assert_eq!(project.names_in(".claude"), ["settings.json"]);
+
+    // Nobody wrote down that the Hub's are there.
+    let ours = project.write(&[("jira", true)], &none, &[SETTINGS]);
+    assert_eq!(ours.files.len(), 1);
+    assert_eq!(project.write(&[], &none, &[SETTINGS]), none);
+    assert_eq!(project.names_in(".claude"), ["settings.json"]);
+}
+
+#[test]
+fn one_that_makes_no_sense() {
+    let project = ProjectRig::new(&Claude);
+    let before = Written {
+        plugins: ["old".to_string()].into(),
+        ..Written::default()
+    };
+    for text in ["{ // mine\n}", "[]", "{\"enabledPlugins\": 1}"] {
+        project.put(SETTINGS, text);
+        for switches in [&[("jira", true)][..], &[]] {
+            let not_written = NotWritten {
+                problem: ProjectProblem::Unreadable,
+                written: Box::new(before.clone()),
+            };
+            let plan = project.plan(switches, &before);
+            assert_eq!(plan, Err(ProjectProblem::Unreadable));
+            assert_eq!(project.try_write(switches, &before), Err(not_written));
+            assert_eq!(project.text(SETTINGS).unwrap(), text);
+        }
+    }
+}
+
+#[test]
+fn a_tracked_file_is_left_alone() {
+    let mut project = ProjectRig::new(&Claude);
+    let none = Written::default();
+    project.put(SETTINGS, "{}");
+    project.tracked.insert(SETTINGS.to_string());
+    let not_written = project.try_write(&[("jira", true)], &none).unwrap_err();
+    assert_eq!(not_written.problem, ProjectProblem::Tracked);
+    assert_eq!(*not_written.written, none);
+    assert_eq!(project.text(SETTINGS).unwrap(), "{}");
 }
