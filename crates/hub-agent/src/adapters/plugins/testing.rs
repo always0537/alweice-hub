@@ -1,6 +1,7 @@
 //! What the plugin tests of the adapters share: an account and a Hub in folders of their own,
 //! and a fake CLI whose plugins change as it is told to.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -10,7 +11,9 @@ use hub_platform::testing::{
 use tempfile::TempDir;
 
 use super::{CHANGE_LIMIT, LIST_LIMIT, too_slow};
-use crate::plugins::{Found, Hub, Marker, PluginError};
+use crate::plugins::{
+    Found, Hub, Marker, NotWritten, Plan, PluginError, ProjectAt, ProjectProblem, Written,
+};
 use crate::session::AgentCtx;
 use crate::{AgentEnv, AgentKind};
 
@@ -238,5 +241,104 @@ pub async fn check_limits(
         gives_up_at(CHANGE_LIMIT, rig.put_back()).await;
     } else {
         gives_up_at(CHANGE_LIMIT, rig.remove_own()).await;
+    }
+}
+
+/// A project, and the account and the Hub of a [`Rig`].
+pub struct ProjectRig {
+    pub rig: Rig,
+    pub root: PathBuf,
+    /// Where the folders `on/<name>` are.
+    pub folders: PathBuf,
+    pub tracked: BTreeSet<String>,
+}
+
+impl ProjectRig {
+    pub fn new(kind: &'static dyn AgentKind) -> ProjectRig {
+        let rig = Rig::new(kind);
+        let root = rig.dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        ProjectRig {
+            folders: rig.dir.path().join("data/plugins/projects"),
+            root,
+            tracked: BTreeSet::new(),
+            rig,
+        }
+    }
+
+    pub fn put(&self, rel: &str, text: &str) {
+        let path = self.root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// The file `rel` in the project; `None` when it is not there.
+    pub fn text(&self, rel: &str) -> Option<String> {
+        std::fs::read_to_string(self.root.join(rel)).ok()
+    }
+
+    pub fn names_in(&self, rel: &str) -> Vec<String> {
+        let entries = std::fs::read_dir(self.root.join(rel)).unwrap();
+        let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        let mut names: Vec<String> = names.collect();
+        names.sort();
+        names
+    }
+
+    fn with<T>(&self, f: impl FnOnce(ProjectAt<'_>) -> T) -> T {
+        f(ProjectAt {
+            root: &self.root,
+            hub: self.rig.hub(),
+            folders: &self.folders,
+            accounts: &[self.rig.ctx()],
+            tracked: &self.tracked,
+        })
+    }
+
+    pub fn plan(
+        &self,
+        switches: &[(&str, bool)],
+        before: &Written,
+    ) -> Result<Plan, ProjectProblem> {
+        let switches = switches.iter().map(|(name, on)| (name.to_string(), *on));
+        let switches = switches.collect();
+        let driver = self.rig.kind.plugins();
+        self.with(|at| driver.plan_project(at, &switches, before))
+    }
+
+    pub fn try_write(
+        &self,
+        switches: &[(&str, bool)],
+        before: &Written,
+    ) -> Result<Written, NotWritten> {
+        let switches = switches.iter().map(|(name, on)| (name.to_string(), *on));
+        let switches = switches.collect();
+        let driver = self.rig.kind.plugins();
+        self.with(|at| driver.write_project(at, &switches, before))
+    }
+
+    /// Writes, which works, changes `paths`, and has nothing left to do then.
+    pub fn write(&self, switches: &[(&str, bool)], before: &Written, paths: &[&str]) -> Written {
+        let plan = self.plan(switches, before).unwrap();
+        assert_eq!(plan.problem, None);
+        assert_eq!(plan.paths, paths.iter().map(|p| p.to_string()).collect());
+        let written = self.try_write(switches, before).unwrap();
+        assert_eq!(written, plan.written);
+        let files = crate::adapters::testing::tree(&self.root);
+        let again = self.plan(switches, &written).unwrap();
+        let nothing = Plan {
+            written: written.clone(),
+            ..Plan::default()
+        };
+        assert_eq!(again, nothing);
+        let times = |files: &std::collections::BTreeMap<PathBuf, _>| -> Vec<_> {
+            let modified = |path| std::fs::metadata(path).unwrap().modified().unwrap();
+            files.keys().map(modified).collect()
+        };
+        let before = times(&files);
+        assert_eq!(self.try_write(switches, &written).unwrap(), written);
+        assert_eq!(crate::adapters::testing::tree(&self.root), files);
+        assert_eq!(times(&files), before);
+        written
     }
 }

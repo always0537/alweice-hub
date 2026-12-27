@@ -12,11 +12,15 @@ use hub_platform::{ReplacePaths, Replaced};
 use crate::plugins::ProjectProblem;
 
 mod json;
+mod single;
 mod tables;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use json::{change_names, names, set_members};
+pub(crate) use json::set_members;
+#[cfg(test)]
+pub(crate) use json::{change_names, names};
+pub(crate) use single::SingleFile;
 pub(crate) use tables::set_tables;
 
 /// The most read of a file.
@@ -190,6 +194,30 @@ impl<'a> Project<'a> {
             }
         }
         Ok(made)
+    }
+
+    /// The folder `rel` and those above it that are not there, topmost first.
+    pub fn missing_folders(&self, rel: &str) -> Result<Vec<String>, ProjectProblem> {
+        let mut missing = Vec::new();
+        for (end, _) in rel.match_indices('/').chain([(rel.len(), "")]) {
+            if fs::symlink_metadata(self.at(&rel[..end])?).is_err() {
+                missing.push(rel[..end].to_string());
+            }
+        }
+        Ok(missing)
+    }
+
+    /// Deletes those of `folders`, which the Hub made, that nothing is in. One that cannot be
+    /// deleted is an empty folder, which Git does not see.
+    pub fn remove_empty_ones<'f>(
+        &self,
+        folders: impl IntoIterator<Item = &'f String, IntoIter: DoubleEndedIterator>,
+    ) {
+        // What is in a folder comes after it.
+        for folder in folders.into_iter().rev() {
+            let _ = self.sweep(folder);
+            let _ = self.remove_empty(folder);
+        }
     }
 
     /// Deletes the folder `rel` when nothing is in it; whether it is gone.

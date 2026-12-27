@@ -15,7 +15,8 @@ use serde_json::Value;
 use tokio::process::Command;
 
 use crate::plugins::{
-    Found, Hub, Marker, PluginDriver, PluginError, Stamp, message_of, unsupported,
+    Found, Hub, Marker, NotWritten, Plan, PluginDriver, PluginError, ProjectAt, ProjectProblem,
+    Stamp, Written, message_of, unsupported,
 };
 use crate::quota::BoxFuture;
 use crate::session::AgentCtx;
@@ -144,6 +145,31 @@ pub(super) trait PluginCli: Send + Sync {
     fn convert(&self, dir: &Path, final_dir: &Path) -> Result<(), PluginError> {
         let _ = (dir, final_dir);
         Ok(())
+    }
+    /// See [`PluginDriver::plan_project`].
+    fn plan_project(
+        &self,
+        at: ProjectAt<'_>,
+        switches: &BTreeMap<String, bool>,
+        before: &Written,
+    ) -> Result<Plan, ProjectProblem> {
+        let _ = (at, switches, before);
+        Ok(Plan::default())
+    }
+    /// See [`PluginDriver::write_project`].
+    fn write_project(
+        &self,
+        at: ProjectAt<'_>,
+        switches: &BTreeMap<String, bool>,
+        before: &Written,
+    ) -> Result<Written, NotWritten> {
+        let _ = (at, switches, before);
+        Ok(Written::default())
+    }
+    /// See [`PluginDriver::is_untrusted`].
+    fn is_untrusted(&self, ctx: AgentCtx<'_>, root: &Path) -> bool {
+        let _ = (ctx, root);
+        false
     }
     /// See [`PluginDriver::excluded`].
     fn excluded(&self, cwd: &Path, top: &Path) -> Vec<String> {
@@ -628,6 +654,28 @@ impl<C: PluginCli> PluginDriver for Driver<C> {
 
     fn convert(&self, dir: &Path, final_dir: &Path) -> Result<(), PluginError> {
         self.0.convert(dir, final_dir)
+    }
+
+    fn plan_project(
+        &self,
+        at: ProjectAt<'_>,
+        switches: &BTreeMap<String, bool>,
+        before: &Written,
+    ) -> Result<Plan, ProjectProblem> {
+        self.0.plan_project(at, switches, before)
+    }
+
+    fn write_project(
+        &self,
+        at: ProjectAt<'_>,
+        switches: &BTreeMap<String, bool>,
+        before: &Written,
+    ) -> Result<Written, NotWritten> {
+        self.0.write_project(at, switches, before)
+    }
+
+    fn is_untrusted(&self, ctx: AgentCtx<'_>, root: &Path) -> bool {
+        self.0.is_untrusted(ctx, root)
     }
 
     fn excluded(&self, cwd: &Path, top: &Path) -> Vec<String> {
