@@ -39,7 +39,7 @@ function turn({ id }: AgentView, on: boolean) {
       :data-id="one.id"
     >
       <ToggleChip
-        class="w-full @max-[340px]:gap-1 @max-[340px]:px-1 @max-[340px]:text-xs"
+        class="w-full @min-[640px]:px-[7px] @max-[340px]:gap-1 @max-[340px]:px-1 @max-[340px]:text-xs"
         :on="one.isOn"
         :label="one.name"
         :why="one.hint?.text"

@@ -480,9 +480,10 @@ test.describe('one project', () => {
     })
   }
 
-  test('the marketplace and the version stay in one line', async ({ page }) => {
+  test('the marketplace and the version stay in one line, and a long name of an agent whole', async ({ page }) => {
     const { at } = await openProject(page, DESKTOP, {
       ...shown,
+      agents: accounts.map((one) => (one.id === 'A3' ? { ...one, name: 'Antigravity' } : one)),
       marketplaces: [{ ...list.marketplaces[0]!, name: 'qa-agent-skills' }],
       plugins: [installed('jira', { version: '1.13.0', agents: states('on', 'on', 'on', 'on') })],
     })
@@ -490,6 +491,9 @@ test.describe('one project', () => {
     await expect(facts).toHaveText('qa-agent-skills · 1.13.0')
     const lineHeight = await facts.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight))
     expect((await boxOf(facts)).height).toBeCloseTo(lineHeight, 0)
+    const names = at('plugin-agent').locator('[data-label]')
+    await expect(names.filter({ hasText: 'Antigravity' })).toHaveCount(1)
+    expect(await brokenIn(names)).toEqual([])
   })
 
   for (const size of [NARROW, DESKTOP]) {
