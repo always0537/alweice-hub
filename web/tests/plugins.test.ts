@@ -6,8 +6,16 @@ import { startEvents, stopEvents } from '../src/events'
 import {
   addMarketplace,
   checkPlugins,
+  type AgentOutside,
+  followHub,
   followPlugins,
+  type FoundPlugin,
+  type HubAgent,
+  type HubFollowed,
+  type HubList,
   installPlugin,
+  listHubPlugins,
+  listOutside,
   listPluginJobs,
   listPlugins,
   type MarketplaceCheck,
@@ -61,6 +69,14 @@ describe('calls', () => {
     const other = m === 'local' ? TIMEOUT_MS : SLOW_TIMEOUT_MS
     const cases: [() => Promise<unknown>, string, string, unknown, number][] = [
       [() => listPlugins(m), 'GET', '/api/plugins', undefined, SLOW_TIMEOUT_MS],
+      [() => listHubPlugins(m), 'GET', '/api/plugins/hub', undefined, other],
+      [
+        () => listOutside(m, 'a/b c'),
+        'GET',
+        '/api/plugins/outside/a%2Fb%20c',
+        undefined,
+        SLOW_TIMEOUT_MS,
+      ],
       [() => listPluginJobs(m), 'GET', '/api/plugins/jobs', undefined, other],
       [
         () => addMarketplace(m, 'x/qa'),
@@ -402,5 +418,201 @@ describe('following a machine', () => {
     calls.length = 0
     await followed.started('J2')
     expect(asked()).toEqual([JOBS, LIST])
+  })
+})
+
+describe('following the Hub and its agents', () => {
+  const HUB = 'GET /api/plugins/hub'
+  const outsideOf = (id: string) => `GET /api/plugins/outside/${id}`
+  const [A1, A2] = [outsideOf('A1'), outsideOf('A2')]
+  let followed: HubFollowed
+  let seq = 0
+
+  const agent = (id: string, available = true): HubAgent => ({
+    id,
+    name: `agent-${id}`,
+    kind: 'claude',
+    kindName: 'Claude Code',
+    available,
+    reason: available ? null : 'CLI not found.',
+  })
+  const both = [agent('A1'), agent('A2')]
+  const hub = (over: Partial<HubList> = {}) => ({
+    status: 200,
+    body: { git: true, agents: both, marketplaces: [], plugins: [], jobs: [], checks: [], ...over },
+  })
+  const found = (name: string): FoundPlugin => ({
+    name,
+    marketplace: 'team-tools',
+    version: '1.0.0',
+    enabled: true,
+    kind: 'own',
+    project: false,
+    move: null,
+    blocked: 'no_marketplace',
+    extras: [],
+  })
+  const has = (...names: string[]): { status: number; body: AgentOutside } => ({
+    status: 200,
+    body: { error: null, plugins: names.map(found) },
+  })
+  const namesIn = (id: string) =>
+    followed.state.outside.get(id)?.read?.plugins.map((plugin) => plugin.name) ?? null
+
+  beforeEach(() => {
+    seq = 0
+    session.signedIn = true
+    startEvents(0, 'R')
+    lastSocket().serverOpen()
+    answer(HUB, hub())
+    answer(JOBS, jobsAre())
+    answer(A1, has('one'))
+    answer(A2, has('two'))
+  })
+  afterEach(() => {
+    followed.stop()
+    stopEvents()
+  })
+
+  async function send(type: string, data: unknown) {
+    lastSocket().serverSend({ machine: 'local', seq: ++seq, type, session: null, data })
+    await flushPromises()
+  }
+  const changed = (done: boolean) => send('plugins.changed', { done })
+  async function follow() {
+    followed = followHub('local')
+    await flushPromises()
+  }
+
+  it('asks each agent that is available once the list is there, all at once', async () => {
+    const list = later()
+    answer(HUB, list.reply)
+    answer(A1, 'pending')
+    await follow()
+    expect(asked()).toEqual([HUB])
+    list.give(hub({ agents: [...both, agent('A3', false)] }))
+    await flushPromises()
+    expect(asked()).toEqual([HUB, A1, A2])
+    expect(followed.state.outside.get('A1')).toEqual({ isAsking: true, read: null, moved: [] })
+    expect(namesIn('A2')).toEqual(['two'])
+    expect(followed.state.outside.has('A3')).toBe(false)
+  })
+
+  it.each(['install', 'update', 'move', 'settle', 'remove'] as const)(
+    'asks the agents again when a job is over: %s',
+    async (kind) => {
+      await follow()
+      calls.length = 0
+      answer(JOBS, jobsAre(job('J1', { kind })))
+      await changed(false)
+      expect(asked()).toEqual([JOBS])
+      await changed(true)
+      expect(asked()).toEqual([JOBS, HUB, A1, A2])
+      // The core noticed something by itself, as when it asks an agent.
+      await changed(true)
+      expect(asked()).toEqual([JOBS, HUB, A1, A2, HUB])
+    },
+  )
+
+  it('asks them again when one failed that nobody saw before, and only once', async () => {
+    await follow()
+    calls.length = 0
+    const jobs = [job('J1', { state: 'failed', error: { code: 'AGENTS_FAILED', message: '' } })]
+    answer(HUB, hub({ jobs }))
+    await changed(true)
+    await changed(true)
+    expect(asked()).toEqual([HUB, A1, A2, HUB])
+  })
+
+  it.each(['turn_on', 'turn_off', 'refresh', 'add_marketplace'] as const)(
+    'does not ask them after what cannot change theirs: %s',
+    async (kind) => {
+      await follow()
+      calls.length = 0
+      answer(JOBS, jobsAre(job('J1', { kind })), jobsAre())
+      await changed(false)
+      await changed(true)
+      expect(asked()).toContain(HUB)
+      expect(asked().filter((call) => call.includes('/outside/'))).toEqual([])
+    },
+  )
+
+  it('asks them again after a gap', async () => {
+    await follow()
+    calls.length = 0
+    await send('resync', {})
+    expect(asked()).toEqual([HUB, A1, A2])
+  })
+
+  it('asks one agent alone', async () => {
+    answer(A1, { status: 200, body: { error: 'It timed out.', plugins: [] } })
+    await follow()
+    expect(followed.state.outside.get('A1')!.read!.error).toBe('It timed out.')
+    calls.length = 0
+    answer(A1, has('one'))
+    await followed.readOutside('A1')
+    expect(asked()).toEqual([A1])
+    expect(namesIn('A1')).toEqual(['one'])
+  })
+
+  it('keeps what an agent said until the new answer, and drops a late one', async () => {
+    await follow()
+    const [early, late] = [later(), later()]
+    answer(A1, early.reply, late.reply)
+    void followed.readOutside('A1')
+    void followed.readOutside('A1')
+    await flushPromises()
+    expect(namesIn('A1')).toEqual(['one'])
+    late.give(has('new'))
+    await flushPromises()
+    expect(namesIn('A1')).toEqual(['new'])
+    early.give(has('old'))
+    await flushPromises()
+    expect(namesIn('A1')).toEqual(['new'])
+    expect(followed.state.outside.get('A1')!.isAsking).toBe(false)
+  })
+
+  it('takes a request that failed for an agent that could not be read', async () => {
+    answer(A1, 'network-error')
+    answer(A2, error(500, 'INTERNAL', 'the core said'))
+    await follow()
+    const why = (id: string) => followed.state.outside.get(id)!.read
+    expect(why('A1')).toEqual({ error: texts.unreachable, plugins: [] })
+    expect(why('A2')).toEqual({ error: 'the core said', plugins: [] })
+  })
+
+  it('asks an agent that has become available, and forgets one that no longer is', async () => {
+    answer(HUB, hub({ agents: [agent('A1'), agent('A2', false)] }))
+    await follow()
+    calls.length = 0
+    answer(HUB, hub({ agents: [agent('A1', false), agent('A2')] }))
+    await changed(true)
+    expect(asked()).toEqual([HUB, A2])
+    expect([...followed.state.outside.keys()]).toEqual(['A2'])
+  })
+
+  it('knows of a move that worked until the agent has said what it has now', async () => {
+    await follow()
+    answer(JOBS, jobsAre(job('J1', { kind: 'move' })), jobsAre())
+    await changed(false)
+    const slow = later()
+    answer(A1, slow.reply)
+    await changed(true)
+    const moved = (id: string) => followed.state.outside.get(id)!.moved.map((one) => one.id)
+    expect(followed.state.jobs).toEqual([])
+    expect([moved('A1'), moved('A2')]).toEqual([['J1'], []])
+    slow.give(has())
+    await flushPromises()
+    expect(moved('A1')).toEqual([])
+  })
+
+  it('asks the agents after a job of its own that was over before anybody saw it', async () => {
+    await follow()
+    calls.length = 0
+    await followed.started('J1', 'remove')
+    expect(asked()).toEqual([JOBS, HUB, A1, A2])
+    calls.length = 0
+    await followed.started('J2', 'refresh')
+    expect(asked()).toEqual([JOBS, HUB])
   })
 })
