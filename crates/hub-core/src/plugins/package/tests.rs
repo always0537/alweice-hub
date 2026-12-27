@@ -581,8 +581,6 @@ fn leftovers_are_swept() {
     assert_eq!(fixture.installed(), ["anc", "jira", "odd"]);
 }
 
-/// Packs `entry`, and says whether its id is the same from the plugin's folder, in the marker,
-/// and from the store without that.
 #[test]
 fn says_when_a_plugin_is_gone() {
     let dir = tempfile::tempdir().unwrap();
@@ -604,6 +602,8 @@ fn says_when_a_plugin_is_gone() {
     assert!(is_gone(dir.path(), "demo").is_err());
 }
 
+/// Packs `entry`, and says whether its id is the same from the plugin's folder, in the marker,
+/// and from the store without that.
 fn assert_one_id(fixture: &Fixture, entry: &Entry) {
     fixture.pack_as(entry, &LIMITS).unwrap();
     let marker = fixture.marker(&entry.name);

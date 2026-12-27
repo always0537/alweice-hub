@@ -426,6 +426,8 @@ fn one_that_is_being_removed_is_off() {
     for id in &ids {
         let id = start_ok(&c, id, &work);
         assert_eq!(restart(&id), false);
+        let shown = pairs(&[("jenkins", json!(true)), ("jira", json!(false))]);
+        assert_eq!(each(&view(&c, &cookie, &id), "set"), shown);
         let switches = json!({ "Jira": false, "jenkins": true });
         assert_eq!(given(&c)["switches"], switches);
     }
