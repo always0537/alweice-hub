@@ -11,8 +11,10 @@ use super::agents::{AgentView, Asked, ask_agents};
 use super::folder::same_name;
 use super::list::{State, state};
 use super::package::{self, Installed};
+use super::pending;
 use super::projects::{ProjectPlugins, blocking};
 use super::service::{Driver, Inner};
+use super::settings::{self, Setting};
 use crate::folders::Project;
 
 /// The body, but for `set`.
@@ -90,6 +92,7 @@ impl ProjectPlugins {
         let with_folders = driver.clone().filter(|driver| driver.get().uses_folders());
         let mut installed = self.in_store(with_folders).await?;
         installed.sort_by_key(|there| there.plugin.marker.plugin.to_lowercase());
+        let global = self.global(&asked).await?;
 
         let (project, project_error) = match project {
             Ok(project) => (Some(project), None),
@@ -100,7 +103,7 @@ impl ProjectPlugins {
         if let Some(Project { key, top, .. }) = &project {
             // As a session gets it: a switch that says on would do nothing while the plugin is being
             // removed.
-            let is_set = self.set_in(agent, key).await?;
+            let is_set = self.set_in(asked.kind(), key).await?;
             set = Some(self.given(is_set).await?);
             if let Some(driver) = driver {
                 let (cwd, top) = (cwd.to_path_buf(), top.clone());
@@ -109,7 +112,7 @@ impl ProjectPlugins {
         }
         let plugins = installed
             .into_iter()
-            .map(|there| view(there, &asked, set.as_ref(), &excluded))
+            .map(|there| view(there, &asked, &global, set.as_ref(), &excluded))
             .collect();
         Ok(Some(View {
             project: project.map(|project| ProjectView {
@@ -122,6 +125,25 @@ impl ProjectPlugins {
             restart: false,
             set,
         }))
+    }
+
+    /// What the Hub's plugins are to be in `agent` wherever a project says nothing, as far as that
+    /// is known: what is still to be done goes before what is set.
+    async fn global(&self, agent: &Asked) -> Result<Vec<Setting>, String> {
+        let db = &self.inner.settings.db;
+        // Together: a row that goes becomes what is set.
+        let read = db.call(|c| {
+            let tx = c.transaction()?;
+            Ok((pending::all(&tx)?, settings::all(&tx)?))
+        });
+        let (left, set) = read.await?;
+        let left = left.into_iter().map(|row| Setting {
+            agent: row.agent,
+            plugin: row.plugin,
+            is_on: row.is_on,
+        });
+        let known = left.chain(set);
+        Ok(known.filter(|row| row.agent == agent.view.id).collect())
     }
 
     /// The installed plugins. With a `driver`, the one the folders are for, a folder that is
@@ -177,6 +199,7 @@ fn in_store(inner: &Inner) -> Vec<InStore> {
 fn view(
     there: InStore,
     agent: &Asked,
+    global: &[Setting],
     set: Option<&BTreeMap<String, bool>>,
     excluded: &[String],
 ) -> PluginView {
@@ -184,12 +207,15 @@ fn view(
     let name = &plugin.marker.plugin;
     let state = state(agent, name, &plugin.mcp);
     let set = set.and_then(|set| set.iter().find(|(there, _)| same_name(there, name)));
+    let as_it_is = match state {
+        State::On => Some(true),
+        State::Off | State::CantUse => Some(false),
+        _ => None,
+    };
+    let has_ours = matches!(state, State::On | State::Off) && agent.plugin(name, true).is_some();
+    let global = settings::is_on(global, &agent.view.id, name).filter(|_| has_ours);
     PluginView {
-        default: match state {
-            State::On => Some("on"),
-            State::Off | State::CantUse => Some("off"),
-            _ => None,
-        },
+        default: global.or(as_it_is).map(|on| if on { "on" } else { "off" }),
         set: set.map(|(_, on)| *on),
         blocked: blocked(&there, state, agent, excluded),
         skills: plugin.skills,

@@ -185,7 +185,7 @@ fn only_an_unlocked_browser() {
     }
     assert!(jobs(&c, &cookie).is_empty());
     assert_eq!(fake.calls(), calls);
-    let set = "SELECT count(*) FROM project_plugins";
+    let set = "SELECT count(*) FROM project_switches";
     let count = || -> i64 { c.db().query_row(set, [], |r| r.get(0)).unwrap() };
     assert_eq!(count(), 0);
     let body = Some(r#"{"on":false}"#);
