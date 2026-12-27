@@ -82,7 +82,14 @@ fn new_repo(c: &TestCore, name: &str) -> PathBuf {
     let dir = Repo::new(c, name, &[("a.txt", "a")]).dir;
     // Whatever this machine's user has Git ignore.
     sh(&dir, &["config", "core.excludesFile", "none"]);
-    dir
+    as_git_says(&dir, "--show-toplevel")
+}
+
+/// A folder of the repository at `dir` as git spells it, which the core goes by: the temporary
+/// folder can have a short name on Windows.
+fn as_git_says(dir: &Path, which: &str) -> PathBuf {
+    let said = sh(dir, &["rev-parse", "--path-format=absolute", which]);
+    hub_platform::normalize_dir(&said, Path::new("/")).unwrap()
 }
 
 /// The key of the project at `root`.
@@ -927,6 +934,7 @@ fn says_what_is_wrong() {
     let from = hub.repo.dir.to_str().unwrap();
     let clone = ["clone", "-q", "--bare", from, bare.to_str().unwrap()];
     sh(&hub.repo.dir, &clone);
+    let bare = as_git_says(&bare, "--git-common-dir");
     let tree = hub.c.dir.path().join("tree");
     sh(
         &bare,
@@ -991,9 +999,14 @@ fn what_the_hub_turned_off_can_be_turned_on() {
         read(&repo, NAMES).unwrap(),
         r#"{"exclude":["wiki","jira"]}"#
     );
-    let path = format!("/api/plugins/sessions/{session}");
-    let shown = browser(&hub.c, &hub.cookie, "GET", &path, None).json();
-    let blocked = |at: usize| shown["plugins"][at]["blocked"].clone();
-    assert_eq!(shown["plugins"][0]["set"], false);
-    assert_eq!((blocked(0), blocked(1)), (Value::Null, json!("excluded")));
+    // Also by another way to the same folder.
+    let way = hub.c.dir.path().join("way");
+    link(&repo, &way);
+    for session in [session, start(&hub.c, &hub.ids[2], &way)] {
+        let path = format!("/api/plugins/sessions/{session}");
+        let shown = browser(&hub.c, &hub.cookie, "GET", &path, None).json();
+        let blocked = |at: usize| shown["plugins"][at]["blocked"].clone();
+        assert_eq!(shown["plugins"][0]["set"], false);
+        assert_eq!((blocked(0), blocked(1)), (Value::Null, json!("excluded")));
+    }
 }

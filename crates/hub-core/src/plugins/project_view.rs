@@ -2,6 +2,7 @@
 //! what is set for the session's project. One that is being removed is off there.
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::Path;
 
 use hub_agent::quota::mask;
@@ -107,10 +108,16 @@ impl ProjectPlugins {
             let is_set = self.set_in(asked.kind(), key).await?;
             set = Some(self.given(is_set).await?);
             if let Some(driver) = driver {
-                let (cwd, top) = (cwd.to_path_buf(), top.clone());
-                // The Hub's own files are only in the main checkout.
-                let is_main = hub_platform::dir_key(&top) == hub_platform::dir_key(root);
-                excluded = blocking(move || driver.get().excluded(&cwd, &top)).await?;
+                let (cwd, top, root) = (cwd.to_path_buf(), top.clone(), root.clone());
+                let read = blocking(move || {
+                    // The Hub's own files are only in the main checkout, which a session can be in
+                    // by another way than git tells: a link, or a short name on Windows.
+                    let real = |path: &Path| fs::canonicalize(path).ok();
+                    let is_main = top == root || real(&top).is_some_and(|t| real(&root) == Some(t));
+                    (driver.get().excluded(&cwd, &top), is_main)
+                });
+                let is_main;
+                (excluded, is_main) = read.await?;
                 if is_main && !excluded.is_empty() {
                     let (kind, key) = (asked.kind().to_string(), key.clone());
                     let db = &self.inner.settings.db;
