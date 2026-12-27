@@ -58,6 +58,32 @@ export interface PromptItem extends PromptFile {
   changedOutside: boolean
 }
 
+/** What `to` has against what `from` would write: `empty` has nothing to lose. */
+export type Relation = 'same' | 'different' | 'empty' | 'unreadable'
+
+/** What a copy replaced in one agent. */
+interface Replaced {
+  id: string
+  content: string | null
+  draft: PromptDraft | null
+  /** The hash of what was written. */
+  hash: string | null
+  sharedWith: string[]
+}
+
+export interface CopyRecord {
+  readonly targets: readonly Replaced[]
+}
+
+export interface CopyOutcome {
+  /** Why the draft copied from could not be saved: then nothing was copied. */
+  source: string | null
+  targets: { id: string; error: string | null }[]
+  /** What takes it back; `null` when no agent got it. */
+  record: CopyRecord | null
+}
+
+/** One thing at a time: while `busy`, what would write does nothing. */
 export interface Prompts {
   readonly list: readonly PromptItem[]
   /** Until the first answer. */
@@ -76,6 +102,11 @@ export interface Prompts {
   keepMine(id: string): Promise<string | null>
   /** Why it could not be saved; `null` once it is, or when there is no draft. */
   save(id: string): Promise<string | null>
+  /** Saves the draft of `from`, then writes its file into each of `to`, whose drafts go with it. */
+  copy(from: string, to: string[]): Promise<CopyOutcome>
+  /** Puts back what the copy replaced, drafts too; those it could not. */
+  undoCopy(record: CopyRecord): Promise<{ id: string; error: string }[]>
+  relation(from: string, to: string): Relation
 }
 
 /** What a write came to: the file as it is then, or why it failed. */
@@ -143,9 +174,16 @@ const fileOf = (mp: MachinePrompts, id: string) => mp.state.files.find((file) =>
 
 const shownOf = (file: PromptFile) => toShown(file.content ?? '')
 
+const fulls = new WeakMap<PromptItem, string | null>()
+
 /** The file to write for what is shown of `item`; `null` when there is none and nothing is typed. */
-export const fullOf = (item: PromptItem) =>
-  item.dirty ? toFull(item.content, item.text) : item.content
+export function fullOf(item: PromptItem): string | null {
+  if (!item.dirty) return item.content
+  // Asked for once for each agent it may be copied to.
+  let full = fulls.get(item)
+  if (full === undefined) fulls.set(item, (full = toFull(item.content, item.text)))
+  return full
+}
 
 // --- Drafts ---
 
@@ -415,6 +453,76 @@ async function save(mp: MachinePrompts, id: string): Promise<string | null> {
   return written && 'error' in written ? written.error : null
 }
 
+// --- Copying ---
+
+async function copy(mp: MachinePrompts, from: string, to: string[]): Promise<CopyOutcome> {
+  const nothing = (source: string | null) => ({ source, targets: [], record: null })
+  const source = fileOf(mp, from)
+  if (!source || mp.state.busy !== null) return nothing(null)
+  if (itemOf(mp, source).changedOutside) return nothing(texts.promptChangedOutside)
+  // As they are on screen now: over anything else the user did not agree to write.
+  const targets = to.flatMap((id) => fileOf(mp, id) ?? [])
+  const drafts = promptDraftsOf(mp.m)
+
+  return during(mp, 'copying', [from, ...to], async () => {
+    const saved = await saveDraft(mp, from)
+    if (saved && 'error' in saved) return nothing(saved.error)
+    const { content } = saved ? saved.file : source
+    const outcome: CopyOutcome['targets'] = []
+    const replaced: Replaced[] = []
+    for (const target of targets) {
+      const { id } = target
+      const draft = drafts.get(id) ?? null
+      // Not `target`'s: saving the draft may have changed it, when it is the same file.
+      const { content: before } = fileOf(mp, id) ?? target
+      const written = await write(mp, id, target.hash, content, draft?.text)
+      if ('error' in written) {
+        outcome.push({ id, error: written.changed ? texts.promptJustChanged : written.error })
+        continue
+      }
+      outcome.push({ id, error: null })
+      const { hash, sharedWith } = written.file
+      replaced.push({ id, content: before, draft, hash, sharedWith })
+    }
+    const record = replaced.length > 0 ? { targets: replaced } : null
+    return { source: null, targets: outcome, record }
+  })
+}
+
+async function undoCopy(
+  mp: MachinePrompts,
+  { targets }: CopyRecord,
+): Promise<{ id: string; error: string }[]> {
+  if (mp.state.busy !== null) return []
+  const cleared = promptDraftsCleared()
+  const ids = targets.map((target) => target.id)
+  return during(mp, 'undoing', ids, async () => {
+    /** Why each could not be put back. */
+    const errors = new Map<string, string | null>()
+    for (const { id, content, draft, hash, sharedWith } of targets) {
+      // The first of those with the same file has what was there before the copy.
+      const twin = sharedWith.find((other) => errors.has(other))
+      let error = twin === undefined ? null : errors.get(twin)!
+      if (twin === undefined) {
+        const written = await write(mp, id, hash, content, undefined)
+        if ('error' in written) {
+          error = written.changed ? texts.promptChangedAfterCopy : written.error
+        }
+      }
+      errors.set(id, error)
+      const isFree = !promptDraftsOf(mp.m).has(id) && promptDraftsCleared() === cleared
+      if (error === null && draft && isFree) putDraft(mp, id, draft)
+    }
+    return [...errors].flatMap(([id, error]) => (error === null ? [] : [{ id, error }]))
+  })
+}
+
+function relation(from: PromptItem | undefined, to: PromptItem | undefined): Relation {
+  if (!from || to?.state !== 'ok') return 'unreadable'
+  if (fullOf(from) === to.content) return 'same'
+  return shownOf(to) === '' ? 'empty' : 'different'
+}
+
 // --- What the page uses ---
 
 function edit(mp: MachinePrompts, id: string, text: string) {
@@ -498,5 +606,12 @@ export function usePrompts(m: MachineId): Prompts {
       return save(mp, id)
     },
     save: (id) => save(mp, id),
+    copy: (from, to) => copy(mp, from, to),
+    undoCopy: (record) => undoCopy(mp, record),
+    relation: (from, to) =>
+      relation(
+        list.value.find((item) => item.id === from),
+        list.value.find((item) => item.id === to),
+      ),
   }
 }

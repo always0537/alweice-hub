@@ -4,7 +4,12 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { effectScope } from 'vue'
 import { eventsState } from '../src/events'
 import { machinesState } from '../src/machines'
-import { PROMPT_DRAFTS_KEY, promptDraftsOf, savePromptDraft } from '../src/promptDrafts'
+import {
+  clearPromptDrafts,
+  PROMPT_DRAFTS_KEY,
+  promptDraftsOf,
+  savePromptDraft,
+} from '../src/promptDrafts'
 import { type Prompts, usePrompts } from '../src/prompts'
 import { session } from '../src/session'
 import { filesChanged, openEvents } from './file-tab-helpers'
@@ -500,4 +505,199 @@ it('the files are read again once the connection is back', async () => {
   eventsState.reconnecting = false
   await arrive()
   expect(item(prompts).text).toBe('new')
+})
+
+const JUST = 'its file just changed. Check it and copy again.'
+const AFTER = 'its file changed after the copy.'
+/** A source with a BOM and both line endings, and what it is once `2` became `two!`. */
+const MIXED = '\uFEFFone\r\ntwo\nthree\r\n'
+const EDITED = '\uFEFFone\r\ntwo!\r\nthree\r\n'
+
+describe('what another agent has against this one (V18)', () => {
+  it('is told by the whole file a save would write', async () => {
+    const { prompts } = await start(
+      { id: 'A1', content: MIXED },
+      { id: 'A2', content: MIXED },
+      { id: 'A3', content: 'one\ntwo\nthree\n' },
+      { id: 'A4', content: null },
+      { id: 'A5', content: '' },
+      { id: 'A6', content: '\uFEFF' },
+      { id: 'A7', content: EDITED },
+      { id: 'A8', state: 'unreadable', error: 'permission denied' },
+      { id: 'A9', state: 'folder_missing' },
+    )
+    const all = () =>
+      prompts.list.slice(1).map(({ id }) => prompts.relation('A1', id))
+    const rest = ['unreadable', 'unreadable']
+    expect(all()).toEqual(
+      ['same', 'different', 'empty', 'empty', 'empty', 'different', ...rest],
+    )
+    prompts.edit('A1', 'one\ntwo!\nthree\n')
+    expect(all()).toEqual(
+      ['different', 'different', 'empty', 'empty', 'empty', 'same', ...rest],
+    )
+  })
+})
+
+describe('copying', () => {
+  const agents: FakeAgent[] = [
+    { id: 'A1', content: MIXED },
+    { id: 'A2', content: 'theirs' },
+    { id: 'A3', content: null },
+  ]
+  const done = (...ids: string[]) => ids.map((id) => ({ id, error: null }))
+
+  it('writes the whole file, byte for byte (V19)', async () => {
+    const { core, prompts } = await start(...agents)
+    const copying = prompts.copy('A1', ['A2', 'A3'])
+    expect(prompts.busy).toBe('copying')
+    const outcome = await copying
+    expect(prompts.busy).toBeNull()
+    expect(outcome).toMatchObject({ source: null, targets: done('A2', 'A3') })
+    expect(core.saves()).toEqual([
+      { id: 'A2', base: hashOf('theirs'), content: MIXED },
+      { id: 'A3', base: null, content: MIXED },
+    ])
+    expect(prompts.list.map((x) => x.text)).toEqual(Array(3).fill('one\ntwo\nthree\n'))
+  })
+
+  it('what is not saved is saved first (V19)', async () => {
+    const { core, prompts } = await start(...agents)
+    prompts.edit('A1', 'one\ntwo!\nthree\n')
+    expect((await prompts.copy('A1', ['A2'])).source).toBeNull()
+    expect(core.saves()).toEqual([
+      { id: 'A1', base: hashOf(MIXED), content: EDITED },
+      { id: 'A2', base: hashOf('theirs'), content: EDITED },
+    ])
+    expect(seen(prompts)).toEqual(clean('one\ntwo!\nthree\n'))
+  })
+
+  it('nothing is copied when that cannot be saved (V19)', async () => {
+    const { core, prompts } = await start(...agents)
+    prompts.edit('A1', 'mine')
+    core.failSaves('A1', error(500, 'DISK_FULL', 'the disk is full'))
+    const failed = (source: string) => ({ source, targets: [], record: null })
+    expect(await prompts.copy('A1', ['A2'])).toEqual(failed('the disk is full'))
+
+    core.failSaves('A1', null)
+    core.set('A1', 'someone else')
+    expect(await prompts.copy('A1', ['A2'])).toEqual(failed('the file has changed'))
+    expect(item(prompts).changedOutside).toBe(true)
+    // Known by now: not even asked.
+    expect((await prompts.copy('A1', ['A2'])).source).toContain('changed somewhere else')
+    expect(core.saves().map((save) => save.id)).toEqual(['A1', 'A1'])
+    expect(core.contentOf('A2')).toBe('theirs')
+  })
+
+  it('each agent is told of on its own; a draft goes only where it was replaced (V20)', async () => {
+    const { core, prompts } = await start(...agents, { id: 'A4', content: 'four' })
+    for (const id of ['A2', 'A3', 'A4']) prompts.edit(id, `unsaved ${id}`)
+    core.set('A2', 'changed just now')
+    core.failSaves('A3', error(403, 'PATH_LOCKED', 'No.'))
+    const { source, targets, record } = await prompts.copy('A1', ['A2', 'A3', 'A4'])
+    expect(source).toBeNull()
+    expect(targets).toEqual([{ id: 'A2', error: JUST }, { id: 'A3', error: 'No.' }, ...done('A4')])
+    expect(record!.targets.map((target) => target.id)).toEqual(['A4'])
+    expect(seen(prompts, 'A2')).toEqual({ text: 'unsaved A2', dirty: true, changedOutside: true })
+    expect(seen(prompts, 'A3')).toEqual(typed('unsaved A3'))
+    expect(seen(prompts, 'A4')).toEqual(clean('one\ntwo\nthree\n'))
+    expect(core.contentOf('A2')).toBe('changed just now')
+  })
+
+  it('what is typed in one while it is written stays, to be saved', async () => {
+    const { core, prompts } = await start(...agents)
+    prompts.edit('A2', 'unsaved')
+    const go = core.holdSaves()
+    const copying = prompts.copy('A1', ['A2', 'A3'])
+    prompts.edit('A3', 'typed')
+    go()
+    await copying
+    expect(seen(prompts, 'A2')).toEqual(clean('one\ntwo\nthree\n'))
+    expect(seen(prompts, 'A3')).toEqual(typed('typed'))
+    expect(draft('A3')).toEqual({ text: 'typed', base: hashOf(MIXED) })
+  })
+
+  it('one failing to say it worked, and all failing (V20)', async () => {
+    const { core, prompts } = await start(...agents)
+    core.loseSaves('written')
+    expect((await prompts.copy('A1', ['A2'])).targets).toEqual(done('A2'))
+    core.loseSaves('unwritten')
+    const { targets, record } = await prompts.copy('A1', ['A3'])
+    expect(targets[0]!.error).toContain("Can't reach Alweice Hub.")
+    expect(record).toBeNull()
+  })
+})
+
+describe('taking a copy back', () => {
+  async function copied(agents: FakeAgent[], before: (prompts: Prompts) => void = () => {}) {
+    const all = await start({ id: 'A1', content: MIXED }, ...agents)
+    before(all.prompts)
+    const { record } = await all.prompts.copy('A1', agents.map((agent) => agent.id))
+    calls.length = 0
+    return { ...all, record: record! }
+  }
+
+  it('writes back what was there, or removes the file (V21)', async () => {
+    const { core, prompts, record } = await copied([{ id: 'A2', content: '\uFEFFx\r\n' }, { id: 'A3', content: null }])
+    const undoing = prompts.undoCopy(record)
+    expect(prompts.busy).toBe('undoing')
+    expect(await undoing).toEqual([])
+    expect(core.saves()).toEqual([
+      { id: 'A2', base: hashOf(MIXED), content: '\uFEFFx\r\n' },
+      { id: 'A3', base: hashOf(MIXED), content: null },
+    ])
+    expect([core.contentOf('A2'), core.contentOf('A3')]).toEqual(['\uFEFFx\r\n', null])
+    expect([seen(prompts, 'A2'), seen(prompts, 'A3')]).toEqual([clean('x\n'), clean('')])
+  })
+
+  it('what was not saved is there again, and still is not (V21)', async () => {
+    const { core, prompts, record } = await copied([{ id: 'A2', content: 'theirs' }], (prompts) =>
+      prompts.edit('A2', 'unsaved'),
+    )
+    expect(draft('A2')).toBeUndefined()
+    expect(await prompts.undoCopy(record)).toEqual([])
+    expect(core.contentOf('A2')).toBe('theirs')
+    expect(seen(prompts, 'A2')).toEqual(typed('unsaved'))
+    expect(draft('A2')).toEqual({ text: 'unsaved', base: hashOf('theirs') })
+  })
+
+  it('leaves alone what changed since, and says so (V21)', async () => {
+    const { core, prompts, record } = await copied([{ id: 'A2' }, { id: 'A3' }, { id: 'A4' }])
+    core.set('A2', 'changed since')
+    core.failSaves('A4', error(403, 'PATH_LOCKED', 'No.'))
+    expect(await prompts.undoCopy(record)).toEqual([
+      { id: 'A2', error: AFTER },
+      { id: 'A4', error: 'No.' },
+    ])
+    expect(core.contentOf('A2')).toBe('changed since')
+    expect(core.contentOf('A3')).toBe('text of A3')
+  })
+
+  it('a file two agents share is written once; each gets its own draft back (V21)', async () => {
+    const shared = { linkTo: '/h/shared', content: 'ours' }
+    const { core, prompts, record } = await copied(
+      [{ id: 'A2', ...shared }, { id: 'A3', ...shared }],
+      (prompts) => {
+        prompts.edit('A2', 'two')
+        prompts.edit('A3', 'three')
+      },
+    )
+    expect(record.targets).toHaveLength(2)
+    expect(core.contentOf('A3')).toBe(MIXED)
+    expect(await prompts.undoCopy(record)).toEqual([])
+    expect(core.saves()).toEqual([{ id: 'A2', base: hashOf(MIXED), content: 'ours' }])
+    expect([seen(prompts, 'A2'), seen(prompts, 'A3')]).toEqual([typed('two'), typed('three')])
+  })
+
+  it('keeps nothing once signed out meanwhile', async () => {
+    const { core, prompts, record } = await copied([{ id: 'A2', content: 'theirs' }], (prompts) =>
+      prompts.edit('A2', 'unsaved'),
+    )
+    const go = core.holdSaves()
+    const undoing = prompts.undoCopy(record)
+    clearPromptDrafts()
+    go()
+    await undoing
+    expect(localStorage.getItem(PROMPT_DRAFTS_KEY)).toBeNull()
+  })
 })

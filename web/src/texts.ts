@@ -1059,4 +1059,7 @@ export const texts = {
   // System prompt of Settings (PRD-65).
   /** Why a request failed when the answer does not say. */
   httpStatus: (status: number) => `HTTP ${status}`,
+  promptJustChanged: 'its file just changed. Check it and copy again.',
+  promptChangedAfterCopy: 'its file changed after the copy.',
+  promptChangedOutside: 'This file was changed somewhere else while you were editing.',
 } as const
