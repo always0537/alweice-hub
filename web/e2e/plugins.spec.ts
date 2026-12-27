@@ -487,6 +487,8 @@ test.describe('one project', () => {
       marketplaces: [{ ...list.marketplaces[0]!, name: 'qa-agent-skills' }],
       plugins: [installed('jira', { version: '1.13.0', agents: states('on', 'on', 'on', 'on') })],
     })
+    // The scrollbar of a longer list, which a headless browser does not show.
+    await at('plugin-manager').evaluate((el) => (el.style.paddingRight = '7px'))
     const facts = at('plugin-facts')
     await expect(facts).toHaveText('qa-agent-skills · 1.13.0')
     const lineHeight = await facts.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight))
