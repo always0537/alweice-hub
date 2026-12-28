@@ -43,7 +43,7 @@ concurrency:
 # Rust cache: one per OS (shared-key: hub), saved only by the cache job on master; every other job
 # only restores it.
 jobs:
-  # Which of the jobs below a pull request needs; check always runs (fmt, clippy) and its xtask
+  # Which of the jobs below a pull request needs; check always runs (fmt, check-*) and its xtask
   # selects the same tests again.
   changes:
     if: github.event_name == 'pull_request'

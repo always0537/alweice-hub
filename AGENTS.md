@@ -24,11 +24,12 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 | `.github/workflows/` | `ci.yml` (every PR check), `release.yml` (a `v*` tag publishes a release; only its `publish` and `pages` jobs may write) |
 | `xtask/` | `cargo xtask ci`, `dist`, `e2e`, `smoke-scan`, and the release steps (`render-scripts`, `web-tarball`, `release ...`) |
 
-Run every check with `cargo xtask ci`: fmt, clippy and the `check-*` steps run every time, the tests
+Run every check with `cargo xtask ci`: fmt and the `check-*` steps run every time, clippy and the tests
 only where the changes since the merge-base with `origin/master` (uncommitted ones too) affect them.
 `cargo xtask e2e` runs the browser tests, also only when the changes affect them. `--all` (or
 `HUB_TEST_ALL=1`) runs every test; `cargo xtask changes` prints what would run and why.
-When only some crates are selected, only those are built, tested and checked by clippy.
+When only some crates are selected, only those are built, tested and checked by clippy; when none
+is, neither runs (except clippy on the release build of `hub-client`).
 After adding a third-party dependency or changing its features, run `cargo hakari generate` and
 `cargo hakari manage-deps`, and update `xtask/release-features.txt` (`cargo xtask
 check-release-features` prints the differences; a feature the release build did not have needs a
