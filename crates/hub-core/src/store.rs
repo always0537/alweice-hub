@@ -1,123 +1,25 @@
-//! `hub.db`: opening it and bringing its tables up to date. The core and `password set` both open
-//! the database only through [`open`].
+//! The core's `hub.db`: every part's upgrades together, run by `hub_base::store`. The core and
+//! `password set` both open the database only through [`open`].
 
-use std::fmt;
 use std::path::Path;
-use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use hub_base::store::{Migration, open_all};
+use rusqlite::Connection;
 
-pub const DB_FILE: &str = "hub.db";
+#[cfg(test)]
+pub(crate) use hub_base::store::write_elsewhere;
+pub use hub_base::store::{DB_FILE, NEWER_MESSAGE, StoreError, hub_id, version};
 
-/// Numbered upgrades; entry `n` brings the database from version `n` to `n + 1`.
-const MIGRATIONS: &[&str] = &[
-    include_str!("../../hub-base/migrations/0001_init.sql"),
-    include_str!("../../hub-base/migrations/0002_agents.sql"),
-    include_str!("../../hub-base/migrations/0003_sessions.sql"),
-    include_str!("../../hub-base/migrations/0004_session_resumes.sql"),
-    include_str!("../../hub-base/migrations/0005_default_agent.sql"),
-    include_str!("../../hub-base/migrations/0006_session_marks.sql"),
-    include_str!("../../hub-base/migrations/0007_folders.sql"),
-    include_str!("../../hub-base/migrations/0008_drop_session_resumes.sql"),
-    include_str!("../../hub-base/migrations/0009_pictures.sql"),
-    include_str!("../../hub-base/migrations/0010_devices.sql"),
-    include_str!("../../hub-base/migrations/0011_push.sql"),
-    include_str!("../../hub-base/migrations/0012_session_title_by_user.sql"),
-    include_str!("../../hub-base/migrations/0013_hub_meta.sql"),
-    include_str!("../../hub-base/migrations/0014_machines.sql"),
-    include_str!("../../hub-base/migrations/0015_recent_folders.sql"),
-    include_str!("../../hub-base/migrations/0016_trash_roots.sql"),
-    include_str!("../../hub-base/migrations/0017_trash_items.sql"),
-    include_str!("../../hub-base/migrations/0018_transfer_placed.sql"),
-    include_str!("../../hub-base/migrations/0019_transfers.sql"),
-    include_str!("../../hub-base/migrations/0020_file_roots.sql"),
-    include_str!("../../hub-base/migrations/0021_plugins.sql"),
-    include_str!("../../hub-base/migrations/0022_project_plugins.sql"),
-    include_str!("../../hub-base/migrations/0023_plugin_pending.sql"),
-    include_str!("../../hub-base/migrations/0024_machine_trusted_build.sql"),
-    include_str!("../../hub-base/migrations/0025_started.sql"),
-    include_str!("../../hub-base/migrations/0026_plugin_settings.sql"),
-    include_str!("../../hub-base/migrations/0027_plugin_removals.sql"),
-    include_str!("../../hub-base/migrations/0028_project_switches.sql"),
-    include_str!("../../hub-base/migrations/0029_project_files.sql"),
-];
-
-pub const NEWER_MESSAGE: &str = "This data folder was created by a newer version.";
-
-#[derive(Debug)]
-pub enum StoreError {
-    /// The database's version is above the last upgrade this program knows.
-    Newer,
-    Sqlite(rusqlite::Error),
+/// The upgrades of the whole program, in number order.
+pub fn all_migrations() -> Vec<Migration> {
+    let mut all = hub_base::store::MIGRATIONS.to_vec();
+    all.sort_by_key(|m| m.number);
+    all
 }
 
-impl fmt::Display for StoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            StoreError::Newer => f.write_str(NEWER_MESSAGE),
-            StoreError::Sqlite(e) => write!(f, "Cannot open the database: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for StoreError {}
-
-impl From<rusqlite::Error> for StoreError {
-    fn from(e: rusqlite::Error) -> Self {
-        StoreError::Sqlite(e)
-    }
-}
-
-/// Opens `<data_dir>/hub.db` (created when missing; the folder must exist) in WAL mode with a
-/// 5 s busy timeout, and runs the upgrades it lacks.
-///
-/// A transaction that reads before it writes must begin `Immediate`: once it has read, SQLite
-/// answers "database is locked" at once, without the busy timeout, when another connection is
-/// writing or has written since.
+/// Opens `<data_dir>/hub.db` with every upgrade; see [`open_all`].
 pub fn open(data_dir: &Path) -> Result<Connection, StoreError> {
-    open_with(data_dir, MIGRATIONS)
-}
-
-pub(crate) fn open_with(data_dir: &Path, migrations: &[&str]) -> Result<Connection, StoreError> {
-    let mut conn = Connection::open(data_dir.join(DB_FILE))?;
-    conn.busy_timeout(Duration::from_secs(5))?;
-    conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
-    migrate(&mut conn, migrations)?;
-    ensure_hub_id(&conn)?;
-    Ok(conn)
-}
-
-fn has_hub_meta(conn: &Connection) -> rusqlite::Result<bool> {
-    conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'hub_meta')",
-        [],
-        |r| r.get(0),
-    )
-}
-
-/// Gives this install its id the first time the database is opened with `hub_meta`. A database
-/// held at an older version (tests opening with fewer upgrades) has no table and gets none.
-fn ensure_hub_id(conn: &Connection) -> rusqlite::Result<()> {
-    if !has_hub_meta(conn)? {
-        return Ok(());
-    }
-    // `OR IGNORE` on the single row's key: when two processes open a new database at once, the
-    // id written first stays.
-    conn.execute(
-        "INSERT OR IGNORE INTO hub_meta (id, hub_id) VALUES (1, ?1)",
-        [ulid::Ulid::new().to_string()],
-    )?;
-    Ok(())
-}
-
-/// This install's id (a ULID) from `hub_meta`; `None` when the database has no such table yet
-/// or no row in it.
-pub fn hub_id(conn: &Connection) -> rusqlite::Result<Option<String>> {
-    if !has_hub_meta(conn)? {
-        return Ok(None);
-    }
-    conn.query_row("SELECT hub_id FROM hub_meta WHERE id = 1", [], |r| r.get(0))
-        .optional()
+    open_all(data_dir, &all_migrations())
 }
 
 /// Test builds only (`<exe>.test-bump-db`): opens and upgrades the database as [`open`] does,
@@ -129,57 +31,19 @@ pub fn bump_version_for_test(data_dir: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// The version recorded in `schema_version`; 0 for an empty database.
-pub fn version(conn: &Connection) -> Result<usize, rusqlite::Error> {
-    let has_table: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !has_table {
-        return Ok(0);
-    }
-    let v: Option<i64> = conn
-        .query_row("SELECT version FROM schema_version", [], |r| r.get(0))
-        .optional()?;
-    Ok(v.unwrap_or(0).max(0) as usize)
-}
-
-/// Runs every missing upgrade and records the new version in one transaction: a failing upgrade
-/// leaves the database as it was.
-fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<(), StoreError> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let current = version(&tx)?;
-    if current > migrations.len() {
-        return Err(StoreError::Newer);
-    }
-    if current == migrations.len() {
-        return Ok(());
-    }
-    for sql in &migrations[current..] {
-        tx.execute_batch(sql)?;
-    }
-    tx.execute("DELETE FROM schema_version", [])?;
-    tx.execute(
-        "INSERT INTO schema_version (version) VALUES (?1)",
-        [migrations.len() as i64],
-    )?;
-    tx.commit()?;
-    Ok(())
-}
-
-/// Another connection in the middle of a write, which it commits a second from now: well under
-/// the 5 s busy timeout. Join it before the folder is deleted.
+/// The SQL of [`all_migrations`]; a slice of it is an older version's upgrades.
 #[cfg(test)]
-pub(crate) fn write_elsewhere(data_dir: &Path) -> std::thread::JoinHandle<()> {
-    let other = open(data_dir).unwrap();
-    other
-        .execute_batch("BEGIN IMMEDIATE; UPDATE hub_meta SET hub_id = hub_id;")
-        .unwrap();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(1));
-        other.execute_batch("COMMIT").unwrap();
-    })
+static MIGRATIONS: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| all_migrations().iter().map(|m| m.sql).collect());
+
+/// Opens the database with `sql` as upgrades 1 to N.
+#[cfg(test)]
+fn open_with(data_dir: &Path, sql: &[&'static str]) -> Result<Connection, StoreError> {
+    let migrations: Vec<_> = (1..)
+        .zip(sql)
+        .map(|(number, &sql)| Migration { number, sql })
+        .collect();
+    open_all(data_dir, &migrations)
 }
 
 #[cfg(test)]

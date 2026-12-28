@@ -303,7 +303,8 @@ enum Reader {
 /// Tests that read a file of another folder, which neither the crates' dependencies nor
 /// `vitest related` show: the start of the path, and who else reads it.
 const READ_ELSEWHERE: &[(&str, Reader)] = &[
-    // include_str! in crates/hub-agent/src/registry/tests.rs
+    // include_str! in crates/hub-agent/src/registry/tests.rs; the migrations moved to
+    // crates/hub-base, which selects everything
     ("crates/hub-core/migrations/", Reader::Crate("hub-agent")),
     (
         "crates/hub-core/src/pictures/frame.js",
