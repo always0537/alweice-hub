@@ -16,6 +16,7 @@ mod passkey;
 mod push;
 #[cfg(feature = "test-hooks")]
 pub use push::testing as push_testing;
+#[cfg(test)]
 mod quotas;
 mod relays;
 mod rules;
@@ -33,7 +34,6 @@ pub(crate) use hub_base::body;
 pub use hub_base::{API_VERSION, clock, config, error, log};
 pub(crate) use hub_files as files;
 pub use hub_files::dirs;
-pub(crate) use hub_folders as folders;
 pub use hub_plugins as plugins;
+pub(crate) use hub_sessions::sign_ins;
 pub use hub_sessions::{agent_mcp, sessions, sessions_api};
-pub(crate) use hub_sessions::{attachments, pictures, sign_ins};

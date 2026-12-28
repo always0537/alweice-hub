@@ -29,10 +29,10 @@ pub(crate) mod api;
 mod tests;
 
 /// How long the user has, from the start (PRD-45 decision 13).
-pub const LIMIT: Duration = Duration::from_secs(15 * 60);
+pub(crate) const LIMIT: Duration = Duration::from_secs(15 * 60);
 
 /// How long the result is kept, for the other devices and for one that was locked.
-pub const KEEP: Duration = Duration::from_secs(10 * 60);
+pub(crate) const KEEP: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,9 +105,9 @@ pub(crate) struct Account {
 }
 
 /// Told the agent's id once its sign-in shows as succeeded. Must not block.
-pub type OnSuccess = Arc<dyn Fn(&str) + Send + Sync>;
+pub(crate) type OnSuccess = Arc<dyn Fn(&str) + Send + Sync>;
 
-pub struct Settings {
+pub(crate) struct Settings {
     /// [`LIMIT`] but in tests.
     pub limit: Duration,
     /// [`KEEP`] but in tests.
@@ -214,7 +214,7 @@ impl Held {
 }
 
 impl SignIns {
-    pub fn new(log: Log, settings: Settings) -> SignIns {
+    pub(crate) fn new(log: Log, settings: Settings) -> SignIns {
         SignIns(Arc::new(Inner {
             log,
             settings,
@@ -315,7 +315,7 @@ impl SignIns {
     }
 
     /// The core stops: drops every sign-in and returns once their CLIs have been ended.
-    pub async fn shutdown(&self) {
+    pub(crate) async fn shutdown(&self) {
         let mut tasks = {
             let mut held = self.0.lock();
             held.stopping = true;

@@ -512,7 +512,7 @@ impl Sessions {
         clippy::too_many_arguments,
         reason = "each is a part the core hands over once"
     )]
-    pub fn new(
+    pub(crate) fn new(
         db: Db,
         log: Log,
         clock: Arc<dyn Clock>,
@@ -562,7 +562,7 @@ impl Sessions {
     /// Starts following the working folders (at the start of the core, before any request):
     /// what the `folders` table knows first, then every session in the list (the rows of other
     /// folders go), then the look every `poll` in the background.
-    pub async fn start_folders(&self, poll: Duration) -> Result<(), SessionError> {
+    pub(crate) async fn start_folders(&self, poll: Duration) -> Result<(), SessionError> {
         self.folders.load().await;
         let rows = self.with_db(|conn| db::list(conn)).await?;
         for row in &rows {
@@ -577,7 +577,7 @@ impl Sessions {
 
     /// Starts the quota service (at the start of the core): it lists the agents with sessions,
     /// then follows what the sessions tell it. Its task holds the sessions weakly.
-    pub fn start_quotas(self: &Arc<Sessions>, settings: QuotaSettings) {
+    pub(crate) fn start_quotas(self: &Arc<Sessions>, settings: QuotaSettings) {
         quotas::spawn(self, settings);
     }
 
@@ -605,7 +605,7 @@ impl Sessions {
 
     /// Gives every start of an agent a launch ticket from `agent_mcp` (PRD-24 I6): its key, the
     /// endpoint and the guide. Call it before any session starts.
-    pub fn with_agent_mcp(mut self, agent_mcp: Arc<AgentMcp>) -> Sessions {
+    pub(crate) fn with_agent_mcp(mut self, agent_mcp: Arc<AgentMcp>) -> Sessions {
         self.agent_mcp = Some(agent_mcp);
         self
     }
@@ -650,7 +650,7 @@ impl Sessions {
     }
 
     /// The quota service.
-    pub fn quotas(&self) -> &Arc<Quotas> {
+    pub(crate) fn quotas(&self) -> &Arc<Quotas> {
         &self.quotas
     }
 

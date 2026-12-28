@@ -22,7 +22,7 @@ const EVERY: Duration = Duration::from_secs(6 * 3600);
 /// itself, never what it points to; folders below it stay). A drafts folder that is then empty,
 /// had not changed for 30 days before and whose session is not in `active` goes too. Then the
 /// files in `<data>/attachments/` not used for 30 days.
-pub async fn cleanup_once(
+pub(crate) async fn cleanup_once(
     db: &Db,
     clock: &dyn Clock,
     data_dir: &Path,
@@ -47,7 +47,7 @@ pub async fn cleanup_once(
 
 /// Runs [`cleanup_once`] every 6 hours, the first time 6 hours from now, for the sessions not
 /// running then. Ends with the runtime.
-pub fn start_cleanup(
+pub(crate) fn start_cleanup(
     db: Db,
     clock: Arc<dyn Clock>,
     data_dir: PathBuf,

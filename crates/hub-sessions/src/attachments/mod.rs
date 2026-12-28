@@ -16,9 +16,9 @@ use sha2::{Digest, Sha256};
 use hub_base::ids::new_hex_id;
 use hub_files::transfer::target::hex;
 
-pub mod api;
+pub(crate) mod api;
 
-pub const DIR: &str = "attachments";
+pub(crate) const DIR: &str = "attachments";
 
 /// The most bytes one picture may have: as base64 it stays within the 5 MB an agent's API takes.
 pub(crate) const MAX_BYTES: usize = 3_750_000;

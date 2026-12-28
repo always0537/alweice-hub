@@ -57,7 +57,7 @@ impl Notice {
 impl Sessions {
     /// Sends every notice to `notices` (the core sets it at the start; tests and the CLI leave
     /// it unset, and no notice is given). Call it before the sessions are shared.
-    pub fn with_notices(mut self, notices: UnboundedSender<Notice>) -> Sessions {
+    pub(crate) fn with_notices(mut self, notices: UnboundedSender<Notice>) -> Sessions {
         self.notices = Some(notices);
         self
     }

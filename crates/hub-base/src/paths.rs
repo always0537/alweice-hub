@@ -9,6 +9,10 @@ use axum::http::HeaderValue;
 /// The largest request body accepted, but for the paths a rule gives more.
 pub const BODY_LIMIT: usize = 64 * 1024;
 
+/// The largest request body where a message of an agent comes in, whose 64 KB may take six times
+/// as much in JSON, and where an agent's whole prompt does.
+pub const MESSAGE_BODY_LIMIT: usize = 1024 * 1024;
+
 /// Which paths a rule is for; always the whole path (`/api/...`).
 #[derive(Debug, Clone, Copy)]
 pub enum PathMatch {

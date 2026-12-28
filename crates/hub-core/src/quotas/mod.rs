@@ -2,5 +2,4 @@
 
 pub use hub_sessions::quotas::*;
 
-#[cfg(test)]
 mod tests;

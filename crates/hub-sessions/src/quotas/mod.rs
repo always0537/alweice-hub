@@ -50,7 +50,7 @@ use hub_base::log::Log;
 pub(crate) mod api;
 pub(crate) mod pause;
 #[cfg(feature = "test-hooks")]
-pub mod script;
+pub(crate) mod script;
 
 #[cfg(test)]
 mod tests;
@@ -133,7 +133,7 @@ pub type ReadStarts = Arc<Mutex<Vec<ReadStart>>>;
 /// The longest `retry_after` heeded, in seconds (a year).
 const LONGEST_WAIT: u64 = 365 * 24 * 60 * 60;
 
-pub struct QuotaSettings {
+pub(crate) struct QuotaSettings {
     /// `<data_dir>/quota-probe`, handed to `QuotaReader::read`.
     pub probe_dir: PathBuf,
     /// When set, every read goes through it instead of the agent's `QuotaReader`.
@@ -220,7 +220,7 @@ struct State {
 
 /// The quota service. Lives in `Sessions` (`Sessions::quotas`); its task holds the sessions
 /// weakly and ends once they are dropped, or at [`Quotas::shutdown`].
-pub struct Quotas {
+pub(crate) struct Quotas {
     log: Log,
     clock: Arc<dyn Clock>,
     /// `None` when the home folder cannot be found.
@@ -369,7 +369,7 @@ impl Quotas {
     }
 
     /// The agent was just signed in anew: its quota is another account's from now on.
-    pub fn account_changed(&self, agent_id: &str) {
+    pub(crate) fn account_changed(&self, agent_id: &str) {
         self.send(Message::AccountChanged {
             agent_id: agent_id.to_string(),
             at: Instant::now(),

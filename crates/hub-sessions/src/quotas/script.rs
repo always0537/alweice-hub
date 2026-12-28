@@ -52,7 +52,7 @@ enum ScriptError {
 }
 
 /// Reads through the script at `path`.
-pub fn script_reader(path: PathBuf) -> ReadOverride {
+pub(crate) fn script_reader(path: PathBuf) -> ReadOverride {
     Arc::new(move |agent_id| {
         let path = path.clone();
         Box::pin(async move {

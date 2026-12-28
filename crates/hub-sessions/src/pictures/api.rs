@@ -63,7 +63,7 @@ fn token(uri: &Uri) -> Option<&str> {
 /// instead of relying on `'self'`.
 ///
 /// `machines::forward` puts it on a remote machine's picture page too.
-pub fn policy(host: &str) -> HeaderValue {
+pub(crate) fn policy(host: &str) -> HeaderValue {
     HeaderValue::from_str(&csp(host))
         .unwrap_or_else(|_| HeaderValue::from_static("sandbox; default-src 'none'"))
 }

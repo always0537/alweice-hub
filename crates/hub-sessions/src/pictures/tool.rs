@@ -73,7 +73,7 @@ const NEEDS_PATH: &str = "render_html needs a path.";
 const SAVE_FAILED: &str = "Alweice Hub could not save the picture: ";
 
 /// The `render_html` tool.
-pub struct RenderHtml {
+pub(crate) struct RenderHtml {
     db: Db,
     clock: Arc<dyn Clock>,
     /// `HUB_TEST_PICTURE_SAVE_FAIL`: saving always fails. Always false in a release build.
@@ -88,7 +88,7 @@ struct Checked {
 }
 
 impl RenderHtml {
-    pub fn new(db: Db, clock: Arc<dyn Clock>, save_fail: bool) -> RenderHtml {
+    pub(crate) fn new(db: Db, clock: Arc<dyn Clock>, save_fail: bool) -> RenderHtml {
         RenderHtml {
             db,
             clock,
