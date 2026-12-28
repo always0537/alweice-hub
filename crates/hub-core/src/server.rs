@@ -1107,7 +1107,7 @@ pub async fn serve(
     machines.connect_all();
     // Taken before `start_up`: a transfer it carries on with may end before a task would get
     // to subscribe.
-    push::notifier::spawn_transfers(
+    crate::transfers::push::spawn_transfers(
         state.push.clone(),
         state.transfers.notices(),
         (*state.machines).clone(),

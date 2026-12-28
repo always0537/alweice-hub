@@ -6,7 +6,7 @@ pub(crate) mod api;
 mod crypto;
 mod notices;
 pub(crate) mod notifier;
-mod payload;
+pub(crate) mod payload;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod testing;
 mod vapid;
