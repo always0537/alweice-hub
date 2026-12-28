@@ -13,7 +13,9 @@ use std::time::Instant;
 
 use crate::changes::{self, Pick, Rust, Selection, Vitest, Workspace};
 use crate::junit::{self, Counts, TestCase};
-use crate::{e2e_report, empty_binaries, hakari, kinds, nextest, platform, repo_root, rust_report};
+use crate::{
+    e2e_report, empty_binaries, hakari, kinds, layers, nextest, platform, repo_root, rust_report,
+};
 
 /// `Command::new("npm")` does not find `npm.cmd` on Windows.
 pub fn npm_program(name: &str) -> String {
@@ -601,6 +603,7 @@ const STEPS: &[&str] = &[
     "rust tests (release build)",
     "check-hakari",
     "check-release-features",
+    "check-layers",
     "check-platform",
     "check-kinds",
     "check-cli-core",
@@ -640,6 +643,7 @@ fn run_step(
         }
         "check-hakari" => hakari::run(env.ci),
         "check-release-features" => hakari::run_release_features(),
+        "check-layers" => layers::run(),
         "check-platform" => platform::run(),
         "check-kinds" => kinds::run_kinds(),
         "check-cli-core" => kinds::run_cli_core(),
