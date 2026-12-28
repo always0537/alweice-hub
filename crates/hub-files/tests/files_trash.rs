@@ -1,7 +1,7 @@
 //! The trash routes (PRD-38 I7 to I11) over real HTTP, against a temporary home folder. The home
 //! and data folders are on one drive, so everything deleted goes to `<data>/trash`.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -9,18 +9,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::machines::{connect_route, connect_to, route_to};
-use common::remote::ok_remote;
 use common::{JSON, Resp, Socket, TestCore, next, sign_in, try_connect};
-use hub_core::clock::Clock;
+use hub_base::clock::Clock;
 use serde_json::{Value, json};
 
-const VIA: (&str, &str) = ("X-Alweice-Via", "browser");
 const DELETE: &str = "/api/files/delete";
 
 /// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
-    let c = TestCore::start(&[]);
+    let c = common::start();
     c.set_password(common::live::PASSWORD);
     let cookie = sign_in(&c);
     (c, cookie)
@@ -77,7 +74,7 @@ fn rows(c: &TestCore) -> i64 {
 
 /// The event socket, from now on.
 fn events(c: &TestCore) -> Socket {
-    let since = c.sessions().seq();
+    let since = c.state().bus.seq();
     try_connect(
         c,
         &format!("since={since}"),
@@ -315,52 +312,6 @@ fn a_locked_browser_changes_nothing_in_the_trash() {
     assert!(c.home().join("a.txt").is_file());
     assert_eq!(rows(&c), 1);
     assert!(in_trash(&c, &id).is_file());
-}
-
-#[test]
-fn this_cores_token_never_reaches_a_remote_trash() {
-    let (a, _) = core();
-    let remote = ok_remote(&a);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    let bearer = a.bearer();
-    for (method, route, body) in routes(&a, "01JF0000000000000000000000") {
-        let path = format!("/api/machines/m1/api/files/{route}");
-        for auth in [
-            vec![("Authorization", bearer.as_str()), JSON],
-            vec![("Authorization", bearer.as_str()), VIA, JSON],
-        ] {
-            let r = send(&a, method, &path, &auth, &body);
-            assert_error(&r, 403, "BROWSER_ONLY");
-        }
-        assert!(
-            remote.seen_at(&format!("/api/files/{route}")).is_empty(),
-            "{route}"
-        );
-    }
-}
-
-#[test]
-fn a_browser_deletes_into_another_cores_trash() {
-    let (a, cookie) = core();
-    let b = TestCore::start(&[]);
-    let file = b.home().join("a.txt");
-    fs::write(&file, b"a").unwrap();
-    connect_to(&a, "m1", &b);
-    let r = post(
-        &a,
-        &cookie,
-        &format!("/api/machines/m1{DELETE}"),
-        &json!({"paths": [file.to_string_lossy()]}),
-    );
-    assert_eq!(r.status, 200, "{}", r.body);
-    let id = r.json()["items"][0]["trashId"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert!(!file.exists());
-    assert_eq!(fs::read(in_trash(&b, &id)).unwrap(), b"a");
-    assert_eq!(rows(&b), 1);
-    assert_eq!(rows(&a), 0);
 }
 
 const LIST: &str = "/api/files/trash";

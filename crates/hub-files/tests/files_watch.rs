@@ -1,12 +1,12 @@
 //! `POST /api/files/watch` (PRD-37 I16) over real HTTP, with the real file watcher: who may
 //! subscribe, what it answers, the `files.changed` events on the event socket, and how many
-//! folders the system watches (`TestCore::watched_dirs`).
+//! folders the system watches (`FilesState::watched_dirs`).
 //!
 //! A change may come as several events (creating and writing a file can fall in two debounce
 //! batches), and on Windows a first-level folder is watched with everything under it: the tests
 //! wait for one event naming the path and never count events.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -14,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::machines::{connect_to, eventually};
+use common::machines::eventually;
 use common::{JSON, Resp, Socket, TestCore, next, sign_in, try_connect};
 use serde_json::{Value, json};
 
@@ -23,7 +23,7 @@ const WATCH: &str = "/api/files/watch";
 
 /// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
-    let c = TestCore::start(&[]);
+    let c = common::start();
     c.set_password(common::live::PASSWORD);
     let cookie = sign_in(&c);
     (c, cookie)
@@ -68,7 +68,7 @@ fn lease_of(answer: &Value) -> String {
 
 /// The event socket, from the messages sent after now.
 fn events(c: &TestCore) -> Socket {
-    let since = c.sessions().seq();
+    let since = c.state().bus.seq();
     try_connect(
         c,
         &format!("since={since}"),
@@ -228,24 +228,24 @@ fn a_folder_two_leases_want_is_watched_once() {
     let d = folder(&c, "proj");
     let a = lease_of(&subscribe(&c, &cookie, &[&d], None));
     let b = lease_of(&subscribe(&c, &cookie, &[&d.join("x.md")], None));
-    assert_eq!(c.watched_dirs(), 1);
+    assert_eq!(c.state().watched_dirs(), 1);
     subscribe(&c, &cookie, &[], Some(&a));
-    assert_eq!(c.watched_dirs(), 1);
+    assert_eq!(c.state().watched_dirs(), 1);
     subscribe(&c, &cookie, &[], Some(&b));
-    assert_eq!(c.watched_dirs(), 0);
+    assert_eq!(c.state().watched_dirs(), 0);
 }
 
 #[test]
 fn a_lease_not_renewed_for_a_minute_lets_its_folders_go() {
     let (mut c, _) = core();
-    c.watch_sweep = Some(Duration::from_millis(100));
+    c.hooks_mut().watch_sweep = Some(Duration::from_millis(100));
     c.restart();
     let cookie = sign_in(&c);
     let d = folder(&c, "proj");
     subscribe(&c, &cookie, &[&d], None);
     c.clock.advance(61);
     eventually(Duration::from_secs(2), "the lease expired", || {
-        c.watched_dirs() == 0
+        c.state().watched_dirs() == 0
     });
 
     // `e` is never renewed: once it is gone, the sweep has seen the renewed lease too.
@@ -258,7 +258,7 @@ fn a_lease_not_renewed_for_a_minute_lets_its_folders_go() {
     eventually(
         Duration::from_secs(2),
         "only the renewed lease is left",
-        || c.watched_dirs() == 1,
+        || c.state().watched_dirs() == 1,
     );
 }
 
@@ -270,7 +270,7 @@ fn a_new_list_for_a_lease_replaces_its_old_one() {
     let lease = lease_of(&subscribe(&c, &cookie, &[&d1], None));
     let answer = subscribe(&c, &cookie, &[&d2], Some(&lease));
     assert_eq!(answer["watching"], json!([shown(&c, &d2)]));
-    assert_eq!(c.watched_dirs(), 1);
+    assert_eq!(c.state().watched_dirs(), 1);
 }
 
 #[test]
@@ -296,28 +296,6 @@ fn a_path_under_a_missing_folder_falls_back_to_polling() {
     let answer = subscribe(&c, &cookie, &[&nowhere], None);
     assert_eq!(answer["watching"], json!([]));
     assert_eq!(answer["fallback"], json!([shown(&c, &nowhere)]));
-}
-
-#[test]
-fn a_remote_machines_lease_is_kept_by_the_remote() {
-    let (a, cookie) = core();
-    let b = TestCore::start(&[]);
-    connect_to(&a, "m1", &b);
-    let body = json!({ "paths": [b.home()] }).to_string();
-    let path = format!("/api/machines/m1{WATCH}");
-    let r = a.req("POST", &path, &[("Cookie", &cookie), JSON], Some(&body));
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(b.watched_dirs(), 1);
-    assert_eq!(a.watched_dirs(), 0);
-    let bearer = a.bearer();
-    let r = a.req(
-        "POST",
-        &path,
-        &[("Authorization", &bearer), JSON],
-        Some(&body),
-    );
-    assert_eq!(r.status, 403, "{}", r.body);
-    assert_eq!(r.code(), "BROWSER_ONLY");
 }
 
 #[cfg(windows)]

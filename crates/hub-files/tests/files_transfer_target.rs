@@ -1,7 +1,7 @@
 //! The target side of a transfer (PRD-39 I4, I5) over real HTTP, through the whole router,
 //! against a temporary home folder.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -22,7 +22,7 @@ const OCTETS: &str = "Content-Type: application/octet-stream";
 
 /// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
-    let c = TestCore::start(&[]);
+    let c = common::start();
     c.set_password(common::live::PASSWORD);
     let cookie = sign_in(&c);
     (c, cookie)
@@ -304,7 +304,7 @@ fn a_cut_connection_keeps_what_was_written() {
     assert_eq!(r.json(), json!({"length": 10_000}));
     assert!(fs::read(&part).unwrap() == bytes(0, 10_000));
 
-    c.upload_idle = Some(Duration::from_secs(1));
+    c.base_hooks_mut().upload_idle = Some(Duration::from_secs(1));
     c.restart();
     let cookie = sign_in(&c);
     let quiet = c.home().join("in").join("quiet.bin");
@@ -721,7 +721,7 @@ fn a_finish_sent_again_answers_the_same() {
     let again = finish(&c, &cookie, &body);
     assert_eq!(again.json(), first.json());
     assert_eq!(fs::read(dir.join("x (1).txt")).unwrap(), b"changed");
-    assert_eq!(c.transfer_parts_kept(), 0);
+    assert_eq!(c.state().transfer_parts_kept(), 0);
 }
 
 #[test]
@@ -1021,7 +1021,7 @@ fn a_small_file_is_put_at_its_name_in_one_request() {
     assert_eq!(fs::read(&dest).unwrap(), b"hello world");
     assert_eq!(part_files(&dir), Vec::<String>::new());
     // Nothing is kept in memory for a file once it is placed.
-    assert_eq!(c.transfer_parts_kept(), 0);
+    assert_eq!(c.state().transfer_parts_kept(), 0);
 }
 
 #[test]

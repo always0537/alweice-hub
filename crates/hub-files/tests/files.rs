@@ -1,6 +1,8 @@
 //! `/api/files/*` (PRD-37) over real HTTP, against a temporary home folder: who may read, and
 //! what each route answers.
 
+#![cfg(feature = "testing")]
+
 mod common;
 
 use std::fs;
@@ -27,7 +29,7 @@ fn encode(value: &str) -> String {
 
 /// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
-    let c = TestCore::start(&[]);
+    let c = common::start();
     c.set_password(common::live::PASSWORD);
     let cookie = sign_in(&c);
     (c, cookie)

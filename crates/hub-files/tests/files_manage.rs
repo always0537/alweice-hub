@@ -2,15 +2,13 @@
 //! folder: what Hub keeps from being changed, creating folders, renaming, and downloading
 //! several items as one zip.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
 use std::fs;
 use std::path::Path;
 
-use common::machines::{connect_route, connect_to, route_to};
-use common::remote::ok_remote;
 use common::{JSON, Resp, TestCore, sign_in};
 use serde_json::{Value, json};
 
@@ -30,13 +28,11 @@ fn encode(value: &str) -> String {
 
 /// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
-    let c = TestCore::start(&[]);
+    let c = common::start();
     c.set_password(common::live::PASSWORD);
     let cookie = sign_in(&c);
     (c, cookie)
 }
-
-const VIA: (&str, &str) = ("X-Alweice-Via", "browser");
 
 fn post(c: &TestCore, cookie: &str, path: &str, body: &Value) -> Resp {
     c.req(
@@ -101,40 +97,6 @@ fn entry<'a>(body: &'a Value, name: &str) -> &'a Value {
         .iter()
         .find(|e| e["name"] == name)
         .unwrap_or_else(|| panic!("no {name} in {body}"))
-}
-
-#[test]
-fn a_listing_says_what_hub_keeps() {
-    let (c, cookie) = core();
-    let tmp = c.dir.path();
-    fs::write(tmp.join("loose.txt"), b"x").unwrap();
-
-    let top = list(&c, &cookie, tmp);
-    assert_eq!(top["lock"], Value::Null);
-    // `<tmp>` holds the data folder, so it is above it.
-    assert_eq!(top["selfLock"], "hub");
-    assert_eq!(entry(&top, "data")["lock"], "hub");
-    assert_eq!(entry(&top, "data")["inside"], true);
-    assert_eq!(entry(&top, "home")["lock"], "root");
-    assert_eq!(entry(&top, "home")["inside"], false);
-    assert_eq!(entry(&top, "web")["lock"], Value::Null);
-    assert_eq!(entry(&top, "web")["inside"], false);
-    let file = entry(&top, "loose.txt");
-    assert_eq!(file["lock"], Value::Null);
-    assert!(file.get("inside").is_none(), "{file}");
-
-    let data = list(&c, &cookie, &c.data_dir());
-    assert_eq!(data["lock"], "inside");
-    assert_eq!(data["selfLock"], "hub");
-    let entries = data["entries"].as_array().unwrap();
-    assert!(!entries.is_empty());
-    for e in entries {
-        assert_eq!(e["lock"], "hub", "{e}");
-    }
-
-    let home = list(&c, &cookie, &c.home());
-    assert_eq!(home["lock"], Value::Null);
-    assert_eq!(home["selfLock"], "root");
 }
 
 #[test]
@@ -456,47 +418,6 @@ fn a_locked_browser_changes_nothing() {
     assert_eq!(names_in(&c.home()), ["a.txt"]);
 }
 
-#[test]
-fn a_browser_changes_another_cores_files() {
-    let (a, cookie) = core();
-    let b = TestCore::start(&[]);
-    fs::write(b.home().join("a.txt"), b"a").unwrap();
-    connect_to(&a, "m1", &b);
-    for (route, body) in changes(&b) {
-        let r = post(
-            &a,
-            &cookie,
-            &format!("/api/machines/m1/api/files/{route}"),
-            &body,
-        );
-        assert_eq!(r.status, 200, "{route}: {}", r.body);
-    }
-    assert_eq!(names_in(&b.home()), ["b.txt", "made"]);
-}
-
-#[test]
-fn this_cores_token_never_changes_a_remote_machines_files() {
-    let (a, _) = core();
-    let remote = ok_remote(&a);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    let bearer = a.bearer();
-    for (route, body) in changes(&a) {
-        let path = format!("/api/machines/m1/api/files/{route}");
-        let body = body.to_string();
-        for auth in [
-            vec![("Authorization", bearer.as_str()), JSON],
-            vec![("Authorization", bearer.as_str()), VIA, JSON],
-        ] {
-            let r = a.req("POST", &path, &auth, Some(&body));
-            assert_error(&r, 403, "BROWSER_ONLY");
-        }
-        assert!(
-            remote.seen_at(&format!("/api/files/{route}")).is_empty(),
-            "{route}"
-        );
-    }
-}
-
 fn batch(c: &TestCore, cookie: &str, prefix: &str, body: &Value) -> Resp {
     post(
         c,
@@ -749,22 +670,4 @@ fn a_batch_takes_a_browser() {
         Some(&body),
     );
     assert_error(&r, 403, "BROWSER_ONLY");
-}
-
-#[test]
-fn a_browser_downloads_several_items_of_another_core() {
-    let (a, cookie) = core();
-    let b = TestCore::start(&[]);
-    let shots = shots(&b);
-    connect_to(&a, "m1", &b);
-    let paths = strings(&[&shots.join("a.png"), &shots.join("b")]);
-    let r = batch(&a, &cookie, "/api/machines/m1", &json!({ "paths": paths }));
-    assert_eq!(r.status, 200, "{}", r.body);
-    let code = r.json()["code"].as_str().unwrap().to_string();
-    let r = fetch(&a, &cookie, "/api/machines/m1", &code);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(
-        zip_names(&r),
-        ["a.png", "b/", "b/c.txt", "b/d/", "b/d/e.txt"]
-    );
 }

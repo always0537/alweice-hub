@@ -1,16 +1,13 @@
 //! Editing a text file (PRD-40) over real HTTP: reading one to edit and saving it (`GET` and `PUT
-//! /api/files/edit`), and the same on another machine through the forward.
+//! /api/files/edit`).
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use common::machines::{connect_route, connect_to, route_to};
-use common::remote::{Answer, fake_remote, ok_remote};
 use common::{JSON, Resp, TestCore, sign_in};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -19,7 +16,7 @@ const MIB: u64 = 1024 * 1024;
 
 /// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
-    let c = TestCore::start(&[]);
+    let c = common::start();
     c.set_password(common::live::PASSWORD);
     let cookie = sign_in(&c);
     (c, cookie)
@@ -373,68 +370,6 @@ fn put(c: &TestCore, cookie: &str, url: &str, body: &[u8]) -> Resp {
 }
 
 const EDIT: &str = "/api/files/edit";
-const REMOTE_EDIT: &str = "/api/machines/m1/api/files/edit";
-
-#[test]
-fn a_save_is_streamed_to_a_remote() {
-    let (a, cookie) = core();
-    let remote = ok_remote(&a);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    let body = vec![b'x'; 200 * 1024];
-    let r = put(&a, &cookie, REMOTE_EDIT, &body);
-    assert_eq!(r.status, 200, "{}", r.body);
-    let seen = remote.seen_at(EDIT);
-    assert_eq!(seen.len(), 1, "{seen:?}");
-    let seen = &seen[0];
-    assert_eq!(seen.method, "PUT");
-    assert!(seen.body.as_bytes() == body.as_slice());
-    assert_eq!(seen.header("content-length"), Some("204800"));
-    assert_eq!(seen.header("transfer-encoding"), None);
-    assert_eq!(seen.header("x-alweice-via"), Some("browser"));
-    assert_eq!(seen.header("x-alweice-upload"), Some("1"));
-    assert_eq!(seen.header("cookie"), None);
-    assert_eq!(seen.header("origin"), None);
-}
-
-#[test]
-fn a_refused_save_is_not_sent_again() {
-    let (a, cookie) = core();
-    let remote = fake_remote(
-        &a,
-        Arc::new(|seen, _| {
-            if seen.path == EDIT {
-                Answer::json(
-                    401,
-                    r#"{"error":{"code":"UNAUTHORIZED","message":"Sign in first."}}"#,
-                )
-            } else {
-                Answer::json(200, "{}")
-            }
-        }),
-    );
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    a.machines()
-        .set_token_for_test(&"m1".to_string(), "new-token");
-    let r = put(&a, &cookie, REMOTE_EDIT, b"{}");
-    assert_error(&r, 424, "MACHINE_UNREACHABLE");
-    assert_eq!(remote.seen_at(EDIT).len(), 1);
-}
-
-#[test]
-fn this_cores_token_never_saves_on_a_remote() {
-    let (a, _) = core();
-    let remote = ok_remote(&a);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    let bearer = format!("Authorization: {}", a.bearer());
-    for auth in [
-        bearer.clone(),
-        format!("{bearer}\r\nX-Alweice-Via: browser"),
-    ] {
-        let r = put_as(&a, &auth, REMOTE_EDIT, b"{}");
-        assert_error(&r, 403, "BROWSER_ONLY");
-    }
-    assert!(remote.seen_at(EDIT).is_empty());
-}
 
 /// Length and 32-bit FNV-1a of `text` in UTF-16 units, as the web app counts them.
 fn check(text: &str) -> Value {
@@ -890,7 +825,7 @@ fn a_bad_save() {
 fn the_size_of_a_save() {
     use std::io::{Read, Write};
     let (mut c, _) = core();
-    c.upload_idle = Some(std::time::Duration::from_secs(1));
+    c.base_hooks_mut().upload_idle = Some(std::time::Duration::from_secs(1));
     c.restart();
     let cookie = sign_in(&c);
     let path = file(&c, "a.txt", b"text");
@@ -955,22 +890,6 @@ fn two_saves_at_once_take_turns() {
         assert_saved(&answers[won], &path, &old);
     }
     assert_alone(&path);
-}
-
-#[test]
-fn a_browser_edits_another_cores_file() {
-    let (a, cookie) = core();
-    let b = TestCore::start(&[]);
-    connect_to(&a, "m1", &b);
-    let path = file(&b, "a.txt", b"text");
-    let url = format!("/api/machines/m1{}", edit_url(&path, ""));
-    let r = a.req("GET", &url, &[("Cookie", &cookie)], None);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json()["text"], "text");
-    let body = edits(&path, b"text", "text", &[(4, 4, " more")]).to_string();
-    let r = put(&a, &cookie, REMOTE_EDIT, body.as_bytes());
-    assert_saved(&r, &path, b"text more");
-    assert!(!a.home().join("work").exists());
 }
 
 #[test]

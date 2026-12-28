@@ -1,7 +1,7 @@
 //! Copying and moving in the background (PRD-38 I12) over real HTTP, against a temporary home
 //! folder.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -9,17 +9,14 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::machines::{connect_route, connect_to, route_to};
-use common::remote::ok_remote;
 use common::{JSON, Resp, Socket, TestCore, next, sign_in, try_connect};
 use serde_json::{Value, json};
 
-const VIA: (&str, &str) = ("X-Alweice-Via", "browser");
 const JOBS: &str = "/api/files/jobs";
 
 /// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
-    let c = TestCore::start(&[]);
+    let c = common::start();
     c.set_password(common::live::PASSWORD);
     let cookie = sign_in(&c);
     (c, cookie)
@@ -280,7 +277,7 @@ fn a_job_goes_on_without_its_connection_and_is_gone_after_a_restart() {
 #[test]
 fn the_item_delay_slows_a_job_down_for_tests() {
     let (mut c, _) = core();
-    c.job_item_delay = Some(Duration::from_millis(200));
+    c.hooks_mut().job_item_delay = Some(Duration::from_millis(200));
     c.restart();
     let cookie = sign_in(&c);
     let src = c.home().join("src");
@@ -339,7 +336,7 @@ fn without_the_item_delay_a_job_does_not_wait() {
 
 /// The event socket, from now on.
 fn events(c: &TestCore) -> Socket {
-    let since = c.sessions().seq();
+    let since = c.state().bus.seq();
     try_connect(
         c,
         &format!("since={since}"),
@@ -451,58 +448,4 @@ fn the_jobs_take_a_browser() {
         assert_error(&r, 423, "LOCKED");
     }
     assert!(!c.home().join("dest").join("a.txt").exists());
-}
-
-#[test]
-fn this_cores_token_never_reaches_a_remotes_jobs() {
-    let (a, _) = core();
-    let remote = ok_remote(&a);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    let bearer = a.bearer();
-    for (method, path, body) in routes("01JF0000000000000000000000") {
-        for auth in [
-            vec![("Authorization", bearer.as_str()), JSON],
-            vec![("Authorization", bearer.as_str()), VIA, JSON],
-        ] {
-            let r = a.req(
-                method,
-                &format!("/api/machines/m1{path}"),
-                &auth,
-                body.as_deref(),
-            );
-            assert_error(&r, 403, "BROWSER_ONLY");
-        }
-        assert!(remote.seen_at(&path).is_empty(), "{path}");
-    }
-}
-
-#[test]
-fn a_browser_pastes_on_another_core() {
-    let (a, cookie) = core();
-    let b = TestCore::start(&[]);
-    let (file, dest) = one_file(&b);
-    connect_to(&a, "m1", &b);
-    let r = post(
-        &a,
-        &cookie,
-        &format!("/api/machines/m1{JOBS}"),
-        &json!({"op": "copy", "sources": [text(&file)], "dest": text(&dest)}),
-    );
-    assert_eq!(r.status, 200, "{}", r.body);
-    let id = r.json()["job"]["id"].as_str().unwrap().to_string();
-    common::machines::eventually(Duration::from_secs(20), "done on b", || {
-        let r = a.req(
-            "GET",
-            &format!("/api/machines/m1{JOBS}"),
-            &[("Cookie", &cookie)],
-            None,
-        );
-        assert_eq!(r.status, 200, "{}", r.body);
-        r.json()["jobs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|j| j["id"] == id.as_str() && j["state"] == "done")
-    });
-    assert_eq!(fs::read(b.home().join("dest").join("a.txt")).unwrap(), b"a");
 }

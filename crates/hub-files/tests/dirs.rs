@@ -1,5 +1,7 @@
 //! `GET /api/dirs` over real HTTP, against a temporary home folder.
 
+#![cfg(feature = "testing")]
+
 mod common;
 
 use std::fs;
@@ -24,7 +26,7 @@ fn encode(value: &str) -> String {
 }
 
 fn core() -> TestCore {
-    let c = TestCore::start(&[]);
+    let c = common::start();
     c.set_password(PASSWORD);
     c
 }

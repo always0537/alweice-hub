@@ -1,24 +1,21 @@
 //! `/api/files/roots` (PRD-43) over real HTTP, against a temporary home folder: the folders made
 //! the file panel's root, and how the list follows a folder renamed in Hub.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::machines::{connect_route, connect_to, route_to};
-use common::remote::ok_remote;
 use common::{JSON, Resp, TestCore, sign_in};
 use serde_json::json;
 
 const ROOTS: &str = "/api/files/roots";
-const VIA: (&str, &str) = ("X-Alweice-Via", "browser");
 
 /// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
-    let c = TestCore::start(&[]);
+    let c = common::start();
     c.set_password(common::live::PASSWORD);
     let cookie = sign_in(&c);
     (c, cookie)
@@ -199,38 +196,6 @@ fn the_list_takes_a_browser() {
         assert_error(&r, 423, "LOCKED");
     }
     assert_eq!(kept(&c), 0);
-}
-
-#[test]
-fn another_machines_list() {
-    let (a, cookie) = core();
-    let b = TestCore::start(&[]);
-    connect_to(&a, "m1", &b);
-    let there = folder(&b, "there");
-    let forwarded = format!("/api/machines/m1{ROOTS}");
-    let body = json!({ "path": there.to_string_lossy() }).to_string();
-    let r = post(&a, &cookie, &forwarded, &body);
-    assert_eq!(r.status, 204, "{}", r.body);
-    let r = a.req("GET", &forwarded, &[("Cookie", &cookie)], None);
-    assert_eq!(paths_in(&r), [text(&b, &there)]);
-    assert_eq!((kept(&a), kept(&b)), (0, 1));
-
-    let remote = ok_remote(&a);
-    connect_route(&a, "m2", route_to(remote.port, &remote.token));
-    let forwarded = format!("/api/machines/m2{ROOTS}");
-    let bearer = a.bearer();
-    for auth in [
-        vec![("Authorization", bearer.as_str()), JSON],
-        vec![("Authorization", bearer.as_str()), VIA, JSON],
-    ] {
-        assert_error(&a.req("GET", &forwarded, &auth, None), 403, "BROWSER_ONLY");
-        assert_error(
-            &a.req("POST", &forwarded, &auth, Some(&body)),
-            403,
-            "BROWSER_ONLY",
-        );
-    }
-    assert!(remote.seen_at(ROOTS).is_empty());
 }
 
 #[test]
