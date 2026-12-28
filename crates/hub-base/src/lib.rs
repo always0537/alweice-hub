@@ -1,13 +1,17 @@
 //! What every part of the core uses and that seldom changes. It knows no part of the core: what a
 //! part has to say (its paths' rules, its tools) it hands in.
 
+pub mod auth;
 pub mod body;
+pub mod bus;
+pub mod caller;
 pub mod clock;
 pub mod config;
 mod db;
 pub mod error;
 pub mod ids;
 pub mod log;
+pub mod tool;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

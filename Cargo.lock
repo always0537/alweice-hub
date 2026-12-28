@@ -1035,16 +1035,20 @@ dependencies = [
 name = "hub-base"
 version = "0.18.0"
 dependencies = [
+ "async-trait",
  "axum",
  "base64 0.22.1",
  "futures-util",
  "hub-mask",
  "rand 0.10.4",
  "rusqlite",
+ "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "time",
  "tokio",
+ "ulid",
  "workspace-hack",
 ]
 
@@ -2957,7 +2961,6 @@ dependencies = [
  "syn 2.0.119",
  "syn 3.0.10",
  "tokio",
- "typenum",
  "windows-sys 0.101.0",
  "windows-sys 0.61.2",
  "zerocopy",

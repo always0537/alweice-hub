@@ -26,7 +26,6 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 use crate::API_VERSION;
 use crate::error::ApiError;
@@ -36,6 +35,8 @@ use crate::lock::device::device_name;
 use crate::lock::{Device, allowed_while_locked, read_device, state_fields, user_agent};
 use crate::server::AppState;
 use crate::startup::random_secret;
+
+pub(crate) use hub_base::auth::{Auth, same_secret, sha256_hex};
 
 pub const STATE_PATH: &str = "/api/auth/state";
 pub const LOGIN_PATH: &str = "/api/auth/login";
@@ -109,34 +110,11 @@ pub(crate) fn verify_password(hash: &str, password: &str) -> bool {
     })
 }
 
-pub(crate) fn sha256_hex(value: &str) -> String {
-    Sha256::digest(value.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-/// Compares without stopping at the first difference.
-pub(crate) fn same_secret(a: &str, b: &str) -> bool {
-    a.len() == b.len()
-        && a.bytes()
-            .zip(b.bytes())
-            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-            == 0
-}
-
 /// Consecutive wrong passwords and the lock they cause.
 #[derive(Default)]
 pub(crate) struct LoginLimiter {
     failures: u32,
     locked_until: i64,
-}
-
-/// How the request proved who it is.
-#[derive(Clone, Debug)]
-pub(crate) enum Auth {
-    Bearer,
-    Cookie { id_hash: String },
 }
 
 /// The header another hub adds to a browser's request it forwards here. Anyone can add it, so it

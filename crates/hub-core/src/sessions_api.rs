@@ -3,31 +3,29 @@
 //! Hub's command list. Every route sits behind the sign-in gate. Status codes, error codes and
 //! messages all come from [`SessionError`].
 
-use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
-use axum::extract::{FromRequestParts, Path, Query, State};
-use axum::http::request::Parts;
-use axum::http::{HeaderValue, StatusCode};
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use hub_agent::session::command::{self, COMMANDS, Runs};
 use hub_agent::session::{Answer, Mail};
+use hub_base::caller::launch_header;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use ulid::Ulid;
 
-use crate::auth::Auth;
 use crate::body::{object, string_field};
 use crate::error::ApiError;
 use crate::messages::MAX_TEXT;
 use crate::server::AppState;
 use crate::sessions::{
-    Caller, LAUNCH_HEADER, Launch, MAX_GRAPHEMES, SessionError, SessionView, graphemes, normalize,
+    Caller, Launch, MAX_GRAPHEMES, SessionError, SessionView, graphemes, normalize,
 };
 
 pub const SESSIONS_PATH: &str = "/api/sessions";
@@ -93,23 +91,6 @@ impl AppState {
     }
 }
 
-impl<S: Send + Sync> FromRequestParts<S> for Caller {
-    type Rejection = Infallible;
-
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Caller, Infallible> {
-        Ok(match parts.extensions.get::<Auth>() {
-            Some(Auth::Cookie { .. }) => Caller::Here,
-            Some(Auth::Bearer) | None => Caller::Elsewhere(
-                parts
-                    .headers
-                    .get(LAUNCH_HEADER)
-                    .and_then(|v| v.to_str().ok())
-                    .map(Launch::from_header),
-            ),
-        })
-    }
-}
-
 /// The refusal to send when the session is not the caller's to talk to. Every route that says
 /// something to the agent asks this first, after its body was read.
 async fn may_talk(state: &AppState, id: &str, caller: &Caller) -> Result<(), Response> {
@@ -118,13 +99,6 @@ async fn may_talk(state: &AppState, id: &str, caller: &Caller) -> Result<(), Res
         .may_talk(id, caller)
         .await
         .map_err(|e| state.session_error("talk to session", e))
-}
-
-/// The header that gives the caller the `launch` it got of session `id`.
-fn launch_header(id: &str, launch: Option<Launch>) -> Option<[(&'static str, HeaderValue); 1]> {
-    launch
-        .and_then(|l| HeaderValue::from_str(&format!("{id}:{}", l.as_str())).ok())
-        .map(|value| [(LAUNCH_HEADER, value)])
 }
 
 /// The answer to a start or a take-over: the session, and the launch the caller got.
