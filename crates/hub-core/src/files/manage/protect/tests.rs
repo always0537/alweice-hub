@@ -96,8 +96,10 @@ fn lock_words() {
 #[test]
 fn trash_roots_are_read_from_the_table() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
-    conn.execute_batch(include_str!("../../../../migrations/0016_trash_roots.sql"))
-        .unwrap();
+    conn.execute_batch(include_str!(
+        "../../../../../hub-base/migrations/0016_trash_roots.sql"
+    ))
+    .unwrap();
     assert!(trash_roots(&conn).unwrap().is_empty());
     conn.execute("INSERT INTO trash_roots (root) VALUES ('/b'), ('/a')", [])
         .unwrap();

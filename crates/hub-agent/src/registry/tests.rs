@@ -1,4 +1,4 @@
-//! Registry operations on an in-memory database with hub-core's `agents` table.
+//! Registry operations on an in-memory database with hub-base's `agents` table.
 
 use std::fs;
 
@@ -10,7 +10,7 @@ use hub_agent_base::{AgentEnv, AgentError, Kinds, Status, name_key};
 
 use crate::adapters::ALL;
 
-const SCHEMA: &str = include_str!("../../../hub-core/migrations/0002_agents.sql");
+const SCHEMA: &str = include_str!("../../../hub-base/migrations/0002_agents.sql");
 
 fn list(conn: &Connection, env: &AgentEnv) -> Result<Vec<Agent>, AgentError> {
     Ok(show(records(conn)?, env, &Kinds::new(ALL)))

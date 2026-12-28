@@ -16,6 +16,7 @@ pub mod lock;
 pub mod log;
 mod part;
 pub mod paths;
+pub mod store;
 pub mod tool;
 pub mod web;
 

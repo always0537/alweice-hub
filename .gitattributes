@@ -2,3 +2,5 @@
 scripts/*.in text eol=lf
 # Recorded ssh output, byte for byte (CR LF, a non-UTF-8 system message).
 crates/hub-ssh/tests/fixtures/** -text
+# Databases made by older versions.
+crates/hub-core/tests/fixtures/**/*.db binary
