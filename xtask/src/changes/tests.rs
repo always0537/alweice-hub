@@ -18,7 +18,7 @@ fn selected(changed: &[&str]) -> Selection {
 }
 
 fn crates(names: &[&str]) -> Rust {
-    Rust::Crates(names.iter().map(|n| n.to_string()).collect())
+    Rust::Crates(names.iter().map(|n| (n.to_string(), Pick::All)).collect())
 }
 
 fn files(paths: &[&str]) -> Vitest {
@@ -280,6 +280,63 @@ fn reasons_lines() {
     ] {
         assert_eq!(Selection::everything(why).reasons, line);
     }
+}
+
+/// Fields of `cargo metadata` for a workspace that has the base crates.
+const BASE_CRATES_METADATA: &str = r#"{
+    "workspace_members": ["base", "mask", "hack", "core"],
+    "packages": [
+        {"id": "base", "name": "hub-base", "manifest_path": "/repo/crates/hub-base/Cargo.toml",
+         "dependencies": []},
+        {"id": "mask", "name": "hub-mask", "manifest_path": "/repo/crates/hub-mask/Cargo.toml",
+         "dependencies": []},
+        {"id": "hack", "name": "workspace-hack",
+         "manifest_path": "/repo/crates/workspace-hack/Cargo.toml", "dependencies": []},
+        {"id": "core", "name": "hub-core", "manifest_path": "/repo/crates/hub-core/Cargo.toml",
+         "dependencies": [{"name": "hub-mask", "path": "/repo/crates/hub-mask"}]}
+    ]
+}"#;
+
+#[test]
+fn base_crates_select_everything() {
+    let workspace = Workspace::parse(BASE_CRATES_METADATA, "/repo").unwrap();
+    let selected = |path: &str| select(&[path.to_string()], &workspace, "HEAD^1", |_| true);
+    for path in [
+        "crates/hub-base/src/x.rs",
+        "crates/hub-mask/src/lib.rs",
+        "crates/workspace-hack/Cargo.toml",
+    ] {
+        assert_eq!(
+            selected(path),
+            Selection::everything(&format!("changed {path} (base crate)"))
+        );
+    }
+    assert_eq!(
+        selected("crates/hub-core/src/lib.rs").rust,
+        crates(&["hub-core"])
+    );
+}
+
+#[test]
+fn reasons_name_the_binaries() {
+    let binaries = |names: &[&str]| Pick::Binaries(names.iter().map(|n| n.to_string()).collect());
+    let line = reasons(
+        &BTreeSet::from(["crates/hub-plugins"]),
+        &BTreeSet::from(["hub-plugins".to_string()]),
+        &BTreeMap::from([
+            ("hub-cli".to_string(), binaries(&["cli"])),
+            ("hub-core".to_string(), binaries(&["basic", "plugin_flows"])),
+            ("hub-plugins".to_string(), Pick::All),
+        ]),
+        &Vitest::None,
+        false,
+        false,
+    );
+    assert_eq!(
+        line,
+        "changed: crates/hub-plugins → testing hub-plugins, hub-cli (cli), hub-core (basic, \
+         plugin_flows) (depend on it); skipping vitest, e2e, real OS"
+    );
 }
 
 #[test]

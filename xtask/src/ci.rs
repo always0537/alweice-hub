@@ -1,14 +1,19 @@
 //! `cargo xtask ci`: every check CI runs, in order; stops at the first failure. The tests are only
 //! the ones the changes affect (`changes.rs`).
+//!
+//! When everything runs, clippy and the tests build the whole workspace, as `cargo xtask warm`
+//! does for the cache. For a selection they build only its crates; `crates/workspace-hack` keeps
+//! the features of the third-party crates the same, so those still come from that cache.
 
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use crate::changes::{self, Rust, Selection, Vitest};
+use crate::changes::{self, Pick, Rust, Selection, Vitest, Workspace};
 use crate::junit::{self, Counts, TestCase};
-use crate::{e2e_report, kinds, nextest, platform, repo_root, rust_report};
+use crate::{e2e_report, empty_binaries, hakari, kinds, nextest, platform, repo_root, rust_report};
 
 /// `Command::new("npm")` does not find `npm.cmd` on Windows.
 pub fn npm_program(name: &str) -> String {
@@ -111,9 +116,126 @@ enum Plan {
 }
 
 /// The nextest filterset for the tests of `crates`.
-fn packages(crates: &[String]) -> String {
-    let packages: Vec<_> = crates.iter().map(|c| format!("package({c})")).collect();
-    packages.join(" | ")
+fn filterset(crates: &BTreeMap<String, Pick>) -> String {
+    let tests: Vec<_> = crates
+        .iter()
+        .flat_map(|(name, pick)| match pick {
+            Pick::All => vec![format!("package({name})")],
+            Pick::Binaries(binaries) => binaries
+                .iter()
+                .map(|binary| format!("binary_id({name}::{binary})"))
+                .collect(),
+        })
+        .collect();
+    tests.join(" | ")
+}
+
+/// The packages to build for the tests of `crates`, each with the integration tests to build.
+fn built_tests(
+    crates: &BTreeMap<String, Pick>,
+    workspace: &Workspace,
+) -> BTreeMap<String, Vec<String>> {
+    let mut built: BTreeMap<String, Vec<String>> = crates
+        .iter()
+        .map(|(name, pick)| {
+            let tests = match pick {
+                Pick::All => workspace.tests_of(name).to_vec(),
+                Pick::Binaries(binaries) => binaries.clone(),
+            };
+            (name.clone(), tests)
+        })
+        .collect();
+    // Cargo builds a package's executable only for its integration tests, so hub-cli needs one,
+    // also when none of its tests run.
+    let runs_the_executable =
+        |name: &String| name == "hub-cli" || changes::RUN_THE_EXECUTABLE.contains(&name.as_str());
+    if built.keys().any(runs_the_executable) {
+        let of_cli = built.entry("hub-cli".to_string()).or_default();
+        if of_cli.is_empty() {
+            of_cli.push("cli".to_string());
+        }
+    }
+    built
+}
+
+fn package_args(built: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    built
+        .keys()
+        .flat_map(|name| ["-p".to_string(), name.clone()])
+        .collect()
+}
+
+/// The features for tests that the packages in `built` have.
+fn feature_args(built: &BTreeMap<String, Vec<String>>, workspace: &Workspace) -> Vec<String> {
+    let features: Vec<_> = built
+        .keys()
+        .flat_map(|name| {
+            hakari::TEST_ONLY
+                .iter()
+                .filter(|feature| workspace.has_feature(name, feature))
+                .map(move |feature| format!("{name}/{feature}"))
+        })
+        .collect();
+    if features.is_empty() {
+        return Vec::new();
+    }
+    vec!["--features".to_string(), features.join(",")]
+}
+
+/// Which packages, targets and features to build for the tests of `crates`, for both
+/// `cargo test --no-run` and `cargo nextest run`. It is all one cargo call: a second one could
+/// unify the features of the workspace's own crates differently and build them again.
+fn selected_args(crates: &BTreeMap<String, Pick>, workspace: &Workspace) -> Vec<String> {
+    let built = built_tests(crates, workspace);
+    let mut args = package_args(&built);
+    // An error when no package has a library (xtask alone).
+    if built.keys().any(|name| workspace.has_lib(name)) {
+        args.push("--lib".to_string());
+    }
+    args.push("--bins".to_string());
+    let mut named = Vec::new();
+    for test in built.values().flatten() {
+        // `--test` takes the tests of this name of every package.
+        if !named.contains(&test) {
+            named.push(test);
+            args.extend(["--test".to_string(), test.clone()]);
+        }
+    }
+    args.extend(feature_args(&built, workspace));
+    args
+}
+
+fn selected_build_args(crates: &BTreeMap<String, Pick>, workspace: &Workspace) -> Vec<String> {
+    let mut args = vec!["test".to_string(), "--no-run".to_string()];
+    args.extend(selected_args(crates, workspace));
+    args
+}
+
+/// The `cargo clippy` step's arguments for a selection; `None` when it has no crate.
+fn selected_clippy_args(selection: &Selection) -> Option<Vec<String>> {
+    let crates = match &selection.rust {
+        Rust::None => return None,
+        Rust::All => return Some(clippy_args().into_iter().map(String::from).collect()),
+        Rust::Crates(crates) => crates,
+    };
+    let built = built_tests(crates, &selection.workspace);
+    let mut args = vec!["clippy".to_string()];
+    args.extend(package_args(&built));
+    args.push("--all-targets".to_string());
+    args.extend(feature_args(&built, &selection.workspace));
+    args.extend(["--", "-D", "warnings"].map(String::from));
+    Some(args)
+}
+
+/// The crates with `#[ignore]` tests that change real OS settings.
+const REAL_OS_CRATES: &[&str] = &["hub-cli", "hub-platform"];
+
+/// What a step builds and runs of a selection.
+#[derive(Debug, PartialEq)]
+struct Part {
+    build: BTreeMap<String, Pick>,
+    /// Empty when the step has none of the selected tests.
+    run: BTreeMap<String, Pick>,
 }
 
 /// Where the report of a step that runs Rust tests goes.
@@ -184,30 +306,36 @@ impl RustTests {
             Rust::All => everything,
             // Already one test file of one package.
             Rust::Crates(crates) if self.args == RELEASE_TEST => {
-                if crates.iter().any(|c| c == "hub-client") {
+                if crates.contains_key("hub-client") {
                     everything
                 } else {
                     Plan::Skip
                 }
             }
             Rust::Crates(crates) => Plan::Run {
-                filterset: Some(packages(crates)),
+                filterset: Some(filterset(crates)),
             },
         }
     }
 
-    /// The same whatever is selected: building only some packages would unify features
-    /// differently and miss the cache `cargo xtask warm` fills.
+    /// Everything of the step, as `cargo xtask warm` builds it.
     fn build_args(&self) -> Vec<&'static str> {
         [&["test", "--no-run"][..], &self.args].concat()
     }
 
     fn run_args(&self, threads: usize, env: &nextest::Env) -> Vec<String> {
-        let mut args: Vec<String> = ["nextest", "run"]
-            .iter()
-            .chain(&self.args)
-            .map(|arg| arg.to_string())
-            .collect();
+        self.run_args_for(&self.args, threads, env)
+    }
+
+    /// `built` is which packages, targets and features.
+    fn run_args_for(
+        &self,
+        built: &[impl ToString],
+        threads: usize,
+        env: &nextest::Env,
+    ) -> Vec<String> {
+        let mut args = vec!["nextest".to_string(), "run".to_string()];
+        args.extend(built.iter().map(ToString::to_string));
         args.extend(["--test-threads".to_string(), threads.to_string()]);
         if env.ci {
             args.extend(["--profile", env.profile()].map(String::from));
@@ -228,6 +356,42 @@ impl RustTests {
         if let Some(filterset) = filterset {
             args.extend(["-E", filterset].map(String::from));
         }
+        args
+    }
+
+    /// What to build and run of `selection`; `None` when the step builds all it has.
+    fn part(&self, selection: &Selection) -> Option<Part> {
+        let crates = match &selection.rust {
+            Rust::Crates(crates) if self.args != RELEASE_TEST => crates.clone(),
+            _ => return None,
+        };
+        if !self.real_os {
+            return Some(Part {
+                build: crates.clone(),
+                run: crates,
+            });
+        }
+        let mut run = crates;
+        run.retain(|name, _| REAL_OS_CRATES.contains(&name.as_str()));
+        Some(Part {
+            build: REAL_OS_CRATES
+                .iter()
+                .map(|name| (name.to_string(), Pick::All))
+                .collect(),
+            run,
+        })
+    }
+
+    /// The arguments for `cargo nextest run` after a build of `part` with `selected_build_args`.
+    fn part_run_args(
+        &self,
+        part: &Part,
+        workspace: &Workspace,
+        threads: usize,
+        env: &nextest::Env,
+    ) -> Vec<String> {
+        let mut args = self.run_args_for(&selected_args(&part.build, workspace), threads, env);
+        args.extend(["-E".to_string(), filterset(&part.run)]);
         args
     }
 
@@ -274,14 +438,18 @@ impl RustTests {
         report_to: &ReportTo,
         selection: &Selection,
     ) -> bool {
-        match self.plan(selection) {
+        let plan = match self.part(selection) {
+            Some(part) if part.run.is_empty() => Plan::Skip,
+            _ => self.plan(selection),
+        };
+        match plan {
             Plan::Skip => {
                 println!("{}: none selected", self.name);
                 rust_report::not_run(self.name, &report_to.env, report_to.summary.as_deref());
                 true
             }
             Plan::Run { filterset } => self
-                .try_run(root, env, report_to, filterset.as_deref(), selection.all)
+                .try_run(root, env, report_to, filterset.as_deref(), selection)
                 .unwrap_or_else(|message| {
                     eprintln!("{message}");
                     false
@@ -296,7 +464,7 @@ impl RustTests {
         env: &nextest::Env,
         report_to: &ReportTo,
         filterset: Option<&str>,
-        all: bool,
+        selection: &Selection,
     ) -> Result<bool, String> {
         nextest::check_version(nextest::installed_version_output().as_deref())?;
         let threads = nextest::threads(env)?;
@@ -304,8 +472,34 @@ impl RustTests {
             "{}",
             nextest::threads_line(self.name, &threads, env.processors)
         );
-        if !status_ok(cargo_command().args(self.build_args()).current_dir(root)) {
+        let part = self.part(selection);
+        let (built, run_args) = match &part {
+            Some(part) => {
+                let workspace = &selection.workspace;
+                let build_args = selected_build_args(&part.build, workspace);
+                println!("{}: cargo {}", self.name, build_args.join(" "));
+                (
+                    status_ok(cargo_command().args(build_args).current_dir(root)),
+                    self.part_run_args(part, workspace, threads.count, env),
+                )
+            }
+            None => (
+                status_ok(cargo_command().args(self.build_args()).current_dir(root)),
+                self.selected_run_args(threads.count, env, filterset),
+            ),
+        };
+        if !built {
             return Ok(false);
+        }
+        if let Some(part) = &part
+            && !self.real_os
+        {
+            let workspace = &selection.workspace;
+            empty_binaries::check(
+                root,
+                &selected_args(&part.build, workspace),
+                &built_tests(&part.build, workspace),
+            )?;
         }
         // Every run with this profile writes the same file: a run that writes none must not
         // leave the numbers of the one before it.
@@ -321,11 +515,7 @@ impl RustTests {
             _ => {}
         }
         let (ok, ms) = timed(Instant::now, || {
-            status_ok(
-                cargo_command()
-                    .args(self.selected_run_args(threads.count, env, filterset))
-                    .current_dir(root),
-            )
+            status_ok(cargo_command().args(run_args).current_dir(root))
         });
         let cases = self.read_report(&report)?;
         let counts = junit::counts(&cases);
@@ -335,7 +525,7 @@ impl RustTests {
             cases: &cases,
             ms,
             complete: ok,
-            all,
+            all: selection.all,
         };
         rust_report::show(&run, &report_to.env, report_to.summary.as_deref());
         self.ran_any(counts)?;
@@ -399,11 +589,18 @@ fn vitest(root: &Path, web: &Path, selection: &Selection) -> bool {
     }
 }
 
+fn none_selected(step: &str) -> bool {
+    println!("{step}: none selected");
+    true
+}
+
 const STEPS: &[&str] = &[
     "cargo fmt",
     "cargo clippy",
     "rust tests",
     "rust tests (release build)",
+    "check-hakari",
+    "check-release-features",
     "check-platform",
     "check-kinds",
     "check-cli-core",
@@ -429,18 +626,27 @@ fn run_step(
                 .args(["fmt", "--all", "--check"])
                 .current_dir(root),
         ),
-        "cargo clippy" => status_ok(cargo_command().args(clippy_args()).current_dir(root)),
+        "cargo clippy" => match selected_clippy_args(selection) {
+            Some(args) => {
+                println!("cargo clippy: cargo {}", args.join(" "));
+                status_ok(cargo_command().args(args).current_dir(root))
+            }
+            None => none_selected(name),
+        },
         "rust tests" => RustTests::workspace().run(root, env, report_to, selection),
         "rust tests (release build)" => {
             status_ok(cargo_command().args(RELEASE_CLIPPY).current_dir(root))
                 && RustTests::release().run(root, env, report_to, selection)
         }
+        "check-hakari" => hakari::run(env.ci),
+        "check-release-features" => hakari::run_release_features(),
         "check-platform" => platform::run(),
         "check-kinds" => kinds::run_kinds(),
         "check-cli-core" => kinds::run_cli_core(),
         "check-versions" => crate::version::run_check_versions(),
         "check-workflows" => crate::workflows::run(),
         "check-e2e-imports" => crate::e2e_imports::run(),
+        "npm ci" | "npm run build" if selection.vitest == Vitest::None => none_selected(name),
         "npm ci" => npm(web, &["ci"]),
         "npm run build" => npm(web, &["run", "build"]),
         "vitest" => vitest(root, web, selection),

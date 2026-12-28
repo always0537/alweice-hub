@@ -18,15 +18,22 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 | `crates/hub-http` | HTTPS requests to the outside: the TLS setup and the proxy rule, for `hub-client` and `hub-agent-claude` |
 | `crates/hub-ssh` | SSH to other machines through the system OpenSSH client, run as child processes: targets, host keys, fixed remote commands, the hub's own key, port forwarding; the sshd container the tests use |
 | `crates/hub-cli` | The `alweice-hub` executable |
+| `crates/workspace-hack` | No code: its `Cargo.toml`, which `cargo hakari` writes, makes any subset of the crates resolve the same third-party features, so they share one build cache |
 | `web/` | Vue 3 web app; builds to `web/dist`, shipped as `alweice-web/` next to the executable |
 | `scripts/` | Install script templates (`install.ps1.in`, `install.sh.in`); `cargo xtask render-scripts` fills them |
 | `.github/workflows/` | `ci.yml` (every PR check), `release.yml` (a `v*` tag publishes a release; only its `publish` and `pages` jobs may write) |
 | `xtask/` | `cargo xtask ci`, `dist`, `e2e`, `smoke-scan`, and the release steps (`render-scripts`, `web-tarball`, `release ...`) |
 
-Run every check with `cargo xtask ci`: fmt, clippy and the `check-*` steps run every time, the tests
+Run every check with `cargo xtask ci`: fmt and the `check-*` steps run every time, clippy and the tests
 only where the changes since the merge-base with `origin/master` (uncommitted ones too) affect them.
 `cargo xtask e2e` runs the browser tests, also only when the changes affect them. `--all` (or
 `HUB_TEST_ALL=1`) runs every test; `cargo xtask changes` prints what would run and why.
+When only some crates are selected, only those are built, tested and checked by clippy; when none
+is, neither runs (except clippy on the release build of `hub-client`).
+After adding a third-party dependency or changing its features, run `cargo hakari generate` and
+`cargo hakari manage-deps`, and update `xtask/release-features.txt` (`cargo xtask
+check-release-features` prints the differences; a feature the release build did not have needs a
+reason).
 `cargo xtask dist` builds `target/release/alweice-hub` with the web app next to it.
 `cargo xtask smoke-scan` shows what `agent scan` finds on this machine (real CLIs, `--version` only).
 

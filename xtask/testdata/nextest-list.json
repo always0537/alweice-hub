@@ -1,0 +1,45 @@
+{
+  "test-count": 3,
+  "rust-suites": {
+    "hub-platform::user_path": {
+      "package-name": "hub-platform",
+      "binary-id": "hub-platform::user_path",
+      "binary-name": "user_path",
+      "kind": "test",
+      "build-platform": "target",
+      "status": "listed",
+      "testcases": {}
+    },
+    "hub-platform::volume": {
+      "package-name": "hub-platform",
+      "binary-id": "hub-platform::volume",
+      "binary-name": "volume",
+      "kind": "test",
+      "build-platform": "target",
+      "status": "listed",
+      "testcases": {
+        "a_folder_and_its_child_share_a_volume_whose_root_is_above_them": {
+          "kind": "test",
+          "ignored": false,
+          "filter-match": {
+            "status": "matches"
+          }
+        },
+        "a_missing_path_is_an_error": {
+          "kind": "test",
+          "ignored": false,
+          "filter-match": {
+            "status": "matches"
+          }
+        },
+        "windows_roots_start_with_a_drive_letter": {
+          "kind": "test",
+          "ignored": false,
+          "filter-match": {
+            "status": "matches"
+          }
+        }
+      }
+    }
+  }
+}

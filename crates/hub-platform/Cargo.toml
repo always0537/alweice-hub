@@ -13,6 +13,7 @@ process = ["tokio/process", "tokio/io-util", "tokio/time"]
 
 [dependencies]
 tokio = { workspace = true, features = ["signal", "sync", "macros"] }
+workspace-hack.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
@@ -57,3 +58,7 @@ windows = { version = "0.101.0", features = [
 [target.'cfg(unix)'.dependencies]
 # kill(2), setsid(2), close_range(2)/fcntl(2), sysconf(3), getpwuid_r(3).
 libc = "0.2.191"
+
+# No code uses workspace-hack, and the lint cannot leave out one dependency.
+[lints.cargo]
+unused_dependencies = "allow"

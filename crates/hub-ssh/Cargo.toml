@@ -18,6 +18,7 @@ serde_json = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["process", "io-util", "time", "fs", "rt"] }
 ulid = "1.2.1"
+workspace-hack.workspace = true
 
 [dev-dependencies]
 # FakeRelease, which a container reaches over the network.
