@@ -6,8 +6,8 @@ pub mod registry;
 mod scan;
 
 pub use hub_agent_base::{
-    AgentEnv, AgentError, AgentKind, ErrorClass, MAX_NAME_CHARS, PromptFile, Status, agent_mcp,
-    clean_name, cli_not_found_hint, dir_key, dir_missing_hint, dir_path, name_key,
+    AgentEnv, AgentError, AgentKind, ErrorClass, Kinds, MAX_NAME_CHARS, PromptFile, Status,
+    agent_mcp, clean_name, cli_not_found_hint, dir_key, dir_missing_hint, dir_path, name_key,
     not_signed_in_hint, plugins, quota, resolve_dir, session, sign_in, status, status_with_cli,
 };
 pub use scan::{Candidate, FoundCli, ScanResult, candidates, scan, version_from_line};

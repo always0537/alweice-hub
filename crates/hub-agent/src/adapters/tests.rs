@@ -10,7 +10,7 @@ use hub_platform::testing::{write_failing_cli, write_fake_cli};
 use super::{ALL, find};
 use crate::plugins::{PluginDriver, UNSUPPORTED};
 use crate::session::AgentCtx;
-use crate::{AgentEnv, AgentKind, Status};
+use crate::{AgentEnv, AgentKind, Kinds, Status};
 
 fn claude() -> &'static dyn AgentKind {
     find("claude").unwrap()
@@ -42,6 +42,27 @@ fn kinds_are_listed_once_each() {
     assert_eq!(codex().executable(), "codex");
     let home = Path::new("/home/someone");
     assert_eq!(codex().default_dir(home), home.join(".codex"));
+}
+
+#[test]
+fn kinds_find_each_kind_by_id() {
+    let kinds = Kinds::new(ALL);
+    for kind in ALL {
+        let found = kinds.find(kind.kind()).map(|k| k.kind());
+        assert_eq!(found, Some(kind.kind()));
+    }
+    for unknown in ["gone", ""] {
+        assert!(kinds.find(unknown).is_none(), "{unknown:?}");
+    }
+}
+
+#[test]
+fn kinds_iterate_in_the_given_order() {
+    let ids = |kinds: &Kinds| kinds.iter().map(|k| k.kind()).collect::<Vec<_>>();
+    let given: Vec<&str> = ALL.iter().map(|k| k.kind()).collect();
+    let kinds = Kinds::new(ALL);
+    assert_eq!(ids(&kinds), given);
+    assert_eq!(ids(&kinds.clone()), given);
 }
 
 #[test]

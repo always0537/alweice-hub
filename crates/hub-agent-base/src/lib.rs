@@ -18,12 +18,14 @@ pub mod account;
 pub mod adapters;
 pub mod agent_mcp;
 mod error;
+mod kinds;
 pub mod plugins;
 pub mod quota;
 pub mod session;
 pub mod sign_in;
 
 pub use error::{AgentError, ErrorClass};
+pub use kinds::Kinds;
 
 /// One kind of agent CLI. Adding a kind is one crate implementing this and one line in
 /// `hub_agent::adapters::ALL`.
