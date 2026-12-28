@@ -47,6 +47,9 @@ fn open_with(data_dir: &Path, sql: &[&'static str]) -> Result<Connection, StoreE
 }
 
 #[cfg(test)]
+mod upgrade_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
