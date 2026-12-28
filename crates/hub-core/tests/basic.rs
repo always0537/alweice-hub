@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::time::{Duration, Instant};
+
 use common::live::{PASSWORD, assert_error};
 use common::{JSON, TestCore, next, origin, sign_in, try_connect};
 use hub_base::testing::browser;
@@ -89,4 +91,51 @@ fn the_event_socket_starts() {
     let headers = [("Cookie", cookie.as_str()), ("Origin", &origin(&c))];
     let mut socket = try_connect(&c, "since=0", &headers).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(next(&mut socket)["type"], "hello");
+}
+
+/// Its background task turns what the system says into `files.changed`.
+#[test]
+fn the_files_part_starts_its_work() {
+    let (c, cookie) = core();
+    let headers = [("Cookie", cookie.as_str()), ("Origin", &origin(&c))];
+    let mut socket = try_connect(&c, "since=0", &headers).unwrap_or_else(|e| panic!("{e:?}"));
+    let dir = c.home().join("proj");
+    std::fs::create_dir(&dir).unwrap();
+    let body = json!({ "paths": [dir] }).to_string();
+    let r = browser(&c, &cookie, "POST", "/api/files/watch", Some(&body));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let watched = &r.json()["watching"][0];
+    assert!(watched.is_string(), "{}", r.body);
+
+    std::fs::write(dir.join("a.txt"), "x").unwrap();
+    // Pings keep the socket's own read timeout from running out.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert!(Instant::now() < deadline, "no files.changed");
+        let event = next(&mut socket);
+        let paths = event["data"]["paths"].as_array();
+        if event["type"] == "files.changed" && paths.is_some_and(|p| p.contains(watched)) {
+            break;
+        }
+    }
+}
+
+#[test]
+fn remote_previews_go_through_the_machines() {
+    let (mut c, _) = core();
+    // Nothing listens there, so it stays offline.
+    c.db()
+        .execute(
+            "INSERT INTO machines (id, name, target, host_key_alias, dedupe_key, os, created_at)
+             VALUES ('m1', 'box', 'wc@127.0.0.1:1', 'alweice-m1', 'hub-m1', 'linux', 1)",
+            [],
+        )
+        .unwrap();
+    // The machines are read at the start, when every browser is locked.
+    c.restart();
+    let cookie = sign_in(&c);
+    let body = json!({ "machine": "m1", "path": "/x" }).to_string();
+    let r = browser(&c, &cookie, "POST", "/api/files/view-token", Some(&body));
+    let message = "This machine is offline. Reconnect it first.";
+    assert_error(&r, 503, "MACHINE_OFFLINE", message);
 }
