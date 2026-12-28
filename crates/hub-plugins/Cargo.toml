@@ -30,6 +30,7 @@ workspace-hack.workspace = true
 
 [dev-dependencies]
 hub-agent.workspace = true
+hub-agents = { workspace = true, features = ["testing"] }
 hub-base = { workspace = true, features = ["testing"] }
 hub-files = { workspace = true, features = ["testing"] }
 hub-folders = { workspace = true, features = ["testing"] }

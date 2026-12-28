@@ -1,5 +1,8 @@
 //! What the tests of this crate and of those that use it share.
 
+mod fake_plugins;
+mod helpers;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,7 +13,10 @@ use hub_base::PartEnv;
 use hub_base::store::Migration;
 use hub_folders::Folders;
 
-use crate::{Deps, Hooks, PlaceError, SessionPlaces};
+use crate::{Deps, Hooks, PlaceError, PluginsState, SessionPlaces};
+
+pub use fake_plugins::{FakePlugins, Files, found, own, read_files, some_files};
+pub use helpers::*;
 
 /// The upgrades a database needs for this part.
 pub fn migrations() -> Vec<Migration> {
@@ -50,6 +56,13 @@ impl Deps {
             folders,
             places: Arc::new(NoSessions),
         }
+    }
+}
+
+impl PluginsState {
+    /// Sends an event of `kind` as the plugins send theirs.
+    pub fn publish(&self, kind: &str, data: serde_json::Value) {
+        (self.plugins.0.settings.publish)(kind, data);
     }
 }
 

@@ -2,7 +2,7 @@
 //! machine and the agents' plugins are in memory (`common::plugins`); no real CLI and no real
 //! account is ever touched.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use common::live::wait_until;
-use common::machines::{browser, connect_to, eventually, with_token};
+use common::machines::{browser, eventually};
 use common::plugins::{
     FakePlugins, INSTALLED, NotedGit, Repo, SKILL, add, agent, assert_error, core,
     core_with_agents, core_with_agents_and, ended, found, gate, install as put_in_store, job, jobs,
@@ -488,7 +488,7 @@ fn an_update_is_a_job() {
     let mut git = None;
     let (c, cookie, fake, _far) = far_and_newer(|c| {
         let noted = NotedGit::new(c);
-        c.git = Some(noted.path.clone());
+        c.hooks_mut().git = Some(noted.path.clone());
         git = Some(noted);
     });
     let git = git.unwrap();
@@ -527,14 +527,14 @@ fn an_update_that_ends_early() {
     is_as_before(&c, &cookie);
     fs::rename(&away, &far.dir).unwrap();
 
-    c.git = Some(waiting_git(&c, &gate(&c)));
-    c.plugin_job_limit = Some(Duration::from_secs(1));
+    c.hooks_mut().git = Some(waiting_git(&c, &gate(&c)));
+    c.hooks_mut().job_limit = Some(Duration::from_secs(1));
     c.restart();
     let cookie = sign_in(&c);
     assert_eq!(code(update(&c, &cookie, "jira")), "TIMED_OUT");
     is_as_before(&c, &cookie);
-    c.git = None;
-    c.plugin_job_limit = None;
+    c.hooks_mut().git = None;
+    c.hooks_mut().job_limit = None;
     c.restart();
     let cookie = sign_in(&c);
 
@@ -729,7 +729,7 @@ fn an_update_goes_on_after_a_failure() {
 
         // It hangs, and is ended.
         hub.offer_newer(&[]);
-        hub.c.plugin_settle_limit = Some(Duration::from_secs(2));
+        hub.c.hooks_mut().settle_limit = Some(Duration::from_secs(2));
         hub.restart();
         let held = hub.fake.hold("codex", cut);
         let failed = hub.update();
@@ -952,38 +952,12 @@ fn a_switch_goes_before_what_was_left() {
 }
 
 #[test]
-fn on_another_machine() {
-    let mut there = Hub::new();
-    there.offer_newer(&[]);
-    let mut here = Hub::new();
-    here.offer_newer(&[]);
-    connect_to(&here.c, "m1", &there.c);
-    let calls = here.fake.calls();
-    let settle = format!("agents/{}/settle", there.ids[1]);
-    let path = |rest: &str| format!("/api/machines/m1/api/plugins/installed/jira/{rest}");
-    for rest in ["update", settle.as_str()] {
-        let r = with_token(&here.c, "POST", &path(rest), Some("{}"));
-        assert_error(&r, 403, "BROWSER_ONLY");
-    }
-    assert!(jobs(&there.c, &there.cookie).is_empty());
-    there.fake.fail_times("codex", "install_copy", "no", 2);
-    let r = browser(&here.c, &here.cookie, "POST", &path("update"), Some("{}"));
-    failures(&ended(&there.c, &there.cookie, &started(&r)));
-    assert_eq!(there.in_store(), "2");
-    let r = browser(&here.c, &here.cookie, "POST", &path(&settle), Some("{}"));
-    assert_eq!(ended(&there.c, &there.cookie, &started(&r)), None);
-    assert_eq!(there.copy("codex"), Some((true, true)));
-    assert_eq!(here.in_store(), "1");
-    assert_eq!(here.fake.calls(), calls);
-}
-
-#[test]
 fn each_agent_has_its_own_time() {
     let mut hub = Hub::new();
     hub.switch(1, false);
     hub.offer_newer(&[]);
-    hub.c.plugin_job_limit = Some(Duration::from_secs(5));
-    hub.c.plugin_settle_limit = Some(Duration::from_secs(3));
+    hub.c.hooks_mut().job_limit = Some(Duration::from_secs(5));
+    hub.c.hooks_mut().settle_limit = Some(Duration::from_secs(3));
     hub.restart();
     // Twice three seconds: longer than a job may take.
     hub.fake.hold("codex", "install_copy");

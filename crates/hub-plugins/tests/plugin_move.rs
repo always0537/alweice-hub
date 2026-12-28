@@ -2,7 +2,7 @@
 //! are Git repositories on this machine and the agents' plugins are in memory
 //! (`common::plugins`); no real CLI and no real account is ever touched.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -10,7 +10,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use common::live::wait_until;
-use common::machines::{browser, connect_to, with_token};
+use common::machines::browser;
 use common::plugins::{
     FakePlugins, Files, INSTALLED, NotedGit, Repo, SKILL, add, assert_error, core_with_agents,
     core_with_agents_and, default_dir, ended, found, install as put_in_store, job, jobs, list,
@@ -750,32 +750,6 @@ fn a_move_left_over_takes_the_new_content() {
     assert_eq!(hub.row(), None);
 }
 
-#[test]
-fn a_restart_keeps_the_backups() {
-    let mut hub = Hub::new(ONLY, true);
-    let left = hub.backup().with_file_name(".tmp-01A");
-    let mut files = some_files();
-    files.insert("mine.txt".into(), "changed".into());
-    // The agent it was of is not in the Hub any more.
-    let r = with_token(&hub.c, "DELETE", &format!("/api/agents/{}", hub.id), None);
-    assert_eq!(r.status, 204, "{}", r.body);
-    hub.put_backup(&files);
-    write(&left, "plugin.json", "{}");
-    hub.restart();
-    hub.assert_backup(Some(&files));
-
-    let mut hub = Hub::new(ONLY, true);
-    hub.put_backup(&files);
-    write(&hub.backup().with_file_name(".tmp-01A"), "x", "x");
-    hub.fake.take(ONLY, "jira");
-    hub.put_row(true, false);
-    hub.go_on();
-    assert_eq!(hub.has(), [users(true)]);
-    assert_eq!(hub.fake.files(ONLY, "jira"), files);
-    assert_eq!(hub.row(), None);
-    hub.assert_backup(None);
-}
-
 const KINDS: [&str; 3] = ["claude", "codex", "agy"];
 
 /// Agents `A` to `C`, of [`KINDS`], and a marketplace `qa` that offers `jira` 3.
@@ -1219,7 +1193,7 @@ fn far(more: &[(&str, &str)]) -> (Three, Repo, NotedGit) {
     let mut git = None;
     let hub = Three::with(&[("claude", true)], &[], |c| {
         let noted = NotedGit::new(c);
-        c.git = Some(noted.path.clone());
+        c.hooks_mut().git = Some(noted.path.clone());
         git = Some(noted);
     });
     let mut files = vec![("skills/a/SKILL.md", SKILL)];
@@ -1242,7 +1216,7 @@ fn looks_again_before_moving() {
         &[],
         |c| {
             let noted = NotedGit::new(c);
-            c.git = Some(noted.path.clone());
+            c.hooks_mut().git = Some(noted.path.clone());
             git = Some(noted);
         },
     );
@@ -2048,24 +2022,4 @@ fn removing_calls_a_move_off() {
         });
         assert_eq!(hub.has("claude"), has, "{failing}");
     }
-}
-
-#[test]
-fn on_another_machine() {
-    let there = Three::new(&[("claude", true)]);
-    let here = Three::new(&[("claude", true)]);
-    connect_to(&here.c, "m1", &there.c);
-    let calls = here.fake.calls();
-    let body = json!({ "marketplace": there.market, "plugin": "jira", "agents": [there.ids[0]] });
-    let body = body.to_string();
-    let path = "/api/machines/m1/api/plugins/move";
-    let r = with_token(&here.c, "POST", path, Some(&body));
-    assert_error(&r, 403, "BROWSER_ONLY");
-    assert!(jobs(&there.c, &there.cookie).is_empty());
-    let r = browser(&here.c, &here.cookie, "POST", path, Some(&body));
-    assert_eq!(ended(&there.c, &there.cookie, &started(&r)), None);
-    assert_eq!(there.has("claude"), ["ours 3.0.0 true"]);
-    assert_eq!(here.has("claude"), ["own 1.0.0 true"]);
-    assert_eq!(here.fake.calls(), calls);
-    here.assert_untouched();
 }

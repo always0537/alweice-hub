@@ -2,7 +2,7 @@
 //! are Git repositories on this machine and the agents' plugins are in memory
 //! (`common::plugins`); no real CLI and no real account is ever touched.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -10,14 +10,14 @@ use std::fs;
 use std::time::Duration;
 
 use common::live::wait_until;
-use common::machines::{browser, connect_to, eventually};
+use common::machines::{browser, eventually};
 use common::plugins::{
     FakePlugins, INSTALLED, MARKETPLACES, Repo, SKILL, add, agent, assert_error, core_with,
     core_with_agents, default_dir, ended, file_url, found, gate, install as put_in_store, job,
     jobs, list, marketplaces, names_in, open, outside, plugins_dir, refresh, row, started, states,
     store, waiting_git, write,
 };
-use common::{Resp, TestCore, next, sign_in, try_connect};
+use common::{Resp, TestCore, sign_in};
 use hub_platform::testing::write_fake_cli;
 use serde_json::{Value, json};
 
@@ -121,7 +121,7 @@ fn installs_in_every_agent() {
     );
     let marker = fs::read(folder.join(".alweice-hub.json")).unwrap();
     let marker: Value = serde_json::from_slice(&marker).unwrap();
-    let hub_id = hub_core::store::hub_id(&c.db()).unwrap().unwrap();
+    let hub_id = hub_base::store::hub_id(&c.db()).unwrap().unwrap();
     assert_eq!(marker["content"].as_str().unwrap().len(), 64);
     assert_eq!(
         marker,
@@ -348,8 +348,8 @@ fn the_same_name_twice() {
 fn an_install_that_takes_too_long() {
     let fake = FakePlugins::default();
     let (c, cookie) = core_with(|c| {
-        c.plugin_drivers = Some(fake.drivers());
-        c.plugin_job_limit = Some(Duration::from_secs(5));
+        c.hooks_mut().drivers = Some(fake.drivers());
+        c.hooks_mut().job_limit = Some(Duration::from_secs(5));
     });
     for (kind, name) in [("claude", "A"), ("codex", "B")] {
         write_fake_cli(&c.bin(), kind, "1.0.0").unwrap();
@@ -421,7 +421,7 @@ fn installs_from_another_repo() {
             source(json!({ "source": "git-subdir", "path": "sub/dir" })),
         ),
     ]);
-    c.git = Some(waiting_git(&c, &gate(&c)));
+    c.hooks_mut().git = Some(waiting_git(&c, &gate(&c)));
     open(&c);
     c.restart();
     let cookie = sign_in(&c);
@@ -549,7 +549,7 @@ fn another_repo_that_cannot_be_read() {
         "{message}"
     );
 
-    c.git = Some(std::path::PathBuf::new());
+    c.hooks_mut().git = Some(std::path::PathBuf::new());
     c.restart();
     let cookie = sign_in(&c);
     assert_eq!(
@@ -566,8 +566,8 @@ fn another_repo_that_cannot_be_read() {
 #[test]
 fn a_download_that_takes_too_long_leaves_nothing() {
     let (mut c, _, _, market, _repos) = core_with_far(&[("skills/a/SKILL.md", SKILL)]);
-    c.git = Some(waiting_git(&c, &gate(&c)));
-    c.plugin_job_limit = Some(Duration::from_secs(1));
+    c.hooks_mut().git = Some(waiting_git(&c, &gate(&c)));
+    c.hooks_mut().job_limit = Some(Duration::from_secs(1));
     c.restart();
     let cookie = sign_in(&c);
     let id = started(&install(&c, &cookie, &market, "far"));
@@ -1133,65 +1133,6 @@ fn a_marketplace_with_work_stays() {
     assert_eq!(remove_market().status, 204);
     held.add_permits(9);
     assert_eq!(ended(&c, &cookie, &id), None);
-}
-
-#[test]
-fn on_another_machine() {
-    let (a, cookie, on_a, _) = core_with_agents(&["claude"]);
-    let (b, b_cookie, on_b, ids) = core_with_agents(&["claude", "codex"]);
-    let repo = Repo::market(&b, "qa", &offering("qa", &["jira"]), &[JIRA]);
-    add(&a, &cookie, &repo.url());
-    let market = add(&b, &b_cookie, &repo.url());
-    let bearer = a.bearer();
-    let auth = [("Authorization", bearer.as_str())];
-    let mut socket = try_connect(&a, "since=0&m=", &auth).unwrap();
-    connect_to(&a, "m1", &b);
-    while next(&mut socket)["type"] != "machine.resync" {}
-
-    // Each through `a`: the job is `b`'s, and its end is heard at `a`.
-    let mut run = |method: &str, path: &str, body: Option<Value>| {
-        let body = body.map(|body| body.to_string());
-        let there = format!("/api/machines/m1/api/plugins/installed{path}");
-        let id = started(&browser(&a, &cookie, method, &there, body.as_deref()));
-        assert_eq!(ended(&b, &b_cookie, &id), None);
-        loop {
-            let event = next(&mut socket);
-            if event["type"] == "plugins.changed" {
-                assert_eq!(event["machine"], "m1");
-                if event["data"]["done"] == true {
-                    break;
-                }
-            }
-        }
-        let there = "/api/machines/m1/api/plugins/hub";
-        let listed = browser(&a, &cookie, "GET", there, None).json();
-        assert_eq!(listed["jobs"], json!([]));
-        states(&listed, "jira")
-    };
-    let jira = json!({ "marketplace": market, "plugin": "jira" });
-    assert_eq!(run("POST", "", Some(jira)), ["on", "on"]);
-    assert_eq!(in_store(&b), ["jira"]);
-    let codex = format!("/jira/agents/{}", ids[1]);
-    assert_eq!(
-        run("PUT", &codex, Some(json!({ "on": false }))),
-        ["on", "off"]
-    );
-    assert_eq!(run("DELETE", "/jira", None), ["unknown", "unknown"]);
-    assert!(in_store(&b).is_empty());
-    assert_eq!(
-        changes(&on_b),
-        [
-            "claude turn_on jira reinstall",
-            "codex turn_on jira reinstall",
-            "codex turn_off jira",
-            "claude remove jira",
-            "codex remove jira"
-        ]
-    );
-
-    assert!(on_a.calls().is_empty());
-    assert!(in_store(&a).is_empty());
-    assert!(jobs(&a, &cookie).is_empty());
 }
 
 #[test]

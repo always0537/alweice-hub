@@ -1,7 +1,7 @@
 //! Every agent gets the plugins the Hub has installed, turned off (PRD-63). The agents' plugins
 //! are in memory (`common::plugins`); no real CLI and no real account is ever touched.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
