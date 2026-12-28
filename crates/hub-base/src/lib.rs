@@ -17,6 +17,8 @@ pub mod log;
 mod part;
 pub mod paths;
 pub mod store;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod tool;
 pub mod web;
 
@@ -27,7 +29,7 @@ pub use auth::AuthState;
 pub use config::CoreConfig;
 pub use db::Db;
 pub use hooks::BaseHooks;
-pub use part::PartEnv;
+pub use part::{Part, PartEnv};
 
 /// The API version `GET /api/auth/state` reports. Goes up by one when the API changes in a way
 /// older web apps cannot follow.

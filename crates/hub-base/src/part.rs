@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use axum::Router;
+use futures_util::future::BoxFuture;
 use tokio::sync::watch;
 
 use crate::bus::Bus;
@@ -21,4 +23,14 @@ pub struct PartEnv {
     pub stop_requested: Arc<watch::Sender<bool>>,
     pub auth: AuthState,
     pub hooks: BaseHooks,
+}
+
+/// A part of the core, made and ready to serve.
+pub struct Part<S> {
+    /// Its routes, with their state.
+    pub router: Router,
+    pub state: S,
+    /// Stops the part's background work and waits for its end; does nothing when it has none. It
+    /// does not end live sessions.
+    pub stop: Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>,
 }
