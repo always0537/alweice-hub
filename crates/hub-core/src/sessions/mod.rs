@@ -18,7 +18,7 @@ use hub_agent::session::{
     AgentCtx, BackgroundItem, Choice, DriverError, ExistingSession, HubCommand, Item, MAX_PICTURES,
     Mail, Request, SessionDriver, UNSUPPORTED, valid_session_id,
 };
-use hub_agent::{AgentEnv, AgentError, Status, adapters};
+use hub_agent::{AgentEnv, AgentError, Kinds, Status};
 use rusqlite::Connection;
 use serde::{Serialize, Serializer};
 
@@ -476,6 +476,7 @@ pub struct Sessions {
     clock: Arc<dyn Clock>,
     /// `None` when the home folder cannot be found: only what needs no agent works then.
     env: Option<AgentEnv>,
+    kinds: Kinds,
     /// When set, every agent's sessions are read through it instead of its adapter's driver.
     driver_override: Option<Arc<dyn SessionDriver>>,
     /// The numbered messages of every session, for this run of the core.
@@ -507,6 +508,10 @@ pub struct Sessions {
 }
 
 impl Sessions {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is a part the core hands over once"
+    )]
     pub(crate) fn new(
         db: Db,
         log: Log,
@@ -515,6 +520,7 @@ impl Sessions {
         driver_override: Option<Arc<dyn SessionDriver>>,
         git: Option<PathBuf>,
         attachments: PathBuf,
+        kinds: Kinds,
     ) -> Sessions {
         let bus = Arc::new(Bus::new());
         let to = bus.clone();
@@ -526,12 +532,18 @@ impl Sessions {
             );
         });
         folders.set_log(log.clone());
-        let quotas = Arc::new(Quotas::new(log.clone(), clock.clone(), env.clone()));
+        let quotas = Arc::new(Quotas::new(
+            log.clone(),
+            clock.clone(),
+            env.clone(),
+            kinds.clone(),
+        ));
         Sessions {
             db,
             log,
             clock,
             env,
+            kinds,
             driver_override,
             bus,
             folders,
@@ -691,7 +703,7 @@ impl Sessions {
     fn driver(&self, kind: &str) -> Option<&dyn SessionDriver> {
         match &self.driver_override {
             Some(driver) => Some(driver.as_ref()),
-            None => adapters::find(kind).map(|k| k.sessions()),
+            None => self.kinds.find(kind).map(|k| k.sessions()),
         }
     }
 
@@ -706,8 +718,8 @@ impl Sessions {
                 })
             })
             .await?;
-        let (env, shown) = (env.clone(), record.clone());
-        let agent = off_db(move || registry::show(vec![shown], &env).remove(0)).await?;
+        let (env, kinds, shown) = (env.clone(), self.kinds.clone(), record.clone());
+        let agent = off_db(move || registry::show_one(shown, &env, &kinds)).await?;
         if agent.status != Status::Ok {
             return Err(SessionError::AgentUnavailable(
                 agent.hint.unwrap_or_default(),

@@ -12,8 +12,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use hub_agent::Status;
 use hub_agent::registry::{self, Record};
-use hub_agent::{Status, adapters};
 use serde::Deserialize;
 use serde_json::json;
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -88,7 +88,7 @@ async fn start_now(state: &AppState, id: &str) -> Result<SignInView, Response> {
     }
     let agent = state.show_one(env.clone(), record.clone()).await?;
     let kind = match agent.status {
-        Status::Ok | Status::NotSignedIn => adapters::find(&record.kind),
+        Status::Ok | Status::NotSignedIn => state.kinds.find(&record.kind),
         Status::CliNotFound | Status::DirMissing => None,
     };
     let Some(kind) = kind else {

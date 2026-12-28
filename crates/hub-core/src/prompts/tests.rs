@@ -10,7 +10,7 @@ fn place() -> Place {
         name: "work".into(),
     };
     let home = std::env::temp_dir();
-    Place::of(record, &home).unwrap()
+    Place::of(record, &home, &Kinds::new(hub_agent::adapters::ALL)).unwrap()
 }
 
 #[tokio::test(start_paused = true)]

@@ -8,8 +8,8 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 | :--- | :--- |
 | `crates/hub-core` | HTTP server, request checks, sign-in, database, web files, `core.json`, data folder lock, downloading and reading plugin marketplaces, packing plugins into the store |
 | `crates/hub-platform` | Everything that differs between operating systems |
-| `crates/hub-agent` | The front of the agent crates: the list of agent kinds (`src/adapters/mod.rs`), scan, the agents registry; exports what other crates use of `hub-agent-base` |
-| `crates/hub-agent-base` | What every agent kind shares: the `AgentKind` trait, folder and name rules, status, sessions, quotas, sign-in, installing and switching plugins, and the helpers of the adapters (`src/adapters/`) |
+| `crates/hub-agent` | The front of the agent crates: the list of agent kinds (`src/adapters/mod.rs`); exports what other crates use of `hub-agent-base` |
+| `crates/hub-agent-base` | What every agent kind shares: the `AgentKind` trait, folder and name rules, status, sessions, quotas, sign-in, installing and switching plugins, the agents registry and scan, which take the kinds as `Kinds`, and the helpers of the adapters (`src/adapters/`) |
 | `crates/hub-agent-claude` | The Claude Code adapter |
 | `crates/hub-agent-codex` | The Codex CLI adapter |
 | `crates/hub-agent-agy` | The Antigravity CLI adapter |

@@ -1,5 +1,6 @@
 //! What every kind of agent shares: the [`AgentKind`] an adapter implements, the rules for an
-//! agent's folder and name, its status, and the helpers of the adapters ([`adapters`]).
+//! agent's folder and name, its status, the agents registry, the scan for agents, and the helpers of
+//! the adapters ([`adapters`]).
 //!
 //! Nothing outside the adapters looks at which kind an agent is: everything kind-specific (display
 //! name, executable, default folder, whether another folder can be used, sign-in check, hints)
@@ -18,12 +19,17 @@ pub mod account;
 pub mod adapters;
 pub mod agent_mcp;
 mod error;
+mod kinds;
 pub mod plugins;
 pub mod quota;
+pub mod registry;
+mod scan;
 pub mod session;
 pub mod sign_in;
 
 pub use error::{AgentError, ErrorClass};
+pub use kinds::Kinds;
+pub use scan::{Candidate, FoundCli, ScanResult, candidates, scan, version_from_line};
 
 /// One kind of agent CLI. Adding a kind is one crate implementing this and one line in
 /// `hub_agent::adapters::ALL`.

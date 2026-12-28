@@ -5,16 +5,19 @@ use std::fs;
 use hub_platform::testing::write_fake_cli;
 use rusqlite::Connection;
 
-use super::*;
+use hub_agent_base::registry::*;
+use hub_agent_base::{AgentEnv, AgentError, Kinds, Status, name_key};
+
+use crate::adapters::ALL;
 
 const SCHEMA: &str = include_str!("../../../hub-core/migrations/0002_agents.sql");
 
 fn list(conn: &Connection, env: &AgentEnv) -> Result<Vec<Agent>, AgentError> {
-    Ok(show(records(conn)?, env))
+    Ok(show(records(conn)?, env, &Kinds::new(ALL)))
 }
 
 fn get(conn: &Connection, env: &AgentEnv, id: &str) -> Result<Agent, AgentError> {
-    Ok(show(vec![record(conn, id)?], env).remove(0))
+    Ok(show(vec![record(conn, id)?], env, &Kinds::new(ALL)).remove(0))
 }
 
 fn rename_shown(
@@ -24,7 +27,7 @@ fn rename_shown(
     name: &str,
 ) -> Result<Agent, AgentError> {
     let renamed = rename(conn, id, name)?;
-    Ok(show(vec![renamed], env).remove(0))
+    Ok(show(vec![renamed], env, &Kinds::new(ALL)).remove(0))
 }
 
 struct Setup {
@@ -57,9 +60,9 @@ impl Setup {
 
     fn add(&mut self, kind: &str, dir: Option<&str>, name: &str) -> Result<Agent, AgentError> {
         let env = self.env();
-        let prepared = prepare(&env, NewAgent { kind, dir, name })?;
+        let prepared = prepare(&env, NewAgent { kind, dir, name }, &Kinds::new(ALL))?;
         let record = insert(&mut self.conn, &prepared)?;
-        Ok(show(vec![record], &env).remove(0))
+        Ok(show(vec![record], &env, &Kinds::new(ALL)).remove(0))
     }
 }
 
@@ -150,7 +153,8 @@ fn checks_come_in_order() {
                 kind: "agy",
                 dir: None,
                 name: "x"
-            }
+            },
+            &Kinds::new(ALL),
         )
         .is_ok()
     );
@@ -323,7 +327,8 @@ fn without_looking_at_the_sign_in() {
     s.add("claude", folder.to_str(), "b").unwrap();
     s.add("codex", None, "c").unwrap();
     let shown = |s: &Setup| {
-        let all = [show, show_but_sign_in].map(|show| show(records(&s.conn).unwrap(), &s.env()));
+        let all = [show, show_but_sign_in]
+            .map(|show| show(records(&s.conn).unwrap(), &s.env(), &Kinds::new(ALL)));
         all.map(|agents| {
             agents
                 .into_iter()

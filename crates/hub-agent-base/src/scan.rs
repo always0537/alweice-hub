@@ -4,10 +4,9 @@
 use std::path::Path;
 use std::time::Duration;
 
-use hub_agent_base::{AgentEnv, AgentKind};
 use serde::Serialize;
 
-use crate::adapters;
+use crate::{AgentEnv, AgentKind, Kinds};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,9 +76,9 @@ fn label_of(dir: &Path, home: &Path) -> String {
 }
 
 /// Every kind's existing candidate folders, sorted by kind, then label.
-pub fn candidates(home: &Path) -> Vec<Candidate> {
+pub fn candidates(home: &Path, kinds: &Kinds) -> Vec<Candidate> {
     let mut out = Vec::new();
-    for kind in adapters::ALL {
+    for kind in kinds.iter() {
         let default_key = hub_platform::dir_key(&kind.default_dir(home));
         for dir in kind.candidate_dirs(home) {
             let is_default = hub_platform::dir_key(&dir) == default_key;
@@ -111,11 +110,11 @@ fn found_cli(kind: &dyn AgentKind, env: &AgentEnv, timeout: Duration) -> Option<
 
 /// Looks for every kind's CLI and runs their `--version` at the same time, each limited to
 /// `timeout`. Candidate folders are listed whether or not the CLI was found.
-pub fn scan(env: &AgentEnv, timeout: Duration) -> ScanResult {
+pub fn scan(env: &AgentEnv, timeout: Duration, kinds: &Kinds) -> ScanResult {
     let clis = std::thread::scope(|s| {
-        let handles: Vec<_> = adapters::ALL
+        let handles: Vec<_> = kinds
             .iter()
-            .map(|kind| s.spawn(move || found_cli(*kind, env, timeout)))
+            .map(|kind| s.spawn(move || found_cli(kind, env, timeout)))
             .collect();
         handles
             .into_iter()
@@ -124,6 +123,6 @@ pub fn scan(env: &AgentEnv, timeout: Duration) -> ScanResult {
     });
     ScanResult {
         clis,
-        candidates: candidates(&env.home),
+        candidates: candidates(&env.home, kinds),
     }
 }

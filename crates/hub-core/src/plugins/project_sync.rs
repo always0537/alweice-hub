@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use hub_agent::plugins::{NotWritten, Plan, ProjectAt, ProjectProblem, Written};
 use hub_agent::quota::mask;
 use hub_agent::registry::{self, Record};
-use hub_agent::{AgentEnv, AgentKind, adapters};
+use hub_agent::{AgentEnv, AgentKind};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use tokio::sync::{Notify, OwnedMutexGuard};
@@ -351,7 +351,7 @@ impl Subject {
                 .collect());
         }
         let before = row.map(|row| row.written).unwrap_or_default();
-        let accounts = AccountFolders::of(&self.env, &self.records);
+        let accounts = AccountFolders::of(&self.env, &self.records, &self.inner.settings.kinds);
         let tried = plugins.into_iter().map(|name| {
             let mut switches = switches.clone();
             switches.insert(name.clone(), true);
@@ -426,7 +426,8 @@ impl Subject {
         let (subject, held, paths) = (self.clone(), turn.clone(), plan.paths.clone());
         let checked = blocking(move || {
             let _held = held;
-            let accounts = AccountFolders::of(&subject.env, &subject.records);
+            let kinds = &subject.inner.settings.kinds;
+            let accounts = AccountFolders::of(&subject.env, &subject.records, kinds);
             subject.place.check_paths(&paths, &accounts)
         });
         if let Err(problem) = checked.await? {
@@ -686,7 +687,7 @@ impl ProjectPlugins {
         place: &Place,
     ) -> Result<Brought, String> {
         let env = self.inner.settings.agent_env.as_ref();
-        let (Some(env), Some(kind)) = (env, adapters::find(kind)) else {
+        let (Some(env), Some(kind)) = (env, self.inner.settings.kinds.find(kind)) else {
             return Ok(Brought::default());
         };
         let records = self.records().await?;
@@ -740,7 +741,8 @@ impl ProjectPlugins {
         plugins: BTreeSet<String>,
     ) -> Result<Tried, String> {
         let inner = &self.inner;
-        let (Some(env), Some(kind)) = (&inner.settings.agent_env, adapters::find(kind)) else {
+        let (Some(env), Some(kind)) = (&inner.settings.agent_env, inner.settings.kinds.find(kind))
+        else {
             return Ok(Tried::default());
         };
         let shared = self.shared_with(place.key()).await?;
@@ -789,9 +791,10 @@ impl ProjectPlugins {
 
     /// [`ProjectPlugins::bring`] for the project with the key `key`, when it has sessions here.
     pub(super) async fn write_files(&self, kind: &str, key: &str) -> Result<Codes, String> {
-        let env = self.inner.settings.agent_env.as_ref();
+        let settings = &self.inner.settings;
+        let env = settings.agent_env.as_ref();
         let place = Place::listed(&self.folders.projects(), key);
-        let (Some(env), Some(place), Some(kind)) = (env, place, adapters::find(kind)) else {
+        let (Some(env), Some(place), Some(kind)) = (env, place, settings.kinds.find(kind)) else {
             return Ok(Codes::new());
         };
         let records = self.records().await?;
@@ -805,9 +808,10 @@ impl ProjectPlugins {
         let inner = &self.inner;
         // Before the projects are read: a request can find a problem in one that is newer.
         let known = inner.project_sync.problems().clone();
-        let forgotten = inner.settings.db.call(|c| {
+        let kinds = inner.settings.kinds.clone();
+        let forgotten = inner.settings.db.call(move |c| {
             let tx = c.transaction()?;
-            for kind in adapters::ALL {
+            for kind in kinds.iter() {
                 forget_kind(&tx, kind.kind())?;
             }
             tx.commit()
@@ -821,7 +825,7 @@ impl ProjectPlugins {
         let listed = self.folders.projects();
 
         let mut to_do = Vec::new();
-        let kinds = adapters::ALL.iter().copied();
+        let kinds = inner.settings.kinds.iter();
         for kind in kinds.filter(|kind| is_registered(kind.kind())) {
             let places = listed.iter();
             let places = places.filter_map(|project| Place::listed(&listed, &project.key));
@@ -830,7 +834,7 @@ impl ProjectPlugins {
         let rows = inner.settings.db.call(|c| all(c)).await?;
         for row in rows {
             // Of a kind this version does not have: left alone.
-            let Some(kind) = adapters::find(&row.kind) else {
+            let Some(kind) = inner.settings.kinds.find(&row.kind) else {
                 continue;
             };
             let place = Place::listed(&listed, &row.project);

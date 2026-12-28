@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use hub_agent::adapters;
 use hub_agent::plugins::ProjectProblem;
 use hub_agent::quota::mask;
 use hub_agent::session::PluginSwitches;
@@ -161,7 +160,12 @@ impl ProjectPlugins {
         let kind = self.inner.settings.db.call(move |c| kind_of(c, &id)).await;
         let kind = kind.map_err(NotSet::Failed)?;
         let kind = kind.ok_or_else(|| NotSet::Failed("the agent was removed".to_string()))?;
-        let driver = adapters::find(&kind).map(|kind| self.inner.driver(kind));
+        let driver = self
+            .inner
+            .settings
+            .kinds
+            .find(&kind)
+            .map(|kind| self.inner.driver(kind));
         let (of, key) = (kind.clone(), project.clone());
         let change = Change {
             kind,
@@ -201,7 +205,7 @@ impl ProjectPlugins {
         let is_listed = self.folders.projects().iter().any(|p| p.key == project);
         let records = self.records().await.map_err(NotSet::Failed)?;
         let has_agent = records.iter().any(|record| record.kind == kind);
-        if !is_listed || !has_agent || adapters::find(&kind).is_none() {
+        if !is_listed || !has_agent || self.inner.settings.kinds.find(&kind).is_none() {
             return Err(NotSet::NotFound);
         }
         let plugin = self.installed(name).await?;
@@ -284,7 +288,9 @@ impl ProjectPlugins {
     async fn driver_of(&self, agent: &str) -> Result<Option<Driver>, String> {
         let id = agent.to_string();
         let kind = self.inner.settings.db.call(move |c| kind_of(c, &id));
-        let kind = kind.await?.and_then(|kind| adapters::find(&kind));
+        let kind = kind
+            .await?
+            .and_then(|kind| self.inner.settings.kinds.find(&kind));
         Ok(kind.map(|kind| self.inner.driver(kind)))
     }
 }

@@ -60,7 +60,7 @@ fn an_accounts_own_folder_is_no_project() {
         dir: Some(other.to_str().unwrap().to_string()),
         name: "A".to_string(),
     };
-    let accounts = AccountFolders::of(&env, &[record]);
+    let accounts = AccountFolders::of(&env, &[record], &Kinds::new(hub_agent::adapters::ALL));
     let check = |root: &Path, path: &str| {
         let place = Place::written("x", root);
         place.check_paths(&[path.to_string()].into(), &accounts)

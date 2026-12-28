@@ -1,8 +1,8 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use hub_agent::AgentEnv;
 use hub_agent::plugins::{MARKER_FILE, Unsupported};
+use hub_agent::{AgentEnv, Kinds, adapters};
 use hub_platform::testing::write_fake_cli;
 use serde_json::json;
 
@@ -37,6 +37,7 @@ async fn start(dir: &Path, asked: &Arc<AtomicUsize>) -> Plugins {
             home,
             search_path: Some(bin.into_os_string()),
         }),
+        kinds: Kinds::new(adapters::ALL),
         drivers: Some(PluginDrivers(Arc::new(move |_: &str| {
             asked.fetch_add(1, Ordering::SeqCst);
             Arc::new(Unsupported)

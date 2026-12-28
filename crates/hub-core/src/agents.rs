@@ -17,7 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, put};
 use hub_agent::registry::{self, Agent, NewAgent, Record};
 use hub_agent::session::AgentCtx;
-use hub_agent::{AgentEnv, AgentError, AgentKind, ErrorClass, adapters};
+use hub_agent::{AgentEnv, AgentError, AgentKind, ErrorClass};
 use serde_json::{Value, json};
 
 use crate::body::{object, string_field};
@@ -89,13 +89,19 @@ impl AppState {
 
     /// The records with their statuses checked now.
     async fn show(&self, env: AgentEnv, records: Vec<Record>) -> Result<Vec<Agent>, Response> {
-        self.off_db("check agents", move || registry::show(records, &env))
-            .await
+        let kinds = self.kinds.clone();
+        self.off_db("check agents", move || {
+            registry::show(records, &env, &kinds)
+        })
+        .await
     }
 
     pub(crate) async fn show_one(&self, env: AgentEnv, record: Record) -> Result<Agent, Response> {
-        let mut shown = self.show(env, vec![record]).await?;
-        Ok(shown.remove(0))
+        let kinds = self.kinds.clone();
+        self.off_db("check agents", move || {
+            registry::show_one(record, &env, &kinds)
+        })
+        .await
     }
 }
 
@@ -107,8 +113,9 @@ fn either(result: Result<Response, Response>) -> Response {
 }
 
 /// `GET /api/agent-kinds`.
-async fn kinds() -> Response {
-    let kinds: Vec<Value> = adapters::ALL
+async fn kinds(State(state): State<Arc<AppState>>) -> Response {
+    let kinds: Vec<Value> = state
+        .kinds
         .iter()
         .map(|k| {
             json!({
@@ -206,9 +213,10 @@ async fn scan(State(state): State<Arc<AppState>>) -> Response {
     either(
         async {
             let env = state.agent_env()?;
+            let kinds = state.kinds.clone();
             let found = state
                 .off_db("scan", move || {
-                    hub_agent::scan(&env, hub_platform::VERSION_TIMEOUT)
+                    hub_agent::scan(&env, hub_platform::VERSION_TIMEOUT, &kinds)
                 })
                 .await?;
             Ok(Json(found).into_response())
@@ -236,7 +244,7 @@ async fn add(State(state): State<Arc<AppState>>, body: Result<Bytes, BytesReject
     either(
         async {
             let env = state.agent_env()?;
-            let check_env = env.clone();
+            let (check_env, kinds) = (env.clone(), state.kinds.clone());
             let prepared = state
                 .off_db("check new agent", move || {
                     registry::prepare(
@@ -246,6 +254,7 @@ async fn add(State(state): State<Arc<AppState>>, body: Result<Bytes, BytesReject
                             dir: dir.as_deref(),
                             name: &name,
                         },
+                        &kinds,
                     )
                 })
                 .await?
@@ -307,7 +316,7 @@ async fn account(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> 
             let record = state
                 .with_db("read agent", move |c| registry::record(c, &id))
                 .await?;
-            let email = match adapters::find(&record.kind) {
+            let email = match state.kinds.find(&record.kind) {
                 None => None,
                 Some(kind) => {
                     let ctx = AgentCtx {

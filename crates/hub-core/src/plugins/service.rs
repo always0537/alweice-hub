@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use hub_agent::plugins::PluginDriver;
 use hub_agent::quota::mask;
-use hub_agent::{AgentEnv, AgentKind, adapters, registry};
+use hub_agent::{AgentEnv, AgentKind, Kinds, registry};
 pub(super) use hub_platform::patiently;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -102,6 +102,7 @@ pub(crate) struct Settings {
     pub data_dir: PathBuf,
     /// `None` when the home folder is unknown.
     pub agent_env: Option<AgentEnv>,
+    pub kinds: Kinds,
     /// `None` but in tests.
     pub drivers: Option<PluginDrivers>,
     pub db: Db,
@@ -886,7 +887,7 @@ impl Inner {
         let records = records.map_err(|e| e.to_string())?;
         let mut drivers = records
             .iter()
-            .filter_map(|record| adapters::find(&record.kind))
+            .filter_map(|record| self.settings.kinds.find(&record.kind))
             .map(|kind| self.driver(kind));
         Ok(drivers.find(|driver| driver.get().uses_folders()))
     }
