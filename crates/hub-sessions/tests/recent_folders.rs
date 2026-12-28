@@ -1,8 +1,8 @@
 //! `GET /api/agents/{id}/recent-folders` over real HTTP, and the sessions that fill it: new ones
 //! and ones added from the agent's own list. Every agent runs on the script driver
-//! (`TestCore::session_script`), never on a real CLI.
+//! (`Hooks::session_script`), never on a real CLI.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -359,7 +359,7 @@ fn the_agents_status_is_not_checked() {
 
 #[test]
 fn recent_folders_need_sign_in_and_unlocked() {
-    let c = core_with(|c| c.lock_idle_secs = Some(6));
+    let c = core_with(|c| c.base_hooks_mut().lock_idle_secs = Some(6));
     let agent = add_agent(&c, None, "Work");
     let path = path_of(&agent);
 

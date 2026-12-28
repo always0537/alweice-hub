@@ -1,8 +1,8 @@
 //! The chat routes over real HTTP: starting a session, prompting, interrupting, answering,
 //! switching, ending and resuming. Every agent runs on the script driver
-//! (`TestCore::session_script`), never on a real CLI.
+//! (`Hooks::session_script`), never on a real CLI.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 

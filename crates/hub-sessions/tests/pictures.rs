@@ -1,13 +1,13 @@
 //! Pictures (PRD-24): `render_html` through `/mcp`.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
 use std::path::{Path, PathBuf};
 
 use common::{JSON, Resp, TestCore};
-use hub_core::clock::Clock;
+use hub_base::clock::Clock;
 use serde_json::{Value, json};
 
 fn mcp(core: &TestCore, key: &str, body: &Value) -> Resp {
@@ -46,98 +46,12 @@ fn path_str(p: &Path) -> String {
 }
 
 #[test]
-fn render_html_through_mcp() {
-    let core = TestCore::start(&[]);
-    let work = work(&core);
-    let t = core.agent_mcp().prepare_launch("S1", &work);
-    assert_eq!(t.tools[0], "render_html");
-    assert_eq!(t.auto_allow[0], "render_html");
-    assert_eq!(t.extra_dirs, vec![drafts(&core, "S1")]);
-    assert!(t.guide_text.contains("## Drawing pictures (render_html)"));
-
-    // The guide says when to draw and where; the rules are in the description (word for word
-    // in the unit tests).
-    assert!(!t.guide_text.contains("Rules ("));
-    assert!(t.guide_text.contains(&path_str(&drafts(&core, "S1"))));
-
-    let mut list = mcp(
-        &core,
-        &t.key,
-        &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
-    )
-    .json();
-    let description = list["result"]["tools"][0]["description"].take();
-    let description = description.as_str().unwrap();
-    assert!(
-        description.starts_with(
-            "Show a self-contained .html file as a picture in the Alweice Hub conversation."
-        ),
-        "{description}"
-    );
-    assert!(description.contains("\nRules ("), "{description}");
-    assert!(
-        description.ends_with("keep it\n  compact."),
-        "{description}"
-    );
-    assert_eq!(
-        list["result"]["tools"][0],
-        json!({
-            "name": "render_html",
-            "description": null,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Path of the .html file to show"},
-                    "title": {"type": "string", "description": "Short title shown above the picture"},
-                },
-                "required": ["path"],
-            },
-        })
-    );
-
-    let flow = drafts(&core, "S1").join("flow.html");
-    std::fs::write(&flow, "<h1>Hi</h1>").unwrap();
-    let result = call(
-        &core,
-        &t.key,
-        json!({"path": path_str(&flow), "title": "Flow"}),
-    );
-    assert_eq!(result.get("isError"), None, "{result}");
-    let text = result["content"][0]["text"].as_str().unwrap();
-    let id = text
-        .strip_prefix("Shown in the conversation as picture ")
-        .and_then(|t| t.strip_suffix('.'))
-        .unwrap_or_else(|| panic!("{text}"));
-    assert_eq!(id.len(), 32);
-    let (session, title): (String, String) = core
-        .db()
-        .query_row(
-            "SELECT session, title FROM pictures WHERE id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!((session.as_str(), title.as_str()), ("S1", "Flow"));
-
-    let notes = drafts(&core, "S1").join("notes.txt");
-    std::fs::write(&notes, "x").unwrap();
-    let result = call(&core, &t.key, json!({"path": path_str(&notes)}));
-    assert_eq!(
-        result,
-        json!({
-            "content": [{"type": "text", "text": format!("Not an .html file: {}", path_str(&notes))}],
-            "isError": true,
-        })
-    );
-}
-
-#[test]
 fn a_failed_save_through_mcp() {
-    let mut core = TestCore::start(&[]);
-    core.picture_save_fail = true;
+    let mut core = common::start();
+    core.hooks_mut().picture_save_fail = true;
     core.restart();
     let work = work(&core);
-    let t = core.agent_mcp().prepare_launch("S1", &work);
+    let t = core.state().agent_mcp.prepare_launch("S1", &work);
     let flow = drafts(&core, "S1").join("flow.html");
     std::fs::write(&flow, "<h1>Hi</h1>").unwrap();
     let result = call(&core, &t.key, json!({"path": path_str(&flow)}));
@@ -227,7 +141,7 @@ const VIEWPORT: &str = r#"<meta name="viewport" content="width=device-width, ini
 
 #[test]
 fn picture_page_is_sandboxed() {
-    let core = TestCore::start(&[]);
+    let core = common::start();
     let html = "<html><head><title>x</title></head><body><p>Hi</p></body></html>";
     let id = store(&core, html);
     let r = get(&core, &format!("/api/pictures/{id}/view?t={TOKEN}"));
@@ -243,7 +157,7 @@ fn picture_page_is_sandboxed() {
 
 #[test]
 fn picture_page_viewport_and_token() {
-    let core = TestCore::start(&[]);
+    let core = common::start();
     let html = r#"<META NAME="Viewport" content="width=500"><p>x</p>"#;
     let id = store(&core, html);
     let r = get(&core, &format!("/api/pictures/{id}/view?t={TOKEN}"));
@@ -272,8 +186,8 @@ fn picture_page_viewport_and_token() {
 
 #[test]
 fn picture_page_csp_follows_the_host() {
-    let mut core = TestCore::start(&[]);
-    core.proxy_origins = vec![hub_core::config::ProxyOrigin::parse("https://hub.example").unwrap()];
+    let mut core = common::start();
+    core.proxy_origins = vec![hub_base::config::ProxyOrigin::parse("https://hub.example").unwrap()];
     core.restart();
     let id = store(&core, "<p>x</p>");
     let bearer = core.bearer();
@@ -289,7 +203,7 @@ fn picture_page_csp_follows_the_host() {
 
 #[test]
 fn picture_page_expired_missing_and_signed_out() {
-    let core = TestCore::start(&[]);
+    let core = common::start();
     let id = store(&core, "<p>x</p>");
     let host = format!("127.0.0.1:{}", core.port);
     let view = format!("/api/pictures/{id}/view?t={TOKEN}");
@@ -325,7 +239,7 @@ fn picture_page_expired_missing_and_signed_out() {
 
 #[test]
 fn picture_status() {
-    let core = TestCore::start(&[]);
+    let core = common::start();
     let id = store(&core, "<p>x</p>");
     let r = get(&core, &format!("/api/pictures/{id}"));
     assert_eq!(r.status, 200, "{}", r.body);
@@ -348,7 +262,7 @@ fn picture_status() {
 
 #[test]
 fn test_route_stores_a_picture() {
-    let core = TestCore::start(&[]);
+    let core = common::start();
     let bearer = core.bearer();
     let post = |body: &Value| {
         core.req(

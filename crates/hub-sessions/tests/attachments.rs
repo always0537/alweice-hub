@@ -1,7 +1,7 @@
 //! The pictures sent to agents (PRD-51 I1, I2) over real HTTP: `PUT /api/attachments` and
-//! `GET /api/attachments/{id}`, here and on another machine through the forward.
+//! `GET /api/attachments/{id}`. Another machine's, through the forward, are tested in hub-core.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -9,18 +9,16 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use common::machines::connect_to;
 use common::{JSON, Resp, TestCore, files_under, sign_in};
 
 const URL: &str = "/api/attachments";
-const REMOTE_URL: &str = "/api/machines/m1/api/attachments";
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
 /// `sha256sum` of [`PNG`].
 const PNG_ID: &str = "f02a830cf03a1cf756c0461481db682bc9254a5a399f847494d33850c3ff7156.png";
 
 fn core() -> (TestCore, String) {
-    let c = TestCore::start(&[]);
+    let c = common::start();
     c.set_password(common::live::PASSWORD);
     let cookie = format!("Cookie: {}", sign_in(&c));
     (c, cookie)
@@ -184,29 +182,4 @@ fn only_a_kept_picture_is_read() {
     assert_eq!(r.status, 204, "{}", r.body);
     assert_eq!(get(&c, &cookie, &format!("{URL}/{id}")).status, 423);
     assert_eq!(upload(&c, &cookie, URL, PNG).status, 423);
-}
-
-#[test]
-fn a_remote_machine_keeps_its_own_pictures() {
-    let (a, cookie) = core();
-    let (b, _) = core();
-    connect_to(&a, "m1", &b);
-    let mut big = PNG.to_vec();
-    big.resize(3_750_000, 7);
-    let id = id_of(&upload(&a, &cookie, REMOTE_URL, &big));
-    assert!(kept(&a).is_empty());
-    assert_eq!(kept(&b), [b.data_dir().join("attachments").join(&id)]);
-    let r = get(&a, &cookie, &format!("{REMOTE_URL}/{id}"));
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert!(r.bytes == big);
-    assert_eq!(r.header("content-type"), Some("image/png"));
-    assert_eq!(
-        r.header("content-security-policy"),
-        Some("sandbox; default-src 'none'")
-    );
-    assert_error(
-        &upload(&a, &cookie, REMOTE_URL, b"text"),
-        400,
-        "NOT_A_PICTURE",
-    );
 }

@@ -1,8 +1,8 @@
 //! `GET /api/quotas` and `agent.quota` over real HTTP (DESIGN-17 I3, I5). Every agent's
-//! sessions run on the script driver (`TestCore::session_script`); nothing here reads a real
+//! sessions run on the script driver (`Hooks::session_script`); nothing here reads a real
 //! quota: the only source is the windows a scripted turn brings.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use common::live::*;
 use common::{Socket, TestCore, next};
-use hub_core::clock::Clock;
+use hub_base::clock::Clock;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;

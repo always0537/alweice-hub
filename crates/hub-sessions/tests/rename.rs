@@ -1,10 +1,10 @@
 //! Renaming a session over real HTTP (PRD-30 I5): the route, its errors, the gates in front of
 //! it, the name surviving a restart, and the name written back to the agent afterwards. Every
-//! agent runs on the script driver (`TestCore::session_script`), never on a real CLI. The rule
+//! agent runs on the script driver (`Hooks::session_script`), never on a real CLI. The rule
 //! that takes the agent's titles, the events, the timeouts and the queue of write-backs are
 //! tested in `src/sessions/rename/tests.rs`.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -249,7 +249,7 @@ fn same_name_is_no_rename() {
 
 #[test]
 fn rename_needs_sign_in_same_origin_and_unlocked() {
-    let c = core_with(|c| c.lock_idle_secs = Some(6));
+    let c = core_with(|c| c.base_hooks_mut().lock_idle_secs = Some(6));
     let agent = add_agent(&c, None, "Work");
     write_script(&c, ended_script("Old", "Old"));
     let body = json!({ "agentId": agent, "agentSessionId": S1, "cwd": work_text(&c) });

@@ -1,8 +1,8 @@
 //! `/api/sessions*` and `/api/agents/{id}/existing-sessions` over real HTTP, with the CLI's
 //! token. Every agent's sessions are read through the script driver (`HUB_TEST_SESSION_SCRIPT`,
-//! here `TestCore::session_script`), never through a real CLI.
+//! here `Hooks::session_script`), never through a real CLI.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -25,14 +25,14 @@ const S4: &str = "8f1c2a4e-0000-4000-8000-000000000004";
 /// signed-out `~/.claude-off`, a `claude` CLI, a `work` folder, and the script driver reading
 /// `script.json` (holding [`script`]).
 fn core() -> TestCore {
-    let mut c = TestCore::start(&[]);
+    let mut c = common::start();
     c.set_password(PASSWORD);
     sign_in(&c, ".claude");
     fs::create_dir(c.home().join(".claude-off")).unwrap();
     write_fake_cli(&c.bin(), "claude", "1.0 (Claude Code)").unwrap();
     fs::create_dir(work(&c)).unwrap();
     write_script(&c, &script());
-    c.session_script = Some(script_path(&c));
+    c.hooks_mut().session_script = Some(script_path(&c));
     c.restart();
     c
 }
@@ -201,7 +201,7 @@ fn script_hook_replaces_the_drivers() {
     assert_eq!(session_ids(&r), [S2, S4, S1, S3]);
 
     // Without a script the agent's own adapter answers, whatever it finds.
-    c.session_script = None;
+    c.hooks_mut().session_script = None;
     c.restart();
     let r = get(&c, &existing_path(&agent, &work_text(&c)));
     for id in [S1, S2, S3, S4] {

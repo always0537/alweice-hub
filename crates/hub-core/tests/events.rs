@@ -136,7 +136,7 @@ fn events_stream_and_replay() {
 
     let session = create(&c, &agent, "hi");
     let events = until_kind(&mut socket, "session.turn_started");
-    // The `session.patch` of the marks (`lastSentAt`) is tested in `tests/marks.rs`.
+    // The `session.patch` of the marks (`lastSentAt`) is tested in hub-sessions.
     // The core learns in the background that there is a new project (`plugins.changed`), at any
     // moment.
     let is_projects = |e: &Value| e["type"] == "plugins.changed";
