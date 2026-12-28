@@ -8,7 +8,7 @@ use rusqlite::Connection;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
-use super::{Client, START, askpass_exe, bind};
+use super::{Client, START, askpass_exe, bind, events};
 use crate::bus::Bus;
 use crate::clock::ManualClock;
 use crate::config::ProxyOrigin;
@@ -21,10 +21,11 @@ use crate::{AuthState, BaseHooks, CoreConfig, Db, Part, PartEnv, auth, lock};
 /// How long open requests may take to finish when the server stops.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
-type Build<S, H> = Box<dyn Fn(&PartEnv, H) -> Part<S> + Send + Sync>;
+type Build<S, H> =
+    Box<dyn Fn(&PartEnv, H) -> BoxFuture<'static, Result<Part<S>, String>> + Send + Sync>;
 
 /// A core with one part only, served in-process on a free port: the part's routes, signing in and
-/// the lock, behind the same checks as in the whole core.
+/// the lock, and the events of the part's bus, behind the same checks as in the whole core.
 pub struct PartCore<S, H> {
     pub rt: tokio::runtime::Runtime,
     pub dir: tempfile::TempDir,
@@ -41,6 +42,8 @@ pub struct PartCore<S, H> {
     base_hooks: BaseHooks,
     hooks: H,
     build: Build<S, H>,
+    /// The part serves `/api/events` itself.
+    own_events: bool,
     running: Option<Running<S>>,
 }
 
@@ -62,12 +65,39 @@ where
     H: Clone + Default,
 {
     /// `migrations`: every one the part needs, those of the base too. `build` makes the part, again
-    /// on each `restart()`. No password is set. Panics when the core cannot start.
+    /// on each `restart()`; its future cannot borrow the `PartEnv`, only a clone of it. No password
+    /// is set. Panics when the core cannot start or `build` fails.
     pub fn start(
         rules: PathRules,
         migrations: Vec<Migration>,
         hooks: H,
-        build: impl Fn(&PartEnv, H) -> Part<S> + Send + Sync + 'static,
+        build: impl Fn(&PartEnv, H) -> BoxFuture<'static, Result<Part<S>, String>>
+        + Send
+        + Sync
+        + 'static,
+    ) -> PartCore<S, H> {
+        PartCore::start_new(rules, migrations, hooks, Box::new(build), false)
+    }
+
+    /// [`PartCore::start`] for a part with its own `/api/events`: the one for tests is left out.
+    pub fn start_with_own_events(
+        rules: PathRules,
+        migrations: Vec<Migration>,
+        hooks: H,
+        build: impl Fn(&PartEnv, H) -> BoxFuture<'static, Result<Part<S>, String>>
+        + Send
+        + Sync
+        + 'static,
+    ) -> PartCore<S, H> {
+        PartCore::start_new(rules, migrations, hooks, Box::new(build), true)
+    }
+
+    fn start_new(
+        rules: PathRules,
+        migrations: Vec<Migration>,
+        hooks: H,
+        build: Build<S, H>,
+        own_events: bool,
     ) -> PartCore<S, H> {
         let dir = tempfile::tempdir().unwrap();
         for sub in ["data", "home", "bin"] {
@@ -88,7 +118,8 @@ where
             migrations,
             base_hooks: BaseHooks::default(),
             hooks,
-            build: Box::new(build),
+            build,
+            own_events,
             running: None,
         };
         core.serve_on(0);
@@ -138,17 +169,21 @@ where
             hooks: self.base_hooks.clone(),
         };
 
-        // The part may spawn tasks as it is made.
-        let _in_runtime = self.rt.enter();
-        let part = (self.build)(&env, self.hooks.clone());
-        let routes = part
-            .router
+        let made = self
+            .rt
+            .block_on(async { (self.build)(&env, self.hooks.clone()).await });
+        let part = made.unwrap_or_else(|e| panic!("{e}"));
+        let mut routes = part.router;
+        if !self.own_events {
+            routes = routes.merge(events::routes(&env));
+        }
+        let routes = routes
             .merge(auth::routes(auth.clone()))
             .merge(lock::routes(auth.clone()));
         let hang = self.base_hooks.hang();
         let app = layers(routes, auth, self.rules.clone(), hang, None);
         let (stop_server, stopped) = oneshot::channel::<()>();
-        let server = tokio::spawn(async move {
+        let server = self.rt.spawn(async move {
             axum::serve(listener, app)
                 .with_graceful_shutdown(async {
                     let _ = stopped.await;

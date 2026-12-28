@@ -8,17 +8,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use axum::extract::State;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use hub_base::bus::BUFFER;
 use hub_base::clock::{Clock, ManualClock};
 use hub_base::config::ProxyOrigin;
 use hub_base::error::ApiError;
 use hub_base::paths::{Limit, PathMatch, PathRule, PathRules};
 use hub_base::store::{MIGRATIONS, Migration};
 use hub_base::testing::{
-    Client, JSON, PASSWORD, PartCore, Resp, START, assert_error, browser, sign_in,
+    Client, JSON, PASSWORD, PartCore, Resp, START, Socket, assert_error, browser, next, origin,
+    read_message, sign_in, try_connect,
 };
 use hub_base::{API_VERSION, Db, Part, PartEnv};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::watch;
+use tokio_tungstenite::tungstenite::Message;
 
 #[derive(Clone, Default)]
 struct Hooks {
@@ -42,6 +45,7 @@ async fn count(State(db): State<Db>) -> Json<i64> {
 }
 
 fn assemble(env: &PartEnv, hooks: Hooks, stops: Arc<AtomicUsize>) -> Part<Demo> {
+    let bus = env.bus.clone();
     Part {
         router: Router::new()
             .route(
@@ -50,6 +54,15 @@ fn assemble(env: &PartEnv, hooks: Hooks, stops: Arc<AtomicUsize>) -> Part<Demo> 
             )
             .route("/api/demo/echo", post(|body: String| async { body }))
             .route("/api/demo/count", get(count))
+            // Publishes as many events as the body says.
+            .route(
+                "/api/demo/publish",
+                post(|times: String| async move {
+                    for n in 0..times.parse().unwrap() {
+                        bus.publish("demo.x", Some("s1"), json!({ "n": n }));
+                    }
+                }),
+            )
             .with_state(env.db.clone()),
         state: Demo {
             version: env.hooks.version().to_string(),
@@ -79,7 +92,10 @@ fn start_with(sql: &'static str, stops: Arc<AtomicUsize>) -> PartCore<Demo, Hook
         PathRules::new(vec![echo]),
         migrations,
         Hooks::default(),
-        move |env, hooks| assemble(env, hooks, stops.clone()),
+        move |env, hooks| {
+            let part = assemble(env, hooks, stops.clone());
+            Box::pin(async move { Ok(part) })
+        },
     )
 }
 
@@ -267,4 +283,135 @@ fn part_core_has_the_members_of_test_core() {
 
     core.stop();
     assert_eq!(stops.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+#[should_panic(expected = "boom")]
+fn part_core_panics_when_the_part_fails() {
+    PartCore::<(), ()>::start(
+        PathRules::new(Vec::new()),
+        MIGRATIONS.to_vec(),
+        (),
+        |_, ()| Box::pin(async { Err("boom".to_string()) }),
+    );
+}
+
+fn publish(c: &Client, times: usize) {
+    let bearer = c.bearer();
+    let headers = [("Authorization", bearer.as_str()), JSON];
+    let r = c.req(
+        "POST",
+        "/api/demo/publish",
+        &headers,
+        Some(&times.to_string()),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
+fn connect(c: &Client, query: &str) -> Socket {
+    try_connect(c, query, &[("Authorization", &c.bearer())]).unwrap()
+}
+
+/// The `run` of a `hello` that says `seq`.
+fn hello_run(hello: &Value, seq: u64) -> String {
+    let run = hello["data"]["run"].as_str().unwrap();
+    let expected = json!({
+        "machine": "local", "seq": 0, "type": "hello", "session": null,
+        "data": { "run": run, "seq": seq },
+    });
+    assert_eq!(hello, &expected);
+    run.to_string()
+}
+
+fn event(seq: u64, n: u64) -> Value {
+    json!({
+        "machine": "local", "seq": seq, "type": "demo.x", "session": "s1", "data": { "n": n },
+    })
+}
+
+#[test]
+fn part_core_events_send_hello_then_the_bus() {
+    let (core, _) = start();
+    core.set_password(PASSWORD);
+    let cookie = sign_in(&core);
+    let headers = [("Cookie", cookie.as_str()), ("Origin", &origin(&core))];
+    let mut browser = try_connect(&core, "since=0", &headers).unwrap();
+    let mut token = connect(&core, "since=0");
+    for socket in [&mut browser, &mut token] {
+        hello_run(&next(socket), 0);
+    }
+    publish(&core, 2);
+    for socket in [&mut browser, &mut token] {
+        assert_eq!(next(socket), event(1, 0));
+        assert_eq!(next(socket), event(2, 1));
+    }
+}
+
+#[test]
+fn part_core_events_replay_from_since() {
+    let (core, _) = start();
+    core.set_password(PASSWORD);
+    publish(&core, 3);
+    let mut socket = connect(&core, "since=2");
+    let run = hello_run(&next(&mut socket), 3);
+    assert_eq!(next(&mut socket), event(3, 2));
+
+    // The first is no longer kept.
+    publish(&core, BUFFER - 2);
+    let last = BUFFER as u64 + 1;
+    let mut socket = connect(&core, &format!("since=0&run={run}"));
+    hello_run(&next(&mut socket), last);
+    let resync = next(&mut socket);
+    assert_eq!(
+        (&resync["type"], &resync["seq"]),
+        (&json!("resync"), &json!(last))
+    );
+}
+
+#[test]
+fn part_core_events_need_sign_in() {
+    let (core, _) = start();
+    core.set_password(PASSWORD);
+    let (status, body) = try_connect(&core, "since=0", &[]).err().unwrap();
+    let e = ApiError::unauthorized();
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (status, &body["error"]["code"]),
+        (e.status.as_u16(), &json!(e.code))
+    );
+}
+
+#[test]
+fn part_core_events_close_on_stop() {
+    let (mut core, _) = start();
+    core.set_password(PASSWORD);
+    for end in [PartCore::restart, PartCore::stop] {
+        let mut socket = connect(&core, "since=0");
+        next(&mut socket);
+        end(&mut core);
+        match read_message(&mut socket).unwrap() {
+            Message::Close(Some(frame)) => assert_eq!(u16::from(frame.code), 1001),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn part_core_can_leave_the_events_to_the_part() {
+    let core = PartCore::<(), ()>::start_with_own_events(
+        PathRules::new(Vec::new()),
+        MIGRATIONS.to_vec(),
+        (),
+        |_, ()| {
+            let part = Part {
+                router: Router::new().route("/api/events", get(|| async { "the part's own" })),
+                state: (),
+                stop: Box::new(|| Box::pin(async {})),
+            };
+            Box::pin(async { Ok(part) })
+        },
+    );
+    core.set_password(PASSWORD);
+    let r = get_with_token(&core, "/api/events");
+    assert_eq!((r.status, r.body.as_str()), (200, "the part's own"));
 }
