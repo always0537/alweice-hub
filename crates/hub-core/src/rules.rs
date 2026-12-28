@@ -3,15 +3,13 @@
 
 use std::sync::LazyLock;
 
-use hub_base::paths::{Forward, Limit, PathMatch, PathRule, PathRules, Upload};
+use hub_base::paths::{Forward, Limit, PathMatch, PathRule, PathRules};
 
-use crate::agent_mcp::MCP_PATH;
-use crate::attachments::api::{POLICY as PICTURE_POLICY, UPLOAD_PATH as PICTURE_UPLOAD_PATH};
 use crate::messages::requests::REQUESTS_PATH;
 use crate::server::MESSAGE_BODY_LIMIT;
 use crate::sessions_api::SESSIONS_PATH;
 
-use PathMatch::{Exact, Prefix, PrefixSuffix, Segments, SegmentsThenAny};
+use PathMatch::{Exact, Prefix, PrefixSuffix, SegmentsThenAny};
 
 #[cfg(test)]
 mod tests;
@@ -25,31 +23,24 @@ fn all() -> Vec<PathRule> {
     let mut rules = hub_files::rules();
     rules.extend(hub_agents::rules());
     rules.extend(hub_plugins::rules());
+    rules.extend(hub_sessions::rules());
     rules.extend(limits());
-    rules.push(PathRule {
-        upload: Upload::LocalAndForwarded,
-        ..PathRule::new(Exact(PICTURE_UPLOAD_PATH))
-    });
     rules.extend(refused());
-    rules.extend(browser_only());
-    rules.extend(policies());
     rules
 }
 
-fn limits() -> [PathRule; 4] {
-    let limit = |path, forwarded| PathRule {
+fn limits() -> [PathRule; 2] {
+    let limit = |path| PathRule {
         limit: Some(Limit {
             bytes: MESSAGE_BODY_LIMIT,
-            forwarded,
+            forwarded: false,
         }),
         ..PathRule::new(path)
     };
     [
-        limit(Exact(MCP_PATH), false),
-        limit(PrefixSuffix(SESSIONS_PATH, "/mail"), false),
+        limit(PrefixSuffix(SESSIONS_PATH, "/mail")),
         // The answer may be the whole list of sessions.
-        limit(Prefix(REQUESTS_PATH), false),
-        limit(Segments(&["api", "agents", "*", "prompt"]), true),
+        limit(Prefix(REQUESTS_PATH)),
     ]
 }
 
@@ -86,40 +77,9 @@ fn refused() -> Vec<PathRule> {
         Prefix("/api/devices"),
         SegmentsThenAny(&["api", "sessions", "*", "mail"]),
     ]
-    .map(|path| forwarded(path, Forward::Refused))
-    .to_vec()
-}
-
-fn browser_only() -> Vec<PathRule> {
-    [
-        Exact("/api/agents/sign-ins"),
-        Exact("/api/agents/prompts"),
-        Segments(&["api", "agents", "*", "sign-in"]),
-        Segments(&["api", "agents", "*", "prompt"]),
-        Segments(&["api", "agents", "*", "sign-in", "code"]),
-        Segments(&["api", "quotas", "*", "allow-extra"]),
-    ]
-    .map(|path| forwarded(path, Forward::BrowserOnly))
-    .to_vec()
-}
-
-fn forwarded(path: PathMatch, forward: Forward) -> PathRule {
-    PathRule {
-        forward,
+    .map(|path| PathRule {
+        forward: Forward::Refused,
         ..PathRule::new(path)
-    }
-}
-
-/// What this core puts on its own content of that kind (PRD-60), and so on another machine's.
-fn policies() -> [PathRule; 2] {
-    [
-        PathRule {
-            policy: Some(crate::pictures::api::policy),
-            ..PathRule::new(Segments(&["api", "pictures", "*", "view"]))
-        },
-        PathRule {
-            policy: Some(|_| PICTURE_POLICY),
-            ..PathRule::new(Segments(&["api", "attachments", "*"]))
-        },
-    ]
+    })
+    .to_vec()
 }

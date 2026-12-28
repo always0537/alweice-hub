@@ -1,12 +1,14 @@
 //! What the parts of the core need of each other, handed to them as they are made.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
+use hub_agent::session::PluginSwitches;
+use hub_sessions::LaunchPlugins;
 
 use crate::agents::{AgentChanges, ChangeError};
 use crate::error::ApiError;
@@ -14,20 +16,37 @@ use crate::files::RemoteFiles;
 use crate::files::view::PathStyle;
 use crate::machines::forward::forward_get;
 use crate::machines::{Machines, Route};
+use crate::plugins::projects::ProjectPlugins;
 use crate::plugins::{PlaceError, SessionPlaces};
 use crate::server::AppState;
 use crate::sessions::{SessionError, Sessions};
 
-pub(crate) struct MachineFiles(pub Arc<Machines>);
+/// The files of the machines. The files are made before the machines, so it gets them once those
+/// are made, before anything is served.
+#[derive(Default)]
+pub(crate) struct MachineFiles(OnceLock<Arc<Machines>>);
+
+impl MachineFiles {
+    pub(crate) fn connect(&self, machines: Arc<Machines>) {
+        let _ = self.0.set(machines);
+    }
+
+    fn machines(&self) -> Result<&Arc<Machines>, Response> {
+        self.0
+            .get()
+            .ok_or_else(|| ApiError::machine_not_found().into_response())
+    }
+}
 
 #[async_trait]
 impl RemoteFiles for MachineFiles {
     fn style_of(&self, machine: &str) -> Result<PathStyle, Response> {
         let id = machine.to_string();
-        let Some(view) = self.0.get(&id) else {
+        let machines = self.machines()?;
+        let Some(view) = machines.get(&id) else {
             return Err(ApiError::machine_not_found().into_response());
         };
-        match self.0.route(&id) {
+        match machines.route(&id) {
             Route::Up { .. } => Ok(PathStyle::of_os(&view.os)),
             Route::Offline => Err(ApiError::machine_offline().into_response()),
             Route::Incompatible => Err(ApiError::machine_incompatible().into_response()),
@@ -35,7 +54,10 @@ impl RemoteFiles for MachineFiles {
     }
 
     async fn get(&self, machine: &str, rest: &str, extra: HeaderMap) -> Response {
-        forward_get(&self.0, &machine.to_string(), rest, extra).await
+        match self.machines() {
+            Ok(machines) => forward_get(machines, &machine.to_string(), rest, extra).await,
+            Err(refused) => refused,
+        }
     }
 }
 
@@ -105,5 +127,14 @@ impl SessionPlaces for PluginSessions {
 
     fn switches_of(&self, id: &str) -> Option<BTreeMap<String, bool>> {
         self.0.switches_of(id)
+    }
+}
+
+pub(crate) struct PluginsOfLaunch(pub ProjectPlugins);
+
+#[async_trait]
+impl LaunchPlugins for PluginsOfLaunch {
+    async fn for_launch(&self, agent: &str, cwd: &Path) -> Result<Option<PluginSwitches>, String> {
+        self.0.for_launch(agent, cwd).await
     }
 }

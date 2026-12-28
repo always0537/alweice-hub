@@ -12,6 +12,7 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 | `crates/hub-folders` | The working folders of sessions: what kind of folder, its git state, kept in `hub.db` |
 | `crates/hub-agents` | The agent routes (`/api/agents`, `/api/agent-kinds`): adding, renaming, removing agents, the default agent, the account e-mail; what removing or adding an agent means to the other parts, the core hands in (`AgentChanges`) |
 | `crates/hub-plugins` | The plugins: marketplaces, installing, switching, moving into the Hub, the plugins of projects, packing plugins into the store; what it asks of the sessions, the core hands in (`SessionPlaces`) |
+| `crates/hub-sessions` | The sessions and what goes with them: the session list and its agents' CLIs, quotas, the agents' MCP endpoint (`/mcp`), attachments, pictures, prompts, sign-ins to the agents' accounts; which project plugins a launch gets, the core hands in (`LaunchPlugins`) |
 | `crates/hub-platform` | Everything that differs between operating systems |
 | `crates/hub-agent` | The front of the agent crates: the list of agent kinds (`src/adapters/mod.rs`); exports what other crates use of `hub-agent-base` |
 | `crates/hub-agent-base` | What every agent kind shares: the `AgentKind` trait, folder and name rules, status, sessions, quotas, sign-in, installing and switching plugins, the agents registry and scan, which take the kinds as `Kinds`, and the helpers of the adapters (`src/adapters/`) |
@@ -57,7 +58,7 @@ reason).
 2. **OS-specific code lives only in `crates/hub-platform`.** Each difference has three
    implementations: Windows, Linux and a fake for tests. (`xtask` is a build tool, not part of
    the product, and may check the OS itself.) `cargo xtask check-platform` (part of
-   `cargo xtask ci`) scans `hub-core`, `hub-base`, `hub-files`, `hub-folders`, `hub-agents`, `hub-plugins`, `hub-agent`, `hub-agent-base`, `hub-agent-claude`,
+   `cargo xtask ci`) scans `hub-core`, `hub-base`, `hub-files`, `hub-folders`, `hub-agents`, `hub-plugins`, `hub-sessions`, `hub-agent`, `hub-agent-base`, `hub-agent-claude`,
    `hub-agent-codex`, `hub-agent-agy`, `hub-mask`, `hub-client`, `hub-http`, `hub-ssh` and `hub-cli` for `cfg(windows)`, `std::os::...`, OS crates and the like, and fails on any match. What does
    not ship is skipped: unit test files named `tests.rs`, integration tests in
    `crates/<crate>/tests/` (put tests that differ per OS there) and `build.rs` (which reads the

@@ -6,7 +6,6 @@
 //! Serving also connects every remote machine once (see `machines`); stopping ends their
 //! forwards.
 
-use std::collections::HashSet;
 use std::ffi::OsString;
 use std::future::Future;
 use std::io;
@@ -23,14 +22,11 @@ use axum::http::{Method, Uri};
 use axum::response::Response;
 use axum::routing::{get, post};
 use futures_util::future::BoxFuture;
-use hub_agent::registry::{Agent, Record};
-use hub_agent::session::SessionDriver;
-#[cfg(feature = "test-hooks")]
-use hub_agent::session::script::ScriptDriver;
-use hub_agent::{AgentEnv, AgentError, Kinds};
+use hub_agent::{AgentEnv, Kinds};
 pub(crate) use hub_base::Db;
 use hub_base::bus::Bus;
 pub use hub_base::paths::BODY_LIMIT;
+pub(crate) use hub_base::paths::MESSAGE_BODY_LIMIT;
 pub use hub_base::web::CSP;
 use hub_base::web::layers;
 use hub_base::{BaseHooks, PartEnv};
@@ -39,10 +35,9 @@ use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::adapters::{AgentParts, MachineFiles, PluginSessions};
-use crate::agent_mcp::{self, AgentMcp, AgentTool};
-use crate::agents::{self, AgentsState};
-use crate::attachments;
+use crate::adapters::{AgentParts, MachineFiles, PluginSessions, PluginsOfLaunch};
+use crate::agent_mcp::AgentMcp;
+use crate::agents;
 use crate::auth::{self, AuthState};
 use crate::clock::Clock;
 use crate::config::{CoreConfig, ProxyOrigin};
@@ -58,22 +53,19 @@ use crate::machines::datalink::DataLinks;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
 use crate::machines::{self, Machines};
+use crate::mail_api;
 use crate::messages::{ListSessions, Messages, Received, SendMessage};
 use crate::passkey::{self, Challenges};
-use crate::pictures::{self, RenderHtml};
 #[cfg(feature = "test-hooks")]
 pub use crate::plugins::service::PluginDrivers;
 use crate::plugins::{self, PluginsState};
 use crate::push::{self, Push};
-use crate::quotas::{self, QuotaSettings, ReadOverride};
-#[cfg(feature = "test-hooks")]
-pub use crate::quotas::{ReadStart, ReadStarts};
 use crate::relays::Relays;
 use crate::rules::path_rules;
 use crate::self_update::{SelfUpdate, Updater};
-use crate::sessions::Sessions;
+use crate::sessions::{SessionError, Sessions};
 use crate::sessions_api;
-use crate::sign_ins::{self, SignIns};
+use crate::sign_ins::SignIns;
 use crate::transfers::TransferId;
 use crate::transfers::queue::{Publish, Transfers};
 use crate::transfers::run::Runner;
@@ -81,10 +73,8 @@ use crate::transfers::run::sides::TransferSides;
 use crate::transfers::wait::{MachineProbe, Waiter};
 use crate::update_api::{self, Updates};
 use crate::web::WebFiles;
-
-/// The largest request body where a message of an agent comes in, whose 64 KB may take six times
-/// as much in JSON, and where an agent's whole prompt does.
-pub(crate) const MESSAGE_BODY_LIMIT: usize = 1024 * 1024;
+#[cfg(feature = "test-hooks")]
+pub use hub_sessions::quotas::{ReadStart, ReadStarts};
 
 /// How long a stop waits for open requests before dropping them; well under the ~5 s Windows
 /// allows after the console window is closed.
@@ -338,28 +328,30 @@ impl TestHooks {
         plugins::Hooks::default()
     }
 
+    /// Those of the sessions.
+    fn sessions(&self) -> hub_sessions::Hooks {
+        #[cfg(feature = "test-hooks")]
+        return hub_sessions::Hooks {
+            session_script: self.session_script.clone(),
+            git: self.git.clone(),
+            folders_poll: self.folders_poll,
+            quota_idle: self.quota_idle,
+            quota_script: self.quota_script.clone(),
+            quota_starts: self.quota_starts.clone(),
+            sign_in_limit: self.sign_in_limit,
+            sign_in_keep: self.sign_in_keep,
+            picture_save_fail: self.picture_save_fail,
+        };
+        // Not `Hooks {}`, as for `base`.
+        #[cfg(not(feature = "test-hooks"))]
+        hub_sessions::Hooks::default()
+    }
+
     fn hang(&self) -> bool {
         #[cfg(feature = "test-hooks")]
         return self.hang;
         #[cfg(not(feature = "test-hooks"))]
         false
-    }
-
-    /// Whether `render_html` fails every time it saves a copy (`HUB_TEST_PICTURE_SAVE_FAIL`).
-    pub(crate) fn picture_save_fail(&self) -> bool {
-        #[cfg(feature = "test-hooks")]
-        return self.picture_save_fail;
-        #[cfg(not(feature = "test-hooks"))]
-        false
-    }
-
-    /// The driver that replaces every adapter's session driver (`HUB_TEST_SESSION_SCRIPT`).
-    fn session_driver(&self) -> Option<Arc<dyn SessionDriver>> {
-        #[cfg(feature = "test-hooks")]
-        if let Some(script) = &self.session_script {
-            return Some(Arc::new(ScriptDriver::new(script.clone())));
-        }
-        None
     }
 
     /// The broadcast capacity of the event bus, when a test set one.
@@ -379,25 +371,6 @@ impl TestHooks {
         crate::events::PING_EVERY
     }
 
-    /// The git the working folders are asked about with: `HUB_TEST_GIT` when set, else the one
-    /// on the process's PATH (not `search_path`), unless it is a `.cmd` or `.bat`.
-    fn git(&self) -> Option<PathBuf> {
-        #[cfg(feature = "test-hooks")]
-        let given = self.git.as_deref();
-        #[cfg(not(feature = "test-hooks"))]
-        let given = None;
-        crate::folders::probe::git_to_run(given)
-    }
-
-    /// How often the working folders are looked at.
-    fn folders_poll(&self) -> Duration {
-        #[cfg(feature = "test-hooks")]
-        if let Some(every) = self.folders_poll {
-            return every;
-        }
-        crate::folders::POLL_EVERY
-    }
-
     /// How long an upload may go without a byte before it counts as stopped.
     pub(crate) fn upload_idle(&self) -> Duration {
         #[cfg(feature = "test-hooks")]
@@ -408,40 +381,9 @@ impl TestHooks {
     }
 
     /// How long an agent idles before its quota is read again.
+    #[cfg(test)]
     pub(crate) fn quota_idle(&self) -> Duration {
-        #[cfg(feature = "test-hooks")]
-        if let Some(idle) = self.quota_idle {
-            return idle;
-        }
-        quotas::IDLE_EVERY
-    }
-
-    /// How long a sign-in to an agent's account may take.
-    fn sign_in_limit(&self) -> Duration {
-        #[cfg(feature = "test-hooks")]
-        if let Some(limit) = self.sign_in_limit {
-            return limit;
-        }
-        sign_ins::LIMIT
-    }
-
-    /// How long the result of a sign-in to an agent's account is kept.
-    fn sign_in_keep(&self) -> Duration {
-        #[cfg(feature = "test-hooks")]
-        if let Some(keep) = self.sign_in_keep {
-            return keep;
-        }
-        sign_ins::KEEP
-    }
-
-    /// What every quota read goes through instead of the agent's reader
-    /// (`HUB_TEST_QUOTA_SCRIPT`).
-    fn quota_reader(&self) -> Option<ReadOverride> {
-        #[cfg(feature = "test-hooks")]
-        if let Some(script) = &self.quota_script {
-            return Some(quotas::script::script_reader(script.clone()));
-        }
-        None
+        self.sessions().quota_idle()
     }
 
     /// The SSH calls for the machines, with the test's ssh config when there is one.
@@ -548,7 +490,6 @@ impl TestHooks {
 pub struct AppState {
     pub(crate) port: u16,
     pub(crate) config: ServerConfig,
-    pub(crate) kinds: Kinds,
     pub(crate) db: Db,
     pub(crate) web: WebFiles,
     pub(crate) log: Log,
@@ -557,8 +498,6 @@ pub struct AppState {
     pub(crate) env: PartEnv,
     /// Set to true by `POST /api/hub/stop`; the core then stops as on Ctrl+C.
     pub(crate) stop_requested: Arc<watch::Sender<bool>>,
-    /// The agents' MCP endpoint: its tools and the key of each running launch.
-    pub(crate) agent_mcp: Arc<AgentMcp>,
     /// The session list.
     pub(crate) sessions: Arc<Sessions>,
     /// The mails other Hubs handed in lately (PRD-57).
@@ -599,8 +538,6 @@ pub struct AppState {
     pub(crate) self_update: SelfUpdate,
     /// The update batch the browser asked for (PRD-35).
     pub(crate) updates: Updates,
-    /// What the agent routes keep.
-    pub(crate) agents: AgentsState,
     /// What the file routes keep (PRD-37).
     pub(crate) files: FilesState,
     /// The sign-ins to the agents' accounts (PRD-45).
@@ -616,21 +553,9 @@ impl AppState {
         crate::error::internal(&self.log, context, err)
     }
 
-    /// [`AgentsState::agent_env`], as the two below, for the prompts and the sign-ins.
-    pub(crate) fn agent_env(&self) -> Result<AgentEnv, Response> {
-        self.agents.agent_env()
-    }
-
-    pub(crate) async fn with_db<T, F>(&self, context: &str, f: F) -> Result<T, Response>
-    where
-        T: Send + 'static,
-        F: FnOnce(&mut Connection) -> Result<T, AgentError> + Send + 'static,
-    {
-        self.agents.with_db(context, f).await
-    }
-
-    pub(crate) async fn show_one(&self, env: AgentEnv, record: Record) -> Result<Agent, Response> {
-        self.agents.show_one(env, record).await
+    /// The response for a failed session request.
+    pub(crate) fn session_error(&self, context: &str, err: SessionError) -> Response {
+        sessions_api::session_error(&self.log, context, err)
     }
 
     pub fn config(&self) -> &ServerConfig {
@@ -655,14 +580,8 @@ pub(crate) fn router(state: Arc<AppState>, parts: Router) -> Router {
         .route(hub::HUB_PATH, get(hub::info))
         .route(hub::STOP_PATH, post(hub::stop))
         .route(hub::UPDATE_PATH, post(hub::update).get(hub::update_state))
-        .route(agent_mcp::MCP_PATH, post(agent_mcp::handle))
-        .merge(sign_ins::api::routes())
-        .merge(crate::prompts::routes())
-        .merge(sessions_api::routes())
-        .merge(quotas::api::routes())
+        .merge(mail_api::routes())
         .merge(events::routes())
-        .merge(pictures::api::routes())
-        .merge(attachments::api::routes())
         .merge(devices::routes())
         .merge(passkey::routes())
         .merge(push::api::routes())
@@ -709,8 +628,9 @@ pub struct RunningServer {
     /// The queue of transfers, whose engines stop with the server.
     queue: Transfers,
     relay: Relay,
-    sign_ins: SignIns,
-    /// `Part::stop` of the plugins; the mutex only makes it `Sync`, as the tests share the server.
+    /// `Part::stop` of the sessions and of the plugins; the mutex only makes each `Sync`, as the
+    /// tests share the server.
+    stop_sessions: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_plugins: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     task: JoinHandle<io::Result<()>>,
 }
@@ -907,6 +827,8 @@ impl RunningServer {
             // Err: every socket and the server are gone already.
             let _ = sockets.wait_for(|open| *open == 0).await;
         });
+        let stop_sessions = self.stop_sessions.into_inner();
+        let stop_sessions = stop_sessions.unwrap_or_else(|p| p.into_inner());
         let stop_plugins = self.stop_plugins.into_inner();
         let stop_plugins = stop_plugins.unwrap_or_else(|p| p.into_inner());
         let (served, _, (), ()) = tokio::join!(
@@ -914,7 +836,7 @@ impl RunningServer {
             sockets_closed,
             // Waited for, as the caller may drop the runtime next: their CLIs must be gone by
             // then.
-            self.sign_ins.shutdown(),
+            stop_sessions(),
             stop_plugins()
         );
         match served {
@@ -964,11 +886,6 @@ pub async fn serve(
         auth: auth.clone(),
         hooks: config.hooks.base(),
     };
-    let render_html: Arc<dyn AgentTool> = Arc::new(RenderHtml::new(
-        db.clone(),
-        config.clock.clone(),
-        config.hooks.picture_save_fail(),
-    ));
     let (browsers_tx, browsers) = watch::channel(0);
     let relays = Relays::new(browsers_tx.clone(), config.hooks.relay_grace());
     let messages = Arc::new(Messages::new(
@@ -978,63 +895,39 @@ pub async fn serve(
         config.hooks.mail_wait(),
         config.hooks.request_wait(),
     ));
-    let agent_mcp = Arc::new(AgentMcp::new(
-        config.data_dir.clone(),
-        addr.port(),
-        config.hooks.version().to_string(),
-        log.clone(),
-        vec![
-            render_html,
-            Arc::new(ListSessions(messages.clone())),
-            Arc::new(SendMessage(messages.clone())),
-        ],
-    ));
-    // Done before serving, when no agent runs yet, so it never races the first requests.
-    if let Err(e) =
-        pictures::cleanup_once(&db, &*config.clock, &config.data_dir, &HashSet::new()).await
-    {
-        log.error(&e);
-    }
-    pictures::start_cleanup(
-        db.clone(),
-        config.clock.clone(),
-        config.data_dir.clone(),
-        agent_mcp.clone(),
-        log.clone(),
-    );
     let push = Arc::new(Push::new(db.clone(), log.clone(), config.clock.clone()));
     let (notices_tx, notices) = tokio::sync::mpsc::unbounded_channel();
     let kinds = Kinds::new(hub_agent::adapters::ALL);
-    let sessions = Sessions::new(
-        db.clone(),
-        log.clone(),
-        config.clock.clone(),
-        config.agent_env(),
-        config.hooks.session_driver(),
-        config.hooks.git(),
-        config.data_dir.join(attachments::DIR),
-        kinds.clone(),
-        bus,
+    let remote = Arc::new(MachineFiles::default());
+    let files = files::assemble(
+        &env,
+        files::Deps {
+            remote: remote.clone(),
+        },
+        config.hooks.files(),
     )
-    // Every start of an agent gets a launch ticket: its key for `/mcp`, and the guide.
-    .with_agent_mcp(agent_mcp.clone())
-    // Needs you, done and failed go to the notifier, which pushes them (PRD-25).
-    .with_notices(notices_tx);
-    let sessions = Arc::new(sessions);
+    .await
+    .map_err(io::Error::other)?;
+    let sessions_part = hub_sessions::assemble(
+        &env,
+        hub_sessions::Deps {
+            kinds: kinds.clone(),
+            agent_env: config.agent_env(),
+            files: files.state.clone(),
+            tools: vec![
+                Arc::new(ListSessions(messages.clone())),
+                Arc::new(SendMessage(messages.clone())),
+            ],
+            browsers,
+            // Needs you, done and failed go to the notifier, which pushes them (PRD-25).
+            notices: Some(notices_tx),
+        },
+        config.hooks.sessions(),
+    )
+    .await
+    .map_err(io::Error::other)?;
+    let sessions = sessions_part.state.sessions.clone();
     messages.set_sessions(&sessions);
-    sessions.start_quotas(QuotaSettings {
-        probe_dir: config.data_dir.join("quota-probe"),
-        reader_override: config.hooks.quota_reader(),
-        idle: config.hooks.quota_idle(),
-        browsers,
-        #[cfg(feature = "test-hooks")]
-        read_starts: config.hooks.quota_starts.clone(),
-    });
-    // Before any request: the first list already holds each session's last known folder.
-    sessions
-        .start_folders(config.hooks.folders_poll())
-        .await
-        .map_err(io::Error::other)?;
     let machines = {
         let rows = machines::load(&db).await.map_err(io::Error::other)?;
         let ssh = config
@@ -1065,6 +958,7 @@ pub async fn serve(
             },
         ))
     };
+    remote.connect(machines.clone());
     messages.set_machines((*machines).clone());
     // The relays give the notifier the notices of this Hub's sessions on the remote machines
     // (DESIGN-34 I3).
@@ -1096,10 +990,6 @@ pub async fn serve(
     let counts = (relays.count(), browsers_tx.subscribe());
     let self_update = SelfUpdate::new(config.updater.clone());
     let plan = update_api::read_plan(&config.data_dir, &log);
-    let remote = Arc::new(MachineFiles(machines.clone()));
-    let files = files::assemble(&env, files::Deps { remote }, config.hooks.files())
-        .await
-        .map_err(io::Error::other)?;
     let agent_parts = Arc::new(AgentParts::default());
     let agents = agents::assemble(
         &env,
@@ -1113,24 +1003,6 @@ pub async fn serve(
     .await
     .map_err(io::Error::other)?;
     let datalinks = DataLinks::new((*machines).clone(), config.hooks.version().to_string());
-    let sign_ins = {
-        // Weak, as for the machines: the bus must not outlive the server for this.
-        let weak = Arc::downgrade(&sessions);
-        SignIns::new(
-            log.clone(),
-            sign_ins::Settings {
-                limit: config.hooks.sign_in_limit(),
-                keep: config.hooks.sign_in_keep(),
-                on_success: Arc::new(move |agent_id: &str| {
-                    if let Some(sessions) = weak.upgrade() {
-                        sessions.quotas().account_changed(agent_id);
-                        let data = serde_json::json!({ "agentId": agent_id });
-                        sessions.publish("agent.account", None, data);
-                    }
-                }),
-            },
-        )
-    };
     let plugins = plugins::assemble(
         &env,
         plugins::Deps {
@@ -1143,7 +1015,9 @@ pub async fn serve(
     )
     .await
     .map_err(io::Error::other)?;
-    sessions.set_project_plugins(plugins.state.project_plugins.clone());
+    sessions.set_launch_plugins(Arc::new(PluginsOfLaunch(
+        plugins.state.project_plugins.clone(),
+    )));
     // The engine reaches this machine through the state it is part of, so it is made with it.
     let state = Arc::new_cyclic(|weak: &Weak<AppState>| {
         let probe = Arc::new(MachineProbe {
@@ -1190,10 +1064,8 @@ pub async fn serve(
             sessions: sessions.clone(),
             messages,
             received: Received::default(),
-            agent_mcp: agent_mcp.clone(),
             web,
             config,
-            kinds,
             stop_requested: stop_tx,
             closing: closing_rx,
             sockets: sockets_tx,
@@ -1212,16 +1084,19 @@ pub async fn serve(
             add_jobs: Jobs::default(),
             self_update,
             updates: Updates::new(plan.clone()),
-            agents: agents.state,
             files: files.state.clone(),
-            sign_ins: sign_ins.clone(),
+            sign_ins: sessions_part.state.sign_ins.clone(),
             plugins: plugins.state,
         }
     });
     agent_parts.connect(&state);
     #[cfg(feature = "test-hooks")]
     let transfers = Arc::downgrade(&state);
-    let parts = files.router.merge(agents.router).merge(plugins.router);
+    let parts = files
+        .router
+        .merge(agents.router)
+        .merge(sessions_part.router)
+        .merge(plugins.router);
     let app = router(state.clone(), parts);
     let (stop, stopped) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
@@ -1265,14 +1140,14 @@ pub async fn serve(
         #[cfg(feature = "test-hooks")]
         files: files.state,
         sessions,
-        agent_mcp,
+        agent_mcp: sessions_part.state.agent_mcp,
         machines,
         #[cfg(feature = "test-hooks")]
         datalinks,
         #[cfg(feature = "test-hooks")]
         transfers,
         relay,
-        sign_ins,
+        stop_sessions: Mutex::new(sessions_part.stop),
         stop_plugins: Mutex::new(plugins.stop),
         task,
     })
