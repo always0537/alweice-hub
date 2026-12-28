@@ -216,3 +216,51 @@ fn the_plugins_part_starts_its_work() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// Its background task looks at the folders of the sessions, and tells that one is gone. Nothing
+/// asks it to.
+#[test]
+fn the_sessions_part_starts_its_work() {
+    let (mut c, _) = core();
+    let dir = add_session(&c);
+    c.restart();
+    let cookie = sign_in(&c);
+    let headers = [("Cookie", cookie.as_str()), ("Origin", &origin(&c))];
+    let mut socket = try_connect(&c, "since=0", &headers).unwrap_or_else(|e| panic!("{e:?}"));
+    std::fs::remove_dir(&dir).unwrap();
+    // Pings keep the socket's own read timeout from running out.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert!(Instant::now() < deadline, "no session.patch of the folder");
+        let event = next(&mut socket);
+        if event["type"] == "session.patch" && event["data"]["folder"]["missing"] == true {
+            assert_eq!(event["session"], "s1", "{event}");
+            break;
+        }
+    }
+}
+
+/// What is set for the project, only the plugins know.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_launch_gets_its_project_plugins() {
+    use common::live::{add_agent, calls, core, create, work};
+
+    let c = core();
+    let agent = add_agent(&c, None, "A");
+    c.db()
+        .execute(
+            "INSERT INTO project_switches (kind, project_key, plugin, is_on)
+             VALUES ('claude', ?1, 'jira', 0)",
+            [dir_key(&work(&c))],
+        )
+        .unwrap();
+    create(&c, &agent, "hi");
+    let calls = calls(&c);
+    let start = calls.iter().find(|call| call["call"] == "start").unwrap();
+    assert_eq!(
+        start["plugins"]["switches"],
+        json!({ "jira": false }),
+        "{start}"
+    );
+}
