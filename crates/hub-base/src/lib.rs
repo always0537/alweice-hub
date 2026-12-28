@@ -9,7 +9,10 @@ pub mod clock;
 pub mod config;
 mod db;
 pub mod error;
+pub mod guard;
+pub mod hooks;
 pub mod ids;
+pub mod lock;
 pub mod log;
 pub mod paths;
 pub mod tool;
@@ -17,7 +20,10 @@ pub mod tool;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
+pub use auth::AuthState;
+pub use config::CoreConfig;
 pub use db::Db;
+pub use hooks::BaseHooks;
 
 /// The API version `GET /api/auth/state` reports. Goes up by one when the API changes in a way
 /// older web apps cannot follow.

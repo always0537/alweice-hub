@@ -16,6 +16,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+pub use hub_base::guard::is_api_path;
 use hub_base::paths::raw_rest;
 
 use crate::config::ProxyOrigin;
@@ -25,11 +26,6 @@ use crate::server::AppState;
 
 /// The header a streamed upload carries instead of a JSON `Content-Type`.
 pub const UPLOAD_HEADER: &str = "x-alweice-upload";
-
-/// `/api` and everything under `/api/`.
-pub fn is_api_path(path: &str) -> bool {
-    path == "/api" || path.starts_with("/api/")
-}
 
 /// GET and HEAD change nothing; every other method counts as non-GET.
 pub fn is_safe_method(method: &Method) -> bool {

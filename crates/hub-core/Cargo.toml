@@ -20,7 +20,6 @@ publish = false
 test-hooks = ["hub-agent/fake", "hub-base/test-hooks", "hub-http/test-hooks", "hub-ssh/test-hooks", "dep:p256"]
 
 [dependencies]
-argon2 = "0.6.0"
 async-trait = "0.1.92"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }
 base64 = "0.22.1"

@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -171,8 +172,7 @@ fn check_plan(protected: &Protected, dest: &Path, items: &[PlanItem]) -> Result<
     }))
 }
 
-/// How long an upload may go without a byte before it counts as stopped (D3).
-pub(crate) const IDLE: Duration = Duration::from_secs(60);
+pub(crate) use hub_base::hooks::UPLOAD_IDLE as IDLE;
 
 pub(crate) const STOPPED: &str = "The upload stopped.";
 /// How many `name (n)` are tried for a folder kept beside a file before giving up.

@@ -6,7 +6,7 @@ use std::net::Ipv4Addr;
 use crate::config::{ProxyOrigin, Scheme};
 
 /// The longest device name, in characters.
-pub(crate) const MAX_NAME_CHARS: usize = 60;
+pub const MAX_NAME_CHARS: usize = 60;
 
 /// Browsers by a token of their User-Agent, in the order they are tried: Edge and Chrome on
 /// iOS and Android also say `Safari/`, and Edge also says `Chrome/`.
@@ -35,7 +35,7 @@ const SYSTEMS: &[(&str, &str)] = &[
 /// `<browser> on <system>` from the User-Agent (empty when there is none), `Browser` and
 /// `Unknown OS` for the parts not recognised. Safari on an iPad says it is a Mac by default
 /// and is named `Safari on Mac`.
-pub(crate) fn device_name(user_agent: &str) -> String {
+pub fn device_name(user_agent: &str) -> String {
     let find = |table: &[(&str, &'static str)], unknown: &'static str| {
         table
             .iter()
@@ -48,13 +48,13 @@ pub(crate) fn device_name(user_agent: &str) -> String {
 }
 
 /// `name` cut to [`MAX_NAME_CHARS`] characters.
-pub(crate) fn truncate_name(name: &str) -> String {
+pub fn truncate_name(name: &str) -> String {
     name.chars().take(MAX_NAME_CHARS).collect()
 }
 
 /// Whether a page served at an address can use a passkey, and with which origin and rpId.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PasskeyOrigin {
+pub enum PasskeyOrigin {
     Yes {
         origin: String,
         rp_id: String,
@@ -69,7 +69,7 @@ pub(crate) enum PasskeyOrigin {
 
 impl PasskeyOrigin {
     /// The value of I1's `passkeyAvailable`: "yes", "use_localhost", "needs_https", "needs_hostname".
-    pub(crate) fn available(&self) -> &'static str {
+    pub fn available(&self) -> &'static str {
         match self {
             PasskeyOrigin::Yes { .. } => "yes",
             PasskeyOrigin::UseLocalhost => "use_localhost",
@@ -83,11 +83,7 @@ impl PasskeyOrigin {
 /// `guard::host_allowed` does: ignoring case, `<host>:<port>`, or `<host>` alone when the port
 /// is the scheme's default. A Host that matches nothing (the guard refuses those) is
 /// `NeedsHttps`.
-pub(crate) fn passkey_origin(
-    host: Option<&str>,
-    port: u16,
-    proxies: &[ProxyOrigin],
-) -> PasskeyOrigin {
+pub fn passkey_origin(host: Option<&str>, port: u16, proxies: &[ProxyOrigin]) -> PasskeyOrigin {
     let Some(host) = host else {
         return PasskeyOrigin::NeedsHttps;
     };

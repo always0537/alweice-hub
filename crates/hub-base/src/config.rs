@@ -10,15 +10,38 @@
 //! one key and keeps every other key, including ones this version does not know, through a
 //! temporary file and a rename.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
+use crate::clock::Clock;
+
 pub const CONFIG_FILE: &str = "config.json";
 pub const DEFAULT_PORT: u16 = 7800;
+
+/// What every part of the core reads of how this run was started.
+#[derive(Clone)]
+pub struct CoreConfig {
+    /// The home folder agents' folders are under; `None` when it cannot be found.
+    pub home: Option<PathBuf>,
+    pub data_dir: PathBuf,
+    pub clock: Arc<dyn Clock>,
+    /// This run's CLI token (the content of the `token` file).
+    pub token: String,
+    /// The `proxy-origins` setting, read at start; it does not change while the core runs.
+    pub proxy_origins: Vec<ProxyOrigin>,
+    /// The program ssh runs to ask for a password.
+    pub askpass_exe: PathBuf,
+    /// What this computer is called to an agent on another one.
+    pub computer_name: String,
+    /// Replaces PATH when looking for agent CLIs; `None` uses the real PATH.
+    pub search_path: Option<OsString>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {

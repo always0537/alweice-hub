@@ -21,6 +21,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
+use axum::handler::Handler;
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{Next, from_fn_with_state, map_response};
 use axum::response::{IntoResponse, Response};
@@ -40,9 +41,9 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use crate::agent_mcp::{self, AgentMcp, AgentTool};
 use crate::agents;
 use crate::attachments;
-use crate::auth::{self, LoginLimiter};
+use crate::auth::{self, AuthState};
 use crate::clock::Clock;
-use crate::config::ProxyOrigin;
+use crate::config::{CoreConfig, ProxyOrigin};
 use crate::devices;
 use crate::dirs;
 use crate::error::ApiError;
@@ -80,6 +81,7 @@ use crate::transfers::run::sides::TransferSides;
 use crate::transfers::wait::{MachineProbe, Waiter};
 use crate::update_api::{self, Updates};
 use crate::web::WebFiles;
+use hub_base::BaseHooks;
 pub(crate) use hub_base::Db;
 pub use hub_base::paths::BODY_LIMIT;
 
@@ -120,6 +122,19 @@ pub struct ServerConfig {
 }
 
 impl ServerConfig {
+    fn core(&self) -> CoreConfig {
+        CoreConfig {
+            home: self.home.clone(),
+            data_dir: self.data_dir.clone(),
+            clock: self.clock.clone(),
+            token: self.token.clone(),
+            proxy_origins: self.proxy_origins.clone(),
+            askpass_exe: self.askpass_exe.clone(),
+            computer_name: self.computer_name.clone(),
+            search_path: self.search_path.clone(),
+        }
+    }
+
     /// Where agents are looked at: the home folder, and PATH from `search_path` or the
     /// environment. `None` when the home folder is unknown.
     pub(crate) fn agent_env(&self) -> Option<AgentEnv> {
@@ -284,6 +299,24 @@ pub struct TestHooks {
 }
 
 impl TestHooks {
+    /// Those of what is in hub-base.
+    pub fn base(&self) -> BaseHooks {
+        BaseHooks {
+            #[cfg(feature = "test-hooks")]
+            lock_idle_secs: self.lock_idle_secs,
+            #[cfg(feature = "test-hooks")]
+            upload_idle: self.upload_idle,
+            #[cfg(feature = "test-hooks")]
+            events_capacity: self.events_capacity,
+            #[cfg(feature = "test-hooks")]
+            events_ping: self.events_ping,
+            #[cfg(feature = "test-hooks")]
+            hang: self.hang,
+            #[cfg(feature = "test-hooks")]
+            version: self.version.clone(),
+        }
+    }
+
     fn hang(&self) -> bool {
         #[cfg(feature = "test-hooks")]
         return self.hang;
@@ -323,15 +356,6 @@ impl TestHooks {
             return every;
         }
         crate::events::PING_EVERY
-    }
-
-    /// How many seconds a browser may go unused before it locks.
-    pub(crate) fn lock_after_secs(&self) -> i64 {
-        #[cfg(feature = "test-hooks")]
-        if let Some(secs) = self.lock_idle_secs {
-            return secs;
-        }
-        crate::lock::LOCK_AFTER_SECS
     }
 
     /// The git the working folders are asked about with: `HUB_TEST_GIT` when set, else the one
@@ -571,7 +595,7 @@ pub struct AppState {
     pub(crate) db: Db,
     pub(crate) web: WebFiles,
     pub(crate) log: Log,
-    pub(crate) login_limiter: tokio::sync::Mutex<LoginLimiter>,
+    pub(crate) auth: AuthState,
     /// Set to true by `POST /api/hub/stop`; the core then stops as on Ctrl+C.
     pub(crate) stop_requested: watch::Sender<bool>,
     /// The agents' MCP endpoint: its tools and the key of each running launch.
@@ -593,8 +617,8 @@ pub struct AppState {
     /// The event sockets of other Hubs relaying this core (`relay=1` with the token,
     /// DESIGN-34 I2): how many, and whether this core pushes its own notices.
     pub(crate) relays: Relays,
-    /// Whether each browser sign-in is locked (PRD-27); empty at start, so all are.
-    pub(crate) locks: Locks,
+    /// The locks of `auth`.
+    pub(crate) locks: Arc<Locks>,
     /// The passkey challenge of each browser sign-in (PRD-27); empty at start.
     pub(crate) passkey_challenges: Challenges,
     /// Web Push (PRD-25): the subscriptions, the VAPID key, sending.
@@ -716,9 +740,6 @@ async fn hang_hook(State(state): State<Arc<AppState>>, req: Request, next: Next)
 pub(crate) fn router(state: Arc<AppState>) -> Router {
     // The last layer added runs first.
     Router::new()
-        .route(auth::STATE_PATH, get(auth::state))
-        .route(auth::LOGIN_PATH, post(auth::login))
-        .route(auth::LOGOUT_PATH, post(auth::logout))
         .route(hub::HUB_PATH, get(hub::info))
         .route(hub::STOP_PATH, post(hub::stop))
         .route(hub::UPDATE_PATH, post(hub::update).get(hub::update_state))
@@ -734,7 +755,6 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(events::routes())
         .merge(pictures::api::routes())
         .merge(attachments::api::routes())
-        .merge(lock::routes())
         .merge(devices::routes())
         .merge(passkey::routes())
         .merge(push::api::routes())
@@ -744,9 +764,12 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(crate::messages::requests::routes())
         .merge(update_api::routes())
         .merge(crate::transfers::api::routes())
-        .fallback(fallback)
+        .with_state(state.clone())
+        .merge(auth::routes(state.auth.clone()))
+        .merge(lock::routes(state.auth.clone()))
+        .fallback_service(fallback.with_state(state.clone()))
         .method_not_allowed_fallback(method_not_allowed)
-        .layer(from_fn_with_state(state.clone(), auth::gate))
+        .layer(from_fn_with_state(state.auth.clone(), auth::gate))
         .layer(axum::middleware::from_fn(body_limit))
         .layer(from_fn_with_state(state.clone(), guard::middleware))
         .layer(map_response(json_413))
@@ -756,8 +779,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(CSP),
         ))
-        .layer(from_fn_with_state(state.clone(), hang_hook))
-        .with_state(state)
+        .layer(from_fn_with_state(state, hang_hook))
 }
 
 pub struct RunningServer {
@@ -1275,6 +1297,13 @@ pub async fn serve(
             log.clone(),
             publish,
         );
+        let auth = AuthState::new(
+            addr.port(),
+            config.core(),
+            db.clone(),
+            log.clone(),
+            config.hooks.base(),
+        );
         AppState {
             port: addr.port(),
             log,
@@ -1286,13 +1315,13 @@ pub async fn serve(
             web,
             config,
             kinds,
-            login_limiter: tokio::sync::Mutex::default(),
             stop_requested: stop_tx,
             closing: closing_rx,
             sockets: sockets_tx,
             browsers: browsers_tx,
             relays,
-            locks: Locks::default(),
+            locks: auth.locks.clone(),
+            auth,
             passkey_challenges: Challenges::default(),
             push,
             machines: machines.clone(),
