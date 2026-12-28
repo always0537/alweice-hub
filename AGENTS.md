@@ -31,6 +31,10 @@ only where the changes since the merge-base with `origin/master` (uncommitted on
 `HUB_TEST_ALL=1`) runs every test; `cargo xtask changes` prints what would run and why.
 When only some crates are selected, only those are built, tested and checked by clippy; when none
 is, neither runs (except clippy on the release build of `hub-client`).
+`crates/hub-core/tests/basic.rs` starts the whole server and runs for every PR that changes Rust, so
+only short flows belong in it. `cargo xtask check-layers` (part of `cargo xtask ci`) checks that the
+crates depend on each other only along the table in `xtask/src/layers.rs`; a new dependency between
+parts needs a design change first.
 After adding a third-party dependency or changing its features, run `cargo hakari generate` and
 `cargo hakari manage-deps`, and update `xtask/release-features.txt` (`cargo xtask
 check-release-features` prints the differences; a feature the release build did not have needs a
