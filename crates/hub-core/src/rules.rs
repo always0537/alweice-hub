@@ -23,6 +23,7 @@ pub(crate) fn path_rules() -> &'static PathRules {
 
 fn all() -> Vec<PathRule> {
     let mut rules = hub_files::rules();
+    rules.extend(hub_agents::rules());
     rules.extend(limits());
     rules.push(PathRule {
         upload: Upload::LocalAndForwarded,

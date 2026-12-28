@@ -28,6 +28,7 @@ ciborium = "0.2.2"
 futures-util = { version = "0.3.34", default-features = false }
 http-body-util = "0.1.5"
 hub-agent.workspace = true
+hub-agents.workspace = true
 hub-base.workspace = true
 hub-files.workspace = true
 hub-folders.workspace = true
@@ -60,6 +61,7 @@ workspace-hack.workspace = true
 async-trait = "0.1.92"
 encoding_rs = "0.8.44"
 hub-agent = { workspace = true, features = ["fake"] }
+hub-agents = { workspace = true, features = ["testing"] }
 hub-base = { workspace = true, features = ["testing"] }
 hub-files = { workspace = true, features = ["testing"] }
 hub-folders = { workspace = true, features = ["testing"] }

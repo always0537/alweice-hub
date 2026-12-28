@@ -1032,6 +1032,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "hub-agents"
+version = "0.18.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "hub-agent",
+ "hub-agent-base",
+ "hub-base",
+ "hub-platform",
+ "rusqlite",
+ "serde_json",
+ "tokio",
+ "workspace-hack",
+]
+
+[[package]]
 name = "hub-base"
 version = "0.18.0"
 dependencies = [
@@ -1107,6 +1123,7 @@ dependencies = [
  "futures-util",
  "http-body-util",
  "hub-agent",
+ "hub-agents",
  "hub-base",
  "hub-client",
  "hub-files",

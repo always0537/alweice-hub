@@ -14,6 +14,7 @@ pub use hub_base::store::{DB_FILE, NEWER_MESSAGE, StoreError, hub_id, version};
 pub fn all_migrations() -> Vec<Migration> {
     let mut all = [
         hub_base::store::MIGRATIONS,
+        hub_agents::MIGRATIONS,
         hub_files::MIGRATIONS,
         hub_folders::MIGRATIONS,
     ]

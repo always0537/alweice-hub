@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hub_agent::quota::{BoxFuture, QuotaReader};
-use hub_agent::session::{AgentCtx, SessionDriver, UNSUPPORTED};
-use hub_agent::sign_in::{SignInError, SignInIo};
-use hub_agent::{AgentEnv, AgentKind, Status};
+use hub_agent_base::quota::{BoxFuture, QuotaReader};
+use hub_agent_base::session::{AgentCtx, SessionDriver, UNSUPPORTED};
+use hub_agent_base::sign_in::{SignInError, SignInIo};
+use hub_agent_base::{AgentEnv, AgentKind, Status};
 
 use super::email_within;
 
@@ -29,8 +29,8 @@ impl AgentKind for Fake {
     fn default_dir(&self, home: &Path) -> PathBuf {
         home.join(".fake")
     }
-    fn prompt_file(&self) -> hub_agent::PromptFile {
-        hub_agent::PromptFile {
+    fn prompt_file(&self) -> hub_agent_base::PromptFile {
+        hub_agent_base::PromptFile {
             name: "PROMPT.md",
             instead: None,
             max_bytes: None,
@@ -48,8 +48,8 @@ impl AgentKind for Fake {
     fn sessions(&self) -> &dyn SessionDriver {
         &UNSUPPORTED
     }
-    fn plugins(&self) -> &dyn hub_agent::plugins::PluginDriver {
-        &hub_agent::plugins::UNSUPPORTED
+    fn plugins(&self) -> &dyn hub_agent_base::plugins::PluginDriver {
+        &hub_agent_base::plugins::UNSUPPORTED
     }
     fn quota(&self) -> Option<&dyn QuotaReader> {
         None

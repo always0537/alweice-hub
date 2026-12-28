@@ -139,3 +139,11 @@ fn remote_previews_go_through_the_machines() {
     let message = "This machine is offline. Reconnect it first.";
     assert_error(&r, 503, "MACHINE_OFFLINE", message);
 }
+
+/// The answer is that of the sessions, which take the agent off the list.
+#[test]
+fn removing_an_agent_goes_through_the_other_parts() {
+    let (c, cookie) = core();
+    let r = browser(&c, &cookie, "DELETE", "/api/agents/nope", None);
+    assert_error(&r, 404, "NOT_FOUND", "Agent not found.");
+}
