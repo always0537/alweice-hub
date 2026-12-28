@@ -306,8 +306,13 @@ const READ_ELSEWHERE: &[(&str, Reader)] = &[
     // include_str! in crates/hub-agent/src/registry/tests.rs; the migrations moved to
     // crates/hub-base, which selects everything
     ("crates/hub-core/migrations/", Reader::Crate("hub-agent")),
+    // the old path stays until its test may change
     (
         "crates/hub-core/src/pictures/frame.js",
+        Reader::Vitest("tests/picture-frame.test.ts"),
+    ),
+    (
+        "crates/hub-sessions/src/pictures/frame.js",
         Reader::Vitest("tests/picture-frame.test.ts"),
     ),
     // The version, in xtask/src/version.rs and xtask/src/release/tests.rs
