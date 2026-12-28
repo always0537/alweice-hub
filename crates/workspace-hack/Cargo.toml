@@ -26,10 +26,15 @@ ed25519-dalek = { version = "3", default-features = false, features = ["pem"] }
 fastrand = { version = "2" }
 flate2 = { version = "1", features = ["zlib-rs"] }
 foldhash = { version = "0.2" }
+futures-sink = { version = "0.3" }
+futures-task = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 hashbrown = { version = "0.17" }
 http = { version = "1" }
 httparse = { version = "1" }
 hybrid-array = { version = "0.4", default-features = false, features = ["subtle", "zeroize"] }
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "server", "service"] }
 memchr = { version = "2" }
 phf_shared = { version = "0.13" }
 serde = { version = "1", features = ["alloc", "derive"] }
@@ -41,6 +46,7 @@ simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
 subtle = { version = "2", default-features = false, features = ["const-generics", "i128"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "test-util"] }
+typenum = { version = "1", default-features = false, features = ["const-generics"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
 zeroize = { version = "1", features = ["derive"] }
 zlib-rs = { version = "0.6", default-features = false, features = ["std"] }

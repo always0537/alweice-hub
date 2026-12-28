@@ -1032,6 +1032,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "hub-base"
+version = "0.18.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "hub-mask",
+ "rand 0.10.4",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "workspace-hack",
+]
+
+[[package]]
 name = "hub-cli"
 version = "0.18.0"
 dependencies = [
@@ -1083,6 +1100,7 @@ dependencies = [
  "futures-util",
  "http-body-util",
  "hub-agent",
+ "hub-base",
  "hub-client",
  "hub-http",
  "hub-platform",
@@ -2912,11 +2930,16 @@ dependencies = [
  "fastrand",
  "flate2",
  "foldhash",
+ "futures-sink",
+ "futures-task",
+ "futures-util",
  "getrandom 0.4.3",
  "hashbrown",
  "http",
  "httparse",
  "hybrid-array",
+ "hyper",
+ "hyper-util",
  "libc",
  "memchr",
  "mio",
@@ -2934,6 +2957,7 @@ dependencies = [
  "syn 2.0.119",
  "syn 3.0.10",
  "tokio",
+ "typenum",
  "windows-sys 0.101.0",
  "windows-sys 0.61.2",
  "zerocopy",

@@ -4,8 +4,10 @@
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use hub_agent::quota::mask;
+use hub_mask::mask;
 use serde_json::json;
+
+use crate::log::Log;
 
 #[cfg(test)]
 mod tests;
@@ -703,4 +705,10 @@ impl IntoResponse for ApiError {
         }
         (self.status, axum::Json(body)).into_response()
     }
+}
+
+/// Logs what went wrong and returns the 500 to send. `context` and `err` must not hold secrets.
+pub fn internal(log: &Log, context: &str, err: impl std::fmt::Display) -> ApiError {
+    log.error(&format!("{context}: {err}"));
+    ApiError::internal()
 }

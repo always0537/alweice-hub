@@ -13,7 +13,9 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, Weak};
+#[cfg(test)]
+use std::sync::Mutex;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use axum::Router;
@@ -78,6 +80,7 @@ use crate::transfers::run::sides::TransferSides;
 use crate::transfers::wait::{MachineProbe, Waiter};
 use crate::update_api::{self, Updates};
 use crate::web::WebFiles;
+pub(crate) use hub_base::Db;
 
 /// The largest request body accepted, but for the paths `body_limit_of` gives more.
 pub const BODY_LIMIT: usize = 64 * 1024;
@@ -563,36 +566,6 @@ impl TestHooks {
     }
 }
 
-/// The database connection, used from blocking tasks.
-#[derive(Clone)]
-pub(crate) struct Db(Arc<Mutex<Connection>>);
-
-impl Db {
-    pub(crate) fn new(conn: Connection) -> Db {
-        Db(Arc::new(Mutex::new(conn)))
-    }
-
-    pub(crate) async fn call<T, F>(&self, f: F) -> Result<T, String>
-    where
-        T: Send + 'static,
-        F: FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
-    {
-        let db = self.clone();
-        tokio::task::spawn_blocking(move || db.call_blocking(f))
-            .await
-            .map_err(|e| e.to_string())?
-    }
-
-    /// [`Db::call`] on a thread that may block.
-    pub(crate) fn call_blocking<T>(
-        &self,
-        f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
-    ) -> Result<T, String> {
-        let mut conn = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        f(&mut conn).map_err(|e| e.to_string())
-    }
-}
-
 pub struct AppState {
     pub(crate) port: u16,
     pub(crate) config: ServerConfig,
@@ -658,8 +631,7 @@ impl AppState {
     /// Logs what went wrong and returns the 500 to send. `context` and `err` must not hold
     /// secrets.
     pub(crate) fn internal(&self, context: &str, err: impl std::fmt::Display) -> ApiError {
-        self.log.error(&format!("{context}: {err}"));
-        ApiError::internal()
+        crate::error::internal(&self.log, context, err)
     }
 
     pub fn config(&self) -> &ServerConfig {
