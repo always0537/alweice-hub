@@ -37,6 +37,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
+use crate::adapters::MachineFiles;
 use crate::agent_mcp::{self, AgentMcp, AgentTool};
 use crate::agents;
 use crate::attachments;
@@ -44,10 +45,9 @@ use crate::auth::{self, AuthState};
 use crate::clock::Clock;
 use crate::config::{CoreConfig, ProxyOrigin};
 use crate::devices;
-use crate::dirs;
 use crate::error::ApiError;
 use crate::events;
-use crate::files::{self, Files};
+use crate::files::{self, FilesState};
 use crate::hub;
 use crate::lock::{self, Locks};
 use crate::log::Log;
@@ -307,6 +307,19 @@ impl TestHooks {
         BaseHooks::default()
     }
 
+    /// Those of the files.
+    fn files(&self) -> files::Hooks {
+        #[cfg(feature = "test-hooks")]
+        return files::Hooks {
+            watch_sweep: self.watch_sweep,
+            upload_throttle: self.upload_throttle,
+            job_item_delay: self.job_item_delay,
+        };
+        // Not `Hooks {}`, as for `base`.
+        #[cfg(not(feature = "test-hooks"))]
+        files::Hooks::default()
+    }
+
     fn hang(&self) -> bool {
         #[cfg(feature = "test-hooks")]
         return self.hang;
@@ -370,15 +383,6 @@ impl TestHooks {
         crate::folders::POLL_EVERY
     }
 
-    /// How often expired file watch leases are swept.
-    fn watch_sweep(&self) -> Duration {
-        #[cfg(feature = "test-hooks")]
-        if let Some(every) = self.watch_sweep {
-            return every;
-        }
-        files::watch::WATCH_SWEEP_EVERY
-    }
-
     /// How long an upload may go without a byte before it counts as stopped.
     pub(crate) fn upload_idle(&self) -> Duration {
         #[cfg(feature = "test-hooks")]
@@ -386,14 +390,6 @@ impl TestHooks {
             return idle;
         }
         files::upload::IDLE
-    }
-
-    /// How many bytes a second an upload is written at most; `None` is no limit.
-    pub(crate) fn upload_throttle(&self) -> Option<u64> {
-        #[cfg(feature = "test-hooks")]
-        return self.upload_throttle;
-        #[cfg(not(feature = "test-hooks"))]
-        None
     }
 
     /// How long an agent idles before its quota is read again.
@@ -633,7 +629,7 @@ pub struct AppState {
     /// The update batch the browser asked for (PRD-35).
     pub(crate) updates: Updates,
     /// What the file routes keep (PRD-37).
-    pub(crate) files: Files,
+    pub(crate) files: FilesState,
     /// The sign-ins to the agents' accounts (PRD-45).
     pub(crate) sign_ins: SignIns,
     /// The plugin marketplaces, the installed plugins and the jobs that change them (PRD-53).
@@ -664,7 +660,8 @@ pub(crate) fn body_limit_of(path: &str) -> usize {
     path_rules().limit_of_request(path)
 }
 
-pub(crate) fn router(state: Arc<AppState>) -> Router {
+/// `parts`: the routes of the parts, with their state.
+pub(crate) fn router(state: Arc<AppState>, parts: Router) -> Router {
     let routes = Router::new()
         .route(hub::HUB_PATH, get(hub::info))
         .route(hub::STOP_PATH, post(hub::stop))
@@ -674,8 +671,6 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(sign_ins::api::routes())
         .merge(plugins::api::routes())
         .merge(crate::prompts::routes())
-        .merge(dirs::routes())
-        .merge(files::routes())
         .merge(sessions_api::routes())
         .merge(quotas::api::routes())
         .merge(events::routes())
@@ -691,6 +686,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(update_api::routes())
         .merge(crate::transfers::api::routes())
         .with_state(state.clone())
+        .merge(parts)
         .merge(auth::routes(state.env.auth.clone()))
         .merge(lock::routes(state.env.auth.clone()));
     let auth = state.env.auth.clone();
@@ -711,12 +707,9 @@ pub struct RunningServer {
     /// `AppState::relays` and `AppState::browsers`, for tests.
     #[cfg(feature = "test-hooks")]
     counts: (watch::Receiver<usize>, watch::Receiver<usize>),
-    /// The file watches, for tests.
+    /// `AppState::files`, for tests.
     #[cfg(feature = "test-hooks")]
-    file_watch: Arc<files::watch::FileWatch>,
-    /// The transfer parts kept in memory, for tests.
-    #[cfg(feature = "test-hooks")]
-    transfer_parts: Arc<files::transfer::target::Parts>,
+    files: FilesState,
     sessions: Arc<Sessions>,
     agent_mcp: Arc<AgentMcp>,
     machines: Arc<Machines>,
@@ -845,13 +838,13 @@ impl RunningServer {
     /// first-level folders or drive roots on Windows.
     #[cfg(feature = "test-hooks")]
     pub fn watched_dirs(&self) -> usize {
-        self.file_watch.watched_dirs()
+        self.files.watched_dirs()
     }
 
     /// How many file ids of transfers this core keeps a part's state for.
     #[cfg(feature = "test-hooks")]
     pub fn transfer_parts_kept(&self) -> usize {
-        self.transfer_parts.kept()
+        self.files.transfer_parts_kept()
     }
 
     /// Plans `paths` on machine `from` (one batch), writes the transfer to `dest` on `to` as
@@ -1113,42 +1106,10 @@ pub async fn serve(
     let counts = (relays.count(), browsers_tx.subscribe());
     let self_update = SelfUpdate::new(config.updater.clone());
     let plan = update_api::read_plan(&config.data_dir, &log);
-    let files = {
-        // Weak, as for the machines: the bus must not outlive the server for this.
-        let bus = Arc::downgrade(&sessions);
-        Files::new(
-            log.clone(),
-            files::TrashSetup {
-                db: db.clone(),
-                clock: config.clock.clone(),
-                data_dir: config.data_dir.clone(),
-                home: config.home.clone(),
-                volumes: Arc::new(files::trash::RealVolumes),
-                publish: Arc::new(move |kind: &str, data: serde_json::Value| {
-                    if let Some(sessions) = bus.upgrade() {
-                        sessions.publish(kind, None, data);
-                    }
-                }),
-            },
-        )
-    };
-    #[cfg(feature = "test-hooks")]
-    files.jobs.with_item_delay(config.hooks.job_item_delay);
-    // Started before serving, as for the pictures; here because it needs the trash.
-    files::trash::cleanup::at_start(&files.trash).await;
-    files::trash::cleanup::start_cleanup(Arc::downgrade(&files.trash));
-    files::transfer::target::start_cleanup(db.clone(), config.clock.clone(), log.clone()).await;
-    files::watch::start(
-        &files.watch,
-        Arc::downgrade(&sessions),
-        config.clock.clone(),
-        config.hooks.watch_sweep(),
-        closing_rx.clone(),
-    );
-    #[cfg(feature = "test-hooks")]
-    let file_watch = files.watch.clone();
-    #[cfg(feature = "test-hooks")]
-    let transfer_parts = files.transfer_parts.clone();
+    let remote = Arc::new(MachineFiles(machines.clone()));
+    let files = files::assemble(&env, files::Deps { remote }, config.hooks.files())
+        .await
+        .map_err(io::Error::other)?;
     let datalinks = DataLinks::new((*machines).clone(), config.hooks.version().to_string());
     let sign_ins = {
         // Weak, as for the machines: the bus must not outlive the server for this.
@@ -1264,7 +1225,7 @@ pub async fn serve(
             add_jobs: Jobs::default(),
             self_update,
             updates: Updates::new(plan.clone()),
-            files,
+            files: files.state.clone(),
             sign_ins: sign_ins.clone(),
             plugins: plugins.clone(),
             project_plugins,
@@ -1272,7 +1233,7 @@ pub async fn serve(
     });
     #[cfg(feature = "test-hooks")]
     let transfers = Arc::downgrade(&state);
-    let app = router(state.clone());
+    let app = router(state.clone(), files.router);
     let (stop, stopped) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
         axum::serve(listener, app)
@@ -1313,9 +1274,7 @@ pub async fn serve(
         #[cfg(feature = "test-hooks")]
         counts,
         #[cfg(feature = "test-hooks")]
-        file_watch,
-        #[cfg(feature = "test-hooks")]
-        transfer_parts,
+        files: files.state,
         sessions,
         agent_mcp,
         machines,

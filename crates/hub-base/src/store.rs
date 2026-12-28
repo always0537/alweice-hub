@@ -77,24 +77,8 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0015_recent_folders.sql"),
     },
     Migration {
-        number: 16,
-        sql: include_str!("../migrations/0016_trash_roots.sql"),
-    },
-    Migration {
-        number: 17,
-        sql: include_str!("../migrations/0017_trash_items.sql"),
-    },
-    Migration {
-        number: 18,
-        sql: include_str!("../migrations/0018_transfer_placed.sql"),
-    },
-    Migration {
         number: 19,
         sql: include_str!("../migrations/0019_transfers.sql"),
-    },
-    Migration {
-        number: 20,
-        sql: include_str!("../migrations/0020_file_roots.sql"),
     },
     Migration {
         number: 21,

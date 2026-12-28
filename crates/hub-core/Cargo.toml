@@ -17,30 +17,25 @@ publish = false
 # test-hooks turns this on), TestHooks::ssh_config (every ssh run reads that config file instead of
 # the user's) and hub_ssh::testing (the sshd container of the machine tests); never enabled in
 # release builds.
-test-hooks = ["hub-agent/fake", "hub-base/test-hooks", "hub-http/test-hooks", "hub-ssh/test-hooks", "dep:p256"]
+test-hooks = ["hub-agent/fake", "hub-base/test-hooks", "hub-files/test-hooks", "hub-http/test-hooks", "hub-ssh/test-hooks", "dep:p256"]
 
 [dependencies]
 async-trait = "0.1.92"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }
 base64 = "0.22.1"
-# Guessing a text file's legacy encoding (Big5, GBK…) when it is not UTF-8 (PRD-37).
-chardetng = "1.0.0"
 ciborium = "0.2.2"
-encoding_rs = "0.8.44"
 # Reading the relay's WebSocket to each remote hub.
 futures-util = { version = "0.3.34", default-features = false }
 http-body-util = "0.1.5"
 hub-agent.workspace = true
 hub-base.workspace = true
+hub-files.workspace = true
 hub-folders.workspace = true
 hub-http.workspace = true
 hub-platform = { workspace = true, features = ["process"] }
 hub-ssh.workspace = true
 hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "tokio"] }
 lol_html = "3.0.3"
-mime_guess = "2.0.5"
-# Watching the folders the web app shows, so it hears of changes at once (PRD-37 ADR-37-1).
-notify = "9.0.1"
 # Only for hub_core::push_testing (test-hooks); release builds do not have it (ADR-25-1). The same
 # version and features as in [dev-dependencies].
 p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa"], optional = true }
@@ -52,22 +47,21 @@ serde_json.workspace = true
 sha2 = "0.11.3"
 time = { version = "0.3.55", features = ["formatting", "macros"] }
 tokio = { workspace = true, features = ["fs", "process"] }
-# ReaderStream: a file's bytes sent as they are read (PRD-37).
-tokio-util = { version = "0.7.20", features = ["io"] }
+tokio-util = "0.7.20"
 tower-http = { version = "0.6.11", features = ["set-header"] }
 # The relay's WebSocket client to each remote hub's events (ADR-33-2), and the event tests'; the
 # version axum uses.
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 ulid = "1.2.1"
 unicode-segmentation = "1.14.0"
-# A folder downloaded as a zip written while it is read (PRD-37); the stream writer needs no Seek.
-zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 workspace-hack.workspace = true
 
 [dev-dependencies]
 async-trait = "0.1.92"
+encoding_rs = "0.8.44"
 hub-agent = { workspace = true, features = ["fake"] }
 hub-base = { workspace = true, features = ["testing"] }
+hub-files = { workspace = true, features = ["testing"] }
 hub-folders = { workspace = true, features = ["testing"] }
 hub-platform = { workspace = true, features = ["fake"] }
 # The browser side of the push tests: ECDH for decrypting, ECDSA for checking the VAPID signature.
@@ -76,3 +70,4 @@ p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecds
 hub-client = { workspace = true, features = ["test-hooks"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }

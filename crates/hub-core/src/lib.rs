@@ -1,14 +1,13 @@
 //! The core: HTTP server, request checks, sign-in, the database, the web files and the
 //! connections to remote machines.
 
+mod adapters;
 pub mod agent_mcp;
 pub mod agents;
 mod attachments;
 pub mod auth;
 mod devices;
-pub mod dirs;
 pub mod events;
-mod files;
 pub mod guard;
 pub mod hub;
 mod launches;
@@ -39,4 +38,6 @@ mod webauthn;
 
 pub use hub_base::{API_VERSION, clock, config, error, log};
 pub(crate) use hub_base::{body, ids};
+pub(crate) use hub_files as files;
+pub use hub_files::dirs;
 pub(crate) use hub_folders as folders;

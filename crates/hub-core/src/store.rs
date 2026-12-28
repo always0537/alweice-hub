@@ -12,7 +12,12 @@ pub use hub_base::store::{DB_FILE, NEWER_MESSAGE, StoreError, hub_id, version};
 
 /// The upgrades of the whole program, in number order.
 pub fn all_migrations() -> Vec<Migration> {
-    let mut all = [hub_base::store::MIGRATIONS, hub_folders::MIGRATIONS].concat();
+    let mut all = [
+        hub_base::store::MIGRATIONS,
+        hub_files::MIGRATIONS,
+        hub_folders::MIGRATIONS,
+    ]
+    .concat();
     all.sort_by_key(|m| m.number);
     all
 }

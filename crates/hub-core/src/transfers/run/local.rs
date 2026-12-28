@@ -39,7 +39,7 @@ pub(crate) fn api_error(e: &ApiError) -> SideError {
 impl Side for LocalSide {
     async fn plan(&self, paths: &[PathBuf]) -> Result<PlanStream, SideError> {
         let state = self.state()?;
-        let lines = source::plan(&state, paths.to_vec());
+        let lines = source::plan(&state.files, paths.to_vec());
         let stream = futures_util::stream::unfold(lines, |mut lines| async move {
             lines.recv().await.map(|line| (Ok(line), lines))
         });
@@ -71,21 +71,21 @@ impl Side for LocalSide {
         forever: bool,
     ) -> Result<Option<String>, SideError> {
         let state = self.state()?;
-        source::trash(&state, top, rel, entry, forever)
+        source::trash(&state.files, top, rel, entry, forever)
             .await
             .map_err(|e| api_error(&e))
     }
 
     async fn check(&self, dest: &Path, items: &[Incoming]) -> Result<Checked, SideError> {
         let state = self.state()?;
-        target::check(&state, dest, items)
+        target::check(&state.files, dest, items)
             .await
             .map_err(|e| api_error(&e))
     }
 
     async fn part_length(&self, id: &FileId, dest: &Path) -> Result<u64, SideError> {
         let state = self.state()?;
-        target::part_length(&state, id, dest)
+        target::part_length(&state.files, id, dest)
             .await
             .map_err(|e| api_error(&e))
     }
@@ -100,7 +100,7 @@ impl Side for LocalSide {
     ) -> Result<(), SideError> {
         let state = self.state()?;
         let (body, broke) = Watched::new(body);
-        match target::write_part(&state, id, dest, offset, body).await {
+        match target::write_part(&state.files, id, dest, offset, body).await {
             Ok(after) => written(
                 broke.load(std::sync::atomic::Ordering::SeqCst),
                 offset,
@@ -110,7 +110,7 @@ impl Side for LocalSide {
             // The function says the length only in its message; the route answers it beside
             // the error, so it is asked here to answer the same.
             Err(e) if e.code == OFFSET_MISMATCH => {
-                let length = target::part_length(&state, id, dest)
+                let length = target::part_length(&state.files, id, dest)
                     .await
                     .map_err(|e| api_error(&e))?;
                 Err(SideError::Item {
@@ -125,20 +125,22 @@ impl Side for LocalSide {
 
     async fn finish(&self, f: &Finish) -> Result<PathBuf, SideError> {
         let state = self.state()?;
-        target::finish(&state, f).await.map_err(|e| api_error(&e))
+        target::finish(&state.files, f)
+            .await
+            .map_err(|e| api_error(&e))
     }
 
     async fn put_small(&self, f: &Finish, body: Bytes) -> Result<PathBuf, SideError> {
         let state = self.state()?;
         let body = Box::pin(futures_util::stream::iter([Ok::<_, std::io::Error>(body)]));
-        target::put_small(&state, f, body)
+        target::put_small(&state.files, f, body)
             .await
             .map_err(|e| api_error(&e))
     }
 
     async fn discard(&self, parts: &[Part]) -> Result<(), SideError> {
         let state = self.state()?;
-        target::discard(&state, parts)
+        target::discard(&state.files, parts)
             .await
             .map_err(|e| api_error(&e))
     }

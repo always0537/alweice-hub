@@ -308,7 +308,7 @@ async fn pass_on(state: &AppState, id: MachineId, rest: String, req: Request) ->
 /// client: `rest` holds the query, already percent-encoded (`files/raw?path=%2Fa.css`). Only
 /// `extra` goes out besides the remote's `Host` and token. Answers as [`forward`] would.
 pub(crate) async fn forward_get(
-    state: &AppState,
+    machines: &Machines,
     id: &MachineId,
     rest: &str,
     extra: HeaderMap,
@@ -317,10 +317,10 @@ pub(crate) async fn forward_get(
     if !is_forwarded(bare) {
         return ApiError::not_forwarded().into_response();
     }
-    if state.machines.get(id).is_none() {
+    if machines.get(id).is_none() {
         return ApiError::machine_not_found().into_response();
     }
-    let first = match state.machines.route(id) {
+    let first = match machines.route(id) {
         Route::Up { base, host, token } => Target { base, host, token },
         Route::Offline => return ApiError::machine_offline().into_response(),
         Route::Incompatible => return ApiError::machine_incompatible().into_response(),
@@ -334,7 +334,7 @@ pub(crate) async fn forward_get(
         extra,
         body: Bytes::new(),
     };
-    send_to(&state.machines, id, first, None, &out)
+    send_to(machines, id, first, None, &out)
         .await
         .unwrap_or_else(NotSent::into_response)
 }
