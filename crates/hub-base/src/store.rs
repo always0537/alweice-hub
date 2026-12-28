@@ -29,26 +29,6 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0002_agents.sql"),
     },
     Migration {
-        number: 3,
-        sql: include_str!("../migrations/0003_sessions.sql"),
-    },
-    Migration {
-        number: 4,
-        sql: include_str!("../migrations/0004_session_resumes.sql"),
-    },
-    Migration {
-        number: 6,
-        sql: include_str!("../migrations/0006_session_marks.sql"),
-    },
-    Migration {
-        number: 8,
-        sql: include_str!("../migrations/0008_drop_session_resumes.sql"),
-    },
-    Migration {
-        number: 9,
-        sql: include_str!("../migrations/0009_pictures.sql"),
-    },
-    Migration {
         number: 10,
         sql: include_str!("../migrations/0010_devices.sql"),
     },
@@ -57,20 +37,12 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0011_push.sql"),
     },
     Migration {
-        number: 12,
-        sql: include_str!("../migrations/0012_session_title_by_user.sql"),
-    },
-    Migration {
         number: 13,
         sql: include_str!("../migrations/0013_hub_meta.sql"),
     },
     Migration {
         number: 14,
         sql: include_str!("../migrations/0014_machines.sql"),
-    },
-    Migration {
-        number: 15,
-        sql: include_str!("../migrations/0015_recent_folders.sql"),
     },
     Migration {
         number: 19,

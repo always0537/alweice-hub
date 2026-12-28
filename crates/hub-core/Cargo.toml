@@ -17,7 +17,7 @@ publish = false
 # test-hooks turns this on), TestHooks::ssh_config (every ssh run reads that config file instead of
 # the user's) and hub_ssh::testing (the sshd container of the machine tests); never enabled in
 # release builds.
-test-hooks = ["hub-agent/fake", "hub-base/test-hooks", "hub-files/test-hooks", "hub-http/test-hooks", "hub-plugins/test-hooks", "hub-ssh/test-hooks", "dep:p256"]
+test-hooks = ["hub-agent/fake", "hub-base/test-hooks", "hub-files/test-hooks", "hub-http/test-hooks", "hub-plugins/test-hooks", "hub-sessions/test-hooks", "hub-ssh/test-hooks", "dep:p256"]
 
 [dependencies]
 async-trait = "0.1.92"
@@ -35,9 +35,9 @@ hub-folders.workspace = true
 hub-http.workspace = true
 hub-platform = { workspace = true, features = ["process"] }
 hub-plugins.workspace = true
+hub-sessions.workspace = true
 hub-ssh.workspace = true
 hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "tokio"] }
-lol_html = "3.0.3"
 # Only for hub_core::push_testing (test-hooks); release builds do not have it (ADR-25-1). The same
 # version and features as in [dev-dependencies].
 p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa"], optional = true }
@@ -55,7 +55,6 @@ tower-http = { version = "0.6.11", features = ["set-header"] }
 # version axum uses.
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 ulid = "1.2.1"
-unicode-segmentation = "1.14.0"
 workspace-hack.workspace = true
 
 [dev-dependencies]

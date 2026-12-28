@@ -1,12 +1,14 @@
 //! What the parts of the core need of each other, handed to them as they are made.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
+use hub_agent::session::PluginSwitches;
+use hub_sessions::LaunchPlugins;
 
 use crate::agents::{AgentChanges, ChangeError};
 use crate::error::ApiError;
@@ -14,6 +16,7 @@ use crate::files::RemoteFiles;
 use crate::files::view::PathStyle;
 use crate::machines::forward::forward_get;
 use crate::machines::{Machines, Route};
+use crate::plugins::projects::ProjectPlugins;
 use crate::plugins::{PlaceError, SessionPlaces};
 use crate::server::AppState;
 use crate::sessions::{SessionError, Sessions};
@@ -105,5 +108,14 @@ impl SessionPlaces for PluginSessions {
 
     fn switches_of(&self, id: &str) -> Option<BTreeMap<String, bool>> {
         self.0.switches_of(id)
+    }
+}
+
+pub(crate) struct PluginsOfLaunch(pub ProjectPlugins);
+
+#[async_trait]
+impl LaunchPlugins for PluginsOfLaunch {
+    async fn for_launch(&self, agent: &str, cwd: &Path) -> Result<Option<PluginSwitches>, String> {
+        self.0.for_launch(agent, cwd).await
     }
 }

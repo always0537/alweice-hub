@@ -1,0 +1,14 @@
+# Migrations of hub-sessions
+
+The numbers run over the whole program; `hub_core::store::all_migrations` puts every crate's together.
+Only this crate reads and writes these tables.
+
+| Number | File | Table | Why here |
+| :--- | :--- | :--- | :--- |
+| 3 | `0003_sessions.sql` | creates `sessions` | the session list |
+| 4 | `0004_session_resumes.sql` | creates `session_resumes` | where a session was resumed, until 8 |
+| 6 | `0006_session_marks.sql` | changes `sessions` | the marks the sidebar shows on a session |
+| 8 | `0008_drop_session_resumes.sql` | drops `session_resumes` | no longer noted |
+| 9 | `0009_pictures.sql` | creates `pictures` | the pictures agents show |
+| 12 | `0012_session_title_by_user.sql` | changes `sessions` | whether the user gave the title |
+| 15 | `0015_recent_folders.sql` | creates `recent_folders` | the folders each agent last opened a session in |

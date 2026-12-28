@@ -240,20 +240,6 @@ impl ApiError {
         Self::new(StatusCode::BAD_REQUEST, "BAD_REQUEST", message)
     }
 
-    /// An agent whose status keeps it from signing in; `message` is that status's hint.
-    pub fn cannot_sign_in(message: impl Into<String>) -> ApiError {
-        Self::new(StatusCode::CONFLICT, "CANNOT_SIGN_IN", message)
-    }
-
-    /// A code for a sign-in that is over, was started again, or does not wait for one.
-    pub fn sign_in_changed() -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "SIGN_IN_CHANGED",
-            "This sign-in is over or has moved on.",
-        )
-    }
-
     pub fn git_not_found() -> ApiError {
         Self::new(
             StatusCode::FAILED_DEPENDENCY,
@@ -536,15 +522,6 @@ impl ApiError {
             StatusCode::PAYLOAD_TOO_LARGE,
             "PAYLOAD_TOO_LARGE",
             "Request too large.",
-        )
-    }
-
-    /// An upload to `/api/attachments` of anything but a picture the agents take.
-    pub fn not_a_picture() -> ApiError {
-        Self::new(
-            StatusCode::BAD_REQUEST,
-            "NOT_A_PICTURE",
-            "This is not a PNG, JPEG, GIF or WebP picture.",
         )
     }
 

@@ -23,25 +23,25 @@ use axum::http::{Method, Uri};
 use axum::response::Response;
 use axum::routing::{get, post};
 use futures_util::future::BoxFuture;
-use hub_agent::registry::{Agent, Record};
 use hub_agent::session::SessionDriver;
 #[cfg(feature = "test-hooks")]
 use hub_agent::session::script::ScriptDriver;
-use hub_agent::{AgentEnv, AgentError, Kinds};
+use hub_agent::{AgentEnv, Kinds};
 pub(crate) use hub_base::Db;
 use hub_base::bus::Bus;
 pub use hub_base::paths::BODY_LIMIT;
 pub use hub_base::web::CSP;
 use hub_base::web::layers;
 use hub_base::{BaseHooks, PartEnv};
+use hub_sessions::SessionsState;
 use rusqlite::Connection;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::adapters::{AgentParts, MachineFiles, PluginSessions};
-use crate::agent_mcp::{self, AgentMcp, AgentTool};
-use crate::agents::{self, AgentsState};
+use crate::adapters::{AgentParts, MachineFiles, PluginSessions, PluginsOfLaunch};
+use crate::agent_mcp::{AgentMcp, AgentTool};
+use crate::agents;
 use crate::attachments;
 use crate::auth::{self, AuthState};
 use crate::clock::Clock;
@@ -58,6 +58,7 @@ use crate::machines::datalink::DataLinks;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
 use crate::machines::{self, Machines};
+use crate::mail_api;
 use crate::messages::{ListSessions, Messages, Received, SendMessage};
 use crate::passkey::{self, Challenges};
 use crate::pictures::{self, RenderHtml};
@@ -71,7 +72,7 @@ pub use crate::quotas::{ReadStart, ReadStarts};
 use crate::relays::Relays;
 use crate::rules::path_rules;
 use crate::self_update::{SelfUpdate, Updater};
-use crate::sessions::Sessions;
+use crate::sessions::{SessionError, Sessions};
 use crate::sessions_api;
 use crate::sign_ins::{self, SignIns};
 use crate::transfers::TransferId;
@@ -548,7 +549,6 @@ impl TestHooks {
 pub struct AppState {
     pub(crate) port: u16,
     pub(crate) config: ServerConfig,
-    pub(crate) kinds: Kinds,
     pub(crate) db: Db,
     pub(crate) web: WebFiles,
     pub(crate) log: Log,
@@ -557,8 +557,6 @@ pub struct AppState {
     pub(crate) env: PartEnv,
     /// Set to true by `POST /api/hub/stop`; the core then stops as on Ctrl+C.
     pub(crate) stop_requested: Arc<watch::Sender<bool>>,
-    /// The agents' MCP endpoint: its tools and the key of each running launch.
-    pub(crate) agent_mcp: Arc<AgentMcp>,
     /// The session list.
     pub(crate) sessions: Arc<Sessions>,
     /// The mails other Hubs handed in lately (PRD-57).
@@ -599,8 +597,6 @@ pub struct AppState {
     pub(crate) self_update: SelfUpdate,
     /// The update batch the browser asked for (PRD-35).
     pub(crate) updates: Updates,
-    /// What the agent routes keep.
-    pub(crate) agents: AgentsState,
     /// What the file routes keep (PRD-37).
     pub(crate) files: FilesState,
     /// The sign-ins to the agents' accounts (PRD-45).
@@ -616,21 +612,9 @@ impl AppState {
         crate::error::internal(&self.log, context, err)
     }
 
-    /// [`AgentsState::agent_env`], as the two below, for the prompts and the sign-ins.
-    pub(crate) fn agent_env(&self) -> Result<AgentEnv, Response> {
-        self.agents.agent_env()
-    }
-
-    pub(crate) async fn with_db<T, F>(&self, context: &str, f: F) -> Result<T, Response>
-    where
-        T: Send + 'static,
-        F: FnOnce(&mut Connection) -> Result<T, AgentError> + Send + 'static,
-    {
-        self.agents.with_db(context, f).await
-    }
-
-    pub(crate) async fn show_one(&self, env: AgentEnv, record: Record) -> Result<Agent, Response> {
-        self.agents.show_one(env, record).await
+    /// The response for a failed session request.
+    pub(crate) fn session_error(&self, context: &str, err: SessionError) -> Response {
+        sessions_api::session_error(&self.log, context, err)
     }
 
     pub fn config(&self) -> &ServerConfig {
@@ -655,14 +639,8 @@ pub(crate) fn router(state: Arc<AppState>, parts: Router) -> Router {
         .route(hub::HUB_PATH, get(hub::info))
         .route(hub::STOP_PATH, post(hub::stop))
         .route(hub::UPDATE_PATH, post(hub::update).get(hub::update_state))
-        .route(agent_mcp::MCP_PATH, post(agent_mcp::handle))
-        .merge(sign_ins::api::routes())
-        .merge(crate::prompts::routes())
-        .merge(sessions_api::routes())
-        .merge(quotas::api::routes())
+        .merge(mail_api::routes())
         .merge(events::routes())
-        .merge(pictures::api::routes())
-        .merge(attachments::api::routes())
         .merge(devices::routes())
         .merge(passkey::routes())
         .merge(push::api::routes())
@@ -1143,7 +1121,22 @@ pub async fn serve(
     )
     .await
     .map_err(io::Error::other)?;
-    sessions.set_project_plugins(plugins.state.project_plugins.clone());
+    sessions.set_launch_plugins(Arc::new(PluginsOfLaunch(
+        plugins.state.project_plugins.clone(),
+    )));
+    let sessions_state = SessionsState {
+        sessions: sessions.clone(),
+        agent_mcp: agent_mcp.clone(),
+        sign_ins: sign_ins.clone(),
+        log: log.clone(),
+        config: config.core(),
+        db: db.clone(),
+        clock: config.clock.clone(),
+        auth: auth.clone(),
+        files: files.state.clone(),
+        kinds,
+        agent_env: config.agent_env(),
+    };
     // The engine reaches this machine through the state it is part of, so it is made with it.
     let state = Arc::new_cyclic(|weak: &Weak<AppState>| {
         let probe = Arc::new(MachineProbe {
@@ -1190,10 +1183,8 @@ pub async fn serve(
             sessions: sessions.clone(),
             messages,
             received: Received::default(),
-            agent_mcp: agent_mcp.clone(),
             web,
             config,
-            kinds,
             stop_requested: stop_tx,
             closing: closing_rx,
             sockets: sockets_tx,
@@ -1212,7 +1203,6 @@ pub async fn serve(
             add_jobs: Jobs::default(),
             self_update,
             updates: Updates::new(plan.clone()),
-            agents: agents.state,
             files: files.state.clone(),
             sign_ins: sign_ins.clone(),
             plugins: plugins.state,
@@ -1221,7 +1211,11 @@ pub async fn serve(
     agent_parts.connect(&state);
     #[cfg(feature = "test-hooks")]
     let transfers = Arc::downgrade(&state);
-    let parts = files.router.merge(agents.router).merge(plugins.router);
+    let parts = files
+        .router
+        .merge(agents.router)
+        .merge(hub_sessions::routes().with_state(sessions_state))
+        .merge(plugins.router);
     let app = router(state.clone(), parts);
     let (stop, stopped) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {

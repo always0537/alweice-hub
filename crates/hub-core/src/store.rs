@@ -18,6 +18,7 @@ pub fn all_migrations() -> Vec<Migration> {
         hub_files::MIGRATIONS,
         hub_folders::MIGRATIONS,
         hub_plugins::MIGRATIONS,
+        hub_sessions::MIGRATIONS,
     ]
     .concat();
     all.sort_by_key(|m| m.number);

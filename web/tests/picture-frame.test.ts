@@ -14,7 +14,7 @@ const fs = (await import('node:fs' as string)) as {
   readFileSync(path: URL, encoding: 'utf8'): string
 }
 const { URL: FileUrl } = (await import('node:url' as string)) as { URL: typeof URL }
-const frameJs = new FileUrl('../../crates/hub-core/src/pictures/frame.js', import.meta.url)
+const frameJs = new FileUrl('../../crates/hub-sessions/src/pictures/frame.js', import.meta.url)
 
 let wrapper: VueWrapper | undefined
 

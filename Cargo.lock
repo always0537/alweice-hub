@@ -1130,9 +1130,9 @@ dependencies = [
  "hub-http",
  "hub-platform",
  "hub-plugins",
+ "hub-sessions",
  "hub-ssh",
  "hyper-util",
- "lol_html",
  "p256",
  "rand 0.10.4",
  "ring",
@@ -1147,7 +1147,6 @@ dependencies = [
  "tokio-util",
  "tower-http",
  "ulid",
- "unicode-segmentation",
  "workspace-hack",
  "zip",
 ]
@@ -1243,6 +1242,34 @@ dependencies = [
  "time",
  "tokio",
  "ulid",
+ "workspace-hack",
+]
+
+[[package]]
+name = "hub-sessions"
+version = "0.18.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "hub-agent",
+ "hub-agent-base",
+ "hub-base",
+ "hub-files",
+ "hub-folders",
+ "hub-platform",
+ "lol_html",
+ "rand 0.10.4",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tower-http",
+ "ulid",
+ "unicode-segmentation",
  "workspace-hack",
 ]
 
