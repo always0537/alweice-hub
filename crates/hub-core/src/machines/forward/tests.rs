@@ -1,6 +1,19 @@
 use axum::http::header::{self, HeaderMap, HeaderValue};
 
 use super::*;
+use crate::rules::path_rules;
+
+fn is_forwarded(rest: &str) -> bool {
+    super::is_forwarded(path_rules(), rest)
+}
+
+fn is_browser_only(rest: &str) -> bool {
+    super::is_browser_only(path_rules(), rest)
+}
+
+fn policy_of(rest: &str, host: &str) -> HeaderValue {
+    super::policy_of(path_rules(), rest, host)
+}
 
 #[test]
 fn this_cores_own_routes_are_not_forwarded() {

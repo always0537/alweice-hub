@@ -26,7 +26,7 @@ use hub_agent::{AgentEnv, Kinds};
 pub(crate) use hub_base::Db;
 use hub_base::bus::Bus;
 pub use hub_base::paths::BODY_LIMIT;
-pub(crate) use hub_base::paths::MESSAGE_BODY_LIMIT;
+use hub_base::paths::PathRules;
 pub use hub_base::web::CSP;
 use hub_base::web::layers;
 use hub_base::{BaseHooks, PartEnv};
@@ -496,6 +496,8 @@ pub struct AppState {
     pub(crate) auth: AuthState,
     /// What the parts of the core are made with.
     pub(crate) env: PartEnv,
+    /// The rules of every part's paths.
+    pub(crate) rules: PathRules,
     /// Set to true by `POST /api/hub/stop`; the core then stops as on Ctrl+C.
     pub(crate) stop_requested: Arc<watch::Sender<bool>>,
     /// The session list.
@@ -563,8 +565,8 @@ async fn fallback(State(state): State<Arc<AppState>>, method: Method, uri: Uri) 
     state.web.respond(&method, uri.path()).await
 }
 
-/// The most bytes the body of a request to `path` may have. The forward asks it too, with the path
-/// this core got, so a request for another machine may be as large as one for this core.
+/// The most bytes the body of a request to `path` may have.
+#[cfg(test)]
 pub(crate) fn body_limit_of(path: &str) -> usize {
     path_rules().limit_of_request(path)
 }
@@ -592,8 +594,9 @@ pub(crate) fn router(state: Arc<AppState>, parts: Router) -> Router {
         .merge(lock::routes(state.env.auth.clone()));
     let auth = state.env.auth.clone();
     let hang = state.config.hooks.hang();
+    let rules = state.rules.clone();
     let web = Router::new().fallback(fallback).with_state(state);
-    layers(routes, auth, path_rules().clone(), hang, Some(web))
+    layers(routes, auth, rules, hang, Some(web))
 }
 
 pub struct RunningServer {
@@ -1071,6 +1074,7 @@ pub async fn serve(
             locks: auth.locks.clone(),
             auth,
             env,
+            rules: path_rules().clone(),
             passkey_challenges: Challenges::default(),
             push,
             machines: machines.clone(),

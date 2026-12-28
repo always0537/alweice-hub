@@ -22,6 +22,7 @@ use crate::messages::{Delivered, InboxError, Mail, MailFrom, Reachable, SessionI
 use crate::plugins::projects::ProjectPlugins;
 use crate::plugins::{PlaceError, SessionPlaces};
 use crate::push::{self, SessionNotes};
+use crate::rules::path_rules;
 use crate::server::AppState;
 use crate::sessions::{self, Caller, SessionError, Sessions};
 
@@ -59,7 +60,9 @@ impl RemoteFiles for MachineFiles {
 
     async fn get(&self, machine: &str, rest: &str, extra: HeaderMap) -> Response {
         match self.machines() {
-            Ok(machines) => forward_get(machines, &machine.to_string(), rest, extra).await,
+            Ok(machines) => {
+                forward_get(path_rules(), machines, &machine.to_string(), rest, extra).await
+            }
             Err(refused) => refused,
         }
     }
