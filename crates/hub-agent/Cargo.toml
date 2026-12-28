@@ -15,14 +15,12 @@ hub-agent-agy.workspace = true
 hub-agent-base.workspace = true
 hub-agent-claude.workspace = true
 hub-agent-codex.workspace = true
-hub-platform = { workspace = true, features = ["process"] }
-rusqlite = { version = "0.43.0", features = ["bundled"] }
-serde.workspace = true
-ulid = "1.2.1"
 
 [dev-dependencies]
 hub-agent-base = { workspace = true, features = ["testing"] }
 hub-platform = { workspace = true, features = ["fake"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "process", "io-util", "sync", "time", "macros"] }
+ulid = "1.2.1"

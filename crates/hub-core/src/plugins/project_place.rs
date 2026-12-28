@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use hub_agent::plugins::ProjectProblem;
 use hub_agent::registry::Record;
-use hub_agent::{AgentEnv, adapters, dir_path};
+use hub_agent::{AgentEnv, Kinds, dir_path};
 
 use crate::folders::Listed;
 
@@ -102,11 +102,11 @@ pub(super) struct AccountFolders(Vec<PathBuf>);
 
 impl AccountFolders {
     /// Those of the registered agents `records`, and the default one of every kind. Blocks.
-    pub fn of(env: &AgentEnv, records: &[Record]) -> AccountFolders {
-        let defaults = adapters::ALL.iter().map(|kind| (*kind, None));
+    pub fn of(env: &AgentEnv, records: &[Record], kinds: &Kinds) -> AccountFolders {
+        let defaults = kinds.iter().map(|kind| (kind, None));
         let registered = records.iter().filter_map(|record| {
             let dir = record.dir.as_deref().map(Path::new);
-            Some((adapters::find(&record.kind)?, dir))
+            Some((kinds.find(&record.kind)?, dir))
         });
         let all = defaults.chain(registered);
         let all = all.map(|(kind, dir)| dir_path(kind, &env.home, dir));

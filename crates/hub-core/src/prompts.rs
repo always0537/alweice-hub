@@ -22,7 +22,7 @@ use axum::routing::{get, put};
 use axum::{Extension, Json, Router};
 use futures_util::future::{join_all, try_join_all};
 use hub_agent::registry::{self, Record};
-use hub_agent::{AgentError, adapters, dir_path};
+use hub_agent::{AgentError, Kinds, dir_path};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use tokio::task::{JoinError, spawn_blocking};
@@ -79,8 +79,8 @@ struct Place {
 
 impl Place {
     /// `None` for a kind this version does not know.
-    fn of(record: Record, home: &FilePath) -> Option<Place> {
-        let kind = adapters::find(&record.kind)?;
+    fn of(record: Record, home: &FilePath, kinds: &Kinds) -> Option<Place> {
+        let kind = kinds.find(&record.kind)?;
         let file = kind.prompt_file();
         let dir = dir_path(kind, home, record.dir.as_deref().map(FilePath::new));
         let dir = hub_platform::normalize_dir(&dir.to_string_lossy(), home).unwrap_or(dir);
@@ -314,7 +314,7 @@ async fn places(state: &AppState, context: &str) -> Result<Vec<Place>, Response>
     let records = state.with_db(context, |c| registry::records(c)).await?;
     Ok(records
         .into_iter()
-        .filter_map(|record| Place::of(record, &home))
+        .filter_map(|record| Place::of(record, &home, &state.kinds))
         .collect())
 }
 

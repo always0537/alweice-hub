@@ -11,16 +11,15 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use hub_agent_base::{
-    AgentEnv, AgentError, AgentKind, Status, clean_name, cli_not_found_hint, dir_key, dir_path,
-    name_key, resolve_dir, status_but_sign_in, status_with_cli,
-};
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 use serde::Serialize;
 
-use crate::adapters;
+use crate::{
+    AgentEnv, AgentError, AgentKind, Kinds, Status, clean_name, cli_not_found_hint, dir_key,
+    dir_path, name_key, resolve_dir, status_but_sign_in, status_with_cli,
+};
 
 /// An agent as the API shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -63,25 +62,31 @@ fn db(e: rusqlite::Error) -> AgentError {
 }
 
 /// The agents with their statuses checked now. Each kind's CLI is looked for on PATH once.
-pub fn show(records: Vec<Record>, env: &AgentEnv) -> Vec<Agent> {
-    show_with(records, env, status_with_cli)
+pub fn show(records: Vec<Record>, env: &AgentEnv, kinds: &Kinds) -> Vec<Agent> {
+    show_with(records, env, status_with_cli, kinds)
+}
+
+/// [`show`] for one agent. Blocks like it.
+pub fn show_one(record: Record, env: &AgentEnv, kinds: &Kinds) -> Agent {
+    show(vec![record], env, kinds).remove(0)
 }
 
 /// [`show`], with [`Status::Ok`] also for an agent that is not signed in. Runs no CLI.
-pub fn show_but_sign_in(records: Vec<Record>, env: &AgentEnv) -> Vec<Agent> {
-    show_with(records, env, status_but_sign_in)
+pub fn show_but_sign_in(records: Vec<Record>, env: &AgentEnv, kinds: &Kinds) -> Vec<Agent> {
+    show_with(records, env, status_but_sign_in, kinds)
 }
 
 fn show_with(
     records: Vec<Record>,
     env: &AgentEnv,
     status_of: impl Fn(&dyn AgentKind, &AgentEnv, Option<&Path>, bool) -> Status,
+    kinds: &Kinds,
 ) -> Vec<Agent> {
     let mut cli_found: HashMap<String, bool> = HashMap::new();
     records
         .into_iter()
         .map(|record| {
-            let Some(kind) = adapters::find(&record.kind) else {
+            let Some(kind) = kinds.find(&record.kind) else {
                 // A kind this version does not have: shown, never dropped.
                 return Agent {
                     hint: Some(cli_not_found_hint(&record.kind)),
@@ -169,25 +174,34 @@ pub struct NewAgent<'a> {
     pub name: &'a str,
 }
 
-/// A new agent that passed the checks that need no database.
+/// A new agent that passed the checks that need no database. Its fields are public only for the
+/// tests, which are in `hub-agent`: they need the real kinds.
 #[derive(Debug, Clone)]
 pub struct Prepared {
-    id: String,
-    kind: &'static str,
-    dir: Option<PathBuf>,
-    dir_key: String,
+    #[doc(hidden)]
+    pub id: String,
+    #[doc(hidden)]
+    pub kind: &'static str,
+    #[doc(hidden)]
+    pub dir: Option<PathBuf>,
+    #[doc(hidden)]
+    pub dir_key: String,
     /// The folder as shown in messages.
-    dir_path: PathBuf,
-    name: String,
-    name_key: String,
+    #[doc(hidden)]
+    pub dir_path: PathBuf,
+    #[doc(hidden)]
+    pub name: String,
+    #[doc(hidden)]
+    pub name_key: String,
 }
 
 /// Checks, in this order: kind, name, folder (absolute, allowed for the kind, exists). The
 /// default folder need not exist: the CLI makes it when it first runs. Looks at the file system,
 /// not the database.
-pub fn prepare(env: &AgentEnv, new: NewAgent) -> Result<Prepared, AgentError> {
-    let kind =
-        adapters::find(new.kind).ok_or_else(|| AgentError::UnknownKind(new.kind.to_string()))?;
+pub fn prepare(env: &AgentEnv, new: NewAgent, kinds: &Kinds) -> Result<Prepared, AgentError> {
+    let kind = kinds
+        .find(new.kind)
+        .ok_or_else(|| AgentError::UnknownKind(new.kind.to_string()))?;
     let name = clean_name(new.name)?;
     let dir = resolve_dir(kind, &env.home, new.dir)?;
     let path = dir_path(kind, &env.home, dir.as_deref());
@@ -208,7 +222,10 @@ pub fn prepare(env: &AgentEnv, new: NewAgent) -> Result<Prepared, AgentError> {
 /// Writes the row, turning a unique index refusing it into the error it stands for (two
 /// requests adding the same folder or name at once both pass the checks; the index stops the
 /// second).
-fn write(tx: &Transaction, new: &Prepared) -> Result<(), AgentError> {
+///
+/// Public only for the tests, as the fields of [`Prepared`] are.
+#[doc(hidden)]
+pub fn write(tx: &Transaction, new: &Prepared) -> Result<(), AgentError> {
     let result = tx.execute(
         "INSERT INTO agents (id, kind, dir, dir_key, name, name_key)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -299,6 +316,3 @@ pub fn remove(conn: &Connection, id: &str) -> Result<(), AgentError> {
         _ => Ok(()),
     }
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

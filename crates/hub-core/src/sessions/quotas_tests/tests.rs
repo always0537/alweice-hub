@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use hub_agent::quota::{MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaWindow};
 use hub_agent::registry::{self, NewAgent, Record};
+use hub_agent::{Kinds, adapters};
 use hub_platform::testing::write_fake_cli;
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, watch};
@@ -575,7 +576,7 @@ fn add_agy(fx: &Fixture) -> Record {
         dir: None,
         name: "agy",
     };
-    let prepared = registry::prepare(&fx.env(), new).unwrap();
+    let prepared = registry::prepare(&fx.env(), new, &Kinds::new(adapters::ALL)).unwrap();
     registry::insert(&mut fx.conn(), &prepared).unwrap()
 }
 

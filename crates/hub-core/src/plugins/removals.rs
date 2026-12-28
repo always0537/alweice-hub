@@ -6,7 +6,7 @@
 //! tries again unasked. Installing the plugin again takes the mark back.
 
 use hub_agent::quota::mask;
-use hub_agent::{adapters, registry};
+use hub_agent::registry;
 use rusqlite::{Connection, params};
 
 use super::list::in_store;
@@ -126,7 +126,7 @@ fn keep_marked(inner: &Inner, marketplace: &str, plugin: &str) -> Result<bool, S
     let records = records.map_err(|e| e.to_string())?;
     // Whether or not its CLI is there now.
     let users = records.iter().filter(|record| {
-        let kind = adapters::find(&record.kind);
+        let kind = inner.settings.kinds.find(&record.kind);
         kind.is_some_and(|kind| inner.driver(kind).get().usable(&there.mcp))
     });
     let users: Vec<&str> = users.map(|record| record.id.as_str()).collect();

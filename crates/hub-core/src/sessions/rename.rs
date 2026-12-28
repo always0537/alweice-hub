@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::PoisonError;
 
-use hub_agent::adapters;
 use hub_agent::session::AgentCtx;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -127,7 +126,9 @@ impl Sessions {
             },
             Err(e) => e.to_string(),
         };
-        let agent = adapters::find(&row.kind)
+        let agent = self
+            .kinds
+            .find(&row.kind)
             .map_or_else(|| row.kind.clone(), |k| k.kind_name().to_string());
         self.log.error(&format!(
             "Couldn't write the new name of session {id} back to {agent}: {reason}"

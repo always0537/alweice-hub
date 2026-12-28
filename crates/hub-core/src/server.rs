@@ -25,10 +25,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use futures_util::StreamExt;
 use http_body_util::Limited;
-use hub_agent::AgentEnv;
 use hub_agent::session::SessionDriver;
 #[cfg(feature = "test-hooks")]
 use hub_agent::session::script::ScriptDriver;
+use hub_agent::{AgentEnv, Kinds};
 use rusqlite::Connection;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
@@ -596,6 +596,7 @@ impl Db {
 pub struct AppState {
     pub(crate) port: u16,
     pub(crate) config: ServerConfig,
+    pub(crate) kinds: Kinds,
     pub(crate) db: Db,
     pub(crate) web: WebFiles,
     pub(crate) log: Log,
@@ -1110,6 +1111,7 @@ pub async fn serve(
     );
     let push = Arc::new(Push::new(db.clone(), log.clone(), config.clock.clone()));
     let (notices_tx, notices) = tokio::sync::mpsc::unbounded_channel();
+    let kinds = Kinds::new(hub_agent::adapters::ALL);
     let mut sessions = Sessions::new(
         db.clone(),
         log.clone(),
@@ -1118,6 +1120,7 @@ pub async fn serve(
         config.hooks.session_driver(),
         config.hooks.git(),
         config.data_dir.join(attachments::DIR),
+        kinds.clone(),
     )
     // Every start of an agent gets a launch ticket: its key for `/mcp`, and the guide.
     .with_agent_mcp(agent_mcp.clone())
@@ -1264,6 +1267,7 @@ pub async fn serve(
         Plugins::start(plugins::service::Settings {
             data_dir: config.data_dir.clone(),
             agent_env: config.agent_env(),
+            kinds: kinds.clone(),
             drivers: config.hooks.plugin_drivers(),
             db: db.clone(),
             clock: config.clock.clone(),
@@ -1334,6 +1338,7 @@ pub async fn serve(
             agent_mcp: agent_mcp.clone(),
             web,
             config,
+            kinds,
             login_limiter: tokio::sync::Mutex::default(),
             stop_requested: stop_tx,
             closing: closing_rx,

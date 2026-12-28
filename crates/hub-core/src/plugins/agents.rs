@@ -8,7 +8,7 @@ use std::sync::Arc;
 use hub_agent::plugins::{Found, Hub, ProjectCopy, Stamp};
 use hub_agent::registry::{self, Record};
 use hub_agent::session::AgentCtx;
-use hub_agent::{AgentEnv, Status, adapters, dir_path};
+use hub_agent::{AgentEnv, Status, dir_path};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::task::JoinSet;
@@ -72,16 +72,18 @@ pub(super) async fn agents(inner: &Inner, only: Option<&str>) -> Result<Vec<Aske
     let mut records = records.map_err(|e| e.to_string())?;
     records.retain(|record| only.is_none_or(|id| record.id == id));
     let shown = {
-        let records = records.clone();
-        tokio::task::spawn_blocking(move || registry::show_but_sign_in(records, &env))
+        let (records, kinds) = (records.clone(), inner.settings.kinds.clone());
+        tokio::task::spawn_blocking(move || registry::show_but_sign_in(records, &env, &kinds))
             .await
             .map_err(|e| e.to_string())?
     };
     let agents = shown.into_iter().zip(records).map(|(agent, record)| {
         let driver = match agent.status {
-            Status::Ok | Status::NotSignedIn => {
-                adapters::find(&record.kind).map(|kind| inner.driver(kind))
-            }
+            Status::Ok | Status::NotSignedIn => inner
+                .settings
+                .kinds
+                .find(&record.kind)
+                .map(|kind| inner.driver(kind)),
             Status::CliNotFound | Status::DirMissing => None,
         };
         Asked {
@@ -129,11 +131,14 @@ pub(super) async fn ask_to_remove(inner: &Arc<Inner>) -> Result<Vec<Asked>, Stri
         agents.retain(|agent| {
             let dir = agent.record.dir.as_deref().map(Path::new);
             // Nobody knows the default folder of a kind this version does not have.
-            adapters::find(&agent.record.kind)
+            finder
+                .settings
+                .kinds
+                .find(&agent.record.kind)
                 .is_none_or(|kind| dir_path(kind, &env.home, dir).is_dir())
         });
         for agent in &mut agents {
-            let kind = adapters::find(&agent.record.kind);
+            let kind = finder.settings.kinds.find(&agent.record.kind);
             agent.driver = kind.map(|kind| finder.driver(kind));
         }
         agents

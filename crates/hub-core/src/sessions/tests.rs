@@ -3,10 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use hub_agent::AgentEnv;
 use hub_agent::registry::{self, NewAgent, Record};
 use hub_agent::session::DriverError;
 use hub_agent::session::script::{ScriptCall, ScriptDriver};
+use hub_agent::{AgentEnv, Kinds, adapters};
 use hub_platform::testing::write_fake_cli;
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -69,7 +69,7 @@ impl Fixture {
                 dir,
                 name,
             };
-            let prepared = registry::prepare(&env, new).unwrap();
+            let prepared = registry::prepare(&env, new, &Kinds::new(adapters::ALL)).unwrap();
             registry::insert(&mut conn, &prepared).unwrap()
         };
         let ok = add(None, "work");
@@ -119,6 +119,7 @@ impl Fixture {
             Some(driver),
             None,
             self.data.join("attachments"),
+            Kinds::new(adapters::ALL),
         )
     }
 
@@ -132,6 +133,7 @@ impl Fixture {
             Some(self.driver.clone()),
             Some(git),
             self.data.join("attachments"),
+            Kinds::new(adapters::ALL),
         );
         sessions.start_folders(poll).await.unwrap();
         sessions
@@ -493,13 +495,13 @@ impl Fixture {
             dir: Some(&dir),
             name,
         };
-        let prepared = registry::prepare(&self.env(), new).unwrap();
+        let prepared = registry::prepare(&self.env(), new, &Kinds::new(adapters::ALL)).unwrap();
         registry::insert(&mut self.conn(), &prepared).unwrap()
     }
 
     /// The hint `registry::show` gives for an agent now.
     pub(super) fn hint(&self, agent: &Record) -> String {
-        registry::show(vec![agent.clone()], &self.env())
+        registry::show(vec![agent.clone()], &self.env(), &Kinds::new(adapters::ALL))
             .remove(0)
             .hint
             .unwrap()

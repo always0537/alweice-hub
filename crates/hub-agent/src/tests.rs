@@ -256,7 +256,7 @@ fn candidates_with_labels_in_order() {
     fs::create_dir(h.join(".claude-a")).unwrap();
     fs::write(h.join(".claude-foo"), "").unwrap();
     fs::create_dir(h.join(".gemini")).unwrap();
-    let found = candidates(h);
+    let found = candidates(h, &Kinds::new(adapters::ALL));
     let summary: Vec<(&str, Option<String>, &str)> = found
         .iter()
         .map(|c| (c.kind, c.dir.clone(), c.label.as_str()))
@@ -277,7 +277,7 @@ fn candidates_with_labels_in_order() {
 fn a_missing_default_folder_is_not_a_candidate() {
     let m = Machine::new();
     fs::create_dir(m.home.path().join(".claude-person")).unwrap();
-    let found = candidates(m.home.path());
+    let found = candidates(m.home.path(), &Kinds::new(adapters::ALL));
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].label, "~/.claude-person");
 }
@@ -287,7 +287,7 @@ fn scan_lists_known_clis_only_with_versions() {
     let m = Machine::new();
     m.install("claude", "2.1.337 (Claude Code)");
     m.install("grok", "1.0.0");
-    let result = scan(&m.env(), Duration::from_secs(5));
+    let result = scan(&m.env(), Duration::from_secs(5), &Kinds::new(adapters::ALL));
     assert_eq!(result.clis.len(), 1, "{result:?}");
     let cli = &result.clis[0];
     assert_eq!(cli.kind, "claude");
@@ -306,7 +306,7 @@ fn scan_lists_known_clis_only_with_versions() {
 fn scan_lists_candidates_without_any_cli() {
     let m = Machine::new();
     fs::create_dir(m.home.path().join(".claude")).unwrap();
-    let result = scan(&m.env(), Duration::from_secs(5));
+    let result = scan(&m.env(), Duration::from_secs(5), &Kinds::new(adapters::ALL));
     assert!(result.clis.is_empty());
     assert_eq!(result.candidates.len(), 1);
     let json = serde_json::to_value(&result).unwrap();

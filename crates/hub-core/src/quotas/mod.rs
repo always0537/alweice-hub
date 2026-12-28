@@ -36,7 +36,7 @@ use std::time::{Duration, SystemTime};
 use hub_agent::quota::{
     BoxFuture, ExtraUsage, MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow,
 };
-use hub_agent::{AgentEnv, AgentKind, Status, adapters, dir_path};
+use hub_agent::{AgentEnv, AgentKind, Kinds, Status, dir_path};
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{AbortHandle, JoinError, JoinSet};
@@ -225,6 +225,7 @@ pub(crate) struct Quotas {
     clock: Arc<dyn Clock>,
     /// `None` when the home folder cannot be found.
     env: Option<AgentEnv>,
+    kinds: Kinds,
     state: Mutex<State>,
     sender: mpsc::UnboundedSender<Message>,
     /// Taken by the task when it starts; the messages sent before wait in it.
@@ -269,12 +270,18 @@ struct Job {
 }
 
 impl Quotas {
-    pub(crate) fn new(log: Log, clock: Arc<dyn Clock>, env: Option<AgentEnv>) -> Quotas {
+    pub(crate) fn new(
+        log: Log,
+        clock: Arc<dyn Clock>,
+        env: Option<AgentEnv>,
+        kinds: Kinds,
+    ) -> Quotas {
         let (sender, receiver) = mpsc::unbounded_channel();
         Quotas {
             log,
             clock,
             env,
+            kinds,
             state: Mutex::default(),
             sender,
             receiver: Mutex::new(Some(receiver)),
@@ -553,7 +560,7 @@ impl Quotas {
             if state.entries.contains_key(&agent.id) {
                 continue;
             }
-            let Some(kind) = adapters::find(&agent.kind) else {
+            let Some(kind) = self.kinds.find(&agent.kind) else {
                 continue;
             };
             let Some(reader) = kind.quota() else {

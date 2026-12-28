@@ -429,8 +429,8 @@ fn watch_events(
 #[cfg(feature = "test-hooks")]
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_ends_live_sessions_within_four_seconds() {
-    use hub_agent::AgentEnv;
     use hub_agent::registry::{self, NewAgent};
+    use hub_agent::{AgentEnv, Kinds, adapters};
     use hub_platform::testing::write_fake_cli;
 
     let dir = tempfile::tempdir().unwrap();
@@ -457,7 +457,7 @@ async fn stop_ends_live_sessions_within_four_seconds() {
             dir: None,
             name: "work",
         };
-        let prepared = registry::prepare(&env, new).unwrap();
+        let prepared = registry::prepare(&env, new, &Kinds::new(adapters::ALL)).unwrap();
         registry::insert(&mut conn, &prepared).unwrap()
     };
     // A CLI that does not end when asked: it is killed after 3 seconds.

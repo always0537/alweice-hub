@@ -7,6 +7,7 @@ async fn no_update_or_move_while_its_marketplace_is_removed() {
     let plugins = Plugins::start(Settings {
         data_dir: dir.path().to_path_buf(),
         agent_env: None,
+        kinds: Kinds::new(hub_agent::adapters::ALL),
         drivers: None,
         db: Db::new(store::open(dir.path()).unwrap()),
         clock: Arc::new(ManualClock::new(1_800_000_000)),
