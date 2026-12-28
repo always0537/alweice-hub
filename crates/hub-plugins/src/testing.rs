@@ -1,5 +1,8 @@
 //! What the tests of this crate and of those that use it share.
 
+mod fake_plugins;
+mod helpers;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,6 +14,9 @@ use hub_base::store::Migration;
 use hub_folders::Folders;
 
 use crate::{Deps, Hooks, PlaceError, SessionPlaces};
+
+pub use fake_plugins::{FakePlugins, Files, found, own, read_files, some_files};
+pub use helpers::*;
 
 /// The upgrades a database needs for this part.
 pub fn migrations() -> Vec<Migration> {
