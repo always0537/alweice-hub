@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use common::live::{PASSWORD, assert_error};
 use common::{JSON, TestCore, next, origin, sign_in, try_connect};
-use hub_base::testing::browser;
+use hub_base::testing::{browser, with_token};
 use hub_platform::dir_key;
 use serde_json::json;
 
@@ -140,6 +140,38 @@ fn remote_previews_go_through_the_machines() {
     let r = browser(&c, &cookie, "POST", "/api/files/view-token", Some(&body));
     let message = "This machine is offline. Reconnect it first.";
     assert_error(&r, 503, "MACHINE_OFFLINE", message);
+}
+
+/// It tries to connect each machine, and takes over the result of the update before it. Nothing asks
+/// it to.
+#[test]
+fn the_machines_part_starts_its_work() {
+    let (mut c, _) = core();
+    // Nothing listens there.
+    c.db()
+        .execute(
+            "INSERT INTO machines (id, name, target, host_key_alias, dedupe_key, os, created_at)
+             VALUES ('m1', 'box', 'wc@127.0.0.1:1', 'alweice-m1', 'hub-m1', 'linux', 1)",
+            [],
+        )
+        .unwrap();
+    c.restart();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let r = with_token(&c, "GET", "/api/machines", None);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let list = r.json();
+        let machine = &list["machines"][0];
+        // A machine never tried is offline too, but without a reason.
+        if machine["state"] == "offline" && !machine["reason"].is_null() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "not tried: {machine}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Answered only once that is done.
+    let r = with_token(&c, "GET", "/api/hub/update", None);
+    assert_eq!((r.status, r.body.as_str()), (200, "null"));
 }
 
 /// The answer is that of the sessions, which take the agent off the list.
