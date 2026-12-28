@@ -48,26 +48,26 @@ use super::{
 };
 
 /// How long one job may take, from when it starts to run.
-pub const LIMIT: Duration = Duration::from_secs(5 * 60);
+pub(crate) const LIMIT: Duration = Duration::from_secs(5 * 60);
 
 /// How long bringing one agent to what it is to become may take: an update has the same again for
 /// each agent, on top of [`LIMIT`].
-pub const SETTLE_LIMIT: Duration = Duration::from_secs(4 * 60);
+pub(crate) const SETTLE_LIMIT: Duration = Duration::from_secs(4 * 60);
 
 pub(super) const TOO_LONG: &str = "This took too long.";
 
 /// How often the agents are looked at for what is not as it is set.
-pub const SYNC: Duration = Duration::from_secs(60);
+pub(crate) const SYNC: Duration = Duration::from_secs(60);
 
 /// How long a failed job is kept.
-pub const KEEP: Duration = Duration::from_secs(10 * 60);
+pub(crate) const KEEP: Duration = Duration::from_secs(10 * 60);
 
 /// Sent at every change of a job, with `{"done":true}` when one ended, and when a marketplace
 /// was removed, which is no job; also when a round of checks starts and ends.
 pub(crate) const EVENT: &str = "plugins.changed";
 
 /// Sends an event of a kind with its data. Must not block.
-pub type Publish = Arc<dyn Fn(&str, Value) + Send + Sync>;
+pub(crate) type Publish = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
 /// Gives a kind of agent (its id) the driver to use instead of its own.
 type DriverOf = dyn Fn(&str) -> Arc<dyn PluginDriver> + Send + Sync;
@@ -98,7 +98,7 @@ impl Driver {
     }
 }
 
-pub struct Settings {
+pub(crate) struct Settings {
     pub data_dir: PathBuf,
     /// `None` when the home folder is unknown.
     pub agent_env: Option<AgentEnv>,
@@ -574,7 +574,7 @@ pub(super) struct Inner {
 impl Plugins {
     /// Cleans up what a core that stopped half way left, too, and starts the job that goes on with
     /// it in the agents: before anything uses the folders, or asks for another job.
-    pub async fn start(settings: Settings) -> Result<Plugins, String> {
+    pub(crate) async fn start(settings: Settings) -> Result<Plugins, String> {
         let hub_id = settings.db.call(|c| store::hub_id(c)).await?;
         let hub_id = hub_id.ok_or("this Hub has no id")?;
         let plugins = Plugins(Arc::new(Inner {
@@ -737,7 +737,7 @@ impl Plugins {
 
     /// The core stops: drops the job and the check that run, and returns once its processes have been ended
     /// and nothing changes the folders any more.
-    pub async fn shutdown(&self) {
+    pub(crate) async fn shutdown(&self) {
         let mut tasks = {
             let mut held = self.0.lock();
             held.stopping = true;

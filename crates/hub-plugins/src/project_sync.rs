@@ -591,7 +591,7 @@ fn stale(hidden: &BTreeSet<String>, written: &Written) -> BTreeSet<String> {
 impl ProjectPlugins {
     /// Starts to look at the projects, and has every open page told when their list changes. Call
     /// it once.
-    pub fn start(&self) {
+    pub(crate) fn start(&self) {
         let inner = Arc::downgrade(&self.inner);
         self.folders.on_projects(move || {
             if let Some(inner) = inner.upgrade() {

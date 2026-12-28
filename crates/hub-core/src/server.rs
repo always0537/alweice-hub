@@ -12,7 +12,7 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use axum::Router;
@@ -22,6 +22,7 @@ use axum::extract::State;
 use axum::http::{Method, Uri};
 use axum::response::Response;
 use axum::routing::{get, post};
+use futures_util::future::BoxFuture;
 use hub_agent::registry::{Agent, Record};
 use hub_agent::session::SessionDriver;
 #[cfg(feature = "test-hooks")]
@@ -62,7 +63,7 @@ use crate::passkey::{self, Challenges};
 use crate::pictures::{self, RenderHtml};
 #[cfg(feature = "test-hooks")]
 pub use crate::plugins::service::PluginDrivers;
-use crate::plugins::{self, PluginsState, projects::ProjectPlugins, service::Plugins};
+use crate::plugins::{self, PluginsState};
 use crate::push::{self, Push};
 use crate::quotas::{self, QuotaSettings, ReadOverride};
 #[cfg(feature = "test-hooks")]
@@ -321,6 +322,22 @@ impl TestHooks {
         files::Hooks::default()
     }
 
+    /// Those of the plugins.
+    fn plugins(&self) -> plugins::Hooks {
+        #[cfg(feature = "test-hooks")]
+        return plugins::Hooks {
+            job_limit: self.plugin_job_limit,
+            settle_limit: self.plugin_settle_limit,
+            sync: self.plugin_sync,
+            job_keep: self.plugin_job_keep,
+            drivers: self.plugin_drivers.clone(),
+            git: self.git.clone(),
+        };
+        // Not `Hooks {}`, as for `base`.
+        #[cfg(not(feature = "test-hooks"))]
+        plugins::Hooks::default()
+    }
+
     fn hang(&self) -> bool {
         #[cfg(feature = "test-hooks")]
         return self.hang;
@@ -418,50 +435,6 @@ impl TestHooks {
             return keep;
         }
         sign_ins::KEEP
-    }
-
-    /// How long a job of the plugins may take.
-    fn plugin_job_limit(&self) -> Duration {
-        #[cfg(feature = "test-hooks")]
-        if let Some(limit) = self.plugin_job_limit {
-            return limit;
-        }
-        plugins::service::LIMIT
-    }
-
-    /// How long an update of a plugin may take in each agent.
-    fn plugin_settle_limit(&self) -> Duration {
-        #[cfg(feature = "test-hooks")]
-        if let Some(limit) = self.plugin_settle_limit {
-            return limit;
-        }
-        plugins::service::SETTLE_LIMIT
-    }
-
-    /// How often the agents are looked at for plugins that are not as they are set.
-    fn plugin_sync(&self) -> Duration {
-        #[cfg(feature = "test-hooks")]
-        if let Some(every) = self.plugin_sync {
-            return every;
-        }
-        plugins::service::SYNC
-    }
-
-    /// How long a failed job of the plugins is kept.
-    fn plugin_job_keep(&self) -> Duration {
-        #[cfg(feature = "test-hooks")]
-        if let Some(keep) = self.plugin_job_keep {
-            return keep;
-        }
-        plugins::service::KEEP
-    }
-
-    /// What manages the agents' plugins instead of each kind's own driver, when a test set it.
-    fn plugin_drivers(&self) -> Option<plugins::service::PluginDrivers> {
-        #[cfg(feature = "test-hooks")]
-        return self.plugin_drivers.clone();
-        #[cfg(not(feature = "test-hooks"))]
-        None
     }
 
     /// What every quota read goes through instead of the agent's reader
@@ -740,7 +713,8 @@ pub struct RunningServer {
     queue: Transfers,
     relay: Relay,
     sign_ins: SignIns,
-    plugins: Plugins,
+    /// `Part::stop` of the plugins; the mutex only makes it `Sync`, as the tests share the server.
+    stop_plugins: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     task: JoinHandle<io::Result<()>>,
 }
 
@@ -936,13 +910,15 @@ impl RunningServer {
             // Err: every socket and the server are gone already.
             let _ = sockets.wait_for(|open| *open == 0).await;
         });
+        let stop_plugins = self.stop_plugins.into_inner();
+        let stop_plugins = stop_plugins.unwrap_or_else(|p| p.into_inner());
         let (served, _, (), ()) = tokio::join!(
             tokio::time::timeout(STOP_GRACE, &mut self.task),
             sockets_closed,
             // Waited for, as the caller may drop the runtime next: their CLIs must be gone by
             // then.
             self.sign_ins.shutdown(),
-            self.plugins.shutdown()
+            stop_plugins()
         );
         match served {
             Ok(Ok(result)) => result,
@@ -1158,41 +1134,19 @@ pub async fn serve(
             },
         )
     };
-    let plugins = {
-        // Weak, as for the machines: the bus must not outlive the server for this.
-        let bus = Arc::downgrade(&sessions);
-        Plugins::start(plugins::service::Settings {
-            data_dir: config.data_dir.clone(),
-            agent_env: config.agent_env(),
+    let plugins = plugins::assemble(
+        &env,
+        plugins::Deps {
             kinds: kinds.clone(),
-            drivers: config.hooks.plugin_drivers(),
-            db: db.clone(),
-            clock: config.clock.clone(),
-            log: log.clone(),
-            git: config.hooks.git(),
-            limit: config.hooks.plugin_job_limit(),
-            settle_limit: config.hooks.plugin_settle_limit(),
-            sync: config.hooks.plugin_sync(),
-            keep: config.hooks.plugin_job_keep(),
-            publish: Arc::new(move |kind: &str, data: serde_json::Value| {
-                if let Some(sessions) = bus.upgrade() {
-                    sessions.publish(kind, None, data);
-                }
-            }),
-        })
-        .await
-        .map_err(io::Error::other)?
-    };
-    let project_plugins = ProjectPlugins::new(&plugins, sessions.folders().clone());
-    project_plugins.start();
-    sessions.set_project_plugins(project_plugins.clone());
-    let plugins_state = PluginsState {
-        plugins: plugins.clone(),
-        project_plugins,
-        places: Arc::new(PluginSessions(sessions.clone())),
-        log: log.clone(),
-    };
-    let plugins_routes = plugins::api::routes().with_state(plugins_state.clone());
+            agent_env: config.agent_env(),
+            folders: sessions.folders().clone(),
+            places: Arc::new(PluginSessions(sessions.clone())),
+        },
+        config.hooks.plugins(),
+    )
+    .await
+    .map_err(io::Error::other)?;
+    sessions.set_project_plugins(plugins.state.project_plugins.clone());
     // The engine reaches this machine through the state it is part of, so it is made with it.
     let state = Arc::new_cyclic(|weak: &Weak<AppState>| {
         let probe = Arc::new(MachineProbe {
@@ -1264,13 +1218,13 @@ pub async fn serve(
             agents: agents.state,
             files: files.state.clone(),
             sign_ins: sign_ins.clone(),
-            plugins: plugins_state,
+            plugins: plugins.state,
         }
     });
     agent_parts.connect(&state);
     #[cfg(feature = "test-hooks")]
     let transfers = Arc::downgrade(&state);
-    let parts = files.router.merge(agents.router).merge(plugins_routes);
+    let parts = files.router.merge(agents.router).merge(plugins.router);
     let app = router(state.clone(), parts);
     let (stop, stopped) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
@@ -1322,7 +1276,7 @@ pub async fn serve(
         transfers,
         relay,
         sign_ins,
-        plugins,
+        stop_plugins: Mutex::new(plugins.stop),
         task,
     })
 }

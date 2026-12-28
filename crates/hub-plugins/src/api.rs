@@ -43,7 +43,7 @@ const PROJECT_PATH: &str = "/api/plugins/project";
 const SESSION_PATH: &str = "/api/plugins/sessions/{id}";
 const SESSION_ONE_PATH: &str = "/api/plugins/sessions/{id}/{name}";
 
-pub fn routes() -> Router<PluginsState> {
+pub(crate) fn routes() -> Router<PluginsState> {
     Router::new()
         .route(HUB_PATH, get(hub_list))
         .route(OUTSIDE_PATH, get(outside))

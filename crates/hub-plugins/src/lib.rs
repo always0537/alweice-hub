@@ -7,7 +7,7 @@
 
 pub mod address;
 mod agents;
-pub mod api;
+mod api;
 mod backups;
 mod checks;
 mod errors;
@@ -117,8 +117,8 @@ pub struct Deps {
 pub struct PluginsState {
     pub plugins: Plugins,
     pub project_plugins: ProjectPlugins,
-    pub places: Arc<dyn SessionPlaces>,
-    pub log: Log,
+    places: Arc<dyn SessionPlaces>,
+    log: Log,
 }
 
 /// Makes the part and starts its background work.
