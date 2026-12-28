@@ -253,7 +253,11 @@ fn selected_build_args() {
 fn selected_run_args_match_the_build() {
     let crates = picks(&[("hub-core", Pick::All), ("hub-cli", Pick::All)]);
     let build = super::selected_build_args(&crates, &workspace());
-    let run = RustTests::workspace().only_run_args(&crates, &workspace(), 2, &ci_env());
+    let part = Part {
+        build: crates.clone(),
+        run: crates,
+    };
+    let run = RustTests::workspace().part_run_args(&part, &workspace(), 2, &ci_env());
     let rest = [
         "--test-threads",
         "2",
@@ -288,16 +292,81 @@ fn the_executable_is_built_with_one_cli_test() {
         "test --no-run -p hub-cli -p hub-core --lib --bins --test cli --test http --features \
          hub-cli/test-hooks,hub-core/test-hooks"
     );
-    let run = RustTests::workspace().only_run_args(&crates, &workspace(), 2, &ci_env());
+    let part = Part {
+        build: crates.clone(),
+        run: crates,
+    };
+    let run = RustTests::workspace().part_run_args(&part, &workspace(), 2, &ci_env());
     assert_eq!(run[run.len() - 2..], ["-E", "binary_id(hub-core::http)"]);
 }
 
+/// A selection of `crates` in `workspace()`.
+fn part_of(crates: &[(&str, Pick)]) -> Selection {
+    Selection {
+        rust: Rust::Crates(picks(crates)),
+        all: false,
+        workspace: workspace(),
+        ..all()
+    }
+}
+
 #[test]
-fn only_the_workspace_step_builds_the_selection_alone() {
-    let selection = only(&["hub-client"], true);
-    assert!(RustTests::workspace().only(&selection).is_some());
-    assert!(RustTests::workspace().only(&all()).is_none());
-    assert!(RustTests::release().only(&selection).is_none());
+fn only_a_selection_of_crates_is_built_alone() {
+    let selection = part_of(&[("hub-core", Pick::All)]);
+    let part = RustTests::workspace().part(&selection).unwrap();
+    assert_eq!(part.build, picks(&[("hub-core", Pick::All)]));
+    assert_eq!(part.run, part.build);
+    assert_eq!(RustTests::release().part(&selection), None);
+    for step in [RustTests::workspace(), RustTests::real_os()] {
+        assert_eq!(step.part(&all()), None);
+    }
+}
+
+#[test]
+fn real_os_builds_only_its_two_crates() {
+    let tests = RustTests::real_os();
+    let selection = part_of(&[
+        ("hub-core", Pick::All),
+        ("hub-cli", Pick::All),
+        ("xtask", Pick::All),
+    ]);
+    let part = tests.part(&selection).unwrap();
+    let build = super::selected_build_args(&part.build, &workspace());
+    assert_eq!(
+        build.join(" "),
+        "test --no-run -p hub-cli -p hub-platform --lib --bins --test cli --test real_os \
+         --test user_path --features hub-cli/test-hooks,hub-platform/fake"
+    );
+    let run = tests.part_run_args(&part, &workspace(), 2, &ci_env());
+    let rest = [
+        "--test-threads",
+        "2",
+        "--profile",
+        "ci",
+        "--run-ignored",
+        "only",
+        "-E",
+        "package(hub-cli)",
+    ]
+    .map(String::from);
+    assert_eq!(run[2..], [&build[2..], &rest].concat());
+
+    let neither = part_of(&[("hub-core", Pick::All)]);
+    assert!(tests.part(&neither).unwrap().run.is_empty());
+}
+
+#[test]
+fn clippy_follows_the_selection() {
+    let args = |selection: &Selection| selected_clippy_args(selection).map(|args| args.join(" "));
+    assert_eq!(args(&all()), Some(clippy_args().join(" ")));
+    assert_eq!(args(&only(&[], false)), None);
+    assert_eq!(
+        args(&part_of(&[("hub-core", Pick::All), ("xtask", Pick::All)])).as_deref(),
+        Some(
+            "clippy -p hub-cli -p hub-core -p xtask --all-targets --features \
+             hub-cli/test-hooks,hub-core/test-hooks -- -D warnings"
+        )
+    );
 }
 
 #[test]
