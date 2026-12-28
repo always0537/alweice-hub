@@ -36,7 +36,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::adapters::{
-    AgentParts, MachineFiles, PluginSessions, PluginsOfLaunch, notices_for_push,
+    AgentParts, MachineFiles, PluginSessions, PluginsOfLaunch, SessionMails, notices_for_push,
 };
 use crate::agent_mcp::AgentMcp;
 use crate::agents;
@@ -55,8 +55,7 @@ use crate::machines::datalink::DataLinks;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
 use crate::machines::{self, Machines};
-use crate::mail_api;
-use crate::messages::{ListSessions, Messages, Received, SendMessage};
+use crate::messages::{self, ListSessions, Messages, Received, SendMessage};
 use crate::passkey::{self, Challenges};
 #[cfg(feature = "test-hooks")]
 pub use crate::plugins::service::PluginDrivers;
@@ -65,8 +64,7 @@ use crate::push::{self, Push};
 use crate::relays::Relays;
 use crate::rules::path_rules;
 use crate::self_update::{SelfUpdate, Updater};
-use crate::sessions::{SessionError, Sessions};
-use crate::sessions_api;
+use crate::sessions::Sessions;
 use crate::sign_ins::SignIns;
 use crate::transfers::TransferId;
 use crate::transfers::queue::{Publish, Transfers};
@@ -555,11 +553,6 @@ impl AppState {
         crate::error::internal(&self.log, context, err)
     }
 
-    /// The response for a failed session request.
-    pub(crate) fn session_error(&self, context: &str, err: SessionError) -> Response {
-        sessions_api::session_error(&self.log, context, err)
-    }
-
     pub fn config(&self) -> &ServerConfig {
         &self.config
     }
@@ -582,7 +575,7 @@ pub(crate) fn router(state: Arc<AppState>, parts: Router) -> Router {
         .route(hub::HUB_PATH, get(hub::info))
         .route(hub::STOP_PATH, post(hub::stop))
         .route(hub::UPDATE_PATH, post(hub::update).get(hub::update_state))
-        .merge(mail_api::routes())
+        .merge(messages::mail::routes())
         .merge(events::routes())
         .merge(devices::routes())
         .merge(passkey::routes())
@@ -590,7 +583,7 @@ pub(crate) fn router(state: Arc<AppState>, parts: Router) -> Router {
         .merge(machines::api::routes())
         .merge(machines::forward::routes())
         .merge(crate::launches::routes())
-        .merge(crate::messages::requests::routes())
+        .merge(messages::requests::routes())
         .merge(update_api::routes())
         .merge(crate::transfers::api::routes())
         .with_state(state.clone())
@@ -929,7 +922,7 @@ pub async fn serve(
     .await
     .map_err(io::Error::other)?;
     let sessions = sessions_part.state.sessions.clone();
-    messages.set_sessions(&sessions);
+    messages.set_inbox(Arc::new(SessionMails(Arc::downgrade(&sessions))));
     let machines = {
         let rows = machines::load(&db).await.map_err(io::Error::other)?;
         let ssh = config

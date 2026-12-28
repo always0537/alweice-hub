@@ -13,16 +13,17 @@ use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use hub_base::caller::Caller;
+use hub_base::tool::ToolOutcome;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use ulid::Ulid;
 
-use crate::agent_mcp::ToolOutcome;
+use super::InboxError;
 use crate::body::{object, string_field};
 use crate::error::ApiError;
 use crate::relays::Relays;
 use crate::server::AppState;
-use crate::sessions::{Caller, SessionError};
 
 /// How long an agent waits for the owner's answer: longer than the owner waits for the Hub a
 /// message is for ([`super::MAIL_WAIT`]). Every agent's own limit for a tool must be longer still.
@@ -161,8 +162,9 @@ fn open_for(state: &AppState, id: &str, caller: &Caller) -> Result<Ulid, Respons
     let Some((id, session)) = found else {
         return Err(ApiError::not_found().into_response());
     };
-    if !state.sessions.is_owner(&session, caller) {
-        return Err(state.session_error("hub request", SessionError::StartedElsewhere));
+    let inbox = state.messages.inbox();
+    if !inbox.is_ok_and(|inbox| inbox.is_owner(&session, caller)) {
+        return Err(InboxError::StartedElsewhere.into_response(&state.log, "hub request"));
     }
     Ok(id)
 }

@@ -6,32 +6,33 @@
 //! ([`remote`]). What an agent here calls for another Hub's session goes to that Hub
 //! ([`requests`]).
 
+mod inbox;
+pub(crate) mod mail;
 mod once;
 mod remote;
 pub(crate) mod requests;
 mod tool;
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use hub_agent::session::{Mail, MailFrom};
+use hub_base::tool::ToolOutcome;
 use serde::Serialize;
 use serde_json::Value;
 use ulid::Ulid;
 
+pub(crate) use inbox::{Delivered, InboxError, Mail, MailFrom, Reachable, SessionInbox};
 use once::Once;
 use requests::{Requests, Unanswered};
 pub(crate) use tool::{ListSessions, SendMessage};
 
-use crate::agent_mcp::ToolOutcome;
 use crate::auth::sha256_hex;
 use crate::error::ApiError;
 use crate::log::Log;
 use crate::machines::cache::KnownSession;
 use crate::machines::{MachineId, MachineView, Machines, Route};
 use crate::relays::Relays;
-use crate::sessions::{Delivered, Reachable, SessionError, Sessions};
 
 /// The mails another Hub handed in lately (PRD-57 I5).
 pub(crate) type Received = Once<Ulid, Delivered>;
@@ -64,9 +65,9 @@ pub(crate) struct Messages {
     /// What was done for the `hub.request`s of the machines.
     handled: Once<(MachineId, Ulid), ToolOutcome>,
     /// Set once, after the tools were made: the sessions hold the endpoint that holds the tools,
-    /// so this must not keep them alive.
-    sessions: OnceLock<Weak<Sessions>>,
-    /// Set once, as `sessions`: the machines are made after them.
+    /// so what is set must not keep them alive.
+    inbox: OnceLock<Arc<dyn SessionInbox>>,
+    /// Set once, as `inbox`: the machines are made after the tools too.
     machines: OnceLock<Machines>,
 }
 
@@ -147,24 +148,21 @@ impl Messages {
             mail_wait,
             requests: Requests::new(relays, request_wait),
             handled: Once::default(),
-            sessions: OnceLock::new(),
+            inbox: OnceLock::new(),
             machines: OnceLock::new(),
         }
     }
 
-    pub(crate) fn set_sessions(&self, sessions: &Arc<Sessions>) {
-        let _ = self.sessions.set(Arc::downgrade(sessions));
+    pub(crate) fn set_inbox(&self, inbox: Arc<dyn SessionInbox>) {
+        let _ = self.inbox.set(inbox);
     }
 
     pub(crate) fn set_machines(&self, machines: Machines) {
         let _ = self.machines.set(machines);
     }
 
-    fn sessions(&self) -> Result<Arc<Sessions>, SessionError> {
-        self.sessions
-            .get()
-            .and_then(Weak::upgrade)
-            .ok_or(SessionError::ShuttingDown)
+    fn inbox(&self) -> Result<&Arc<dyn SessionInbox>, InboxError> {
+        self.inbox.get().ok_or(InboxError::ShuttingDown)
     }
 
     pub(crate) fn requests(&self) -> &Requests {
@@ -174,8 +172,8 @@ impl Messages {
     /// `tool` called with `args` by the agent of session `by`, which runs here: done here when the
     /// session is this Hub's own, and by the Hub that owns it otherwise.
     async fn call(&self, by: &str, tool: &'static str, args: Value) -> ToolOutcome {
-        let owner = match self.sessions() {
-            Ok(sessions) => sessions.owner_elsewhere(by).await,
+        let owner = match self.inbox() {
+            Ok(inbox) => inbox.owner_elsewhere(by).await,
             // It says so itself.
             Err(_) => None,
         };
@@ -205,9 +203,9 @@ impl Messages {
     }
 
     /// Why something failed, as the agent may read it.
-    fn reason(&self, err: SessionError) -> String {
+    fn reason(&self, err: InboxError) -> String {
         match err {
-            SessionError::Internal(detail) => {
+            InboxError::Internal(detail) => {
                 self.log.error(&format!("messages: {detail}"));
                 ApiError::internal().message
             }
@@ -215,7 +213,7 @@ impl Messages {
         }
     }
 
-    async fn listed(&self, by: &str) -> Result<Vec<Listed>, SessionError> {
+    async fn listed(&self, by: &str) -> Result<Vec<Listed>, InboxError> {
         let listed = |s: Reachable| Listed {
             you: s.id == by,
             id: s.id,
@@ -227,7 +225,7 @@ impl Messages {
             updated_at: s.updated_at,
             on: None,
         };
-        let sessions = self.sessions()?.reachable().await?;
+        let sessions = self.inbox()?.reachable().await?;
         let mut all: Vec<Listed> = sessions.into_iter().map(listed).collect();
         if let Some(machines) = self.machines.get() {
             for machine in machines.list() {
@@ -271,7 +269,7 @@ impl Messages {
         }
     }
 
-    async fn deliver(&self, by: &str, to: &str, text: &str) -> Result<ToolOutcome, SessionError> {
+    async fn deliver(&self, by: &str, to: &str, text: &str) -> Result<ToolOutcome, InboxError> {
         let listed = self.listed(by).await?;
         let Some(there) = listed.iter().find(|s| s.id == to) else {
             return Ok(not_delivered("no such session in list_sessions."));
@@ -283,7 +281,7 @@ impl Messages {
         let from = listed
             .into_iter()
             .find(|s| s.you)
-            .ok_or(SessionError::SessionNotFound)?;
+            .ok_or(InboxError::SessionNotFound)?;
         let mail = Mail {
             from: MailFrom {
                 session: from.id,
@@ -296,7 +294,7 @@ impl Messages {
         if let (Some(machine), Some(machines)) = (on, self.machines.get()) {
             return remote::hand_over(machines.clone(), machine, to, mail, self.mail_wait).await;
         }
-        self.sessions()?.deliver(to, mail).await?;
+        self.inbox()?.deliver(to, mail).await?;
         Ok(ToolOutcome::Ok(DELIVERED.to_string()))
     }
 }

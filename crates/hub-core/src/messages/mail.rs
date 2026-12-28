@@ -8,16 +8,14 @@ use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use hub_agent::session::Mail;
-use hub_base::caller::launch_header;
+use hub_base::caller::{Caller, launch_header};
 use serde_json::{Map, Value, json};
 use ulid::Ulid;
 
+use super::{InboxError, MAX_TEXT, Mail};
 use crate::body::{object, string_field};
 use crate::error::ApiError;
-use crate::messages::MAX_TEXT;
 use crate::server::AppState;
-use crate::sessions::{Caller, SessionError};
 
 const MAIL_PATH: &str = "/api/sessions/{id}/mail";
 
@@ -64,16 +62,21 @@ async fn mail(
         Ok(mail) => mail,
         Err(e) => return e.into_response(),
     };
-    let (sessions, to) = (state.sessions.clone(), id.clone());
-    let deliver = || async move { sessions.deliver_as(&to, mail, caller).await };
+    let (messages, to) = (state.messages.clone(), id.clone());
+    let deliver = || async move {
+        match messages.inbox() {
+            Ok(inbox) => inbox.deliver_as(&to, mail, caller).await,
+            Err(e) => (Err(e), None),
+        }
+    };
     let delivered = state.received.once(mail_id, deliver).await;
     let (result, launch) = delivered.unwrap_or_else(|| {
-        let failed = SessionError::Internal("handing a mail over failed".to_string());
+        let failed = InboxError::Internal("handing a mail over failed".to_string());
         (Err(failed), None)
     });
     let answer = match result {
         Ok(()) => Json(json!({})).into_response(),
-        Err(e) => state.session_error("deliver mail", e),
+        Err(e) => e.into_response(&state.log, "deliver mail"),
     };
     (launch_header(&id, launch), answer).into_response()
 }

@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
+use hub_base::tool::{AgentTool, ToolContext, ToolError, ToolOutcome, ToolPrep};
 use serde_json::{Value, json};
 
 use super::{LIST_SESSIONS, Messages, SEND_MESSAGE};
-use crate::agent_mcp::{AgentTool, ToolContext, ToolError, ToolOutcome, ToolPrep};
 
 const NOTHING: ToolPrep = ToolPrep {
     extra_dirs: Vec::new(),

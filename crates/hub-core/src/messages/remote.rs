@@ -6,19 +6,18 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
-use hub_agent::session::Mail;
+use hub_base::caller::LAUNCH_HEADER;
+use hub_base::paths::MESSAGE_BODY_LIMIT;
+use hub_base::tool::ToolOutcome;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use ulid::Ulid;
 
 use super::requests::{REQUEST_WAIT, REQUESTS_PATH};
-use super::{DELIVERED, MACHINE_OFFLINE, Messages, UNKNOWN, not_delivered};
-use crate::agent_mcp::ToolOutcome;
+use super::{DELIVERED, InboxError, MACHINE_OFFLINE, Mail, Messages, UNKNOWN, not_delivered};
 use crate::auth::sha256_hex;
 use crate::machines::forward::{NotSent, Outgoing, Target, send_to};
 use crate::machines::{MachineId, Machines, Route};
-use crate::server::MESSAGE_BODY_LIMIT;
-use crate::sessions::{LAUNCH_HEADER, SessionError};
 
 /// Sends `method` `path` to `machine` with the launch this Hub has now for `session`, if any; the
 /// answer, read whole.
@@ -69,7 +68,7 @@ pub(super) async fn hand_over(
     to: &str,
     mail: Mail,
     wait: Duration,
-) -> Result<ToolOutcome, SessionError> {
+) -> Result<ToolOutcome, InboxError> {
     let to = to.to_string();
     let task = tokio::spawn(async move {
         let _turn = machines.launches().turn(&machine, &to).await;
@@ -81,8 +80,7 @@ pub(super) async fn hand_over(
             Err(_) => ToolOutcome::Err(UNKNOWN.to_string()),
         }
     });
-    task.await
-        .map_err(|e| SessionError::Internal(e.to_string()))
+    task.await.map_err(|e| InboxError::Internal(e.to_string()))
 }
 
 fn outcome(answer: Result<(StatusCode, Bytes), NotSent>) -> ToolOutcome {
