@@ -4,6 +4,7 @@ mod dist;
 mod e2e;
 mod e2e_imports;
 mod e2e_report;
+mod hakari;
 mod junit;
 mod kinds;
 mod nextest;
@@ -23,14 +24,20 @@ use std::process::ExitCode;
 
 const USAGE: &str = "Usage: cargo xtask <command>
 
-  ci [--all]      Run every check: fmt, clippy, tests, check-platform, check-kinds,
-                  check-cli-core, check-versions, check-workflows, check-e2e-imports, web build
-                  and tests. Only the tests the changes since HUB_TEST_BASE (default: the
-                  merge-base with origin/master) affect; --all or HUB_TEST_ALL=1 runs every test
+  ci [--all]      Run every check: fmt, clippy, tests, check-hakari, check-release-features,
+                  check-platform, check-kinds, check-cli-core, check-versions, check-workflows,
+                  check-e2e-imports, web build and tests. Only the tests the changes since
+                  HUB_TEST_BASE (default: the merge-base with origin/master) affect; --all or
+                  HUB_TEST_ALL=1 runs every test
   changes [--github-output]
                   Print which tests the changes since HUB_TEST_BASE (default: the merge-base with
                   origin/master) select; --github-output also writes e2e= and real_os= to
                   GITHUB_OUTPUT
+  check-hakari    Check that crates/workspace-hack is what cargo-hakari writes now, and that every
+                  crate depends on it (skipped without cargo-hakari, except on CI)
+  check-release-features
+                  Check that the third-party features of the release build are the ones in
+                  xtask/release-features.txt, and that no feature for tests is on in it
   check-platform  Check that OS-specific code stays in hub-platform (integration tests in
                   crates/*/tests/, tests.rs files and build.rs are not checked)
   check-kinds     Check that only the agent adapters name an agent kind
@@ -101,6 +108,8 @@ fn main() -> ExitCode {
         ["ci", "--all"] => ci::run(true),
         ["changes"] => changes::run(false),
         ["changes", "--github-output"] => changes::run(true),
+        ["check-hakari"] => hakari::run(nextest::Env::read().ci),
+        ["check-release-features"] => hakari::run_release_features(),
         ["check-platform"] => platform::run(),
         ["check-kinds"] => kinds::run_kinds(),
         ["check-cli-core"] => kinds::run_cli_core(),

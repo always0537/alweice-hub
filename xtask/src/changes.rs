@@ -109,6 +109,22 @@ impl Workspace {
         Ok(Workspace { packages })
     }
 
+    /// The workspace at `root`; the error names the command that failed.
+    pub fn read(root: &Path) -> Result<Workspace, String> {
+        let metadata = output_of(
+            "cargo metadata",
+            cargo_command()
+                .args(["metadata", "--format-version", "1", "--no-deps"])
+                .current_dir(root),
+        )?;
+        Workspace::parse(&metadata, &root.to_string_lossy())
+            .map_err(|e| format!("cargo metadata failed: {e}"))
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.packages.iter().map(|p| p.name.as_str())
+    }
+
     /// The package whose folder is `crates/<folder>` for a path under it.
     fn package_in_crates(&self, path: &str) -> Option<&Package> {
         let (folder, _) = path.strip_prefix("crates/")?.split_once('/')?;
@@ -461,7 +477,7 @@ fn merge_paths(diff: Vec<String>, status: Vec<String>) -> Vec<String> {
 }
 
 /// What `command` prints; the error starts with `name`, the command as the user knows it.
-fn output_of(name: &str, command: &mut Command) -> Result<String, String> {
+pub(crate) fn output_of(name: &str, command: &mut Command) -> Result<String, String> {
     let output = command
         .output()
         .map_err(|e| format!("{name} failed: {e}"))?;
@@ -518,14 +534,7 @@ fn since(root: &Path, base: Base, ci: bool) -> Result<Selection, String> {
             &["status", "--porcelain", "-z", "--untracked-files=all"],
         )?)?
     };
-    let metadata = output_of(
-        "cargo metadata",
-        cargo_command()
-            .args(["metadata", "--format-version", "1", "--no-deps"])
-            .current_dir(root),
-    )?;
-    let workspace = Workspace::parse(&metadata, &root.to_string_lossy())
-        .map_err(|e| format!("cargo metadata failed: {e}"))?;
+    let workspace = Workspace::read(root)?;
     Ok(select(
         &merge_paths(diff_paths(&diff), status),
         &workspace,

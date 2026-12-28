@@ -88,6 +88,23 @@ jobs:
       - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-nextest@0.9.154
+      # cargo xtask ci checks the workspace-hack with cargo-hakari; the same version as xtask's
+      # HAKARI_VERSION. taiki-e/install-action does not have it. The hashes are the digests of the
+      # files of the GitHub release.
+      - name: cargo-hakari
+        shell: bash
+        env:
+          HAKARI_VERSION: 0.9.39
+          HAKARI_TARGET: ${{ runner.os == 'Windows' && 'x86_64-pc-windows-msvc' || 'x86_64-unknown-linux-musl' }}
+          HAKARI_SHA256: ${{ runner.os == 'Windows' && '0847f67294c77d1fc07a5fa007969532ba220d1f6c485ab2e514f9ddbb95e1f9' || '6437e3dede815ff68b7671c15ad65240a7c80118e5a6a07d68ff85d29e78d017' }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          archive="cargo-hakari-${HAKARI_VERSION}-${HAKARI_TARGET}.tar.gz"
+          curl -fsSL -o "$archive" "https://github.com/guppy-rs/guppy/releases/download/cargo-hakari-${HAKARI_VERSION}/$archive"
+          echo "$HAKARI_SHA256  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$HOME/.cargo/bin"
+          cargo hakari --version
       - uses: actions/setup-node@v4
         with:
           node-version: 24

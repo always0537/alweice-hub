@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use crate::changes::{self, Rust, Selection, Vitest};
 use crate::junit::{self, Counts, TestCase};
-use crate::{e2e_report, kinds, nextest, platform, repo_root, rust_report};
+use crate::{e2e_report, hakari, kinds, nextest, platform, repo_root, rust_report};
 
 /// `Command::new("npm")` does not find `npm.cmd` on Windows.
 pub fn npm_program(name: &str) -> String {
@@ -404,6 +404,8 @@ const STEPS: &[&str] = &[
     "cargo clippy",
     "rust tests",
     "rust tests (release build)",
+    "check-hakari",
+    "check-release-features",
     "check-platform",
     "check-kinds",
     "check-cli-core",
@@ -435,6 +437,8 @@ fn run_step(
             status_ok(cargo_command().args(RELEASE_CLIPPY).current_dir(root))
                 && RustTests::release().run(root, env, report_to, selection)
         }
+        "check-hakari" => hakari::run(env.ci),
+        "check-release-features" => hakari::run_release_features(),
         "check-platform" => platform::run(),
         "check-kinds" => kinds::run_kinds(),
         "check-cli-core" => kinds::run_cli_core(),
