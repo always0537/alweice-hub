@@ -14,8 +14,10 @@ pub mod hooks;
 pub mod ids;
 pub mod lock;
 pub mod log;
+mod part;
 pub mod paths;
 pub mod tool;
+pub mod web;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -24,6 +26,7 @@ pub use auth::AuthState;
 pub use config::CoreConfig;
 pub use db::Db;
 pub use hooks::BaseHooks;
+pub use part::PartEnv;
 
 /// The API version `GET /api/auth/state` reports. Goes up by one when the API changes in a way
 /// older web apps cannot follow.

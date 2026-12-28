@@ -1040,6 +1040,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "futures-util",
+ "http-body-util",
  "hub-mask",
  "rand 0.10.4",
  "rusqlite",
@@ -1049,6 +1050,8 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tower",
+ "tower-http",
  "ulid",
  "workspace-hack",
 ]
