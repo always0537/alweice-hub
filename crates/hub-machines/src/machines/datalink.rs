@@ -87,7 +87,7 @@ pub struct DataLinks {
 }
 
 impl DataLinks {
-    pub fn new(machines: Machines, local_version: String) -> DataLinks {
+    pub(crate) fn new(machines: Machines, local_version: String) -> DataLinks {
         DataLinks {
             machines,
             local_version,

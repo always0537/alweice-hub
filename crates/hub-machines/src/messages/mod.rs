@@ -35,7 +35,7 @@ use crate::machines::{MachineId, MachineView, Machines, Route};
 use crate::relays::Relays;
 
 /// The mails another Hub handed in lately (PRD-57 I5).
-pub type Received = Once<Ulid, Delivered>;
+pub(crate) type Received = Once<Ulid, Delivered>;
 
 /// The longest text of a message, in bytes.
 pub(crate) const MAX_TEXT: usize = 64 * 1024;
@@ -135,7 +135,7 @@ async fn on_machine(machines: &Machines, machine: &MachineView, by: &str) -> Vec
 
 impl Messages {
     /// `request_wait`: [`requests::REQUEST_WAIT`], or what a test set.
-    pub fn new(
+    pub(crate) fn new(
         machine: String,
         log: Log,
         relays: Relays,
@@ -153,11 +153,11 @@ impl Messages {
         }
     }
 
-    pub fn set_inbox(&self, inbox: Arc<dyn SessionInbox>) {
+    pub(crate) fn set_inbox(&self, inbox: Arc<dyn SessionInbox>) {
         let _ = self.inbox.set(inbox);
     }
 
-    pub fn set_machines(&self, machines: Machines) {
+    pub(crate) fn set_machines(&self, machines: Machines) {
         let _ = self.machines.set(machines);
     }
 

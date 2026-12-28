@@ -47,13 +47,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::launches::Launches;
 
-pub mod add;
+pub(crate) mod add;
 pub(crate) mod api;
 pub(crate) mod cache;
 pub mod datalink;
 pub mod forward;
 pub(crate) mod paths;
-pub mod probes;
+pub(crate) mod probes;
 pub mod relay;
 mod remote;
 mod rules;
@@ -62,7 +62,7 @@ mod testing;
 mod update;
 
 use remote::RemoteKind;
-pub use remote::{Forward, HttpClient, Remote, SshRemote, http_client};
+pub(crate) use remote::{Forward, HttpClient, Remote, SshRemote, http_client};
 pub use update::UpdateRefused;
 pub(crate) use update::update_data;
 
@@ -576,7 +576,7 @@ pub struct Machines {
 }
 
 /// The settings [`Machines::new`] takes besides the rows.
-pub struct Setup {
+pub(crate) struct Setup {
     pub remote: Arc<dyn Remote>,
     pub ssh: Ssh,
     pub http: HttpClient,
@@ -592,7 +592,7 @@ pub struct Setup {
 }
 
 /// Every row of `machines`.
-pub async fn load(db: &Db) -> Result<Vec<MachineRow>, String> {
+pub(crate) async fn load(db: &Db) -> Result<Vec<MachineRow>, String> {
     db.call(|conn| {
         let mut stmt = conn.prepare(
             "SELECT id, name, target, host_key_alias, remote_hub_id, dedupe_key, os, created_at,
@@ -618,7 +618,7 @@ pub async fn load(db: &Db) -> Result<Vec<MachineRow>, String> {
 }
 
 impl Machines {
-    pub fn new(rows: Vec<MachineRow>, setup: Setup) -> Machines {
+    pub(crate) fn new(rows: Vec<MachineRow>, setup: Setup) -> Machines {
         let table = Table {
             entries: rows
                 .into_iter()

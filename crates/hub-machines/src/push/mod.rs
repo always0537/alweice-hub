@@ -216,7 +216,7 @@ pub struct Push {
 }
 
 impl Push {
-    pub fn new(db: Db, log: Log, clock: Arc<dyn Clock>) -> Push {
+    pub(crate) fn new(db: Db, log: Log, clock: Arc<dyn Clock>) -> Push {
         Push {
             db,
             log,

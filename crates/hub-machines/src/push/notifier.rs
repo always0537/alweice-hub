@@ -29,7 +29,7 @@ mod tests;
 
 /// A notice about a session of this Hub's on a remote machine, as its relay took it in.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteNotice {
+pub(crate) struct RemoteNotice {
     pub machine: MachineId,
     pub session: String,
     pub kind: NoticeKind,
@@ -55,7 +55,7 @@ pub(crate) fn remote_push(
 }
 
 /// What the notifier takes in besides the sessions' notices.
-pub struct Inputs {
+pub(crate) struct Inputs {
     /// The notices of this Hub's sessions on the remote machines.
     pub remote: UnboundedReceiver<RemoteNotice>,
     /// Whose names the remote notices give.
@@ -66,7 +66,7 @@ pub struct Inputs {
 
 /// Starts the notifier on the `notices` of the sessions `notes` knows. Its task holds `notes`
 /// weakly and ends when the core stops or they are gone.
-pub fn spawn(
+pub(crate) fn spawn(
     notes: &Arc<dyn SessionNotes>,
     push: Arc<Push>,
     notices: UnboundedReceiver<Notice>,

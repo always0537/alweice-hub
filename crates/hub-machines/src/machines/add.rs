@@ -228,7 +228,7 @@ fn install_error(e: SshError) -> Stop {
 
 /// The jobs under way, by id.
 #[derive(Default)]
-pub struct Jobs {
+pub(crate) struct Jobs {
     entries: Mutex<HashMap<String, Running>>,
 }
 
@@ -959,7 +959,7 @@ impl Job {
             remote_hub_id: hub_id,
             dedupe_key: key,
             os: os_name(kind).to_string(),
-            created_at: self.state.config.clock.now(),
+            created_at: self.state.clock.now(),
             trusted_build: None,
         };
         let stored = row.clone();

@@ -30,8 +30,6 @@ pub use hub_base::web::CSP;
 use hub_base::web::layers;
 use hub_base::{BaseHooks, PartEnv};
 use hub_machines::MachinesState;
-use hub_machines::relays::Relays;
-use hub_machines::update_api::{self, Updates};
 use rusqlite::Connection;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
@@ -49,18 +47,15 @@ use crate::error::ApiError;
 use crate::files::{self, FilesState};
 use crate::lock;
 use crate::log::Log;
-use crate::machines::datalink::DataLinks;
-use crate::machines::probes::Probes;
+use crate::machines::Machines;
 use crate::machines::relay::Relay;
-use crate::machines::{self, Machines};
-use crate::messages::{ListSessions, Messages, SendMessage};
+use crate::messages::{ListSessions, SendMessage};
 use crate::passkey::{self, Challenges};
 #[cfg(feature = "test-hooks")]
 pub use crate::plugins::service::PluginDrivers;
 use crate::plugins::{self, PluginsState};
-use crate::push::{self, Push};
 use crate::rules::path_rules;
-use crate::self_update::{SelfUpdate, Updater};
+use crate::self_update::Updater;
 use crate::sessions::Sessions;
 use crate::sign_ins::SignIns;
 use crate::transfers::TransferId;
@@ -384,15 +379,6 @@ impl TestHooks {
     pub(crate) fn quota_idle(&self) -> Duration {
         self.sessions().quota_idle()
     }
-
-    /// The version this core reports.
-    pub(crate) fn version(&self) -> &str {
-        #[cfg(feature = "test-hooks")]
-        if let Some(v) = &self.version {
-            return v;
-        }
-        env!("CARGO_PKG_VERSION")
-    }
 }
 
 pub struct AppState {
@@ -480,8 +466,9 @@ pub struct RunningServer {
     transfers: Weak<AppState>,
     /// The queue of transfers, whose engines stop with the server.
     queue: Transfers,
-    /// `Part::stop` of the sessions and of the plugins; the mutex only makes each `Sync`, as the
-    /// tests share the server.
+    /// `Part::stop` of the machines, of the sessions and of the plugins; the mutex only makes each
+    /// `Sync`, as the tests share the server.
+    stop_machines: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_sessions: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_plugins: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     task: JoinHandle<io::Result<()>>,
@@ -531,7 +518,7 @@ impl RunningServer {
     }
 
     pub fn relay(&self) -> Relay {
-        self.machines.relay.clone()
+        self.machines.relay()
     }
 
     /// `method` `path` to machine `id` with the file transfers' client
@@ -673,20 +660,17 @@ impl RunningServer {
             let _ = stop.send(());
         }
         self.machines.shutdown_links().await;
-        // The caller may drop the runtime next, which would cut a socket off before its close
-        // frame went out.
-        let mut sockets = self.machines.sockets.subscribe();
-        let sockets_closed = tokio::time::timeout(STOP_GRACE, async move {
-            // Err: every socket and the server are gone already.
-            let _ = sockets.wait_for(|open| *open == 0).await;
-        });
+        let stop_machines = self.stop_machines.into_inner();
+        let stop_machines = stop_machines.unwrap_or_else(|p| p.into_inner());
         let stop_sessions = self.stop_sessions.into_inner();
         let stop_sessions = stop_sessions.unwrap_or_else(|p| p.into_inner());
         let stop_plugins = self.stop_plugins.into_inner();
         let stop_plugins = stop_plugins.unwrap_or_else(|p| p.into_inner());
-        let (served, _, (), ()) = tokio::join!(
+        let (served, (), (), ()) = tokio::join!(
             tokio::time::timeout(STOP_GRACE, &mut self.task),
-            sockets_closed,
+            // The caller may drop the runtime next, which would cut an event socket off before
+            // its close frame went out.
+            stop_machines(),
             // Waited for, as the caller may drop the runtime next: their CLIs must be gone by
             // then.
             stop_sessions(),
@@ -739,17 +723,6 @@ pub async fn serve(
         auth: auth.clone(),
         hooks: config.hooks.base(),
     };
-    let machines_hooks = config.hooks.machines();
-    let (browsers_tx, browsers) = watch::channel(0);
-    let relays = Relays::new(browsers_tx.clone(), machines_hooks.relay_grace());
-    let messages = Arc::new(Messages::new(
-        config.computer_name.clone(),
-        log.clone(),
-        relays.clone(),
-        machines_hooks.mail_wait(),
-        machines_hooks.request_wait(),
-    ));
-    let push = Arc::new(Push::new(db.clone(), log.clone(), config.clock.clone()));
     let (notices_tx, notices) = tokio::sync::mpsc::unbounded_channel();
     let kinds = Kinds::new(hub_agent::adapters::ALL);
     let remote = Arc::new(MachineFiles::default());
@@ -762,86 +735,6 @@ pub async fn serve(
     )
     .await
     .map_err(io::Error::other)?;
-    let sessions_part = hub_sessions::assemble(
-        &env,
-        hub_sessions::Deps {
-            kinds: kinds.clone(),
-            agent_env: config.agent_env(),
-            files: files.state.clone(),
-            tools: vec![
-                Arc::new(ListSessions(messages.clone())),
-                Arc::new(SendMessage(messages.clone())),
-            ],
-            browsers,
-            // Needs you, done and failed go to the notifier, which pushes them (PRD-25).
-            notices: Some(notices_tx),
-        },
-        config.hooks.sessions(),
-    )
-    .await
-    .map_err(io::Error::other)?;
-    let sessions = sessions_part.state.sessions.clone();
-    messages.set_inbox(Arc::new(SessionMails(Arc::downgrade(&sessions))));
-    let machines = {
-        let rows = machines::load(&db).await.map_err(io::Error::other)?;
-        let ssh = machines_hooks.ssh(config.data_dir.clone(), config.askpass_exe.clone());
-        // Weak: the bus must not outlive the server for this.
-        let bus = Arc::downgrade(&bus);
-        let http = machines::http_client();
-        Arc::new(Machines::new(
-            rows,
-            machines::Setup {
-                remote: Arc::new(machines::SshRemote {
-                    ssh: ssh.clone(),
-                    http: http.clone(),
-                }),
-                ssh,
-                http,
-                db: db.clone(),
-                log: log.clone(),
-                publish: Arc::new(move |kind: &str, data: serde_json::Value| {
-                    if let Some(bus) = bus.upgrade() {
-                        bus.publish(kind, None, data);
-                    }
-                }),
-                start_wait: machines_hooks.remote_start_wait(),
-                data_links: true,
-                releases: Some(config.updater.clone()),
-            },
-        ))
-    };
-    remote.connect(machines.clone());
-    messages.set_machines((*machines).clone());
-    // The relays give the notifier the notices of this Hub's sessions on the remote machines
-    // (DESIGN-34 I3).
-    let (remote_tx, remote) = tokio::sync::mpsc::unbounded_channel();
-    let (notes, notices) = notices_for_push(&sessions, notices);
-    push::notifier::spawn(
-        &notes,
-        push.clone(),
-        notices,
-        push::notifier::Inputs {
-            remote,
-            machines: (*machines).clone(),
-            bus: Arc::downgrade(&bus),
-        },
-    );
-    // Before the machines connect: it follows their states from the bus.
-    let relay = Relay::start(
-        (*machines).clone(),
-        Arc::downgrade(&bus),
-        remote_tx,
-        messages.clone(),
-        browsers_tx.subscribe(),
-        config
-            .hooks
-            .events_capacity()
-            .unwrap_or(crate::sessions::BUS_CAPACITY),
-    );
-    let (sockets_tx, _) = watch::channel(0);
-    let probes = Probes::new(config.clock.clone());
-    let self_update = SelfUpdate::new(config.updater.clone());
-    let plan = update_api::read_plan(&config.data_dir, &log);
     let agent_parts = Arc::new(AgentParts::default());
     let agents = agents::assemble(
         &env,
@@ -854,35 +747,44 @@ pub async fn serve(
     )
     .await
     .map_err(io::Error::other)?;
-    let datalinks = DataLinks::new((*machines).clone(), config.hooks.version().to_string());
-    let machines_part = MachinesState {
-        config: env.config.clone(),
-        db: db.clone(),
-        log: log.clone(),
-        clock: env.clock.clone(),
-        auth: auth.clone(),
-        bus: bus.clone(),
-        closing: closing_rx.clone(),
-        stop_requested: stop_tx.clone(),
-        rules: path_rules().clone(),
-        hooks: machines_hooks,
-        base_hooks: env.hooks.clone(),
-        received: Arc::default(),
-        messages,
-        sockets: sockets_tx,
-        browsers: browsers_tx,
-        relays,
-        push,
-        machines: machines.clone(),
-        datalinks: datalinks.clone(),
-        relay: relay.clone(),
-        probes: Arc::new(probes),
-        add_jobs: Arc::default(),
-        self_update: Arc::new(self_update),
-        updates: Arc::new(Updates::new(plan.clone())),
-        plan,
-    };
-    let machines_routes = hub_machines::routes().with_state(machines_part.clone());
+    let (browsers_tx, browsers) = watch::channel(0);
+    let machines_part = hub_machines::assemble(
+        &env,
+        hub_machines::Deps {
+            rules: path_rules().clone(),
+            updater: config.updater.clone(),
+            browsers: browsers_tx,
+        },
+        config.hooks.machines(),
+    )
+    .await
+    .map_err(io::Error::other)?;
+    let machines = machines_part.state.machines.clone();
+    let messages = machines_part.state.messages.clone();
+    remote.connect(machines.clone());
+    let sessions_part = hub_sessions::assemble(
+        &env,
+        hub_sessions::Deps {
+            kinds: kinds.clone(),
+            agent_env: config.agent_env(),
+            files: files.state.clone(),
+            tools: vec![
+                Arc::new(ListSessions(messages.clone())),
+                Arc::new(SendMessage(messages)),
+            ],
+            browsers,
+            // Needs you, done and failed go to the notifier, which pushes them (PRD-25).
+            notices: Some(notices_tx),
+        },
+        config.hooks.sessions(),
+    )
+    .await
+    .map_err(io::Error::other)?;
+    let sessions = sessions_part.state.sessions.clone();
+    let inbox = SessionMails(Arc::downgrade(&sessions));
+    machines_part.state.set_inbox(Arc::new(inbox));
+    let (notes, notices) = notices_for_push(&sessions, notices);
+    machines_part.state.set_notes(&notes, notices);
     let plugins = plugins::assemble(
         &env,
         plugins::Deps {
@@ -901,7 +803,7 @@ pub async fn serve(
     // The engine reaches this machine through the state it is part of, so it is made with it.
     let state = Arc::new_cyclic(|weak: &Weak<AppState>| {
         let probe = Arc::new(MachineProbe {
-            datalinks: datalinks.clone(),
+            datalinks: machines_part.state.datalinks.clone(),
             machines: (*machines).clone(),
         });
         // Called while a transfer waits, so it only hands the change to the queue.
@@ -942,7 +844,7 @@ pub async fn serve(
             log,
             db,
             sessions: sessions.clone(),
-            machines_part,
+            machines_part: machines_part.state.clone(),
             web,
             config,
             auth,
@@ -961,7 +863,7 @@ pub async fn serve(
     let parts = files
         .router
         .merge(agents.router)
-        .merge(machines_routes)
+        .merge(machines_part.router)
         .merge(sessions_part.router)
         .merge(plugins.router);
     let app = router(state.clone(), parts);
@@ -999,9 +901,10 @@ pub async fn serve(
         files: files.state,
         sessions,
         agent_mcp: sessions_part.state.agent_mcp,
-        machines: state.machines_part.clone(),
+        machines: machines_part.state,
         #[cfg(feature = "test-hooks")]
         transfers,
+        stop_machines: Mutex::new(machines_part.stop),
         stop_sessions: Mutex::new(sessions_part.stop),
         stop_plugins: Mutex::new(plugins.stop),
         task,

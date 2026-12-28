@@ -13,9 +13,9 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 
 /// Plain HTTP/1.1 to the local ends of the forwards. One for the whole core (ADR-33-6).
-pub type HttpClient = Client<HttpConnector, Body>;
+pub(crate) type HttpClient = Client<HttpConnector, Body>;
 
-pub fn http_client() -> HttpClient {
+pub(crate) fn http_client() -> HttpClient {
     Client::builder(TokioExecutor::new()).build_http()
 }
 
@@ -229,7 +229,7 @@ impl RemoteKind {
 
 /// An open forward.
 #[async_trait::async_trait]
-pub trait Forward: Send {
+pub(crate) trait Forward: Send {
     fn local_port(&self) -> u16;
     /// Waits until the forward ends by itself, and says why.
     async fn closed(&mut self) -> SshError;
@@ -241,7 +241,7 @@ pub trait Forward: Send {
 pub(crate) type Answer = (u16, Bytes);
 
 #[async_trait::async_trait]
-pub trait Remote: Send + Sync {
+pub(crate) trait Remote: Send + Sync {
     async fn exec(&self, p: &Pinned, cmd: &RemoteCmd) -> Result<Output, SshError>;
     async fn forward(
         &self,
@@ -289,7 +289,7 @@ impl Forward for Tunnel {
 }
 
 /// The real machines.
-pub struct SshRemote {
+pub(crate) struct SshRemote {
     pub ssh: Ssh,
     pub http: HttpClient,
 }

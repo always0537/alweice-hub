@@ -48,13 +48,13 @@ impl Probed {
     }
 }
 
-pub struct Probes {
+pub(crate) struct Probes {
     clock: Arc<dyn Clock>,
     entries: Mutex<HashMap<String, Probed>>,
 }
 
 impl Probes {
-    pub fn new(clock: Arc<dyn Clock>) -> Probes {
+    pub(crate) fn new(clock: Arc<dyn Clock>) -> Probes {
         Probes {
             clock,
             entries: Mutex::new(HashMap::new()),

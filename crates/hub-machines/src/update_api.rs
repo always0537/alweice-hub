@@ -90,7 +90,7 @@ struct Waiting {
 
 /// The update batch and what goes with it, kept in memory.
 #[derive(Default)]
-pub struct Updates {
+pub(crate) struct Updates {
     state: Mutex<Kept>,
     /// Held through a whole `POST /api/update`: two of them must not both pass the checks.
     gate: tokio::sync::Mutex<()>,
@@ -98,7 +98,7 @@ pub struct Updates {
 
 impl Updates {
     /// With the batch the core before this one left in `plan`.
-    pub fn new(plan: Option<Plan>) -> Updates {
+    pub(crate) fn new(plan: Option<Plan>) -> Updates {
         let updates = Updates::default();
         if let Some(plan) = plan {
             let mut kept = updates.state();
@@ -134,7 +134,7 @@ impl Updates {
 
 /// `update-plan.json`: the machines of batch `batch` still to update once this machine is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Plan {
+pub(crate) struct Plan {
     pub batch: String,
     pub machines: Vec<MachineId>,
 }
@@ -507,7 +507,7 @@ const SETTLE_POLL: Duration = Duration::from_millis(200);
 
 /// The plan file a core before this one left, read when this core starts. One that cannot be
 /// read is deleted (ADR-35-3: a plan that does not fit is dropped).
-pub fn read_plan(data_dir: &Path, log: &Log) -> Option<Plan> {
+pub(crate) fn read_plan(data_dir: &Path, log: &Log) -> Option<Plan> {
     let file = plan_path(data_dir);
     let text = match std::fs::read(&file) {
         Ok(text) => text,

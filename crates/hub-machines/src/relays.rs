@@ -49,12 +49,12 @@ struct Inner {
 
 /// The relays of this core.
 #[derive(Clone)]
-pub struct Relays(Arc<Inner>);
+pub(crate) struct Relays(Arc<Inner>);
 
 impl Relays {
     /// `browsers` is the count the quota service follows; `grace` how long the browser of the
     /// last relay is kept after it ends.
-    pub fn new(browsers: watch::Sender<usize>, grace: Duration) -> Relays {
+    pub(crate) fn new(browsers: watch::Sender<usize>, grace: Duration) -> Relays {
         Relays(Arc::new(Inner {
             state: Mutex::new(State {
                 open: HashMap::new(),
@@ -74,7 +74,7 @@ impl Relays {
 
     /// How many relays are open, as it changes.
     #[cfg(any(test, feature = "test-hooks"))]
-    pub fn count(&self) -> watch::Receiver<usize> {
+    pub(crate) fn count(&self) -> watch::Receiver<usize> {
         self.0.count.subscribe()
     }
 

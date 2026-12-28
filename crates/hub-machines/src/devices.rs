@@ -68,7 +68,7 @@ impl MachinesState {
     /// One device as the API shows it. `this` is the `id_hash` of the request's own sign-in;
     /// `notifying`, the sign-ins with a push subscription (PRD-25 I4).
     fn device_json(&self, device: &Device, this: &str, notifying: &HashSet<String>) -> Value {
-        let now = self.config.clock.now();
+        let now = self.clock.now();
         let locked = self
             .auth
             .locks
@@ -109,7 +109,7 @@ async fn list(State(state): State<MachinesState>, auth: Option<Extension<Auth>>)
         Ok(id_hash) => id_hash,
         Err(resp) => return resp,
     };
-    let now = state.config.clock.now();
+    let now = state.clock.now();
     let (mut devices, expired) = match state.db.call(move |c| live_devices(c, now)).await {
         Ok(found) => found,
         Err(e) => return state.internal("list devices", e).into_response(),
@@ -157,7 +157,7 @@ async fn rename(
         Ok(name) => name,
         Err(e) => return e.into_response(),
     };
-    let now = state.config.clock.now();
+    let now = state.clock.now();
     let renamed = state
         .db
         .call(move |c| {
@@ -204,7 +204,7 @@ async fn remove(
         Ok(id_hash) => id_hash,
         Err(resp) => return resp,
     };
-    let now = state.config.clock.now();
+    let now = state.clock.now();
     let removed = state
         .db
         .call(move |c| {

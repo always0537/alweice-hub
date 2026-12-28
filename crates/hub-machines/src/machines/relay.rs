@@ -291,7 +291,7 @@ impl Relay {
     /// `notices`, what the remotes ask for to `messages`, and each remote is told whether
     /// `browsers` (this core's) is above 0.
     /// `capacity`: how far a subscriber may fall behind, as on the bus.
-    pub fn start(
+    pub(crate) fn start(
         machines: Machines,
         bus: Weak<Bus>,
         notices: UnboundedSender<RemoteNotice>,

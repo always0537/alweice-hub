@@ -12,7 +12,7 @@ use tokio::time::Instant;
 
 const KEPT: Duration = Duration::from_secs(10 * 60);
 
-pub struct Once<K, V>(Mutex<HashMap<K, Seen<V>>>);
+pub(crate) struct Once<K, V>(Mutex<HashMap<K, Seen<V>>>);
 
 struct Seen<V> {
     at: Instant,

@@ -365,7 +365,7 @@ async fn stream(
             }
             // Only a browser's socket watches the locks.
             _ = lock_changes.changed(), if sign_in.is_some() => None,
-            () = lock_due(&*state.config.clock, due), if sign_in.is_some() && watch_due => None,
+            () = lock_due(&*state.clock, due), if sign_in.is_some() && watch_due => None,
             _ = ping.tick() => {
                 watch_due = true;
                 // A database that could not be read: the next ping checks again.
@@ -454,7 +454,7 @@ async fn check_sign_in(
             return Err(());
         }
     }
-    let now = state.config.clock.now();
+    let now = state.clock.now();
     if state.auth.locks.is_locked(id_hash, now, lock_after) {
         state.log.info(LOCKED_LOG);
         return Ok(Some(LOCKED));
