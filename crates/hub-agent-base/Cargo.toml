@@ -1,0 +1,34 @@
+[package]
+name = "hub-agent-base"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# session::script, a session driver that answers from a script file: for tests only, so no
+# normal dependency may turn it on.
+fake = []
+# adapters::testing, adapters::plugins::testing and adapters::sign_in::testing: what the tests of
+# the adapter crates share, so no normal dependency may turn it on.
+testing = ["dep:tempfile", "hub-platform/fake", "tokio/test-util"]
+
+[dependencies]
+async-trait = "0.1.92"
+hub-mask.workspace = true
+hub-platform = { workspace = true, features = ["process"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["rt", "process", "io-util", "sync", "time", "macros"] }
+toml = "1.2.3"
+# Where things are in a project's config.toml, to change a setting and leave the rest as it is
+# written (PRD-64).
+toml_edit = { version = "0.25.22", default-features = false, features = ["parse"] }
+ulid = "1.2.1"
+
+[dev-dependencies]
+tempfile.workspace = true
+hub-platform = { workspace = true, features = ["fake"] }
+# The paused clock of the script driver tests.
+tokio = { workspace = true, features = ["test-util"] }

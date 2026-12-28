@@ -4,10 +4,10 @@
 use std::path::Path;
 use std::time::Duration;
 
+use hub_agent_base::{AgentEnv, AgentKind};
 use serde::Serialize;
 
 use crate::adapters;
-use crate::{AgentEnv, AgentKind};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

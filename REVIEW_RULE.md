@@ -4,7 +4,7 @@
 
 ## Claude Code SDK 對照
 
-diff 動到 `crates/hub-agent/src/adapters/claude/` 時，取最新版官方 Claude Agent SDK 的原始碼（`uv run --no-project --refresh-package claude-agent-sdk --with claude-agent-sdk python -I -c "import claude_agent_sdk, os; print(os.path.dirname(claude_agent_sdk.__file__))"` 印出的資料夾）對照。這一節的嚴重度上限是 BUG。
+diff 動到 `crates/hub-agent-claude/src/` 時，取最新版官方 Claude Agent SDK 的原始碼（`uv run --no-project --refresh-package claude-agent-sdk --with claude-agent-sdk python -I -c "import claude_agent_sdk, os; print(os.path.dirname(claude_agent_sdk.__file__))"` 印出的資料夾）對照。這一節的嚴重度上限是 BUG。
 
 | 類別 | 什麼情況算 | 嚴重度 |
 | :--- | :--- | :--- |

@@ -68,7 +68,7 @@ fn agy() -> CliScript {
 /// A Codex that says the sign-in worked once the file `done` exists.
 fn codex(done: &Path) -> CliScript {
     let reply = |result: &str| format!(r#"{{"id":{{{{id}}}},"result":{}}}"#, result.trim());
-    let init = include_str!("../../hub-agent/tests/fixtures/codex/initialize.json");
+    let init = include_str!("../../hub-agent-codex/tests/fixtures/codex/initialize.json");
     let login = json!({"type": "chatgptDeviceCode", "loginId": "id-1",
                        "verificationUrl": CODEX_URL, "userCode": CODEX_CODE});
     let completed = json!({"method": "account/login/completed",

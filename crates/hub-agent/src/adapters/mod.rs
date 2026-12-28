@@ -1,24 +1,16 @@
 //! One adapter per kind of agent. The only place that knows kinds by name.
 
-use crate::AgentKind;
+use hub_agent_base::AgentKind;
 
-mod agy;
-mod claude;
-mod codex;
-mod jsonrpc;
-mod plugins;
-pub(crate) mod project_files;
-mod relative;
-mod rfc3339;
-mod sign_in;
-
-#[cfg(test)]
-mod testing;
 #[cfg(test)]
 mod tests;
 
-/// Every kind, in the order they are offered. A new kind is one line here.
-pub static ALL: &[&dyn AgentKind] = &[&claude::Claude, &agy::Agy, &codex::Codex];
+/// Every kind, in the order they are offered. A new kind is a crate and one line here.
+pub static ALL: &[&dyn AgentKind] = &[
+    &hub_agent_claude::Claude,
+    &hub_agent_agy::Agy,
+    &hub_agent_codex::Codex,
+];
 
 /// The kind with this id.
 pub fn find(kind: &str) -> Option<&'static dyn AgentKind> {

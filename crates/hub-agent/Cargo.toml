@@ -8,27 +8,21 @@ publish = false
 [features]
 # session::script, a session driver that answers from a script file: for tests only, so no
 # normal dependency may turn it on.
-fake = []
+fake = ["hub-agent-base/fake"]
 
 [dependencies]
-async-trait = "0.1.92"
-hub-http.workspace = true
+hub-agent-agy.workspace = true
+hub-agent-base.workspace = true
+hub-agent-claude.workspace = true
+hub-agent-codex.workspace = true
 hub-platform = { workspace = true, features = ["process"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde.workspace = true
-serde_json.workspace = true
-tokio = { workspace = true, features = ["rt", "process", "io-util", "sync", "time", "macros"] }
-toml = "1.2.3"
-# Where things are in a project's config.toml, to change a setting and leave the rest as it is
-# written (PRD-64).
-toml_edit = { version = "0.25.22", default-features = false, features = ["parse"] }
 ulid = "1.2.1"
-uuid = { version = "1.29.3", features = ["v4"] }
 
 [dev-dependencies]
-tempfile.workspace = true
-# Allows `http://`: the quota tests talk to a local HTTP server.
-hub-http = { workspace = true, features = ["test-hooks"] }
+hub-agent-base = { workspace = true, features = ["testing"] }
 hub-platform = { workspace = true, features = ["fake"] }
-# The paused clock of the script driver tests.
-tokio = { workspace = true, features = ["test-util"] }
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "process", "io-util", "sync", "time", "macros"] }

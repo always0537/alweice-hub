@@ -1,0 +1,22 @@
+[package]
+name = "hub-agent-codex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+async-trait = "0.1.92"
+hub-agent-base.workspace = true
+hub-platform = { workspace = true, features = ["process"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "process", "io-util", "sync", "time", "macros"] }
+toml = "1.2.3"
+
+[dev-dependencies]
+hub-agent-base = { workspace = true, features = ["testing"] }
+hub-platform = { workspace = true, features = ["fake"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+uuid = { version = "1.29.3", features = ["v4"] }
