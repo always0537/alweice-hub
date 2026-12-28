@@ -15,16 +15,33 @@ use std::time::Duration;
 use serde::Serialize;
 use tokio::sync::{Notify, Semaphore};
 
-use crate::log::Log;
-use crate::server::Db;
+use hub_base::Db;
+use hub_base::log::Log;
+use hub_base::paths::PathRule;
+use hub_base::store::Migration;
 
-pub(crate) mod db;
-pub(crate) mod probe;
+mod db;
+pub mod probe;
+#[cfg(test)]
+mod store;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 use probe::{Probe, dot_git_above, read_head};
 
+/// See `migrations/README.md`.
+pub const MIGRATIONS: &[Migration] = &[Migration {
+    number: 7,
+    sql: include_str!("../migrations/0007_folders.sql"),
+}];
+
+/// The rules of this part's paths: it serves none.
+pub fn rules() -> Vec<PathRule> {
+    Vec::new()
+}
+
 /// How often the folders are looked at.
-pub(crate) const POLL_EVERY: Duration = Duration::from_secs(2);
+pub const POLL_EVERY: Duration = Duration::from_secs(2);
 
 /// After git could not be read, how many rounds pass before it is asked again.
 const UNREADABLE_ROUNDS: u32 = 15;
@@ -108,7 +125,7 @@ pub struct Project {
 
 /// A project that has sessions in the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Listed {
+pub struct Listed {
     /// As in [`Project`], like `name` and `root`.
     pub key: String,
     pub name: String,
@@ -377,14 +394,14 @@ impl Folders {
 
     /// The projects the sessions in the list belong to, by name. Runs no git: a folder nobody has
     /// looked at yet is left out until it is.
-    pub(crate) fn projects(&self) -> Vec<Listed> {
+    pub fn projects(&self) -> Vec<Listed> {
         self.lock().listed.clone()
     }
 
     /// Has `f` called at every change of [`Folders::projects`] from now on. It is called with the
     /// folders locked, so that whoever sees the change can rely on its having been called: it must
     /// not block, nor ask the folders anything. Only the first one set counts.
-    pub(crate) fn on_projects(&self, f: impl Fn() + Send + Sync + 'static) {
+    pub fn on_projects(&self, f: impl Fn() + Send + Sync + 'static) {
         let _ = self.on_projects.set(Box::new(f));
     }
 
@@ -400,7 +417,7 @@ impl Folders {
     }
 
     /// Where database failures are written.
-    pub(crate) fn set_log(&self, log: Log) {
+    pub fn set_log(&self, log: Log) {
         *self.log.lock().unwrap_or_else(|p| p.into_inner()) = Some(log);
     }
 
@@ -411,7 +428,7 @@ impl Folders {
     }
 
     /// How often the folders are looked at ([`POLL_EVERY`] unless set); before [`Folders::spawn`].
-    pub(crate) fn set_poll(&self, every: Duration) {
+    pub fn set_poll(&self, every: Duration) {
         *self.poll.lock().unwrap_or_else(|p| p.into_inner()) = every;
     }
 
@@ -421,7 +438,7 @@ impl Folders {
 
     /// Reads the last known of every folder from the `folders` table; folders followed from
     /// then on start from it. A failure is logged, and they start unknown.
-    pub(crate) async fn load(&self) {
+    pub async fn load(&self) {
         match self.db.call(|conn| db::load_all(conn)).await {
             Ok(rows) => {
                 let mut state = self.lock();
@@ -443,7 +460,7 @@ impl Folders {
     /// Drops what the `folders` table holds of folders no session is followed in: rows left
     /// when the core stopped before a row of the last session's folder went, or that delete
     /// failed. Call it once every session in the list is followed. A failure is logged.
-    pub(crate) async fn forget_unused(&self) {
+    pub async fn forget_unused(&self) {
         let unused: Vec<String> = {
             let mut state = self.lock();
             let State {

@@ -1,0 +1,29 @@
+[package]
+name = "hub-folders"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# This crate has no test hooks of its own; every part has the feature, so they are built alike.
+test-hooks = ["hub-base/test-hooks"]
+# The testing module: for tests only, so no normal dependency may turn it on.
+testing = ["test-hooks", "hub-base/testing"]
+
+[dependencies]
+hub-base.workspace = true
+hub-platform = { workspace = true, features = ["process"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde.workspace = true
+tokio = { workspace = true, features = ["process"] }
+workspace-hack.workspace = true
+
+[dev-dependencies]
+hub-base = { workspace = true, features = ["testing"] }
+hub-platform = { workspace = true, features = ["fake"] }
+tempfile.workspace = true
+
+# No code uses workspace-hack, and the lint cannot leave out one dependency.
+[lints.cargo]
+unused_dependencies = "allow"

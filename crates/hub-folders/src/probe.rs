@@ -10,19 +10,19 @@ use hub_platform::Finished;
 use super::{FolderKind, RepoView};
 
 /// How long one git run may take.
-pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(5);
+pub const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Bytes kept of what one git run prints to stdout and to stderr each.
 const KEEP_BYTES: usize = 64 * 1024;
 
 /// The reason given when there is no git to run.
-pub(crate) const GIT_NOT_FOUND: &str = "git not found";
+pub const GIT_NOT_FOUND: &str = "git not found";
 
 /// The reason given when a git run takes longer than [`GIT_TIMEOUT`].
-pub(crate) const GIT_TIMED_OUT: &str = "git did not answer within 5 seconds";
+pub const GIT_TIMED_OUT: &str = "git did not answer within 5 seconds";
 
 /// The variables that would point git somewhere other than the folder asked about.
-const CLEARED_VARS: [&str; 4] = [
+pub(crate) const CLEARED_VARS: [&str; 4] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_COMMON_DIR",
@@ -64,7 +64,7 @@ pub(crate) struct RepoProbe {
 
 /// The git to run: `found` unless it is a `.cmd` or `.bat` (case does not matter), which would
 /// run through `cmd.exe` and have it read `%` and `&` in the folder's name.
-pub(crate) fn usable_git(found: Option<PathBuf>) -> Option<PathBuf> {
+pub fn usable_git(found: Option<PathBuf>) -> Option<PathBuf> {
     let path = found?;
     let batch = path
         .extension()
@@ -75,7 +75,7 @@ pub(crate) fn usable_git(found: Option<PathBuf>) -> Option<PathBuf> {
 
 /// Removes the variables that would redirect git, and has its messages in English
 /// (`LC_ALL=C`): what it says is read.
-pub(crate) fn plain_env(cmd: &mut tokio::process::Command) {
+pub fn plain_env(cmd: &mut tokio::process::Command) {
     for var in CLEARED_VARS {
         cmd.env_remove(var);
     }
@@ -83,7 +83,7 @@ pub(crate) fn plain_env(cmd: &mut tokio::process::Command) {
 }
 
 /// `git -C <cwd> <args>` in a [`plain_env`].
-pub(crate) fn git_command(git: &Path, cwd: &Path, args: &[&str]) -> tokio::process::Command {
+pub fn git_command(git: &Path, cwd: &Path, args: &[&str]) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(git);
     cmd.arg("-C").arg(cwd).args(args);
     plain_env(&mut cmd);
@@ -282,4 +282,4 @@ pub(crate) async fn probe(git: Option<&Path>, cwd: &Path) -> Probe {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

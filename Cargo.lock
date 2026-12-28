@@ -1110,6 +1110,7 @@ dependencies = [
  "hub-agent",
  "hub-base",
  "hub-client",
+ "hub-folders",
  "hub-http",
  "hub-platform",
  "hub-ssh",
@@ -1134,6 +1135,19 @@ dependencies = [
  "unicode-segmentation",
  "workspace-hack",
  "zip",
+]
+
+[[package]]
+name = "hub-folders"
+version = "0.18.0"
+dependencies = [
+ "hub-base",
+ "hub-platform",
+ "rusqlite",
+ "serde",
+ "tempfile",
+ "tokio",
+ "workspace-hack",
 ]
 
 [[package]]

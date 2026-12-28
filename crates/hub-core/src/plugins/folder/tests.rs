@@ -1,33 +1,11 @@
 use super::*;
+pub(crate) use hub_folders::testing::link;
 
 /// Writes `text` at `rel` under `root`, making the folders above it.
 pub(crate) fn write(root: &Path, rel: &str, text: impl AsRef<[u8]>) {
     let path = root.join(rel);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
-}
-
-/// A link at `at` to `target`. Where this Windows user may not make one, a folder gets a
-/// junction, which needs no right; for a file it is `false`, and says so.
-pub(crate) fn link(target: &Path, at: &Path) -> bool {
-    fs::create_dir_all(at.parent().unwrap()).unwrap();
-    match hub_platform::make_link(&target.to_string_lossy(), at) {
-        Ok(()) => true,
-        Err(e) if e.kind() == ErrorKind::Unsupported && target.is_dir() => {
-            let made = std::process::Command::new("cmd")
-                .args(["/d", "/c", "mklink", "/J"])
-                .args([at, target].map(|path| path.to_string_lossy().replace('/', "\\")))
-                .output()
-                .unwrap();
-            assert!(made.status.success(), "{made:?}");
-            true
-        }
-        Err(e) if e.kind() == ErrorKind::Unsupported => {
-            eprintln!("skipped: cannot make links here: {e}");
-            false
-        }
-        Err(e) => panic!("{e}"),
-    }
 }
 
 #[test]

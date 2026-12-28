@@ -9,7 +9,6 @@ mod devices;
 pub mod dirs;
 pub mod events;
 mod files;
-mod folders;
 pub mod guard;
 pub mod hub;
 mod launches;
@@ -40,3 +39,4 @@ mod webauthn;
 
 pub use hub_base::{API_VERSION, clock, config, error, log};
 pub(crate) use hub_base::{body, ids};
+pub(crate) use hub_folders as folders;

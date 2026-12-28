@@ -1360,7 +1360,7 @@ pub(super) fn ended_items(items: Vec<Item>, unavailable: bool, session: SessionV
 /// in it.
 #[tokio::test(flavor = "multi_thread")]
 async fn folder_goes_out_as_session_patch() {
-    use crate::folders::probe::tests::{git, repo};
+    use crate::folders::testing::{git, repo};
     use crate::sessions::live::tests::{live, subscribe};
 
     let fx = Fixture::new();

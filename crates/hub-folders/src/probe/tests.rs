@@ -4,33 +4,10 @@ use std::time::{Duration, Instant};
 use hub_platform::testing::{CliScript, write_failing_cli, write_recording_cli};
 
 use super::*;
+use crate::testing::{git, init, repo, sh, worktree};
 
-/// The machine's git (CI has one).
-pub(crate) fn git() -> PathBuf {
-    hub_platform::find_executable("git", std::env::var_os("PATH").as_deref())
-        .unwrap_or_else(|| panic!("git is not on PATH"))
-}
-
-/// Runs git with `args` (no repo settings of the machine's needed) and returns its first line
-/// of output; fails the test when git fails.
-pub(crate) fn sh(args: &[&str]) -> String {
-    let mut cmd = std::process::Command::new(git());
-    cmd.args(args);
-    for var in CLEARED_VARS {
-        cmd.env_remove(var);
-    }
-    let out = cmd.output().unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string()
+fn s(path: &Path) -> &str {
+    path.to_str().unwrap()
 }
 
 /// `probe` with the machine's git, asked again when it took too long: on a busy machine it can
@@ -44,55 +21,6 @@ async fn probe_git(cwd: &Path) -> Probe {
         }
     }
     probe(Some(&git), cwd).await
-}
-
-fn s(path: &Path) -> &str {
-    path.to_str().unwrap()
-}
-
-/// `git init -b main <dir>`.
-pub(crate) fn init(dir: &Path) {
-    sh(&["init", "-q", "-b", "main", s(dir)]);
-}
-
-/// An empty commit in `dir`.
-pub(crate) fn commit(dir: &Path) {
-    sh(&[
-        "-C",
-        s(dir),
-        "-c",
-        "user.name=test",
-        "-c",
-        "user.email=test@example.invalid",
-        "-c",
-        "commit.gpgsign=false",
-        "commit",
-        "-q",
-        "--no-verify",
-        "--allow-empty",
-        "-m",
-        "init",
-    ]);
-}
-
-/// A repo with one commit at `dir`.
-pub(crate) fn repo(dir: &Path) {
-    init(dir);
-    commit(dir);
-}
-
-/// `git -C <main> worktree add <path> -b <branch>`.
-pub(crate) fn worktree(main: &Path, path: &Path, branch: &str) {
-    sh(&[
-        "-C",
-        s(main),
-        "worktree",
-        "add",
-        "-q",
-        s(path),
-        "-b",
-        branch,
-    ]);
 }
 
 async fn repo_probe(cwd: &Path) -> RepoProbe {

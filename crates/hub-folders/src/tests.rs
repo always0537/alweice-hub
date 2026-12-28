@@ -5,10 +5,9 @@ use std::time::{Duration, Instant};
 
 use hub_platform::testing::write_failing_cli;
 
-use super::probe::tests::{git, repo, sh, worktree};
 use super::*;
-use crate::plugins::folder::tests::link;
 use crate::store;
+use crate::testing::{git, link, repo, sh, worktree};
 
 const EVERY: Duration = Duration::from_millis(50);
 
