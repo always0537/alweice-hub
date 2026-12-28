@@ -142,9 +142,19 @@ fn the_projects_are_those_with_conversations() {
     c.db()
         .execute(set, ("codex", key(&repo), "jira", false))
         .unwrap();
+    // The folder of a session just started is looked at in the background, which may still run git
+    // after the list is right.
+    let (mut seen, mut since) = (git.runs().len(), Instant::now());
+    wait_until("git to settle", || {
+        let now = git.runs().len();
+        if now != seen {
+            (seen, since) = (now, Instant::now());
+        }
+        since.elapsed() >= Duration::from_secs(1)
+    });
     let runs = git.runs().len();
     let shown = projects(&c, &cookie);
-    assert_eq!(git.runs().len(), runs);
+    assert_eq!(git.runs().len(), runs, "{:#?}", git.runs());
     assert_eq!(
         shown[0],
         json!({ "key": key(&plain), "name": "alpha", "root": plain, "set": {}, "problems": {} })
