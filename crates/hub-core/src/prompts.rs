@@ -452,7 +452,7 @@ async fn save_in_turn(state: &AppState, id: &str, change: Change) -> Result<Resp
         return Err(gone.into_response());
     };
     let ctx = Ctx {
-        protected: protected(state)
+        protected: protected(&state.files)
             .await
             .map_err(IntoResponse::into_response)?,
         data_dir: state.config.data_dir.clone(),
@@ -470,6 +470,7 @@ async fn save_in_turn(state: &AppState, id: &str, change: Change) -> Result<Resp
     })
     .await?;
     let turn = state
+        .files
         .files
         .edits
         .turn(hub_platform::dir_key(&target.path))

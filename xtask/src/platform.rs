@@ -12,6 +12,8 @@ use crate::repo_root;
 const SCANNED_CRATES: &[&str] = &[
     "crates/hub-core",
     "crates/hub-base",
+    "crates/hub-files",
+    "crates/hub-folders",
     "crates/hub-agent",
     "crates/hub-agent-base",
     "crates/hub-agent-claude",

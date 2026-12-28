@@ -8,6 +8,8 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 pub const DB_FILE: &str = "hub.db";
 
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// One upgrade of the database. The numbers run over the whole program, not per crate: upgrade
 /// `n` brings the database from version `n - 1` to `n`.
 #[derive(Debug, Clone, Copy)]
@@ -16,6 +18,7 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
+/// Those no part has taken: the numbers have gaps.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         number: 1,
@@ -40,10 +43,6 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         number: 6,
         sql: include_str!("../migrations/0006_session_marks.sql"),
-    },
-    Migration {
-        number: 7,
-        sql: include_str!("../migrations/0007_folders.sql"),
     },
     Migration {
         number: 8,
@@ -78,24 +77,8 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0015_recent_folders.sql"),
     },
     Migration {
-        number: 16,
-        sql: include_str!("../migrations/0016_trash_roots.sql"),
-    },
-    Migration {
-        number: 17,
-        sql: include_str!("../migrations/0017_trash_items.sql"),
-    },
-    Migration {
-        number: 18,
-        sql: include_str!("../migrations/0018_transfer_placed.sql"),
-    },
-    Migration {
         number: 19,
         sql: include_str!("../migrations/0019_transfers.sql"),
-    },
-    Migration {
-        number: 20,
-        sql: include_str!("../migrations/0020_file_roots.sql"),
     },
     Migration {
         number: 21,
@@ -213,7 +196,7 @@ fn check_numbers(sorted: &[Migration]) -> Result<(), StoreError> {
 
 fn open_sorted(data_dir: &Path, migrations: &[Migration]) -> Result<Connection, StoreError> {
     let mut conn = Connection::open(data_dir.join(DB_FILE))?;
-    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
     migrate(&mut conn, migrations)?;
     ensure_hub_id(&conn)?;
@@ -293,10 +276,12 @@ fn migrate(conn: &mut Connection, migrations: &[Migration]) -> Result<(), StoreE
 }
 
 /// Another connection in the middle of a write, which it commits a second from now: well under
-/// the 5 s busy timeout. Join it before the folder is deleted.
+/// the 5 s busy timeout. The database must be there already: this runs no upgrades. Join it before
+/// the folder is deleted.
 #[cfg(feature = "testing")]
 pub fn write_elsewhere(data_dir: &Path) -> std::thread::JoinHandle<()> {
-    let other = open_all(data_dir, MIGRATIONS).unwrap();
+    let other = Connection::open(data_dir.join(DB_FILE)).unwrap();
+    other.busy_timeout(BUSY_TIMEOUT).unwrap();
     other
         .execute_batch("BEGIN IMMEDIATE; UPDATE hub_meta SET hub_id = hub_id;")
         .unwrap();

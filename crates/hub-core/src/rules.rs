@@ -7,10 +7,6 @@ use hub_base::paths::{Forward, Limit, PathMatch, PathRule, PathRules, Upload};
 
 use crate::agent_mcp::MCP_PATH;
 use crate::attachments::api::{POLICY as PICTURE_POLICY, UPLOAD_PATH as PICTURE_UPLOAD_PATH};
-use crate::files::edit::EDIT_PATH;
-use crate::files::transfer::{FILE_PATH, PART_PATH};
-use crate::files::upload::UPLOAD_PATH;
-use crate::files::view::TEXT_PATH;
 use crate::messages::requests::REQUESTS_PATH;
 use crate::server::MESSAGE_BODY_LIMIT;
 use crate::sessions_api::SESSIONS_PATH;
@@ -26,9 +22,12 @@ pub(crate) fn path_rules() -> &'static PathRules {
 }
 
 fn all() -> Vec<PathRule> {
-    let mut rules = Vec::new();
+    let mut rules = hub_files::rules();
     rules.extend(limits());
-    rules.extend(uploads());
+    rules.push(PathRule {
+        upload: Upload::LocalAndForwarded,
+        ..PathRule::new(Exact(PICTURE_UPLOAD_PATH))
+    });
     rules.extend(refused());
     rules.extend(browser_only());
     rules.extend(policies());
@@ -52,31 +51,11 @@ fn limits() -> [PathRule; 4] {
     ]
 }
 
-fn uploads() -> [PathRule; 6] {
-    let upload = |path, upload| PathRule {
-        upload,
-        ..PathRule::new(Exact(path))
-    };
-    [
-        upload(UPLOAD_PATH, Upload::LocalAndForwarded),
-        upload(EDIT_PATH, Upload::LocalAndForwarded),
-        upload(PICTURE_UPLOAD_PATH, Upload::LocalAndForwarded),
-        // The token the text is for is this core's only.
-        upload(TEXT_PATH, Upload::Local),
-        // Sent straight to the machine over its data link, never forwarded.
-        upload(PART_PATH, Upload::Local),
-        upload(FILE_PATH, Upload::Local),
-    ]
-}
-
-/// The paths of this core alone. This core relays the `events`; only it updates a remote, with
-/// the remote token (`hub/update`, PRD-35); the browser's sign-in, lock, devices and pushes are
-/// this core's; a file tab's link (`files/link`) is encrypted with this core's key, whatever
-/// machine it names; an html preview's token is this core's, checked by this core when the preview
-/// reads, and the text handed in for it is kept with it; the queue of `transfers` is only this
-/// core's (PRD-39 I11); `launches` says which sessions are this core's; only a Hub says which
-/// session a mail is from, never a page; `hub-requests` holds what an agent there asked this Hub,
-/// and the answer.
+/// The paths of this core alone. This core relays the `events`; only it updates a remote, with the
+/// remote token (`hub/update`, PRD-35); the browser's sign-in, lock, devices and pushes are this
+/// core's; the queue of `transfers` is only this core's (PRD-39 I11); `launches` says which
+/// sessions are this core's; only a Hub says which session a mail is from, never a page;
+/// `hub-requests` holds what an agent there asked this Hub, and the answer.
 fn refused() -> Vec<PathRule> {
     [
         Exact("/api/events"),
@@ -95,12 +74,6 @@ fn refused() -> Vec<PathRule> {
         Prefix("/api/passkey/"),
         Exact("/api/push"),
         Prefix("/api/push/"),
-        Exact("/api/files/link"),
-        Prefix("/api/files/link/"),
-        Exact("/api/files/view-token"),
-        Prefix("/api/files/view-token/"),
-        Exact("/api/files/view-text"),
-        Prefix("/api/files/view-text/"),
         Exact("/api/transfers"),
         Prefix("/api/transfers/"),
         Exact("/api/launches"),
@@ -117,8 +90,6 @@ fn refused() -> Vec<PathRule> {
 
 fn browser_only() -> Vec<PathRule> {
     [
-        Exact("/api/files"),
-        Prefix("/api/files/"),
         Exact("/api/plugins"),
         Prefix("/api/plugins/"),
         Exact("/api/agents/sign-ins"),
@@ -140,15 +111,11 @@ fn forwarded(path: PathMatch, forward: Forward) -> PathRule {
 }
 
 /// What this core puts on its own content of that kind (PRD-60), and so on another machine's.
-fn policies() -> [PathRule; 3] {
+fn policies() -> [PathRule; 2] {
     [
         PathRule {
             policy: Some(crate::pictures::api::policy),
             ..PathRule::new(Segments(&["api", "pictures", "*", "view"]))
-        },
-        PathRule {
-            policy: Some(crate::files::content::policy),
-            ..PathRule::new(Exact("/api/files/raw"))
         },
         PathRule {
             policy: Some(|_| PICTURE_POLICY),

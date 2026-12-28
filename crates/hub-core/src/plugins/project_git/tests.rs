@@ -2,7 +2,7 @@ use std::fs;
 use std::io::ErrorKind;
 
 use super::*;
-use crate::folders::probe::tests::{git, repo, sh, worktree};
+use crate::folders::testing::{git, repo, sh, worktree};
 use crate::plugins::folder::tests::link;
 
 const FILE: &str = ".claude/settings.local.json";

@@ -5,7 +5,7 @@ use hub_platform::testing::{
 };
 
 use super::*;
-use crate::folders::probe::tests::{git, init, sh};
+use crate::folders::testing::{git, init, sh};
 
 fn s(path: &Path) -> &str {
     path.to_str().unwrap()
