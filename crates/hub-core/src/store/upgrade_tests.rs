@@ -3,6 +3,7 @@
 //! The hashes come from the tag, in Git Bash (a Windows checkout has CR LF):
 //! `for f in $(git ls-tree --name-only v0.18.0 crates/hub-core/migrations/); do git show v0.18.0:$f | sha256sum; done`
 
+use rusqlite::types::Value;
 use sha2::{Digest, Sha256};
 
 use super::*;
@@ -52,4 +53,63 @@ fn the_first_29_migrations_are_those_of_0_18_0() {
             .collect();
         assert_eq!(hash, expected, "migration {}", migration.number);
     }
+}
+
+/// Every table but `schema_version`, with its rows as text.
+fn rows(conn: &Connection) -> Vec<(String, Vec<String>)> {
+    let tables: Vec<String> = conn
+        .prepare(
+            "SELECT name FROM sqlite_master
+             WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'schema_version'
+             ORDER BY name",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    tables
+        .into_iter()
+        .map(|table| {
+            let mut stmt = conn
+                .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
+                .unwrap();
+            let columns = stmt.column_count();
+            let rows = stmt
+                .query_map([], |r| {
+                    let row: Result<Vec<Value>, _> = (0..columns).map(|i| r.get(i)).collect();
+                    Ok(format!("{:?}", row?))
+                })
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            (table, rows)
+        })
+        .collect()
+}
+
+#[test]
+fn a_database_from_0_18_0_opens_with_its_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(DB_FILE);
+    let fixture = include_bytes!("../../tests/fixtures/hub-0.18.0/hub.db");
+    std::fs::write(&file, fixture).unwrap();
+
+    let old = Connection::open(&file).unwrap();
+    assert_eq!(version(&old).unwrap(), 29);
+    let rows_before = rows(&old);
+    let empty: Vec<_> = rows_before.iter().filter(|(_, r)| r.is_empty()).collect();
+    assert!(empty.is_empty(), "the fixture has no rows in {empty:?}");
+    let id_before = hub_id(&old).unwrap();
+    assert!(id_before.is_some());
+    drop(old);
+
+    let conn = open(dir.path()).unwrap();
+    assert_eq!(version(&conn).unwrap(), all_migrations().len());
+    let rows_after = rows(&conn);
+    for (table, before) in &rows_before {
+        let after = rows_after.iter().find(|(name, _)| name == table);
+        assert_eq!(after.map(|(_, r)| r), Some(before), "{table}");
+    }
+    assert_eq!(hub_id(&conn).unwrap(), id_before);
 }
