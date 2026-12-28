@@ -57,11 +57,6 @@ hub-machines = { workspace = true, features = ["testing"] }
 hub-platform = { workspace = true, features = ["fake"] }
 hub-plugins = { workspace = true, features = ["testing"] }
 hub-sessions = { workspace = true, features = ["testing"] }
-hub-ssh = { workspace = true, features = ["test-hooks"] }
-# The browser side of the push tests: ECDH for decrypting, ECDSA for checking the VAPID signature.
-p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa"] }
-# FakeRelease and the rendered install scripts the machines being added install from.
-hub-client = { workspace = true, features = ["test-hooks"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 # The event tests' WebSocket client; the version axum uses.

@@ -3,7 +3,7 @@
 //! against the sshd container (`common::machines`; needs `HUB_TEST_SSHD_IMAGE`), those with a
 //! remote hub on Linux only.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -13,7 +13,7 @@ use common::machines::{
     CONNECT_WITHIN, Rig, browser, eventually, free_port, listens, rig, with_token,
 };
 use common::{Resp, Socket, TestCore, files_under, next, read_message, sign_in, try_connect};
-use hub_core::machines::{MachineState, Reason};
+use hub_machines::machines::{MachineState, Reason};
 use hub_ssh::testing::{Account, PASSWORD, Sshd};
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
@@ -21,11 +21,11 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 /// A core with a password and an ssh config of its own holding `ssh_config`.
 fn core(ssh_config: &str) -> TestCore {
-    let mut c = TestCore::start(&[]);
+    let mut c = common::start();
     c.set_password(common::live::PASSWORD);
     let config = c.dir.path().join("ssh_config");
     std::fs::write(&config, ssh_config).unwrap();
-    c.ssh_config = Some(config);
+    c.hooks_mut().ssh_config = Some(config);
     c.restart();
     c
 }
@@ -747,7 +747,7 @@ fn a_changed_host_key_is_checked_then_accepted() {
     );
     r.sshd.replace_host_key();
     // The clock goes past a probe's 10 minutes; the browser must not lock meanwhile.
-    r.c.lock_idle_secs = Some(24 * 3600);
+    r.c.base_hooks_mut().lock_idle_secs = Some(24 * 3600);
     r.c.restart();
     let view = r.wait_state("m", MachineState::Offline, CONNECT_WITHIN);
     assert_eq!(view.reason, Some(Reason::HostKeyChanged));
@@ -874,7 +874,7 @@ fn a_connected_machine_is_renamed_then_removed_without_losing_its_hub() {
 #[test]
 fn a_connected_machine_lists_the_features_of_its_core() {
     let a = core("");
-    let b = TestCore::start(&[]);
+    let b = common::start();
     common::machines::connect_to(&a, "m1", &b);
     let m1 = listed(&a, "m1").unwrap();
     assert_eq!(

@@ -42,6 +42,8 @@ workspace-hack.workspace = true
 
 [dev-dependencies]
 hub-base = { workspace = true, features = ["testing"] }
+# FakeRelease and the rendered install scripts the machines being added install from.
+hub-client = { workspace = true, features = ["test-hooks"] }
 # The browser side of the push tests: ECDH for decrypting, ECDSA for checking the VAPID signature.
 p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa"] }
 tempfile.workspace = true

@@ -1,10 +1,10 @@
 //! The data link of each remote machine (PRD-39, ADR-39-1): a second ssh forward, opened and
-//! closed with the connection, which the file transfers go through. The container tests need
+//! closed with the connection, which the file transfers go through. The container test needs
 //! `HUB_TEST_SSHD_IMAGE` and a Linux `alweice-hub` for the container (`Sshd::linux_exe`), so
-//! they run on Linux only; the client's requests are also tried against a fake remote, which
+//! it runs on Linux only; the client's requests are also tried against a fake remote, which
 //! runs everywhere.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -12,9 +12,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::TestCore;
-use common::machines::{CONNECT_WITHIN, connect_route, eventually, listens, rig, route_to};
+use common::machines::{CONNECT_WITHIN, connect_route, eventually, rig, route_to};
 use common::remote::{Answer, FakeRemote, fake_remote};
-use hub_core::machines::{MachineState, Reason};
+use hub_machines::machines::{MachineState, Reason};
 use serde_json::json;
 
 /// How many `cat` `keyuser` runs: each forward's remote command waits in one.
@@ -58,32 +58,9 @@ fn the_data_link_opens_and_closes_with_the_connection() {
     });
 }
 
-#[test]
-fn the_client_goes_through_the_data_link_with_the_machines_token() {
-    let Some(mut r) = rig(true) else {
-        return;
-    };
-    r.add_container("m");
-    r.c.restart();
-    r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
-    let (status, body, port) =
-        r.c.data_request("m", "GET", "/api/files/list?path=~", None)
-            .unwrap();
-    // The remote's files are a browser's only: 200 says the token and the mark went out.
-    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
-    assert_ne!(port, r.local_port("m"));
-    assert!(listens(port));
-    r.disconnect("m", Reason::Disconnected);
-    eventually(
-        Duration::from_secs(10),
-        "the data link's port closed",
-        || !listens(port),
-    );
-}
-
 // ---- the client's requests, to a fake remote ----
-
 const HASH: &str = "/api/files/transfer/hash";
+
 const WRITE: &str = "/api/files/transfer/write";
 
 /// A fake remote whose transfer routes answer `first` to their first request and 200 after;
@@ -104,7 +81,7 @@ fn answering(c: &TestCore, first: u16) -> FakeRemote {
 
 #[test]
 fn the_client_sends_the_machines_token_and_nothing_of_this_core() {
-    let a = TestCore::start(&[]);
+    let a = common::start();
     let remote = answering(&a, 200);
     connect_route(&a, "m1", route_to(remote.port, &remote.token));
     let (status, body, port) = a
@@ -136,7 +113,7 @@ fn the_client_sends_the_machines_token_and_nothing_of_this_core() {
 
 #[test]
 fn a_new_remote_token_is_read_and_the_request_sent_again() {
-    let a = TestCore::start(&[]);
+    let a = common::start();
     let remote = answering(&a, 401);
     connect_route(&a, "m1", route_to(remote.port, &remote.token));
     a.machines().set_token_for_test(&"m1".to_string(), "new");
@@ -156,7 +133,7 @@ fn a_new_remote_token_is_read_and_the_request_sent_again() {
 
 #[test]
 fn a_token_that_cannot_be_read_again_takes_the_machine_offline() {
-    let a = TestCore::start(&[]);
+    let a = common::start();
     let remote = answering(&a, 401);
     connect_route(&a, "m1", route_to(remote.port, &remote.token));
     let err = a.data_request("m1", "GET", HASH, None).unwrap_err();
@@ -176,7 +153,7 @@ fn content() -> Vec<u8> {
 
 #[test]
 fn a_streamed_body_goes_out_whole_with_its_length() {
-    let a = TestCore::start(&[]);
+    let a = common::start();
     let remote = answering(&a, 200);
     connect_route(&a, "m1", route_to(remote.port, &remote.token));
     let (status, _, _) = a
@@ -204,7 +181,7 @@ fn a_streamed_body_goes_out_whole_with_its_length() {
 
 #[test]
 fn a_streamed_body_turned_away_is_not_sent_again() {
-    let a = TestCore::start(&[]);
+    let a = common::start();
     let remote = answering(&a, 401);
     connect_route(&a, "m1", route_to(remote.port, &remote.token));
     a.machines().set_token_for_test(&"m1".to_string(), "new");

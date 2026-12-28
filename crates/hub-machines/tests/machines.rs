@@ -4,7 +4,7 @@
 //! `HUB_TEST_SSHD_IMAGE`; the tests with a remote hub ("two cores") also need a Linux
 //! `alweice-hub` for the container (`Sshd::linux_exe`), so they run on Linux only.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -15,7 +15,7 @@ use common::machines::{
     states_of, with_token,
 };
 use common::{next, req, try_connect};
-use hub_core::machines::{MachineState, Reason, Route};
+use hub_machines::machines::{MachineState, Reason, Route};
 use hub_ssh::testing::Account;
 use serde_json::Value;
 
@@ -75,7 +75,7 @@ fn the_core_connects_every_machine_at_once_when_it_starts() {
     let up = r.view("up");
     assert_eq!(up.state, MachineState::Connected);
     assert!(up.compatible);
-    assert_eq!(up.remote_api, Some(hub_core::API_VERSION));
+    assert_eq!(up.remote_api, Some(hub_base::API_VERSION));
     assert!(up.remote_version.is_some());
     let down = r.view("down");
     assert_eq!(
@@ -99,7 +99,7 @@ fn the_core_connects_every_machine_at_once_when_it_starts() {
         None,
     );
     assert_eq!(resp.status, 200, "{}", resp.body);
-    assert_eq!(resp.json()["api"], hub_core::API_VERSION);
+    assert_eq!(resp.json()["api"], hub_base::API_VERSION);
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn a_remote_core_that_does_not_start_is_start_failed() {
         "cat > ~/.alweice-hub/bin/alweice-hub <<'EOF'\n{fake}EOF\nchmod 755 ~/.alweice-hub/bin/alweice-hub"
     ));
     r.add_container("m");
-    r.c.remote_start_wait = Some(Duration::from_secs(3));
+    r.c.hooks_mut().remote_start_wait = Some(Duration::from_secs(3));
     let started = Instant::now();
     r.c.restart();
     let view = r.wait_state("m", MachineState::Offline, CONNECT_WITHIN);

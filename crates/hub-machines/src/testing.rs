@@ -1,5 +1,6 @@
 //! What the tests of this crate and of those that use it share.
 
+pub mod push;
 pub mod remote;
 pub mod rig;
 pub mod updater;

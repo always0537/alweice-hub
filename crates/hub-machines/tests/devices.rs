@@ -1,20 +1,23 @@
 //! The device list (PRD-27) over real HTTP, with a clock the tests move: listing the signed-in
 //! browsers, renaming one and removing one.
 
+#![cfg(feature = "testing")]
+
 mod common;
 
 use common::live::PASSWORD;
 use common::{JSON, Resp, START, TestCore, sign_in};
-use hub_core::clock::Clock;
+use hub_base::clock::Clock;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const CHROME_WINDOWS: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
 const SAFARI_IPHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
 
 /// A core with the password set.
 fn core() -> TestCore {
-    let c = TestCore::start(&[]);
+    let c = common::start();
     c.set_password(PASSWORD);
     c
 }
@@ -184,51 +187,6 @@ fn shows_in_use_and_locked() {
     assert_eq!(find(&list, &device_id(&c, &b))["state"], "in_use");
     // 350 seconds without use.
     assert_eq!(find(&list, &device_id(&c, &idle))["state"], "locked");
-}
-
-#[test]
-fn an_old_sign_in_is_named_on_its_next_request() {
-    let c = core();
-    let this = sign_in(&c);
-    let old = old_sign_in(&c, OLD_ID);
-    let list = devices(&c, &this);
-    let shown = find(&list, OLD_ID);
-    assert_eq!(shown["name"], "Unknown device");
-    assert_eq!(shown["lastUsedAt"], Value::Null);
-    // The core never had its lock: locked since it started.
-    assert_eq!(shown["state"], "locked");
-    let name: Option<String> = c
-        .db()
-        .query_row(
-            "SELECT name FROM login_sessions WHERE device_id = ?1",
-            [OLD_ID],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(name, None, "the list does not write a name");
-
-    // Its next request (refused: it is locked) names it.
-    let r = with_cookie_as(&c, "GET", "/api/sessions", &old, Some(SAFARI_IPHONE));
-    assert_eq!(r.status, 423, "{}", r.body);
-    let list = devices(&c, &this);
-    assert_eq!(find(&list, OLD_ID)["name"], "Safari on iPhone");
-}
-
-#[test]
-fn background_requests_do_not_move_last_used() {
-    let c = core();
-    let this = sign_in(&c);
-    let b = sign_in(&c);
-    let b_id = device_id(&c, &b);
-    c.clock.advance(120);
-    for path in ["/api/sessions", "/api/quotas", "/api/auth/state"] {
-        let r = with_cookie(&c, "GET", path, &b);
-        assert_ne!(r.status, 423, "{path}: {}", r.body);
-        assert_ne!(r.status, 401, "{path}: {}", r.body);
-    }
-    assert_eq!(find(&devices(&c, &this), &b_id)["lastUsedAt"], START);
-    assert_eq!(with_cookie(&c, "POST", "/api/activity", &b).status, 204);
-    assert_eq!(find(&devices(&c, &this), &b_id)["lastUsedAt"], START + 120);
 }
 
 #[test]
@@ -473,29 +431,6 @@ fn rows_of(c: &TestCore, id: &str) -> i64 {
         .unwrap()
 }
 
-#[test]
-fn removes_another_device() {
-    let c = core();
-    let this = sign_in(&c);
-    let b = sign_in(&c);
-    let id = device_id(&c, &b);
-    c.db()
-        .execute(
-            "UPDATE login_sessions SET passkey_id = X'0102', passkey_key = X'0304'
-             WHERE device_id = ?1",
-            [&id],
-        )
-        .unwrap();
-    let r = remove(&c, &this, &id);
-    assert_eq!(r.status, 204, "{}", r.body);
-    assert_eq!(r.header("set-cookie"), None, "this device stays signed in");
-    assert_eq!(rows_of(&c, &id), 0);
-    let r = with_cookie(&c, "GET", "/api/sessions", &b);
-    assert_error(&r, 401, "UNAUTHORIZED", "Sign in first.");
-    assert_eq!(with_cookie(&c, "GET", "/api/sessions", &this).status, 200);
-    assert_eq!(ids(&devices(&c, &this)), vec![device_id(&c, &this)]);
-}
-
 #[cfg(feature = "test-hooks")]
 #[test]
 fn removing_closes_its_socket_with_4401() {
@@ -504,7 +439,7 @@ fn removing_closes_its_socket_with_4401() {
 
     let mut c = core();
     // Pings a minute apart: only the removal can wake the socket.
-    c.events_ping = Some(Duration::from_secs(60));
+    c.base_hooks_mut().events_ping = Some(Duration::from_secs(60));
     c.restart();
     let this = sign_in(&c);
     let b = sign_in(&c);
@@ -523,28 +458,12 @@ fn removing_closes_its_socket_with_4401() {
             Err(e) => panic!("no close frame: {e}"),
         }
     };
-    assert_eq!(code, hub_core::events::SIGNED_OUT);
+    assert_eq!(code, hub_machines::events::SIGNED_OUT);
     assert!(
         start.elapsed() < Duration::from_secs(1),
         "{:?}",
         start.elapsed()
     );
-}
-
-#[test]
-fn removing_this_device_signs_out() {
-    let c = core();
-    let this = sign_in(&c);
-    let r = remove(&c, &this, &device_id(&c, &this));
-    assert_eq!(r.status, 204, "{}", r.body);
-    let cleared = r.header("set-cookie").unwrap();
-    assert!(
-        cleared.starts_with(&format!("alweice_session_{}=;", c.port)),
-        "{cleared}"
-    );
-    assert!(cleared.contains("Max-Age=0"), "{cleared}");
-    let r = with_cookie(&c, "GET", "/api/sessions", &this);
-    assert_error(&r, 401, "UNAUTHORIZED", "Sign in first.");
 }
 
 #[test]

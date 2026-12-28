@@ -1,8 +1,7 @@
 //! A core as the remote end of another Hub's relay (DESIGN-34 C1): every notice goes on the
 //! bus as `session.notice`, with whose the session is; this core pushes those of its own
-//! sessions only, relayed or not (PRD-57). A socket with the token and `relay=1` counts as a
-//! relay, and its `viewers` message holds a browser for the quota service, kept for the grace
-//! after the last relay (`TestCore::relay_grace`). A relay answering no ping is closed. The push
+//! sessions only, relayed or not (PRD-57). A `viewers` message of a relay holds a browser for the
+//! quota service, kept for the grace after the last relay (`TestCore::relay_grace`). The push
 //! services are the fakes of `common::push`. "No notice" is shown with a separator: after what
 //! must give nothing, a new session that ends well, whose notice is the next one on the socket.
 //! What the quota service must not read is watched for a while ([`QUIET`]): no later event is
@@ -23,7 +22,7 @@ use common::quota::{
     IDLE, QUIET, browser, cli, close, first_session, idle_lines, quota, quota_core, quota_lines,
     until, wait_lines, write_quotas,
 };
-use common::{Socket, TestCore, next, origin, sign_in, try_connect};
+use common::{Socket, TestCore, next, sign_in, try_connect};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -204,45 +203,6 @@ fn no_notice_no_event() {
 }
 
 #[test]
-fn a_relay_counts_while_it_is_open() {
-    let c = live::core();
-    // Counted before the upgrade is answered.
-    let socket = relay(&c);
-    assert_eq!(c.relays(), 1);
-    assert_eq!(c.browsers(), 0);
-    let second = relay(&c);
-    assert_eq!(c.relays(), 2);
-    close(socket);
-    wait_count("relays", 1, || c.relays());
-    close(second);
-    wait_count("relays", 0, || c.relays());
-
-    // A browser saying `relay=1` is a browser.
-    let cookie = sign_in(&c);
-    let origin = origin(&c);
-    let headers = [("Cookie", cookie.as_str()), ("Origin", origin.as_str())];
-    let _browser = try_connect(&c, "since=0&relay=1", &headers).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(c.browsers(), 1);
-    assert_eq!(c.relays(), 0);
-
-    // Only `relay=1`.
-    let bearer = c.bearer();
-    let mut open = Vec::new();
-    for query in [
-        "since=0",
-        "since=0&relay=0",
-        "since=0&relay=true",
-        "since=0&relay=",
-    ] {
-        let socket = try_connect(&c, query, &[("Authorization", &bearer)])
-            .unwrap_or_else(|e| panic!("{query}: {e:?}"));
-        assert_eq!(c.relays(), 0, "{query}");
-        open.push(socket);
-    }
-    assert_eq!(c.browsers(), 1);
-}
-
-#[test]
 fn viewers_hold_a_browser_for_the_quota_service() {
     let (c, agent) = agent_core(|c| c.quota_idle = Some(IDLE));
     let connected = vec![format!("quota {agent} claude connect ok")];
@@ -377,67 +337,4 @@ fn past_the_grace_the_browser_is_let_go() {
     // A fixed wait: what is checked is that no line comes.
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(idle_lines(&c), before, "{:?}", quota_lines(&c));
-}
-
-/// Whether the core's log has a line ending in `text`.
-fn logged(c: &TestCore, text: &str) -> bool {
-    std::fs::read_to_string(c.data_dir().join("logs").join("core.log"))
-        .unwrap_or_default()
-        .lines()
-        .any(|l| l.ends_with(text))
-}
-
-/// A core pinging every 100 ms and closing a relay after 500 ms with no pong.
-fn pinging_core() -> TestCore {
-    live::core_with(|c| {
-        c.events_ping = Some(Duration::from_millis(100));
-        c.relay_pong_timeout = Some(Duration::from_millis(500));
-    })
-}
-
-#[test]
-fn a_relay_answering_no_ping_is_closed() {
-    let c = pinging_core();
-    let mut socket = relay(&c);
-    // Not read, so no ping is answered.
-    wait_until("the pong timeout", || {
-        logged(&c, hub_core::events::RELAY_PONG_TIMEOUT_LOG)
-    });
-    loop {
-        match common::read_message(&mut socket) {
-            Ok(Message::Close(frame)) => {
-                assert_eq!(frame.map(|f| u16::from(f.code)), Some(1001));
-                break;
-            }
-            Ok(_) => {}
-            // The core gave up waiting for the answer to its close.
-            Err(_) => break,
-        }
-    }
-    wait_count("relays", 0, || c.relays());
-}
-
-#[test]
-fn a_relay_answering_pings_stays() {
-    let c = pinging_core();
-    let mut socket = relay(&c);
-    // Reading answers each ping.
-    let start = std::time::Instant::now();
-    while start.elapsed() < Duration::from_secs(2) {
-        if let Message::Close(frame) = common::read_message(&mut socket).unwrap() {
-            panic!("closed: {frame:?}");
-        }
-    }
-    assert_eq!(c.relays(), 1);
-    assert!(!logged(&c, hub_core::events::RELAY_PONG_TIMEOUT_LOG));
-}
-
-#[test]
-fn a_browser_is_not_checked_for_pongs() {
-    let c = pinging_core();
-    let _socket = browser(&c);
-    // Not read: what is checked is that nothing closes it meanwhile.
-    std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(c.browsers(), 1);
-    assert!(!logged(&c, hub_core::events::RELAY_PONG_TIMEOUT_LOG));
 }

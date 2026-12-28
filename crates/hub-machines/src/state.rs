@@ -30,7 +30,7 @@ pub struct MachinesState {
     pub(crate) log: Log,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) auth: AuthState,
-    pub(crate) bus: Arc<Bus>,
+    pub bus: Arc<Bus>,
     /// Turns true when the server stops; the event sockets then close (they outlive the HTTP
     /// connection they came from, so the graceful shutdown does not end them).
     pub(crate) closing: watch::Receiver<bool>,

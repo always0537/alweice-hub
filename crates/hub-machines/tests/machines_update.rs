@@ -1,7 +1,7 @@
 //! Updating a remote machine's hub (PRD-35): this core `A` and the remote `B` in this process
 //! (`connect_to`), `B`'s update played by its fake `Updater`.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -16,8 +16,8 @@ use common::{TestCore, live, next, req, sign_in, try_connect};
 use hub_client::testing::fake_release::FakeRelease;
 use hub_client::testing::release;
 use hub_client::testing::signer::TestSigner;
-use hub_core::machines::{MachineState, Reason, Route};
-use hub_core::self_update::UpdateResult;
+use hub_machines::machines::{MachineState, Reason, Route};
+use hub_machines::self_update::UpdateResult;
 use hub_ssh::testing::{Account, Sshd};
 use serde_json::{Value, json};
 
@@ -25,9 +25,9 @@ const WITHIN: Duration = Duration::from_secs(20);
 
 /// `A` with machine `m1` connected to `B`, which reports version `0.0.2` once asked again.
 fn pair() -> (TestCore, TestCore) {
-    let a = TestCore::start(&[]);
-    let mut b = TestCore::start(&[]);
-    b.version = Some("0.0.2".to_string());
+    let a = common::start();
+    let mut b = common::start();
+    b.base_hooks_mut().version = Some("0.0.2".to_string());
     b.restart();
     // Answered once B has taken over the result of the core before it (none): a result the
     // test sets later would otherwise be taken for an update already running there.
@@ -132,7 +132,7 @@ fn the_state_said_again_after_an_update_keeps_the_relay_that_runs() {
     // Time for a relay started again to reach B and say `machine.resync` once more.
     std::thread::sleep(Duration::from_secs(2));
     let machines = a.machines();
-    a.rt.block_on(machines.disconnect(&m1(), hub_core::machines::Reason::Disconnected));
+    a.rt.block_on(machines.disconnect(&m1(), hub_machines::machines::Reason::Disconnected));
     let mut resyncs = 0;
     loop {
         let event = next(&mut socket);
@@ -215,14 +215,14 @@ fn reconnecting_removing_or_redeploying_waits_for_the_update() {
 
 #[test]
 fn without_an_update_they_go_ahead() {
-    let mut a = TestCore::start(&[]);
+    let mut a = common::start();
     // The redeploy job runs on: an empty ssh config, and nothing to download from.
     let config = a.dir.path().join("ssh_config");
     std::fs::write(&config, "").unwrap();
-    a.ssh_config = Some(config);
-    a.install_base = Some(NO_RELEASE.to_string());
+    a.hooks_mut().ssh_config = Some(config);
+    a.hooks_mut().install_base = Some(NO_RELEASE.to_string());
     a.restart();
-    let b = TestCore::start(&[]);
+    let b = common::start();
     for id in ["m1", "m2", "m3"] {
         connect_to(&a, id, &b);
     }
@@ -287,7 +287,7 @@ fn a_remote_core_started_over_as_another_version_is_read_again() {
         Some("0.0.0-test")
     );
     // Another version with another token, on the same port: as an install by hand.
-    b.version = Some("0.0.3".to_string());
+    b.base_hooks_mut().version = Some("0.0.3".to_string());
     b.token = "another-test-token-0123456789".to_string();
     a.machines().set_token_for_test(&m1(), &b.token);
     b.restart_on_same_port();

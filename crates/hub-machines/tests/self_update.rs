@@ -1,11 +1,13 @@
 //! `POST` and `GET /api/hub/update`: this machine's own update, through a fake `Updater`.
 
+#![cfg(feature = "testing")]
+
 mod common;
 
 use std::time::{Duration, Instant};
 
 use common::{JSON, Resp, TestCore};
-use hub_core::self_update::{StartFailure, UpdateResult};
+use hub_machines::self_update::{StartFailure, UpdateResult};
 use serde_json::{Value, json};
 
 const BUSY: &str = "Another install or uninstall is running. Try again when it finishes.";
@@ -48,7 +50,7 @@ fn ended(c: &TestCore) -> Value {
 /// A core that has taken over the (empty) result of the core before it, so what the test sets
 /// next is not read by that takeover.
 fn started() -> TestCore {
-    let c = TestCore::start(&[]);
+    let c = common::start();
     assert_eq!(get(&c), Value::Null);
     c
 }

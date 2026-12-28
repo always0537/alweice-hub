@@ -3,7 +3,7 @@
 //! updates itself through its fake `Updater`; its machines `m1`, `m2` are other cores in this
 //! process (`connect_to`), each updated through its own fake `Updater`.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use common::machines::{browser, connect_to, eventually, free_port, with_token};
 use common::{Resp, TestCore, live, next, sign_in, try_connect};
-use hub_core::machines::MachineState;
-use hub_core::self_update::{StartFailure, UpdateResult};
+use hub_machines::machines::MachineState;
+use hub_machines::self_update::{StartFailure, UpdateResult};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
@@ -23,7 +23,7 @@ const WITHIN: Duration = Duration::from_secs(20);
 /// A core that has taken over the result of the core before it (none): a result the test sets
 /// later would otherwise be taken for one left behind.
 fn core() -> TestCore {
-    let c = TestCore::start(&[]);
+    let c = common::start();
     taken_over(&c);
     c
 }
@@ -79,7 +79,7 @@ fn the_list_shows_latest_this_hub_each_update_and_the_batch() {
     assert_eq!(list["latest"], Value::Null);
     assert_eq!(
         list["local"],
-        json!({"version": version(&a), "api": hub_core::API_VERSION, "update": null, "hasUpdate": false})
+        json!({"version": version(&a), "api": hub_base::API_VERSION, "update": null, "hasUpdate": false})
     );
     assert_eq!(list["batch"], Value::Null);
     assert!(list["configHosts"].is_array(), "{list}");
@@ -191,7 +191,7 @@ fn add_row(c: &TestCore, id: &str) {
 fn own_ssh_config(c: &mut TestCore) {
     let config = c.dir.path().join("ssh_config");
     std::fs::write(&config, "").unwrap();
-    c.ssh_config = Some(config);
+    c.hooks_mut().ssh_config = Some(config);
 }
 
 /// [`add_row`], then `c` restarted until the machine is offline as unreachable.
@@ -278,7 +278,7 @@ fn a_request_without_anything_to_update_or_of_the_wrong_shape_is_refused() {
 
 #[test]
 fn every_machine_must_be_on_the_list_and_connected() {
-    let mut a = TestCore::start(&[]);
+    let mut a = common::start();
     add_offline(&mut a, "gone");
     let b = remote();
     connect_to(&a, "m1", &b);
@@ -575,7 +575,7 @@ fn restarted(results: Vec<Option<UpdateResult>>) -> Restarted {
     .unwrap();
     a.updater.set_results(results);
     let hold = Arc::new(Notify::new());
-    a.carry_on_hold = Some(hold.clone());
+    a.hooks_mut().carry_on_hold = Some(hold.clone());
     a.restart();
     // Connected before the connection the core tries on its start has ended, `m1` would be
     // taken offline again by it.
@@ -703,9 +703,10 @@ fn batch_with_m1_lost(h: &Hubs) {
         h.b.updater.starts() == 1 && h.b2.updater.starts() == 1
     });
     let machines_a = h.a.machines();
-    h.a.rt.block_on(
-        machines_a.disconnect(&"m1".to_string(), hub_core::machines::Reason::Disconnected),
-    );
+    h.a.rt.block_on(machines_a.disconnect(
+        &"m1".to_string(),
+        hub_machines::machines::Reason::Disconnected,
+    ));
     h.b2.updater.set_results(vec![Some(done())]);
     eventually(WITHIN, "m2's update ended", || {
         machine(&machines(&h.a), "m2")["update"] == json!(done())

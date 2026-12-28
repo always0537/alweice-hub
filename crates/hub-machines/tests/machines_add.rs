@@ -3,7 +3,7 @@
 //! `HUB_TEST_SSHD_IMAGE`), those that put a hub on it on Linux only. A job is followed on the
 //! event socket (`machine.add`) until it ends, never for a fixed time.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -17,8 +17,8 @@ use common::machines::{CONNECT_WITHIN, NO_RELEASE, Rig, browser, free_port, rig,
 use common::{Socket, TestCore, files_under, next, read_message, sign_in, try_connect};
 use hub_client::testing::fake_release::FakeRelease;
 use hub_client::testing::scripts::{render_scripts, sha256sums};
-use hub_core::machines::{MachineState, Reason};
-use hub_core::self_update;
+use hub_machines::machines::{MachineState, Reason};
+use hub_machines::self_update;
 use hub_ssh::testing::{Account, PASSWORD, Sshd};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{self, Message};
@@ -28,12 +28,12 @@ const JOB_WITHIN: Duration = Duration::from_secs(360);
 
 /// A core with a password and an empty ssh config of its own.
 fn core() -> TestCore {
-    let mut c = TestCore::start(&[]);
+    let mut c = common::start();
     c.set_password(common::live::PASSWORD);
     let config = c.dir.path().join("ssh_config");
     std::fs::write(&config, "").unwrap();
-    c.ssh_config = Some(config);
-    c.install_base = Some(NO_RELEASE.to_string());
+    c.hooks_mut().ssh_config = Some(config);
+    c.hooks_mut().install_base = Some(NO_RELEASE.to_string());
     c.restart();
     c
 }
@@ -42,7 +42,7 @@ fn core() -> TestCore {
 /// restarts it and signs in. The cookie.
 fn ready(r: &mut Rig, ssh_config: &str) -> String {
     r.sshd.put_hub_key(&r.c.data_dir());
-    std::fs::write(r.c.ssh_config.clone().unwrap(), ssh_config).unwrap();
+    std::fs::write(r.c.dir.path().join("ssh_config"), ssh_config).unwrap();
     r.c.set_password(common::live::PASSWORD);
     r.c.restart();
     sign_in(&r.c)
@@ -456,9 +456,9 @@ fn the_password_puts_the_hubs_key_there_and_keeps_the_others() {
     };
     let before = own_ssh_files();
     // The hub makes a key of its own for this account.
-    std::fs::write(r.c.ssh_config.clone().unwrap(), "").unwrap();
+    std::fs::write(r.c.dir.path().join("ssh_config"), "").unwrap();
     if let Some(release) = &release {
-        r.c.install_base = Some(release.base.clone());
+        r.c.hooks_mut().install_base = Some(release.base.clone());
     }
     r.c.set_password(common::live::PASSWORD);
     r.c.restart();
@@ -612,7 +612,7 @@ impl Release {
 /// A rig with no hub in the container, whose core installs from `release`; signed in.
 fn deploy_rig(release: &Release) -> Option<(Rig, String)> {
     let mut r = rig(false)?;
-    r.c.install_base = Some(release.base.clone());
+    r.c.hooks_mut().install_base = Some(release.base.clone());
     let cookie = ready(&mut r, "");
     Some((r, cookie))
 }
@@ -1002,7 +1002,7 @@ fn a_hub_installed_by_a_job_that_fails_later_is_removed() {
             [format!("u@127.0.0.1:{}", free_port())],
         )
         .unwrap();
-    r.c.add_hub_id = Some("dup-for-test".into());
+    r.c.hooks_mut().add_hub_id = Some("dup-for-test".into());
     r.c.restart();
     let cookie = sign_in(&r.c);
     let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
@@ -1133,7 +1133,7 @@ fn cancelling_leaves_a_hub_that_was_there_running() {
         return;
     };
     let hold = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
-    r.c.add_hold = Some(hold.clone());
+    r.c.hooks_mut().add_hold = Some(hold.clone());
     let cookie = ready(&mut r, "");
     let before = r.sshd.hub_status(Account::Key);
     let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
@@ -1241,7 +1241,7 @@ impl Quiet {
             .status()
             .unwrap();
         assert!(chmod.success());
-        r.c.ssh_programs = Some((script, find("ssh-keygen")));
+        r.c.hooks_mut().ssh_programs = Some((script, find("ssh-keygen")));
         Quiet { flag: Some(flag) }
     }
 
@@ -1277,8 +1277,8 @@ fn a_data_folder_that_was_there_is_kept_when_a_job_fails_after_installing() {
             [format!("u@127.0.0.1:{}", free_port())],
         )
         .unwrap();
-    r.c.add_hub_id = Some("dup-for-test".into());
-    r.c.install_base = Some(release.base.clone());
+    r.c.hooks_mut().add_hub_id = Some("dup-for-test".into());
+    r.c.hooks_mut().install_base = Some(release.base.clone());
     let cookie = ready(&mut r, "");
     let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
     let mut socket = watch(&r.c);

@@ -5,7 +5,7 @@
 //! Each crate makes its own kind of core, and says with [`MachinesCore`] what the rig needs of it.
 
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,9 @@ pub const OFFLINE_WITHIN: Duration = Duration::from_secs(15);
 /// serves one: nothing listens there, so no test ever downloads the real one.
 pub const NO_RELEASE: &str = "http://127.0.0.1:9";
 
+/// The ssh config of the rig's core, empty at first, in [`MachinesCore::dir`].
+pub const SSH_CONFIG: &str = "ssh_config";
+
 /// A core served in-process that has the machines.
 pub trait MachinesCore {
     fn rt(&self) -> &Runtime;
@@ -34,8 +37,8 @@ pub trait MachinesCore {
     fn db(&self) -> Connection;
     /// Those of the core as it runs now.
     fn machines(&self) -> Arc<Machines>;
-    /// `Hooks::ssh_config`; panics when none is set.
-    fn ssh_config(&self) -> PathBuf;
+    /// The folder of the test that holds the data folder.
+    fn dir(&self) -> &Path;
 }
 
 pub struct Rig<C> {
@@ -71,7 +74,7 @@ pub fn listens(port: u16) -> bool {
 
 impl<C: MachinesCore> Rig<C> {
     pub fn ssh(&self) -> Ssh {
-        Ssh::new(self.c.data_dir(), askpass_exe()).with_config_file(self.c.ssh_config())
+        Ssh::new(self.c.data_dir(), askpass_exe()).with_config_file(self.c.dir().join(SSH_CONFIG))
     }
 
     /// Puts the container's host key in the hub's `known_hosts` and the client key in place as

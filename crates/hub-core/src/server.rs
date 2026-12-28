@@ -15,8 +15,6 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use axum::Router;
-#[cfg(feature = "test-hooks")]
-use axum::body::Body;
 use axum::extract::State;
 use axum::http::{Method, Uri};
 use axum::response::Response;
@@ -474,15 +472,6 @@ pub struct RunningServer {
     task: JoinHandle<io::Result<()>>,
 }
 
-#[cfg(feature = "test-hooks")]
-async fn read_for_test(resp: Response, port: u16) -> Result<(u16, Vec<u8>, u16), String> {
-    let status = resp.status().as_u16();
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok((status, body.to_vec(), port))
-}
-
 impl RunningServer {
     pub fn local_addr(&self) -> SocketAddr {
         self.addr
@@ -521,9 +510,7 @@ impl RunningServer {
         self.machines.relay()
     }
 
-    /// `method` `path` to machine `id` with the file transfers' client
-    /// (`DataLinks::client`, `TransferClient::send`): the status, the body and the local port
-    /// the request went to. `Err` is the `Debug` text of the `LinkError` or `TransferError`.
+    /// `DataLinks::request_for_test`.
     #[cfg(feature = "test-hooks")]
     pub async fn data_request_for_test(
         &self,
@@ -532,43 +519,8 @@ impl RunningServer {
         path: &str,
         body: Option<serde_json::Value>,
     ) -> Result<(u16, Vec<u8>, u16), String> {
-        let client = self
-            .machines
-            .datalinks
-            .client(&id.to_string())
-            .await
-            .map_err(|e| format!("{e:?}"))?;
-        let method = Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
-        let resp = client
-            .send(method, path, body.as_ref())
-            .await
-            .map_err(|e| format!("{e:?}"))?;
-        read_for_test(resp, client.local_port()).await
-    }
-
-    /// [`RunningServer::data_request_for_test`] with `body` streamed
-    /// (`TransferClient::send_stream`).
-    #[cfg(feature = "test-hooks")]
-    pub async fn data_stream_for_test(
-        &self,
-        id: &str,
-        method: &str,
-        path: &str,
-        body: Vec<u8>,
-    ) -> Result<(u16, Vec<u8>, u16), String> {
-        let client = self
-            .machines
-            .datalinks
-            .client(&id.to_string())
-            .await
-            .map_err(|e| format!("{e:?}"))?;
-        let method = Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
-        let len = body.len() as u64;
-        let resp = client
-            .send_stream(method, path, len, Body::from(body))
-            .await
-            .map_err(|e| format!("{e:?}"))?;
-        read_for_test(resp, client.local_port()).await
+        let links = &self.machines.datalinks;
+        links.request_for_test(id, method, path, body).await
     }
 
     /// How many event sockets another Hub relays this core through now.

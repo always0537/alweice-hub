@@ -1,9 +1,13 @@
 //! Machines the tests connect without SSH: the route is the test's (another core in the same
 //! process, or a fake remote), and so is the token `refresh_token` reads.
 
+use axum::body::Body;
+use axum::http::Method;
+use axum::response::Response;
 use rusqlite::params;
 use tokio::sync::oneshot;
 
+use super::datalink::{DataLinks, TransferClient};
 use super::update::Reread;
 use super::{
     Entry, HUB_TIMEOUT, Link, MachineId, MachineRow, MachineState, Machines, OpenError, Route,
@@ -169,4 +173,60 @@ impl Machines {
             None => Some(false),
         }
     }
+}
+
+impl DataLinks {
+    /// `method` `path` to machine `id` with the file transfers' client ([`DataLinks::client`],
+    /// [`TransferClient::send`]): the status, the body and the local port the request went to.
+    /// `Err` is the `Debug` text of the `LinkError` or `TransferError`.
+    pub async fn request_for_test(
+        &self,
+        id: &str,
+        method: &str,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<(u16, Vec<u8>, u16), String> {
+        let (client, method) = self.client_for_test(id, method).await?;
+        let resp = client
+            .send(method, path, body.as_ref())
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        read(resp, client.local_port()).await
+    }
+
+    /// [`DataLinks::request_for_test`] with `body` streamed ([`TransferClient::send_stream`]).
+    pub async fn stream_for_test(
+        &self,
+        id: &str,
+        method: &str,
+        path: &str,
+        body: Vec<u8>,
+    ) -> Result<(u16, Vec<u8>, u16), String> {
+        let (client, method) = self.client_for_test(id, method).await?;
+        let len = body.len() as u64;
+        let resp = client
+            .send_stream(method, path, len, Body::from(body))
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        read(resp, client.local_port()).await
+    }
+
+    async fn client_for_test(
+        &self,
+        id: &str,
+        method: &str,
+    ) -> Result<(TransferClient, Method), String> {
+        let client = self.client(&id.to_string()).await;
+        let client = client.map_err(|e| format!("{e:?}"))?;
+        let method = Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
+        Ok((client, method))
+    }
+}
+
+async fn read(resp: Response, port: u16) -> Result<(u16, Vec<u8>, u16), String> {
+    let status = resp.status().as_u16();
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((status, body.to_vec(), port))
 }

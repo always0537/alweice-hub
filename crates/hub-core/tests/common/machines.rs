@@ -1,6 +1,6 @@
 //! The machine tests' rig (`hub_machines::testing::rig`) with the whole core.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use hub_base::testing::{browser, eventually, with_token};
@@ -29,8 +29,8 @@ impl MachinesCore for TestCore {
         TestCore::machines(self)
     }
 
-    fn ssh_config(&self) -> PathBuf {
-        self.ssh_config.clone().unwrap()
+    fn dir(&self) -> &Path {
+        self.dir.path()
     }
 }
 
@@ -38,7 +38,7 @@ impl MachinesCore for TestCore {
 pub fn rig(remote_hub: bool) -> Option<Rig> {
     let sshd = container(remote_hub)?;
     let mut c = TestCore::start(&[]);
-    let config = c.dir.path().join("ssh_config");
+    let config = c.dir.path().join(SSH_CONFIG);
     std::fs::write(&config, "").unwrap();
     c.ssh_config = Some(config);
     c.install_base = Some(NO_RELEASE.to_string());
