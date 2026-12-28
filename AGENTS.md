@@ -6,7 +6,8 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 
 | Path | What |
 | :--- | :--- |
-| `crates/hub-core` | HTTP server, request checks, sign-in, database, web files, `core.json`, data folder lock, downloading and reading plugin marketplaces, packing plugins into the store |
+| `crates/hub-core` | HTTP server, database, web files, `core.json`, data folder lock, downloading and reading plugin marketplaces, packing plugins into the store |
+| `crates/hub-base` | What every part of the core uses: errors, clock, ids, settings, log, the database connection, sign-in, lock, the request checks and `layers`, the event bus, the path rules; a change here runs every test |
 | `crates/hub-platform` | Everything that differs between operating systems |
 | `crates/hub-agent` | The front of the agent crates: the list of agent kinds (`src/adapters/mod.rs`); exports what other crates use of `hub-agent-base` |
 | `crates/hub-agent-base` | What every agent kind shares: the `AgentKind` trait, folder and name rules, status, sessions, quotas, sign-in, installing and switching plugins, the agents registry and scan, which take the kinds as `Kinds`, and the helpers of the adapters (`src/adapters/`) |
@@ -48,7 +49,7 @@ reason).
 2. **OS-specific code lives only in `crates/hub-platform`.** Each difference has three
    implementations: Windows, Linux and a fake for tests. (`xtask` is a build tool, not part of
    the product, and may check the OS itself.) `cargo xtask check-platform` (part of
-   `cargo xtask ci`) scans `hub-core`, `hub-agent`, `hub-agent-base`, `hub-agent-claude`,
+   `cargo xtask ci`) scans `hub-core`, `hub-base`, `hub-agent`, `hub-agent-base`, `hub-agent-claude`,
    `hub-agent-codex`, `hub-agent-agy`, `hub-mask`, `hub-client`, `hub-http`, `hub-ssh` and `hub-cli` for `cfg(windows)`, `std::os::...`, OS crates and the like, and fails on any match. What does
    not ship is skipped: unit test files named `tests.rs`, integration tests in
    `crates/<crate>/tests/` (put tests that differ per OS there) and `build.rs` (which reads the

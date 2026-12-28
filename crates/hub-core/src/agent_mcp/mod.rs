@@ -7,7 +7,6 @@
 //! [`LaunchTicket`] is dropped.
 
 mod http;
-mod tool;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -18,7 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 pub(crate) use http::handle;
 pub use http::{MCP_PATH, PROTOCOL_VERSIONS};
-pub use tool::{AgentTool, ToolContext, ToolError, ToolOutcome, ToolPrep};
+pub use hub_base::tool::{AgentTool, ToolContext, ToolError, ToolOutcome, ToolPrep};
 
 use crate::auth::{same_secret, sha256_hex};
 use crate::log::Log;

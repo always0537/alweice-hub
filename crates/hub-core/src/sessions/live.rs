@@ -19,7 +19,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::actor::{self, Command, Snapshot};
-use super::owner::Owner;
+use super::owner::{Owner, new_owner};
 use super::{
     Caller, DRIVER_TIMEOUT, Launch, SessionError, SessionState, SessionView, Sessions,
     TIMEOUT_REASON, db, driver_reason, off_db,
@@ -467,7 +467,7 @@ impl Sessions {
         let this = self.clone();
         let (agent_id, cwd, text) = (agent_id.to_string(), cwd.to_string(), text.to_string());
         tokio::spawn(async move {
-            let owner = caller.new_owner();
+            let owner = new_owner(&caller);
             let launch = owner.launch();
             let view = this.create_now(&agent_id, &cwd, &text, owner).await?;
             Ok((view, launch))
@@ -1040,7 +1040,7 @@ impl Sessions {
             if !facts.cwd_ok {
                 return Err(SessionError::ResumeCwdNotFound(row.cwd.clone()));
             }
-            let owner = caller.new_owner();
+            let owner = new_owner(caller);
             let new_launch = owner.launch();
             let Some(guard) =
                 self.register_start(id, &row.agent_id, owner, SessionError::SessionNotFound)?

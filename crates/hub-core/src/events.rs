@@ -73,8 +73,7 @@ mod tests;
 
 pub const EVENTS_PATH: &str = "/api/events";
 
-/// How often a ping is sent and a browser's sign-in checked again.
-pub const PING_EVERY: Duration = Duration::from_secs(20);
+pub use hub_base::hooks::PING_EVERY;
 
 /// The close code when the sign-in of the socket is no longer valid; the web app then goes to
 /// the sign-in page.

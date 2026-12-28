@@ -17,10 +17,9 @@ publish = false
 # test-hooks turns this on), TestHooks::ssh_config (every ssh run reads that config file instead of
 # the user's) and hub_ssh::testing (the sshd container of the machine tests); never enabled in
 # release builds.
-test-hooks = ["hub-agent/fake", "hub-http/test-hooks", "hub-ssh/test-hooks", "dep:p256"]
+test-hooks = ["hub-agent/fake", "hub-base/test-hooks", "hub-http/test-hooks", "hub-ssh/test-hooks", "dep:p256"]
 
 [dependencies]
-argon2 = "0.6.0"
 async-trait = "0.1.92"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }
 base64 = "0.22.1"
@@ -32,6 +31,7 @@ encoding_rs = "0.8.44"
 futures-util = { version = "0.3.34", default-features = false }
 http-body-util = "0.1.5"
 hub-agent.workspace = true
+hub-base.workspace = true
 hub-http.workspace = true
 hub-platform = { workspace = true, features = ["process"] }
 hub-ssh.workspace = true

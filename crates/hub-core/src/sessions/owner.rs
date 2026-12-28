@@ -5,69 +5,28 @@
 //! This divides the work between Hubs. It is no security boundary: a program that can read this
 //! machine's token file can take any session over.
 
-use std::fmt;
-
 use super::live::Entry;
 use super::{SessionError, Sessions};
 use crate::agent_mcp::new_key;
-use crate::auth::{same_secret, sha256_hex};
+use crate::auth::same_secret;
 
-/// A launch on its way: `<session id>:<launch>` in the answer that gives it, `<launch>` alone in
-/// the requests that show it.
-pub(crate) const LAUNCH_HEADER: &str = "x-alweice-launch";
+pub(crate) use hub_base::caller::{Caller, LAUNCH_HEADER, Launch};
 
 /// What `owner` says of a session of this Hub's own.
 pub(super) const OWN: &str = "self";
-
-/// The secret one start or take-over gives the Hub that asked for it.
-#[derive(Clone)]
-pub(crate) struct Launch(String);
-
-impl Launch {
-    pub(crate) fn from_header(value: &str) -> Launch {
-        Launch(value.to_string())
-    }
-
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// What others may see of it: its SHA-256.
-    pub(crate) fn label(&self) -> String {
-        sha256_hex(&self.0)
-    }
-}
-
-/// By hand: a launch must never reach a log.
-impl fmt::Debug for Launch {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("<hidden>")
-    }
-}
-
-/// Who asks something of a session.
-#[derive(Debug, Clone)]
-pub(crate) enum Caller {
-    /// This Hub's own web app.
-    Here,
-    /// Whoever holds the token (another Hub, or a program), with the launch it shows.
-    Elsewhere(Option<Launch>),
-}
-
-impl Caller {
-    /// The owner this caller makes of a session it starts or takes over.
-    pub(super) fn new_owner(&self) -> Owner {
-        match self {
-            Caller::Here => Owner::Here,
-            Caller::Elsewhere(_) => Owner::Elsewhere(Launch(new_key())),
-        }
-    }
-}
 
 #[derive(Debug, Clone)]
 pub(super) enum Owner {
     Here,
     Elsewhere(Launch),
+}
+
+/// The owner `caller` makes of a session it starts or takes over.
+pub(super) fn new_owner(caller: &Caller) -> Owner {
+    match caller {
+        Caller::Here => Owner::Here,
+        Caller::Elsewhere(_) => Owner::Elsewhere(Launch::from_header(&new_key())),
+    }
 }
 
 impl Owner {

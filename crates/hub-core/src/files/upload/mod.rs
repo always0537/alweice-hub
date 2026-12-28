@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -14,12 +15,15 @@ use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::{BoxError, Extension, Json};
-use futures_util::{Stream, StreamExt};
+use axum::{Extension, Json};
+#[cfg(test)]
+use futures_util::Stream;
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::auth::Auth;
+pub(crate) use crate::body::idle_limited;
 use crate::error::ApiError;
 use crate::files::list::{Kind, ListError};
 use crate::files::manage::Os;
@@ -168,45 +172,11 @@ fn check_plan(protected: &Protected, dest: &Path, items: &[PlanItem]) -> Result<
     }))
 }
 
-/// How long an upload may go without a byte before it counts as stopped (D3).
-pub(crate) const IDLE: Duration = Duration::from_secs(60);
+pub(crate) use hub_base::hooks::UPLOAD_IDLE as IDLE;
 
 pub(crate) const STOPPED: &str = "The upload stopped.";
 /// How many `name (n)` are tried for a folder kept beside a file before giving up.
 const KEEP_BOTH_TRIES: usize = 10_000;
-
-/// `data`, failing with `TimedOut` once nothing comes for `idle`. With `throttle`, each chunk
-/// is handed on no faster than that many bytes a second; that wait is not idle time. Ends after
-/// its first error.
-pub(crate) fn idle_limited<S, E>(
-    data: S,
-    idle: Duration,
-    throttle: Option<u64>,
-) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static
-where
-    S: Stream<Item = Result<Bytes, E>> + Unpin + Send + 'static,
-    E: Into<BoxError>,
-{
-    let start = tokio::time::Instant::now();
-    futures_util::stream::unfold(Some((data, 0u64)), move |state| async move {
-        let (mut data, sent) = state?;
-        let chunk = match tokio::time::timeout(idle, data.next()).await {
-            Err(_) => {
-                let e = io::Error::new(io::ErrorKind::TimedOut, "no data came for too long");
-                return Some((Err(e), None));
-            }
-            Ok(None) => return None,
-            Ok(Some(Err(e))) => return Some((Err(io::Error::other(e)), None)),
-            Ok(Some(Ok(chunk))) => chunk,
-        };
-        let sent = sent + chunk.len() as u64;
-        if let Some(rate) = throttle.filter(|r| *r > 0) {
-            let due = Duration::from_secs_f64(sent as f64 / rate as f64);
-            tokio::time::sleep_until(start + due).await;
-        }
-        Some((Ok(chunk), Some((data, sent))))
-    })
-}
 
 /// What to do when the name is taken (decision 16; `keep` names it in [`write_part_then_place`],
 /// D1).

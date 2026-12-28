@@ -30,6 +30,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::live::{Counters, END_GRACE, EndedBy, EndedInfo, Entry};
+use super::owner::new_owner;
 use super::{
     Caller, Launch, NoticeKind, Queued, SessionError, SessionState, SessionView, Sessions, Usage,
     db,
@@ -823,7 +824,7 @@ impl Actor {
             if handle.owner.is(caller) {
                 return Ok((view, None));
             }
-            handle.owner = caller.new_owner();
+            handle.owner = new_owner(caller);
             handle.owner.launch()
         };
         self.sessions.publish_updated(&mut view);

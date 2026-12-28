@@ -1032,6 +1032,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "hub-base"
+version = "0.18.0"
+dependencies = [
+ "argon2",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "http-body-util",
+ "hub-mask",
+ "rand 0.10.4",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "time",
+ "tokio",
+ "tower",
+ "tower-http",
+ "ulid",
+ "workspace-hack",
+]
+
+[[package]]
 name = "hub-cli"
 version = "0.18.0"
 dependencies = [
@@ -1073,7 +1098,6 @@ dependencies = [
 name = "hub-core"
 version = "0.18.0"
 dependencies = [
- "argon2",
  "async-trait",
  "axum",
  "base64 0.22.1",
@@ -1083,6 +1107,7 @@ dependencies = [
  "futures-util",
  "http-body-util",
  "hub-agent",
+ "hub-base",
  "hub-client",
  "hub-http",
  "hub-platform",
@@ -2912,11 +2937,16 @@ dependencies = [
  "fastrand",
  "flate2",
  "foldhash",
+ "futures-sink",
+ "futures-task",
+ "futures-util",
  "getrandom 0.4.3",
  "hashbrown",
  "http",
  "httparse",
  "hybrid-array",
+ "hyper",
+ "hyper-util",
  "libc",
  "memchr",
  "mio",

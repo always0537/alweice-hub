@@ -1,0 +1,37 @@
+[package]
+name = "hub-base"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# The fields of BaseHooks; hub-core's test-hooks turns this on, release builds never do.
+test-hooks = []
+
+[dependencies]
+argon2 = "0.6.0"
+async-trait = "0.1.92"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }
+base64 = "0.22.1"
+futures-util = { version = "0.3.34", default-features = false }
+http-body-util = "0.1.5"
+hub-mask.workspace = true
+rand = "0.10.4"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11.3"
+time = { version = "0.3.55", features = ["formatting", "macros"] }
+tokio.workspace = true
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
+tower-http = { version = "0.6.11", features = ["set-header"] }
+ulid = "1.2.1"
+workspace-hack.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# No code uses workspace-hack, and the lint cannot leave out one dependency.
+[lints.cargo]
+unused_dependencies = "allow"

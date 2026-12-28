@@ -1,5 +1,4 @@
-//! The HTTP server: the request checks in order (Host → method → Origin → Content-Type → body
-//! limit → sign-in → routes), the routes, and the response headers every answer carries.
+//! The HTTP server: the routes, behind the request checks of `hub_base::web`.
 //! `/mcp`, the agents' MCP endpoint, is outside `/api`: it gets no Origin, Content-Type or
 //! sign-in check (only Host, method and the body limit) and checks the key of the request itself
 //! (see `agent_mcp`).
@@ -13,40 +12,41 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use axum::Router;
+#[cfg(feature = "test-hooks")]
 use axum::body::Body;
-use axum::extract::{Request, State};
-use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
-use axum::middleware::{Next, from_fn_with_state, map_response};
-use axum::response::{IntoResponse, Response};
+use axum::extract::State;
+use axum::http::{Method, Uri};
+use axum::response::Response;
 use axum::routing::{get, post};
-use futures_util::StreamExt;
-use http_body_util::Limited;
 use hub_agent::session::SessionDriver;
 #[cfg(feature = "test-hooks")]
 use hub_agent::session::script::ScriptDriver;
 use hub_agent::{AgentEnv, Kinds};
+use hub_base::BaseHooks;
+pub(crate) use hub_base::Db;
+pub use hub_base::paths::BODY_LIMIT;
+pub use hub_base::web::CSP;
+use hub_base::web::layers;
 use rusqlite::Connection;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
-use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::agent_mcp::{self, AgentMcp, AgentTool};
 use crate::agents;
 use crate::attachments;
-use crate::auth::{self, LoginLimiter};
+use crate::auth::{self, AuthState};
 use crate::clock::Clock;
-use crate::config::ProxyOrigin;
+use crate::config::{CoreConfig, ProxyOrigin};
 use crate::devices;
 use crate::dirs;
 use crate::error::ApiError;
 use crate::events;
 use crate::files::{self, Files};
-use crate::guard;
 use crate::hub;
 use crate::lock::{self, Locks};
 use crate::log::Log;
@@ -55,7 +55,6 @@ use crate::machines::datalink::DataLinks;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
 use crate::machines::{self, Machines};
-use crate::messages::requests::REQUESTS_PATH;
 use crate::messages::{ListSessions, Messages, Received, SendMessage};
 use crate::passkey::{self, Challenges};
 use crate::pictures::{self, RenderHtml};
@@ -67,6 +66,7 @@ use crate::quotas::{self, QuotaSettings, ReadOverride};
 #[cfg(feature = "test-hooks")]
 pub use crate::quotas::{ReadStart, ReadStarts};
 use crate::relays::Relays;
+use crate::rules::path_rules;
 use crate::self_update::{SelfUpdate, Updater};
 use crate::sessions::Sessions;
 use crate::sessions_api;
@@ -79,15 +79,9 @@ use crate::transfers::wait::{MachineProbe, Waiter};
 use crate::update_api::{self, Updates};
 use crate::web::WebFiles;
 
-/// The largest request body accepted, but for the paths `body_limit_of` gives more.
-pub const BODY_LIMIT: usize = 64 * 1024;
-
-/// The same where a message of an agent comes in, whose 64 KB may take six times as much in JSON,
-/// and where an agent's whole prompt does.
+/// The largest request body where a message of an agent comes in, whose 64 KB may take six times
+/// as much in JSON, and where an agent's whole prompt does.
 pub(crate) const MESSAGE_BODY_LIMIT: usize = 1024 * 1024;
-
-pub const CSP: &str =
-    "default-src 'self'; img-src 'self' https: data: blob:; frame-ancestors 'none'";
 
 /// How long a stop waits for open requests before dropping them; well under the ~5 s Windows
 /// allows after the console window is closed.
@@ -119,6 +113,19 @@ pub struct ServerConfig {
 }
 
 impl ServerConfig {
+    fn core(&self) -> CoreConfig {
+        CoreConfig {
+            home: self.home.clone(),
+            data_dir: self.data_dir.clone(),
+            clock: self.clock.clone(),
+            token: self.token.clone(),
+            proxy_origins: self.proxy_origins.clone(),
+            askpass_exe: self.askpass_exe.clone(),
+            computer_name: self.computer_name.clone(),
+            search_path: self.search_path.clone(),
+        }
+    }
+
     /// Where agents are looked at: the home folder, and PATH from `search_path` or the
     /// environment. `None` when the home folder is unknown.
     pub(crate) fn agent_env(&self) -> Option<AgentEnv> {
@@ -283,6 +290,24 @@ pub struct TestHooks {
 }
 
 impl TestHooks {
+    /// Those of what is in hub-base.
+    pub fn base(&self) -> BaseHooks {
+        BaseHooks {
+            #[cfg(feature = "test-hooks")]
+            lock_idle_secs: self.lock_idle_secs,
+            #[cfg(feature = "test-hooks")]
+            upload_idle: self.upload_idle,
+            #[cfg(feature = "test-hooks")]
+            events_capacity: self.events_capacity,
+            #[cfg(feature = "test-hooks")]
+            events_ping: self.events_ping,
+            #[cfg(feature = "test-hooks")]
+            hang: self.hang,
+            #[cfg(feature = "test-hooks")]
+            version: self.version.clone(),
+        }
+    }
+
     fn hang(&self) -> bool {
         #[cfg(feature = "test-hooks")]
         return self.hang;
@@ -322,15 +347,6 @@ impl TestHooks {
             return every;
         }
         crate::events::PING_EVERY
-    }
-
-    /// How many seconds a browser may go unused before it locks.
-    pub(crate) fn lock_after_secs(&self) -> i64 {
-        #[cfg(feature = "test-hooks")]
-        if let Some(secs) = self.lock_idle_secs {
-            return secs;
-        }
-        crate::lock::LOCK_AFTER_SECS
     }
 
     /// The git the working folders are asked about with: `HUB_TEST_GIT` when set, else the one
@@ -563,36 +579,6 @@ impl TestHooks {
     }
 }
 
-/// The database connection, used from blocking tasks.
-#[derive(Clone)]
-pub(crate) struct Db(Arc<Mutex<Connection>>);
-
-impl Db {
-    pub(crate) fn new(conn: Connection) -> Db {
-        Db(Arc::new(Mutex::new(conn)))
-    }
-
-    pub(crate) async fn call<T, F>(&self, f: F) -> Result<T, String>
-    where
-        T: Send + 'static,
-        F: FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
-    {
-        let db = self.clone();
-        tokio::task::spawn_blocking(move || db.call_blocking(f))
-            .await
-            .map_err(|e| e.to_string())?
-    }
-
-    /// [`Db::call`] on a thread that may block.
-    pub(crate) fn call_blocking<T>(
-        &self,
-        f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
-    ) -> Result<T, String> {
-        let mut conn = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        f(&mut conn).map_err(|e| e.to_string())
-    }
-}
-
 pub struct AppState {
     pub(crate) port: u16,
     pub(crate) config: ServerConfig,
@@ -600,7 +586,7 @@ pub struct AppState {
     pub(crate) db: Db,
     pub(crate) web: WebFiles,
     pub(crate) log: Log,
-    pub(crate) login_limiter: tokio::sync::Mutex<LoginLimiter>,
+    pub(crate) auth: AuthState,
     /// Set to true by `POST /api/hub/stop`; the core then stops as on Ctrl+C.
     pub(crate) stop_requested: watch::Sender<bool>,
     /// The agents' MCP endpoint: its tools and the key of each running launch.
@@ -622,8 +608,8 @@ pub struct AppState {
     /// The event sockets of other Hubs relaying this core (`relay=1` with the token,
     /// DESIGN-34 I2): how many, and whether this core pushes its own notices.
     pub(crate) relays: Relays,
-    /// Whether each browser sign-in is locked (PRD-27); empty at start, so all are.
-    pub(crate) locks: Locks,
+    /// The locks of `auth`.
+    pub(crate) locks: Arc<Locks>,
     /// The passkey challenge of each browser sign-in (PRD-27); empty at start.
     pub(crate) passkey_challenges: Challenges,
     /// Web Push (PRD-25): the subscriptions, the VAPID key, sending.
@@ -658,8 +644,7 @@ impl AppState {
     /// Logs what went wrong and returns the 500 to send. `context` and `err` must not hold
     /// secrets.
     pub(crate) fn internal(&self, context: &str, err: impl std::fmt::Display) -> ApiError {
-        self.log.error(&format!("{context}: {err}"));
-        ApiError::internal()
+        crate::error::internal(&self.log, context, err)
     }
 
     pub fn config(&self) -> &ServerConfig {
@@ -667,111 +652,19 @@ impl AppState {
     }
 }
 
+/// Any path outside `/api`: the web files.
 async fn fallback(State(state): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
-    if guard::is_api_path(uri.path()) {
-        return ApiError::not_found().into_response();
-    }
     state.web.respond(&method, uri.path()).await
-}
-
-async fn method_not_allowed() -> ApiError {
-    ApiError::method_not_allowed()
-}
-
-/// How long the client of a refused request may send nothing before its connection is let go.
-const REFUSED_IDLE: Duration = Duration::from_secs(1);
-
-/// How long the body of a refused request is read at most.
-const REFUSED_LIMIT: Duration = Duration::from_secs(3);
-
-/// Every request's body but a streamed upload's (whose route sets a limit if it needs one;
-/// a file's has none, decision 10) is at most [`body_limit_of`] its path: a longer
-/// `Content-Length` is turned away here, and a body that turns out longer fails whoever reads it,
-/// which answers 413.
-async fn body_limit(req: Request, next: Next) -> Response {
-    if guard::is_upload_request(req.method(), req.uri().path(), req.headers()) {
-        return next.run(req).await;
-    }
-    let limit = body_limit_of(req.uri().path());
-    let declared = req
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok());
-    if declared.is_some_and(|len| len > limit as u64) {
-        tokio::spawn(read_away(req.into_body()));
-        return ApiError::payload_too_large().into_response();
-    }
-    next.run(req.map(|body| Body::new(Limited::new(body, limit))))
-        .await
-}
-
-/// Reads the body of a request already refused, and throws it away; the answer does not wait for
-/// it. Bytes that come after the connection is closed reset it, and the client's system may then
-/// drop what it has not read of the answer (Windows does).
-async fn read_away(body: Body) {
-    let mut data = body.into_data_stream();
-    let read = async {
-        while let Ok(Some(Ok(_))) = tokio::time::timeout(REFUSED_IDLE, data.next()).await {}
-    };
-    let _ = tokio::time::timeout(REFUSED_LIMIT, read).await;
 }
 
 /// The most bytes the body of a request to `path` may have. The forward asks it too, with the path
 /// this core got, so a request for another machine may be as large as one for this core.
 pub(crate) fn body_limit_of(path: &str) -> usize {
-    if takes_messages(path) || takes_a_prompt(path) {
-        MESSAGE_BODY_LIMIT
-    } else {
-        BODY_LIMIT
-    }
-}
-
-/// `/api/agents/<id>/prompt`, here or on another machine.
-fn takes_a_prompt(path: &str) -> bool {
-    machines::forward::raw_rest(path)
-        .or_else(|| path.strip_prefix("/api/"))
-        .is_some_and(|rest| {
-            matches!(
-                rest.split('/').collect::<Vec<_>>().as_slice(),
-                ["agents", _, "prompt"]
-            )
-        })
-}
-
-fn takes_messages(path: &str) -> bool {
-    path == agent_mcp::MCP_PATH
-        || (path.starts_with(sessions_api::SESSIONS_PATH) && path.ends_with("/mail"))
-        // The answer may be the whole list of sessions.
-        || path.starts_with(REQUESTS_PATH)
-}
-
-/// The body extractors answer 413 in plain text; give it the API's error body.
-async fn json_413(resp: Response) -> Response {
-    let is_json = resp
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .is_some_and(|v| v.as_bytes().starts_with(b"application/json"));
-    if resp.status() == StatusCode::PAYLOAD_TOO_LARGE && !is_json {
-        return ApiError::payload_too_large().into_response();
-    }
-    resp
-}
-
-/// `HUB_TEST_HANG`: API requests never get an answer.
-async fn hang_hook(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
-    if state.config.hooks.hang() && guard::is_api_path(req.uri().path()) {
-        std::future::pending::<()>().await;
-    }
-    next.run(req).await
+    path_rules().limit_of_request(path)
 }
 
 pub(crate) fn router(state: Arc<AppState>) -> Router {
-    // The last layer added runs first.
-    Router::new()
-        .route(auth::STATE_PATH, get(auth::state))
-        .route(auth::LOGIN_PATH, post(auth::login))
-        .route(auth::LOGOUT_PATH, post(auth::logout))
+    let routes = Router::new()
         .route(hub::HUB_PATH, get(hub::info))
         .route(hub::STOP_PATH, post(hub::stop))
         .route(hub::UPDATE_PATH, post(hub::update).get(hub::update_state))
@@ -787,7 +680,6 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(events::routes())
         .merge(pictures::api::routes())
         .merge(attachments::api::routes())
-        .merge(lock::routes())
         .merge(devices::routes())
         .merge(passkey::routes())
         .merge(push::api::routes())
@@ -797,20 +689,13 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(crate::messages::requests::routes())
         .merge(update_api::routes())
         .merge(crate::transfers::api::routes())
-        .fallback(fallback)
-        .method_not_allowed_fallback(method_not_allowed)
-        .layer(from_fn_with_state(state.clone(), auth::gate))
-        .layer(axum::middleware::from_fn(body_limit))
-        .layer(from_fn_with_state(state.clone(), guard::middleware))
-        .layer(map_response(json_413))
-        // Only when the route set none: the picture page sets its own (ADR-24-4). Every other
-        // response gets this one.
-        .layer(SetResponseHeaderLayer::if_not_present(
-            header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static(CSP),
-        ))
-        .layer(from_fn_with_state(state.clone(), hang_hook))
-        .with_state(state)
+        .with_state(state.clone())
+        .merge(auth::routes(state.auth.clone()))
+        .merge(lock::routes(state.auth.clone()));
+    let auth = state.auth.clone();
+    let hang = state.config.hooks.hang();
+    let web = Router::new().fallback(fallback).with_state(state);
+    layers(routes, auth, path_rules().clone(), hang, Some(web))
 }
 
 pub struct RunningServer {
@@ -1328,6 +1213,13 @@ pub async fn serve(
             log.clone(),
             publish,
         );
+        let auth = AuthState::new(
+            addr.port(),
+            config.core(),
+            db.clone(),
+            log.clone(),
+            config.hooks.base(),
+        );
         AppState {
             port: addr.port(),
             log,
@@ -1339,13 +1231,13 @@ pub async fn serve(
             web,
             config,
             kinds,
-            login_limiter: tokio::sync::Mutex::default(),
             stop_requested: stop_tx,
             closing: closing_rx,
             sockets: sockets_tx,
             browsers: browsers_tx,
             relays,
-            locks: Locks::default(),
+            locks: auth.locks.clone(),
+            auth,
             passkey_challenges: Challenges::default(),
             push,
             machines: machines.clone(),
@@ -1421,6 +1313,3 @@ pub async fn serve(
         task,
     })
 }
-
-#[cfg(test)]
-mod tests;

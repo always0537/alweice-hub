@@ -14,8 +14,11 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(test)]
 use base64::Engine;
+#[cfg(test)]
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+pub use hub_base::random_secret;
 use hub_platform::Platform;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
@@ -144,11 +147,6 @@ fn write_core_file(data_dir: &Path, record: &CoreFile) -> io::Result<()> {
     fs::rename(&tmp, data_dir.join(CORE_FILE)).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })
-}
-
-/// 32 random bytes, base64url without padding.
-pub fn random_secret() -> String {
-    URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
 }
 
 pub struct Running {

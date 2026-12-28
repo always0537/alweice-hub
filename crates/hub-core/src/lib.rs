@@ -5,21 +5,15 @@ pub mod agent_mcp;
 pub mod agents;
 mod attachments;
 pub mod auth;
-mod body;
-pub mod clock;
-pub mod config;
 mod devices;
 pub mod dirs;
-pub mod error;
 pub mod events;
 mod files;
 mod folders;
 pub mod guard;
 pub mod hub;
-mod ids;
 mod launches;
 mod lock;
-pub mod log;
 pub mod machines;
 mod messages;
 mod passkey;
@@ -31,6 +25,7 @@ mod push;
 pub use push::testing as push_testing;
 mod quotas;
 mod relays;
+mod rules;
 pub mod self_update;
 pub mod server;
 pub mod sessions;
@@ -43,6 +38,5 @@ mod update_api;
 mod web;
 mod webauthn;
 
-/// The API version `GET /api/auth/state` reports. Goes up by one when the API changes in a way
-/// older web apps cannot follow.
-pub const API_VERSION: u32 = 2;
+pub use hub_base::{API_VERSION, clock, config, error, log};
+pub(crate) use hub_base::{body, ids};
