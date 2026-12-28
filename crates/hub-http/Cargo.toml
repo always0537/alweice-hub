@@ -15,3 +15,7 @@ test-hooks = []
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 workspace-hack.workspace = true
+
+# No code uses workspace-hack, and the lint cannot leave out one dependency.
+[lints.cargo]
+unused_dependencies = "allow"
