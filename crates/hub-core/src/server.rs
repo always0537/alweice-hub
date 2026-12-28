@@ -57,7 +57,6 @@ use crate::machines::datalink::DataLinks;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
 use crate::machines::{self, Machines};
-use crate::messages::requests::REQUESTS_PATH;
 use crate::messages::{ListSessions, Messages, Received, SendMessage};
 use crate::passkey::{self, Challenges};
 use crate::pictures::{self, RenderHtml};
@@ -69,6 +68,7 @@ use crate::quotas::{self, QuotaSettings, ReadOverride};
 #[cfg(feature = "test-hooks")]
 pub use crate::quotas::{ReadStart, ReadStarts};
 use crate::relays::Relays;
+use crate::rules::path_rules;
 use crate::self_update::{SelfUpdate, Updater};
 use crate::sessions::Sessions;
 use crate::sessions_api;
@@ -81,12 +81,10 @@ use crate::transfers::wait::{MachineProbe, Waiter};
 use crate::update_api::{self, Updates};
 use crate::web::WebFiles;
 pub(crate) use hub_base::Db;
+pub use hub_base::paths::BODY_LIMIT;
 
-/// The largest request body accepted, but for the paths `body_limit_of` gives more.
-pub const BODY_LIMIT: usize = 64 * 1024;
-
-/// The same where a message of an agent comes in, whose 64 KB may take six times as much in JSON,
-/// and where an agent's whole prompt does.
+/// The largest request body where a message of an agent comes in, whose 64 KB may take six times
+/// as much in JSON, and where an agent's whole prompt does.
 pub(crate) const MESSAGE_BODY_LIMIT: usize = 1024 * 1024;
 
 pub const CSP: &str =
@@ -692,30 +690,7 @@ async fn read_away(body: Body) {
 /// The most bytes the body of a request to `path` may have. The forward asks it too, with the path
 /// this core got, so a request for another machine may be as large as one for this core.
 pub(crate) fn body_limit_of(path: &str) -> usize {
-    if takes_messages(path) || takes_a_prompt(path) {
-        MESSAGE_BODY_LIMIT
-    } else {
-        BODY_LIMIT
-    }
-}
-
-/// `/api/agents/<id>/prompt`, here or on another machine.
-fn takes_a_prompt(path: &str) -> bool {
-    machines::forward::raw_rest(path)
-        .or_else(|| path.strip_prefix("/api/"))
-        .is_some_and(|rest| {
-            matches!(
-                rest.split('/').collect::<Vec<_>>().as_slice(),
-                ["agents", _, "prompt"]
-            )
-        })
-}
-
-fn takes_messages(path: &str) -> bool {
-    path == agent_mcp::MCP_PATH
-        || (path.starts_with(sessions_api::SESSIONS_PATH) && path.ends_with("/mail"))
-        // The answer may be the whole list of sessions.
-        || path.starts_with(REQUESTS_PATH)
+    path_rules().limit_of_request(path)
 }
 
 /// The body extractors answer 413 in plain text; give it the API's error body.

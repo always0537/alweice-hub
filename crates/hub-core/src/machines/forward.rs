@@ -39,6 +39,8 @@ use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::{Extension, Json, Router};
+use hub_base::paths::Forward;
+pub(crate) use hub_base::paths::raw_rest;
 use serde_json::{Value, json};
 
 use super::{HttpClient, MachineId, Machines, Reason, Route};
@@ -46,11 +48,9 @@ use crate::auth::{Auth, VIA_BROWSER, VIA_HEADER};
 use crate::error::ApiError;
 use crate::files::upload::idle_limited;
 use crate::lock;
+use crate::rules::path_rules;
 use crate::server::{AppState, BODY_LIMIT, body_limit_of};
 use crate::sessions::LAUNCH_HEADER;
-
-/// The `<rest>` of each request streamed when it is a `PUT` ([`send_upload`]).
-const STREAMED: [&str; 3] = ["files/upload", "files/edit", "attachments"];
 
 #[cfg(test)]
 mod tests;
@@ -61,63 +61,22 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new().route(FORWARD_PATH, any(forward))
 }
 
-/// `rest` itself, or `rest` followed by `/…`.
-fn under(rest: &str, prefix: &str) -> bool {
-    rest.strip_prefix(prefix)
-        .is_some_and(|after| after.is_empty() || after.starts_with('/'))
-}
-
-/// Whether the remote's `/api/<rest>` is passed on. Not: `events` (this core relays them),
-/// `hub/stop`, `hub/update` (only this core updates a remote, with the remote token; PRD-35),
-/// `auth/*`, `activity`, `lock`, `unlock*`, `devices*`, `passkey/*`, `push/*` (this browser's
-/// sign-in, lock, devices and pushes are this core's), `files/link*` (a file tab's link is
-/// encrypted with this core's key, whatever machine it names), `files/view-token*` and
-/// `files/view-text` (an html preview's token is this core's, checked by this core when the
-/// preview reads, and the text handed in for it is kept with it), `transfers*` (the queue of
-/// transfers is only this core's, PRD-39 I11), `launches` (which sessions are this core's),
-/// `sessions/<id>/mail` (only a Hub says which session a mail is from, never a page),
-/// `hub-requests/*` (what an agent there asked this Hub, and the answer), nor a path with a `.` or `..` segment, which could name one of those once resolved.
+/// Whether the remote's `/api/<rest>` is passed on. Not what the rules refuse (`rules`), nor a path
+/// with a `.` or `..` segment, which could name one of those once resolved.
 pub(crate) fn is_forwarded(rest: &str) -> bool {
-    let segments: Vec<&str> = rest.split('/').collect();
-    if segments.iter().any(|s| *s == "." || *s == "..") {
-        return false;
-    }
-    if matches!(segments.as_slice(), ["sessions", _, "mail", ..]) {
-        return false;
-    }
-    let refused = [
-        "events",
-        "hub/stop",
-        "hub/update",
-        "auth",
-        "activity",
-        "lock",
-        "passkey",
-        "push",
-        "files/link",
-        "files/view-token",
-        "files/view-text",
-        "transfers",
-        "launches",
-        "hub-requests",
-    ];
-    !(refused.iter().any(|p| under(rest, p))
-        || rest.starts_with("unlock")
-        || rest.starts_with("devices"))
+    !rest.split('/').any(|s| s == "." || s == "..")
+        && path_rules().forward_of(&format!("/api/{rest}")) != Forward::Refused
 }
 
 /// Whether the remote's `/api/<rest>` is for a browser only there (`auth::allow_browser`), so
 /// for one signed in here only.
 fn is_browser_only(rest: &str) -> bool {
-    under(rest, "files")
-        || under(rest, "plugins")
-        || matches!(
-            rest.split('/').collect::<Vec<_>>().as_slice(),
-            ["agents", "sign-ins" | "prompts"]
-                | ["agents", _, "sign-in" | "prompt"]
-                | ["agents", _, "sign-in", "code"]
-                | ["quotas", _, "allow-extra"]
-        )
+    path_rules().forward_of(&format!("/api/{rest}")) == Forward::BrowserOnly
+}
+
+/// Whether a `PUT` of the remote's `/api/<rest>` is streamed ([`send_upload`]).
+fn is_streamed(rest: &str) -> bool {
+    path_rules().is_upload(&format!("/api/{rest}"), true)
 }
 
 fn session_of(rest: &str) -> Option<&str> {
@@ -228,19 +187,9 @@ const OPAQUE: HeaderValue =
 /// this core puts on its own content of that kind (PRD-60). The remote's own policy counts for
 /// nothing, since a hub that was replaced could send any, and its page would run as this core's.
 fn policy_of(rest: &str, host: &str) -> HeaderValue {
-    match rest.split('/').collect::<Vec<_>>().as_slice() {
-        ["pictures", _, "view"] => crate::pictures::api::policy(host),
-        ["files", "raw"] => crate::files::content::policy(host),
-        ["attachments", _] => crate::attachments::api::POLICY,
-        _ => OPAQUE,
-    }
-}
-
-/// `<rest>` as the client sent it (not decoded): `/api/machines/<id>/api/<rest>`.
-pub(crate) fn raw_rest(path: &str) -> Option<&str> {
-    let after = path.strip_prefix("/api/machines/")?;
-    let (_, rest) = after.split_once('/')?;
-    rest.strip_prefix("api/")
+    path_rules()
+        .policy_of(&format!("/api/{rest}"), host)
+        .unwrap_or(OPAQUE)
 }
 
 async fn forward(
@@ -294,7 +243,7 @@ async fn pass_on(state: &AppState, id: MachineId, rest: String, req: Request) ->
         Route::Incompatible if list => return cached_list(state, &id, "incompatible").await,
         Route::Incompatible => return ApiError::machine_incompatible().into_response(),
     };
-    if req.method() == Method::PUT && rest == raw && STREAMED.contains(&raw.as_str()) {
+    if req.method() == Method::PUT && rest == raw && is_streamed(&raw) {
         return send_upload(state, &id, first, &raw, req, extra).await;
     }
     let (parts, body) = req.into_parts();
@@ -547,7 +496,7 @@ async fn send(http: &HttpClient, to: &Target, out: &Outgoing<'_>) -> Result<Trie
     exchange(http, req).await
 }
 
-/// A `PUT` of `rest`, one of [`STREAMED`] (ADR-38-3): the body goes on as it comes, never read
+/// A `PUT` of a `rest` that [`is_streamed`] (ADR-38-3): the body goes on as it comes, never read
 /// whole, so the request cannot be sent again. When the remote's sign-in turns it away, the machine's token is read
 /// again for the next request and this one fails; the web app sends it once more.
 async fn send_upload(

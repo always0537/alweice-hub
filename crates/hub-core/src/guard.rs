@@ -16,14 +16,11 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use hub_base::paths::raw_rest;
 
-use crate::attachments::api::UPLOAD_PATH as PICTURE_UPLOAD_PATH;
 use crate::config::ProxyOrigin;
 use crate::error::ApiError;
-use crate::files::edit::EDIT_PATH;
-use crate::files::transfer::{FILE_PATH as TRANSFER_FILE_PATH, PART_PATH as TRANSFER_PART_PATH};
-use crate::files::upload::UPLOAD_PATH;
-use crate::files::view::TEXT_PATH as VIEW_TEXT_PATH;
+use crate::rules::path_rules;
 use crate::server::AppState;
 
 /// The header a streamed upload carries instead of a JSON `Content-Type`.
@@ -84,18 +81,14 @@ pub fn is_json_content_type(value: Option<&str>) -> bool {
 pub fn is_upload_request(method: &Method, path: &str, headers: &HeaderMap) -> bool {
     let mut marks = headers.get_all(UPLOAD_HEADER).iter();
     let marked = matches!((marks.next(), marks.next()), (Some(v), None) if v.as_bytes() == b"1");
+    // `/api/machines//api/...` names no machine.
     let forwarded = || {
-        path.strip_prefix("/api/machines/")
-            .and_then(|after| after.split_once('/'))
-            .is_some_and(|(id, rest)| {
-                let paths = [UPLOAD_PATH, EDIT_PATH, PICTURE_UPLOAD_PATH];
-                !id.is_empty() && paths.iter().any(|p| p.strip_prefix('/') == Some(rest))
-            })
+        raw_rest(path).is_some_and(|rest| {
+            !path.starts_with("/api/machines//")
+                && path_rules().is_upload(&format!("/api/{rest}"), true)
+        })
     };
-    let transfer = path == TRANSFER_PART_PATH || path == TRANSFER_FILE_PATH;
-    let paths = [UPLOAD_PATH, EDIT_PATH, PICTURE_UPLOAD_PATH, VIEW_TEXT_PATH];
-    let own = paths.contains(&path) || transfer;
-    method == Method::PUT && marked && (own || forwarded())
+    method == Method::PUT && marked && (path_rules().is_upload(path, false) || forwarded())
 }
 
 fn header_str(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {

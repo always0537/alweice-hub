@@ -11,6 +11,7 @@ mod db;
 pub mod error;
 pub mod ids;
 pub mod log;
+pub mod paths;
 pub mod tool;
 
 use base64::Engine;
