@@ -1,5 +1,8 @@
 //! What the tests of this crate and of those that use it share.
 
+pub mod live;
+pub mod quota;
+
 use hub_agent_base::{AgentEnv, Kinds};
 use hub_base::PartEnv;
 use hub_base::store::Migration;
