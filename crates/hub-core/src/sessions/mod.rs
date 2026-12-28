@@ -521,8 +521,8 @@ impl Sessions {
         git: Option<PathBuf>,
         attachments: PathBuf,
         kinds: Kinds,
+        bus: Arc<Bus>,
     ) -> Sessions {
-        let bus = Arc::new(Bus::new());
         let to = bus.clone();
         let folders = Folders::new(db.clone(), git, move |id, folder| {
             to.publish(

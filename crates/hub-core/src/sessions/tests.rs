@@ -120,6 +120,7 @@ impl Fixture {
             None,
             self.data.join("attachments"),
             Kinds::new(adapters::ALL),
+            Arc::new(super::Bus::new()),
         )
     }
 
@@ -134,6 +135,7 @@ impl Fixture {
             Some(git),
             self.data.join("attachments"),
             Kinds::new(adapters::ALL),
+            Arc::new(super::Bus::new()),
         );
         sessions.start_folders(poll).await.unwrap();
         sessions

@@ -26,11 +26,12 @@ use hub_agent::session::SessionDriver;
 #[cfg(feature = "test-hooks")]
 use hub_agent::session::script::ScriptDriver;
 use hub_agent::{AgentEnv, Kinds};
-use hub_base::BaseHooks;
 pub(crate) use hub_base::Db;
+use hub_base::bus::Bus;
 pub use hub_base::paths::BODY_LIMIT;
 pub use hub_base::web::CSP;
 use hub_base::web::layers;
+use hub_base::{BaseHooks, PartEnv};
 use rusqlite::Connection;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
@@ -585,8 +586,10 @@ pub struct AppState {
     pub(crate) web: WebFiles,
     pub(crate) log: Log,
     pub(crate) auth: AuthState,
+    /// What the parts of the core are made with.
+    pub(crate) env: PartEnv,
     /// Set to true by `POST /api/hub/stop`; the core then stops as on Ctrl+C.
-    pub(crate) stop_requested: watch::Sender<bool>,
+    pub(crate) stop_requested: Arc<watch::Sender<bool>>,
     /// The agents' MCP endpoint: its tools and the key of each running launch.
     pub(crate) agent_mcp: Arc<AgentMcp>,
     /// The session list.
@@ -688,9 +691,9 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(update_api::routes())
         .merge(crate::transfers::api::routes())
         .with_state(state.clone())
-        .merge(auth::routes(state.auth.clone()))
-        .merge(lock::routes(state.auth.clone()));
-    let auth = state.auth.clone();
+        .merge(auth::routes(state.env.auth.clone()))
+        .merge(lock::routes(state.env.auth.clone()));
+    let auth = state.env.auth.clone();
     let hang = state.config.hooks.hang();
     let web = Router::new().fallback(fallback).with_state(state);
     layers(routes, auth, path_rules().clone(), hang, Some(web))
@@ -952,8 +955,32 @@ pub async fn serve(
     let web = WebFiles::new(&config.web_dir);
     let web_found = web.found();
     let (stop_tx, stop_requested) = watch::channel(false);
+    let stop_tx = Arc::new(stop_tx);
+    let (closing, closing_rx) = watch::channel(false);
     let log = Log::new(&config.data_dir);
     let db = Db::new(conn);
+    let bus = Arc::new(Bus::new());
+    if let Some(capacity) = config.hooks.events_capacity() {
+        bus.set_capacity(capacity);
+    }
+    let auth = AuthState::new(
+        addr.port(),
+        config.core(),
+        db.clone(),
+        log.clone(),
+        config.hooks.base(),
+    );
+    let env = PartEnv {
+        config: config.core(),
+        db: db.clone(),
+        clock: config.clock.clone(),
+        log: log.clone(),
+        bus: bus.clone(),
+        closing: closing_rx.clone(),
+        stop_requested: stop_tx.clone(),
+        auth: auth.clone(),
+        hooks: config.hooks.base(),
+    };
     let render_html: Arc<dyn AgentTool> = Arc::new(RenderHtml::new(
         db.clone(),
         config.clock.clone(),
@@ -995,7 +1022,7 @@ pub async fn serve(
     let push = Arc::new(Push::new(db.clone(), log.clone(), config.clock.clone()));
     let (notices_tx, notices) = tokio::sync::mpsc::unbounded_channel();
     let kinds = Kinds::new(hub_agent::adapters::ALL);
-    let mut sessions = Sessions::new(
+    let sessions = Sessions::new(
         db.clone(),
         log.clone(),
         config.clock.clone(),
@@ -1004,14 +1031,12 @@ pub async fn serve(
         config.hooks.git(),
         config.data_dir.join(attachments::DIR),
         kinds.clone(),
+        bus,
     )
     // Every start of an agent gets a launch ticket: its key for `/mcp`, and the guide.
     .with_agent_mcp(agent_mcp.clone())
     // Needs you, done and failed go to the notifier, which pushes them (PRD-25).
     .with_notices(notices_tx);
-    if let Some(capacity) = config.hooks.events_capacity() {
-        sessions = sessions.with_bus_capacity(capacity);
-    }
     let sessions = Arc::new(sessions);
     messages.set_sessions(&sessions);
     sessions.start_quotas(QuotaSettings {
@@ -1082,7 +1107,6 @@ pub async fn serve(
             .events_capacity()
             .unwrap_or(crate::sessions::BUS_CAPACITY),
     );
-    let (closing, closing_rx) = watch::channel(false);
     let (sockets_tx, sockets) = watch::channel(0);
     let probes = Probes::new(config.clock.clone());
     #[cfg(feature = "test-hooks")]
@@ -1211,13 +1235,6 @@ pub async fn serve(
             log.clone(),
             publish,
         );
-        let auth = AuthState::new(
-            addr.port(),
-            config.core(),
-            db.clone(),
-            log.clone(),
-            config.hooks.base(),
-        );
         AppState {
             port: addr.port(),
             log,
@@ -1236,6 +1253,7 @@ pub async fn serve(
             relays,
             locks: auth.locks.clone(),
             auth,
+            env,
             passkey_challenges: Challenges::default(),
             push,
             machines: machines.clone(),
