@@ -15,7 +15,6 @@ pub mod machines;
 mod messages;
 mod passkey;
 mod pictures;
-pub mod plugins;
 mod prompts;
 mod push;
 #[cfg(feature = "test-hooks")]
@@ -41,3 +40,4 @@ pub(crate) use hub_base::{body, ids};
 pub(crate) use hub_files as files;
 pub use hub_files::dirs;
 pub(crate) use hub_folders as folders;
+pub use hub_plugins as plugins;

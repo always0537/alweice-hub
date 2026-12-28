@@ -1,0 +1,67 @@
+//! What the tests of this crate and of those that use it share.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use hub_agent_base::{AgentEnv, Kinds};
+use hub_base::PartEnv;
+use hub_base::store::Migration;
+use hub_folders::Folders;
+
+use crate::{Deps, Hooks, PlaceError, SessionPlaces};
+
+/// The upgrades a database needs for this part.
+pub fn migrations() -> Vec<Migration> {
+    [
+        hub_base::store::MIGRATIONS,
+        hub_files::MIGRATIONS,
+        hub_folders::MIGRATIONS,
+        crate::MIGRATIONS,
+    ]
+    .concat()
+}
+
+impl Deps {
+    /// With no kind of agent (the crates of the adapters are not this one's to use) and no
+    /// session: the folders follow none.
+    pub fn for_test(env: &PartEnv) -> Deps {
+        let config = &env.config;
+        let bus = env.bus.clone();
+        let git = Hooks::default().git();
+        let folders = Folders::new(env.db.clone(), git, move |id, folder| {
+            bus.publish(
+                "session.patch",
+                Some(id),
+                serde_json::json!({ "folder": folder }),
+            );
+        });
+        folders.set_log(env.log.clone());
+        Deps {
+            kinds: Kinds::new(&[]),
+            agent_env: config.home.clone().map(|home| AgentEnv {
+                home,
+                search_path: config
+                    .search_path
+                    .clone()
+                    .or_else(|| std::env::var_os("PATH")),
+            }),
+            folders,
+            places: Arc::new(NoSessions),
+        }
+    }
+}
+
+struct NoSessions;
+
+#[async_trait]
+impl SessionPlaces for NoSessions {
+    async fn place_of(&self, _id: &str) -> Result<(String, PathBuf), PlaceError> {
+        Err(PlaceError::NotFound)
+    }
+
+    fn switches_of(&self, _id: &str) -> Option<BTreeMap<String, bool>> {
+        None
+    }
+}

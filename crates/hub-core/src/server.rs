@@ -38,7 +38,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::adapters::{AgentParts, MachineFiles};
+use crate::adapters::{AgentParts, MachineFiles, PluginSessions};
 use crate::agent_mcp::{self, AgentMcp, AgentTool};
 use crate::agents::{self, AgentsState};
 use crate::attachments;
@@ -62,7 +62,7 @@ use crate::passkey::{self, Challenges};
 use crate::pictures::{self, RenderHtml};
 #[cfg(feature = "test-hooks")]
 pub use crate::plugins::service::PluginDrivers;
-use crate::plugins::{self, projects::ProjectPlugins, service::Plugins};
+use crate::plugins::{self, PluginsState, projects::ProjectPlugins, service::Plugins};
 use crate::push::{self, Push};
 use crate::quotas::{self, QuotaSettings, ReadOverride};
 #[cfg(feature = "test-hooks")]
@@ -636,8 +636,7 @@ pub struct AppState {
     /// The sign-ins to the agents' accounts (PRD-45).
     pub(crate) sign_ins: SignIns,
     /// The plugin marketplaces, the installed plugins and the jobs that change them (PRD-53).
-    pub(crate) plugins: Plugins,
-    pub(crate) project_plugins: ProjectPlugins,
+    pub(crate) plugins: PluginsState,
 }
 
 impl AppState {
@@ -688,7 +687,6 @@ pub(crate) fn router(state: Arc<AppState>, parts: Router) -> Router {
         .route(hub::UPDATE_PATH, post(hub::update).get(hub::update_state))
         .route(agent_mcp::MCP_PATH, post(agent_mcp::handle))
         .merge(sign_ins::api::routes())
-        .merge(plugins::api::routes())
         .merge(crate::prompts::routes())
         .merge(sessions_api::routes())
         .merge(quotas::api::routes())
@@ -1188,6 +1186,13 @@ pub async fn serve(
     let project_plugins = ProjectPlugins::new(&plugins, sessions.folders().clone());
     project_plugins.start();
     sessions.set_project_plugins(project_plugins.clone());
+    let plugins_state = PluginsState {
+        plugins: plugins.clone(),
+        project_plugins,
+        places: Arc::new(PluginSessions(sessions.clone())),
+        log: log.clone(),
+    };
+    let plugins_routes = plugins::api::routes().with_state(plugins_state.clone());
     // The engine reaches this machine through the state it is part of, so it is made with it.
     let state = Arc::new_cyclic(|weak: &Weak<AppState>| {
         let probe = Arc::new(MachineProbe {
@@ -1259,14 +1264,14 @@ pub async fn serve(
             agents: agents.state,
             files: files.state.clone(),
             sign_ins: sign_ins.clone(),
-            plugins: plugins.clone(),
-            project_plugins,
+            plugins: plugins_state,
         }
     });
     agent_parts.connect(&state);
     #[cfg(feature = "test-hooks")]
     let transfers = Arc::downgrade(&state);
-    let app = router(state.clone(), files.router.merge(agents.router));
+    let parts = files.router.merge(agents.router).merge(plugins_routes);
+    let app = router(state.clone(), parts);
     let (stop, stopped) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
         axum::serve(listener, app)

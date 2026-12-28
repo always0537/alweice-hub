@@ -19,7 +19,6 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 base64 = "0.22.1"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 http-body-util = "0.1.5"
-hub-mask.workspace = true
 rand = "0.10.4"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde.workspace = true

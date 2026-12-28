@@ -77,40 +77,12 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0019_transfers.sql"),
     },
     Migration {
-        number: 21,
-        sql: include_str!("../migrations/0021_plugins.sql"),
-    },
-    Migration {
-        number: 22,
-        sql: include_str!("../migrations/0022_project_plugins.sql"),
-    },
-    Migration {
-        number: 23,
-        sql: include_str!("../migrations/0023_plugin_pending.sql"),
-    },
-    Migration {
         number: 24,
         sql: include_str!("../migrations/0024_machine_trusted_build.sql"),
     },
     Migration {
         number: 25,
         sql: include_str!("../migrations/0025_started.sql"),
-    },
-    Migration {
-        number: 26,
-        sql: include_str!("../migrations/0026_plugin_settings.sql"),
-    },
-    Migration {
-        number: 27,
-        sql: include_str!("../migrations/0027_plugin_removals.sql"),
-    },
-    Migration {
-        number: 28,
-        sql: include_str!("../migrations/0028_project_switches.sql"),
-    },
-    Migration {
-        number: 29,
-        sql: include_str!("../migrations/0029_project_files.sql"),
     },
 ];
 

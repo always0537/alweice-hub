@@ -20,12 +20,5 @@ crates of their own yet are here until they are.
 | 14 | `0014_machines.sql` | creates `machines` | the machines |
 | 15 | `0015_recent_folders.sql` | creates `recent_folders` | the sessions |
 | 19 | `0019_transfers.sql` | creates `transfers`, `transfer_items`, `transfer_discards` | the transfers |
-| 21 | `0021_plugins.sql` | creates `plugin_marketplaces`, `plugin_checks` | the plugins |
-| 22 | `0022_project_plugins.sql` | creates `project_plugins` | the plugins |
-| 23 | `0023_plugin_pending.sql` | creates `plugin_pending` | the plugins |
 | 24 | `0024_machine_trusted_build.sql` | changes `machines` | the machines |
 | 25 | `0025_started.sql` | creates `started` | the launches on other machines |
-| 26 | `0026_plugin_settings.sql` | creates `plugin_settings` | the plugins |
-| 27 | `0027_plugin_removals.sql` | creates `plugin_removals` | the plugins |
-| 28 | `0028_project_switches.sql` | creates `project_switches`, drops `project_plugins` | the plugins |
-| 29 | `0029_project_files.sql` | creates `project_files` | the plugins |

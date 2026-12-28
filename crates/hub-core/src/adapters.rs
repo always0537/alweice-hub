@@ -1,5 +1,7 @@
 //! What the parts of the core need of each other, handed to them as they are made.
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, Weak};
 
 use async_trait::async_trait;
@@ -12,8 +14,9 @@ use crate::files::RemoteFiles;
 use crate::files::view::PathStyle;
 use crate::machines::forward::forward_get;
 use crate::machines::{Machines, Route};
+use crate::plugins::{PlaceError, SessionPlaces};
 use crate::server::AppState;
-use crate::sessions::SessionError;
+use crate::sessions::{SessionError, Sessions};
 
 pub(crate) struct MachineFiles(pub Arc<Machines>);
 
@@ -64,14 +67,14 @@ impl AgentChanges for AgentParts {
             .await
             .map_err(change_error)?;
         state.sign_ins.forget(id);
-        state.plugins.sync_projects();
+        state.plugins.plugins.sync_projects();
         Ok(())
     }
 
     fn changed(&self) {
         if let Some(state) = self.state() {
-            state.plugins.fill();
-            state.plugins.sync_projects();
+            state.plugins.plugins.fill();
+            state.plugins.plugins.sync_projects();
         }
     }
 }
@@ -84,5 +87,23 @@ fn change_error(err: SessionError) -> ChangeError {
             code: other.code(),
             message: other.to_string(),
         },
+    }
+}
+
+pub(crate) struct PluginSessions(pub Arc<Sessions>);
+
+#[async_trait]
+impl SessionPlaces for PluginSessions {
+    async fn place_of(&self, id: &str) -> Result<(String, PathBuf), PlaceError> {
+        self.0.place_of(id).await.map_err(|e| match e {
+            SessionError::SessionNotFound => PlaceError::NotFound,
+            SessionError::Internal(detail) => PlaceError::Internal(detail),
+            // `Sessions::place_of` gives no other.
+            other => PlaceError::Internal(other.to_string()),
+        })
+    }
+
+    fn switches_of(&self, id: &str) -> Option<BTreeMap<String, bool>> {
+        self.0.switches_of(id)
     }
 }

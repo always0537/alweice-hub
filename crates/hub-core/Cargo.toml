@@ -17,7 +17,7 @@ publish = false
 # test-hooks turns this on), TestHooks::ssh_config (every ssh run reads that config file instead of
 # the user's) and hub_ssh::testing (the sshd container of the machine tests); never enabled in
 # release builds.
-test-hooks = ["hub-agent/fake", "hub-base/test-hooks", "hub-files/test-hooks", "hub-http/test-hooks", "hub-ssh/test-hooks", "dep:p256"]
+test-hooks = ["hub-agent/fake", "hub-base/test-hooks", "hub-files/test-hooks", "hub-http/test-hooks", "hub-plugins/test-hooks", "hub-ssh/test-hooks", "dep:p256"]
 
 [dependencies]
 async-trait = "0.1.92"
@@ -34,6 +34,7 @@ hub-files.workspace = true
 hub-folders.workspace = true
 hub-http.workspace = true
 hub-platform = { workspace = true, features = ["process"] }
+hub-plugins.workspace = true
 hub-ssh.workspace = true
 hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "tokio"] }
 lol_html = "3.0.3"
@@ -66,6 +67,7 @@ hub-base = { workspace = true, features = ["testing"] }
 hub-files = { workspace = true, features = ["testing"] }
 hub-folders = { workspace = true, features = ["testing"] }
 hub-platform = { workspace = true, features = ["fake"] }
+hub-plugins = { workspace = true, features = ["testing"] }
 # The browser side of the push tests: ECDH for decrypting, ECDSA for checking the VAPID signature.
 p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa"] }
 # FakeRelease and the rendered install scripts the machines being added install from.
