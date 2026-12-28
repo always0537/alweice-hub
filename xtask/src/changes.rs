@@ -217,13 +217,13 @@ fn target_names(package: &Value, kind: &str) -> Vec<String> {
         .collect()
 }
 
-fn array<'a>(value: &'a Value, field: &str, at: &str) -> Result<&'a Vec<Value>, String> {
+pub(crate) fn array<'a>(value: &'a Value, field: &str, at: &str) -> Result<&'a Vec<Value>, String> {
     value[field]
         .as_array()
         .ok_or_else(|| format!("{at}{field} is missing or not a list"))
 }
 
-fn string<'a>(value: &'a Value, field: &str, at: &str) -> Result<&'a str, String> {
+pub(crate) fn string<'a>(value: &'a Value, field: &str, at: &str) -> Result<&'a str, String> {
     value[field]
         .as_str()
         .ok_or_else(|| format!("{at}{field} is missing or not text"))
