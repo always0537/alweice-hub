@@ -1050,6 +1050,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tokio-tungstenite",
  "tower",
  "tower-http",
  "ulid",

@@ -292,20 +292,18 @@ pub struct TestHooks {
 impl TestHooks {
     /// Those of what is in hub-base.
     pub fn base(&self) -> BaseHooks {
-        BaseHooks {
-            #[cfg(feature = "test-hooks")]
+        #[cfg(feature = "test-hooks")]
+        return BaseHooks {
             lock_idle_secs: self.lock_idle_secs,
-            #[cfg(feature = "test-hooks")]
             upload_idle: self.upload_idle,
-            #[cfg(feature = "test-hooks")]
             events_capacity: self.events_capacity,
-            #[cfg(feature = "test-hooks")]
             events_ping: self.events_ping,
-            #[cfg(feature = "test-hooks")]
             hang: self.hang,
-            #[cfg(feature = "test-hooks")]
             version: self.version.clone(),
-        }
+        };
+        // Not `BaseHooks {}`: hub-base's `testing` gives it its fields without this crate's feature.
+        #[cfg(not(feature = "test-hooks"))]
+        BaseHooks::default()
     }
 
     fn hang(&self) -> bool {

@@ -408,8 +408,8 @@ fn watch_events(
         let (mut socket, _) = tungstenite::client::client(request, stream).unwrap();
         loop {
             // A read on a socket with a timeout that a signal interrupts fails with EINTR
-            // instead of starting over; read again on that error only, as `read_message` in
-            // `tests/common/mod.rs` does for the integration tests (this file cannot use it).
+            // instead of starting over; read again on that error only, as
+            // `hub_base::testing::read_message` does.
             let message = match socket.read() {
                 Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => {
                     continue;

@@ -17,6 +17,8 @@ pub mod log;
 mod part;
 pub mod paths;
 pub mod store;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod tool;
 pub mod web;
 
