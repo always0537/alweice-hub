@@ -2955,6 +2955,7 @@ dependencies = [
  "sha2",
  "tar",
  "tempfile",
+ "toml",
  "workspace-hack",
  "yaml-rust2",
 ]

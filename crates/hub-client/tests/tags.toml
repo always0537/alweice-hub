@@ -1,0 +1,4 @@
+# What `cargo xtask` needs to know about the test files in this folder.
+
+[production]
+may_be_empty = "cfg(not(feature = \"test-hooks\")): no test with test-hooks on"

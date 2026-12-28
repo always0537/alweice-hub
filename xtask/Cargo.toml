@@ -17,6 +17,7 @@ roxmltree = "0.21.3"
 serde_json.workspace = true
 sha2 = "0.11.3"
 tar = { version = "0.4.46", default-features = false }
+toml = "1.2.3"
 yaml-rust2 = "0.13.2"
 workspace-hack.workspace = true
 

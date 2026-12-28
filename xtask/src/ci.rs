@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use crate::changes::{self, Pick, Rust, Selection, Vitest, Workspace};
 use crate::junit::{self, Counts, TestCase};
-use crate::{e2e_report, hakari, kinds, nextest, platform, repo_root, rust_report};
+use crate::{e2e_report, empty_binaries, hakari, kinds, nextest, platform, repo_root, rust_report};
 
 /// `Command::new("npm")` does not find `npm.cmd` on Windows.
 pub fn npm_program(name: &str) -> String {
@@ -468,14 +468,15 @@ impl RustTests {
             "{}",
             nextest::threads_line(self.name, &threads, env.processors)
         );
-        let (built, run_args) = match self.part(selection) {
+        let part = self.part(selection);
+        let (built, run_args) = match &part {
             Some(part) => {
                 let workspace = &selection.workspace;
                 let build_args = selected_build_args(&part.build, workspace);
                 println!("{}: cargo {}", self.name, build_args.join(" "));
                 (
                     status_ok(cargo_command().args(build_args).current_dir(root)),
-                    self.part_run_args(&part, workspace, threads.count, env),
+                    self.part_run_args(part, workspace, threads.count, env),
                 )
             }
             None => (
@@ -485,6 +486,16 @@ impl RustTests {
         };
         if !built {
             return Ok(false);
+        }
+        if let Some(part) = &part
+            && !self.real_os
+        {
+            let workspace = &selection.workspace;
+            empty_binaries::check(
+                root,
+                &selected_args(&part.build, workspace),
+                &built_tests(&part.build, workspace),
+            )?;
         }
         // Every run with this profile writes the same file: a run that writes none must not
         // leave the numbers of the one before it.

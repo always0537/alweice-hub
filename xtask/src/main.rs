@@ -4,6 +4,7 @@ mod dist;
 mod e2e;
 mod e2e_imports;
 mod e2e_report;
+mod empty_binaries;
 mod hakari;
 mod junit;
 mod kinds;

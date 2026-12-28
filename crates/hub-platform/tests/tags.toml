@@ -1,0 +1,4 @@
+# What `cargo xtask` needs to know about the test files in this folder.
+
+[user_path]
+may_be_empty = "cfg(unix): no test on Windows"
