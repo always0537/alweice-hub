@@ -16,6 +16,8 @@ pub mod sign_ins;
 mod state;
 #[cfg(test)]
 mod store;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 use std::sync::Arc;
 
