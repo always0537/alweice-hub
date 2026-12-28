@@ -1,0 +1,173 @@
+use axum::http::header::{self, HeaderMap, HeaderValue};
+
+use super::*;
+
+fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+    let mut h = HeaderMap::new();
+    for (k, v) in pairs {
+        h.append(
+            HeaderName::from_bytes(k.as_bytes()).unwrap(),
+            HeaderValue::from_str(v).unwrap(),
+        );
+    }
+    h
+}
+
+#[test]
+fn what_goes_out_has_the_remote_token_and_host_only() {
+    let incoming = headers(&[
+        ("Host", "127.0.0.1:7801"),
+        ("Cookie", "hub_session_7801=abc"),
+        ("Authorization", "Bearer local-token"),
+        ("Origin", "http://127.0.0.1:7801"),
+        ("Referer", "http://127.0.0.1:7801/"),
+        ("Connection", "keep-alive, x-foo"),
+        ("Keep-Alive", "timeout=5"),
+        ("X-Foo", "1"),
+        ("TE", "trailers"),
+        ("Transfer-Encoding", "chunked"),
+        ("Upgrade", "websocket"),
+        ("Proxy-Authorization", "Basic x"),
+        ("Content-Length", "12"),
+        ("Content-Type", "application/json"),
+        ("Accept", "application/json"),
+        ("X-Bar", "2"),
+        ("X-Alweice-Via", "browser"),
+        ("X-Alweice-Launch", "the-browsers"),
+    ]);
+    let out = request_headers(&incoming, "127.0.0.1:9000", "remote-token");
+    assert_eq!(out[header::HOST], "127.0.0.1:9000");
+    assert_eq!(out[header::AUTHORIZATION], "Bearer remote-token");
+    assert_eq!(out.get_all(header::AUTHORIZATION).iter().count(), 1);
+    assert_eq!(out.get_all(header::HOST).iter().count(), 1);
+    assert_eq!(out[header::CONTENT_TYPE], "application/json");
+    assert_eq!(out[header::ACCEPT], "application/json");
+    assert_eq!(out["x-bar"], "2");
+    for gone in [
+        "cookie",
+        "origin",
+        "referer",
+        "connection",
+        "keep-alive",
+        "x-foo",
+        "te",
+        "transfer-encoding",
+        "upgrade",
+        "proxy-authorization",
+        "content-length",
+        "x-alweice-via",
+        "x-alweice-launch",
+    ] {
+        assert!(!out.contains_key(gone), "{gone}: {out:?}");
+    }
+}
+
+#[test]
+fn what_comes_back_has_no_cookie_and_no_hop_by_hop() {
+    let incoming = headers(&[
+        ("Set-Cookie", "a=b"),
+        ("Set-Cookie", "c=d"),
+        ("Connection", "close, x-hop"),
+        ("X-Hop", "1"),
+        ("Keep-Alive", "timeout=5"),
+        ("Proxy-Authenticate", "Basic"),
+        ("Trailer", "x"),
+        ("Transfer-Encoding", "chunked"),
+        ("Content-Security-Policy", "default-src 'none'"),
+        ("Content-Security-Policy-Report-Only", "default-src 'none'"),
+        ("Location", "/api/hub/stop"),
+        ("Refresh", "0;url=/"),
+        ("Clear-Site-Data", "\"cookies\""),
+        ("Service-Worker-Allowed", "/"),
+        ("NEL", "{}"),
+        ("Report-To", "{}"),
+        ("Reporting-Endpoints", "x"),
+        ("Strict-Transport-Security", "max-age=1"),
+        ("Alt-Svc", "h2"),
+        ("X-Alweice-Launch", "S1:secret"),
+        ("Cache-Control", "no-store"),
+        ("Content-Type", "text/html; charset=utf-8"),
+        ("Content-Length", "5"),
+        ("X-Content-Type-Options", "nosniff"),
+    ]);
+    let out = response_headers(&incoming);
+    for gone in [
+        "set-cookie",
+        "connection",
+        "x-hop",
+        "keep-alive",
+        "proxy-authenticate",
+        "trailer",
+        "transfer-encoding",
+        "content-security-policy",
+        "content-security-policy-report-only",
+        "location",
+        "refresh",
+        "clear-site-data",
+        "service-worker-allowed",
+        "nel",
+        "report-to",
+        "reporting-endpoints",
+        "strict-transport-security",
+        "alt-svc",
+        "x-alweice-launch",
+    ] {
+        assert!(!out.contains_key(gone), "{gone}: {out:?}");
+    }
+    assert_eq!(out[header::CACHE_CONTROL], "no-store");
+    assert_eq!(out[header::CONTENT_TYPE], "text/html; charset=utf-8");
+    assert_eq!(out[header::CONTENT_LENGTH], "5");
+    assert_eq!(out["x-content-type-options"], "nosniff");
+}
+
+#[test]
+fn starts_and_take_overs_give_launches() {
+    for rest in ["sessions", "sessions/S1/resume", "sessions/S1/take-over"] {
+        assert!(is_launch(&Method::POST, rest), "{rest}");
+        assert!(!is_launch(&Method::GET, rest), "{rest}");
+    }
+    for rest in [
+        "sessions/import",
+        "sessions/S1",
+        "sessions/S1/prompts",
+        "sessions/S1/resume/x",
+        "agents/S1/resume",
+    ] {
+        assert!(!is_launch(&Method::POST, rest), "{rest}");
+    }
+    assert_eq!(session_of("sessions/S1"), Some("S1"));
+    assert_eq!(session_of("sessions/S1/queue/p1"), Some("S1"));
+    assert_eq!(session_of("sessions"), None);
+    assert_eq!(session_of("agents/A1/sessions"), None);
+}
+
+#[test]
+fn the_rest_is_taken_as_sent() {
+    assert_eq!(raw_rest("/api/machines/m1/api/hub"), Some("hub"));
+    assert_eq!(
+        raw_rest("/api/machines/m1/api/sessions/a%2Fb/x"),
+        Some("sessions/a%2Fb/x")
+    );
+    assert_eq!(raw_rest("/api/machines/m1/apix/hub"), None);
+}
+
+#[test]
+fn only_the_remotes_sign_in_answers_are_auth_errors() {
+    let code = |c: &str| format!(r#"{{"error":{{"code":"{c}","message":"x"}}}}"#);
+    assert!(is_auth_error(StatusCode::UNAUTHORIZED, b""));
+    assert!(is_auth_error(StatusCode::LOCKED, code("LOCKED").as_bytes()));
+    assert!(is_auth_error(
+        StatusCode::FORBIDDEN,
+        code("NO_PASSWORD").as_bytes()
+    ));
+    assert!(!is_auth_error(
+        StatusCode::FORBIDDEN,
+        code("BROWSER_ONLY").as_bytes()
+    ));
+    assert!(!is_auth_error(StatusCode::FORBIDDEN, b"not json"));
+    assert!(!is_auth_error(
+        StatusCode::OK,
+        code("NO_PASSWORD").as_bytes()
+    ));
+    assert!(!is_auth_error(StatusCode::NOT_FOUND, b""));
+}

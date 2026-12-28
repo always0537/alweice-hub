@@ -9,9 +9,5 @@ crates of their own yet are here until they are.
 | 1 | `0001_init.sql` | creates `auth`, `login_sessions`, `schema_version` | this crate: signing in, the versions |
 | 2 | `0002_agents.sql` | creates `agents` | the agents |
 | 10 | `0010_devices.sql` | changes `login_sessions` | this crate: signing in |
-| 11 | `0011_push.sql` | creates `push_subscriptions`, `push_vapid` | the pushes |
 | 13 | `0013_hub_meta.sql` | creates `hub_meta` | this crate: the id of the install |
-| 14 | `0014_machines.sql` | creates `machines` | the machines |
 | 19 | `0019_transfers.sql` | creates `transfers`, `transfer_items`, `transfer_discards` | the transfers |
-| 24 | `0024_machine_trusted_build.sql` | changes `machines` | the machines |
-| 25 | `0025_started.sql` | creates `started` | the launches on other machines |

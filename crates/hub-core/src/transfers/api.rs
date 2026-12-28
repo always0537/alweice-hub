@@ -64,7 +64,7 @@ async fn plan(
         Ok(body) => body,
         Err(e) => return e.into_response(),
     };
-    let machines = state.machines.clone();
+    let machines = state.machines_part.machines.clone();
     let machine = move |m: &MachineId| machines.get(m).map(|view| (view, machines.is_updating(m)));
     let internal = |context: &str, e: String| state.internal(context, e);
     let env = Env {

@@ -1,0 +1,52 @@
+[package]
+name = "hub-machines"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# The fields of Hooks, connect_for_test, push::testing (a browser's push keys that decrypt what the
+# core sends; needs p256), and pushes to local test push services (`http://`, through hub-http's
+# test-hooks, to 127.0.0.1 and localhost); hub-core's test-hooks turns this on, release builds never
+# do.
+test-hooks = ["hub-base/test-hooks", "hub-http/test-hooks", "hub-ssh/test-hooks", "dep:p256"]
+# The testing module and Deps::for_test: for tests only, so no normal dependency may turn it on.
+testing = ["test-hooks", "hub-base/testing"]
+
+[dependencies]
+async-trait = "0.1.92"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }
+base64 = "0.22.1"
+# Reading the relay's WebSocket to each remote hub.
+futures-util = { version = "0.3.34", default-features = false }
+http-body-util = "0.1.5"
+hub-base.workspace = true
+hub-http.workspace = true
+hub-platform.workspace = true
+hub-ssh.workspace = true
+hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "tokio"] }
+# Only for push::testing (test-hooks); release builds do not have it (ADR-25-1).
+p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa"], optional = true }
+ring = "0.17"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11.3"
+tokio = { workspace = true, features = ["fs"] }
+# The relay's WebSocket client to each remote hub's events (ADR-33-2); the version axum uses.
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
+tokio-util = "0.7.20"
+ulid = "1.2.1"
+workspace-hack.workspace = true
+
+[dev-dependencies]
+hub-base = { workspace = true, features = ["testing"] }
+# The browser side of the push tests: ECDH for decrypting, ECDSA for checking the VAPID signature.
+p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+# No code uses workspace-hack, and the lint cannot leave out one dependency.
+[lints.cargo]
+unused_dependencies = "allow"

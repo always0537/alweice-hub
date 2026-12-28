@@ -33,28 +33,12 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0010_devices.sql"),
     },
     Migration {
-        number: 11,
-        sql: include_str!("../migrations/0011_push.sql"),
-    },
-    Migration {
         number: 13,
         sql: include_str!("../migrations/0013_hub_meta.sql"),
     },
     Migration {
-        number: 14,
-        sql: include_str!("../migrations/0014_machines.sql"),
-    },
-    Migration {
         number: 19,
         sql: include_str!("../migrations/0019_transfers.sql"),
-    },
-    Migration {
-        number: 24,
-        sql: include_str!("../migrations/0024_machine_trusted_build.sql"),
-    },
-    Migration {
-        number: 25,
-        sql: include_str!("../migrations/0025_started.sql"),
     },
 ];
 

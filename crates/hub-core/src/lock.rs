@@ -8,10 +8,6 @@ use crate::server::AppState;
 
 /// The methods of the same name of [`hub_base::auth::AuthState`].
 impl AppState {
-    pub(crate) fn lock_after_secs(&self) -> i64 {
-        self.auth.lock_after_secs()
-    }
-
     pub(crate) async fn record_unlock_failure(
         &self,
         id_hash: &str,

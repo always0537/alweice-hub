@@ -47,13 +47,16 @@ impl Sides for TransferSides {
             return Ok(self.local());
         }
         let state = self.state.upgrade().ok_or_else(SideError::offline)?;
-        let client = state.datalinks.client(m).await?;
+        let client = state.machines_part.datalinks.client(m).await?;
         Ok(Arc::new(RemoteSide::new(client)))
     }
 
     async fn first_try_over(&self, m: &MachineId) {
         // The state is not held meanwhile, so the core can stop.
-        let machines = self.state.upgrade().map(|s| s.machines.clone());
+        let machines = self
+            .state
+            .upgrade()
+            .map(|s| s.machines_part.machines.clone());
         if let Some(machines) = machines {
             machines.first_try_over(m).await;
         }

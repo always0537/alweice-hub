@@ -20,7 +20,6 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{Method, Uri};
 use axum::response::Response;
-use axum::routing::{get, post};
 use futures_util::future::BoxFuture;
 use hub_agent::{AgentEnv, Kinds};
 pub(crate) use hub_base::Db;
@@ -30,6 +29,9 @@ use hub_base::paths::PathRules;
 pub use hub_base::web::CSP;
 use hub_base::web::layers;
 use hub_base::{BaseHooks, PartEnv};
+use hub_machines::MachinesState;
+use hub_machines::relays::Relays;
+use hub_machines::update_api::{self, Updates};
 use rusqlite::Connection;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
@@ -43,25 +45,20 @@ use crate::agents;
 use crate::auth::{self, AuthState};
 use crate::clock::Clock;
 use crate::config::{CoreConfig, ProxyOrigin};
-use crate::devices;
 use crate::error::ApiError;
-use crate::events;
 use crate::files::{self, FilesState};
-use crate::hub;
-use crate::lock::{self, Locks};
+use crate::lock;
 use crate::log::Log;
-use crate::machines::add::Jobs;
 use crate::machines::datalink::DataLinks;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
 use crate::machines::{self, Machines};
-use crate::messages::{self, ListSessions, Messages, Received, SendMessage};
+use crate::messages::{ListSessions, Messages, SendMessage};
 use crate::passkey::{self, Challenges};
 #[cfg(feature = "test-hooks")]
 pub use crate::plugins::service::PluginDrivers;
 use crate::plugins::{self, PluginsState};
 use crate::push::{self, Push};
-use crate::relays::Relays;
 use crate::rules::path_rules;
 use crate::self_update::{SelfUpdate, Updater};
 use crate::sessions::Sessions;
@@ -71,7 +68,6 @@ use crate::transfers::queue::{Publish, Transfers};
 use crate::transfers::run::Runner;
 use crate::transfers::run::sides::TransferSides;
 use crate::transfers::wait::{MachineProbe, Waiter};
-use crate::update_api::{self, Updates};
 use crate::web::WebFiles;
 #[cfg(feature = "test-hooks")]
 pub use hub_sessions::quotas::{ReadStart, ReadStarts};
@@ -328,6 +324,27 @@ impl TestHooks {
         plugins::Hooks::default()
     }
 
+    /// Those of the machines.
+    fn machines(&self) -> hub_machines::Hooks {
+        #[cfg(feature = "test-hooks")]
+        return hub_machines::Hooks {
+            ssh_config: self.ssh_config.clone(),
+            ssh_programs: self.ssh_programs.clone(),
+            remote_start_wait: self.remote_start_wait,
+            install_base: self.install_base.clone(),
+            add_hub_id: self.add_hub_id.clone(),
+            add_hold: self.add_hold.clone(),
+            relay_grace: self.relay_grace,
+            relay_pong_timeout: self.relay_pong_timeout,
+            mail_wait: self.mail_wait,
+            request_wait: self.request_wait,
+            carry_on_hold: self.carry_on_hold.clone(),
+        };
+        // Not `Hooks {}`, as for `base`.
+        #[cfg(not(feature = "test-hooks"))]
+        hub_machines::Hooks::default()
+    }
+
     /// Those of the sessions.
     fn sessions(&self) -> hub_sessions::Hooks {
         #[cfg(feature = "test-hooks")]
@@ -362,119 +379,10 @@ impl TestHooks {
         None
     }
 
-    /// How often an event socket is pinged and its sign-in checked again.
-    pub(crate) fn events_ping(&self) -> Duration {
-        #[cfg(feature = "test-hooks")]
-        if let Some(every) = self.events_ping {
-            return every;
-        }
-        crate::events::PING_EVERY
-    }
-
-    /// How long an upload may go without a byte before it counts as stopped.
-    pub(crate) fn upload_idle(&self) -> Duration {
-        #[cfg(feature = "test-hooks")]
-        if let Some(idle) = self.upload_idle {
-            return idle;
-        }
-        files::upload::IDLE
-    }
-
     /// How long an agent idles before its quota is read again.
     #[cfg(test)]
     pub(crate) fn quota_idle(&self) -> Duration {
         self.sessions().quota_idle()
-    }
-
-    /// The SSH calls for the machines, with the test's ssh config when there is one.
-    fn ssh(&self, data_dir: PathBuf, askpass_exe: PathBuf) -> hub_ssh::Ssh {
-        #[allow(unused_mut)]
-        let mut ssh = hub_ssh::Ssh::new(data_dir, askpass_exe);
-        #[cfg(feature = "test-hooks")]
-        if let Some((program, keygen)) = &self.ssh_programs {
-            ssh = ssh.with_ssh_program(program.clone(), keygen.clone());
-        }
-        #[cfg(feature = "test-hooks")]
-        if let Some(config) = &self.ssh_config {
-            ssh = ssh.with_config_file(config.clone());
-        }
-        ssh
-    }
-
-    /// How long a remote core may take to answer through a new forward.
-    fn remote_start_wait(&self) -> Duration {
-        #[cfg(feature = "test-hooks")]
-        if let Some(wait) = self.remote_start_wait {
-            return wait;
-        }
-        machines::START_WAIT
-    }
-
-    /// Where a machine being added downloads the install script from.
-    pub(crate) fn install_base(&self) -> &str {
-        #[cfg(feature = "test-hooks")]
-        if let Some(base) = &self.install_base {
-            return base;
-        }
-        machines::add::INSTALL_BASE
-    }
-
-    /// The `hubId` adding a machine reads instead of the remote's, when a test set one.
-    pub(crate) fn add_hub_id(&self) -> Option<&str> {
-        #[cfg(feature = "test-hooks")]
-        return self.add_hub_id.as_deref();
-        #[cfg(not(feature = "test-hooks"))]
-        None
-    }
-
-    /// What the `hub` step of adding a machine waits for, when a test set it.
-    pub(crate) fn add_hold(&self) -> Option<Arc<tokio::sync::Semaphore>> {
-        #[cfg(feature = "test-hooks")]
-        return self.add_hold.clone();
-        #[cfg(not(feature = "test-hooks"))]
-        None
-    }
-
-    /// How long the browser the last relay held is kept after its socket ends.
-    fn relay_grace(&self) -> Duration {
-        #[cfg(feature = "test-hooks")]
-        if let Some(grace) = self.relay_grace {
-            return grace;
-        }
-        crate::events::RELAY_GRACE
-    }
-
-    fn mail_wait(&self) -> Duration {
-        #[cfg(feature = "test-hooks")]
-        if let Some(wait) = self.mail_wait {
-            return wait;
-        }
-        crate::messages::MAIL_WAIT
-    }
-
-    fn request_wait(&self) -> Duration {
-        #[cfg(feature = "test-hooks")]
-        if let Some(wait) = self.request_wait {
-            return wait;
-        }
-        crate::messages::requests::REQUEST_WAIT
-    }
-
-    /// What carrying on an update batch after a restart waits for, when a test set it.
-    pub(crate) fn carry_on_hold(&self) -> Option<Arc<tokio::sync::Notify>> {
-        #[cfg(feature = "test-hooks")]
-        return self.carry_on_hold.clone();
-        #[cfg(not(feature = "test-hooks"))]
-        None
-    }
-
-    /// How long a relay may answer no ping before its socket is closed.
-    pub(crate) fn relay_pong_timeout(&self) -> Duration {
-        #[cfg(feature = "test-hooks")]
-        if let Some(timeout) = self.relay_pong_timeout {
-            return timeout;
-        }
-        crate::events::RELAY_PONG_TIMEOUT
     }
 
     /// The version this core reports.
@@ -498,48 +406,15 @@ pub struct AppState {
     pub(crate) env: PartEnv,
     /// The rules of every part's paths.
     pub(crate) rules: PathRules,
-    /// Set to true by `POST /api/hub/stop`; the core then stops as on Ctrl+C.
-    pub(crate) stop_requested: Arc<watch::Sender<bool>>,
     /// The session list.
     pub(crate) sessions: Arc<Sessions>,
-    /// The mails other Hubs handed in lately (PRD-57).
-    pub(crate) received: Received,
-    /// The messages between sessions, and what other Hubs are asked for them.
-    pub(crate) messages: Arc<Messages>,
-    /// Turns true when the server stops; the event sockets then close (they outlive the HTTP
-    /// connection they came from, so the graceful shutdown does not end them).
-    pub(crate) closing: watch::Receiver<bool>,
-    /// How many event sockets are open (or being opened); `stop` waits for none.
-    pub(crate) sockets: watch::Sender<usize>,
-    /// How many of those are a browser's (signed in with a cookie, not the CLI's token); the
-    /// quota service reads the agents' quotas while there is one.
-    pub(crate) browsers: watch::Sender<usize>,
-    /// The event sockets of other Hubs relaying this core (`relay=1` with the token,
-    /// DESIGN-34 I2): how many, and whether this core pushes its own notices.
-    pub(crate) relays: Relays,
-    /// The locks of `auth`.
-    pub(crate) locks: Arc<Locks>,
     /// The passkey challenge of each browser sign-in (PRD-27); empty at start.
     pub(crate) passkey_challenges: Challenges,
-    /// Web Push (PRD-25): the subscriptions, the VAPID key, sending.
-    pub(crate) push: Arc<Push>,
-    /// The remote machines (PRD-33) and their connections.
-    pub(crate) machines: Arc<Machines>,
-    /// The file transfers' way to the machines (PRD-39).
-    pub(crate) datalinks: DataLinks,
+    /// The remote machines and what talks to them.
+    pub(crate) machines_part: MachinesState,
     /// The queue of file transfers between machines (PRD-39 C3b), with the engine that runs
     /// them and both ends of each.
     pub(crate) transfers: Transfers,
-    /// The events of the connected machines (PRD-33), for the event sockets.
-    pub(crate) relay: Relay,
-    /// The host key checks waiting for the user (PRD-33); empty at start.
-    pub(crate) probes: Probes,
-    /// The jobs adding (or redeploying) a machine that are under way (PRD-33).
-    pub(crate) add_jobs: Jobs,
-    /// This machine's own update (PRD-35).
-    pub(crate) self_update: SelfUpdate,
-    /// The update batch the browser asked for (PRD-35).
-    pub(crate) updates: Updates,
     /// What the file routes keep (PRD-37).
     pub(crate) files: FilesState,
     /// The sign-ins to the agents' accounts (PRD-45).
@@ -574,19 +449,7 @@ pub(crate) fn body_limit_of(path: &str) -> usize {
 /// `parts`: the routes of the parts, with their state.
 pub(crate) fn router(state: Arc<AppState>, parts: Router) -> Router {
     let routes = Router::new()
-        .route(hub::HUB_PATH, get(hub::info))
-        .route(hub::STOP_PATH, post(hub::stop))
-        .route(hub::UPDATE_PATH, post(hub::update).get(hub::update_state))
-        .merge(messages::mail::routes())
-        .merge(events::routes())
-        .merge(devices::routes())
         .merge(passkey::routes())
-        .merge(push::api::routes())
-        .merge(machines::api::routes())
-        .merge(machines::forward::routes())
-        .merge(crate::launches::routes())
-        .merge(messages::requests::routes())
-        .merge(update_api::routes())
         .merge(crate::transfers::api::routes())
         .with_state(state.clone())
         .merge(parts)
@@ -606,26 +469,17 @@ pub struct RunningServer {
     stop_requested: watch::Receiver<bool>,
     /// Set by `stop`: closes the event sockets.
     closing: watch::Sender<bool>,
-    /// How many event sockets are open.
-    sockets: watch::Receiver<usize>,
-    /// `AppState::relays` and `AppState::browsers`, for tests.
-    #[cfg(feature = "test-hooks")]
-    counts: (watch::Receiver<usize>, watch::Receiver<usize>),
     /// `AppState::files`, for tests.
     #[cfg(feature = "test-hooks")]
     files: FilesState,
     sessions: Arc<Sessions>,
     agent_mcp: Arc<AgentMcp>,
-    machines: Arc<Machines>,
-    /// `AppState::datalinks`, for tests.
-    #[cfg(feature = "test-hooks")]
-    datalinks: DataLinks,
+    machines: MachinesState,
     /// The state, for the tests of the transfer engine.
     #[cfg(feature = "test-hooks")]
     transfers: Weak<AppState>,
     /// The queue of transfers, whose engines stop with the server.
     queue: Transfers,
-    relay: Relay,
     /// `Part::stop` of the sessions and of the plugins; the mutex only makes each `Sync`, as the
     /// tests share the server.
     stop_sessions: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
@@ -673,11 +527,11 @@ impl RunningServer {
 
     /// The remote machines, so tests can connect and disconnect them.
     pub fn machines(&self) -> Arc<Machines> {
-        self.machines.clone()
+        self.machines.machines.clone()
     }
 
     pub fn relay(&self) -> Relay {
-        self.relay.clone()
+        self.machines.relay.clone()
     }
 
     /// `method` `path` to machine `id` with the file transfers' client
@@ -692,6 +546,7 @@ impl RunningServer {
         body: Option<serde_json::Value>,
     ) -> Result<(u16, Vec<u8>, u16), String> {
         let client = self
+            .machines
             .datalinks
             .client(&id.to_string())
             .await
@@ -715,6 +570,7 @@ impl RunningServer {
         body: Vec<u8>,
     ) -> Result<(u16, Vec<u8>, u16), String> {
         let client = self
+            .machines
             .datalinks
             .client(&id.to_string())
             .await
@@ -731,13 +587,13 @@ impl RunningServer {
     /// How many event sockets another Hub relays this core through now.
     #[cfg(feature = "test-hooks")]
     pub fn relays(&self) -> usize {
-        *self.counts.0.borrow()
+        self.machines.relays()
     }
 
-    /// How many browsers count for the quota service now (`AppState::browsers`).
+    /// How many browsers count for the quota service now (`MachinesState::browsers`).
     #[cfg(feature = "test-hooks")]
     pub fn browsers(&self) -> usize {
-        *self.counts.1.borrow()
+        self.machines.browsers()
     }
 
     /// How many folders the system watches for the file watches now: folders on Linux,
@@ -816,11 +672,10 @@ impl RunningServer {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-        self.relay.shutdown();
-        self.machines.shutdown().await;
+        self.machines.shutdown_links().await;
         // The caller may drop the runtime next, which would cut a socket off before its close
         // frame went out.
-        let mut sockets = self.sockets.clone();
+        let mut sockets = self.machines.sockets.subscribe();
         let sockets_closed = tokio::time::timeout(STOP_GRACE, async move {
             // Err: every socket and the server are gone already.
             let _ = sockets.wait_for(|open| *open == 0).await;
@@ -884,14 +739,15 @@ pub async fn serve(
         auth: auth.clone(),
         hooks: config.hooks.base(),
     };
+    let machines_hooks = config.hooks.machines();
     let (browsers_tx, browsers) = watch::channel(0);
-    let relays = Relays::new(browsers_tx.clone(), config.hooks.relay_grace());
+    let relays = Relays::new(browsers_tx.clone(), machines_hooks.relay_grace());
     let messages = Arc::new(Messages::new(
         config.computer_name.clone(),
         log.clone(),
         relays.clone(),
-        config.hooks.mail_wait(),
-        config.hooks.request_wait(),
+        machines_hooks.mail_wait(),
+        machines_hooks.request_wait(),
     ));
     let push = Arc::new(Push::new(db.clone(), log.clone(), config.clock.clone()));
     let (notices_tx, notices) = tokio::sync::mpsc::unbounded_channel();
@@ -928,9 +784,7 @@ pub async fn serve(
     messages.set_inbox(Arc::new(SessionMails(Arc::downgrade(&sessions))));
     let machines = {
         let rows = machines::load(&db).await.map_err(io::Error::other)?;
-        let ssh = config
-            .hooks
-            .ssh(config.data_dir.clone(), config.askpass_exe.clone());
+        let ssh = machines_hooks.ssh(config.data_dir.clone(), config.askpass_exe.clone());
         // Weak: the bus must not outlive the server for this.
         let bus = Arc::downgrade(&bus);
         let http = machines::http_client();
@@ -950,7 +804,7 @@ pub async fn serve(
                         bus.publish(kind, None, data);
                     }
                 }),
-                start_wait: config.hooks.remote_start_wait(),
+                start_wait: machines_hooks.remote_start_wait(),
                 data_links: true,
                 releases: Some(config.updater.clone()),
             },
@@ -984,10 +838,8 @@ pub async fn serve(
             .events_capacity()
             .unwrap_or(crate::sessions::BUS_CAPACITY),
     );
-    let (sockets_tx, sockets) = watch::channel(0);
+    let (sockets_tx, _) = watch::channel(0);
     let probes = Probes::new(config.clock.clone());
-    #[cfg(feature = "test-hooks")]
-    let counts = (relays.count(), browsers_tx.subscribe());
     let self_update = SelfUpdate::new(config.updater.clone());
     let plan = update_api::read_plan(&config.data_dir, &log);
     let agent_parts = Arc::new(AgentParts::default());
@@ -1003,6 +855,34 @@ pub async fn serve(
     .await
     .map_err(io::Error::other)?;
     let datalinks = DataLinks::new((*machines).clone(), config.hooks.version().to_string());
+    let machines_part = MachinesState {
+        config: env.config.clone(),
+        db: db.clone(),
+        log: log.clone(),
+        clock: env.clock.clone(),
+        auth: auth.clone(),
+        bus: bus.clone(),
+        closing: closing_rx.clone(),
+        stop_requested: stop_tx.clone(),
+        rules: path_rules().clone(),
+        hooks: machines_hooks,
+        base_hooks: env.hooks.clone(),
+        received: Arc::default(),
+        messages,
+        sockets: sockets_tx,
+        browsers: browsers_tx,
+        relays,
+        push,
+        machines: machines.clone(),
+        datalinks: datalinks.clone(),
+        relay: relay.clone(),
+        probes: Arc::new(probes),
+        add_jobs: Arc::default(),
+        self_update: Arc::new(self_update),
+        updates: Arc::new(Updates::new(plan.clone())),
+        plan,
+    };
+    let machines_routes = hub_machines::routes().with_state(machines_part.clone());
     let plugins = plugins::assemble(
         &env,
         plugins::Deps {
@@ -1062,29 +942,14 @@ pub async fn serve(
             log,
             db,
             sessions: sessions.clone(),
-            messages,
-            received: Received::default(),
+            machines_part,
             web,
             config,
-            stop_requested: stop_tx,
-            closing: closing_rx,
-            sockets: sockets_tx,
-            browsers: browsers_tx,
-            relays,
-            locks: auth.locks.clone(),
             auth,
             env,
             rules: path_rules().clone(),
             passkey_challenges: Challenges::default(),
-            push,
-            machines: machines.clone(),
-            datalinks: datalinks.clone(),
             transfers,
-            relay: relay.clone(),
-            probes,
-            add_jobs: Jobs::default(),
-            self_update,
-            updates: Updates::new(plan.clone()),
             files: files.state.clone(),
             sign_ins: sessions_part.state.sign_ins.clone(),
             plugins: plugins.state,
@@ -1096,6 +961,7 @@ pub async fn serve(
     let parts = files
         .router
         .merge(agents.router)
+        .merge(machines_routes)
         .merge(sessions_part.router)
         .merge(plugins.router);
     let app = router(state.clone(), parts);
@@ -1108,26 +974,20 @@ pub async fn serve(
             .await
     });
     // After the routes are up; no machine waits for another.
-    machines.connect_all();
+    state.machines_part.connect();
     // Taken before `start_up`: a transfer it carries on with may end before a task would get
     // to subscribe.
     crate::transfers::push::spawn_transfers(
-        state.push.clone(),
+        state.machines_part.push.clone(),
         state.transfers.notices(),
-        (*state.machines).clone(),
-        state.closing.clone(),
+        (*state.machines_part.machines).clone(),
+        state.env.closing.clone(),
     );
     // After the machines start connecting: a transfer waits for one that is not there yet.
     state.transfers.start_up().await;
     state.transfers.start_cleanup();
     let queue = state.transfers.clone();
-    // Before the takeover, which may find a result to say.
-    update_api::follow_local(state.clone());
-    if let Some(plan) = plan {
-        update_api::carry_on(state.clone(), plan);
-    }
-    // In the background: only `GET /api/hub/update` waits for it.
-    tokio::spawn(async move { state.self_update.take_over().await });
+    state.machines_part.follow();
     Ok(RunningServer {
         queue,
         addr,
@@ -1135,19 +995,13 @@ pub async fn serve(
         stop: Some(stop),
         stop_requested,
         closing,
-        sockets,
-        #[cfg(feature = "test-hooks")]
-        counts,
         #[cfg(feature = "test-hooks")]
         files: files.state,
         sessions,
         agent_mcp: sessions_part.state.agent_mcp,
-        machines,
-        #[cfg(feature = "test-hooks")]
-        datalinks,
+        machines: state.machines_part.clone(),
         #[cfg(feature = "test-hooks")]
         transfers,
-        relay,
         stop_sessions: Mutex::new(sessions_part.stop),
         stop_plugins: Mutex::new(plugins.stop),
         task,

@@ -6,8 +6,6 @@ use std::sync::LazyLock;
 use hub_base::paths::PathMatch::{Exact, Prefix};
 use hub_base::paths::{Forward, PathRule, PathRules};
 
-use crate::machines;
-
 #[cfg(test)]
 mod tests;
 
@@ -21,7 +19,7 @@ fn all() -> Vec<PathRule> {
     rules.extend(hub_agents::rules());
     rules.extend(hub_plugins::rules());
     rules.extend(hub_sessions::rules());
-    rules.extend(machines::paths::rules());
+    rules.extend(hub_machines::rules());
     rules.extend(refused());
     rules
 }
