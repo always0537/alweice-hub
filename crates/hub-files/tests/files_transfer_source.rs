@@ -1,7 +1,7 @@
 //! The source side of a transfer (PRD-39 I1, I2, I3, I3b) over real HTTP, against a temporary
 //! home folder. The home and data folders are on one drive, so the trash is `<data>/trash`.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -21,7 +21,7 @@ const TRASH: &str = "/api/files/transfer/trash";
 
 /// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
-    let c = TestCore::start(&[]);
+    let c = common::start();
     c.set_password(common::live::PASSWORD);
     let cookie = sign_in(&c);
     (c, cookie)
@@ -511,7 +511,7 @@ fn eventually(what: &str, check: impl FnMut() -> bool) {
 
 /// The event socket, from now on.
 fn events(c: &TestCore) -> Socket {
-    let since = c.sessions().seq();
+    let since = c.state().bus.seq();
     try_connect(
         c,
         &format!("since={since}"),

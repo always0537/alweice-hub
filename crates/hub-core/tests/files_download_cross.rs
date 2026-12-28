@@ -1,6 +1,6 @@
-//! `GET /api/files/download` (PRD-37 I5) over real HTTP: a file as it is on disk, a folder as a
-//! zip, who may download, what an error before the first byte says, and the same through another
-//! hub, a download cut off there included.
+//! `GET /api/files/download` (PRD-37 I5) of another machine, through the forward: the file or zip
+//! as that machine sends it, who may download, and a download cut off there. The other tests of
+//! the route are in hub-files.
 
 #![cfg(feature = "test-hooks")]
 
@@ -42,14 +42,6 @@ fn url(path: &Path) -> String {
     )
 }
 
-fn download(c: &TestCore, cookie: &str, path: &Path) -> Resp {
-    c.req("GET", &url(path), &[("Cookie", cookie)], None)
-}
-
-fn assert_no_store(r: &Resp, what: &str) {
-    assert_eq!(r.all("cache-control"), ["no-store"], "{what}");
-}
-
 /// `home/<name>` holding `bytes`.
 fn file(c: &TestCore, name: &str, bytes: &[u8]) -> PathBuf {
     let path = c.home().join(name);
@@ -62,140 +54,6 @@ fn binary() -> Vec<u8> {
     (0..1024 * 1024 + 4097u32)
         .map(|i| (i.wrapping_mul(31) % 256) as u8)
         .collect()
-}
-
-#[test]
-fn a_file_comes_as_it_is_on_disk() {
-    let (c, cookie) = core();
-    let bytes = binary();
-    assert!(bytes.contains(&0) && std::str::from_utf8(&bytes).is_err());
-    let path = file(&c, "data.bin", &bytes);
-    let r = download(&c, &cookie, &path);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert!(r.bytes == bytes, "the body differs from the file");
-    assert_eq!(
-        r.header("content-length"),
-        Some(bytes.len().to_string().as_str())
-    );
-    assert_eq!(r.header("content-type"), Some("application/octet-stream"));
-    assert_eq!(
-        r.header("content-disposition"),
-        Some("attachment; filename*=UTF-8''data.bin")
-    );
-    assert_no_store(&r, "file");
-}
-
-#[test]
-fn a_file_keeps_its_name() {
-    let (c, cookie) = core();
-    let path = file(&c, "報告 v2#1.md", b"# hi\n");
-    let r = download(&c, &cookie, &path);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(
-        r.header("content-disposition"),
-        Some("attachment; filename*=UTF-8''%E5%A0%B1%E5%91%8A%20v2%231.md")
-    );
-    assert_eq!(r.bytes, b"# hi\n");
-}
-
-#[test]
-fn an_empty_file_is_downloaded_empty() {
-    let (c, cookie) = core();
-    let path = file(&c, "empty.txt", b"");
-    let r = download(&c, &cookie, &path);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.header("content-length"), Some("0"));
-    assert!(r.bytes.is_empty());
-}
-
-#[test]
-fn what_cannot_be_downloaded_is_said_before_any_byte() {
-    let (c, cookie) = core();
-    let missing = c.home().join("nope.txt");
-    let r = download(&c, &cookie, &missing);
-    assert_eq!(
-        (r.status, r.code().as_str()),
-        (404, "FILE_NOT_FOUND"),
-        "{}",
-        r.body
-    );
-    assert_no_store(&r, "missing");
-    for raw in ["", "relative/a.txt"] {
-        let path = format!("/api/files/download?path={}", encode(raw));
-        let r = c.req("GET", &path, &[("Cookie", &cookie)], None);
-        assert_eq!(
-            (r.status, r.code().as_str()),
-            (400, "DIR_NOT_ABSOLUTE"),
-            "{raw:?}: {}",
-            r.body
-        );
-        assert_no_store(&r, raw);
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn a_fifo_is_not_a_file_and_is_never_opened() {
-    let (c, cookie) = core();
-    let fifo = c.home().join("pipe");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .unwrap();
-    assert!(made.success());
-    let started = std::time::Instant::now();
-    let r = download(&c, &cookie, &fifo);
-    assert!(started.elapsed() < std::time::Duration::from_secs(5));
-    assert_eq!(
-        (r.status, r.code().as_str()),
-        (400, "NOT_A_FILE"),
-        "{}",
-        r.body
-    );
-    assert_no_store(&r, "fifo");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_file_without_read_permission_is_unreadable() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let (c, cookie) = core();
-    let path = file(&c, "secret.txt", b"secret");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-    if fs::read(&path).is_ok() {
-        // root reads it anyway; CI does not run as root.
-        return;
-    }
-    let r = download(&c, &cookie, &path);
-    assert_eq!(
-        (r.status, r.code().as_str()),
-        (400, "FILE_UNREADABLE"),
-        "{}",
-        r.body
-    );
-    assert_no_store(&r, "unreadable");
-}
-
-#[test]
-fn only_a_browser_downloads() {
-    let (c, cookie) = core();
-    let path = file(&c, "a.txt", b"abc");
-    let bearer = c.bearer();
-    let r = c.req("GET", &url(&path), &[("Authorization", &bearer)], None);
-    assert_eq!(
-        (r.status, r.code().as_str()),
-        (403, "BROWSER_ONLY"),
-        "{}",
-        r.body
-    );
-    let r = c.req("GET", &url(&path), &[("Authorization", &bearer), VIA], None);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.bytes, b"abc");
-    let r = c.req("GET", &url(&path), &[], None);
-    assert_eq!(r.status, 401, "{}", r.body);
-    let r = download(&c, &cookie, &path);
-    assert_eq!(r.status, 200, "{}", r.body);
 }
 
 // ---- folders ----
@@ -216,13 +74,6 @@ fn unzip(bytes: &[u8]) -> Vec<(String, Option<Vec<u8>>)> {
             }
         })
         .collect()
-}
-
-fn unzipped_file(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
-    unzip(bytes)
-        .into_iter()
-        .find(|(n, _)| n == name)
-        .and_then(|(_, b)| b)
 }
 
 /// What a folder holds, as the zip of it should: paths under it with `/`, folders ending in `/`.
@@ -261,154 +112,6 @@ fn project(c: &TestCore) -> PathBuf {
     fs::write(dir.join("src/main.rs"), b"fn main() {}\n").unwrap();
     fs::write(dir.join("src/deep/data.bin"), binary()).unwrap();
     dir
-}
-
-#[test]
-fn a_folder_comes_as_a_zip_of_what_is_in_it() {
-    let (c, cookie) = core();
-    let dir = project(&c);
-    let r = download(&c, &cookie, &dir);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.header("content-type"), Some("application/zip"));
-    assert_eq!(
-        r.header("content-disposition"),
-        Some("attachment; filename*=UTF-8''proj.zip")
-    );
-    assert_eq!(r.header("transfer-encoding"), Some("chunked"));
-    assert_eq!(r.header("content-length"), None);
-    assert_no_store(&r, "folder");
-    let zipped = sorted(unzip(&r.bytes));
-    assert!(zipped.iter().any(|(n, _)| n == "empty/"));
-    assert_eq!(zipped, on_disk(&dir));
-    assert!(unzipped_file(&r.bytes, "_skipped.txt").is_none());
-}
-
-#[cfg(unix)]
-mod unix {
-    use std::os::unix::fs::{PermissionsExt, symlink};
-    use std::time::{Duration, Instant};
-
-    use super::*;
-
-    /// The lines of the zip's `_skipped.txt`, sorted.
-    fn skipped(bytes: &[u8]) -> Vec<String> {
-        let text = unzipped_file(bytes, "_skipped.txt").unwrap_or_default();
-        let mut lines: Vec<String> = String::from_utf8(text)
-            .unwrap()
-            .lines()
-            .map(str::to_string)
-            .collect();
-        lines.sort();
-        lines
-    }
-
-    fn lock(path: &Path) {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
-    }
-
-    fn mkfifo(path: &Path) {
-        let made = std::process::Command::new("mkfifo")
-            .arg(path)
-            .status()
-            .unwrap();
-        assert!(made.success());
-    }
-
-    /// Whether this process ignores file permissions (root does; CI does not run as root).
-    fn above_permissions(c: &TestCore) -> bool {
-        let probe = c.home().join("probe");
-        fs::write(&probe, b"x").unwrap();
-        lock(&probe);
-        let reads = fs::read(&probe).is_ok();
-        fs::remove_file(&probe).unwrap();
-        reads
-    }
-
-    #[test]
-    fn what_cannot_be_read_is_left_out_and_listed() {
-        let (c, cookie) = core();
-        if above_permissions(&c) {
-            return;
-        }
-        let dir = c.home().join("proj");
-        fs::create_dir_all(dir.join("sub")).unwrap();
-        fs::create_dir_all(dir.join("locked")).unwrap();
-        fs::write(dir.join("a.txt"), b"a").unwrap();
-        fs::write(dir.join("sub/secret.txt"), b"s").unwrap();
-        fs::write(dir.join("sub/z.txt"), b"z").unwrap();
-        fs::write(dir.join("locked/in.txt"), b"i").unwrap();
-        lock(&dir.join("sub/secret.txt"));
-        lock(&dir.join("locked"));
-        let r = download(&c, &cookie, &dir);
-        assert_eq!(r.status, 200, "{}", r.body);
-        assert_eq!(
-            skipped(&r.bytes),
-            [
-                "locked \u{2014} permission denied",
-                "sub/secret.txt \u{2014} permission denied",
-            ]
-        );
-        assert_eq!(unzipped_file(&r.bytes, "a.txt"), Some(b"a".to_vec()));
-        assert_eq!(unzipped_file(&r.bytes, "sub/z.txt"), Some(b"z".to_vec()));
-        assert!(!unzip(&r.bytes).iter().any(|(n, _)| n.starts_with("locked")));
-        assert_eq!(unzip(&r.bytes).last().unwrap().0, "_skipped.txt");
-    }
-
-    #[test]
-    fn a_folder_that_cannot_be_listed_is_unreadable_before_any_byte() {
-        let (c, cookie) = core();
-        if above_permissions(&c) {
-            return;
-        }
-        let dir = c.home().join("closed");
-        fs::create_dir_all(&dir).unwrap();
-        lock(&dir);
-        let r = download(&c, &cookie, &dir);
-        assert_eq!(
-            (r.status, r.code().as_str()),
-            (400, "FILE_UNREADABLE"),
-            "{}",
-            r.body
-        );
-    }
-
-    #[test]
-    fn links_are_followed_unless_they_loop_or_lead_nowhere() {
-        let (c, cookie) = core();
-        let outside = file(&c, "outside.txt", b"from outside");
-        let dir = c.home().join("proj");
-        fs::create_dir_all(dir.join("sub")).unwrap();
-        fs::write(dir.join("sub/a.txt"), b"a").unwrap();
-        symlink(&outside, dir.join("linked.txt")).unwrap();
-        symlink("..", dir.join("sub/up")).unwrap();
-        symlink(dir.join("nowhere"), dir.join("dangling")).unwrap();
-        let r = download(&c, &cookie, &dir);
-        assert_eq!(r.status, 200, "{}", r.body);
-        assert_eq!(
-            unzipped_file(&r.bytes, "linked.txt"),
-            Some(b"from outside".to_vec())
-        );
-        assert_eq!(
-            skipped(&r.bytes),
-            ["dangling \u{2014} missing", "sub/up \u{2014} link loop"]
-        );
-        assert_eq!(unzipped_file(&r.bytes, "sub/a.txt"), Some(b"a".to_vec()));
-    }
-
-    #[test]
-    fn a_fifo_in_a_folder_is_left_out_without_waiting() {
-        let (c, cookie) = core();
-        let dir = c.home().join("proj");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("a.txt"), b"a").unwrap();
-        mkfifo(&dir.join("pipe"));
-        let started = Instant::now();
-        let r = download(&c, &cookie, &dir);
-        assert!(started.elapsed() < Duration::from_secs(5));
-        assert_eq!(r.status, 200, "{}", r.body);
-        assert_eq!(skipped(&r.bytes), ["pipe \u{2014} not a regular file"]);
-        assert_eq!(unzipped_file(&r.bytes, "a.txt"), Some(b"a".to_vec()));
-    }
 }
 
 // ---- through another hub ----
