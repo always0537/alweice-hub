@@ -15,6 +15,7 @@ hub-agent-agy.workspace = true
 hub-agent-base.workspace = true
 hub-agent-claude.workspace = true
 hub-agent-codex.workspace = true
+workspace-hack.workspace = true
 
 [dev-dependencies]
 hub-agent-base = { workspace = true, features = ["testing"] }

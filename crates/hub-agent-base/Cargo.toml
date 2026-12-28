@@ -27,6 +27,7 @@ toml = "1.2.3"
 # written (PRD-64).
 toml_edit = { version = "0.25.22", default-features = false, features = ["parse"] }
 ulid = "1.2.1"
+workspace-hack.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

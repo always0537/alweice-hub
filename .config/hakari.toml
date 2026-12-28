@@ -1,0 +1,16 @@
+# Settings of `cargo hakari`, which writes crates/workspace-hack/Cargo.toml.
+# https://docs.rs/cargo-hakari/latest/cargo_hakari/config
+
+hakari-package = "workspace-hack"
+dep-format-version = "4"
+workspace-hack-line-style = "workspace-dotted"
+
+# The same as in the root Cargo.toml.
+resolver = "3"
+
+platforms = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+]
+# The musl targets of the release builds are not listed: they add only sections equal to the gnu
+# one, and no tests or cache build for them.

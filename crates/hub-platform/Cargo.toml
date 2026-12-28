@@ -13,6 +13,7 @@ process = ["tokio/process", "tokio/io-util", "tokio/time"]
 
 [dependencies]
 tokio = { workspace = true, features = ["signal", "sync", "macros"] }
+workspace-hack.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

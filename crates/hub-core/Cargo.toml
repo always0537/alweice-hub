@@ -61,6 +61,7 @@ ulid = "1.2.1"
 unicode-segmentation = "1.14.0"
 # A folder downloaded as a zip written while it is read (PRD-37); the stream writer needs no Seek.
 zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
+workspace-hack.workspace = true
 
 [dev-dependencies]
 async-trait = "0.1.92"
