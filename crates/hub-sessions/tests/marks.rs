@@ -1,8 +1,8 @@
 //! The session marks over real HTTP: pinning, marking a result seen, and the marks surviving a
-//! restart. Every agent runs on the script driver (`TestCore::session_script`), never on a real
+//! restart. Every agent runs on the script driver (`Hooks::session_script`), never on a real
 //! CLI. Which `session.patch` goes out is tested in `src/sessions/marks/tests.rs`.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 

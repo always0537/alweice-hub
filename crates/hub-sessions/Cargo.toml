@@ -37,12 +37,15 @@ workspace-hack.workspace = true
 [dev-dependencies]
 hub-agent.workspace = true
 hub-agent-base = { workspace = true, features = ["fake"] }
+hub-agents = { workspace = true, features = ["testing"] }
 hub-base = { workspace = true, features = ["testing"] }
 hub-files = { workspace = true, features = ["testing"] }
 hub-folders = { workspace = true, features = ["testing"] }
 hub-platform = { workspace = true, features = ["fake"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+# The event socket of the quota tests; the version axum uses.
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 
 # No code uses workspace-hack, and the lint cannot leave out one dependency.
 [lints.cargo]

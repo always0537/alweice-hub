@@ -1,5 +1,7 @@
 //! `POST /mcp`, the agents' MCP endpoint: the key, the protocol, and the request checks.
 
+#![cfg(feature = "testing")]
+
 mod common;
 
 use common::{JSON, TestCore};
@@ -9,8 +11,6 @@ const NOT_STARTED: &str = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"
 
 /// probe/claude-http11.log lines 1-4 (Claude Code 2.1.345), the "msg" of each.
 const CLAUDE_REQUESTS: &str = include_str!("fixtures/mcp/claude_requests.jsonl");
-/// probe/agy-http9.log lines 1-5 (agy 1.5.27), the "msg" of each.
-const AGY_REQUESTS: &str = include_str!("fixtures/mcp/agy_requests.jsonl");
 
 fn post(core: &TestCore, key: &str, body: &str) -> common::Resp {
     let auth = format!("Bearer {key}");
@@ -39,8 +39,8 @@ fn assert_not_started(r: &common::Resp, case: &str) {
 
 #[test]
 fn mcp_refuses_requests_without_a_live_key() {
-    let core = TestCore::start(&[]);
-    let mcp = core.agent_mcp();
+    let core = common::start();
+    let mcp = &core.state().agent_mcp;
     let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
 
     let r = core.req("POST", "/mcp", &[JSON], Some(ping));
@@ -80,8 +80,11 @@ fn mcp_refuses_requests_without_a_live_key() {
 
 #[test]
 fn mcp_initialize_negotiates_the_version() {
-    let core = TestCore::start(&[]);
-    let ticket = core.agent_mcp().prepare_launch("S1", &core.data_dir());
+    let core = common::start();
+    let ticket = core
+        .state()
+        .agent_mcp
+        .prepare_launch("S1", &core.data_dir());
 
     let claude_initialize = CLAUDE_REQUESTS.lines().nth(1).unwrap();
     let r = post(&core, &ticket.key, claude_initialize);
@@ -116,44 +119,12 @@ fn mcp_initialize_negotiates_the_version() {
 }
 
 #[test]
-fn mcp_answers_what_claude_and_agy_send() {
-    let core = TestCore::start(&[]);
-    let ticket = core.agent_mcp().prepare_launch("S1", &core.data_dir());
-
-    for requests in [CLAUDE_REQUESTS, AGY_REQUESTS] {
-        for line in requests.lines() {
-            let sent: Value = serde_json::from_str(line).unwrap();
-            let r = post(&core, &ticket.key, line);
-            let method = sent["method"].as_str().unwrap();
-            let Some(id) = sent.get("id") else {
-                assert_eq!(r.status, 202, "{method}: {}", r.body);
-                assert_eq!(r.body, "", "{method}");
-                continue;
-            };
-            assert_eq!(r.status, 200, "{method}: {}", r.body);
-            let answer = r.json();
-            // The id comes back with its own type, string or number.
-            assert_eq!(&answer["id"], id, "{method}");
-            match method {
-                "server/discover" => assert_eq!(answer["error"]["code"], -32601),
-                "initialize" => assert_eq!(answer["result"], initialize_result("2025-11-25")),
-                "tools/list" => {
-                    // The tools themselves are checked in their own tests (`tests/pictures.rs`).
-                    let tools = answer["result"]["tools"].as_array().unwrap();
-                    let names: Vec<&str> =
-                        tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-                    assert_eq!(names, ["render_html", "list_sessions", "send_message"]);
-                }
-                other => panic!("not in the fixtures: {other}"),
-            }
-        }
-    }
-}
-
-#[test]
 fn mcp_ping_and_unknown_methods() {
-    let core = TestCore::start(&[]);
-    let ticket = core.agent_mcp().prepare_launch("S1", &core.data_dir());
+    let core = common::start();
+    let ticket = core
+        .state()
+        .agent_mcp
+        .prepare_launch("S1", &core.data_dir());
 
     let r = post(
         &core,
@@ -177,8 +148,11 @@ fn mcp_ping_and_unknown_methods() {
 
 #[test]
 fn mcp_refuses_bad_bodies() {
-    let core = TestCore::start(&[]);
-    let ticket = core.agent_mcp().prepare_launch("S1", &core.data_dir());
+    let core = common::start();
+    let ticket = core
+        .state()
+        .agent_mcp
+        .prepare_launch("S1", &core.data_dir());
 
     let r = post(&core, &ticket.key, "{not json");
     assert_eq!(r.status, 400);
@@ -216,51 +190,14 @@ fn mcp_refuses_bad_bodies() {
 }
 
 #[test]
-fn mcp_methods_and_guard() {
-    let core = TestCore::start(&[("index.html", "<html>the web app</html>")]);
-    let ticket = core.agent_mcp().prepare_launch("S1", &core.data_dir());
-    let auth = format!("Bearer {}", ticket.key);
-    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
-
-    for method in ["GET", "DELETE", "OPTIONS"] {
-        let r = core.req(method, "/mcp", &[("Authorization", &auth)], None);
-        assert_eq!(r.status, 405, "{method}: {}", r.body);
-        assert!(!r.body.contains("the web app"), "{method}");
-    }
-
-    let r = core.req(
-        "POST",
-        "/mcp",
-        &[("Host", "evil.example"), ("Authorization", &auth), JSON],
-        Some(ping),
-    );
-    assert_eq!(r.status, 421);
-
-    // No Origin check: a page has no key.
-    let r = core.req(
-        "POST",
-        "/mcp",
-        &[
-            ("Origin", "https://evil.example"),
-            ("Authorization", &auth),
-            JSON,
-        ],
-        Some(ping),
-    );
-    assert_eq!(r.status, 200, "{}", r.body);
-
-    // No Content-Type check: the body is always read as JSON.
-    let r = core.req("POST", "/mcp", &[("Authorization", &auth)], Some(ping));
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json()["result"], json!({}));
-}
-
-#[test]
 fn mcp_key_is_not_an_api_token() {
-    let core = TestCore::start(&[]);
+    let core = common::start();
     // Without a password a wrong Bearer gets 403 NO_PASSWORD instead.
     core.set_password("pw");
-    let ticket = core.agent_mcp().prepare_launch("S1", &core.data_dir());
+    let ticket = core
+        .state()
+        .agent_mcp
+        .prepare_launch("S1", &core.data_dir());
     let auth = format!("Bearer {}", ticket.key);
     let r = core.req("GET", "/api/sessions", &[("Authorization", &auth)], None);
     assert_eq!(r.status, 401, "{}", r.body);

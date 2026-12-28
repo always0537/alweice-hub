@@ -1,17 +1,17 @@
 //! Live sessions over HTTP: a core whose agents all run on the script driver
-//! (`TestCore::session_script`), the script's `live` part, and its call log.
+//! (`TestCore::session_script`) and its call log, and the helpers of
+//! `hub_sessions::testing::live`.
 
 use std::fs;
 use std::path::PathBuf;
 
 pub use hub_base::testing::{PASSWORD, assert_error, send, wait_until};
 use hub_platform::testing::write_fake_cli;
+use hub_sessions::testing::live as shared;
+pub use hub_sessions::testing::live::*;
 use serde_json::{Value, json};
 
-use super::{Resp, TestCore};
-
-/// The agent's id of a new session (`live.start.agentSessionId`).
-pub const AS: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+use super::TestCore;
 
 /// A core with a password, a signed-in `~/.claude` (an empty `.credentials.json`), a
 /// signed-out `~/.claude-off`, a `claude` CLI, a `work` folder, and the script driver reading
@@ -68,58 +68,6 @@ pub fn call_names(c: &TestCore) -> Vec<String> {
         .collect()
 }
 
-pub fn models() -> Value {
-    json!([{"id": "default", "name": "Default"}, {"id": "fast", "name": "Fast"}])
-}
-
-pub fn modes() -> Value {
-    json!([{"id": "default", "name": "Ask"}, {"id": "plan", "name": "Plan"}])
-}
-
-/// A script with a `live` part: `start` with models and modes and `start_extra` merged in, and
-/// the rest of `live` from `rest`.
-pub fn live(start_extra: Value, rest: Value) -> Value {
-    let mut start = json!({
-        "agentSessionId": AS,
-        "models": models(), "model": "default",
-        "modes": modes(), "mode": "default",
-    });
-    for (k, v) in start_extra.as_object().unwrap() {
-        start[k] = v.clone();
-    }
-    let mut live = json!({ "start": start });
-    for (k, v) in rest.as_object().unwrap() {
-        live[k] = v.clone();
-    }
-    json!({ "live": live })
-}
-
-/// The steps of every prompt.
-pub fn on_prompt(steps: Value) -> Value {
-    json!({ "prompts": [{ "steps": steps }] })
-}
-
-pub fn ev(kind: &str, data: Value) -> Value {
-    json!({ "type": kind, "data": data })
-}
-
-pub fn delay(ms: u64) -> Value {
-    json!({ "delayMs": ms })
-}
-
-/// A permission request with the options `allow` and `deny`.
-pub fn request(id: &str) -> Value {
-    ev(
-        "request",
-        json!({"requestId": id, "kind": "permission", "title": "Run cargo test", "body": null,
-               "options": [{"id": "allow", "label": "Allow"}, {"id": "deny", "label": "Deny"}]}),
-    )
-}
-
-pub fn turn_done() -> Value {
-    ev("turn_ended", json!({"reason": "done"}))
-}
-
 pub fn work(c: &TestCore) -> PathBuf {
     c.dir.path().join("work")
 }
@@ -128,20 +76,9 @@ pub fn work_text(c: &TestCore) -> String {
     work(c).display().to_string()
 }
 
-pub fn get(c: &TestCore, path: &str) -> Resp {
-    c.req("GET", path, &[("Authorization", &c.bearer())], None)
-}
-
 /// Adds a Claude Code agent; `dir: None` is `~/.claude`. Returns its id.
 pub fn add_agent(c: &TestCore, dir: Option<&str>, name: &str) -> String {
-    let body = json!({ "kind": "claude", "dir": dir, "name": name }).to_string();
-    let r = send(c, "POST", "/api/agents", Some(&body));
-    assert_eq!(r.status, 201, "{}", r.body);
-    r.json()["id"].as_str().unwrap().to_string()
-}
-
-pub fn create_body(agent_id: &str, cwd: &str, text: &str) -> String {
-    json!({ "agentId": agent_id, "cwd": cwd, "text": text }).to_string()
+    shared::add_agent(c, "claude", dir, name)
 }
 
 /// Starts a session in the work folder; returns it.
@@ -149,19 +86,5 @@ pub fn create(c: &TestCore, agent_id: &str, text: &str) -> Value {
     let body = create_body(agent_id, &work_text(c), text);
     let r = send(c, "POST", "/api/sessions", Some(&body));
     assert_eq!(r.status, 201, "{}", r.body);
-    r.json()
-}
-
-/// The sessions of `GET /api/sessions`.
-pub fn list(c: &TestCore) -> Vec<Value> {
-    let r = get(c, "/api/sessions");
-    assert_eq!(r.status, 200, "{}", r.body);
-    r.json()["sessions"].as_array().unwrap().clone()
-}
-
-/// `GET /api/sessions/{id}/items`.
-pub fn items(c: &TestCore, id: &str) -> Value {
-    let r = get(c, &format!("/api/sessions/{id}/items"));
-    assert_eq!(r.status, 200, "{}", r.body);
     r.json()
 }

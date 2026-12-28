@@ -1,8 +1,8 @@
 //! Each session's `folder`: what git says about its working folder, kept up to date while git
 //! changes outside the Hub, and kept across a restart. Real git runs in folders the tests make;
-//! every agent runs on the script driver (`TestCore::session_script`).
+//! every agent runs on the script driver (`Hooks::session_script`).
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -77,7 +77,7 @@ fn worktree(main: &Path, path: &Path, branch: &str) {
 /// A core looking at the folders every 100 ms, whose sessions each get an agent session id of
 /// their own; with an agent.
 fn polling() -> (TestCore, String) {
-    let c = core_with(|c| c.folders_poll = Some(Duration::from_millis(100)));
+    let c = core_with(|c| c.hooks_mut().folders_poll = Some(Duration::from_millis(100)));
     write_script(&c, live(json!({"agentSessionId": null}), json!({})));
     let agent = add_agent(&c, None, "Work");
     (c, agent)
@@ -283,7 +283,7 @@ fn restart_keeps_the_last_known() {
     });
 
     // No git: the last known stays, with the reason.
-    c.git = Some(PathBuf::new());
+    c.hooks_mut().git = Some(PathBuf::new());
     c.restart();
     wait_for(&c, "git not found", || {
         [&main, &linked]
