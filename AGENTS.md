@@ -7,7 +7,7 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 | Path | What |
 | :--- | :--- |
 | `crates/hub-core` | HTTP server, database, web files, `core.json`, data folder lock, downloading and reading plugin marketplaces, packing plugins into the store |
-| `crates/hub-base` | What every part of the core uses: errors, clock, ids, settings, log, the database connection, sign-in, lock, the request checks and `layers`, the event bus, the path rules; a change here runs every test |
+| `crates/hub-base` | What every part of the core uses: errors, clock, ids, settings, log, the database connection, opening `hub.db` and its numbered migrations (`migrations/`), sign-in, lock, the request checks and `layers`, the event bus, the path rules; a change here runs every test |
 | `crates/hub-platform` | Everything that differs between operating systems |
 | `crates/hub-agent` | The front of the agent crates: the list of agent kinds (`src/adapters/mod.rs`); exports what other crates use of `hub-agent-base` |
 | `crates/hub-agent-base` | What every agent kind shares: the `AgentKind` trait, folder and name rules, status, sessions, quotas, sign-in, installing and switching plugins, the agents registry and scan, which take the kinds as `Kinds`, and the helpers of the adapters (`src/adapters/`) |

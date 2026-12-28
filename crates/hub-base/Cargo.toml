@@ -8,6 +8,9 @@ publish = false
 [features]
 # The fields of BaseHooks; hub-core's test-hooks turns this on, release builds never do.
 test-hooks = []
+# store::open_partial and store::write_elsewhere: for tests only, so no normal dependency may turn
+# it on.
+testing = []
 
 [dependencies]
 argon2 = "0.6.0"
