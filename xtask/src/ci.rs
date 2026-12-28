@@ -1,5 +1,9 @@
 //! `cargo xtask ci`: every check CI runs, in order; stops at the first failure. The tests are only
 //! the ones the changes affect (`changes.rs`).
+//!
+//! When everything runs, clippy and the tests build the whole workspace, as `cargo xtask warm`
+//! does for the cache. For a selection they build only its crates; `crates/workspace-hack` keeps
+//! the features of the third-party crates the same, so those still come from that cache.
 
 use std::collections::BTreeMap;
 use std::io::ErrorKind;

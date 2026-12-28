@@ -1,6 +1,9 @@
 //! Which tests the files changed since a base commit affect. When in doubt it selects more: a
 //! test left out here is only found out by the full run before a release.
 //!
+//! For each crate a selection says whether all of its tests or only some of its test binaries run;
+//! `ci.rs` builds only those.
+//!
 //! `read` finds what changed: it reads the environment and runs git and cargo. The rules only
 //! take arguments.
 
