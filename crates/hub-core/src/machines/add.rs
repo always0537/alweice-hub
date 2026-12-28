@@ -594,7 +594,7 @@ impl Job {
     }
 
     fn publish(&self, data: Value) {
-        self.state.sessions.publish("machine.add", None, data);
+        self.state.env.bus.publish("machine.add", None, data);
     }
 
     fn is_cancelled(&self) -> bool {
@@ -1008,7 +1008,7 @@ impl Job {
             return Err(Stop::cancelled());
         }
         self.added = None;
-        self.state.sessions.publish(
+        self.state.env.bus.publish(
             "machine.added",
             None,
             json!({ "id": row.id, "name": row.name }),

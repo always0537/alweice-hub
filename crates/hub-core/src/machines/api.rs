@@ -133,7 +133,8 @@ async fn rename(
     }
     state.machines.rename(&id, &name);
     state
-        .sessions
+        .env
+        .bus
         .publish("machine.renamed", None, json!({ "id": id, "name": name }));
     match state.machines.get(&id) {
         Some(view) => Json(view).into_response(),
@@ -178,7 +179,7 @@ async fn remove(
         ));
     }
     state.machines.remove(&id);
-    state.sessions.publish(
+    state.env.bus.publish(
         "machine.removed",
         None,
         json!({ "id": id, "name": row.name }),

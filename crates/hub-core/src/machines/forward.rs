@@ -39,18 +39,17 @@ use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::{Extension, Json, Router};
-use hub_base::paths::Forward;
+use hub_base::body::idle_limited;
+use hub_base::caller::LAUNCH_HEADER;
 pub(crate) use hub_base::paths::raw_rest;
+use hub_base::paths::{BODY_LIMIT, Forward, PathRules};
 use serde_json::{Value, json};
 
 use super::{HttpClient, MachineId, Machines, Reason, Route};
 use crate::auth::{Auth, VIA_BROWSER, VIA_HEADER};
 use crate::error::ApiError;
-use crate::files::upload::idle_limited;
 use crate::lock;
-use crate::rules::path_rules;
-use crate::server::{AppState, BODY_LIMIT, body_limit_of};
-use crate::sessions::LAUNCH_HEADER;
+use crate::server::AppState;
 
 #[cfg(test)]
 mod tests;
@@ -61,22 +60,22 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new().route(FORWARD_PATH, any(forward))
 }
 
-/// Whether the remote's `/api/<rest>` is passed on. Not what the rules refuse (`rules`), nor a path
+/// Whether the remote's `/api/<rest>` is passed on. Not what the `rules` refuse, nor a path
 /// with a `.` or `..` segment, which could name one of those once resolved.
-pub(crate) fn is_forwarded(rest: &str) -> bool {
+pub(crate) fn is_forwarded(rules: &PathRules, rest: &str) -> bool {
     !rest.split('/').any(|s| s == "." || s == "..")
-        && path_rules().forward_of(&format!("/api/{rest}")) != Forward::Refused
+        && rules.forward_of(&format!("/api/{rest}")) != Forward::Refused
 }
 
 /// Whether the remote's `/api/<rest>` is for a browser only there (`auth::allow_browser`), so
 /// for one signed in here only.
-fn is_browser_only(rest: &str) -> bool {
-    path_rules().forward_of(&format!("/api/{rest}")) == Forward::BrowserOnly
+fn is_browser_only(rules: &PathRules, rest: &str) -> bool {
+    rules.forward_of(&format!("/api/{rest}")) == Forward::BrowserOnly
 }
 
 /// Whether a `PUT` of the remote's `/api/<rest>` is streamed ([`send_upload`]).
-fn is_streamed(rest: &str) -> bool {
-    path_rules().is_upload(&format!("/api/{rest}"), true)
+fn is_streamed(rules: &PathRules, rest: &str) -> bool {
+    rules.is_upload(&format!("/api/{rest}"), true)
 }
 
 fn session_of(rest: &str) -> Option<&str> {
@@ -186,8 +185,8 @@ const OPAQUE: HeaderValue =
 /// The policy of the remote's `/api/<rest>` when a browser asks this core, at `host`, for it: what
 /// this core puts on its own content of that kind (PRD-60). The remote's own policy counts for
 /// nothing, since a hub that was replaced could send any, and its page would run as this core's.
-fn policy_of(rest: &str, host: &str) -> HeaderValue {
-    path_rules()
+fn policy_of(rules: &PathRules, rest: &str, host: &str) -> HeaderValue {
+    rules
         .policy_of(&format!("/api/{rest}"), host)
         .unwrap_or(OPAQUE)
 }
@@ -205,7 +204,7 @@ async fn forward(
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
-    let policy = policy_of(&rest, host);
+    let policy = policy_of(&state.rules, &rest, host);
     let mut resp = pass_on(&state, id, rest, req).await;
     let headers = resp.headers_mut();
     headers.insert(header::CONTENT_SECURITY_POLICY, policy);
@@ -221,11 +220,12 @@ async fn pass_on(state: &AppState, id: MachineId, rest: String, req: Request) ->
         return ApiError::not_found().into_response();
     };
     // Both: the remote routes on the path as sent, and a decoded one must not slip through.
-    if !is_forwarded(&rest) || !is_forwarded(&raw) {
+    let rules = &state.rules;
+    if !is_forwarded(rules, &rest) || !is_forwarded(rules, &raw) {
         return ApiError::not_forwarded().into_response();
     }
     let mut extra = HeaderMap::new();
-    if is_browser_only(&rest) || is_browser_only(&raw) {
+    if is_browser_only(rules, &rest) || is_browser_only(rules, &raw) {
         let auth = req.extensions().get::<Auth>().cloned().map(Extension);
         if let Err(refused) = lock::browser_sign_in(auth) {
             return refused;
@@ -243,12 +243,12 @@ async fn pass_on(state: &AppState, id: MachineId, rest: String, req: Request) ->
         Route::Incompatible if list => return cached_list(state, &id, "incompatible").await,
         Route::Incompatible => return ApiError::machine_incompatible().into_response(),
     };
-    if req.method() == Method::PUT && rest == raw && is_streamed(&raw) {
+    if req.method() == Method::PUT && rest == raw && is_streamed(rules, &raw) {
         return send_upload(state, &id, first, &raw, req, extra).await;
     }
     let (parts, body) = req.into_parts();
     // Whole, so the request can be sent again; the body limit layer bounds it.
-    let limit = body_limit_of(parts.uri.path());
+    let limit = rules.limit_of_request(parts.uri.path());
     let body = match axum::body::to_bytes(body, limit).await {
         Ok(body) => body,
         Err(_) => return ApiError::payload_too_large().into_response(),
@@ -308,13 +308,14 @@ async fn pass_on(state: &AppState, id: MachineId, rest: String, req: Request) ->
 /// client: `rest` holds the query, already percent-encoded (`files/raw?path=%2Fa.css`). Only
 /// `extra` goes out besides the remote's `Host` and token. Answers as [`forward`] would.
 pub(crate) async fn forward_get(
+    rules: &PathRules,
     machines: &Machines,
     id: &MachineId,
     rest: &str,
     extra: HeaderMap,
 ) -> Response {
     let bare = rest.split_once('?').map_or(rest, |(path, _)| path);
-    if !is_forwarded(bare) {
+    if !is_forwarded(rules, bare) {
         return ApiError::not_forwarded().into_response();
     }
     if machines.get(id).is_none() {

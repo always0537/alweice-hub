@@ -52,6 +52,7 @@ pub(crate) mod api;
 pub(crate) mod cache;
 pub(crate) mod datalink;
 pub(crate) mod forward;
+pub(crate) mod paths;
 pub(crate) mod probes;
 pub mod relay;
 mod remote;

@@ -10,7 +10,6 @@ pub mod hub;
 mod launches;
 mod lock;
 pub mod machines;
-mod mail_api;
 mod messages;
 mod passkey;
 mod push;

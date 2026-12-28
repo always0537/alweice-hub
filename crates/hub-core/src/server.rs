@@ -26,7 +26,7 @@ use hub_agent::{AgentEnv, Kinds};
 pub(crate) use hub_base::Db;
 use hub_base::bus::Bus;
 pub use hub_base::paths::BODY_LIMIT;
-pub(crate) use hub_base::paths::MESSAGE_BODY_LIMIT;
+use hub_base::paths::PathRules;
 pub use hub_base::web::CSP;
 use hub_base::web::layers;
 use hub_base::{BaseHooks, PartEnv};
@@ -35,7 +35,9 @@ use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::adapters::{AgentParts, MachineFiles, PluginSessions, PluginsOfLaunch};
+use crate::adapters::{
+    AgentParts, MachineFiles, PluginSessions, PluginsOfLaunch, SessionMails, notices_for_push,
+};
 use crate::agent_mcp::AgentMcp;
 use crate::agents;
 use crate::auth::{self, AuthState};
@@ -53,8 +55,7 @@ use crate::machines::datalink::DataLinks;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
 use crate::machines::{self, Machines};
-use crate::mail_api;
-use crate::messages::{ListSessions, Messages, Received, SendMessage};
+use crate::messages::{self, ListSessions, Messages, Received, SendMessage};
 use crate::passkey::{self, Challenges};
 #[cfg(feature = "test-hooks")]
 pub use crate::plugins::service::PluginDrivers;
@@ -63,8 +64,7 @@ use crate::push::{self, Push};
 use crate::relays::Relays;
 use crate::rules::path_rules;
 use crate::self_update::{SelfUpdate, Updater};
-use crate::sessions::{SessionError, Sessions};
-use crate::sessions_api;
+use crate::sessions::Sessions;
 use crate::sign_ins::SignIns;
 use crate::transfers::TransferId;
 use crate::transfers::queue::{Publish, Transfers};
@@ -496,6 +496,8 @@ pub struct AppState {
     pub(crate) auth: AuthState,
     /// What the parts of the core are made with.
     pub(crate) env: PartEnv,
+    /// The rules of every part's paths.
+    pub(crate) rules: PathRules,
     /// Set to true by `POST /api/hub/stop`; the core then stops as on Ctrl+C.
     pub(crate) stop_requested: Arc<watch::Sender<bool>>,
     /// The session list.
@@ -553,11 +555,6 @@ impl AppState {
         crate::error::internal(&self.log, context, err)
     }
 
-    /// The response for a failed session request.
-    pub(crate) fn session_error(&self, context: &str, err: SessionError) -> Response {
-        sessions_api::session_error(&self.log, context, err)
-    }
-
     pub fn config(&self) -> &ServerConfig {
         &self.config
     }
@@ -568,8 +565,8 @@ async fn fallback(State(state): State<Arc<AppState>>, method: Method, uri: Uri) 
     state.web.respond(&method, uri.path()).await
 }
 
-/// The most bytes the body of a request to `path` may have. The forward asks it too, with the path
-/// this core got, so a request for another machine may be as large as one for this core.
+/// The most bytes the body of a request to `path` may have.
+#[cfg(test)]
 pub(crate) fn body_limit_of(path: &str) -> usize {
     path_rules().limit_of_request(path)
 }
@@ -580,7 +577,7 @@ pub(crate) fn router(state: Arc<AppState>, parts: Router) -> Router {
         .route(hub::HUB_PATH, get(hub::info))
         .route(hub::STOP_PATH, post(hub::stop))
         .route(hub::UPDATE_PATH, post(hub::update).get(hub::update_state))
-        .merge(mail_api::routes())
+        .merge(messages::mail::routes())
         .merge(events::routes())
         .merge(devices::routes())
         .merge(passkey::routes())
@@ -588,7 +585,7 @@ pub(crate) fn router(state: Arc<AppState>, parts: Router) -> Router {
         .merge(machines::api::routes())
         .merge(machines::forward::routes())
         .merge(crate::launches::routes())
-        .merge(crate::messages::requests::routes())
+        .merge(messages::requests::routes())
         .merge(update_api::routes())
         .merge(crate::transfers::api::routes())
         .with_state(state.clone())
@@ -597,8 +594,9 @@ pub(crate) fn router(state: Arc<AppState>, parts: Router) -> Router {
         .merge(lock::routes(state.env.auth.clone()));
     let auth = state.env.auth.clone();
     let hang = state.config.hooks.hang();
+    let rules = state.rules.clone();
     let web = Router::new().fallback(fallback).with_state(state);
-    layers(routes, auth, path_rules().clone(), hang, Some(web))
+    layers(routes, auth, rules, hang, Some(web))
 }
 
 pub struct RunningServer {
@@ -927,14 +925,14 @@ pub async fn serve(
     .await
     .map_err(io::Error::other)?;
     let sessions = sessions_part.state.sessions.clone();
-    messages.set_sessions(&sessions);
+    messages.set_inbox(Arc::new(SessionMails(Arc::downgrade(&sessions))));
     let machines = {
         let rows = machines::load(&db).await.map_err(io::Error::other)?;
         let ssh = config
             .hooks
             .ssh(config.data_dir.clone(), config.askpass_exe.clone());
-        // Weak: the bus is the session list's, which must not outlive the server for this.
-        let bus = Arc::downgrade(&sessions);
+        // Weak: the bus must not outlive the server for this.
+        let bus = Arc::downgrade(&bus);
         let http = machines::http_client();
         Arc::new(Machines::new(
             rows,
@@ -948,8 +946,8 @@ pub async fn serve(
                 db: db.clone(),
                 log: log.clone(),
                 publish: Arc::new(move |kind: &str, data: serde_json::Value| {
-                    if let Some(sessions) = bus.upgrade() {
-                        sessions.publish(kind, None, data);
+                    if let Some(bus) = bus.upgrade() {
+                        bus.publish(kind, None, data);
                     }
                 }),
                 start_wait: config.hooks.remote_start_wait(),
@@ -963,19 +961,21 @@ pub async fn serve(
     // The relays give the notifier the notices of this Hub's sessions on the remote machines
     // (DESIGN-34 I3).
     let (remote_tx, remote) = tokio::sync::mpsc::unbounded_channel();
+    let (notes, notices) = notices_for_push(&sessions, notices);
     push::notifier::spawn(
-        &sessions,
+        &notes,
         push.clone(),
         notices,
         push::notifier::Inputs {
             remote,
             machines: (*machines).clone(),
+            bus: Arc::downgrade(&bus),
         },
     );
     // Before the machines connect: it follows their states from the bus.
     let relay = Relay::start(
         (*machines).clone(),
-        &sessions,
+        Arc::downgrade(&bus),
         remote_tx,
         messages.clone(),
         browsers_tx.subscribe(),
@@ -1074,6 +1074,7 @@ pub async fn serve(
             locks: auth.locks.clone(),
             auth,
             env,
+            rules: path_rules().clone(),
             passkey_challenges: Challenges::default(),
             push,
             machines: machines.clone(),
@@ -1110,7 +1111,7 @@ pub async fn serve(
     machines.connect_all();
     // Taken before `start_up`: a transfer it carries on with may end before a task would get
     // to subscribe.
-    push::notifier::spawn_transfers(
+    crate::transfers::push::spawn_transfers(
         state.push.clone(),
         state.transfers.notices(),
         (*state.machines).clone(),

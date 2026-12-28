@@ -15,8 +15,8 @@ use super::vapid::{SUBJECT, TOKEN_LIFETIME, audience};
 use super::{NewSubscription, Push, SaveError, Subscription, check_endpoint, payload};
 use crate::clock::{Clock, ManualClock};
 use crate::log::Log;
+use crate::push::NoticeKind;
 use crate::server::Db;
-use crate::sessions::NoticeKind;
 
 /// A base64url value as RFC 8291 prints it: wrapped, with whitespace that is not part of it.
 fn b64(text: &str) -> Vec<u8> {

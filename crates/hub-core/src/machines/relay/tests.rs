@@ -3,8 +3,8 @@ use serde_json::json;
 use super::*;
 use crate::auth::sha256_hex;
 use crate::launches::tests::launches;
+use crate::push::NoticeKind;
 use crate::push::notifier::RemoteNotice;
-use crate::sessions::NoticeKind;
 
 fn event(id: &str, seq: u64) -> RemoteEvent {
     RemoteEvent {

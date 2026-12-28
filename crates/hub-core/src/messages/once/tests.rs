@@ -4,8 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use ulid::Ulid;
 
 use super::*;
-use crate::messages::Received;
-use crate::sessions::{Delivered, SessionError};
+use crate::messages::{Delivered, InboxError as SessionError, Received};
 
 const ID: Ulid = Ulid(1);
 
