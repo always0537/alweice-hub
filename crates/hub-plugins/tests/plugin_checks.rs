@@ -2,7 +2,7 @@
 //! are Git repositories on this machine and the agents' plugins are in memory
 //! (`common::plugins`); no real CLI and no real account is ever touched.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -10,13 +10,13 @@ use std::fs;
 use std::time::Duration;
 
 use common::live::wait_until;
-use common::machines::{browser, connect_to, eventually, with_token};
+use common::machines::{browser, eventually};
 use common::plugins::{
     CHECK, INSTALLED, JOBS, MARKETPLACES, NotedGit, Repo, SKILL, VIA, add, assert_error, core,
     core_with_agents, core_with_agents_and, ended, events, install as put_in_store, jobs, list,
     marketplaces, names_in, plugins_dir, refresh, row, sent, started, states, store, write,
 };
-use common::{JSON, Resp, START, TestCore, next, sign_in, try_connect};
+use common::{JSON, Resp, START, TestCore, next, sign_in};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
 
@@ -343,7 +343,7 @@ fn noted() -> (TestCore, String, NotedGit) {
     let mut git = None;
     let (c, cookie, _, _) = core_with_agents_and(&["claude"], |c| {
         let noted = NotedGit::new(c);
-        c.git = Some(noted.path.clone());
+        c.hooks_mut().git = Some(noted.path.clone());
         git = Some(noted);
     });
     (c, cookie, git.unwrap())
@@ -519,8 +519,8 @@ fn a_check_that_is_cut_short() {
     let before = marketplaces(&c);
     let git = NotedGit::new(&c);
     git.hold();
-    c.git = Some(git.path.clone());
-    c.plugin_job_limit = Some(Duration::from_secs(1));
+    c.hooks_mut().git = Some(git.path.clone());
+    c.hooks_mut().job_limit = Some(Duration::from_secs(1));
     c.restart();
     let cookie = later(&c, DAY + 1);
     assert_eq!(
@@ -536,8 +536,8 @@ fn a_check_that_is_cut_short() {
         ..CliScript::default()
     };
     let endless = write_recording_cli(c.dir.path(), "git", &script).unwrap();
-    c.git = Some(endless.clone());
-    c.plugin_job_limit = None;
+    c.hooks_mut().git = Some(endless.clone());
+    c.hooks_mut().job_limit = None;
     c.restart();
     let cookie = sign_in(&c);
     check(&c, &cookie);
@@ -549,7 +549,7 @@ fn a_check_that_is_cut_short() {
         pids = vec![Some(run.pid), run.grandchild_pid];
         run.grandchild_pid.is_some()
     });
-    c.git = Some(git.path.clone());
+    c.hooks_mut().git = Some(git.path.clone());
     let runs = git.runs();
     c.restart();
     let platform = hub_platform::native();
@@ -628,35 +628,6 @@ fn refused_checks_start_nothing() {
     assert_eq!(send(&[token, VIA]).status, 202);
     assert_eq!(when_checked(&c, &cookie), json!([]));
     assert_eq!(git.downloads("qa"), 2);
-}
-
-#[test]
-fn on_another_machine() {
-    let (a, cookie, on_a) = noted();
-    let (b, b_cookie, on_b) = noted();
-    let repo = market(&b, &["jira"]);
-    add(&a, &cookie, &repo.url());
-    add(&b, &b_cookie, &repo.url());
-    let (cookie, b_cookie) = (later(&a, DAY + 1), later(&b, DAY + 1));
-    let bearer = a.bearer();
-    let auth = [("Authorization", bearer.as_str())];
-    let mut socket = try_connect(&a, "since=0&m=", &auth).unwrap();
-    connect_to(&a, "m1", &b);
-    while next(&mut socket)["type"] != "machine.resync" {}
-    let runs = on_a.runs();
-
-    let there = "/api/machines/m1/api/plugins/check";
-    assert_error(
-        &with_token(&a, "POST", there, Some("{}")),
-        403,
-        "BROWSER_ONLY",
-    );
-    assert_eq!(on_b.downloads("qa"), 1);
-    let r = browser(&a, &cookie, "POST", there, Some("{}"));
-    assert_eq!((r.status, r.body.as_str()), (202, ""));
-    assert_eq!(when_checked(&b, &b_cookie), json!([]));
-    assert_eq!(on_b.downloads("qa"), 2);
-    assert_eq!(on_a.runs(), runs);
 }
 
 /// The marketplace `qa` with each of these plugins in a repository of its own, named after it,

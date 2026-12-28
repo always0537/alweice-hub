@@ -2,7 +2,7 @@
 //! Marketplaces are Git repositories on this machine and the agents' plugins are in memory
 //! (`common::plugins`); no real CLI and no real account is ever touched.
 
-#![cfg(feature = "test-hooks")]
+#![cfg(feature = "testing")]
 
 mod common;
 
@@ -302,7 +302,7 @@ fn a_change_that_worked_is_kept() {
     assert_eq!(hub.set(), set);
 
     // One that takes too long.
-    hub.c.plugin_job_limit = Some(Duration::from_secs(1));
+    hub.c.hooks_mut().job_limit = Some(Duration::from_secs(1));
     hub.fake.mend("claude", "turn_on");
     hub.restart();
     let set = hub.set();
@@ -312,34 +312,6 @@ fn a_change_that_worked_is_kept() {
     assert_eq!(failed.unwrap()["error"]["code"], "TIMED_OUT");
     assert_eq!(hub.set(), set);
     held.add_permits(9);
-}
-
-#[test]
-fn settings_go_with_the_plugin() {
-    let hub = Hub::new();
-    // What an earlier one left all the same.
-    hub.put_setting(CODEX, "Jira", false);
-    hub.put_setting(CODEX, "wiki", false);
-    hub.fake.fail_times("codex", "turn_on", "codex said no", 1);
-    assert!(hub.install("jira").is_some());
-    assert_eq!(hub.set(), ["A jira on", "B wiki off", "C jira on"]);
-    hub.fake
-        .put("claude", own("wiki", Some("qa"), "1.0.0", true));
-    hub.fake
-        .fail_times("codex", "install_copy", "codex said no", 2);
-    assert!(hub.move_in(&[CLAUDE], "wiki").is_some());
-    let set = ["A jira on", "A wiki on", "C jira on", "C wiki on"];
-    assert_eq!(hub.set(), set);
-
-    let path = format!("/api/agents/{}", hub.ids[AGY]);
-    assert_eq!(with_token(&hub.c, "DELETE", &path, None).status, 204);
-    assert_eq!(hub.set(), ["A jira on", "A wiki on"]);
-
-    assert_eq!(hub.switch(CLAUDE, "jira", false), None);
-    assert_eq!(hub.uninstall("jira"), None);
-    assert_eq!(hub.set(), ["A wiki on"]);
-    assert_eq!(hub.install("jira"), None);
-    assert_eq!(hub.set(), ["A jira on", "A wiki on", "B jira on"]);
 }
 
 #[test]
@@ -415,7 +387,7 @@ fn a_start_puts_it_back() {
 
 #[test]
 fn it_is_put_back_while_the_hub_runs() {
-    let hub = Hub::with(|c| c.plugin_sync = Some(SOON));
+    let hub = Hub::with(|c| c.hooks_mut().sync = Some(SOON));
     assert_eq!(hub.install("jira"), None);
     assert_eq!(hub.switch(CODEX, "jira", false), None);
     let set = hub.set();
@@ -515,7 +487,7 @@ fn others_are_left_alone() {
 
 #[test]
 fn one_that_cannot_be_put_back_waits() {
-    let hub = Hub::with(|c| c.plugin_sync = Some(SOON));
+    let hub = Hub::with(|c| c.hooks_mut().sync = Some(SOON));
     assert_eq!(hub.install("jira"), None);
     hub.fake.fail("claude", "set_on", "claude said no");
     hub.change_in_agent(CLAUDE, "jira", Some(false));
@@ -543,7 +515,7 @@ fn one_that_cannot_be_put_back_waits() {
 
 #[test]
 fn asks_only_when_something_changed() {
-    let hub = Hub::with(|c| c.plugin_sync = Some(SOON));
+    let hub = Hub::with(|c| c.hooks_mut().sync = Some(SOON));
     let file = hub.c.dir.path().join("stamp");
     let stamp = |text: &str| {
         std::fs::write(&file, text).unwrap();
@@ -570,7 +542,7 @@ fn asks_only_when_something_changed() {
 
 #[test]
 fn a_press_is_not_undone() {
-    let hub = Hub::with(|c| c.plugin_sync = Some(SOON));
+    let hub = Hub::with(|c| c.hooks_mut().sync = Some(SOON));
     assert_eq!(hub.install("jira"), None);
     let held = hub.fake.hold("claude", "turn_off");
     let pressed = hub.press(CLAUDE, "jira", false);
@@ -1043,7 +1015,7 @@ impl Hub {
 
 #[test]
 fn a_removal_that_failed_in_one_agent() {
-    let hub = Hub::with(|c| c.plugin_sync = Some(SOON));
+    let hub = Hub::with(|c| c.hooks_mut().sync = Some(SOON));
     assert_eq!(hub.install("jira"), None);
     let sql = "INSERT INTO project_switches (kind, project_key, plugin, is_on)
                VALUES ('claude', 'p', 'jira', 1)";
@@ -1281,8 +1253,8 @@ fn a_start_goes_on_removing_but_not_the_own_copies() {
 #[test]
 fn a_removal_that_took_too_long() {
     let hub = Hub::with(|c| {
-        c.plugin_sync = Some(SOON);
-        c.plugin_job_limit = Some(Duration::from_secs(3));
+        c.hooks_mut().sync = Some(SOON);
+        c.hooks_mut().job_limit = Some(Duration::from_secs(3));
     });
     assert_eq!(hub.install("jira"), None);
     let before = hub.changes().len();

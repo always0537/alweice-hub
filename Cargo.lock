@@ -1230,6 +1230,7 @@ dependencies = [
  "axum",
  "hub-agent",
  "hub-agent-base",
+ "hub-agents",
  "hub-base",
  "hub-files",
  "hub-folders",
