@@ -1037,6 +1037,7 @@ version = "0.18.0"
 dependencies = [
  "async-trait",
  "axum",
+ "hub-agent",
  "hub-agent-base",
  "hub-base",
  "hub-platform",
