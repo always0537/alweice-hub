@@ -264,3 +264,55 @@ fn a_launch_gets_its_project_plugins() {
         "{start}"
     );
 }
+
+/// Whether there is such a session, only the sessions know.
+#[test]
+fn mail_reaches_the_sessions() {
+    let c = TestCore::start(&[]);
+    let body = json!({
+        "id": "01JF9Q0000000000000000000A",
+        "from": { "session": "s2", "title": "x", "agent": "A", "machine": "box" },
+        "text": "hi",
+    })
+    .to_string();
+    let bearer = c.bearer();
+    let headers = [("Authorization", bearer.as_str()), JSON];
+    let r = c.req("POST", "/api/sessions/nope/mail", &headers, Some(&body));
+    assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
+}
+
+/// The sessions' endpoint for the agents has the tools of the messages.
+#[test]
+fn agents_get_the_message_tools() {
+    let c = TestCore::start(&[]);
+    let ticket = c.agent_mcp().prepare_launch("s1", &c.data_dir());
+    let auth = format!("Bearer {}", ticket.key);
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string();
+    let headers = [("Authorization", auth.as_str()), JSON];
+    let r = c.req("POST", "/mcp", &headers, Some(&list));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let answer = r.json();
+    let tools = answer["result"]["tools"].as_array().unwrap();
+    for name in ["list_sessions", "send_message"] {
+        assert!(tools.iter().any(|tool| tool["name"] == name), "{answer}");
+    }
+}
+
+/// The notifier puts them there.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn session_notices_reach_the_bus() {
+    use common::live::{add_agent, core, create, live, on_prompt, request, write_script};
+    use common::quota::until;
+
+    let c = core();
+    let agent = add_agent(&c, None, "A");
+    let mut socket = try_connect(&c, "since=0", &[("Authorization", &c.bearer())])
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    write_script(&c, live(json!({}), on_prompt(json!([request("r1")]))));
+    let session = create(&c, &agent, "hi");
+    let events = until(&mut socket, |event| event["type"] == "session.notice");
+    let notice = events.last().unwrap();
+    assert_eq!(notice["session"], session["id"], "{notice}");
+    assert_eq!(notice["data"]["kind"], "needs_you", "{notice}");
+}
