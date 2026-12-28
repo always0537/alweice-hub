@@ -4,6 +4,7 @@
 
 pub(crate) mod api;
 mod crypto;
+mod notices;
 pub(crate) mod notifier;
 mod payload;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -22,6 +23,7 @@ use crate::clock::Clock;
 use crate::devices::UNKNOWN_DEVICE;
 use crate::log::Log;
 use crate::server::Db;
+pub(crate) use notices::{Notice, NoticeKind, SessionNotes};
 use vapid::Vapid;
 
 #[cfg(test)]

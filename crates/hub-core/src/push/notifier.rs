@@ -18,14 +18,14 @@
 
 use std::sync::{Arc, Weak};
 
+use hub_base::bus::Bus;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{broadcast, watch};
 
-use super::{Push, payload};
+use super::{Notice, NoticeKind, Push, SessionNotes, payload};
 use crate::machines::datalink::LOCAL;
 use crate::machines::{MachineId, MachineView, Machines};
-use crate::sessions::{Notice, NoticeKind, Sessions};
 use crate::transfers::queue::TransferNotice;
 use crate::transfers::run::EndState;
 
@@ -150,25 +150,20 @@ pub(crate) struct Inputs {
     pub remote: UnboundedReceiver<RemoteNotice>,
     /// Whose names the remote notices give.
     pub machines: Machines,
+    /// Where each notice of this core's sessions goes as an event.
+    pub bus: Weak<Bus>,
 }
 
-/// Starts the notifier on the notices `sessions` gives to `notices`. Its task holds the
-/// sessions weakly (they hold the sender: holding them strongly would keep the channel open
-/// for ever) and ends when the core stops or the sessions are gone.
+/// Starts the notifier on the `notices` of the sessions `notes` knows. Its task holds `notes`
+/// weakly and ends when the core stops or they are gone.
 pub(crate) fn spawn(
-    sessions: &Arc<Sessions>,
+    notes: &Arc<dyn SessionNotes>,
     push: Arc<Push>,
     notices: UnboundedReceiver<Notice>,
     inputs: Inputs,
 ) {
-    let stopping = sessions.stopping();
-    tokio::spawn(run(
-        Arc::downgrade(sessions),
-        push,
-        notices,
-        inputs,
-        stopping,
-    ));
+    let stopping = notes.stopping();
+    tokio::spawn(run(Arc::downgrade(notes), push, notices, inputs, stopping));
 }
 
 /// One thing for the notifier to do.
@@ -178,7 +173,7 @@ enum Next {
 }
 
 async fn run(
-    sessions: Weak<Sessions>,
+    notes: Weak<dyn SessionNotes>,
     push: Arc<Push>,
     mut notices: UnboundedReceiver<Notice>,
     inputs: Inputs,
@@ -187,6 +182,7 @@ async fn run(
     let Inputs {
         mut remote,
         machines,
+        bus,
     } = inputs;
     loop {
         let next = tokio::select! {
@@ -207,10 +203,10 @@ async fn run(
                 continue;
             }
         };
-        let Some(live) = sessions.upgrade() else {
+        let (Some(notes), Some(bus)) = (notes.upgrade(), bus.upgrade()) else {
             return;
         };
-        let title = match live.title_of(&notice.session).await {
+        let title = match notes.title_of(&notice.session).await {
             Ok(title) => title.unwrap_or_default(),
             Err(e) => {
                 push.log.error(&format!(
@@ -225,9 +221,9 @@ async fn run(
             "title": title,
             "owner": notice.owner,
         });
-        live.publish("session.notice", Some(&notice.session), data);
-        drop(live);
-        if notice.is_own() {
+        bus.publish("session.notice", Some(&notice.session), data);
+        drop((notes, bus));
+        if notice.own {
             let body = payload::notice(notice.kind, &notice.session, &title);
             send(&push, body, payload::topic(&notice.session)).await;
         }

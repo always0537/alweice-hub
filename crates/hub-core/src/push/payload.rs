@@ -10,7 +10,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::sessions::NoticeKind;
+use super::NoticeKind;
 
 /// The push body: `kind`, the session it is about (`None`: none) and its title.
 fn body(kind: &str, session: Option<&str>, title: &str) -> Vec<u8> {

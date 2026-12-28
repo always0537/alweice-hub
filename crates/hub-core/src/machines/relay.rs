@@ -51,8 +51,8 @@ use crate::events::EVENTS_PATH;
 use crate::launches::Launches;
 use crate::messages::Messages;
 use crate::messages::requests::REQUEST;
+use crate::push::NoticeKind;
 use crate::push::notifier::RemoteNotice;
-use crate::sessions::NoticeKind;
 
 #[cfg(test)]
 mod tests;

@@ -35,7 +35,9 @@ use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::adapters::{AgentParts, MachineFiles, PluginSessions, PluginsOfLaunch};
+use crate::adapters::{
+    AgentParts, MachineFiles, PluginSessions, PluginsOfLaunch, notices_for_push,
+};
 use crate::agent_mcp::AgentMcp;
 use crate::agents;
 use crate::auth::{self, AuthState};
@@ -963,13 +965,15 @@ pub async fn serve(
     // The relays give the notifier the notices of this Hub's sessions on the remote machines
     // (DESIGN-34 I3).
     let (remote_tx, remote) = tokio::sync::mpsc::unbounded_channel();
+    let (notes, notices) = notices_for_push(&sessions, notices);
     push::notifier::spawn(
-        &sessions,
+        &notes,
         push.clone(),
         notices,
         push::notifier::Inputs {
             remote,
             machines: (*machines).clone(),
+            bus: Arc::downgrade(&bus),
         },
     );
     // Before the machines connect: it follows their states from the bus.

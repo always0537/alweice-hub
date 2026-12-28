@@ -9,6 +9,8 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use hub_agent::session::PluginSwitches;
 use hub_sessions::LaunchPlugins;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::sync::watch;
 
 use crate::agents::{AgentChanges, ChangeError};
 use crate::error::ApiError;
@@ -18,8 +20,9 @@ use crate::machines::forward::forward_get;
 use crate::machines::{Machines, Route};
 use crate::plugins::projects::ProjectPlugins;
 use crate::plugins::{PlaceError, SessionPlaces};
+use crate::push::{self, SessionNotes};
 use crate::server::AppState;
-use crate::sessions::{SessionError, Sessions};
+use crate::sessions::{self, SessionError, Sessions};
 
 /// The files of the machines. The files are made before the machines, so it gets them once those
 /// are made, before anything is served.
@@ -136,5 +139,70 @@ pub(crate) struct PluginsOfLaunch(pub ProjectPlugins);
 impl LaunchPlugins for PluginsOfLaunch {
     async fn for_launch(&self, agent: &str, cwd: &Path) -> Result<Option<PluginSwitches>, String> {
         self.0.for_launch(agent, cwd).await
+    }
+}
+
+struct NotesOfSessions {
+    /// Weak: the sessions hold the sender of their notices, and must not be kept by who reads them.
+    sessions: Weak<Sessions>,
+    stopping: watch::Receiver<bool>,
+}
+
+#[async_trait]
+impl SessionNotes for NotesOfSessions {
+    async fn title_of(&self, id: &str) -> Result<Option<String>, String> {
+        let sessions = self.sessions.upgrade();
+        let sessions = sessions.ok_or_else(|| SessionError::ShuttingDown.to_string())?;
+        sessions.title_of(id).await.map_err(|e| e.to_string())
+    }
+
+    fn stopping(&self) -> watch::Receiver<bool> {
+        self.stopping.clone()
+    }
+}
+
+/// What the push notifier needs of `sessions`: their `notices` as it takes them, and what it asks
+/// of them. The task that hands the notices on ends when the core stops or the sessions are gone.
+/// Not over the bus, which cuts off who falls behind: a notice would be lost.
+pub(crate) fn notices_for_push(
+    sessions: &Arc<Sessions>,
+    mut notices: UnboundedReceiver<sessions::Notice>,
+) -> (Arc<dyn SessionNotes>, UnboundedReceiver<push::Notice>) {
+    let notes: Arc<dyn SessionNotes> = Arc::new(NotesOfSessions {
+        sessions: Arc::downgrade(sessions),
+        stopping: sessions.stopping(),
+    });
+    let (sender, receiver) = unbounded_channel();
+    let sessions = Arc::downgrade(sessions);
+    // The notifier holds the notes weakly: they are gone once this task ends.
+    let kept = notes.clone();
+    tokio::spawn(async move {
+        let mut stopping = kept.stopping();
+        loop {
+            let notice = tokio::select! {
+                notice = notices.recv() => notice,
+                _ = stopping.wait_for(|stopping| *stopping) => return,
+            };
+            let Some(notice) = notice else {
+                return;
+            };
+            if sessions.strong_count() == 0 || sender.send(push_notice(notice)).is_err() {
+                return;
+            }
+        }
+    });
+    (notes, receiver)
+}
+
+fn push_notice(notice: sessions::Notice) -> push::Notice {
+    push::Notice {
+        own: notice.is_own(),
+        session: notice.session,
+        kind: match notice.kind {
+            sessions::NoticeKind::NeedsYou => push::NoticeKind::NeedsYou,
+            sessions::NoticeKind::Done => push::NoticeKind::Done,
+            sessions::NoticeKind::Failed => push::NoticeKind::Failed,
+        },
+        owner: notice.owner,
     }
 }
