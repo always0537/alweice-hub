@@ -3,11 +3,13 @@
 
 mod common;
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use common::live::{PASSWORD, assert_error};
 use common::{JSON, TestCore, next, origin, sign_in, try_connect};
 use hub_base::testing::browser;
+use hub_platform::dir_key;
 use serde_json::json;
 
 /// One route of each part.
@@ -146,4 +148,71 @@ fn removing_an_agent_goes_through_the_other_parts() {
     let (c, cookie) = core();
     let r = browser(&c, &cookie, "DELETE", "/api/agents/nope", None);
     assert_error(&r, 404, "NOT_FOUND", "Agent not found.");
+}
+
+/// An agent and its session `s1`, which works in the folder it returns, once the core is started
+/// again.
+fn add_session(c: &TestCore) -> PathBuf {
+    let dir = c.home().join("proj");
+    std::fs::create_dir(&dir).unwrap();
+    let db = c.db();
+    db.execute(
+        "INSERT INTO agents (id, kind, dir, dir_key, name, name_key)
+         VALUES ('a1', 'claude', NULL, '', 'A', 'a')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, updated_at)
+         VALUES ('s1', 'a1', 'x1', ?1, 'x', 1)",
+        [dir.to_string_lossy()],
+    )
+    .unwrap();
+    dir
+}
+
+/// Which agent and folder it is about, only the sessions know.
+#[test]
+fn plugin_lookups_of_a_session_go_through_the_sessions() {
+    let (mut c, _) = core();
+    let dir = add_session(&c);
+    c.restart();
+    let cookie = sign_in(&c);
+    let r = browser(&c, &cookie, "GET", "/api/plugins/sessions/s1", None);
+    assert_eq!(r.status, 200, "{}", r.body);
+    let view = r.json();
+    assert_eq!(view["project"]["root"], json!(dir), "{view}");
+    assert_eq!(view["agent"]["id"], "a1", "{view}");
+}
+
+/// Its background task looks at what the Hub left in the projects, and finds here that it cannot
+/// read a file. Nothing asks it to.
+#[test]
+fn the_plugins_part_starts_its_work() {
+    let (mut c, _) = core();
+    let dir = add_session(&c);
+    let file = ".claude/settings.local.json";
+    std::fs::create_dir(dir.join(".claude")).unwrap();
+    std::fs::write(dir.join(file), "{ // mine\n}").unwrap();
+    let written = json!({ "plugins": ["jira"], "files": { file: false } }).to_string();
+    let row = (dir_key(&dir), dir.to_string_lossy(), written);
+    c.db()
+        .execute(
+            "INSERT INTO project_files (kind, project_key, root, written)
+             VALUES ('claude', ?1, ?2, ?3)",
+            row,
+        )
+        .unwrap();
+    c.restart();
+    let cookie = sign_in(&c);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let r = browser(&c, &cookie, "GET", "/api/plugins/hub", None);
+        assert_eq!(r.status, 200, "{}", r.body);
+        if r.json()["projects"][0]["problems"] == json!({ "claude": ["unreadable"] }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no problem found: {}", r.body);
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

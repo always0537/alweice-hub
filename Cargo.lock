@@ -1057,7 +1057,6 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "http-body-util",
- "hub-mask",
  "rand 0.10.4",
  "rusqlite",
  "serde",
@@ -1130,6 +1129,7 @@ dependencies = [
  "hub-folders",
  "hub-http",
  "hub-platform",
+ "hub-plugins",
  "hub-ssh",
  "hyper-util",
  "lol_html",
@@ -1219,6 +1219,29 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows",
+ "workspace-hack",
+]
+
+[[package]]
+name = "hub-plugins"
+version = "0.18.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "hub-agent",
+ "hub-agent-base",
+ "hub-base",
+ "hub-files",
+ "hub-folders",
+ "hub-platform",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "time",
+ "tokio",
+ "ulid",
  "workspace-hack",
 ]
 

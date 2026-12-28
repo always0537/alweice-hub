@@ -15,6 +15,7 @@ members = [
     "crates/hub-folders",
     "crates/hub-http",
     "crates/hub-mask",
+    "crates/hub-plugins",
     "crates/hub-ssh",
     "crates/hub-cli",
     "crates/workspace-hack",
@@ -41,6 +42,7 @@ hub-folders = { path = "crates/hub-folders" }
 hub-http = { path = "crates/hub-http" }
 hub-mask = { path = "crates/hub-mask" }
 hub-platform = { path = "crates/hub-platform" }
+hub-plugins = { path = "crates/hub-plugins" }
 hub-ssh = { path = "crates/hub-ssh" }
 workspace-hack = { path = "crates/workspace-hack" }
 clap = { version = "4.6.10", features = ["derive", "env"] }

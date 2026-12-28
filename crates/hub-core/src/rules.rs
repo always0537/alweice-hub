@@ -24,6 +24,7 @@ pub(crate) fn path_rules() -> &'static PathRules {
 fn all() -> Vec<PathRule> {
     let mut rules = hub_files::rules();
     rules.extend(hub_agents::rules());
+    rules.extend(hub_plugins::rules());
     rules.extend(limits());
     rules.push(PathRule {
         upload: Upload::LocalAndForwarded,
@@ -91,8 +92,6 @@ fn refused() -> Vec<PathRule> {
 
 fn browser_only() -> Vec<PathRule> {
     [
-        Exact("/api/plugins"),
-        Prefix("/api/plugins/"),
         Exact("/api/agents/sign-ins"),
         Exact("/api/agents/prompts"),
         Segments(&["api", "agents", "*", "sign-in"]),

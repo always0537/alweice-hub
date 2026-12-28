@@ -73,6 +73,18 @@ pub fn usable_git(found: Option<PathBuf>) -> Option<PathBuf> {
     (!batch).then_some(path)
 }
 
+/// The git to run: the one a test `given`, where an empty path is as if there were none, else the
+/// [`usable_git`] on the process's PATH.
+pub fn git_to_run(given: Option<&Path>) -> Option<PathBuf> {
+    if let Some(git) = given {
+        return (!git.as_os_str().is_empty()).then(|| git.to_path_buf());
+    }
+    usable_git(hub_platform::find_executable(
+        "git",
+        std::env::var_os("PATH").as_deref(),
+    ))
+}
+
 /// Removes the variables that would redirect git, and has its messages in English
 /// (`LC_ALL=C`): what it says is read.
 pub fn plain_env(cmd: &mut tokio::process::Command) {

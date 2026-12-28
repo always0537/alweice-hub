@@ -4,7 +4,6 @@
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use hub_mask::mask;
 use serde_json::json;
 
 use crate::log::Log;
@@ -255,142 +254,12 @@ impl ApiError {
         )
     }
 
-    /// Something of the core's own failed, for a `why` the user can do something about; it may
-    /// come from outside, and is masked.
-    pub fn internal_because(why: &str) -> ApiError {
-        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", mask(why))
-    }
-
-    pub fn no_project(why: &str) -> ApiError {
-        Self::new(StatusCode::CONFLICT, "NO_PROJECT", mask(why))
-    }
-
-    // The plugins (PRD-53). The web app has its own words for all but the messages of a job.
-
-    /// A marketplace's address that is none the Hub downloads from.
-    pub fn bad_url() -> ApiError {
-        Self::new(
-            StatusCode::BAD_REQUEST,
-            "BAD_URL",
-            "Enter a Git address or a GitHub owner/repo.",
-        )
-    }
-
-    pub fn url_has_secret() -> ApiError {
-        Self::new(
-            StatusCode::BAD_REQUEST,
-            "URL_HAS_SECRET",
-            "Remove the password or token from the address.",
-        )
-    }
-
-    pub fn marketplace_already_added() -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "ALREADY_ADDED",
-            "This marketplace is already added.",
-        )
-    }
-
     pub fn git_not_found() -> ApiError {
         Self::new(
             StatusCode::FAILED_DEPENDENCY,
             "GIT_NOT_FOUND",
             "Git isn't installed on this machine.",
         )
-    }
-
-    /// A marketplace whose plugins are installed: `names`, as `"jenkins, jira"`.
-    pub fn plugins_installed(names: &str) -> ApiError {
-        let message = format!("Remove these plugins first: {names}");
-        Self::new(StatusCode::CONFLICT, "PLUGINS_INSTALLED", message).with_detail(names)
-    }
-
-    pub fn marketplace_busy() -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "BUSY",
-            "This marketplace is busy. Try again in a moment.",
-        )
-    }
-
-    pub fn plugin_already_installed() -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "ALREADY_INSTALLED",
-            "This plugin is already installed.",
-        )
-    }
-
-    /// The one installed is from another marketplace.
-    pub fn plugin_same_name() -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "SAME_NAME",
-            "Another plugin with this name is installed.",
-        )
-    }
-
-    /// Its user removed it, and it is not gone from every agent yet.
-    pub fn plugin_removing() -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "PLUGIN_REMOVING",
-            "This plugin is being removed.",
-        )
-    }
-
-    pub fn cant_install_plugin() -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "CANT_INSTALL",
-            "This plugin can't be installed.",
-        )
-    }
-
-    pub fn no_plugin_update() -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "NO_UPDATE",
-            "There is no update for this plugin.",
-        )
-    }
-
-    pub fn nothing_to_move() -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "NOTHING_TO_MOVE",
-            "There is nothing to move.",
-        )
-    }
-
-    pub fn no_agents_for_plugin() -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "NO_AGENTS",
-            "No agent can take this plugin.",
-        )
-    }
-
-    pub fn agent_cant_use_plugin() -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "CANT_USE",
-            "This agent can't use this plugin's MCP server.",
-        )
-    }
-
-    pub fn plugin_outside() -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "OUTSIDE",
-            "This plugin was installed outside the Hub.",
-        )
-    }
-
-    /// `hint` is what Agent settings says of it.
-    pub fn agent_unavailable(hint: String) -> ApiError {
-        Self::new(StatusCode::CONFLICT, "UNAVAILABLE", hint)
     }
 
     pub fn not_found() -> ApiError {
