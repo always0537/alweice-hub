@@ -3,7 +3,6 @@
 
 mod adapters;
 pub mod agent_mcp;
-pub mod agents;
 mod attachments;
 pub mod auth;
 mod devices;
@@ -36,6 +35,7 @@ mod update_api;
 mod web;
 mod webauthn;
 
+pub use hub_agents as agents;
 pub use hub_base::{API_VERSION, clock, config, error, log};
 pub(crate) use hub_base::{body, ids};
 pub(crate) use hub_files as files;

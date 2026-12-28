@@ -10,7 +10,6 @@ crates of their own yet are here until they are.
 | 2 | `0002_agents.sql` | creates `agents` | the agents |
 | 3 | `0003_sessions.sql` | creates `sessions` | the sessions |
 | 4 | `0004_session_resumes.sql` | creates `session_resumes` | the sessions |
-| 5 | `0005_default_agent.sql` | creates `default_agent` | the agents |
 | 6 | `0006_session_marks.sql` | changes `sessions` | the sessions |
 | 8 | `0008_drop_session_resumes.sql` | drops `session_resumes` | the sessions |
 | 9 | `0009_pictures.sql` | creates `pictures` | the pictures |

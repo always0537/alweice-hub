@@ -8,6 +8,7 @@ members = [
     "crates/hub-agent-base",
     "crates/hub-agent-claude",
     "crates/hub-agent-codex",
+    "crates/hub-agents",
     "crates/hub-base",
     "crates/hub-client",
     "crates/hub-files",
@@ -31,6 +32,7 @@ hub-agent-agy = { path = "crates/hub-agent-agy" }
 hub-agent-base = { path = "crates/hub-agent-base" }
 hub-agent-claude = { path = "crates/hub-agent-claude" }
 hub-agent-codex = { path = "crates/hub-agent-codex" }
+hub-agents = { path = "crates/hub-agents" }
 hub-base = { path = "crates/hub-base" }
 hub-client = { path = "crates/hub-client" }
 hub-core = { path = "crates/hub-core" }

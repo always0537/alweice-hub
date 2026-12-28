@@ -37,10 +37,6 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0004_session_resumes.sql"),
     },
     Migration {
-        number: 5,
-        sql: include_str!("../migrations/0005_default_agent.sql"),
-    },
-    Migration {
         number: 6,
         sql: include_str!("../migrations/0006_session_marks.sql"),
     },

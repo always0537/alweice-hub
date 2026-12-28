@@ -1,8 +1,13 @@
-//! `/api/agent-kinds` and `/api/agents*`: thin HTTP wrappers around `hub_agent`. Every route sits
-//! behind the sign-in gate. Statuses are checked on each request and never logged.
+//! `/api/agent-kinds` and `/api/agents*`: thin HTTP wrappers around `hub_agent_base`. Every route
+//! sits behind the sign-in gate. Statuses are checked on each request and never logged.
+//! [`assemble`] makes the part.
 //!
 //! The database connection is shared by every request (sign-in checks included), so it is only
 //! held for database work; looking at folders, PATH and CLIs happens on other blocking threads.
+
+mod changes;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,14 +20,18 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, put};
-use hub_agent::registry::{self, Agent, NewAgent, Record};
-use hub_agent::session::AgentCtx;
-use hub_agent::{AgentEnv, AgentError, AgentKind, ErrorClass};
+use hub_agent_base::registry::{self, Agent, NewAgent, Record};
+use hub_agent_base::session::AgentCtx;
+use hub_agent_base::{AgentEnv, AgentError, AgentKind, ErrorClass, Kinds};
+use hub_base::body::{object, string_field};
+use hub_base::error::{ApiError, internal};
+use hub_base::log::Log;
+use hub_base::paths::PathRule;
+use hub_base::store::Migration;
+use hub_base::{Db, Part, PartEnv};
 use serde_json::{Value, json};
 
-use crate::body::{object, string_field};
-use crate::error::ApiError;
-use crate::server::AppState;
+pub use changes::{AgentChanges, ChangeError};
 
 pub const KINDS_PATH: &str = "/api/agent-kinds";
 pub const AGENTS_PATH: &str = "/api/agents";
@@ -34,7 +43,48 @@ pub const ACCOUNT_PATH: &str = "/api/agents/{id}/account";
 /// A stuck read (a hung network drive, say) must not keep the usage panel waiting.
 const ACCOUNT_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub(crate) fn routes() -> Router<Arc<AppState>> {
+/// See `migrations/README.md`.
+pub const MIGRATIONS: &[Migration] = &[Migration {
+    number: 5,
+    sql: include_str!("../migrations/0005_default_agent.sql"),
+}];
+
+/// The rules of this part's paths: none differs from the default.
+pub fn rules() -> Vec<PathRule> {
+    Vec::new()
+}
+
+pub type Hooks = ();
+
+/// What this part needs of others.
+pub struct Deps {
+    pub kinds: Kinds,
+    /// Where agents are looked at; `None` when the home folder is unknown.
+    pub agent_env: Option<AgentEnv>,
+    pub changes: Arc<dyn AgentChanges>,
+}
+
+/// Makes the part; it has no background work.
+pub async fn assemble(
+    env: &PartEnv,
+    deps: Deps,
+    _hooks: Hooks,
+) -> Result<Part<AgentsState>, String> {
+    let state = AgentsState {
+        db: env.db.clone(),
+        log: env.log.clone(),
+        kinds: deps.kinds,
+        agent_env: deps.agent_env,
+        changes: deps.changes,
+    };
+    Ok(Part {
+        router: routes().with_state(state.clone()),
+        state,
+        stop: Box::new(|| Box::pin(async {})),
+    })
+}
+
+fn routes() -> Router<AgentsState> {
     Router::new()
         .route(KINDS_PATH, get(kinds))
         .route(AGENTS_PATH, get(list).post(add))
@@ -44,13 +94,27 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(ACCOUNT_PATH, get(account))
 }
 
-impl AppState {
+#[derive(Clone)]
+pub struct AgentsState {
+    db: Db,
+    log: Log,
+    kinds: Kinds,
+    agent_env: Option<AgentEnv>,
+    changes: Arc<dyn AgentChanges>,
+}
+
+impl AgentsState {
+    /// Logs what went wrong and returns the 500 to send. `context` and `err` must not hold
+    /// secrets.
+    fn internal(&self, context: &str, err: impl std::fmt::Display) -> Response {
+        internal(&self.log, context, err).into_response()
+    }
+
     /// Where agents are looked at; a 500 when the home folder is unknown.
-    pub(crate) fn agent_env(&self) -> Result<AgentEnv, Response> {
-        self.config.agent_env().ok_or_else(|| {
-            self.internal("agents", hub_platform::NO_HOME_MESSAGE)
-                .into_response()
-        })
+    pub fn agent_env(&self) -> Result<AgentEnv, Response> {
+        self.agent_env
+            .clone()
+            .ok_or_else(|| self.internal("agents", hub_platform::NO_HOME_MESSAGE))
     }
 
     fn agent_error(&self, err: AgentError) -> Response {
@@ -58,19 +122,30 @@ impl AppState {
             ErrorClass::BadRequest => StatusCode::BAD_REQUEST,
             ErrorClass::Conflict => StatusCode::CONFLICT,
             ErrorClass::NotFound => StatusCode::NOT_FOUND,
-            ErrorClass::Internal => return self.internal("agents", err).into_response(),
+            ErrorClass::Internal => return self.internal("agents", err),
         };
         ApiError::new(status, err.code(), err.to_string()).into_response()
     }
 
+    fn change_error(&self, context: &str, err: ChangeError) -> Response {
+        match err {
+            ChangeError::Refused {
+                status,
+                code,
+                message,
+            } => ApiError::new(status, code, message).into_response(),
+            ChangeError::Internal(detail) => self.internal(context, detail),
+        }
+    }
+
     /// Runs `f` on the database.
-    pub(crate) async fn with_db<T, F>(&self, context: &str, f: F) -> Result<T, Response>
+    pub async fn with_db<T, F>(&self, context: &str, f: F) -> Result<T, Response>
     where
         T: Send + 'static,
         F: FnOnce(&mut rusqlite::Connection) -> Result<T, AgentError> + Send + 'static,
     {
         match self.db.call(move |c| Ok(f(c))).await {
-            Err(e) => Err(self.internal(context, e).into_response()),
+            Err(e) => Err(self.internal(context, e)),
             Ok(Err(e)) => Err(self.agent_error(e)),
             Ok(Ok(v)) => Ok(v),
         }
@@ -84,7 +159,7 @@ impl AppState {
     {
         tokio::task::spawn_blocking(f)
             .await
-            .map_err(|e| self.internal(context, e).into_response())
+            .map_err(|e| self.internal(context, e))
     }
 
     /// The records with their statuses checked now.
@@ -96,7 +171,8 @@ impl AppState {
         .await
     }
 
-    pub(crate) async fn show_one(&self, env: AgentEnv, record: Record) -> Result<Agent, Response> {
+    /// The record with its status checked now.
+    pub async fn show_one(&self, env: AgentEnv, record: Record) -> Result<Agent, Response> {
         let kinds = self.kinds.clone();
         self.off_db("check agents", move || {
             registry::show_one(record, &env, &kinds)
@@ -113,7 +189,7 @@ fn either(result: Result<Response, Response>) -> Response {
 }
 
 /// `GET /api/agent-kinds`.
-async fn kinds(State(state): State<Arc<AppState>>) -> Response {
+async fn kinds(State(state): State<AgentsState>) -> Response {
     let kinds: Vec<Value> = state
         .kinds
         .iter()
@@ -147,7 +223,7 @@ fn default_agent(
 }
 
 /// `GET /api/agents`: `{"agents": [...], "defaultAgentId": "..." | null}`.
-async fn list(State(state): State<Arc<AppState>>) -> Response {
+async fn list(State(state): State<AgentsState>) -> Response {
     either(
         async {
             let env = state.agent_env()?;
@@ -168,7 +244,7 @@ async fn list(State(state): State<Arc<AppState>>) -> Response {
 /// `PUT /api/agents/default` with `{"id": "..."}` (that agent becomes the default) or
 /// `{"id": null}` (no default). An unknown id is a 404 like the other agent routes.
 async fn set_default(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AgentsState>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let id = match object(body).and_then(|b| match b.get("id") {
@@ -209,14 +285,14 @@ async fn set_default(
 }
 
 /// `GET /api/agents/scan`: runs each CLI's `--version` (in parallel, 5 s each at most).
-async fn scan(State(state): State<Arc<AppState>>) -> Response {
+async fn scan(State(state): State<AgentsState>) -> Response {
     either(
         async {
             let env = state.agent_env()?;
             let kinds = state.kinds.clone();
             let found = state
                 .off_db("scan", move || {
-                    hub_agent::scan(&env, hub_platform::VERSION_TIMEOUT, &kinds)
+                    hub_agent_base::scan(&env, hub_platform::VERSION_TIMEOUT, &kinds)
                 })
                 .await?;
             Ok(Json(found).into_response())
@@ -226,7 +302,7 @@ async fn scan(State(state): State<Arc<AppState>>) -> Response {
 }
 
 /// `POST /api/agents` with `{"kind": "...", "dir": null | "...", "name": "..."}`.
-async fn add(State(state): State<Arc<AppState>>, body: Result<Bytes, BytesRejection>) -> Response {
+async fn add(State(state): State<AgentsState>, body: Result<Bytes, BytesRejection>) -> Response {
     let fields = object(body).and_then(|body| {
         let kind = string_field(&body, "kind")?.to_string();
         let name = string_field(&body, "name")?.to_string();
@@ -262,8 +338,7 @@ async fn add(State(state): State<Arc<AppState>>, body: Result<Bytes, BytesReject
             let record = state
                 .with_db("add agent", move |c| registry::insert(c, &prepared))
                 .await?;
-            state.plugins.fill();
-            state.plugins.sync_projects();
+            state.changes.changed();
             let agent = state.show_one(env, record).await?;
             Ok((StatusCode::CREATED, Json(agent)).into_response())
         }
@@ -273,7 +348,7 @@ async fn add(State(state): State<Arc<AppState>>, body: Result<Bytes, BytesReject
 
 /// `PATCH /api/agents/{id}` with `{"name": "..."}`.
 async fn rename(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AgentsState>,
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
@@ -296,20 +371,16 @@ async fn rename(
 
 /// `DELETE /api/agents/{id}`: the agent and its sessions in the list; the agent's folder and
 /// history are not touched. A sign-in of it that goes on ends.
-async fn remove(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
-    match state.sessions.remove_agent(&id).await {
-        Ok(()) => {
-            state.sign_ins.forget(&id);
-            state.plugins.sync_projects();
-            StatusCode::NO_CONTENT.into_response()
-        }
-        Err(e) => state.session_error("remove agent", e),
+async fn remove(State(state): State<AgentsState>, Path(id): Path<String>) -> Response {
+    match state.changes.removing(&id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => state.change_error("remove agent", e),
     }
 }
 
 /// `GET /api/agents/{id}/account`: the e-mail of the account the agent is signed in with, read
 /// on each request (never cached or logged); `null` when there is none or it cannot be read.
-async fn account(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+async fn account(State(state): State<AgentsState>, Path(id): Path<String>) -> Response {
     either(
         async {
             let env = state.agent_env()?;

@@ -22,10 +22,11 @@ use axum::extract::State;
 use axum::http::{Method, Uri};
 use axum::response::Response;
 use axum::routing::{get, post};
+use hub_agent::registry::{Agent, Record};
 use hub_agent::session::SessionDriver;
 #[cfg(feature = "test-hooks")]
 use hub_agent::session::script::ScriptDriver;
-use hub_agent::{AgentEnv, Kinds};
+use hub_agent::{AgentEnv, AgentError, Kinds};
 pub(crate) use hub_base::Db;
 use hub_base::bus::Bus;
 pub use hub_base::paths::BODY_LIMIT;
@@ -37,9 +38,9 @@ use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::adapters::MachineFiles;
+use crate::adapters::{AgentParts, MachineFiles};
 use crate::agent_mcp::{self, AgentMcp, AgentTool};
-use crate::agents;
+use crate::agents::{self, AgentsState};
 use crate::attachments;
 use crate::auth::{self, AuthState};
 use crate::clock::Clock;
@@ -628,6 +629,8 @@ pub struct AppState {
     pub(crate) self_update: SelfUpdate,
     /// The update batch the browser asked for (PRD-35).
     pub(crate) updates: Updates,
+    /// What the agent routes keep.
+    pub(crate) agents: AgentsState,
     /// What the file routes keep (PRD-37).
     pub(crate) files: FilesState,
     /// The sign-ins to the agents' accounts (PRD-45).
@@ -642,6 +645,23 @@ impl AppState {
     /// secrets.
     pub(crate) fn internal(&self, context: &str, err: impl std::fmt::Display) -> ApiError {
         crate::error::internal(&self.log, context, err)
+    }
+
+    /// [`AgentsState::agent_env`], as the two below, for the prompts and the sign-ins.
+    pub(crate) fn agent_env(&self) -> Result<AgentEnv, Response> {
+        self.agents.agent_env()
+    }
+
+    pub(crate) async fn with_db<T, F>(&self, context: &str, f: F) -> Result<T, Response>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T, AgentError> + Send + 'static,
+    {
+        self.agents.with_db(context, f).await
+    }
+
+    pub(crate) async fn show_one(&self, env: AgentEnv, record: Record) -> Result<Agent, Response> {
+        self.agents.show_one(env, record).await
     }
 
     pub fn config(&self) -> &ServerConfig {
@@ -667,7 +687,6 @@ pub(crate) fn router(state: Arc<AppState>, parts: Router) -> Router {
         .route(hub::STOP_PATH, post(hub::stop))
         .route(hub::UPDATE_PATH, post(hub::update).get(hub::update_state))
         .route(agent_mcp::MCP_PATH, post(agent_mcp::handle))
-        .merge(agents::routes())
         .merge(sign_ins::api::routes())
         .merge(plugins::api::routes())
         .merge(crate::prompts::routes())
@@ -1110,6 +1129,18 @@ pub async fn serve(
     let files = files::assemble(&env, files::Deps { remote }, config.hooks.files())
         .await
         .map_err(io::Error::other)?;
+    let agent_parts = Arc::new(AgentParts::default());
+    let agents = agents::assemble(
+        &env,
+        agents::Deps {
+            kinds: kinds.clone(),
+            agent_env: config.agent_env(),
+            changes: agent_parts.clone(),
+        },
+        (),
+    )
+    .await
+    .map_err(io::Error::other)?;
     let datalinks = DataLinks::new((*machines).clone(), config.hooks.version().to_string());
     let sign_ins = {
         // Weak, as for the machines: the bus must not outlive the server for this.
@@ -1225,15 +1256,17 @@ pub async fn serve(
             add_jobs: Jobs::default(),
             self_update,
             updates: Updates::new(plan.clone()),
+            agents: agents.state,
             files: files.state.clone(),
             sign_ins: sign_ins.clone(),
             plugins: plugins.clone(),
             project_plugins,
         }
     });
+    agent_parts.connect(&state);
     #[cfg(feature = "test-hooks")]
     let transfers = Arc::downgrade(&state);
-    let app = router(state.clone(), files.router);
+    let app = router(state.clone(), files.router.merge(agents.router));
     let (stop, stopped) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
         axum::serve(listener, app)

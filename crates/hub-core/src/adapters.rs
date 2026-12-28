@@ -1,16 +1,19 @@
 //! What the parts of the core need of each other, handed to them as they are made.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 
+use crate::agents::{AgentChanges, ChangeError};
 use crate::error::ApiError;
 use crate::files::RemoteFiles;
 use crate::files::view::PathStyle;
 use crate::machines::forward::forward_get;
 use crate::machines::{Machines, Route};
+use crate::server::AppState;
+use crate::sessions::SessionError;
 
 pub(crate) struct MachineFiles(pub Arc<Machines>);
 
@@ -30,5 +33,56 @@ impl RemoteFiles for MachineFiles {
 
     async fn get(&self, machine: &str, rest: &str, extra: HeaderMap) -> Response {
         forward_get(&self.0, &machine.to_string(), rest, extra).await
+    }
+}
+
+/// What an agent added or removed means to the sessions, the sign-ins and the plugins. The agents
+/// are made before them, so it gets the state once that is made.
+#[derive(Default)]
+pub(crate) struct AgentParts(OnceLock<Weak<AppState>>);
+
+impl AgentParts {
+    pub(crate) fn connect(&self, state: &Arc<AppState>) {
+        let _ = self.0.set(Arc::downgrade(state));
+    }
+
+    /// `None` when the core is stopping.
+    fn state(&self) -> Option<Arc<AppState>> {
+        self.0.get()?.upgrade()
+    }
+}
+
+#[async_trait]
+impl AgentChanges for AgentParts {
+    async fn removing(&self, id: &str) -> Result<(), ChangeError> {
+        let state = self
+            .state()
+            .ok_or_else(|| change_error(SessionError::ShuttingDown))?;
+        state
+            .sessions
+            .remove_agent(id)
+            .await
+            .map_err(change_error)?;
+        state.sign_ins.forget(id);
+        state.plugins.sync_projects();
+        Ok(())
+    }
+
+    fn changed(&self) {
+        if let Some(state) = self.state() {
+            state.plugins.fill();
+            state.plugins.sync_projects();
+        }
+    }
+}
+
+fn change_error(err: SessionError) -> ChangeError {
+    match err {
+        SessionError::Internal(detail) => ChangeError::Internal(detail),
+        other => ChangeError::Refused {
+            status: other.status(),
+            code: other.code(),
+            message: other.to_string(),
+        },
     }
 }
