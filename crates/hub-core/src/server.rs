@@ -933,8 +933,8 @@ pub async fn serve(
         let ssh = config
             .hooks
             .ssh(config.data_dir.clone(), config.askpass_exe.clone());
-        // Weak: the bus is the session list's, which must not outlive the server for this.
-        let bus = Arc::downgrade(&sessions);
+        // Weak: the bus must not outlive the server for this.
+        let bus = Arc::downgrade(&bus);
         let http = machines::http_client();
         Arc::new(Machines::new(
             rows,
@@ -948,8 +948,8 @@ pub async fn serve(
                 db: db.clone(),
                 log: log.clone(),
                 publish: Arc::new(move |kind: &str, data: serde_json::Value| {
-                    if let Some(sessions) = bus.upgrade() {
-                        sessions.publish(kind, None, data);
+                    if let Some(bus) = bus.upgrade() {
+                        bus.publish(kind, None, data);
                     }
                 }),
                 start_wait: config.hooks.remote_start_wait(),
@@ -975,7 +975,7 @@ pub async fn serve(
     // Before the machines connect: it follows their states from the bus.
     let relay = Relay::start(
         (*machines).clone(),
-        &sessions,
+        Arc::downgrade(&bus),
         remote_tx,
         messages.clone(),
         browsers_tx.subscribe(),

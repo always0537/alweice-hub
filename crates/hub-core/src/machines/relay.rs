@@ -33,6 +33,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use axum::http::{HeaderValue, StatusCode, header};
+use hub_base::bus::Bus;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -51,7 +52,7 @@ use crate::launches::Launches;
 use crate::messages::Messages;
 use crate::messages::requests::REQUEST;
 use crate::push::notifier::RemoteNotice;
-use crate::sessions::{NoticeKind, Sessions};
+use crate::sessions::NoticeKind;
 
 #[cfg(test)]
 mod tests;
@@ -286,13 +287,13 @@ pub struct Relay {
 }
 
 impl Relay {
-    /// Starts following `sessions`' bus for the machines' states; the notices of this
-    /// Hub's sessions go to `notices`, what the remotes ask for to `messages`, and each remote is told whether `browsers` (this core's)
-    /// is above 0.
+    /// Starts following `bus` for the machines' states; the notices of this Hub's sessions go to
+    /// `notices`, what the remotes ask for to `messages`, and each remote is told whether
+    /// `browsers` (this core's) is above 0.
     /// `capacity`: how far a subscriber may fall behind, as on the bus.
     pub(crate) fn start(
         machines: Machines,
-        sessions: &Arc<Sessions>,
+        bus: Weak<Bus>,
         notices: UnboundedSender<RemoteNotice>,
         messages: Arc<Messages>,
         browsers: watch::Receiver<usize>,
@@ -310,7 +311,6 @@ impl Relay {
             }),
         };
         let following = relay.clone();
-        let bus = Arc::downgrade(sessions);
         *locked(&relay.inner.supervisor) = Some(tokio::spawn(following.follow(bus)));
         relay
     }
@@ -336,15 +336,15 @@ impl Relay {
     }
 
     /// Reads the bus from its start and keeps the relays in step with the machines.
-    async fn follow(self, bus: Weak<Sessions>) {
+    async fn follow(self, bus: Weak<Bus>) {
         let mut since = 0;
         let mut run: Option<String> = None;
         loop {
-            let Some(sessions) = bus.upgrade() else {
+            let Some(live) = bus.upgrade() else {
                 return;
             };
-            let mut subscription = sessions.subscribe(since, run.as_deref());
-            drop(sessions);
+            let mut subscription = live.subscribe(since, run.as_deref());
+            drop(live);
             // `None`: this fell behind; reading again from `since` gives the rest, or `resync`.
             while let Some(event) = subscription.next().await {
                 since = since.max(event.seq);

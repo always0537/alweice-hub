@@ -55,6 +55,7 @@ use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Extension, Router};
+use hub_base::bus::Subscription;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::watch;
@@ -66,7 +67,6 @@ use crate::error::ApiError;
 use crate::machines::relay::{Cursor, RemoteSubscription};
 use crate::relays::RelayGuard;
 use crate::server::AppState;
-use crate::sessions::Subscription;
 
 #[cfg(test)]
 mod tests;
@@ -247,7 +247,7 @@ async fn events(
         Some(r) => r.runs.clone(),
         None => state.relay.runs(),
     };
-    let mut local = state.sessions.subscribe(since, run.as_deref());
+    let mut local = state.env.bus.subscribe(since, run.as_deref());
     let relay = relay.then(|| {
         // Listed before what is still open is read: a request made in between comes twice rather
         // than never.
