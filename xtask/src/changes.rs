@@ -4,7 +4,7 @@
 //! `read` finds what changed: it reads the environment and runs git and cargo. The rules only
 //! take arguments.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -28,14 +28,28 @@ pub struct Selection {
     pub all: bool,
     /// The line to print.
     pub reasons: String,
+    /// The packages `rust` names are in; empty when everything runs.
+    pub workspace: Workspace,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Rust {
     All,
     None,
-    /// Package names, sorted; never empty.
-    Crates(Vec<String>),
+    /// By package name; never empty.
+    Crates(BTreeMap<String, Pick>),
+}
+
+/// Which tests of a package.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pick {
+    All,
+    /// Only these integration tests (`tests/<name>.rs`), sorted; never empty.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no rule selects single binaries yet")
+    )]
+    Binaries(Vec<String>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -55,18 +69,25 @@ impl Selection {
             real_os: true,
             all: true,
             reasons: format!("testing everything: {why}"),
+            workspace: Workspace::default(),
         }
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
 struct Package {
     name: String,
     /// Relative to the repo root, with `/`.
     folder: String,
     /// The workspace packages it depends on, dev- and build-dependencies too.
     uses: BTreeSet<String>,
+    /// The names of its integration tests, sorted.
+    tests: Vec<String>,
+    has_lib: bool,
+    features: BTreeSet<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Workspace {
     packages: Vec<Package>,
 }
@@ -98,11 +119,19 @@ impl Workspace {
                     .filter(|name| names.contains(name))
                     .map(String::from)
                     .collect();
+                let mut tests = target_names(package, "test");
+                tests.sort_unstable();
                 Ok(Package {
                     name: string(package, "name", at)?.to_string(),
                     folder: package_folder(manifest, root)
                         .ok_or_else(|| format!("{at}manifest_path is not in {root}: {manifest}"))?,
                     uses,
+                    tests,
+                    has_lib: !target_names(package, "lib").is_empty(),
+                    features: package["features"]
+                        .as_object()
+                        .map(|features| features.keys().cloned().collect())
+                        .unwrap_or_default(),
                 })
             })
             .collect::<Result<_, String>>()?;
@@ -123,6 +152,24 @@ impl Workspace {
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.packages.iter().map(|p| p.name.as_str())
+    }
+
+    fn package(&self, name: &str) -> Option<&Package> {
+        self.packages.iter().find(|p| p.name == name)
+    }
+
+    /// The names of the integration tests of the package `name`, sorted.
+    pub fn tests_of(&self, name: &str) -> &[String] {
+        self.package(name).map_or(&[], |p| &p.tests)
+    }
+
+    pub fn has_lib(&self, name: &str) -> bool {
+        self.package(name).is_some_and(|p| p.has_lib)
+    }
+
+    pub fn has_feature(&self, name: &str, feature: &str) -> bool {
+        self.package(name)
+            .is_some_and(|p| p.features.contains(feature))
     }
 
     /// The package whose folder is `crates/<folder>` for a path under it.
@@ -149,6 +196,22 @@ impl Workspace {
             found.extend(more);
         }
     }
+}
+
+/// The targets of a package of `cargo metadata` that are of `kind`.
+fn target_names(package: &Value, kind: &str) -> Vec<String> {
+    package["targets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|target| {
+            target["kind"]
+                .as_array()
+                .is_some_and(|kinds| kinds.iter().any(|k| k == kind))
+        })
+        .filter_map(|target| target["name"].as_str())
+        .map(String::from)
+        .collect()
 }
 
 fn array<'a>(value: &'a Value, field: &str, at: &str) -> Result<&'a Vec<Value>, String> {
@@ -250,7 +313,10 @@ const READ_ELSEWHERE: &[(&str, Reader)] = &[
 /// Their tests run the built `alweice-hub` in a container (`hub_exe` in
 /// `crates/hub-ssh/src/testing.rs`). hub-cli depends on them, not they on it, so cargo does not
 /// show that a change to the executable affects them.
-const RUN_THE_EXECUTABLE: &[&str] = &["hub-core", "hub-ssh"];
+pub(crate) const RUN_THE_EXECUTABLE: &[&str] = &["hub-core", "hub-ssh"];
+
+/// Nearly every crate uses these, so a change to one selects everything.
+const BASE_CRATES: &[&str] = &["hub-base", "hub-mask", "workspace-hack"];
 
 /// The tests that `changed` (paths relative to the repo root, with `/`) affects. `base_label` is
 /// what they were compared with; `exists` tells whether a path is still in the working folder.
@@ -269,6 +335,7 @@ pub fn select(
             real_os: false,
             all: false,
             reasons: format!("no changes since {base_label}"),
+            workspace: workspace.clone(),
         };
     }
 
@@ -299,6 +366,9 @@ pub fn select(
                     all_vitest = true;
                 }
                 e2e = true;
+            }
+            Class::Crate(package) if BASE_CRATES.contains(&package.name.as_str()) => {
+                for_everything.push(format!("{path} (base crate)"));
             }
             Class::Crate(package) => {
                 scopes.insert(&package.folder);
@@ -347,40 +417,52 @@ pub fn select(
     } else {
         Vitest::Files(files.into_iter().collect())
     };
+    let crates: BTreeMap<String, Pick> = crates.into_iter().map(|name| (name, Pick::All)).collect();
     let reasons = reasons(&scopes, &changed_crates, &crates, &vitest, e2e, real_os);
     Selection {
         rust: if crates.is_empty() {
             Rust::None
         } else {
-            Rust::Crates(crates.into_iter().collect())
+            Rust::Crates(crates)
         },
         vitest,
         e2e,
         real_os,
         all: false,
         reasons,
+        workspace: workspace.clone(),
     }
 }
 
 fn reasons(
     scopes: &BTreeSet<&str>,
     changed_crates: &BTreeSet<String>,
-    crates: &BTreeSet<String>,
+    crates: &BTreeMap<String, Pick>,
     vitest: &Vitest,
     e2e: bool,
     real_os: bool,
 ) -> String {
-    let join = |names: &mut dyn Iterator<Item = &str>| names.collect::<Vec<_>>().join(", ");
-    let scopes = join(&mut scopes.iter().copied());
+    let scopes = Vec::from_iter(scopes.iter().copied()).join(", ");
+    let picked = |is_changed: bool| {
+        crates
+            .iter()
+            .filter(|(name, _)| changed_crates.contains(*name) == is_changed)
+            .map(|(name, pick)| match pick {
+                Pick::All => name.clone(),
+                Pick::Binaries(binaries) => format!("{name} ({})", binaries.join(", ")),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let mut testing = Vec::new();
     let mut skipping = Vec::new();
     if crates.is_empty() {
         skipping.push("rust tests");
     }
     if !changed_crates.is_empty() {
-        testing.push(join(&mut changed_crates.iter().map(String::as_str)));
+        testing.push(picked(true));
     }
-    let others = join(&mut crates.difference(changed_crates).map(String::as_str));
+    let others = picked(false);
     if !others.is_empty() {
         testing.push(format!("{others} (depend on it)"));
     }

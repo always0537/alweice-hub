@@ -117,7 +117,7 @@ fn only(crates: &[&str], real_os: bool) -> Selection {
     let rust = if crates.is_empty() {
         Rust::None
     } else {
-        Rust::Crates(crates.iter().map(|c| c.to_string()).collect())
+        Rust::Crates(crates.iter().map(|c| (c.to_string(), Pick::All)).collect())
     };
     Selection {
         rust,
@@ -159,6 +159,145 @@ fn rust_tests_follow_the_selection() {
         tests.selected_run_args(2, &env, Some(filterset)),
         [whole_run, vec!["-E".to_string(), filterset.to_string()]].concat()
     );
+}
+
+/// Fields of `cargo metadata` for a small workspace.
+fn workspace() -> Workspace {
+    let package = |name: &str, kind: &str, tests: &[&str], features: &[&str]| {
+        let mut targets = vec![serde_json::json!({"name": name, "kind": [kind]})];
+        targets.extend(
+            tests
+                .iter()
+                .map(|test| serde_json::json!({"name": test, "kind": ["test"]})),
+        );
+        let features: serde_json::Map<_, _> = features
+            .iter()
+            .map(|feature| (feature.to_string(), serde_json::json!([])))
+            .collect();
+        serde_json::json!({
+            "id": name,
+            "name": name,
+            "manifest_path": format!("/repo/crates/{name}/Cargo.toml"),
+            "dependencies": [],
+            "targets": targets,
+            "features": features,
+        })
+    };
+    let packages = [
+        package("xtask", "bin", &[], &[]),
+        package("hub-mask", "lib", &[], &[]),
+        package(
+            "hub-platform",
+            "lib",
+            &["user_path", "real_os"],
+            &["process", "fake"],
+        ),
+        package("hub-agent-base", "lib", &[], &["fake", "testing"]),
+        package("hub-core", "lib", &["http", "basic"], &["test-hooks"]),
+        package("hub-cli", "bin", &["real_os", "cli"], &["test-hooks"]),
+    ];
+    let members: Vec<_> = packages.iter().map(|p| p["id"].clone()).collect();
+    let metadata = serde_json::json!({"workspace_members": members, "packages": packages});
+    Workspace::parse(&metadata.to_string(), "/repo").unwrap()
+}
+
+fn picks(crates: &[(&str, Pick)]) -> BTreeMap<String, Pick> {
+    crates
+        .iter()
+        .map(|(name, pick)| (name.to_string(), pick.clone()))
+        .collect()
+}
+
+fn binaries(names: &[&str]) -> Pick {
+    Pick::Binaries(names.iter().map(|n| n.to_string()).collect())
+}
+
+fn ci_env() -> nextest::Env {
+    nextest::Env {
+        threads: None,
+        processors: 4,
+        ci: true,
+    }
+}
+
+#[test]
+fn selected_build_args() {
+    let build = |crates: &[(&str, Pick)]| {
+        super::selected_build_args(&picks(crates), &workspace()).join(" ")
+    };
+    assert_eq!(
+        build(&[
+            ("xtask", Pick::All),
+            ("hub-platform", Pick::All),
+            ("hub-agent-base", Pick::All),
+            ("hub-core", binaries(&["http"])),
+            ("hub-cli", Pick::All),
+        ]),
+        "test --no-run -p hub-agent-base -p hub-cli -p hub-core -p hub-platform -p xtask \
+         --lib --bins --test cli --test real_os --test http --test user_path --features \
+         hub-agent-base/fake,hub-agent-base/testing,hub-cli/test-hooks,hub-core/test-hooks,\
+         hub-platform/fake"
+    );
+    assert_eq!(
+        build(&[("hub-mask", Pick::All), ("xtask", Pick::All)]),
+        "test --no-run -p hub-mask -p xtask --lib --bins"
+    );
+    // `cargo test -p xtask --lib` fails: it has no library.
+    assert_eq!(
+        build(&[("xtask", Pick::All)]),
+        "test --no-run -p xtask --bins"
+    );
+}
+
+#[test]
+fn selected_run_args_match_the_build() {
+    let crates = picks(&[("hub-core", Pick::All), ("hub-cli", Pick::All)]);
+    let build = super::selected_build_args(&crates, &workspace());
+    let run = RustTests::workspace().only_run_args(&crates, &workspace(), 2, &ci_env());
+    let rest = [
+        "--test-threads",
+        "2",
+        "--profile",
+        "ci",
+        "-E",
+        "package(hub-cli) | package(hub-core)",
+    ]
+    .map(String::from);
+    assert_eq!(run[..2], ["nextest", "run"]);
+    assert_eq!(run[2..], [&build[2..], &rest].concat());
+}
+
+#[test]
+fn binaries_filter_by_binary_id() {
+    assert_eq!(
+        filterset(&picks(&[
+            ("hub-core", binaries(&["basic", "http"])),
+            ("hub-cli", binaries(&["cli"])),
+            ("hub-mask", Pick::All),
+        ])),
+        "binary_id(hub-cli::cli) | binary_id(hub-core::basic) | binary_id(hub-core::http) | \
+         package(hub-mask)"
+    );
+}
+
+#[test]
+fn the_executable_is_built_with_one_cli_test() {
+    let crates = picks(&[("hub-core", binaries(&["http"]))]);
+    assert_eq!(
+        super::selected_build_args(&crates, &workspace()).join(" "),
+        "test --no-run -p hub-cli -p hub-core --lib --bins --test cli --test http --features \
+         hub-cli/test-hooks,hub-core/test-hooks"
+    );
+    let run = RustTests::workspace().only_run_args(&crates, &workspace(), 2, &ci_env());
+    assert_eq!(run[run.len() - 2..], ["-E", "binary_id(hub-core::http)"]);
+}
+
+#[test]
+fn only_the_workspace_step_builds_the_selection_alone() {
+    let selection = only(&["hub-client"], true);
+    assert!(RustTests::workspace().only(&selection).is_some());
+    assert!(RustTests::workspace().only(&all()).is_none());
+    assert!(RustTests::release().only(&selection).is_none());
 }
 
 #[test]

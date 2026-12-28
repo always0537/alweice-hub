@@ -1,12 +1,13 @@
 //! `cargo xtask ci`: every check CI runs, in order; stops at the first failure. The tests are only
 //! the ones the changes affect (`changes.rs`).
 
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use crate::changes::{self, Rust, Selection, Vitest};
+use crate::changes::{self, Pick, Rust, Selection, Vitest, Workspace};
 use crate::junit::{self, Counts, TestCase};
 use crate::{e2e_report, hakari, kinds, nextest, platform, repo_root, rust_report};
 
@@ -111,9 +112,84 @@ enum Plan {
 }
 
 /// The nextest filterset for the tests of `crates`.
-fn packages(crates: &[String]) -> String {
-    let packages: Vec<_> = crates.iter().map(|c| format!("package({c})")).collect();
-    packages.join(" | ")
+fn filterset(crates: &BTreeMap<String, Pick>) -> String {
+    let tests: Vec<_> = crates
+        .iter()
+        .flat_map(|(name, pick)| match pick {
+            Pick::All => vec![format!("package({name})")],
+            Pick::Binaries(binaries) => binaries
+                .iter()
+                .map(|binary| format!("binary_id({name}::{binary})"))
+                .collect(),
+        })
+        .collect();
+    tests.join(" | ")
+}
+
+/// Which packages, targets and features to build for the tests of `crates`, for both
+/// `cargo test --no-run` and `cargo nextest run`. It is all one cargo call: a second one could
+/// unify the features of the workspace's own crates differently and build them again.
+fn selected_args(crates: &BTreeMap<String, Pick>, workspace: &Workspace) -> Vec<String> {
+    let mut tests: BTreeMap<&str, &[String]> = crates
+        .iter()
+        .map(|(name, pick)| {
+            let tests = match pick {
+                Pick::All => workspace.tests_of(name),
+                Pick::Binaries(binaries) => binaries,
+            };
+            (name.as_str(), tests)
+        })
+        .collect();
+    // Cargo builds a package's executable only for its integration tests, so hub-cli needs one,
+    // also when none of its tests run.
+    let cli = ["cli".to_string()];
+    if tests.contains_key("hub-cli")
+        || changes::RUN_THE_EXECUTABLE
+            .iter()
+            .any(|name| tests.contains_key(name))
+    {
+        let of_cli = tests.entry("hub-cli").or_default();
+        if of_cli.is_empty() {
+            *of_cli = &cli;
+        }
+    }
+
+    let mut args = Vec::new();
+    for name in tests.keys() {
+        args.extend(["-p".to_string(), name.to_string()]);
+    }
+    // An error when no package has a library (xtask alone).
+    if tests.keys().any(|name| workspace.has_lib(name)) {
+        args.push("--lib".to_string());
+    }
+    args.push("--bins".to_string());
+    let mut named = Vec::new();
+    for test in tests.values().copied().flatten() {
+        // `--test` takes the tests of this name of every package.
+        if !named.contains(&test) {
+            named.push(test);
+            args.extend(["--test".to_string(), test.clone()]);
+        }
+    }
+    let features: Vec<_> = tests
+        .keys()
+        .flat_map(|name| {
+            hakari::TEST_ONLY
+                .iter()
+                .filter(|feature| workspace.has_feature(name, feature))
+                .map(move |feature| format!("{name}/{feature}"))
+        })
+        .collect();
+    if !features.is_empty() {
+        args.extend(["--features".to_string(), features.join(",")]);
+    }
+    args
+}
+
+fn selected_build_args(crates: &BTreeMap<String, Pick>, workspace: &Workspace) -> Vec<String> {
+    let mut args = vec!["test".to_string(), "--no-run".to_string()];
+    args.extend(selected_args(crates, workspace));
+    args
 }
 
 /// Where the report of a step that runs Rust tests goes.
@@ -184,30 +260,36 @@ impl RustTests {
             Rust::All => everything,
             // Already one test file of one package.
             Rust::Crates(crates) if self.args == RELEASE_TEST => {
-                if crates.iter().any(|c| c == "hub-client") {
+                if crates.contains_key("hub-client") {
                     everything
                 } else {
                     Plan::Skip
                 }
             }
             Rust::Crates(crates) => Plan::Run {
-                filterset: Some(packages(crates)),
+                filterset: Some(filterset(crates)),
             },
         }
     }
 
-    /// The same whatever is selected: building only some packages would unify features
-    /// differently and miss the cache `cargo xtask warm` fills.
+    /// Everything of the step, as `cargo xtask warm` builds it.
     fn build_args(&self) -> Vec<&'static str> {
         [&["test", "--no-run"][..], &self.args].concat()
     }
 
     fn run_args(&self, threads: usize, env: &nextest::Env) -> Vec<String> {
-        let mut args: Vec<String> = ["nextest", "run"]
-            .iter()
-            .chain(&self.args)
-            .map(|arg| arg.to_string())
-            .collect();
+        self.run_args_for(&self.args, threads, env)
+    }
+
+    /// `built` is which packages, targets and features.
+    fn run_args_for(
+        &self,
+        built: &[impl ToString],
+        threads: usize,
+        env: &nextest::Env,
+    ) -> Vec<String> {
+        let mut args = vec!["nextest".to_string(), "run".to_string()];
+        args.extend(built.iter().map(ToString::to_string));
         args.extend(["--test-threads".to_string(), threads.to_string()]);
         if env.ci {
             args.extend(["--profile", env.profile()].map(String::from));
@@ -228,6 +310,27 @@ impl RustTests {
         if let Some(filterset) = filterset {
             args.extend(["-E", filterset].map(String::from));
         }
+        args
+    }
+
+    /// The crates to build alone; `None` when the step builds all it has.
+    fn only<'a>(&self, selection: &'a Selection) -> Option<&'a BTreeMap<String, Pick>> {
+        match &selection.rust {
+            Rust::Crates(crates) if !self.real_os && self.args != RELEASE_TEST => Some(crates),
+            _ => None,
+        }
+    }
+
+    /// The arguments for `cargo nextest run` after a build with `selected_build_args`.
+    fn only_run_args(
+        &self,
+        crates: &BTreeMap<String, Pick>,
+        workspace: &Workspace,
+        threads: usize,
+        env: &nextest::Env,
+    ) -> Vec<String> {
+        let mut args = self.run_args_for(&selected_args(crates, workspace), threads, env);
+        args.extend(["-E".to_string(), filterset(crates)]);
         args
     }
 
@@ -281,7 +384,7 @@ impl RustTests {
                 true
             }
             Plan::Run { filterset } => self
-                .try_run(root, env, report_to, filterset.as_deref(), selection.all)
+                .try_run(root, env, report_to, filterset.as_deref(), selection)
                 .unwrap_or_else(|message| {
                     eprintln!("{message}");
                     false
@@ -296,7 +399,7 @@ impl RustTests {
         env: &nextest::Env,
         report_to: &ReportTo,
         filterset: Option<&str>,
-        all: bool,
+        selection: &Selection,
     ) -> Result<bool, String> {
         nextest::check_version(nextest::installed_version_output().as_deref())?;
         let threads = nextest::threads(env)?;
@@ -304,7 +407,22 @@ impl RustTests {
             "{}",
             nextest::threads_line(self.name, &threads, env.processors)
         );
-        if !status_ok(cargo_command().args(self.build_args()).current_dir(root)) {
+        let (built, run_args) = match self.only(selection) {
+            Some(crates) => {
+                let workspace = &selection.workspace;
+                let build_args = selected_build_args(crates, workspace);
+                println!("{}: cargo {}", self.name, build_args.join(" "));
+                (
+                    status_ok(cargo_command().args(build_args).current_dir(root)),
+                    self.only_run_args(crates, workspace, threads.count, env),
+                )
+            }
+            None => (
+                status_ok(cargo_command().args(self.build_args()).current_dir(root)),
+                self.selected_run_args(threads.count, env, filterset),
+            ),
+        };
+        if !built {
             return Ok(false);
         }
         // Every run with this profile writes the same file: a run that writes none must not
@@ -321,11 +439,7 @@ impl RustTests {
             _ => {}
         }
         let (ok, ms) = timed(Instant::now, || {
-            status_ok(
-                cargo_command()
-                    .args(self.selected_run_args(threads.count, env, filterset))
-                    .current_dir(root),
-            )
+            status_ok(cargo_command().args(run_args).current_dir(root))
         });
         let cases = self.read_report(&report)?;
         let counts = junit::counts(&cases);
@@ -335,7 +449,7 @@ impl RustTests {
             cases: &cases,
             ms,
             complete: ok,
-            all,
+            all: selection.all,
         };
         rust_report::show(&run, &report_to.env, report_to.summary.as_deref());
         self.ran_any(counts)?;
