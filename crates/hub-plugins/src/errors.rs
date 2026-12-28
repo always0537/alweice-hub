@@ -133,7 +133,6 @@ pub(crate) fn agent_unavailable(hint: String) -> ApiError {
     ApiError::new(StatusCode::CONFLICT, "UNAVAILABLE", hint)
 }
 
-/// The core is stopping.
 pub(crate) fn shutting_down() -> ApiError {
     ApiError::new(
         StatusCode::SERVICE_UNAVAILABLE,

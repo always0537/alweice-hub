@@ -76,12 +76,9 @@ impl Hooks {
     /// `.cmd` or `.bat`.
     pub fn git(&self) -> Option<PathBuf> {
         #[cfg(feature = "test-hooks")]
-        if let Some(git) = &self.git {
-            return (!git.as_os_str().is_empty()).then(|| git.clone());
-        }
-        hub_folders::probe::usable_git(hub_platform::find_executable(
-            "git",
-            std::env::var_os("PATH").as_deref(),
-        ))
+        let given = self.git.as_deref();
+        #[cfg(not(feature = "test-hooks"))]
+        let given = None;
+        hub_folders::probe::git_to_run(given)
     }
 }
