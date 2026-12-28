@@ -1,5 +1,6 @@
 //! What the integration tests of every part use: a raw HTTP/1.1 client, so tests control every
 //! header (or leave Host out), a client of the event socket, signing in and waiting.
+//! [`PartCore`] serves one part for them.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -12,6 +13,10 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
 use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
+
+mod part_core;
+
+pub use part_core::PartCore;
 
 /// What a test core's clock says at first.
 pub const START: i64 = 1_800_000_000;
