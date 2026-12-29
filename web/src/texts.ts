@@ -1226,4 +1226,10 @@ export const texts = {
   promptJustChanged: 'its file just changed. Check it and copy again.',
   promptChangedAfterCopy: 'its file changed after the copy.',
   promptChangedOutside: 'This file was changed somewhere else while you were editing.',
+
+  // Variables of Settings (PRD-68).
+  noEqualsSign: 'there is no "="',
+  noVariableName: 'there is no name',
+  badVariableCharacter: "it has a character that can't be used",
+  variableTooLong: 'it is longer than 32,000 characters',
 } as const
