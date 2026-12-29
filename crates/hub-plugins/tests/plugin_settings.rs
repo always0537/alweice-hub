@@ -685,7 +685,8 @@ fn the_whole_answer() {
         json!({ "marketplace": hub.market, "name": name, "description": null, "version": null,
                 "skills": 1, "mcpServers": 0, "claudeOnlyText": false, "install": "yes",
                 "extras": [], "installed": installed, "update": null, "updateError": null,
-                "autoUpdate": installed.then_some(true), "agents": agents, "removing": null })
+                "autoUpdate": installed.then_some(true), "autoError": null, "agents": agents,
+                "removing": null })
     };
     assert_eq!(
         hub.get(HUB),

@@ -1,6 +1,7 @@
 use hub_base::clock::ManualClock;
 
 use super::*;
+use crate::alone::{Alone, update};
 use crate::store;
 
 #[tokio::test]
@@ -23,11 +24,7 @@ async fn no_update_or_move_while_its_marketplace_is_removed() {
         publish: Arc::new(|_, _| {}),
     });
     let plugins = plugins.await.unwrap();
-    let update = || Task::Update {
-        marketplace: "01M".into(),
-        plugin: "jira".into(),
-        is_far: false,
-    };
+    let update = || update("jira", false);
     let to_move = |agents: &[&str]| Task::Move {
         marketplace: "01M".into(),
         plugin: "jira".into(),
@@ -58,4 +55,30 @@ async fn no_update_or_move_while_its_marketplace_is_removed() {
     assert!(Task::Fill(Vec::new()).settles(&row(None)));
     assert!(!Task::Fill(Vec::new()).settles(&row(Some("no"))));
     plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn turned_off_while_it_waits() {
+    let alone = Alone::start(&["claude"]).await;
+    let both = |text| [("jira", text), ("wiki", text)];
+    alone.offer("c1", &both("1")).await;
+    alone.install("jira").await;
+    alone.install("wiki").await;
+    alone.offer("c2", &both("2")).await;
+    let busy = alone.busy("jira").await;
+    for name in ["jira", "wiki"] {
+        alone.plugins.enqueue(update(name, true)).unwrap();
+    }
+    let off = alone.plugins.set_plugin_auto("jira".into(), false);
+    off.await.unwrap();
+    busy.add_permits(1);
+    alone.settled().await;
+    assert_eq!([alone.in_store("jira"), alone.in_store("wiki")], ["1", "2"]);
+    assert!(alone.plugins.progress().jobs.is_empty());
+
+    // The user's own is done all the same.
+    alone.plugins.enqueue(update("jira", false)).unwrap();
+    alone.settled().await;
+    assert_eq!(alone.in_store("jira"), "2");
+    alone.plugins.shutdown().await;
 }

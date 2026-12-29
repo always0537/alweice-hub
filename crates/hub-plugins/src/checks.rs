@@ -126,6 +126,10 @@ impl State {
         ids.into_iter().map(view).collect()
     }
 
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
     fn has(&self, marketplace: &str) -> bool {
         let mut items = self.round.iter();
         items.any(|item| item.marketplace == marketplace)
@@ -303,7 +307,7 @@ pub(super) fn start_due(inner: &Arc<Inner>) -> Result<(), String> {
 
 /// Whether the hour since the last check is over; `failed_at` is set when that failed. Also when it
 /// was in the future: the clock was changed.
-fn is_due(refreshed_at: i64, failed_at: Option<i64>, now: i64) -> bool {
+pub(super) fn is_due(refreshed_at: i64, failed_at: Option<i64>, now: i64) -> bool {
     let last = failed_at.unwrap_or(refreshed_at);
     last > now || now - last >= EVERY
 }

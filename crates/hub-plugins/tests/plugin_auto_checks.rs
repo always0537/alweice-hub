@@ -88,6 +88,12 @@ impl Hub {
         assert_eq!(self.run("POST", INSTALLED, Some(body)), None, "{plugin}");
     }
 
+    /// Installs the plugin and has it not update itself: what is found for it stays to be seen.
+    fn install_only(&self, marketplace: &str, plugin: &str) {
+        self.install(marketplace, plugin);
+        self.switch(&of_plugin(plugin), false);
+    }
+
     fn uninstall(&self, plugin: &str) -> Option<Value> {
         self.run("DELETE", &format!("{INSTALLED}/{plugin}"), None)
     }
@@ -371,7 +377,7 @@ fn nothing_is_downloaded_when_nothing_changed() {
     let far = hub.far("far");
     let repo = hub.far_market(&[("far", &far, json!({}))]);
     let id = hub.add(&repo);
-    hub.install(&id, "far");
+    hub.install_only(&id, "far");
     far.commit(&[VERSION_2]);
     hub.refresh(&id);
     assert_eq!(hub.update("far")["version"], "2.0.0");
@@ -400,7 +406,7 @@ fn an_hour_later_the_newer_one_is_there() {
     let mut hub = Hub::new();
     let repo = hub.market("qa", &["jira"]);
     let id = hub.add(&repo);
-    hub.install(&id, "jira");
+    hub.install_only(&id, "jira");
     let commit = repo.commit(&[(&format!("jira/{}", VERSION_2.0), VERSION_2.1)]);
     hub.c.clock.advance(HOUR);
     wait_until("the check", || hub.refreshed() == [HOUR]);
@@ -505,8 +511,8 @@ fn plugins_kept_elsewhere_are_looked_at_every_time() {
         ("fixed", &fixed, json!({ "sha": sha })),
     ]);
     let id = hub.add(&repo);
-    hub.install(&id, "near");
-    hub.install(&id, "fixed");
+    hub.install_only(&id, "near");
+    hub.install_only(&id, "fixed");
     let of = |hub: &Hub, name: &str| (hub.git.asks(name), hub.git.downloads(name));
 
     // Nothing new.

@@ -2,6 +2,7 @@
 //! folders are read, so it is there at once, whatever the agents do.
 
 use serde::Serialize;
+use serde_json::Value;
 
 use super::agents::{Asked, agents};
 use super::auto;
@@ -42,6 +43,9 @@ struct PluginView {
     /// Whether it updates itself; `None` when it is not installed.
     #[serde(rename = "autoUpdate")]
     auto_update: Option<bool>,
+    /// Why it could not be replaced the last time that was tried unasked.
+    #[serde(rename = "autoError")]
+    auto_error: Option<Value>,
     agents: Vec<StateView>,
     /// Set when it is being removed.
     removing: Option<RemovingView>,
@@ -92,6 +96,8 @@ struct Known {
     removals: Vec<Removal>,
     /// The names of the plugins that do not update themselves.
     auto_off: Vec<String>,
+    /// See [`auto::errors`].
+    auto_errors: Vec<(String, Value)>,
 }
 
 impl Plugins {
@@ -107,9 +113,10 @@ impl Plugins {
             let tx = c.transaction()?;
             let left = pending::all(&tx)?;
             let (set, removals) = (settings::all(&tx)?, removals::all(&tx)?);
-            Ok((left, set, removals, auto::all_off(&tx)?))
+            let (auto_off, auto_errors) = (auto::all_off(&tx)?, auto::errors(&tx)?);
+            Ok((left, set, removals, auto_off, auto_errors))
         });
-        let (left, set, removals, auto_off) = read.await?;
+        let (left, set, removals, auto_off, auto_errors) = read.await?;
         let known = Known {
             agents,
             installed: folders.installed,
@@ -118,6 +125,7 @@ impl Plugins {
             set,
             removals,
             auto_off,
+            auto_errors,
         };
         Ok(HubList {
             git: inner.settings.git.is_some(),
@@ -160,6 +168,11 @@ fn view(offered: &Offered, known: &Known) -> PluginView {
     });
     PluginView {
         auto_update: own.map(|own| auto::is_on(&known.auto_off, &own.marker.plugin)),
+        auto_error: own.and_then(|own| {
+            let mut errors = known.auto_errors.iter();
+            let of_it = errors.find(|(name, _)| same_name(name, &own.marker.plugin));
+            of_it.map(|(_, error)| error.clone())
+        }),
         agents: states.collect(),
         removing: own.and_then(|own| removing(&own.marker.plugin, known)),
         plugin: show(offered, own, &known.installed),

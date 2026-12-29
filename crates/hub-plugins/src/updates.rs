@@ -11,13 +11,14 @@ use std::sync::{Arc, Mutex};
 use hub_agent_base::plugins::Marker;
 
 use super::agents::{Asked, ask_agents};
+use super::auto;
 use super::errors;
 use super::inspect::Found;
 use super::installed::{
     Ready, Wanted, as_it_is_now, because, check_of, download, failure, find_entry, installed_from,
     installed_here, origin, rebuild_index, wanted,
 };
-use super::list::{self, Checked, Content, content_of};
+use super::list::{self, Checked, Content, Install, content_of};
 use super::market::{Entry, Source};
 use super::marketplaces::Row;
 use super::package::{self, Installed, NotReplaced};
@@ -31,12 +32,29 @@ const IN_USE: &str =
     "Some of its files are in use. End the conversations that use it, then try again.";
 
 /// What the marketplace has in place of an installed plugin.
-enum Newer {
+pub(super) enum Newer {
     Nothing,
     /// It is kept elsewhere, and nobody has looked since the marketplace was downloaded.
     Unchecked(Row, Entry),
-    CantInstall,
-    There(Row, Entry),
+    CantInstall(Blocked),
+    There(There),
+}
+
+/// One that can be installed.
+pub(super) struct There {
+    row: Row,
+    pub entry: Entry,
+    /// Its [`package::content_id`].
+    pub content: Option<String>,
+}
+
+/// A newer one that cannot be installed.
+pub(super) struct Blocked {
+    pub why: Install,
+    pub extras: Vec<String>,
+    pub version: Option<String>,
+    /// See [`list::blocked_id`].
+    pub content: Option<String>,
 }
 
 impl Plugins {
@@ -61,7 +79,8 @@ impl Plugins {
         let task = Task::Update {
             marketplace,
             plugin,
-            is_far: matches!(&newer, Newer::There(_, entry) if is_far(entry)),
+            is_far: matches!(&newer, Newer::There(there) if is_far(&there.entry)),
+            is_auto: false,
         };
         // Once the store has the new one there is no newer one, but the job goes on.
         if let Some(job) = self.unfinished(&task) {
@@ -69,7 +88,7 @@ impl Plugins {
         }
         match newer {
             Newer::Nothing | Newer::Unchecked(..) => Err(Refused::NoUpdate),
-            Newer::CantInstall => Err(Refused::CantInstall),
+            Newer::CantInstall(_) => Err(Refused::CantInstall),
             Newer::There(..) => self.enqueue(task),
         }
     }
@@ -108,16 +127,17 @@ impl Plugins {
             marketplace,
             plugin,
             agent,
+            is_auto: false,
         })
     }
 }
 
-fn is_far(entry: &Entry) -> bool {
+pub(super) fn is_far(entry: &Entry) -> bool {
     matches!(entry.source, Source::Git { .. })
 }
 
 /// Blocks, with the shelf held.
-fn newer(inner: &Inner, own: &Installed) -> Result<Newer, String> {
+pub(super) fn newer(inner: &Inner, own: &Installed) -> Result<Newer, String> {
     let Marker {
         marketplace,
         plugin,
@@ -132,10 +152,21 @@ fn newer(inner: &Inner, own: &Installed) -> Result<Newer, String> {
     }
     let content = content_of(inner, &row, &entry, check.as_ref());
     let update = list::update(inner, &row, &entry, check.as_ref(), &content, own);
-    Ok(match update {
-        None => Newer::Nothing,
-        Some(update) if !update.can_install() => Newer::CantInstall,
-        Some(_) => Newer::There(row, entry),
+    let Some(update) = update else {
+        return Ok(Newer::Nothing);
+    };
+    Ok(match update.blocked {
+        Some(why) => Newer::CantInstall(Blocked {
+            why,
+            extras: update.extras,
+            version: update.version,
+            content: list::blocked_id(inner, &row, &entry, check.as_ref(), plugin),
+        }),
+        None => Newer::There(There {
+            row,
+            entry,
+            content: update.content,
+        }),
     })
 }
 
@@ -149,11 +180,18 @@ struct Rest {
 }
 
 /// The job that updates `plugin` of the marketplace with the id `marketplace`. Only getting it
-/// into the store has the time limit of a job: each agent has one of its own.
-pub(super) async fn update(run: &Run, marketplace: &str, plugin: &str) -> Result<(), Failure> {
+/// into the store has the time limit of a job: each agent has one of its own. `is_auto`: no user
+/// asked for it. Then a move that was not finished stays as it is, and an agent whose plugins cannot
+/// be read is written down when it is known what is set for it, to be tried again.
+pub(super) async fn update(
+    run: &Run,
+    marketplace: &str,
+    plugin: &str,
+    is_auto: bool,
+) -> Result<(), Failure> {
     let inner = &run.inner;
     let rest: Arc<Mutex<Rest>> = Arc::default();
-    let packed = pack_newer(run, marketplace, plugin, &rest);
+    let packed = pack_newer(run, marketplace, plugin, is_auto, &rest);
     in_time(inner, &run.work, &run.changed, packed).await?;
     let Rest {
         agents,
@@ -177,6 +215,22 @@ pub(super) async fn settle(
     let written = write_down(inner, marketplace, plugin, agent);
     in_time(inner, &run.work, &run.changed, written).await?;
     settle_one(inner, plugin, agent).await
+}
+
+/// The job that tries again what failed in the agent with the id `agent`, unasked: nothing when
+/// that is done by now, or has become a move.
+pub(super) async fn settle_again(
+    inner: &Arc<Inner>,
+    plugin: &str,
+    agent: &str,
+) -> Result<(), Failure> {
+    let (id, name) = (agent.to_string(), plugin.to_string());
+    let db = &inner.settings.db;
+    let row = db.call(move |c| pending::find(c, &id, &name)).await;
+    match row.map_err(|e| inner.internal(e))? {
+        Some(row) if row.own.is_none() => settle_one(inner, plugin, agent).await,
+        _ => Ok(()),
+    }
 }
 
 /// Writes down that the agent is to have `plugin` as is set for it, or as it has it now when nothing
@@ -267,6 +321,7 @@ async fn pack_newer(
     run: &Run,
     marketplace: &str,
     plugin: &str,
+    is_auto: bool,
     rest: &Arc<Mutex<Rest>>,
 ) -> Result<(), Failure> {
     let inner = &run.inner;
@@ -279,8 +334,8 @@ async fn pack_newer(
             let own = installed_here(&reader, &from, &name)?;
             match newer(&reader, &own).map_err(|e| reader.internal(e))? {
                 Newer::Nothing => Ok(None),
-                Newer::CantInstall => Err(errors::cant_install_plugin().into()),
-                Newer::Unchecked(row, entry) | Newer::There(row, entry) => {
+                Newer::CantInstall(_) => Err(errors::cant_install_plugin().into()),
+                Newer::Unchecked(row, entry) | Newer::There(There { row, entry, .. }) => {
                     wanted(&reader, row, entry).map(Some)
                 }
             }
@@ -299,7 +354,7 @@ async fn pack_newer(
         let (rest, changed) = (rest.clone(), run.changed.clone());
         let packed = inner.blocking(move || {
             let _shelf = shelf;
-            replace(&packer, &name, ready, &asked, &rest, &changed)
+            replace(&packer, &name, ready, &asked, is_auto, &rest, &changed)
         });
         if packed.await?? {
             return Ok(());
@@ -315,6 +370,7 @@ fn replace(
     plugin: &str,
     ready: Ready,
     asked: &[Asked],
+    is_auto: bool,
     rest: &Mutex<Rest>,
     changed: &AtomicBool,
 ) -> Result<bool, Failure> {
@@ -335,7 +391,7 @@ fn replace(
     let content = Ok(Content::from(&**found));
     match list::update(inner, row, entry, check.as_ref(), &content, &own) {
         None => return Ok(true),
-        Some(update) if !update.can_install() => {
+        Some(update) if update.blocked.is_some() => {
             return Err(errors::cant_install_plugin().into());
         }
         Some(_) => {}
@@ -345,10 +401,19 @@ fn replace(
     let written = db.call_blocking(|c| {
         let tx = c.transaction()?;
         let before = pending::of_plugin(&tx, plugin)?;
-        for new in to_write(plugin, found, asked, &settings::all(&tx)?) {
+        let set = settings::all(&tx)?;
+        for new in to_write(plugin, found, asked, &set) {
             pending::add(&tx, &new)?;
         }
+        if is_auto {
+            for new in unreadable(plugin, found, asked, &set) {
+                pending::add(&tx, &new)?;
+            }
+        }
         for agent in asked {
+            if is_auto && is_moving(&before, &agent.view.id) {
+                continue;
+            }
             if agent
                 .driver
                 .as_ref()
@@ -374,8 +439,16 @@ fn replace(
             NotReplaced::Failed(why) => because(&why),
         });
     }
-    *rest.lock().unwrap_or_else(|p| p.into_inner()) = what_is_left(found, asked, &now);
+    let mut left = what_is_left(found, asked, &now);
+    if is_auto {
+        left.agents.retain(|agent| !is_moving(&now, agent));
+    }
+    *rest.lock().unwrap_or_else(|p| p.into_inner()) = left;
     changed.store(true, Ordering::SeqCst);
+    // It is updated all the same.
+    if let Err(e) = db.call_blocking(|c| auto::forget_error(c, plugin)) {
+        inner.internal(e);
+    }
     Ok(true)
 }
 
@@ -408,6 +481,36 @@ fn to_write(plugin: &str, found: &Found, asked: &[Asked], set: &[Setting]) -> Ve
         }
     }
     rows
+}
+
+/// What each of the agents whose plugins cannot be read is to become, when that is set and it does not
+/// have the new one as soon as the store does: those [`what_is_left`] says failed, if nothing is
+/// written.
+fn unreadable(plugin: &str, found: &Found, asked: &[Asked], set: &[Setting]) -> Vec<Pending> {
+    let rows = asked.iter().filter_map(|agent| {
+        agent.view.error.as_ref()?;
+        let driver = agent.driver.as_ref()?.get();
+        let usable = driver.usable(&found.mcp);
+        if !driver.keeps_copy() && usable {
+            return None;
+        }
+        let is_on = settings::is_on(set, &agent.view.id, plugin)?;
+        Some(Pending {
+            agent: agent.view.id.clone(),
+            plugin: plugin.to_string(),
+            is_on: is_on && usable,
+            own: None,
+            had_ours: false,
+            error: None,
+        })
+    });
+    rows.collect()
+}
+
+/// Whether the user's own copy is still to go in the agent with the id `agent`.
+fn is_moving(rows: &[Pending], agent: &str) -> bool {
+    let mut rows = rows.iter();
+    rows.any(|row| row.agent == agent && row.own.is_some())
 }
 
 /// Which of the agents to settle by the rows there are `now`. One that cannot be used is left for

@@ -15,6 +15,7 @@ use hub_agent_base::plugins::Stamp;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
 use super::agents::{Asked, agents, ask, ask_agents, has_agents, stamps};
+use super::auto;
 use super::checks;
 use super::installed::rebuild_index;
 use super::list::in_store;
@@ -87,7 +88,7 @@ pub(super) fn start(inner: &Arc<Inner>, held: &mut Held, look_at: Look) {
     held.tasks.spawn(look(inner.clone(), look_at));
 }
 
-/// Looks every `every` until the core stops, also for marketplaces to check.
+/// Looks every `every` until the core stops, also for marketplaces to check and plugins to update.
 pub(super) fn keep_looking(inner: &Arc<Inner>, every: Duration) {
     // Weak: the task is in what it would keep alive.
     let weak = Arc::downgrade(inner);
@@ -102,6 +103,7 @@ pub(super) fn keep_looking(inner: &Arc<Inner>, every: Duration) {
             start(&inner, &mut inner.lock(), Look::Changed);
             inner.project_sync.wake();
             checks::look_for_due(&inner).await;
+            auto::look_again(&inner);
         }
     });
 }
@@ -151,7 +153,8 @@ pub(super) async fn see_to(
 }
 
 /// What is not as it is set in the agents, but for what is written down for them already: one that
-/// failed waits for its user to try again, or for the next start.
+/// failed is not for this to try again. Its user can, the next start does, and where the plugin
+/// updates itself, so does the look of every hour ([`super::auto`]).
 async fn unlike(inner: &Arc<Inner>, look_at: Look) -> Result<Vec<Unlike>, String> {
     // Before anything is read: what a job changes meanwhile is not in the stamps.
     let jobs = inner.lock().fill.seen.jobs;
