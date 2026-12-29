@@ -9,6 +9,7 @@
 //! The account's quota is read with `agy -p /usage` in an empty folder (see `quota.rs`).
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use hub_agent_base::quota::BoxFuture;
 use hub_agent_base::session::{AgentCtx, SessionDriver};
@@ -105,6 +106,11 @@ impl AgentKind for Agy {
 
     fn plugins(&self) -> &dyn hub_agent_base::plugins::PluginDriver {
         &plugins::AGY_PLUGINS
+    }
+
+    /// agy 1.6.4 gives up after 180 seconds, whatever its settings say.
+    fn tool_wait(&self) -> Option<Duration> {
+        Some(Duration::from_secs(170))
     }
 
     fn quota(&self) -> Option<&dyn hub_agent_base::quota::QuotaReader> {

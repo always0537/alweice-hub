@@ -47,7 +47,7 @@ fn mcp_refuses_requests_without_a_live_key() {
     assert_not_started(&r, "no key");
     assert_not_started(&post(&core, &"0".repeat(64), ping), "a wrong key");
 
-    let ticket = mcp.prepare_launch("S1", &core.data_dir());
+    let ticket = mcp.prepare_launch("S1", &core.data_dir(), None);
     let basic = format!("Basic {}", ticket.key);
     let r = core.req(
         "POST",
@@ -64,7 +64,7 @@ fn mcp_refuses_requests_without_a_live_key() {
     assert_eq!(post(&core, &ticket.key, ping).status, 200);
 
     // A new launch of the same conversation replaces the key.
-    let newer = mcp.prepare_launch("S1", &core.data_dir());
+    let newer = mcp.prepare_launch("S1", &core.data_dir(), None);
     assert_not_started(&post(&core, &ticket.key, ping), "a replaced key");
     assert_eq!(post(&core, &newer.key, ping).status, 200);
     // Dropping the older ticket leaves the newer key working.
@@ -84,7 +84,7 @@ fn mcp_initialize_negotiates_the_version() {
     let ticket = core
         .state()
         .agent_mcp
-        .prepare_launch("S1", &core.data_dir());
+        .prepare_launch("S1", &core.data_dir(), None);
 
     let claude_initialize = CLAUDE_REQUESTS.lines().nth(1).unwrap();
     let r = post(&core, &ticket.key, claude_initialize);
@@ -124,7 +124,7 @@ fn mcp_ping_and_unknown_methods() {
     let ticket = core
         .state()
         .agent_mcp
-        .prepare_launch("S1", &core.data_dir());
+        .prepare_launch("S1", &core.data_dir(), None);
 
     let r = post(
         &core,
@@ -152,7 +152,7 @@ fn mcp_refuses_bad_bodies() {
     let ticket = core
         .state()
         .agent_mcp
-        .prepare_launch("S1", &core.data_dir());
+        .prepare_launch("S1", &core.data_dir(), None);
 
     let r = post(&core, &ticket.key, "{not json");
     assert_eq!(r.status, 400);
@@ -197,7 +197,7 @@ fn mcp_key_is_not_an_api_token() {
     let ticket = core
         .state()
         .agent_mcp
-        .prepare_launch("S1", &core.data_dir());
+        .prepare_launch("S1", &core.data_dir(), None);
     let auth = format!("Bearer {}", ticket.key);
     let r = core.req("GET", "/api/sessions", &[("Authorization", &auth)], None);
     assert_eq!(r.status, 401, "{}", r.body);

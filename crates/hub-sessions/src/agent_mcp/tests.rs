@@ -129,7 +129,7 @@ fn prepare_launch_gives_a_ticket() {
         fake.auto_allow = auto_allow;
         let fake = Arc::new(fake);
         let m = mcp(&s, vec![fake.clone()]);
-        let ticket = m.prepare_launch("S1", &s.cwd);
+        let ticket = m.prepare_launch("S1", &s.cwd, None);
 
         assert_eq!(ticket.key.len(), 64);
         assert!(
@@ -174,9 +174,9 @@ fn prepare_launch_gives_a_ticket() {
 fn an_old_ticket_does_not_revoke_a_new_one() {
     let s = setup();
     let m = mcp(&s, vec![Arc::new(FakeTool::new("fake_tool"))]);
-    let first = m.prepare_launch("S1", &s.cwd);
+    let first = m.prepare_launch("S1", &s.cwd, None);
     std::fs::write(&first.guide_file, "written by the first launch").unwrap();
-    let second = m.prepare_launch("S1", &s.cwd);
+    let second = m.prepare_launch("S1", &s.cwd, None);
     assert_ne!(first.key, second.key);
 
     drop(first);
@@ -201,7 +201,7 @@ fn a_tool_that_fails_to_prepare_is_left_out() {
         vec![Arc::new(broken), Arc::new(FakeTool::new("fake_tool"))],
     );
     let before = log_text(&s.log).lines().count();
-    let ticket = m.prepare_launch("S1", &s.cwd);
+    let ticket = m.prepare_launch("S1", &s.cwd, None);
 
     assert_eq!(ticket.tools, vec!["fake_tool".to_string()]);
     assert_eq!(ticket.auto_allow, vec!["fake_tool".to_string()]);
@@ -232,7 +232,7 @@ fn a_tool_without_a_guide_part_is_mounted_without_one() {
         &s,
         vec![Arc::new(quiet), Arc::new(FakeTool::new("fake_tool"))],
     );
-    let ticket = m.prepare_launch("S1", &s.cwd);
+    let ticket = m.prepare_launch("S1", &s.cwd, None);
 
     assert_eq!(
         ticket.tools,
@@ -255,7 +255,7 @@ fn a_tool_without_a_guide_part_is_mounted_without_one() {
     let mut quiet = FakeTool::new("quiet_tool");
     quiet.has_guide = false;
     let m = mcp(&s, vec![Arc::new(quiet)]);
-    let ticket = m.prepare_launch("S1", &s.cwd);
+    let ticket = m.prepare_launch("S1", &s.cwd, None);
     assert_eq!(ticket.tools, vec!["quiet_tool".to_string()]);
     assert_eq!(ticket.guide_text, format!("{GUIDE_HEADER}\n"));
     assert_eq!(
@@ -271,7 +271,7 @@ fn a_guide_that_cannot_be_written_mounts_nothing() {
     // After `new`, which deletes `agent-guides`: a file where the folder should be.
     std::fs::write(s.data.join("agent-guides"), "in the way").unwrap();
     let before = log_text(&s.log).lines().count();
-    let ticket = m.prepare_launch("S1", &s.cwd);
+    let ticket = m.prepare_launch("S1", &s.cwd, None);
 
     assert!(ticket.tools.is_empty());
     assert!(ticket.extra_dirs.is_empty());
@@ -297,7 +297,7 @@ fn new_removes_old_guides() {
 fn no_tools_mount_nothing() {
     let s = setup();
     let m = mcp(&s, Vec::new());
-    let ticket = m.prepare_launch("S1", &s.cwd);
+    let ticket = m.prepare_launch("S1", &s.cwd, None);
 
     assert!(ticket.tools.is_empty());
     assert!(ticket.extra_dirs.is_empty());
@@ -327,7 +327,7 @@ fn tools_are_listed_and_called() {
     let mut broken = FakeTool::new("broken_tool");
     broken.prepare = Err("no drafts folder".to_string());
     let m = mcp(&s, vec![fake.clone(), Arc::new(broken)]);
-    let ticket = m.prepare_launch("S1", &s.cwd);
+    let ticket = m.prepare_launch("S1", &s.cwd, None);
     let key = Some(ticket.key.as_str());
 
     let (status, body) = block_on(m.answer(key, &request("tools/list", json!({}))));
@@ -379,7 +379,7 @@ fn tools_are_listed_and_called() {
 
     // A new launch of S1 replaces the key; dropping the first ticket leaves the second working.
     let ping = request("ping", json!({}));
-    let second = m.prepare_launch("S1", &s.cwd);
+    let second = m.prepare_launch("S1", &s.cwd, None);
     assert_eq!(block_on(m.answer(key, &ping)).0, 401);
     assert_eq!(block_on(m.answer(Some(&second.key), &ping)).0, 200);
     drop(ticket);
@@ -457,7 +457,7 @@ fn the_tools_of_a_source_are_listed_last() {
     let mut asks = FakeTool::new("fake_tool");
     asks.auto_allow = false;
     let (m, _) = with_source(&s, vec![Arc::new(asks)]);
-    let ticket = m.prepare_launch("S1", &s.cwd);
+    let ticket = m.prepare_launch("S1", &s.cwd, None);
     assert_eq!(ticket.tools, ["fake_tool", "jira_plain", "jira_full"]);
     assert_eq!(ticket.auto_allow, ["jira_plain", "jira_full"]);
 
@@ -488,7 +488,7 @@ fn the_tools_of_a_source_are_listed_last() {
 fn the_tools_of_a_source_are_called() {
     let s = setup();
     let (m, source) = with_source(&s, vec![Arc::new(FakeTool::new("fake_tool"))]);
-    let ticket = m.prepare_launch("S1", &s.cwd);
+    let ticket = m.prepare_launch("S1", &s.cwd, None);
     let call = |name: &str| {
         let body = request("tools/call", json!({"name": name, "arguments": {"a": [1]}}));
         let (status, body) = block_on(m.answer(Some(&ticket.key), &body));
@@ -522,7 +522,7 @@ fn the_tools_of_a_source_are_called() {
 fn the_tools_of_a_source_need_no_other() {
     let s = setup();
     let (m, _) = with_source(&s, Vec::new());
-    let ticket = m.prepare_launch("S1", &s.cwd);
+    let ticket = m.prepare_launch("S1", &s.cwd, None);
     assert_eq!(ticket.tools, ["jira_plain", "jira_full"]);
     assert_eq!(ticket.guide_text, format!("{GUIDE_HEADER}\n"));
     assert!(ticket.guide_file.is_file());
@@ -531,6 +531,6 @@ fn the_tools_of_a_source_need_no_other() {
     // A guide that cannot be written leaves them out too.
     std::fs::remove_dir_all(s.data.join(GUIDES_DIR)).unwrap();
     std::fs::write(s.data.join(GUIDES_DIR), "in the way").unwrap();
-    let ticket = m.prepare_launch("S1", &s.cwd);
+    let ticket = m.prepare_launch("S1", &s.cwd, None);
     assert!(ticket.tools.is_empty() && ticket.auto_allow.is_empty());
 }

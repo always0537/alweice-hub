@@ -628,7 +628,7 @@ async fn cleanup_drops_old_drafts() {
         hub_base::log::Log::new(&data),
         Vec::new(),
     );
-    let _c = mcp.prepare_launch("C", tmp.path());
+    let _c = mcp.prepare_launch("C", tmp.path(), None);
     super::cleanup_once(&db, &clock, &data, &mcp.active_sessions())
         .await
         .unwrap();

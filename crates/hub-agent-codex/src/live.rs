@@ -9,7 +9,7 @@ use hub_agent_base::adapters::jsonrpc::{
     METHOD_NOT_FOUND, MessageOrExit, RpcClient, RpcError, RpcMessage,
 };
 use hub_agent_base::adapters::relative::relative_to;
-use hub_agent_base::agent_mcp::SERVER_NAME;
+use hub_agent_base::agent_mcp::{SERVER_NAME, TOOL_TIMEOUT};
 use hub_agent_base::session::{
     AgentCtx, AgentMcpSpec, Answer, BackgroundItem, BackgroundKind, Choice, DriverError,
     HubCommand, LiveSession, PluginSwitches, Prompt, REPLIED, Reply, Request, RequestOutcome,
@@ -1238,6 +1238,7 @@ fn thread_params(
         let mut server = json!({
             "url": mcp.mcp_url,
             "http_headers": {"Authorization": format!("Bearer {}", mcp.key)},
+            "tool_timeout_sec": TOOL_TIMEOUT.as_secs(),
         });
         if mcp.allow_all {
             server["default_tools_approval_mode"] = json!("approve");

@@ -331,3 +331,16 @@ async fn an_answer_while_deciding() {
     assert_eq!(call.await.unwrap(), done());
     assert_eq!(rig.source.approvals(), [None, Some(Approved::Once)]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn waits_as_long_as_it_takes() {
+    let mut rig = Rig::new().await;
+    let call = rig.call(json!({}));
+    let request = rig.asked().await;
+    tokio::time::sleep(Duration::from_secs(6 * 24 * 60 * 60)).await;
+    assert_eq!(rig.pending().await, [request.as_str()]);
+    assert!(!call.is_finished());
+    rig.answer(&request, "allow").await;
+    assert_eq!(call.await.unwrap(), done());
+    assert_eq!(rig.source.approvals(), [None, Some(Approved::Once)]);
+}

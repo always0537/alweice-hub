@@ -21,7 +21,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use hub_agent_base::AgentKind;
-use hub_agent_base::agent_mcp::SERVER_NAME;
+use hub_agent_base::agent_mcp::{SERVER_NAME, TOOL_TIMEOUT};
 use hub_agent_base::session::{
     AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, HubCommand, LineOrExit, LiveSession,
     PluginSwitches, Prompt, REPLIED, Reply, RequestOutcome, SessionEvent, StartSpec, StdioProcess,
@@ -184,12 +184,8 @@ fn settings(plugins: Option<&PluginSwitches>) -> String {
     settings.to_string()
 }
 
-/// How long Claude waits for one call of the Hub's tools. The Hub's own, on purpose: a message to
-/// another machine may take 75 seconds (PRD-57), and Claude Code 2.1.358 gives up after 60 by
-/// default. Codex 0.180.0 and agy 1.6.4 wait long enough as they are.
-const TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
-
-/// The value of `--mcp-config`: the Hub's own MCP endpoint over HTTP, with this launch's key.
+/// The value of `--mcp-config`: the Hub's own MCP endpoint over HTTP, with this launch's key. Without
+/// a `timeout` Claude Code 2.1.358 gives up on a call after 60 seconds.
 fn mcp_config(mcp: &AgentMcpSpec) -> String {
     json!({"mcpServers": {SERVER_NAME: {
         "type": "http",

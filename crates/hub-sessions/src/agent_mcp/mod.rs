@@ -15,6 +15,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::time::Duration;
 
 pub use http::MCP_PATH;
 pub(crate) use http::handle;
@@ -50,6 +51,9 @@ struct Launch {
     tools: Vec<Arc<dyn AgentTool>>,
     /// The tools of the [`ToolSource`] it got, listed after those.
     given: Arc<Vec<ToolDef>>,
+    /// How long its agent waits for a call; `None` for as long as it takes.
+    #[expect(dead_code, reason = "read once a question can be kept")]
+    tool_wait: Option<Duration>,
 }
 
 /// The running launch of each conversation, by session.
@@ -140,8 +144,14 @@ impl AgentMcp {
 
     /// A new key and guide for a launch of the agent of `session` in `cwd`. The previous key of
     /// that conversation stops working. A tool whose `prepare` fails is left out; when the
-    /// guide cannot be written no tool is mounted. Either way the key works.
-    pub fn prepare_launch(&self, session: &str, cwd: &Path) -> LaunchTicket {
+    /// guide cannot be written no tool is mounted. Either way the key works. `tool_wait` is as
+    /// [`AgentKind::tool_wait`](hub_agent_base::AgentKind::tool_wait).
+    pub fn prepare_launch(
+        &self,
+        session: &str,
+        cwd: &Path,
+        tool_wait: Option<Duration>,
+    ) -> LaunchTicket {
         let key = new_key();
         let hash = sha256_hex(&key);
         let ctx = ToolContext {
@@ -204,6 +214,7 @@ impl AgentMcp {
                 ctx,
                 tools: mounted,
                 given: Arc::new(given),
+                tool_wait,
             },
         );
         drop(keys);
