@@ -1128,6 +1128,7 @@ dependencies = [
  "hub-machines",
  "hub-platform",
  "hub-plugins",
+ "hub-services",
  "hub-sessions",
  "hub-transfers",
  "rand 0.10.4",
@@ -1265,6 +1266,22 @@ dependencies = [
  "time",
  "tokio",
  "ulid",
+ "workspace-hack",
+]
+
+[[package]]
+name = "hub-services"
+version = "0.19.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "hub-base",
+ "hub-http",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
  "workspace-hack",
 ]
 

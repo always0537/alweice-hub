@@ -1,0 +1,39 @@
+use serde_json::json;
+
+use super::*;
+
+#[test]
+fn a_service_reads_from_json() {
+    let read: Service = serde_json::from_value(json!({
+        "id": "jira",
+        "name": "Jira",
+        "about": "Read and change Jira issues",
+        "url": "https://mcp.atlassian.com/v2/mcp?tools=all",
+        "scopes": [
+            "offline_access", "read:me", "read:account", "read:jira:agent-interface",
+            "write:jira:agent-interface", "search:jira:agent-interface"
+        ],
+        "sites": {
+            "tool": "getAccessibleAtlassianResources",
+            "show": "/data/resources/*/url",
+            "keep": { "cloudId": "/data/resources/0/cloudId" }
+        },
+        "account": {
+            "tool": "getJiraCurrentUser",
+            "args": { "cloudId": "{cloudId}" },
+            "show": "/data/displayName"
+        }
+    }))
+    .unwrap();
+    assert_eq!(read, jira());
+}
+
+#[test]
+fn a_service_may_lack_most_fields() {
+    let read: Service = serde_json::from_value(json!({
+        "id": "x", "name": "X", "about": "Y", "url": "https://x.example/mcp", "clientId": "hub"
+    }))
+    .unwrap();
+    assert_eq!(read.client_id.as_deref(), Some("hub"));
+    assert!(read.scopes.is_empty() && read.sites.is_none() && read.account.is_none());
+}

@@ -52,6 +52,18 @@ fn every_part_needs_sign_in() {
     }
 }
 
+/// No service is offered yet. A path of no part is a 404 with the token too.
+#[test]
+fn the_services_part_is_wired() {
+    let (c, cookie) = core();
+    let path = "/api/services/jira/sign-in";
+    let r = with_token(&c, "DELETE", path, None);
+    let message = "This is only for a signed-in browser.";
+    assert_error(&r, 403, "BROWSER_ONLY", message);
+    let r = browser(&c, &cookie, "DELETE", path, None);
+    assert_error(&r, 404, "NOT_FOUND", "Not found.");
+}
+
 #[test]
 fn registered_limits_answer_413() {
     let (c, cookie) = core();

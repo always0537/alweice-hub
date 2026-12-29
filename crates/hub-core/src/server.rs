@@ -131,6 +131,7 @@ pub struct TestHooks {
     pub base: BaseHooks,
     pub files: hub_files::Hooks,
     pub plugins: hub_plugins::Hooks,
+    pub services: hub_services::Hooks,
     pub sessions: hub_sessions::Hooks,
     pub machines: hub_machines::Hooks,
     pub transfers: hub_transfers::Hooks,
@@ -216,12 +217,13 @@ pub struct RunningServer {
     /// The state, for the tests of the transfer engine.
     #[cfg(feature = "test-hooks")]
     transfers: Weak<crate::transfers::TransfersInner>,
-    /// `Part::stop` of the transfers, of the machines, of the sessions and of the plugins; the mutex
-    /// only makes each `Sync`, as the tests share the server.
+    /// `Part::stop` of the transfers, of the machines, of the sessions, of the plugins and of the
+    /// services; the mutex only makes each `Sync`, as the tests share the server.
     stop_transfers: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_machines: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_sessions: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_plugins: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
+    stop_services: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     task: JoinHandle<io::Result<()>>,
 }
 
@@ -377,7 +379,9 @@ impl RunningServer {
         let stop_sessions = stop_sessions.unwrap_or_else(|p| p.into_inner());
         let stop_plugins = self.stop_plugins.into_inner();
         let stop_plugins = stop_plugins.unwrap_or_else(|p| p.into_inner());
-        let (served, (), (), ()) = tokio::join!(
+        let stop_services = self.stop_services.into_inner();
+        let stop_services = stop_services.unwrap_or_else(|p| p.into_inner());
+        let (served, (), (), (), ()) = tokio::join!(
             tokio::time::timeout(STOP_GRACE, &mut self.task),
             // The caller may drop the runtime next, which would cut an event socket off before
             // its close frame went out.
@@ -385,7 +389,9 @@ impl RunningServer {
             // Waited for, as the caller may drop the runtime next: their CLIs must be gone by
             // then.
             stop_sessions(),
-            stop_plugins()
+            stop_plugins(),
+            // A sign-in cut off while it is renewed would be lost.
+            stop_services()
         );
         match served {
             Ok(Ok(result)) => result,
@@ -515,6 +521,10 @@ pub async fn serve(
     sessions.set_launch_plugins(Arc::new(PluginsOfLaunch(
         plugins.state.project_plugins.clone(),
     )));
+    let services =
+        hub_services::assemble(&env, hub_services::Deps {}, config.hooks.services.clone())
+            .await
+            .map_err(io::Error::other)?;
     let transfers_part = hub_transfers::assemble(
         &env,
         hub_transfers::Deps {
@@ -552,6 +562,7 @@ pub async fn serve(
         .merge(machines_part.router)
         .merge(sessions_part.router)
         .merge(plugins.router)
+        .merge(services.router)
         .merge(transfers_part.router);
     let app = router(state.clone(), parts);
     let (stop, stopped) = oneshot::channel::<()>();
@@ -584,6 +595,7 @@ pub async fn serve(
         stop_machines: Mutex::new(machines_part.stop),
         stop_sessions: Mutex::new(sessions_part.stop),
         stop_plugins: Mutex::new(plugins.stop),
+        stop_services: Mutex::new(services.stop),
         task,
     })
 }

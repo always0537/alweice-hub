@@ -1,0 +1,8 @@
+# Migrations of hub-services
+
+The numbers run over the whole program; `hub_core::store::all_migrations` puts every crate's together.
+Only this crate reads and writes these tables.
+
+| Number | File | Table | Why here |
+| :--- | :--- | :--- | :--- |
+| 31 | `0031_services.sql` | creates `service_clients`, `service_sign_ins`, `service_tools`, `service_allowed` | the sign-ins to the services, and what each of their tools may do |

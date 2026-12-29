@@ -18,6 +18,7 @@ fn all() -> Vec<PathRule> {
     let mut rules = hub_files::rules();
     rules.extend(hub_agents::rules());
     rules.extend(hub_plugins::rules());
+    rules.extend(hub_services::rules());
     rules.extend(hub_sessions::rules());
     rules.extend(hub_machines::rules());
     rules.extend(hub_transfers::rules());

@@ -19,6 +19,7 @@ uses = [
     "hub-folders",
     "hub-machines",
     "hub-plugins",
+    "hub-services",
     "hub-sessions",
     "hub-transfers",
 ]

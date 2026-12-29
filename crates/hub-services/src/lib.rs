@@ -1,0 +1,63 @@
+//! The outside services the Hub signs in to for its agents (PRD-72): signing in and out, keeping
+//! the sign-ins, reading what tools each service has, and calling one. The Hub is the MCP client;
+//! the agents never see a sign-in. [`assemble`] makes the part.
+
+mod api;
+mod hooks;
+mod service;
+mod services;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
+
+use hub_base::paths::PathMatch::{Exact, Prefix};
+use hub_base::paths::{Forward, PathRule};
+use hub_base::store::Migration;
+use hub_base::{Part, PartEnv};
+
+pub use hooks::Hooks;
+pub use service::{Lookup, Service};
+pub use services::Services;
+
+/// See `migrations/README.md`.
+pub const MIGRATIONS: &[Migration] = &[Migration {
+    number: 31,
+    sql: include_str!("../migrations/0031_services.sql"),
+}];
+
+/// The rules of this part's paths: each Hub has its own services.
+pub fn rules() -> Vec<PathRule> {
+    [Exact("/api/services"), Prefix("/api/services/")]
+        .map(|path| PathRule {
+            forward: Forward::Refused,
+            ..PathRule::new(path)
+        })
+        .to_vec()
+}
+
+/// What this part needs of others: nothing.
+pub struct Deps {}
+
+/// What the routes keep.
+#[derive(Clone)]
+pub struct ServicesState {
+    pub services: Services,
+}
+
+/// Makes the part and starts its background work.
+pub async fn assemble(
+    _env: &PartEnv,
+    _deps: Deps,
+    hooks: Hooks,
+) -> Result<Part<ServicesState>, String> {
+    let state = ServicesState {
+        services: Services::new(hooks.services()),
+    };
+    Ok(Part {
+        router: api::routes().with_state(state.clone()),
+        state,
+        stop: Box::new(|| Box::pin(async {})),
+    })
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,32 @@
+[package]
+name = "hub-services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# The fields of Hooks, and services at `http://` addresses (through hub-http's test-hooks), for
+# local test servers; hub-core's test-hooks turns this on, release builds never do.
+test-hooks = ["hub-base/test-hooks", "hub-http/test-hooks"]
+# The testing module and Deps::for_test: for tests only, so no normal dependency may turn it on.
+testing = ["test-hooks", "hub-base/testing"]
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
+base64 = "0.22.1"
+hub-base.workspace = true
+hub-http.workspace = true
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11.3"
+tokio.workspace = true
+workspace-hack.workspace = true
+
+[dev-dependencies]
+hub-base = { workspace = true, features = ["testing"] }
+
+# No code uses workspace-hack, and the lint cannot leave out one dependency.
+[lints.cargo]
+unused_dependencies = "allow"
