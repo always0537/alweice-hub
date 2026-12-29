@@ -16,7 +16,7 @@ use http_body_util::Limited;
 use tower::ServiceExt;
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::auth::{self, AuthState};
+use crate::auth::AuthState;
 use crate::error::ApiError;
 use crate::guard;
 use crate::paths::PathRules;

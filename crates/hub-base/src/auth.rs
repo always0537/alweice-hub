@@ -336,6 +336,7 @@ fn with_refresh(mut resp: Response, port: u16, session: &Session) -> Response {
 
 /// Runs after the body limit and before the routes: `/api/*` needs either this run's token, or
 /// a password to exist and a valid sign-in cookie.
+#[allow(dead_code)]
 pub(crate) async fn gate(State(state): State<AuthState>, mut req: Request, next: Next) -> Response {
     let path = req.uri().path();
     if !is_api_path(path) || path == STATE_PATH || path == LOGIN_PATH {
