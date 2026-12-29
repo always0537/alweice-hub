@@ -656,6 +656,17 @@ export const PLUGINS: CommandSpec = {
   runs: 'web',
 }
 
+/** The reload command, which the web app runs; listed only where a test says so, as `RESUME`. */
+export const RELOAD: CommandSpec = {
+  name: 'reload',
+  args: '',
+  description: 'Restart the agent so it uses changed settings',
+  label: 'Reload',
+  noun: 'reload',
+  cancellable: false,
+  runs: 'web',
+}
+
 // The real timers started during a test: a request's deadline (10 seconds or more, `api.ts`),
 // a reconnect. One left running would fire in a later test of the same file, once the file runs
 // that long (as on a busy machine), and change what that test sees: a request the test left

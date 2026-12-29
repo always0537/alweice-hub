@@ -189,7 +189,7 @@ test('what is not saved is there after a reload, and is saved as the file was (V
   await expect(dialog.getByTestId('prompt-reader')).toContainText('typed')
   expect(readFileSync(FILES[0]!, 'utf8')).toBe(TEXT)
   await dialog.getByTestId('prompt-save').click()
-  await expect(dialog.getByTestId('prompt-status')).toHaveText('Saved. New conversations use it.')
+  await expect(dialog.getByTestId('prompt-status')).toHaveText('Saved. New conversations use it. In an open one, type /reload.')
   expect(readFileSync(FILES[0]!, 'utf8')).toBe(`typed\r\n${TEXT}`)
   await expect(dialog.getByTestId('prompt-dirty')).toHaveCount(0)
 })

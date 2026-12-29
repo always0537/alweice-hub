@@ -427,6 +427,9 @@ export const texts = {
     background: 'Stop the background tasks first.',
     unsaid: 'Send a message first.',
   },
+  // `/reload`, typed when it is not known yet whether it can be restarted, or with more after it.
+  cantReloadNow: "This conversation can't be reloaded now.",
+  removeTextAfterReload: 'Remove the text after /reload.',
   projectPluginNotSaved: (why: string) => `Couldn't save: ${why}`,
   // Why one cannot be switched for the project.
   projectPluginExcluded: "This project's .agents/plugins.json turns it off.",
@@ -1186,7 +1189,7 @@ export const texts = {
   promptNotSaved: 'Not saved yet',
   promptSaving: 'Saving…',
   promptSaved: 'Saved.',
-  promptUsedNext: 'New conversations use it.',
+  promptUsedNext: 'New conversations use it. In an open one, type /reload.',
   promptNotSavedWhy: (why: string) => `Couldn't save: ${why}`,
   promptUnreadable: (why: string) => `Couldn't read this file: ${why}`,
   promptFolderMissing: (path: string) => `This agent's folder is missing: ${path}`,

@@ -14,8 +14,9 @@
 // puts `/<name> ` in the field, Escape closes the list until the text changes. Nothing is selected
 // when it opens, so Enter does what it does without the list (sends, or a new line on a phone)
 // unless one was selected. The commands the web app itself runs are not sent, and `SlashMenu` is
-// closed while one is typed. `/plugins` (PRD-54) is carried out by the view once Enter is pressed;
-// for `/resume` (PRD-48) the list of earlier conversations (`EarlierMenu`) is open while it is typed.
+// closed while one is typed. `/plugins` (PRD-54) and `/reload` (PRD-74) are carried out by the view
+// once they are sent; for `/resume` (PRD-48) the list of earlier conversations (`EarlierMenu`) is
+// open while it is typed.
 // The view reads and filters it and says when it is open; here the first one is selected whenever it
 // changed, Enter opens the selected one, also on a phone, and Escape closes it. Tab and Shift+Enter
 // are the field's own. While the picked one is being opened the list stays and the field cannot be
