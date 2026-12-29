@@ -109,6 +109,7 @@ impl Plugins {
             marketplace,
             plugin,
             agent,
+            is_auto: false,
         })
     }
 }
@@ -150,11 +151,18 @@ struct Rest {
 }
 
 /// The job that updates `plugin` of the marketplace with the id `marketplace`. Only getting it
-/// into the store has the time limit of a job: each agent has one of its own.
-pub(super) async fn update(run: &Run, marketplace: &str, plugin: &str) -> Result<(), Failure> {
+/// into the store has the time limit of a job: each agent has one of its own. `is_auto`: no user
+/// asked for it. Then a move that was not finished stays as it is, and an agent whose plugins cannot
+/// be read is written down when it is known what is set for it, to be tried again.
+pub(super) async fn update(
+    run: &Run,
+    marketplace: &str,
+    plugin: &str,
+    is_auto: bool,
+) -> Result<(), Failure> {
     let inner = &run.inner;
     let rest: Arc<Mutex<Rest>> = Arc::default();
-    let packed = pack_newer(run, marketplace, plugin, &rest);
+    let packed = pack_newer(run, marketplace, plugin, is_auto, &rest);
     in_time(inner, &run.work, &run.changed, packed).await?;
     let Rest {
         agents,
@@ -178,6 +186,22 @@ pub(super) async fn settle(
     let written = write_down(inner, marketplace, plugin, agent);
     in_time(inner, &run.work, &run.changed, written).await?;
     settle_one(inner, plugin, agent).await
+}
+
+/// The job that tries again what failed in the agent with the id `agent`, unasked: nothing when
+/// that is done by now, or has become a move.
+pub(super) async fn settle_again(
+    inner: &Arc<Inner>,
+    plugin: &str,
+    agent: &str,
+) -> Result<(), Failure> {
+    let (id, name) = (agent.to_string(), plugin.to_string());
+    let db = &inner.settings.db;
+    let row = db.call(move |c| pending::find(c, &id, &name)).await;
+    match row.map_err(|e| inner.internal(e))? {
+        Some(row) if row.own.is_none() => settle_one(inner, plugin, agent).await,
+        _ => Ok(()),
+    }
 }
 
 /// Writes down that the agent is to have `plugin` as is set for it, or as it has it now when nothing
@@ -268,6 +292,7 @@ async fn pack_newer(
     run: &Run,
     marketplace: &str,
     plugin: &str,
+    is_auto: bool,
     rest: &Arc<Mutex<Rest>>,
 ) -> Result<(), Failure> {
     let inner = &run.inner;
@@ -300,7 +325,7 @@ async fn pack_newer(
         let (rest, changed) = (rest.clone(), run.changed.clone());
         let packed = inner.blocking(move || {
             let _shelf = shelf;
-            replace(&packer, &name, ready, &asked, &rest, &changed)
+            replace(&packer, &name, ready, &asked, is_auto, &rest, &changed)
         });
         if packed.await?? {
             return Ok(());
@@ -316,6 +341,7 @@ fn replace(
     plugin: &str,
     ready: Ready,
     asked: &[Asked],
+    is_auto: bool,
     rest: &Mutex<Rest>,
     changed: &AtomicBool,
 ) -> Result<bool, Failure> {
@@ -346,10 +372,19 @@ fn replace(
     let written = db.call_blocking(|c| {
         let tx = c.transaction()?;
         let before = pending::of_plugin(&tx, plugin)?;
-        for new in to_write(plugin, found, asked, &settings::all(&tx)?) {
+        let set = settings::all(&tx)?;
+        for new in to_write(plugin, found, asked, &set) {
             pending::add(&tx, &new)?;
         }
+        if is_auto {
+            for new in unreadable(plugin, found, asked, &set) {
+                pending::add(&tx, &new)?;
+            }
+        }
         for agent in asked {
+            if is_auto && is_moving(&before, &agent.view.id) {
+                continue;
+            }
             if agent
                 .driver
                 .as_ref()
@@ -375,7 +410,11 @@ fn replace(
             NotReplaced::Failed(why) => because(&why),
         });
     }
-    *rest.lock().unwrap_or_else(|p| p.into_inner()) = what_is_left(found, asked, &now);
+    let mut left = what_is_left(found, asked, &now);
+    if is_auto {
+        left.agents.retain(|agent| !is_moving(&now, agent));
+    }
+    *rest.lock().unwrap_or_else(|p| p.into_inner()) = left;
     changed.store(true, Ordering::SeqCst);
     Ok(true)
 }
@@ -409,6 +448,36 @@ fn to_write(plugin: &str, found: &Found, asked: &[Asked], set: &[Setting]) -> Ve
         }
     }
     rows
+}
+
+/// What each of the agents whose plugins cannot be read is to become, when that is set and it does not
+/// have the new one as soon as the store does: those [`what_is_left`] says failed, if nothing is
+/// written.
+fn unreadable(plugin: &str, found: &Found, asked: &[Asked], set: &[Setting]) -> Vec<Pending> {
+    let rows = asked.iter().filter_map(|agent| {
+        agent.view.error.as_ref()?;
+        let driver = agent.driver.as_ref()?.get();
+        let usable = driver.usable(&found.mcp);
+        if !driver.keeps_copy() && usable {
+            return None;
+        }
+        let is_on = settings::is_on(set, &agent.view.id, plugin)?;
+        Some(Pending {
+            agent: agent.view.id.clone(),
+            plugin: plugin.to_string(),
+            is_on: is_on && usable,
+            own: None,
+            had_ours: false,
+            error: None,
+        })
+    });
+    rows.collect()
+}
+
+/// Whether the user's own copy is still to go in the agent with the id `agent`.
+fn is_moving(rows: &[Pending], agent: &str) -> bool {
+    let mut rows = rows.iter();
+    rows.any(|row| row.agent == agent && row.own.is_some())
 }
 
 /// Which of the agents to settle by the rows there are `now`. One that cannot be used is left for

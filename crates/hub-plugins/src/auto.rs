@@ -17,6 +17,7 @@ use super::installed::installed_from;
 use super::list::in_store;
 use super::marketplaces;
 use super::package;
+use super::pending::{self, Pending};
 use super::removals;
 use super::service::{Failure, Held, Inner, Plugins, Refused, Task};
 use super::updates::{Newer, is_far, newer};
@@ -213,7 +214,9 @@ async fn look_now(inner: Arc<Inner>) {
 /// What to do for each of the plugins that update themselves. Blocks, with the shelf held.
 fn to_do(inner: &Inner) -> Result<Vec<Vec<Task>>, String> {
     let db = &inner.settings.db;
-    let (off, removals) = db.call_blocking(|c| Ok((all_off(c)?, removals::all(c)?)))?;
+    let read = db.call_blocking(|c| Ok((all_off(c)?, removals::all(c)?, pending::all(c)?)));
+    let (off, removals, mut left) = read?;
+    left.retain(has_failed);
     let mut all = Vec::new();
     for own in package::installed(&inner.store()) {
         let name = &own.marker.plugin;
@@ -221,18 +224,35 @@ fn to_do(inner: &Inner) -> Result<Vec<Vec<Task>>, String> {
         if is_going || !is_on(&off, name) {
             continue;
         }
-        let mut tasks = Vec::new();
-        if let Newer::There(_, entry) = newer(inner, &own)? {
-            tasks.push(Task::Update {
-                marketplace: own.marker.marketplace.clone(),
+        let marketplace = &own.marker.marketplace;
+        let tasks = match newer(inner, &own)? {
+            // This also does what is left to do in the agents.
+            Newer::There(_, entry) => vec![Task::Update {
+                marketplace: marketplace.clone(),
                 plugin: name.clone(),
                 is_far: is_far(&entry),
                 is_auto: true,
-            });
-        }
+            }],
+            Newer::Nothing | Newer::Unchecked(..) | Newer::CantInstall => {
+                let left = left.iter().filter(|row| same_name(&row.plugin, name));
+                let again = left.map(|row| Task::Settle {
+                    marketplace: marketplace.clone(),
+                    plugin: name.clone(),
+                    agent: row.agent.clone(),
+                    is_auto: true,
+                });
+                again.collect()
+            }
+        };
         all.push(tasks);
     }
     Ok(all)
+}
+
+/// Whether what `row` says was tried, and is to be tried again unasked: not a move, at whose end the
+/// user's own copy goes.
+fn has_failed(row: &Pending) -> bool {
+    row.own.is_none() && row.error.is_some()
 }
 
 /// Makes the jobs of the batch. A plugin a user has asked the same for is theirs, and not in it.

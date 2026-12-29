@@ -1,5 +1,6 @@
 use super::*;
-use crate::alone::{Alone, update};
+use crate::alone::{Alone, MARKET, update};
+use crate::testing::own;
 
 /// Whether the unfinished update of the plugin is the Hub's own.
 fn is_the_hubs(alone: &Alone, name: &str) -> bool {
@@ -126,5 +127,52 @@ async fn a_look_that_fails_loses_nothing() {
     ask("two");
     alone.until("the look", is_idle).await;
     assert_eq!(told(&alone).unwrap(), ["one", "two"]);
+    alone.plugins.shutdown().await;
+}
+
+/// A move can take the place of what failed after the look, and before the job.
+#[tokio::test]
+async fn does_not_finish_a_move_that_began_meanwhile() {
+    let alone = Alone::start(&["claude", "codex"]).await;
+    alone.offer("c1", &[("jira", "1")]).await;
+    alone.install("jira").await;
+    alone
+        .fake
+        .put("codex", own("jira", Some("qa"), "0.5.0", true));
+    let db = &alone.inner().settings.db;
+    let run = |sql: &'static str| db.call(move |c| c.execute(sql, []));
+    let failed = "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
+                  VALUES ('codex', 'jira', 1, NULL, 1, 'no')";
+    run(failed).await.unwrap();
+    let settle = |is_auto| Task::Settle {
+        marketplace: MARKET.into(),
+        plugin: "jira".into(),
+        agent: "codex".into(),
+        is_auto,
+    };
+    let has_own = || alone.fake.plugins("codex").iter().any(|p| !p.ours);
+
+    let busy = alone.busy("jira").await;
+    look(alone.inner(), &mut alone.inner().lock(), Found::default());
+    let is_waiting = || {
+        let tasks = alone.inner().lock().unfinished_tasks();
+        tasks.iter().any(|task| matches!(task, Task::Settle { .. }))
+    };
+    alone.until("the job", is_waiting).await;
+    run("UPDATE plugin_pending SET own = 'qa'").await.unwrap();
+    busy.add_permits(9);
+    alone.settled().await;
+    assert!(has_own());
+    let left = db.call(|c| pending::all(c)).await.unwrap();
+    assert_eq!(left[0].error.as_deref(), Some("no"));
+
+    // Unless its user asks for it before the job's turn comes.
+    let busy = alone.busy("jira").await;
+    let id = alone.plugins.enqueue(settle(true)).unwrap();
+    assert_eq!(alone.plugins.enqueue(settle(false)).unwrap(), id);
+    busy.add_permits(9);
+    alone.settled().await;
+    assert!(!has_own());
+    assert!(db.call(|c| pending::all(c)).await.unwrap().is_empty());
     alone.plugins.shutdown().await;
 }

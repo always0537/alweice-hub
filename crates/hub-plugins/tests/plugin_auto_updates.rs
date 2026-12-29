@@ -13,7 +13,7 @@ use common::live::wait_until;
 use common::machines::{browser, eventually};
 use common::plugins::{
     FakePlugins, INSTALLED, JOBS, MARKETPLACES, Repo, SKILL, add, core_with_agents_and, ended,
-    jobs, list, refresh, row, started, states, store,
+    jobs, list, own, refresh, row, started, states, store,
 };
 use common::{Resp, TestCore, sign_in};
 use hub_agent::plugins::Marker;
@@ -132,6 +132,12 @@ impl Hub {
         self.run("PUT", &path, Some(json!({ "on": on })))
     }
 
+    /// Presses `Try again`; how that failed.
+    fn settle(&self, name: &str, agent: usize) -> Option<Value> {
+        let path = format!("{INSTALLED}/{name}/agents/{}/settle", self.ids[agent]);
+        self.run("POST", &path, Some(json!({})))
+    }
+
     /// Moves the clock, and signs in again, as the browser is locked then.
     fn later(&mut self, secs: i64) {
         self.c.clock.advance(secs);
@@ -181,6 +187,44 @@ impl Hub {
         let mut jobs = now["jobs"].as_array().unwrap().iter();
         let mut checks = now["checks"].as_array().unwrap().iter();
         jobs.all(|job| job["state"] == "failed") && checks.all(|check| check["checking"] == false)
+    }
+
+    /// Has the core look at the agents, and for what is due, at least twice more.
+    fn let_it_look(&self) {
+        let looks = || {
+            let calls = self.fake.calls();
+            calls.iter().filter(|call| *call == "claude list").count()
+        };
+        let before = looks();
+        wait_until("some looks", || looks() >= before + 3);
+    }
+
+    /// How often `call` was made.
+    fn count(&self, call: &str) -> usize {
+        let calls = self.fake.calls();
+        calls.iter().filter(|there| *there == call).count()
+    }
+
+    /// What is still to be done: the agent's number, the plugin, whether it is to be on, the
+    /// marketplace of the user's own copy that is to go, and why it failed.
+    fn left(&self) -> Vec<String> {
+        let db = self.c.db();
+        let sql = "SELECT agent_id, plugin || ' ' || is_on || ' ' || ifnull(own, '-') || ' ' ||
+                       ifnull(error, '-')
+                   FROM plugin_pending ORDER BY plugin, rowid";
+        let mut rows = db.prepare(sql).unwrap();
+        let read = |r: &rusqlite::Row| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?));
+        let rows = rows.query_map([], read).unwrap().map(Result::unwrap);
+        let at = |id: String| self.ids.iter().position(|there| *there == id).unwrap();
+        rows.map(|(id, rest)| format!("{} {rest}", at(id)))
+            .collect()
+    }
+
+    /// Waits until this is all that is left to do, and no job goes on.
+    fn has_left(&self, expected: &[&str]) {
+        eventually(Duration::from_secs(30), "the agents", || {
+            self.left() == expected && self.is_quiet()
+        });
     }
 
     /// Every job that is there by kind and plugin.
@@ -324,12 +368,7 @@ fn it_is_off_for_now() {
     hub.commit("2", &[]);
     hub.refresh();
     hub.later(HOUR);
-    let looks = || {
-        let calls = hub.fake.calls();
-        calls.iter().filter(|call| *call == "claude list").count()
-    };
-    let before = looks();
-    wait_until("some looks", || looks() >= before + 3);
+    hub.let_it_look();
     for name in ["jira", "wiki"] {
         assert_eq!(hub.in_store(name), "1");
         assert_eq!(hub.row(name)["update"]["version"], "2.0.0");
@@ -337,4 +376,125 @@ fn it_is_off_for_now() {
     // A job that was asked for before would be done by now.
     assert_eq!(hub.update("wiki"), None);
     assert_eq!([hub.in_store("jira"), hub.in_store("wiki")], ["1", "2"]);
+}
+
+/// In an hour and not before, the Hub does what is left in Codex, where `method` fails until then.
+fn is_tried_in_an_hour(hub: &mut Hub, method: &str) {
+    let calls = |hub: &Hub| {
+        let start = format!("codex {method} ");
+        let calls = hub.fake.calls().into_iter();
+        calls.filter(|call| call.starts_with(&start)).count()
+    };
+    let before = calls(hub);
+    hub.later(HOUR - 1);
+    hub.let_it_look();
+    assert_eq!(calls(hub), before);
+    hub.fake.mend("codex", method);
+    hub.later(1);
+    hub.has_left(&[]);
+}
+
+#[test]
+fn an_agent_that_failed_is_tried_again() {
+    let mut hub = Hub::looking();
+    hub.commit("2", &[]);
+    hub.fake.fail("codex", "install_copy", "no");
+    hub.refresh();
+    hub.has_left(&["1 jira 1 - no", "1 wiki 1 - no"]);
+    for name in ["jira", "wiki"] {
+        assert_eq!(hub.in_store(name), "2");
+        assert_eq!(hub.copy("codex", name), Some((false, true)));
+        assert_eq!(hub.copy("agy", name), Some((true, true)));
+        assert_eq!(hub.row(name)["agents"][1]["pending"]["error"], "no");
+    }
+    is_tried_in_an_hour(&mut hub, "install_copy");
+    for name in ["jira", "wiki"] {
+        assert_eq!(hub.copy("codex", name), Some((true, true)));
+        assert_eq!(hub.row(name)["agents"][1]["pending"], Value::Null);
+    }
+
+    // Nothing newer: what could not be put back, and then not be turned off either. The plugin
+    // that does not update itself waits for its user.
+    hub.set_plugin("wiki", false);
+    hub.fake.fail("codex", "install_copy", "no");
+    for name in ["jira", "wiki"] {
+        hub.fake.take("codex", name);
+    }
+    hub.has_left(&["1 jira 1 - no", "1 wiki 1 - no"]);
+    assert!(hub.switch("jira", 1, false).is_some());
+    assert_eq!(hub.left(), ["1 jira 0 - no", "1 wiki 1 - no"]);
+    hub.later(HOUR - 1);
+    let before = hub.count("codex install_copy jira");
+    hub.let_it_look();
+    assert_eq!(hub.count("codex install_copy jira"), before);
+    hub.fake.mend("codex", "install_copy");
+    hub.later(1);
+    hub.has_left(&["1 wiki 1 - no"]);
+    assert_eq!(hub.copy("codex", "jira"), Some((true, false)));
+    assert_eq!(hub.copy("codex", "wiki"), None);
+}
+
+#[test]
+fn a_move_waits_for_its_user() {
+    let mut hub = Hub::looking();
+    let row = "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
+               VALUES (?1, ?2, 1, 'qa', 1, 'busy')";
+    for name in ["jira", "wiki"] {
+        hub.fake.put("codex", own(name, Some("qa"), "0.5.0", true));
+        hub.c.db().execute(row, [&hub.ids[1], name]).unwrap();
+    }
+    // Of `wiki` there is no newer one that is taken.
+    hub.commit("2", &[("wiki/hooks/hooks.json", "{}")]);
+    hub.refresh();
+    hub.has("jira", "2");
+    let moves = ["1 jira 1 qa busy", "1 wiki 1 qa busy"];
+    hub.has_left(&moves);
+    assert_eq!(hub.copy("agy", "jira"), Some((true, true)));
+    assert_eq!(hub.copy("codex", "jira"), Some((false, true)));
+    // What this look has for `wiki` comes after the update.
+    hub.commit("3", &[]);
+    hub.later(HOUR);
+    hub.has("jira", "3");
+    hub.has_left(&moves);
+    let has_own = |hub: &Hub, name: &str| {
+        let plugins = hub.fake.plugins("codex");
+        plugins.iter().any(|p| p.name == name && !p.ours)
+    };
+    assert!(has_own(&hub, "jira") && has_own(&hub, "wiki"));
+
+    assert_eq!(hub.settle("jira", 1), None);
+    assert_eq!(hub.left(), moves[1..]);
+    assert!(!has_own(&hub, "jira"));
+    assert_eq!(hub.copy("codex", "jira"), Some((true, true)));
+}
+
+#[test]
+fn an_agent_that_cannot_be_read_is_tried_again() {
+    let mut hub = Hub::looking();
+    hub.fake.fail("claude", "list", "no");
+    hub.fake.fail("codex", "list", "no");
+    hub.let_it_look();
+    let forget = "DELETE FROM plugin_settings WHERE plugin = 'wiki'";
+    assert_eq!(hub.c.db().execute(forget, []).unwrap(), 3);
+    hub.commit("2", &[]);
+    hub.refresh();
+    hub.has("wiki", "2");
+    // The one that keeps no copy has the new one all the same.
+    hub.has_left(&["1 jira 1 - no"]);
+    assert_eq!(hub.in_store("jira"), "2");
+    assert_eq!(hub.copy("codex", "jira"), Some((false, true)));
+    is_tried_in_an_hour(&mut hub, "list");
+    assert_eq!(hub.copy("codex", "jira"), Some((true, true)));
+}
+
+#[test]
+fn tries_again_with_every_marketplace_off() {
+    let mut hub = Hub::looking();
+    hub.set_marketplace(false);
+    hub.commit("2", &[]);
+    hub.fake.fail("codex", "install_copy", "no");
+    hub.refresh();
+    hub.has_left(&["1 jira 1 - no", "1 wiki 1 - no"]);
+    is_tried_in_an_hour(&mut hub, "install_copy");
+    assert_eq!(hub.copy("codex", "jira"), Some((true, true)));
 }

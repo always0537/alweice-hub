@@ -257,6 +257,8 @@ pub(super) enum Task {
         marketplace: String,
         plugin: String,
         agent: String,
+        /// As of [`Task::Update`]. Such a one only tries again what failed, and no move.
+        is_auto: bool,
     },
     /// Does what was left undone when the core stopped.
     GoOn,
@@ -367,12 +369,15 @@ impl Task {
     }
 
     fn is_auto(&self) -> bool {
-        matches!(self, Task::Update { is_auto: true, .. })
+        matches!(
+            self,
+            Task::Update { is_auto: true, .. } | Task::Settle { is_auto: true, .. }
+        )
     }
 
     /// A user asked for the same: it is done whatever is set for the plugin by then.
     fn becomes_the_users(&mut self) {
-        if let Task::Update { is_auto, .. } = self {
+        if let Task::Update { is_auto, .. } | Task::Settle { is_auto, .. } = self {
             *is_auto = false;
         }
     }
@@ -398,6 +403,8 @@ impl Task {
     /// Whether it can bring the plugin of `row` in the agent to what that is to become.
     pub fn settles(&self, row: &Pending) -> bool {
         match self {
+            // Finishing a move removes the user's own copy, which the Hub does not do unasked.
+            _ if self.is_auto() && row.own.is_some() => false,
             Task::GoOn => true,
             // What failed is not tried again by it.
             Task::Fill(_) => row.error.is_none(),
@@ -1149,9 +1156,10 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
         Task::Update {
             marketplace,
             plugin,
+            is_auto,
             ..
         } => {
-            turn.result = updates::update(&run, marketplace, plugin).await;
+            turn.result = updates::update(&run, marketplace, plugin, *is_auto).await;
             return;
         }
         Task::Move {
@@ -1178,8 +1186,12 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
             marketplace,
             plugin,
             agent,
+            is_auto,
         } => {
-            turn.result = updates::settle(&run, marketplace, plugin, agent).await;
+            turn.result = match is_auto {
+                true => updates::settle_again(&inner, plugin, agent).await,
+                false => updates::settle(&run, marketplace, plugin, agent).await,
+            };
             return;
         }
         Task::GoOn => {
