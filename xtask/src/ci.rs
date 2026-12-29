@@ -5,7 +5,7 @@
 //! does for the cache. For a selection they build only its crates; `crates/workspace-hack` keeps
 //! the features of the third-party crates the same, so those still come from that cache.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -120,14 +120,21 @@ enum Plan {
 
 /// The nextest filterset for the tests of `crates`.
 fn filterset(crates: &BTreeMap<String, Pick>) -> String {
+    let ids = |name: &str, binaries: &[String]| -> Vec<String> {
+        binaries
+            .iter()
+            .map(|binary| format!("binary_id({name}::{binary})"))
+            .collect()
+    };
     let tests: Vec<_> = crates
         .iter()
         .flat_map(|(name, pick)| match pick {
             Pick::All => vec![format!("package({name})")],
-            Pick::Binaries(binaries) => binaries
-                .iter()
-                .map(|binary| format!("binary_id({name}::{binary})"))
-                .collect(),
+            Pick::Binaries(binaries) => ids(name, binaries),
+            Pick::UnitTestsAnd(binaries) => {
+                // The id of a library's own test binary is the name of the package.
+                [vec![format!("binary_id({name})")], ids(name, binaries)].concat()
+            }
         })
         .collect();
     tests.join(" | ")
@@ -143,7 +150,7 @@ fn built_tests(
         .map(|(name, pick)| {
             let tests = match pick {
                 Pick::All => workspace.tests_of(name).to_vec(),
-                Pick::Binaries(binaries) => binaries.clone(),
+                Pick::Binaries(binaries) | Pick::UnitTestsAnd(binaries) => binaries.clone(),
             };
             (name.clone(), tests)
         })
@@ -366,15 +373,23 @@ impl RustTests {
         args
     }
 
-    /// Whether `part` is only test files whose tests are all `#[ignore]` (`ignored`), which the
-    /// real OS step runs and this one does not.
-    fn only_ignored(part: &Part, ignored: &BTreeSet<String>) -> bool {
-        part.run.iter().all(|(name, pick)| match pick {
-            Pick::All => false,
-            Pick::Binaries(tests) => tests
-                .iter()
-                .all(|test| ignored.contains(&format!("{name}::{test}"))),
-        })
+    /// Why the selected test files of `part` have nothing for this step, if so: only the real OS
+    /// step runs `#[ignore]` tests, and it runs no others.
+    fn nothing_to_run(&self, part: &Part, found: &empty_binaries::Found) -> Option<&'static str> {
+        let (without, why) = if self.real_os {
+            (&found.none_ignored, "no #[ignore] tests selected")
+        } else {
+            (&found.only_ignored, "only #[ignore] tests selected")
+        };
+        part.run
+            .iter()
+            .all(|(name, pick)| match pick {
+                Pick::All | Pick::UnitTestsAnd(_) => false,
+                Pick::Binaries(tests) => tests
+                    .iter()
+                    .all(|test| without.contains(&format!("{name}::{test}"))),
+            })
+            .then_some(why)
     }
 
     /// What to build and run of `selection`; `None` when the step builds all it has.
@@ -509,17 +524,15 @@ impl RustTests {
         if !built {
             return Ok(false);
         }
-        if let Some(part) = &part
-            && !self.real_os
-        {
+        if let Some(part) = &part {
             let workspace = &selection.workspace;
-            let ignored = empty_binaries::check(
+            let found = empty_binaries::check(
                 root,
                 &selected_args(&part.build, workspace),
                 &built_tests(&part.build, workspace),
             )?;
-            if RustTests::only_ignored(part, &ignored) {
-                println!("{}: only #[ignore] tests selected", self.name);
+            if let Some(why) = self.nothing_to_run(part, &found) {
+                println!("{}: {why}", self.name);
                 rust_report::not_run(self.name, &report_to.env, report_to.summary.as_deref());
                 return Ok(true);
             }

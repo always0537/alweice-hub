@@ -139,7 +139,7 @@ uses = ["hub-machines", "hub-sessions"]
 uses = ["hub-agents", "hub-machines", "hub-sessions"]
 
 [remote_notices]
-uses = ["hub-machines", "hub-sessions"]
+uses = ["hub-cli", "hub-machines", "hub-sessions"]
 runs_the_executable = "the container runs the built alweice-hub"
 
 [session_messages]

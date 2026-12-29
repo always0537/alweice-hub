@@ -50,6 +50,8 @@ pub enum Pick {
     All,
     /// Only these integration tests (`tests/<name>.rs`), sorted; never empty.
     Binaries(Vec<String>),
+    /// The unit tests of its library, and these integration tests, sorted.
+    UnitTestsAnd(Vec<String>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -358,7 +360,8 @@ const NOT_PRODUCT: &[&str] = &["xtask", "workspace-hack"];
 /// What starts, installs and updates the executable: the real OS tests are about these.
 const REAL_OS_READERS: &[&str] = &["hub-cli", "hub-client", "hub-core", "hub-platform"];
 
-/// The test of hub-core that every change to the product runs.
+/// The test of hub-core that every change to the product runs, with its unit tests: those look at
+/// the upgrades and the path rules of all parts together.
 const BASIC: &str = "basic";
 
 /// What a changed file of a crate in `ASSEMBLY` is.
@@ -430,6 +433,7 @@ pub fn select(
     // The crates of `ASSEMBLY` that changed themselves, and single tests of them.
     let mut assembly = BTreeSet::new();
     let mut single_tests: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let mut changed_cli_test = false;
     let mut files = BTreeSet::new();
     let mut all_vitest = false;
     let mut e2e = false;
@@ -466,6 +470,7 @@ pub fn select(
                     match assembly_file(path, package) {
                         AssemblyFile::Test(name) => {
                             single.insert(name.to_string());
+                            changed_cli_test |= package.name == "hub-cli";
                         }
                         AssemblyFile::Tags => {
                             let rows = changed_tags.get(&package.name).into_iter().flatten();
@@ -519,7 +524,8 @@ pub fn select(
         .iter()
         .any(|name| !NOT_PRODUCT.contains(&name.as_str()));
     let e2e = e2e || product;
-    let real_os = REAL_OS_READERS.iter().any(|name| affected.contains(*name));
+    // A test file may have `#[ignore]` tests, which no other step runs.
+    let real_os = changed_cli_test || REAL_OS_READERS.iter().any(|name| affected.contains(*name));
 
     for &name in ASSEMBLY {
         if affected.contains(name) {
@@ -532,10 +538,13 @@ pub fn select(
                 .is_some_and(|uses| !uses.is_disjoint(&affected))
         });
         tests.extend(single_tests.remove(name).unwrap_or_default());
-        if product && name == "hub-core" && workspace.tests_of(name).iter().any(|t| t == BASIC) {
+        let for_product = product && name == "hub-core";
+        if for_product && workspace.tests_of(name).iter().any(|t| t == BASIC) {
             tests.insert(BASIC.to_string());
         }
-        if !tests.is_empty() {
+        if for_product && workspace.has_lib(name) {
+            crates.insert(name.to_string(), Pick::UnitTestsAnd(Vec::from_iter(tests)));
+        } else if !tests.is_empty() {
             crates.insert(name.to_string(), Pick::Binaries(Vec::from_iter(tests)));
         }
     }
@@ -588,6 +597,11 @@ fn reasons(
             .map(|(name, pick)| match pick {
                 Pick::All => name.clone(),
                 Pick::Binaries(binaries) => format!("{name} ({})", binaries.join(", ")),
+                Pick::UnitTestsAnd(binaries) => {
+                    let unit_tests = std::iter::once("unit tests");
+                    let all = unit_tests.chain(binaries.iter().map(String::as_str));
+                    format!("{name} ({})", Vec::from_iter(all).join(", "))
+                }
             })
             .collect::<Vec<_>>()
             .join(", ")

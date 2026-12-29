@@ -58,19 +58,33 @@ fn problems(
     Ok(problems)
 }
 
-/// The ids of `binaries` whose tests in `list` are all `#[ignore]`.
-fn only_ignored(list: &str, binaries: &Binaries) -> Result<BTreeSet<String>, String> {
+/// The ids of the binaries with only `#[ignore]` tests, and of the ones with none of them; one
+/// without any test is in both.
+#[derive(Debug, Default, PartialEq)]
+pub struct Found {
+    pub only_ignored: BTreeSet<String>,
+    pub none_ignored: BTreeSet<String>,
+}
+
+fn find_ignored(list: &str, binaries: &Binaries) -> Result<Found, String> {
     let list: Value =
         serde_json::from_str(list).map_err(|e| format!("cargo nextest list: not JSON: {e}"))?;
-    Ok(binaries
-        .iter()
-        .flat_map(|(name, tests)| tests.iter().map(move |test| format!("{name}::{test}")))
-        .filter(|id| {
-            list["rust-suites"][id]["testcases"]
-                .as_object()
-                .is_some_and(|cases| cases.values().all(|case| case["ignored"] == true))
-        })
-        .collect())
+    let mut found = Found::default();
+    for (name, tests) in binaries {
+        for test in tests {
+            let id = format!("{name}::{test}");
+            let Some(cases) = list["rust-suites"][&id]["testcases"].as_object() else {
+                continue;
+            };
+            if cases.values().all(|case| case["ignored"] == true) {
+                found.only_ignored.insert(id.clone());
+            }
+            if cases.values().all(|case| case["ignored"] == false) {
+                found.none_ignored.insert(id);
+            }
+        }
+    }
+    Ok(found)
 }
 
 fn read_allowed(
@@ -84,13 +98,8 @@ fn read_allowed(
     Ok(allowed)
 }
 
-/// Checks `binaries`, which were built with `args`; the error is the lines to print. Returns the
-/// ids of the ones whose tests are all `#[ignore]`.
-pub fn check(
-    root: &Path,
-    args: &[String],
-    binaries: &Binaries,
-) -> Result<BTreeSet<String>, String> {
+/// Checks `binaries`, which were built with `args`; the error is the lines to print.
+pub fn check(root: &Path, args: &[String], binaries: &Binaries) -> Result<Found, String> {
     let list = output_of(
         "cargo nextest list",
         cargo_command()
@@ -101,7 +110,7 @@ pub fn check(
     )?;
     let problems = problems(&list, binaries, &read_allowed(root, binaries)?)?;
     if problems.is_empty() {
-        only_ignored(&list, binaries)
+        find_ignored(&list, binaries)
     } else {
         Err(problems.join("\n"))
     }

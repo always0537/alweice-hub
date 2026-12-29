@@ -37,16 +37,16 @@ only where the changes since the merge-base with `origin/master` (uncommitted on
 `cargo xtask e2e` runs the browser tests, also only when the changes affect them. `--all` (or
 `HUB_TEST_ALL=1`) runs every test.
 `cargo xtask changes` prints what runs and why; a part's change runs that part, the parts that use
-it, the tests of the core tagged with them and `basic`. The tags are in `tests/tags.toml` of
-`hub-core` and `hub-cli`; a change to one of these two crates itself runs all of its tests, a change
-to one test file only that file.
+it, the tests of the core tagged with them, its unit tests and `basic`. The tags are in
+`tests/tags.toml` of `hub-core` and `hub-cli`; a change to one of these two crates itself runs all of
+its tests, a change to one test file only that file.
 When only some crates are selected, only those are built, tested and checked by clippy; when none
 is, neither runs (except clippy on the release build of `hub-client`).
 `crates/hub-core/tests/basic.rs` starts the whole server and runs for every change to the product, so
 only short flows belong in it. `cargo xtask check-tags` (part of `cargo xtask ci`) fails on a test
-file of `hub-core` or `hub-cli` without tags. `cargo xtask check-layers` (part of `cargo xtask ci`) checks that the
-crates depend on each other only along the table in `xtask/src/layers.rs`; a new dependency between
-parts needs a design change first.
+file of `hub-core` or `hub-cli` without tags. `cargo xtask check-layers` (part of `cargo xtask ci`)
+checks that the crates depend on each other only along the table in `xtask/src/layers.rs`; a new
+dependency between parts needs a design change first.
 After adding a third-party dependency or changing its features, run `cargo hakari generate` and
 `cargo hakari manage-deps`, and update `xtask/release-features.txt` (`cargo xtask
 check-release-features` prints the differences; a feature the release build did not have needs a
@@ -80,8 +80,8 @@ number.
 **A test across parts** goes in `crates/hub-core/tests/` and uses `TestCore`. Add its file to
 `crates/hub-core/tests/tags.toml` with `uses`, the parts it uses; when in doubt, name more, as a
 missing one means the test does not run when that part changes. If it runs the built `alweice-hub`,
-add `runs_the_executable` with the reason. A test that needs one part, and the ones that part may
-use, goes in that part instead.
+add `runs_the_executable` with the reason, and `hub-cli` to `uses`. A test that needs one part, and
+the ones that part may use, goes in that part instead.
 
 ## Rules
 

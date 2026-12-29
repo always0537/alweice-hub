@@ -2,7 +2,7 @@
 # `uses`: the crates a file's tests use, whose changes run them; when in doubt, name more.
 
 [agent]
-uses = ["hub-cli", "hub-client", "hub-core", "hub-platform"]
+uses = ["hub-agent-base", "hub-cli", "hub-client", "hub-core", "hub-platform"]
 runs_the_executable = "runs the built alweice-hub"
 
 [cli]

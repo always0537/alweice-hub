@@ -157,7 +157,7 @@ fn known_reads_across_folders() {
     assert_eq!(
         frame.rust,
         rust(&[
-            ("hub-core", only(&["basic", "events", "remote_notices"])),
+            ("hub-core", unit_and(&["basic", "events", "remote_notices"])),
             ("hub-sessions", Pick::All),
         ])
     );
@@ -379,7 +379,7 @@ fn tags_in_parts(name: &str) -> Result<Tags, String> {
             files_view.uses = ["hub-files", "hub-machines"]
             plugins_cross.uses = ["hub-machines", "hub-plugins"]
             [remote_notices]
-            uses = ["hub-machines", "hub-sessions"]
+            uses = ["hub-cli", "hub-machines", "hub-sessions"]
             runs_the_executable = "in a container"
             "#
         }
@@ -425,6 +425,10 @@ fn only(tests: &[&str]) -> Pick {
     Pick::Binaries(tests.iter().map(|test| test.to_string()).collect())
 }
 
+fn unit_and(tests: &[&str]) -> Pick {
+    Pick::UnitTestsAnd(tests.iter().map(|test| test.to_string()).collect())
+}
+
 fn rust(picks: &[(&str, Pick)]) -> Rust {
     Rust::Crates(
         picks
@@ -451,15 +455,15 @@ fn only_plugins_picks_its_assembly_tests() {
         let selection = selected_in_parts(&[path]);
         assert_eq!(
             selection.reasons,
-            "changed: crates/hub-plugins → testing hub-plugins, hub-core (basic, plugins_cross) \
-             (depend on it), e2e; skipping vitest, real OS",
+            "changed: crates/hub-plugins → testing hub-plugins, hub-core (unit tests, basic, \
+             plugins_cross) (depend on it), e2e; skipping vitest, real OS",
             "{path}"
         );
         assert_eq!(
             parts(selection),
             (
                 rust(&[
-                    ("hub-core", only(&["basic", "plugins_cross"])),
+                    ("hub-core", unit_and(&["basic", "plugins_cross"])),
                     ("hub-plugins", Pick::All),
                 ]),
                 Vitest::None,
@@ -476,8 +480,8 @@ fn only_an_adapter_picks_its_users() {
     assert_eq!(
         selected_in_parts(&["crates/hub-agent-codex/src/x.rs"]).reasons,
         "changed: crates/hub-agent-codex → testing hub-agent-codex, hub-agent, hub-agents, \
-         hub-core (basic, events, plugins_cross, remote_notices), hub-plugins, hub-sessions, \
-         xtask (depend on it), e2e; skipping vitest, real OS"
+         hub-core (unit tests, basic, events, plugins_cross, remote_notices), hub-plugins, \
+         hub-sessions, xtask (depend on it), e2e; skipping vitest, real OS"
     );
 }
 
@@ -515,7 +519,7 @@ fn a_test_file_of_the_core_picks_only_itself() {
         ])
         .rust,
         rust(&[
-            ("hub-core", only(&["auth", "basic", "plugins_cross"])),
+            ("hub-core", unit_and(&["auth", "basic", "plugins_cross"])),
             ("hub-plugins", Pick::All),
         ])
     );
@@ -574,8 +578,8 @@ fn basic_runs_for_every_product_change() {
             Rust::None => false,
             Rust::Crates(crates) => match crates.get("hub-core") {
                 Some(Pick::All) => true,
-                Some(Pick::Binaries(tests)) => tests.contains(&"basic".to_string()),
-                None => false,
+                Some(Pick::UnitTestsAnd(tests)) => tests.contains(&"basic".to_string()),
+                Some(Pick::Binaries(_)) | None => false,
             },
         };
         assert!(basic, "{path}: {}", selection.reasons);
@@ -615,11 +619,12 @@ fn the_executable_tests_run_by_their_roll_call() {
     );
 
     let notices = |path| match pick_of(path, "hub-core") {
-        Some(Pick::Binaries(tests)) => tests.contains(&"remote_notices".to_string()),
+        Some(Pick::UnitTestsAnd(tests)) => tests.contains(&"remote_notices".to_string()),
         pick => panic!("{path}: {pick:?}"),
     };
     assert!(notices("crates/hub-sessions/src/x.rs"));
     assert!(notices("crates/hub-machines/src/x.rs"));
+    assert!(notices("crates/hub-cli/src/x.rs"));
     assert!(!notices("crates/hub-plugins/src/x.rs"));
 }
 
@@ -634,6 +639,7 @@ fn e2e_and_real_os_follow_the_crates() {
         ("crates/hub-http/src/x.rs", true, true),
         ("crates/hub-ssh/src/x.rs", true, false),
         ("crates/hub-core/tests/auth.rs", false, false),
+        ("crates/hub-cli/tests/real_os.rs", false, true),
         ("docs/proxy.md", false, false),
     ] {
         let selection = selected_in_parts(&[path]);

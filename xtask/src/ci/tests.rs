@@ -356,19 +356,46 @@ fn executable_tests_build_the_executable() {
 
 #[test]
 fn ignored_tests_alone_are_left_to_the_real_os_step() {
-    let ignored = BTreeSet::from(["hub-cli::real_os".to_string()]);
-    let only_ignored = |crates: &[(&str, Pick)]| {
+    let found = empty_binaries::Found {
+        only_ignored: ["hub-cli::real_os".to_string()].into(),
+        none_ignored: ["hub-cli::cli".to_string()].into(),
+    };
+    let nothing_to_run = |step: RustTests, crates: &[(&str, Pick)]| {
         let part = Part {
             build: picks(crates),
             run: picks(crates),
         };
-        RustTests::only_ignored(&part, &ignored)
+        step.nothing_to_run(&part, &found)
     };
-    let real_os = ("hub-cli", binaries(&["real_os"]));
-    assert!(only_ignored(std::slice::from_ref(&real_os)));
-    assert!(!only_ignored(&[real_os, ("hub-core", binaries(&["http"]))]));
-    assert!(!only_ignored(&[("hub-cli", binaries(&["cli", "real_os"]))]));
-    assert!(!only_ignored(&[("hub-cli", Pick::All)]));
+    let real_os = [("hub-cli", binaries(&["real_os"]))];
+    let cli = [("hub-cli", binaries(&["cli"]))];
+    let only = Some("only #[ignore] tests selected");
+    assert_eq!(nothing_to_run(RustTests::workspace(), &real_os), only);
+    assert_eq!(nothing_to_run(RustTests::workspace(), &cli), None);
+    let no = Some("no #[ignore] tests selected");
+    assert_eq!(nothing_to_run(RustTests::real_os(), &cli), no);
+    assert_eq!(nothing_to_run(RustTests::real_os(), &real_os), None);
+    for crates in [
+        &[("hub-cli", binaries(&["cli", "real_os"]))][..],
+        &[("hub-cli", Pick::All)],
+        &[("hub-core", Pick::UnitTestsAnd(Vec::new()))],
+    ] {
+        assert_eq!(nothing_to_run(RustTests::workspace(), crates), None);
+        assert_eq!(nothing_to_run(RustTests::real_os(), crates), None);
+    }
+}
+
+#[test]
+fn unit_tests_run_with_the_binaries() {
+    let crates = picks(&[("hub-core", Pick::UnitTestsAnd(vec!["basic".to_string()]))]);
+    assert_eq!(
+        filterset(&crates),
+        "binary_id(hub-core) | binary_id(hub-core::basic)"
+    );
+    assert_eq!(
+        super::selected_build_args(&crates, &workspace()).join(" "),
+        "test --no-run -p hub-core --lib --bins --test basic --features hub-core/test-hooks"
+    );
 }
 
 #[test]
