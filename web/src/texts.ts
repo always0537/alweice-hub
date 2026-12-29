@@ -1125,6 +1125,22 @@ export const texts = {
   pushTransferOffline: (machine: string) => ` · ${machine} is offline`,
   pushTransferNeeds: (machine: string, version: string) => ` · ${machine} needs Hub ${version}`,
   pushTransferUpdating: (machine: string) => ` · ${machine} is updating`,
+  // A notice about plugins (PRD-67). Another machine's has `pushKindOn` around its title.
+  pushPlugins: {
+    updated: 'Plugins updated',
+    /** `version`: `null` when it has none. `off`: the agents the update turned it off in. */
+    plugin: (name: string, version: string | null, off: string[]) =>
+      (version === null ? name : `${name} ${version}`) +
+      (off.length === 0 ? '' : ` (turned off in ${off.join(', ')})`),
+    couldntUpdate: (plugin: string) => `Couldn't update ${plugin}`,
+    couldntUpdateMany: (n: number) => `Couldn't update ${n} plugins`,
+    couldntUpdateSome: "Couldn't update some plugins",
+    couldntCheck: (marketplace: string) => `Couldn't check ${marketplace} for updates`,
+    couldntCheckMany: "Couldn't check for updates",
+    /** `more`: how many did not fit in the push. */
+    list: (names: string[], more: number) =>
+      names.join(', ') + (more === 0 ? '' : `, and ${more} more`),
+  },
   // Turning notifications on and off on this device (PRD-25 decision 29). Turning on fails with
   // one of the fixed reasons, never the core's or the browser's own words.
   notificationsTurnOnFailed: (reason: string) =>

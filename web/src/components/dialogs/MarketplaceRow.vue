@@ -4,8 +4,8 @@
 import { computed, ref, useTemplateRef } from 'vue'
 import { useKeptFocus } from '../../keptFocus'
 import { useNow } from '../../now'
+import { failureText } from '../../pluginFailures'
 import {
-  failureText,
   isUnfinished,
   jobText,
   type PluginsContext,

@@ -2,8 +2,8 @@
 // Adding a marketplace: its address, and under it what became of the ones asked for, which a job
 // downloads. A failed one stays there for as long as the core keeps it.
 import { computed, ref, useId } from 'vue'
+import { failureText } from '../../pluginFailures'
 import {
-  failureText,
   isUnfinished,
   jobText,
   type PluginsContext,

@@ -6,9 +6,9 @@
 // What a job has made of it is shown until a reading of everything that began after the job ended
 // is there: one that began before can still say what was.
 import { effectScope, reactive, watch } from 'vue'
+import { failureText } from './pluginFailures'
 import {
   agentKey,
-  failureText,
   inAgent,
   isOfAgent,
   keyOf,

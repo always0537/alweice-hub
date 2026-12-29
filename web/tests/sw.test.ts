@@ -512,6 +512,227 @@ describe("a transfer's push (PRD-39)", () => {
   })
 })
 
+describe('a push about plugins (PRD-67)', () => {
+  const updated = (plugins: unknown, over: object = {}) => ({
+    v: 1,
+    kind: 'plugins',
+    id: 'P1',
+    event: 'updated',
+    plugins,
+    more: 0,
+    ...over,
+  })
+  const failed = (problems: unknown, over: object = {}) => ({
+    v: 1,
+    kind: 'plugins',
+    id: 'P1',
+    event: 'failed',
+    problems,
+    more: 0,
+    ...over,
+  })
+  const jira = { name: 'jira', version: '1.14.0', off: [] }
+  const update = (name: string, why?: object) => ({ kind: 'update', name, ...(why && { why }) })
+  const check = (name: string, why?: object) => ({ kind: 'check', name, ...(why && { why }) })
+  const inUse = { code: 'IN_USE', message: 'the core said' }
+  const noGit = { code: 'GIT_NOT_FOUND', message: 'the core said' }
+  const devBox = { machine: { id: 'M1', name: 'dev-box' } }
+
+  async function shown(content: unknown) {
+    const scope = scopeWith([])
+    await push(scope, content)
+    expect(scope.registration.showNotification).toHaveBeenCalledOnce()
+    const [title, options] = scope.registration.showNotification.mock.calls[0]!
+    return { title, options }
+  }
+  const said = async (content: unknown) => {
+    const { title, options } = await shown(content)
+    return [title, options.body]
+  }
+
+  it.each<[string, unknown, string, string]>([
+    [
+      'updated',
+      updated([{ name: 'dev-team', version: '3.7.0', off: [] }, jira]),
+      'Plugins updated',
+      'dev-team 3.7.0, jira 1.14.0',
+    ],
+    [
+      'updated, one without a version',
+      updated([jira, { name: 'qadb', version: null, off: [] }]),
+      'Plugins updated',
+      'jira 1.14.0, qadb',
+    ],
+    [
+      'updated, turned off in an agent',
+      updated([{ name: 'qadb', version: '1.4.0', off: ['Codex'] }]),
+      'Plugins updated',
+      'qadb 1.4.0 (turned off in Codex)',
+    ],
+    [
+      'updated, without a version and turned off in two agents',
+      updated([{ name: 'qadb', version: null, off: ['Codex', 'work'] }, jira]),
+      'Plugins updated',
+      'qadb (turned off in Codex, work), jira 1.14.0',
+    ],
+    [
+      'one not updated',
+      failed([update('qadb', inUse)]),
+      "Couldn't update qadb",
+      'Some of its files are in use. End the conversations that use it, then try again.',
+    ],
+    [
+      'one that cannot be installed',
+      failed([
+        update('qadb', { code: 'CANT_INSTALL', message: 'm', blocked: 'extras', extras: ['hooks'] }),
+      ]),
+      "Couldn't update qadb",
+      "A newer version can't be installed: it also has hooks.",
+    ],
+    [
+      'one that failed in the agents',
+      failed([
+        update('qadb', {
+          code: 'AGENTS_FAILED',
+          message: 'm',
+          failures: [
+            { agent: 'Codex', message: 'no such folder' },
+            { agent: 'work', message: 'not signed in' },
+          ],
+        }),
+      ]),
+      "Couldn't update qadb",
+      'Codex: no such folder\nwork: not signed in',
+    ],
+    [
+      'two not updated',
+      failed([update('qadb'), update('zephyr')]),
+      "Couldn't update 2 plugins",
+      'qadb, zephyr',
+    ],
+    [
+      'one not checked',
+      failed([check('agent-plugins', { code: 'DOWNLOAD_FAILED', message: 'fatal: not found' })]),
+      "Couldn't check agent-plugins for updates",
+      'fatal: not found',
+    ],
+    [
+      'two not checked',
+      failed([check('agent-plugins'), check('qa-agent-skills')]),
+      "Couldn't check for updates",
+      'agent-plugins, qa-agent-skills',
+    ],
+    [
+      'one of each',
+      failed([update('qadb'), check('agent-plugins')]),
+      "Couldn't update some plugins",
+      'qadb, agent-plugins',
+    ],
+  ])('says it: %s', async (_name, content, title, body) => {
+    expect(await said(content)).toEqual([title, body])
+  })
+
+  it('says which machine when it is another one', async () => {
+    const theirs = await shown(updated([jira], devBox))
+    expect(theirs.title).toBe('Plugins updated · dev-box')
+    expect(theirs.options.body).toBe('jira 1.14.0')
+    expect(theirs.options.data).toEqual({ plugins: true, machine: 'M1' })
+    expect(await said(failed([update('qadb', noGit)], devBox))).toEqual([
+      "Couldn't update qadb · dev-box",
+      "Git isn't installed on dev-box.",
+    ])
+    expect(await said(failed([update('qadb', noGit)]))).toEqual([
+      "Couldn't update qadb",
+      "Git isn't installed on this computer.",
+    ])
+  })
+
+  it('says how many did not fit', async () => {
+    const more = { more: 3 }
+    expect(await said(updated([jira], more))).toEqual(['Plugins updated', 'jira 1.14.0, and 3 more'])
+    const some = "Couldn't update some plugins"
+    expect(await said(failed([update('qadb')], more))).toEqual([some, 'qadb, and 3 more'])
+    expect(await said(failed([update('qadb'), update('zephyr')], more))).toEqual([
+      some,
+      'qadb, zephyr, and 3 more',
+    ])
+    expect(await said(failed([update('qadb'), check('agent-plugins')], more))).toEqual([
+      some,
+      'qadb, agent-plugins, and 3 more',
+    ])
+    const checks = "Couldn't check for updates"
+    expect(await said(failed([check('agent-plugins')], more))).toEqual([
+      checks,
+      'agent-plugins, and 3 more',
+    ])
+    expect(await said(failed([check('agent-plugins'), check('qa-agent-skills')], more))).toEqual([
+      checks,
+      'agent-plugins, qa-agent-skills, and 3 more',
+    ])
+  })
+
+  it('without `more`, everything fitted', async () => {
+    expect(await said(updated([jira], { more: undefined }))).toEqual([
+      'Plugins updated',
+      'jira 1.14.0',
+    ])
+  })
+
+  it.each<[string, unknown]>([
+    ['an event nobody knows here', updated([jira], { event: 'removed' })],
+    ['no plugins', updated([])],
+    ['plugins that are no list', updated({ 0: jira })],
+    ["a plugin's name", updated([{ ...jira, name: 7 }])],
+    ['a version', updated([{ ...jira, version: 2 }])],
+    ['the agents it is off in', updated([{ ...jira, off: 'Codex' }])],
+    ['no problems', failed([])],
+    ['problems that are no list', failed('qadb')],
+    ["a problem's name", failed([{ kind: 'update', name: null, why: inUse }])],
+    ["a problem's kind", failed([{ kind: 'remove', name: 'qadb', why: inUse }])],
+    ['a machine without a name', updated([jira], { machine: { id: 'M1' } })],
+    ['a machine that is a text', updated([jira], { machine: 'M1' })],
+    ['another version', updated([jira], { v: 2 })],
+    ['no id', updated([jira], { id: undefined })],
+    ['how many more', updated([jira], { more: '3' })],
+    ['one problem without why', failed([update('qadb')])],
+    ['a code', failed([update('qadb', { code: 7, message: 'm' })])],
+    ['a message', failed([update('qadb', { code: 'IN_USE' })])],
+    ['what it is blocked by', failed([update('qadb', { code: 'CANT_INSTALL', message: 'm' })])],
+    ['which agents failed', failed([update('qadb', { code: 'AGENTS_FAILED', message: 'm' })])],
+  ])("shows something for what it can't read: %s", async (_name, content) => {
+    expect(await shown(content)).toEqual({
+      title: 'Alweice Hub',
+      options: {
+        body: 'Something changed in Alweice Hub.',
+        ...ICONS,
+        tag: 'alweice-other',
+        data: { session: null, machine: null },
+      },
+    })
+  })
+
+  it('each push is a notice of its own', async () => {
+    const first = await shown(updated([jira]))
+    expect(first.options).toEqual({
+      body: 'jira 1.14.0',
+      ...ICONS,
+      tag: 'plugins-P1',
+      renotify: true,
+      data: { plugins: true, machine: 'local' },
+    })
+    const second = await shown(updated([jira], { id: 'P2' }))
+    expect(second.options.tag).toBe('plugins-P2')
+  })
+
+  it('shows without asking the tabs, also one with the plugins open', async () => {
+    const viewer = tab('visible', () => ({ viewing: true }), () => ({ viewing: true }))
+    const scope = scopeWith([viewer])
+    await push(scope, updated([jira]))
+    expect(viewer.postMessage).not.toHaveBeenCalled()
+    expect(scope.registration.showNotification).toHaveBeenCalledOnce()
+  })
+})
+
 describe('a click on a notice', () => {
   it('a click brings the first tab to S1', async () => {
     const first = tab('hidden')
@@ -628,6 +849,61 @@ describe("a click on a transfer's notice (PRD-39)", () => {
       const none = scopeWith([])
       await click(none, data)
       expect(none.clients.openWindow, JSON.stringify(data)).toHaveBeenCalledExactlyOnceWith('/')
+    }
+  })
+})
+
+describe('a click on a notice about plugins (PRD-67)', () => {
+  const theirs = { plugins: true, machine: 'M1' }
+
+  it('brings the most recent main window to the plugins of that machine', async () => {
+    // Whatever a window says it has: the question names no conversation.
+    const windows = [windowOf('A', false, true), windowOf('B', true), windowOf('A', true, true)]
+    const scope = scopeWith(windows)
+    const close = await click(scope, theirs)
+    expect(close).toHaveBeenCalledOnce()
+    expect(windows.map((w) => w.focus.mock.calls.length)).toEqual([0, 1, 0])
+    expect(windows.map(sent)).toEqual([[], [{ type: 'alweice-open-plugins', machine: 'M1' }], []])
+    expect(scope.clients.openWindow).not.toHaveBeenCalled()
+
+    const own = windowOf('A', true)
+    await click(scopeWith([own]), { plugins: true, machine: 'local' })
+    expect(sent(own)).toEqual([{ type: 'alweice-open-plugins', machine: 'local' }])
+  })
+
+  it('opens a window when there is no main one', async () => {
+    const detached = windowOf('A', false)
+    for (const windows of [[], [detached]]) {
+      const scope = scopeWith(windows)
+      await click(scope, theirs)
+      expect(scope.clients.openWindow).toHaveBeenCalledExactlyOnceWith('/?plugins=M1')
+    }
+    expect(detached.focus).not.toHaveBeenCalled()
+    expect(sent(detached)).toEqual([])
+  })
+
+  it('opens this machine for `local`, and the id is only ever a value', async () => {
+    for (const [machine, address] of [
+      ['local', '/?plugins=local'],
+      ['a&b=/#', '/?plugins=a%26b%3D%2F%23'],
+      [undefined, '/?plugins=local'],
+    ]) {
+      const scope = scopeWith([])
+      await click(scope, { plugins: true, machine })
+      expect(scope.clients.openWindow).toHaveBeenCalledExactlyOnceWith(address)
+    }
+  })
+
+  it('only `plugins: true` is about plugins: the older notices go where they did', async () => {
+    for (const [data, address] of [
+      [{ plugins: 'yes', machine: 'M1' }, '/'],
+      [{ session: null, machine: null }, '/'],
+      [{ transfers: true }, '/?transfers'],
+      [{ session: 'S1' }, '/sessions/S1?from=notification'],
+    ] as const) {
+      const scope = scopeWith([])
+      await click(scope, data)
+      expect(scope.clients.openWindow, JSON.stringify(data)).toHaveBeenCalledExactlyOnceWith(address)
     }
   })
 })

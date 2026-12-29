@@ -4,10 +4,9 @@
 // is about.
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useKeptFocus } from '../../keptFocus'
+import { failureText, type FailureText } from '../../pluginFailures'
 import {
   agentNameOf,
-  failureText,
-  type FailureText,
   isChange,
   isSameName,
   isUnfinished,
