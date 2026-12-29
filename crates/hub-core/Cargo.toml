@@ -12,35 +12,26 @@ publish = false
 # HUB_TEST_INSTALL_BASE (where a machine being added downloads the install script) through
 # ServerConfig::hooks,
 # store::bump_version_for_test for hub-cli's <executable>.test-bump-db, hub_core::push_testing
-# (a browser's push keys that decrypt what the core sends; needs p256), and pushes to local test
-# push services (`http://`, through hub-http's test-hooks, to 127.0.0.1 and localhost) (hub-cli's
-# test-hooks turns this on), TestHooks::ssh_config (every ssh run reads that config file instead of
-# the user's) and hub_ssh::testing (the sshd container of the machine tests); never enabled in
-# release builds.
-test-hooks = ["hub-agent/fake", "hub-base/test-hooks", "hub-files/test-hooks", "hub-http/test-hooks", "hub-plugins/test-hooks", "hub-sessions/test-hooks", "hub-ssh/test-hooks", "dep:p256"]
+# (a browser's push keys that decrypt what the core sends) (hub-cli's test-hooks turns this on), and
+# TestHooks::ssh_config (every ssh run reads that config file instead of the user's); never enabled
+# in release builds.
+test-hooks = ["hub-agent/fake", "hub-base/test-hooks", "hub-files/test-hooks", "hub-machines/test-hooks", "hub-plugins/test-hooks", "hub-sessions/test-hooks"]
 
 [dependencies]
 async-trait = "0.1.92"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }
 base64 = "0.22.1"
 ciborium = "0.2.2"
-# Reading the relay's WebSocket to each remote hub.
 futures-util = { version = "0.3.34", default-features = false }
-http-body-util = "0.1.5"
 hub-agent.workspace = true
 hub-agents.workspace = true
 hub-base.workspace = true
 hub-files.workspace = true
 hub-folders.workspace = true
-hub-http.workspace = true
+hub-machines.workspace = true
 hub-platform = { workspace = true, features = ["process"] }
 hub-plugins.workspace = true
 hub-sessions.workspace = true
-hub-ssh.workspace = true
-hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "tokio"] }
-# Only for hub_core::push_testing (test-hooks); release builds do not have it (ADR-25-1). The same
-# version and features as in [dev-dependencies].
-p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa"], optional = true }
 rand = "0.10.4"
 ring = "0.17"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
@@ -51,9 +42,6 @@ time = { version = "0.3.55", features = ["formatting", "macros"] }
 tokio = { workspace = true, features = ["fs", "process"] }
 tokio-util = "0.7.20"
 tower-http = { version = "0.6.11", features = ["set-header"] }
-# The relay's WebSocket client to each remote hub's events (ADR-33-2), and the event tests'; the
-# version axum uses.
-tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 ulid = "1.2.1"
 workspace-hack.workspace = true
 
@@ -65,13 +53,12 @@ hub-agents = { workspace = true, features = ["testing"] }
 hub-base = { workspace = true, features = ["testing"] }
 hub-files = { workspace = true, features = ["testing"] }
 hub-folders = { workspace = true, features = ["testing"] }
+hub-machines = { workspace = true, features = ["testing"] }
 hub-platform = { workspace = true, features = ["fake"] }
 hub-plugins = { workspace = true, features = ["testing"] }
 hub-sessions = { workspace = true, features = ["testing"] }
-# The browser side of the push tests: ECDH for decrypting, ECDSA for checking the VAPID signature.
-p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa"] }
-# FakeRelease and the rendered install scripts the machines being added install from.
-hub-client = { workspace = true, features = ["test-hooks"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+# The event tests' WebSocket client; the version axum uses.
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 zip = { version = "9.10.0", default-features = false, features = ["deflate"] }

@@ -14,6 +14,7 @@ members = [
     "crates/hub-files",
     "crates/hub-folders",
     "crates/hub-http",
+    "crates/hub-machines",
     "crates/hub-mask",
     "crates/hub-plugins",
     "crates/hub-sessions",
@@ -41,6 +42,7 @@ hub-core = { path = "crates/hub-core" }
 hub-files = { path = "crates/hub-files" }
 hub-folders = { path = "crates/hub-folders" }
 hub-http = { path = "crates/hub-http" }
+hub-machines = { path = "crates/hub-machines" }
 hub-mask = { path = "crates/hub-mask" }
 hub-platform = { path = "crates/hub-platform" }
 hub-plugins = { path = "crates/hub-plugins" }

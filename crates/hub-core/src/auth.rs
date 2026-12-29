@@ -5,15 +5,6 @@ pub use hub_base::auth::*;
 #[cfg(test)]
 use axum::http::{HeaderMap, header};
 
-use crate::server::AppState;
-
-impl AppState {
-    /// [`AuthState::sign_in_alive`].
-    pub(crate) async fn sign_in_alive(&self, id_hash: &str) -> Result<bool, String> {
-        self.auth.sign_in_alive(id_hash).await
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
