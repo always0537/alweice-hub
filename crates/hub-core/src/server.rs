@@ -495,9 +495,10 @@ pub async fn serve(
     let inbox = SessionMails(Arc::downgrade(&sessions));
     machines_part.state.set_inbox(Arc::new(inbox));
     let (notes, notices) = notices_for_push(&sessions, notices);
-    machines_part.state.set_notes(&notes, notices);
-    // PRD67-S3 takes the other end.
-    let (plugin_notices, _) = tokio::sync::mpsc::unbounded_channel();
+    let (plugin_notices_tx, plugin_notices) = tokio::sync::mpsc::unbounded_channel();
+    machines_part
+        .state
+        .set_notes(&notes, notices, plugin_notices);
     let plugins = plugins::assemble(
         &env,
         plugins::Deps {
@@ -505,7 +506,7 @@ pub async fn serve(
             agent_env: config.agent_env(),
             folders: sessions.folders().clone(),
             places: Arc::new(PluginSessions(sessions.clone())),
-            notices: plugin_notices,
+            notices: plugin_notices_tx,
         },
         config.hooks.plugins.clone(),
     )

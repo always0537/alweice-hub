@@ -4,8 +4,9 @@
 //! The jobs are in memory only: after a restart what is true is what is on the disk and in the
 //! agents. A failed one is kept for a while so that every open web page can say why.
 //!
-//! The events say only that something changed ([`EVENT`]): the CLI's token hears them too, and
-//! only a browser may know which plugins there are.
+//! `plugins.changed` ([`EVENT`]) says only that something changed: the CLI's token hears it too, and
+//! only a browser may read which plugins there are. `plugins.notice` does name plugins (ADR-67-1):
+//! the core sends it for what [`super::notices`] has to tell.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;

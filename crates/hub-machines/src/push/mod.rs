@@ -7,6 +7,7 @@ mod crypto;
 mod notices;
 pub mod notifier;
 pub mod payload;
+mod plugins;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod testing;
 mod vapid;

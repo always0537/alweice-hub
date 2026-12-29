@@ -19,7 +19,7 @@
 //! The socket says it is a relay (`relay=1`, DESIGN-34 I2), and tells the remote whether any
 //! browser looks at this core (`viewers`): the remote then reads its quotas as if one looked at
 //! it. Of the remote's notices, those of the sessions that are this Hub's (PRD-57) are pushed
-//! here.
+//! here, and all those of its plugins (PRD-67).
 //!
 //! A `hub.request` on the socket is no event: the remote asks this Hub to do something for a session
 //! of its own there (PRD-57), and no browser gets it ([`Messages::requested`]).
@@ -52,7 +52,7 @@ use crate::launches::Launches;
 use crate::messages::Messages;
 use crate::messages::requests::REQUEST;
 use crate::push::NoticeKind;
-use crate::push::notifier::RemoteNotice;
+use crate::push::notifier::{FromRemote, PLUGINS_NOTICE, RemoteNotice};
 
 #[cfg(test)]
 mod tests;
@@ -267,8 +267,9 @@ impl RemoteSubscription {
 struct Inner {
     buffers: Mutex<Buffers>,
     machines: Machines,
-    /// Where the `session.notice`s of this Hub's sessions go to be pushed (the notifier).
-    notices: UnboundedSender<RemoteNotice>,
+    /// Where the `session.notice`s of this Hub's sessions and the `plugins.notice`s go to be pushed
+    /// (the notifier).
+    notices: UnboundedSender<FromRemote>,
     messages: Arc<Messages>,
     /// `MachinesState::browsers`: how many browsers look at this core, for `viewers`.
     browsers: watch::Receiver<usize>,
@@ -287,14 +288,14 @@ pub struct Relay {
 }
 
 impl Relay {
-    /// Starts following `bus` for the machines' states; the notices of this Hub's sessions go to
-    /// `notices`, what the remotes ask for to `messages`, and each remote is told whether
-    /// `browsers` (this core's) is above 0.
+    /// Starts following `bus` for the machines' states; the notices of this Hub's sessions and of
+    /// the machines' plugins go to `notices`, what the remotes ask for to `messages`, and each
+    /// remote is told whether `browsers` (this core's) is above 0.
     /// `capacity`: how far a subscriber may fall behind, as on the bus.
     pub(crate) fn start(
         machines: Machines,
         bus: Weak<Bus>,
-        notices: UnboundedSender<RemoteNotice>,
+        notices: UnboundedSender<FromRemote>,
         messages: Arc<Messages>,
         browsers: watch::Receiver<usize>,
         capacity: usize,
@@ -584,10 +585,17 @@ impl Relay {
                     session: event["session"].as_str().map(str::to_string),
                     data: event.get("data").cloned().unwrap_or(Value::Null),
                 };
-                // Passed on to the browsers as any other event; pushed as well when it is new and
-                // this Hub's.
-                if kind == NOTICE && period.cut.is_new(seq) {
-                    self.notify(&relayed).await;
+                // Passed on to the browsers as any other event; pushed as well when it is new, and
+                // this Hub's if it is a session's.
+                if period.cut.is_new(seq) {
+                    match kind {
+                        NOTICE => self.notify(&relayed).await,
+                        PLUGINS_NOTICE => self.give(FromRemote::Plugins {
+                            machine: relayed.machine.clone(),
+                            data: relayed.data.clone(),
+                        }),
+                        _ => {}
+                    }
                 }
                 locked(&self.inner.buffers).push(relayed);
                 if cache::changes_the_list(kind) {
@@ -602,13 +610,15 @@ impl Relay {
     /// this Hub's, or logs what is wrong with it.
     async fn notify(&self, event: &RemoteEvent) {
         match own_notice(self.inner.machines.launches(), event).await {
-            Ok(Some(notice)) => {
-                // The notifier gone: the core is stopping.
-                let _ = self.inner.notices.send(notice);
-            }
+            Ok(Some(notice)) => self.give(FromRemote::Session(notice)),
             Ok(None) => {}
             Err(e) => self.inner.machines.inner.log.error(&e),
         }
+    }
+
+    fn give(&self, notice: FromRemote) {
+        // The notifier gone: the core is stopping.
+        let _ = self.inner.notices.send(notice);
     }
 
     /// `machine.resync` on this core's bus. After the kept run changed: a browser that
@@ -700,13 +710,13 @@ struct Period {
     cut: Cut,
 }
 
-/// Which of a remote's `session.notice`s are new (DESIGN-34 I2, ADR-34-1): those after the
-/// `seq` of the first `hello` since the machine connected. The ones up to it the remote had
-/// before, and replays to every socket that starts from 0; they were pushed (or not) back
-/// then. Further sockets of the same run go on from there; a remote that started over counts
-/// from 1 again, so the cut moves to the `hello` of the socket that says so (another run, or
-/// `resync`). One for each period of being connected: going offline ends the relay task that
-/// holds it.
+/// Which of a remote's `session.notice`s and `plugins.notice`s are new (DESIGN-34 I2, ADR-34-1,
+/// DESIGN-67 I4): those after the `seq` of the first `hello` since the machine connected. The ones
+/// up to it the remote had before, and replays to every socket that starts from 0; they were pushed
+/// (or not) back then. Further sockets of the same run go on from there; a remote that started over
+/// counts from 1 again, so the cut moves to the `hello` of the socket that says so (another run, or
+/// `resync`). One for each period of being connected: going offline ends the relay task that holds
+/// it.
 #[derive(Debug, Default)]
 struct Cut {
     /// The run of the last `hello`; `None` before the first.

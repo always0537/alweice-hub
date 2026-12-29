@@ -13,19 +13,39 @@
 //! It also pushes the notices of this Hub's sessions on the remote machines, which their relays
 //! take in and pick out (DESIGN-34 I3), with the machine's id and its name as it is then. Those
 //! come with the title the remote read, and are not this core's to put on its bus.
+//!
+//! What this Hub has to tell of the plugins that update themselves (PRD-67) also goes on the bus
+//! first, as a `plugins.notice` event, and then to every device. The event names the plugins
+//! (ADR-67-1), so that a Hub connected to this one can tell its own devices: of such an event of a
+//! remote machine this core pushes what it can read, with the machine's name.
 
 use std::sync::{Arc, Weak};
 
 use hub_base::bus::Bus;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 
+use super::plugins::PluginNotice;
 use super::{Notice, NoticeKind, Push, SessionNotes, payload};
 use crate::machines::{MachineId, MachineView, Machines};
 
 #[cfg(test)]
 mod tests;
+
+/// The event a Hub gives for each notice of its plugins (DESIGN-67 I4).
+pub(crate) const PLUGINS_NOTICE: &str = "plugins.notice";
+
+/// What the relays take in for the notifier.
+#[derive(Debug)]
+pub(crate) enum FromRemote {
+    Session(RemoteNotice),
+    /// The `data` of a [`PLUGINS_NOTICE`], not checked yet.
+    Plugins {
+        machine: MachineId,
+        data: Value,
+    },
+}
 
 /// A notice about a session of this Hub's on a remote machine, as its relay took it in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,13 +74,34 @@ pub(crate) fn remote_push(
     Some((body, payload::remote_topic(&machine.id, &notice.session)))
 }
 
+/// As [`remote_push`], for what the machine with the id `machine` told of its plugins. The error is
+/// the line for the log, without what was said: that is the remote's text.
+pub(crate) fn remote_plugins_push(
+    data: &Value,
+    machine: &str,
+    machines: &[MachineView],
+) -> Result<Option<(Vec<u8>, String)>, String> {
+    let Some(machine) = machines.iter().find(|m| m.id == machine) else {
+        return Ok(None);
+    };
+    let notice = PluginNotice::read(data).ok_or_else(|| {
+        format!(
+            "Dropped a plugin notice from machine {}: it can't be read.",
+            machine.id
+        )
+    })?;
+    Ok(Some(notice.push(Some((&machine.id, &machine.name)))))
+}
+
 /// What the notifier takes in besides the sessions' notices.
 pub(crate) struct Inputs {
-    /// The notices of this Hub's sessions on the remote machines.
-    pub remote: UnboundedReceiver<RemoteNotice>,
+    /// The notices of this Hub's sessions on the remote machines, and of those machines' plugins.
+    pub remote: UnboundedReceiver<FromRemote>,
+    /// What this Hub has to tell of its plugins (DESIGN-67 I3).
+    pub plugins: UnboundedReceiver<Value>,
     /// Whose names the remote notices give.
     pub machines: Machines,
-    /// Where each notice of this core's sessions goes as an event.
+    /// Where each notice of this core's sessions and plugins goes as an event.
     pub bus: Weak<Bus>,
 }
 
@@ -79,7 +120,8 @@ pub(crate) fn spawn(
 /// One thing for the notifier to do.
 enum Next {
     Notice(Notice),
-    Remote(RemoteNotice),
+    Remote(FromRemote),
+    Plugins(Value),
 }
 
 async fn run(
@@ -91,6 +133,7 @@ async fn run(
 ) {
     let Inputs {
         mut remote,
+        mut plugins,
         machines,
         bus,
     } = inputs;
@@ -101,15 +144,39 @@ async fn run(
                 None => return,
             },
             Some(notice) = remote.recv() => Next::Remote(notice),
+            Some(notice) = plugins.recv() => Next::Plugins(notice),
             // The core stops (or the sessions are gone): nothing more is sent.
             _ = stopping.wait_for(|stopping| *stopping) => return,
         };
         let notice = match next {
             Next::Notice(notice) => notice,
             Next::Remote(notice) => {
-                if let Some((body, topic)) = remote_push(&notice, &machines.list()) {
-                    send(&push, body, topic).await;
+                let list = machines.list();
+                let pushed = match &notice {
+                    FromRemote::Session(notice) => Ok(remote_push(notice, &list)),
+                    FromRemote::Plugins { machine, data } => {
+                        remote_plugins_push(data, machine, &list)
+                    }
+                };
+                match pushed {
+                    Ok(Some((body, topic))) => send(&push, body, topic).await,
+                    Ok(None) => {}
+                    Err(e) => push.log.error(&e),
                 }
+                continue;
+            }
+            Next::Plugins(data) => {
+                let Some(notice) = PluginNotice::read(&data) else {
+                    push.log.error("Dropped a plugin notice: it can't be read.");
+                    continue;
+                };
+                let Some(bus) = bus.upgrade() else {
+                    return;
+                };
+                bus.publish(PLUGINS_NOTICE, None, data);
+                drop(bus);
+                let (body, topic) = notice.push(None);
+                send(&push, body, topic).await;
                 continue;
             }
         };

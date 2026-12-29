@@ -96,6 +96,9 @@ uses = ["hub-agents", "hub-machines", "hub-plugins"]
 [plugin_move_cross]
 uses = ["hub-agents", "hub-machines", "hub-plugins"]
 
+[plugin_notices_cross]
+uses = ["hub-agents", "hub-machines", "hub-plugins"]
+
 [plugin_settings_cross]
 uses = ["hub-agents", "hub-machines", "hub-plugins"]
 
