@@ -3,7 +3,8 @@
 //! or an agent's name. A remote machine's conversation also has the machine's id and name
 //! (DESIGN-34 I3): `"machine":{"id":…,"name":…}`. A transfer's push (PRD-39 I13) has only
 //! the transfer's id, its first top item's name, the machines' names, how many items failed
-//! and why it waits: never a path or what a file holds.
+//! and why it waits: never a path or what a file holds. One about plugins (PRD-67) names them and
+//! what went wrong; it is put together in `plugins`.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
