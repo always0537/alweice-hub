@@ -9,12 +9,13 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use hub_agent_base::registry::{self, Record};
 use hub_agent_base::{AgentError, Kinds};
+use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::json;
 use tokio::task::JoinHandle;
 use tokio::time::{MissedTickBehavior, timeout};
 
-use super::Values;
+use super::db::{self, Values};
 use super::file::{Change, Place, could_not};
 use crate::SessionsState;
 
@@ -237,6 +238,84 @@ impl<'a> Turn<'a> {
         Ok(())
     }
 
+    /// [`Turn::sync`] after what is done already: the next sync does what this one could not.
+    async fn sync_or_log(&self) {
+        if let Err(e) = self.sync().await {
+            log_failed(self.state, &e);
+        }
+    }
+
+    /// Deletes the whole variable (`None`), or the agent's own value of it: first from the files
+    /// that have it from the Hub, then, once it is out of all of them, from the database. So one
+    /// that could not be deleted is still there everywhere, and the user can try again.
+    pub(super) async fn remove(
+        &self,
+        name: String,
+        agent: Option<String>,
+    ) -> Result<Removal, String> {
+        let state = self.state;
+        let Some(env) = &state.agent_env else {
+            // It would stay in files nobody can find.
+            return Err(hub_platform::NO_HOME_MESSAGE.into());
+        };
+        let stored = Stored::read(state).await?;
+        let values = &stored.values;
+        let is_there = match &agent {
+            None => values.names().contains(&*name),
+            Some(id) => values.has(&name, Some(id)),
+        };
+        if !is_there {
+            return Ok(Removal::default());
+        }
+        // The shared value takes its place in the file.
+        let replaced = agent.is_some() && values.has(&name, None);
+        let mut works = Vec::new();
+        for record in &stored.records {
+            // Only from an agent that is to have it: one of that name in the file of another is
+            // the user's own.
+            let affected = match &agent {
+                None => values.of(&record.id).0.contains_key(&name),
+                Some(id) => !replaced && *id == record.id,
+            };
+            let place = Place::of(record, &env.home, &state.kinds);
+            if let Some(place) = place.filter(|_| affected) {
+                let change = Change {
+                    unset: [name.clone()].into(),
+                    ..Change::default()
+                };
+                works.push((
+                    record.id.clone(),
+                    place.change(state.clone(), change, || ()),
+                ));
+            }
+        }
+        let results = state.variables.each(works).await;
+        let failed = results.iter().filter_map(|(id, result)| {
+            let message = result.as_ref().err()?.clone();
+            let agent = id.clone();
+            Some(Failed { agent, message })
+        });
+        let failed: Vec<Failed> = failed.collect();
+        if !failed.is_empty() {
+            // Puts it back where it is gone already.
+            self.sync_or_log().await;
+            return Ok(Removal {
+                failed,
+                deleted: false,
+            });
+        }
+        state.variables.note(results);
+        let deleting = move |c: &mut Connection| db::delete(c, &name, agent.as_deref());
+        state.db.call(deleting).await?;
+        if replaced {
+            self.sync_or_log().await;
+        }
+        Ok(Removal {
+            deleted: true,
+            ..Removal::default()
+        })
+    }
+
     /// Tells the web app when values were `changed`, or the list is not as it was last told of; the
     /// list.
     pub(super) async fn tell(&self, changed: bool) -> Result<Listing, String> {
@@ -253,6 +332,21 @@ impl<'a> Turn<'a> {
         }
         listing
     }
+}
+
+/// What came of deleting.
+#[derive(Default)]
+pub(super) struct Removal {
+    pub failed: Vec<Failed>,
+    pub deleted: bool,
+}
+
+/// An agent whose settings file could not be changed.
+#[derive(Serialize)]
+pub(super) struct Failed {
+    /// Its id.
+    agent: String,
+    message: String,
 }
 
 /// The syncs in the background.
@@ -291,9 +385,15 @@ async fn sync_every(state: SessionsState, every: Duration) {
     loop {
         tick.tick().await;
         if let Err(e) = sync_once(&state).await {
-            state.log.error(&format!("sync the agents' variables: {e}"));
+            log_failed(&state, &e);
         }
     }
+}
+
+fn log_failed(state: &SessionsState, why: &str) {
+    state
+        .log
+        .error(&format!("sync the agents' variables: {why}"));
 }
 
 async fn sync_once(state: &SessionsState) -> Result<(), String> {

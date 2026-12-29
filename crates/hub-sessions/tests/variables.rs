@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 const VARIABLES: &str = "/api/variables";
 const VALUE: &str = "/api/variables/value";
+const REMOVE: &str = "/api/variables/remove";
 const MISSING: &str = "its folder is missing";
 
 /// A core that syncs all the time, with a password, and the cookie of a browser signed in to it.
@@ -133,8 +134,10 @@ fn assert_error(r: &Resp, status: u16, code: &str) {
     assert_eq!(r.code(), code, "{}", r.body);
 }
 
+/// The events from now on.
 fn events(c: &TestCore) -> Socket {
-    let mut socket = try_connect(c, "since=0", &[("Cookie", &sign_in(c))]).unwrap();
+    let since = format!("since={}", c.state().sessions.seq());
+    let mut socket = try_connect(c, &since, &[("Cookie", &sign_in(c))]).unwrap();
     assert_eq!(next(&mut socket)["type"], "hello");
     socket
 }
@@ -518,6 +521,7 @@ fn routes() -> Vec<(&'static str, &'static str, Value)> {
             VARIABLES,
             json!({"set": [{"name": "Y", "agent": null, "value": "y"}]}),
         ),
+        ("POST", REMOVE, json!({"name": "X", "agent": null})),
     ]
 }
 
@@ -699,7 +703,6 @@ fn every_change_is_told_and_none_when_nothing_is_set() {
     let (id, path) = agent(&c, &cookie, "claude", "work");
     set(&c, &cookie, "X", None, "x");
     let mut socket = events(&c);
-    told(&mut socket);
     let seq = c.state().sessions.seq();
     let r = put(&c, &cookie, &json!([]));
     assert_eq!((r.status, r.json()), (200, get(&c, &cookie)));
@@ -729,4 +732,240 @@ fn a_new_agent_gets_the_shared_values() {
     set(&c, &cookie, "X", None, "x");
     let (_, path) = agent(&c, &cookie, "claude", "new");
     wait_for(&path, &[("X", "x")]);
+}
+
+/// Deletes the whole variable (`None`) or an agent's own value.
+fn remove(c: &TestCore, cookie: &str, name: &str, agent: Option<&str>) -> Value {
+    let body = json!({"name": name, "agent": agent}).to_string();
+    let r = browser(c, cookie, "POST", REMOVE, Some(&body));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.all("cache-control"), ["no-store"]);
+    let mut answer = r.json();
+    let failed = answer.as_object_mut().unwrap().remove("failed").unwrap();
+    assert_eq!(answer, get(c, cookie));
+    failed
+}
+
+#[test]
+fn a_variable_is_deleted_everywhere() {
+    let (c, cookie) = quiet_core();
+    let (claude, settings) = agent(&c, &cookie, "claude", "claude");
+    let (codex, config) = agent(&c, &cookie, "codex", "codex");
+    let (_, without) = agent(&c, &cookie, "claude", "without");
+    let (_, gone) = agent(&c, &cookie, "codex", "gone");
+    let agy = add(&c, &cookie, "agy", None, "agy");
+    // Its folder is not there.
+    add(&c, &cookie, "claude", None, "default");
+    fs::write(&settings, r#"{"env": {"MINE": "1"}}"#).unwrap();
+    set(&c, &cookie, "X", None, "shared");
+    set(&c, &cookie, "X", Some(&codex), "own");
+    set(&c, &cookie, "X", Some(&agy), "of agy");
+    set(&c, &cookie, "KEPT", Some(&claude), "kept");
+    let want = [("KEPT", "kept"), ("MINE", "1"), ("X", "shared")];
+    assert!(has(&settings, &want));
+    fs::write(&without, "{}").unwrap();
+    fs::remove_file(&gone).unwrap();
+
+    let mut socket = events(&c);
+    let seq = c.state().sessions.seq();
+    assert_eq!(remove(&c, &cookie, "X", None), json!([]));
+    assert!(has(&settings, &want[..2]));
+    assert!(has(&config, &[]));
+    assert_eq!(fs::read(&without).unwrap(), b"{}");
+    assert!(!gone.exists() && !c.home().join(".claude").exists());
+    let listed = json!([{"name": "KEPT", "shared": false, "own": [claude]}]);
+    assert_eq!(get(&c, &cookie)["variables"], listed);
+    for agent in [None, Some(&*codex), Some(&*agy)] {
+        assert_eq!(value(&c, &cookie, "X", agent).status, 404);
+    }
+    assert_eq!(c.state().sessions.seq(), seq + 1);
+
+    // Again: nothing is there to delete, and nothing to tell.
+    assert_eq!(remove(&c, &cookie, "X", None), json!([]));
+    assert_eq!(remove(&c, &cookie, "KEPT", Some(&codex)), json!([]));
+    assert_eq!(remove(&c, &cookie, "KEPT", Some("nobody")), json!([]));
+    assert_eq!(c.state().sessions.seq(), seq + 1);
+    assert!(has(&settings, &want[..2]));
+    told(&mut socket);
+}
+
+#[test]
+fn an_agents_own_value_is_deleted() {
+    let (c, cookie) = quiet_core();
+    let (claude, settings) = agent(&c, &cookie, "claude", "claude");
+    let (codex, config) = agent(&c, &cookie, "codex", "codex");
+    let agy = add(&c, &cookie, "agy", None, "agy");
+    set(&c, &cookie, "X", None, "shared");
+    set(&c, &cookie, "X", Some(&claude), "own");
+    set(&c, &cookie, "X", Some(&agy), "own");
+    set(&c, &cookie, "Y", Some(&claude), "own");
+    set(&c, &cookie, "Y", Some(&codex), "own");
+    // The shared value takes its place.
+    assert_eq!(remove(&c, &cookie, "X", Some(&claude)), json!([]));
+    assert!(has(&settings, &[("X", "shared"), ("Y", "own")]));
+    // There is none.
+    assert_eq!(remove(&c, &cookie, "Y", Some(&claude)), json!([]));
+    assert!(has(&settings, &[("X", "shared")]));
+    assert!(has(&config, &[("X", "shared"), ("Y", "own")]));
+    // It is in no file.
+    assert_eq!(remove(&c, &cookie, "X", Some(&agy)), json!([]));
+    assert_eq!(value(&c, &cookie, "X", Some(&agy)).status, 404);
+    assert_eq!(
+        get(&c, &cookie)["variables"],
+        json!([
+            {"name": "X", "shared": true, "own": []},
+            {"name": "Y", "shared": false, "own": [codex]},
+        ])
+    );
+}
+
+#[test]
+fn a_variable_stays_whole_when_a_file_cannot_be_changed() {
+    let (c, cookie) = quiet_core();
+    let (_, good) = agent(&c, &cookie, "claude", "a-good");
+    let (bad, bad_path) = agent(&c, &cookie, "codex", "b-bad");
+    let (missing, missing_path) = agent(&c, &cookie, "claude", "c-missing");
+    set(&c, &cookie, "X", None, "x");
+    fs::write(&bad_path, "a = ").unwrap();
+    fs::remove_dir_all(missing_path.parent().unwrap()).unwrap();
+    let mut socket = events(&c);
+    let seq = c.state().sessions.seq();
+    let why = "config.toml could not be read as TOML";
+    let failed = json!([
+        {"agent": bad, "message": why},
+        {"agent": missing, "message": MISSING},
+    ]);
+    for _ in 0..2 {
+        assert_eq!(remove(&c, &cookie, "X", None), failed);
+        assert_eq!(value(&c, &cookie, "X", None).json()["value"], "x");
+        assert!(has(&good, &[("X", "x")]));
+        assert_eq!(fs::read(&bad_path).unwrap(), b"a = ");
+        assert!(!missing_path.parent().unwrap().exists());
+    }
+    // Told of the errors, and only once: the second time nothing was new.
+    assert_eq!(c.state().sessions.seq(), seq + 1);
+    told(&mut socket);
+
+    fs::write(&bad_path, "a = 1\n").unwrap();
+    fs::create_dir(missing_path.parent().unwrap()).unwrap();
+    assert_eq!(remove(&c, &cookie, "X", None), json!([]));
+    assert_eq!(get(&c, &cookie)["variables"], json!([]));
+    assert_eq!(error(&c, &cookie, &bad), None);
+    assert_eq!(error(&c, &cookie, &missing), None);
+    assert!(has(&good, &[]));
+    assert_eq!(fs::read(&bad_path).unwrap(), b"a = 1\n");
+}
+
+#[test]
+fn a_bad_request_deletes_nothing() {
+    let (c, cookie) = quiet_core();
+    let (id, path) = agent(&c, &cookie, "claude", "work");
+    set(&c, &cookie, "X", None, "shared");
+    set(&c, &cookie, "X", Some(&id), "own");
+    let before = get(&c, &cookie);
+    for body in [
+        json!({"name": "X"}).to_string(),
+        json!({"name": "X", "agent": 1}).to_string(),
+        json!({"name": "X", "agent": [id]}).to_string(),
+        json!({"agent": null}).to_string(),
+        json!(["X", null]).to_string(),
+        "not json".to_string(),
+    ] {
+        let r = browser(&c, &cookie, "POST", REMOVE, Some(&body));
+        assert_error(&r, 400, "BAD_REQUEST");
+    }
+    assert_eq!(get(&c, &cookie), before);
+    assert!(has(&path, &[("X", "own")]));
+}
+
+/// The worst this part could do: a token the user put in a file by hand is not the Hub's to change
+/// or delete, though the Hub has a variable of that name for another agent.
+#[test]
+fn a_variable_of_the_users_own_is_left_alone() {
+    let (c, cookie) = quiet_core();
+    let (_, settings) = agent(&c, &cookie, "claude", "claude");
+    let (codex, config) = agent(&c, &cookie, "codex", "codex");
+    let theirs = "{ \"env\":{\"TOKEN\" :\"typed by hand\"} }";
+    fs::write(&settings, theirs).unwrap();
+    let untouched = || assert_eq!(fs::read_to_string(&settings).unwrap(), theirs);
+
+    set(&c, &cookie, "TOKEN", Some(&codex), "hub");
+    assert!(has(&config, &[("TOKEN", "hub")]));
+    untouched();
+    assert_eq!(remove(&c, &cookie, "TOKEN", Some(&codex)), json!([]));
+    assert!(has(&config, &[]));
+    untouched();
+    set(&c, &cookie, "TOKEN", Some(&codex), "hub");
+    assert_eq!(remove(&c, &cookie, "TOKEN", None), json!([]));
+    assert!(has(&config, &[]));
+    untouched();
+    // Nor when the Hub has no variable of that name.
+    assert_eq!(remove(&c, &cookie, "TOKEN", None), json!([]));
+    untouched();
+}
+
+#[test]
+fn the_file_of_a_removed_agent_stays_as_it_is() {
+    let (c, cookie) = quiet_core();
+    let (gone, gone_path) = agent(&c, &cookie, "claude", "gone");
+    let (_, stays) = agent(&c, &cookie, "claude", "stays");
+    set(&c, &cookie, "X", None, "x");
+    set(&c, &cookie, "Y", Some(&gone), "y");
+    let r = browser(
+        &c,
+        &cookie,
+        "DELETE",
+        &format!("/api/agents/{gone}"),
+        Some("{}"),
+    );
+    assert!(r.status < 300, "{} {}", r.status, r.body);
+    let listed = json!([{"name": "X", "shared": true, "own": []}]);
+    assert_eq!(get(&c, &cookie)["variables"], listed);
+    set(&c, &cookie, "X", None, "changed");
+    assert!(has(&stays, &[("X", "changed")]));
+    assert_eq!(remove(&c, &cookie, "X", None), json!([]));
+    assert!(has(&stays, &[]));
+    assert!(has(&gone_path, &[("X", "x"), ("Y", "y")]));
+}
+
+#[test]
+fn a_value_is_nowhere_but_where_it_belongs() {
+    const SECRET: &str = "s3cret-Zq81";
+    let (c, cookie) = quiet_core();
+    let (id, path) = agent(&c, &cookie, "claude", "work");
+    let mut told_of = events(&c);
+    let mut seen = String::new();
+    let answer = set(&c, &cookie, "X", None, SECRET);
+    seen += &answer.to_string();
+    seen += &set(&c, &cookie, "X", Some(&id), SECRET).to_string();
+    assert_eq!(value(&c, &cookie, "X", None).json()["value"], SECRET);
+    // Broken right after the value, which an error could quote.
+    let broken = format!("{{\"env\": {{\"X\": \"{SECRET}\" oops");
+    fs::write(&path, broken).unwrap();
+    seen += &set(&c, &cookie, "X", None, SECRET).to_string();
+    seen += &remove(&c, &cookie, "X", None).to_string();
+    let bad = json!([{"name": "=", "agent": null, "value": SECRET}]);
+    seen += &put(&c, &cookie, &bad).body;
+    let bad = json!([{"name": SECRET, "agent": 1, "value": SECRET}]);
+    seen += &put(&c, &cookie, &bad).body;
+    seen += &get(&c, &cookie).to_string();
+    assert!(seen.contains("could not be read as JSON"), "{seen}");
+    fs::remove_file(&path).unwrap();
+    seen += &remove(&c, &cookie, "X", None).to_string();
+    c.db().execute("DROP TABLE agent_variables", []).unwrap();
+    let r = browser(&c, &cookie, "GET", VARIABLES, None);
+    assert_error(&r, 500, "INTERNAL");
+
+    let last = c.state().sessions.publish("the.last", None, json!({}));
+    loop {
+        let event = next(&mut told_of);
+        seen += &event.to_string();
+        if event["seq"] == last {
+            break;
+        }
+    }
+    assert!(seen.contains("variables.changed"));
+    let log = fs::read_to_string(c.data_dir().join("logs").join("core.log")).unwrap();
+    assert!(log.contains("read the agents' variables"), "{log}");
+    assert!(!seen.contains(SECRET) && !log.contains(SECRET));
 }

@@ -1,5 +1,5 @@
-//! `/api/variables`: the list of the variables without their values, one value at a time, and
-//! setting them.
+//! `/api/variables`: the list of the variables without their values, one value at a time,
+//! setting them, and deleting one.
 //!
 //! Only for a browser ([`hub_base::auth::allow_browser`]). A name can have a `/` in it, so it is
 //! always in the body.
@@ -14,11 +14,12 @@ use axum::{Extension, Json, Router};
 use hub_base::auth::{Auth, allow_browser};
 use hub_base::body::{object, string_field};
 use hub_base::error::ApiError;
+use serde::Serialize;
 use serde_json::{Value, json};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::db::{self, NewValue};
-use super::sync::{Listing, Turn};
+use super::sync::{Failed, Listing, Turn};
 use crate::SessionsState;
 use crate::prompts::text_or_null;
 
@@ -28,6 +29,7 @@ pub(crate) const REMOVE_PATH: &str = "/api/variables/remove";
 
 const READING: &str = "read the agents' variables";
 const SAVING: &str = "save the agents' variables";
+const DELETING: &str = "delete a variable of the agents";
 
 /// The most UTF-16 units of a name and its value: Windows takes 32,767 for one variable.
 const MAX_UNITS: usize = 32_000;
@@ -36,13 +38,15 @@ pub(crate) fn routes() -> Router<SessionsState> {
     Router::new()
         .route(LIST_PATH, get(list).put(set))
         .route(VALUE_PATH, post(value))
+        .route(REMOVE_PATH, post(remove))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
         ))
 }
 
-/// One value: the shared one, or an agent's own.
+/// What a request names: with `null` for the agent the shared value, or the whole variable when it
+/// is to be deleted; else the agent's own value.
 struct Which {
     name: String,
     agent: Option<String>,
@@ -176,4 +180,44 @@ async fn set_in_turn(state: &SessionsState, new: Vec<NewValue>) -> Result<Listin
     let synced = turn.sync().await;
     let listing = turn.tell(true).await;
     synced.and(listing).map_err(internal)
+}
+
+#[derive(Serialize)]
+struct Removed {
+    /// The agents whose settings file still has it. When there is one, nothing was deleted.
+    failed: Vec<Failed>,
+    #[serde(flatten)]
+    listing: Listing,
+}
+
+/// `POST /api/variables/remove` with `{"name": "...", "agent": "<id>" | null}`: deletes the whole
+/// variable, or an agent's own value of it; `{"failed": [...]}` and what [`list`] gives.
+async fn remove(
+    State(state): State<SessionsState>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let which = allow_browser(auth.as_deref(), &headers).and_then(|()| Which::parse(body));
+    let which = match which {
+        Ok(which) => which,
+        Err(e) => return e.into_response(),
+    };
+    // A task of its own, as in `set`: half of the files without it must not be left so.
+    let state_there = state.clone();
+    match tokio::spawn(async move { remove_in_turn(&state_there, which).await }).await {
+        Ok(Ok(removed)) => Json(removed).into_response(),
+        Ok(Err(e)) => state.internal(DELETING, e).into_response(),
+        Err(_) => state.internal(DELETING, "it panicked").into_response(),
+    }
+}
+
+async fn remove_in_turn(state: &SessionsState, which: Which) -> Result<Removed, String> {
+    let turn = Turn::take(state).await?;
+    let removal = turn.remove(which.name, which.agent).await?;
+    let listing = turn.tell(removal.deleted).await?;
+    Ok(Removed {
+        failed: removal.failed,
+        listing,
+    })
 }

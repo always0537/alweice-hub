@@ -9,7 +9,7 @@ use hub_agent_base::Kinds;
 use hub_agent_base::registry::Record;
 use hub_agent_base::session::Variables;
 use hub_base::paths::PathRules;
-use hub_base::testing::PartCore;
+use hub_base::testing::{PASSWORD, PartCore, browser, sign_in};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -207,4 +207,65 @@ fn how_long_a_name_and_its_value_can_be() {
     assert_eq!(code("XX", "🦀".repeat(15_999)), None);
     assert_eq!(code("XXX", "🦀".repeat(15_999)), Some("BAD_VALUE"));
     assert_eq!(code(&"X".repeat(32_000), String::new()), None);
+}
+
+#[test]
+fn nothing_is_deleted_while_an_agents_disk_hangs() {
+    let c = core();
+    c.set_password(PASSWORD);
+    let cookie = sign_in(&c);
+    let paths = ["free", "hung"].map(|name| {
+        let (path, _) = place(&c, name);
+        let dir = path.parent().unwrap().to_str().unwrap().to_string();
+        c.db()
+            .execute(
+                "INSERT INTO agents (id, kind, dir, dir_key, name, name_key)
+                 VALUES (?1, 'claude', ?2, ?2, ?1, ?1)",
+                (name, dir),
+            )
+            .unwrap();
+        path
+    });
+    let send = |method: &str, path: &str, body: Value| {
+        let r = browser(&c, &cookie, method, path, Some(&body.to_string()));
+        assert_eq!(r.status, 200, "{}", r.body);
+        r.json()
+    };
+    let set = json!({"set": [{"name": "X", "agent": null, "value": "x"}]});
+    send("PUT", "/api/variables", set);
+    let has_x = |path: &PathBuf| fs::read_to_string(path).unwrap().contains("\"X\"");
+    assert!(paths.iter().all(has_x));
+
+    // As a write that was given up on and still waits for the disk.
+    let (free, waits) = oneshot::channel::<()>();
+    let (begun_tx, begun) = oneshot::channel();
+    let keeper = c.state().variables.clone();
+    let hung = c.rt.spawn(async move {
+        let work = async move {
+            begun_tx.send(()).unwrap();
+            let _ = waits.await;
+            Ok(())
+        };
+        keeper.each(vec![("hung".to_string(), work)]).await
+    });
+    c.rt.block_on(begun).unwrap();
+    let remove = || {
+        let body = json!({"name": "X", "agent": null});
+        send("POST", "/api/variables/remove", body)
+    };
+    let answer = remove();
+    let why = "it took too long";
+    assert_eq!(answer["failed"], json!([{"agent": "hung", "message": why}]));
+    assert_eq!(answer["variables"][0]["name"], "X");
+    assert_eq!(answer["agents"][1]["error"], why);
+    assert!(paths.iter().all(has_x));
+
+    free.send(()).unwrap();
+    c.rt.block_on(hung).unwrap();
+    let answer = remove();
+    assert_eq!(
+        (&answer["failed"], &answer["variables"]),
+        (&json!([]), &json!([]))
+    );
+    assert!(!paths.iter().any(has_x));
 }

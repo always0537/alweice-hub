@@ -101,3 +101,15 @@ pub(super) fn set(
     }
     tx.commit().map_err(failed)
 }
+
+/// Deletes the whole variable (`None`), or the agent's own value of it.
+pub(super) fn delete(
+    conn: &Connection,
+    name: &str,
+    agent_id: Option<&str>,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM agent_variables WHERE name = ?1 AND (?2 IS NULL OR agent_id = ?2)",
+        (name, agent_id),
+    )
+}
