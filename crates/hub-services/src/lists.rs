@@ -8,9 +8,13 @@ use tokio::time::Instant;
 
 use crate::errors::{ServiceError, sentence};
 use crate::mcp::McpResult;
+use crate::names::{Tool, Unusable, named};
 use crate::service::Lookup;
 use crate::services::{Services, Slot, lock};
 use crate::store::SignIn;
+
+/// The most characters of a tool's name in the log.
+const LOGGED_CHARS: usize = 100;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServiceTools {
@@ -93,20 +97,25 @@ impl Services {
             Err(_) => return,
         };
         let (services, now) = (self.clone(), self.0.clock.now());
+        let id = slot.service.id.clone();
         let kept = self.change(slot, move |_, current| {
             // Another sign-in may be another account's, and once the Hub stops the next one may
             // have the database.
             let ours = |current: &SignIn| current.number == sign_in.number;
             Ok(match current {
                 Some(current) if ours(&current) && !services.is_stopping() => Some(match read {
-                    Ok((tools, shown)) => SignIn {
-                        tools: Some(Arc::new(tools)),
-                        listed_at: Some(now),
-                        list_problem: None,
-                        sites: shown.sites.or(current.sites),
-                        account: shown.account.or(current.account),
-                        ..current
-                    },
+                    Ok((tools, shown)) => {
+                        let old = current.tools.unwrap_or_default();
+                        services.note_unusable(&id, &old, &tools);
+                        SignIn {
+                            tools: Some(Arc::new(tools)),
+                            listed_at: Some(now),
+                            list_problem: None,
+                            sites: shown.sites.or(current.sites),
+                            account: shown.account.or(current.account),
+                            ..current
+                        }
+                    }
                     Err(problem) => SignIn {
                         list_problem: Some(problem),
                         ..current
@@ -117,6 +126,28 @@ impl Services {
         });
         if let Err(e) = kept.await {
             self.internal(e);
+        }
+    }
+
+    /// Logs the tools of the service `id` no agent gets for their names; those of the `old` list were
+    /// logged before.
+    fn note_unusable(&self, id: &str, old: &[Value], new: &[Value]) {
+        let old = named(id, old);
+        for tool in named(id, new) {
+            let is_same = |o: &Tool| o.own_name == tool.own_name && o.unusable == tool.unusable;
+            let Some(why) = tool.unusable.filter(|_| !old.iter().any(is_same)) else {
+                continue;
+            };
+            let why = match why {
+                Unusable::BadName => "is too long or has a character that is not allowed",
+                Unusable::SameName => "is the same as another's",
+            };
+            // Quoted, and no longer than it needs to be known by: it comes from outside.
+            let name: String = tool.own_name.chars().take(LOGGED_CHARS).collect();
+            let log = &self.0.log;
+            log.info(&format!(
+                "service {id}: the agents do not get the tool {name:?}: its name {why}"
+            ));
         }
     }
 
