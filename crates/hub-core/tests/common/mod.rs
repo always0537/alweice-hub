@@ -103,8 +103,8 @@ pub struct TestCore {
     /// `hub_plugins::Hooks::job_keep` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub plugin_job_keep: Option<Duration>,
-    /// `hub_plugins::Hooks::auto_updates` (with the `test-hooks` feature only). Takes effect on
-    /// `restart()`.
+    /// `hub_plugins::Hooks::auto_updates` (with the `test-hooks` feature only); `None` is off, for
+    /// the reason `plugin_sync` gives. Takes effect on `restart()`.
     pub plugin_auto: Option<bool>,
     /// `hub_sessions::Hooks::picture_save_fail` (with the `test-hooks` feature only). Takes effect
     /// on `restart()`.
@@ -283,7 +283,7 @@ impl TestCore {
         hooks.plugins.settle_limit = self.plugin_settle_limit;
         hooks.plugins.sync = self.plugin_sync.or(Some(Duration::from_secs(60 * 60)));
         hooks.plugins.job_keep = self.plugin_job_keep;
-        hooks.plugins.auto_updates = self.plugin_auto;
+        hooks.plugins.auto_updates = self.plugin_auto.or(Some(false));
         hooks.plugins.git = self.git.clone();
         hooks.machines.ssh_config = self.ssh_config.clone();
         hooks.machines.remote_start_wait = self.remote_start_wait;

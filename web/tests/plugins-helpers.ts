@@ -36,6 +36,7 @@ export const market = (id: string, over: Partial<Marketplace> = {}): Marketplace
   url: `https://git.test/${id}.git`,
   refreshedAt: '2026-12-24T15:00:00Z',
   error: null,
+  autoUpdate: true,
   ...over,
 })
 export const plugin = (name: string, over: Partial<Plugin> = {}): Plugin => ({
@@ -52,11 +53,18 @@ export const plugin = (name: string, over: Partial<Plugin> = {}): Plugin => ({
   removing: null,
   update: null,
   updateError: null,
+  autoUpdate: null,
+  autoError: null,
   agents: [{ id: 'A1', state: 'unknown', pending: null }],
   ...over,
 })
 export const installed = (name: string, over: Partial<Plugin> = {}) =>
-  plugin(name, { installed: true, agents: [{ id: 'A1', state: 'on', pending: null }], ...over })
+  plugin(name, {
+    installed: true,
+    autoUpdate: true,
+    agents: [{ id: 'A1', state: 'on', pending: null }],
+    ...over,
+  })
 /** What a user has of `name` in an agent, which can be moved with `move`. */
 export const found = (name: string, over: Partial<FoundPlugin> = {}): FoundPlugin => ({
   name,
@@ -248,7 +256,9 @@ export const noteOf = (name: string, id: string, test: string) =>
   )
 export const isOff = (one: { attributes: (name: string) => string | undefined }) =>
   one.attributes('aria-disabled') === 'true'
-export const switchesIn = (name: string) => row(name).findAll('[role=switch]')
+/** Those of the agents. */
+export const switchesIn = (name: string) =>
+  row(name).findAll('[data-test=plugin-agent] [role=switch]')
 export const two = [agent('A1'), agent('A2')]
 export const states = (...all: PluginState[]) =>
   all.map((state, i) => ({ id: `A${i + 1}`, state, pending: null }))
@@ -265,7 +275,7 @@ export const machine = (id: string, over: Partial<MachineView> = {}): MachineVie
   compatible: true,
   remoteVersion: '0.18.0',
   remoteApi: 1,
-  features: ['files', 'plugins', 'plugin-settings'],
+  features: ['files', 'plugins', 'plugin-settings', 'plugin-auto-update'],
   ...over,
 })
 export const remote = (id: string) => `/api/machines/${id}/api`

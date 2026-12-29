@@ -14,6 +14,7 @@ import { useKeptFocus } from '../../keptFocus'
 import { machineOf } from '../../machines'
 import {
   canUpdate,
+  isAutoUpdateOutdated,
   isChange,
   isUnfinished,
   jobsOf,
@@ -302,6 +303,13 @@ const outdated = computed(() =>
         </span>
       </Btn>
     </div>
+    <p
+      v-if="isAutoUpdateOutdated(machine)"
+      class="text-[13px] break-words text-muted"
+      data-test="auto-update-outdated"
+    >
+      {{ texts.autoUpdateOutdated(machineName) }}
+    </p>
     <div
       v-show="areMarketsOpen"
       :id="`${id}-marketplaces`"

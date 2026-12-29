@@ -1,7 +1,10 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::service::{AUTO_UPDATES, KEEP, LIMIT, PluginDrivers, SETTLE_LIMIT, SYNC};
+use crate::service::{KEEP, LIMIT, PluginDrivers, SETTLE_LIMIT, SYNC};
+
+#[cfg(test)]
+mod tests;
 
 /// Switches for tests; without the `test-hooks` feature this is empty and changes nothing.
 #[derive(Debug, Clone, Default)]
@@ -18,7 +21,7 @@ pub struct Hooks {
     /// `None` is [`KEEP`].
     #[cfg(feature = "test-hooks")]
     pub job_keep: Option<Duration>,
-    /// `None` is [`AUTO_UPDATES`].
+    /// `None` is on, as it always is outside tests.
     #[cfg(feature = "test-hooks")]
     pub auto_updates: Option<bool>,
     /// Manages the plugins of every kind of agent instead of the kind's own driver.
@@ -73,7 +76,7 @@ impl Hooks {
         if let Some(on) = self.auto_updates {
             return on;
         }
-        AUTO_UPDATES
+        true
     }
 
     /// What manages the agents' plugins instead of each kind's own driver, when a test set it.

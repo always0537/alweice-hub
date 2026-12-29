@@ -1,8 +1,9 @@
 # Notifications
 
 The Hub can show a system notification on your phone or computer when a conversation needs you,
-is done, or has failed, also while the Hub's page is closed. Each device is turned on by itself;
-this page says how, what it needs, and why a device may stop getting them.
+is done, or has failed, and when the Hub has updated plugins by itself or couldn't, also while the
+Hub's page is closed. Each device is turned on by itself; this page says how, what it needs, and
+why a device may stop getting them.
 
 ## Turn them on or off
 
@@ -11,14 +12,15 @@ sidebar, and under **This device** choose **Turn on notifications**. Allow notif
 browser asks. A notification saying `Notifications are on for this device.` shows at once: that
 is how you know it works. To stop them on that device, choose **Turn off** in the same place.
 
-There is one switch per device. Once on, the device gets all three kinds:
+There is one switch per device. Once on, the device gets all of these:
 
 - **Needs you**: an agent is waiting for your answer.
 - **Done**: a conversation finished its turn.
 - **Failed**: a conversation stopped with an error.
+- **Plugins**: the Hub updated plugins by itself, or couldn't (see [Plugin updates](#plugin-updates)).
 
-A notification shows only the conversation's title and one of those three words; for a
-conversation on another machine, the word is followed by that machine's name (for example
+A notification about a conversation shows only its title and `Needs you`, `Done` or `Failed`; for
+a conversation on another machine, the word is followed by that machine's name (for example
 `Needs you · dev-box`, see below). It never shows what was said in the conversation. The device
 that has that conversation open in front of you shows nothing; and when you open a conversation
 on a device, its notifications on that device go away.
@@ -26,6 +28,26 @@ on a device, its notifications on that device go away.
 Each row of **Settings** › **Devices** says whether that device has notifications on
 (`Notifications on` or `Notifications off`). You cannot turn another device's notifications off
 from here; to cut a device off, remove it from **Settings** › **Devices** (this signs it out).
+
+## Plugin updates
+
+Every hour the Hub looks in your marketplaces for newer versions of your plugins, and installs them
+by itself. To keep a plugin at its version, turn off the plugin's **Auto-update** in **Settings** ›
+**Plugins**. A marketplace's **Auto-update** only stops the hourly look: a newer version found when
+you open that page or choose **Refresh** is still installed. The Hub tells you what came of it:
+
+- **Updated**: `Plugins updated`, with each plugin and its new version, for example
+  `dev-team 3.7.0, jira 1.14.0`. What was updated together comes in one notification. When an agent
+  can't use the new version, the plugin is turned off there and the notification says so:
+  `qadb 1.4.0 (turned off in Codex)`.
+- **Not updated**: for example `Couldn't update qadb`, with the reason, or
+  `Couldn't check agent-plugins for updates` for a marketplace. The Hub tries again every hour, so
+  something that may pass, such as a failed download, is told only after 24 hours without success.
+  What won't pass by itself, such as a new version that can't be installed, is told at once. You
+  hear of the same problem only once.
+
+Clicking it opens the **Plugins** page of the machine it is about. Updates you start yourself with
+**Update** or **Update all** don't notify.
 
 ## Conversations on other machines
 
@@ -56,6 +78,17 @@ nothing is broken:
   meanwhile still shows, only a little later.
 - **The Alweice Hub on that machine is too old:** its conversations do not notify. Update Alweice
   Hub on that machine.
+
+## Plugins on other machines
+
+A Hub also tells of the plugins that the Hubs on its other machines update by themselves, with the
+machine after the title: `Plugins updated · dev-box`. This differs from conversations: every Hub
+connected to that machine notifies its own devices, and so does the machine's own Hub. A device
+that has notifications on at two of them gets the notification from both.
+
+What happened while this Hub was not connected to the machine is not told later, unless the
+connection only dropped for a moment and came back by itself. Nothing comes from a machine whose
+Alweice Hub is too old: update it there.
 
 ## What it needs
 
@@ -132,7 +165,7 @@ itself: there is no need to turn them on again.
 ## While a device is offline
 
 The push service keeps a device's notifications for up to 24 hours. When the device comes back
-online, it gets only the newest notification of each conversation.
+online, it gets only the newest notification of each conversation, but every one about plugins.
 
 ## Turn them on in one place per computer
 

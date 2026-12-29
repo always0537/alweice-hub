@@ -39,7 +39,12 @@ const plugin = (name: string, over = {}) => ({
   ...over,
 })
 const installed = (name: string, over = {}) =>
-  plugin(name, { installed: true, agents: inAgents(['on'], ['off'], ['on']), ...over })
+  plugin(name, {
+    installed: true,
+    autoUpdate: true,
+    agents: inAgents(['on'], ['off'], ['on']),
+    ...over,
+  })
 const list = {
   git: true,
   agents,
@@ -50,10 +55,15 @@ const list = {
       url: `https://git.test/${long('group')}/${long('repo')}.git`,
       refreshedAt: '2026-12-24T15:00:00Z',
       error: `${long('path')}/marketplace.json cannot be read`,
+      autoUpdate: true,
     },
   ],
   plugins: [
-    installed('jira', { description: longText, update: newer }),
+    installed('jira', {
+      description: longText,
+      update: newer,
+      autoError: { code: 'DOWNLOAD_FAILED', message: `fatal: ${long('remote')} not found` },
+    }),
     installed(long('installed'), {
       update: newer,
       updateError: `fatal: ${long('unreachable')}`,
@@ -188,10 +198,14 @@ for (const size of [NARROW, DESKTOP]) {
     expectSame(boxes.map((box) => box.width))
     for (const box of boxes) expect(box.height).toBeGreaterThanOrEqual(32)
     for (const i of [0, 1, 2]) expectSame([0, 3, 6].map((row) => boxes[row + i]!.x))
-    const name = await boxOf(dialog.getByTestId('plugin-name').first())
-    const isBeside = boxes[0]!.y < name.y + name.height
+    // The last of the first column.
+    const auto = await boxOf(at('plugin-auto-update').first())
+    const isBeside = boxes[0]!.y < auto.y + auto.height
     expect(isBeside).toBe(size === DESKTOP)
     for (const one of await switches.all()) await one.click({ trial: true, force: true })
+    const autos = at('plugin-auto-update').getByRole('switch')
+    await expect(autos).toHaveCount(3)
+    for (const one of await autos.all()) await one.click({ trial: true })
     for (const test of ['info-tip', 'plugin-settle', 'plugin-try-again', 'plugin-update-all']) {
       for (const one of await at(test).all()) await one.click({ trial: true })
     }
@@ -207,6 +221,7 @@ for (const size of [NARROW, DESKTOP]) {
     for (const test of ['marketplace-refresh', 'marketplace-remove', 'marketplace-add']) {
       await at(test).click({ trial: true })
     }
+    await at('marketplace-auto-update').getByRole('switch').click({ trial: true })
     await expectNoSideways(dialog)
     await at('marketplaces-button').click()
 
@@ -240,7 +255,10 @@ for (const size of [NARROW, DESKTOP]) {
     /** What shows the focus: the "i" does so inside its larger place to press. */
     const ring = (el: Locator) =>
       el.evaluate((e) =>
-        [e, e.firstElementChild ?? e].map((one) => getComputedStyle(one).boxShadow).join(),
+        [e, e.firstElementChild ?? e]
+          .map((one) => getComputedStyle(one))
+          .map(({ boxShadow, outline }) => `${boxShadow} ${outline}`)
+          .join(),
       )
     /** Goes on with Tab until `el` has the focus, which has to show. */
     async function tabTo(el: Locator) {
@@ -254,7 +272,12 @@ for (const size of [NARROW, DESKTOP]) {
       await expect(el).toBeInViewport({ ratio: 1 })
     }
     const tab = (name: string) => dialog.getByTestId(`plugins-tab-${name}`)
-    await dialog.getByTestId('marketplaces-button').focus()
+    const markets = dialog.getByTestId('marketplaces-button')
+    await markets.focus()
+    await page.keyboard.press('Enter')
+    await tabTo(dialog.getByTestId('marketplace-auto-update').getByRole('switch'))
+    await markets.focus()
+    await page.keyboard.press('Enter')
     await tabTo(tab('installed'))
     for (const name of ['not-installed', 'outside', 'installed']) {
       await page.keyboard.press('ArrowRight')
@@ -278,7 +301,8 @@ for (const size of [NARROW, DESKTOP]) {
     await expect(tip).toBeFocused()
     await expect(dialog).toBeVisible()
 
-    const switches = row.getByRole('switch')
+    await tabTo(row.getByTestId('plugin-auto-update').getByRole('switch'))
+    const switches = row.getByTestId('plugin-agent').getByRole('switch')
     await tabTo(switches.nth(0))
     const place = await switches.nth(1).boundingBox()
     await page.keyboard.press('Space')

@@ -27,6 +27,8 @@ export interface Marketplace {
   url: string
   refreshedAt: string
   error: string | null
+  /** Whether the Hub checks it by itself. An older Hub does not say. */
+  autoUpdate?: boolean
 }
 
 /** Whether a plugin can be installed, or the first reason why not. */
@@ -99,6 +101,10 @@ export interface Plugin {
   update: PluginUpdate | null
   /** Why nobody could look for a newer one, where it is kept outside the marketplace. */
   updateError: string | null
+  /** Whether it updates itself; `null` when it is not installed. An older Hub does not say. */
+  autoUpdate?: boolean | null
+  /** Why the last update that nobody asked for did not work. An older Hub does not say. */
+  autoError?: { code: string; message: string } | null
   agents: AgentPlugin[]
 }
 
@@ -312,6 +318,25 @@ export const refreshMarketplace = (m: MachineId, id: string) =>
 export async function removeMarketplace(m: MachineId, id: string): Promise<void> {
   const path = at('marketplaces', id)
   await request('DELETE', path, undefined, timeoutOf(m), { machine: m, apiErrors: true })
+}
+
+/** Not a job, as the one below: it is set once this answers. */
+export async function setMarketplaceAutoUpdate(
+  m: MachineId,
+  id: string,
+  on: boolean,
+): Promise<void> {
+  const path = at('marketplaces', id, 'auto-update')
+  await request('PUT', path, { on }, timeoutOf(m), { machine: m, apiErrors: true })
+}
+
+export async function setPluginAutoUpdate(
+  m: MachineId,
+  plugin: string,
+  on: boolean,
+): Promise<void> {
+  const path = at('installed', plugin, 'auto-update')
+  await request('PUT', path, { on }, timeoutOf(m), { machine: m, apiErrors: true })
 }
 
 /** Slow: the core asks the agents before it answers. */

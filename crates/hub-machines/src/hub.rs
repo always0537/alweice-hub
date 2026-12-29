@@ -34,7 +34,8 @@ pub const UPDATE_PATH: &str = "/api/hub/update";
 /// installing their plugins in the agents (PRD-53); `project-plugins`: turning installed plugins
 /// on and off for one project (PRD-54); `plugin-updates`: updating installed plugins, and moving
 /// the ones users installed in the agents themselves to the Hub (PRD-55); `plugin-settings`: keeping
-/// which plugins are on in the Hub, and listing them without asking the agents (PRD-64).
+/// which plugins are on in the Hub, and listing them without asking the agents (PRD-64);
+/// `plugin-auto-update`: updating them by itself, and turning that off (PRD-67).
 pub const FEATURES: &[&str] = &[
     "files",
     "files-manage",
@@ -45,6 +46,7 @@ pub const FEATURES: &[&str] = &[
     "project-plugins",
     "plugin-updates",
     "plugin-settings",
+    "plugin-auto-update",
 ];
 
 pub(crate) fn routes() -> Router<MachinesState> {

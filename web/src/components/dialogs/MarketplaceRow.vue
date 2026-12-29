@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// A marketplace: when it was last checked for newer plugins, Refresh, which downloads it again,
-// and Remove, which asks first, in the row.
+// A marketplace: when it was last checked for newer plugins, whether the Hub does that by itself,
+// Refresh, which downloads it again, and Remove, which asks first, in the row.
 import { computed, ref, useTemplateRef } from 'vue'
 import { useKeptFocus } from '../../keptFocus'
 import { useNow } from '../../now'
@@ -9,13 +9,20 @@ import {
   isUnfinished,
   jobText,
   type PluginsContext,
+  useAutoUpdate,
   usePluginRequest,
   waitingButton,
 } from '../../pluginView'
-import { type Marketplace, refreshMarketplace, removeMarketplace } from '../../plugins'
+import {
+  type Marketplace,
+  refreshMarketplace,
+  removeMarketplace,
+  setMarketplaceAutoUpdate,
+} from '../../plugins'
 import { texts } from '../../texts'
 import { ago } from '../../time'
 import Btn from '../ui/Btn.vue'
+import AutoUpdate from './AutoUpdate.vue'
 import PluginFailure from './PluginFailure.vue'
 
 const { marketplace, context } = defineProps<{
@@ -61,6 +68,17 @@ function refresh() {
   void runRefresh('refresh', () => refreshMarketplace(context.machine, marketplace.id))
 }
 
+const {
+  on: isAuto,
+  busy: autoBusy,
+  refused: autoRefused,
+  turn: turnAuto,
+} = useAutoUpdate(
+  () => context,
+  () => marketplace.autoUpdate,
+  (on) => setMarketplaceAutoUpdate(context.machine, marketplace.id, on),
+)
+
 const asking = ref(false)
 const { busy: removeBusy, refused: removeRefused, run: runRemove } = usePluginRequest(() => context)
 
@@ -95,6 +113,13 @@ async function remove() {
         <p class="text-xs text-muted" data-test="marketplace-checked">
           {{ checked }}
         </p>
+        <AutoUpdate
+          v-if="isAuto !== null"
+          :on="isAuto"
+          :busy="autoBusy"
+          data-test="marketplace-auto-update"
+          @change="turnAuto"
+        />
       </div>
       <div v-if="!asking" class="flex flex-wrap gap-1.5">
         <Btn
@@ -111,6 +136,12 @@ async function remove() {
         </Btn>
       </div>
     </div>
+    <PluginFailure
+      v-if="autoRefused"
+      :text="autoRefused.text"
+      :detail="autoRefused.detail"
+      data-test="auto-update-failure"
+    />
     <p
       v-if="marketplace.error"
       class="text-xs break-words whitespace-pre-line text-error"

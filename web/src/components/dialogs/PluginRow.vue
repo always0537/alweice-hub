@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // A plugin a marketplace offers, or one that is installed: Install, or the agents' switches,
-// Update when there is a newer one, and Remove, which asks first, under the row. The button pressed
-// says what its job does; the row stays in its place whatever becomes of the plugin (PluginManager).
+// Update when there is a newer one, whether that goes by itself, and Remove, which asks first, under
+// the row. The button pressed says what its job does; the row stays in its place whatever becomes of
+// the plugin (PluginManager).
 // All there is to read about the plugin is behind its "i"; what failed is under the row.
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { viewAgent } from '../../agentView'
@@ -24,17 +25,19 @@ import {
   type PluginsContext,
   type SwitchHint,
   updateText,
+  useAutoUpdate,
   usePluginRequest,
   waitingButton,
   whyNotInstalled,
 } from '../../pluginView'
-import { installPlugin, type Plugin, removePlugin } from '../../plugins'
+import { installPlugin, type Plugin, removePlugin, setPluginAutoUpdate } from '../../plugins'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 import Icon from '../ui/Icon.vue'
 import InfoTip from '../ui/InfoTip.vue'
 import AgentNotes from './AgentNotes.vue'
 import AgentSwitches from './AgentSwitches.vue'
+import AutoUpdate from './AutoUpdate.vue'
 import PluginFailure from './PluginFailure.vue'
 
 const { plugin, context } = defineProps<{ plugin: Plugin; context: PluginsContext }>()
@@ -73,6 +76,17 @@ const doingLast = computed(() => doingOf('install') ?? doingOf('remove'))
 /** The user removed it, and that did not work everywhere: only that, or keeping it, is left to do. */
 const isHalfRemoved = computed(
   () => plugin.installed && plugin.removing !== null && doing.value?.kind !== 'remove',
+)
+
+const {
+  on: isAuto,
+  busy: autoBusy,
+  refused: autoRefused,
+  turn: turnAuto,
+} = useAutoUpdate(
+  () => context,
+  () => (plugin.installed && !isHalfRemoved.value ? plugin.autoUpdate : null),
+  (on) => setPluginAutoUpdate(context.machine, plugin.name, on),
 )
 
 /** One of the agents is brought to what the Hub has. */
@@ -227,6 +241,15 @@ const jobFailure = computed(() => {
   }
   return { ...said, retry: told.length > 0 ? turnOn : undefined }
 })
+/** Why it did not update itself, unless an update asked for or tried since says how that goes. */
+const autoFailure = computed(() => {
+  if (!plugin.autoError) return null
+  if (job.value?.kind === 'update' || doing.value?.kind === 'update') return null
+  return {
+    ...updateFailureText(plugin.autoError, context.machineName),
+    retry: canUpdate(plugin) ? update : undefined,
+  }
+})
 /** A refused request is later than the job that failed. */
 const failure = computed(() => {
   if (refused.value && isHalfRemoved.value) {
@@ -239,7 +262,7 @@ const failure = computed(() => {
   if (refused.value) {
     return { ...refused.value, retry: asked.value === 'install' ? install : remove }
   }
-  return jobFailure.value
+  return jobFailure.value ?? autoFailure.value
 })
 </script>
 
@@ -290,6 +313,13 @@ const failure = computed(() => {
           </InfoTip>
         </div>
         <p class="text-xs break-words text-muted" data-test="plugin-facts">{{ facts }}</p>
+        <AutoUpdate
+          v-if="isAuto !== null"
+          :on="isAuto"
+          :busy="autoBusy"
+          data-test="plugin-auto-update"
+          @change="turnAuto"
+        />
       </div>
       <AgentSwitches
         v-if="agents.length > 0"
@@ -367,6 +397,12 @@ const failure = computed(() => {
         </Btn>
       </div>
     </div>
+    <PluginFailure
+      v-if="autoRefused"
+      :text="autoRefused.text"
+      :detail="autoRefused.detail"
+      data-test="auto-update-failure"
+    />
     <p
       v-if="plugin.updateError && !isHalfRemoved"
       class="text-xs break-words whitespace-pre-line text-error"

@@ -65,10 +65,6 @@ pub(crate) const SYNC: Duration = Duration::from_secs(60);
 /// How long a failed job is kept.
 pub(crate) const KEEP: Duration = Duration::from_secs(10 * 60);
 
-/// Whether the marketplaces are checked every hour and the plugins updated, for those that are set to
-/// it. Off until the Plugins page has the switches: nobody could turn it off before.
-pub(crate) const AUTO_UPDATES: bool = false;
-
 /// Sent at every change of a job, with `{"done":true}` when one ended, and when a marketplace
 /// was removed or something was set to update itself or not, which are no jobs; also when a round
 /// of checks starts and ends, and when why a plugin could not be updated by itself has changed.
@@ -126,7 +122,8 @@ pub(crate) struct Settings {
     pub sync: Duration,
     /// [`KEEP`] but in tests.
     pub keep: Duration,
-    /// [`AUTO_UPDATES`] but in tests.
+    /// Whether the marketplaces are checked every hour and the plugins updated, for those that are
+    /// set to it. Always on but in tests.
     pub auto: bool,
     pub publish: Publish,
     /// See [`super::Deps::notices`].

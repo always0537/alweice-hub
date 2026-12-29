@@ -74,13 +74,17 @@ fn start_telling(notices: UnboundedSender<Value>) -> TestCore {
             let (env, notices) = (env.clone(), notices.clone());
             Box::pin(async move {
                 // As in the `TestCore` of hub-core: no test is asked for more than it expects.
-                let sync = hooks.sync.or(Some(Duration::from_secs(60 * 60)));
+                let hooks = Hooks {
+                    sync: hooks.sync.or(Some(Duration::from_secs(60 * 60))),
+                    auto_updates: hooks.auto_updates.or(Some(false)),
+                    ..hooks
+                };
                 let deps = hub_plugins::Deps {
                     kinds: Kinds::new(adapters::ALL),
                     notices,
                     ..hub_plugins::Deps::for_test(&env)
                 };
-                let plugins = hub_plugins::assemble(&env, deps, Hooks { sync, ..hooks }).await?;
+                let plugins = hub_plugins::assemble(&env, deps, hooks).await?;
                 let deps = hub_agents::Deps {
                     kinds: Kinds::new(adapters::ALL),
                     changes: Arc::new(PluginsChanges(plugins.state.clone())),
