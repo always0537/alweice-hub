@@ -14,6 +14,7 @@ use crate::agent_mcp::AgentMcp;
 use crate::sessions::{SessionError, Sessions};
 use crate::sessions_api;
 use crate::sign_ins::SignIns;
+use crate::variables::Keeper;
 
 /// What the routes of this part work with; its clones share everything.
 #[derive(Clone)]
@@ -24,6 +25,8 @@ pub struct SessionsState {
     pub agent_mcp: Arc<AgentMcp>,
     /// The sign-ins to the agents' accounts (PRD-45).
     pub sign_ins: SignIns,
+    /// What keeps the agents' variables in their settings files (PRD-68).
+    pub(crate) variables: Arc<Keeper>,
     pub log: Log,
     pub config: CoreConfig,
     pub db: Db,
@@ -36,6 +39,12 @@ pub struct SessionsState {
 }
 
 impl SessionsState {
+    /// Why the agent's settings file could not be brought in step at the last sync.
+    #[cfg(feature = "testing")]
+    pub fn variables_error(&self, agent_id: &str) -> Option<String> {
+        self.variables.error_of(agent_id)
+    }
+
     /// Logs what went wrong and returns the 500 to send. `context` and `err` must not hold
     /// secrets.
     pub(crate) fn internal(&self, context: &str, err: impl std::fmt::Display) -> ApiError {

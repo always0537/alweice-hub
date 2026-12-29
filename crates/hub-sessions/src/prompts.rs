@@ -21,7 +21,7 @@ use axum::routing::{get, put};
 use axum::{Extension, Json, Router};
 use futures_util::future::{join_all, try_join_all};
 use hub_agent_base::registry::{self, Record};
-use hub_agent_base::{AgentError, Kinds, dir_path};
+use hub_agent_base::{AgentError, AgentKind, Kinds, dir_path};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use tokio::task::{JoinError, spawn_blocking};
@@ -81,8 +81,7 @@ impl Place {
     fn of(record: Record, home: &FilePath, kinds: &Kinds) -> Option<Place> {
         let kind = kinds.find(&record.kind)?;
         let file = kind.prompt_file();
-        let dir = dir_path(kind, home, record.dir.as_deref().map(FilePath::new));
-        let dir = hub_platform::normalize_dir(&dir.to_string_lossy(), home).unwrap_or(dir);
+        let dir = agent_folder(kind, &record, home);
         Some(Place {
             id: record.id,
             name: record.name,
@@ -173,6 +172,12 @@ impl Place {
             shared_with,
         }
     }
+}
+
+/// The agent's folder, spelled one way.
+pub(crate) fn agent_folder(kind: &dyn AgentKind, record: &Record, home: &FilePath) -> PathBuf {
+    let dir = dir_path(kind, home, record.dir.as_deref().map(FilePath::new));
+    hub_platform::normalize_dir(&dir.to_string_lossy(), home).unwrap_or(dir)
 }
 
 fn shown(path: &FilePath) -> String {

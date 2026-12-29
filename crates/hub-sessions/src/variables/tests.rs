@@ -1,7 +1,22 @@
-use hub_agent_base::session::Variables;
-use rusqlite::Connection;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
+use futures_util::future::BoxFuture;
+use hub_agent_base::Kinds;
+use hub_agent_base::registry::Record;
+use hub_agent_base::session::Variables;
+use hub_base::paths::PathRules;
+use hub_base::testing::PartCore;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+
+use super::file::{Change, Place};
 use super::*;
+use crate::{Deps, Hooks, SessionsState};
 
 fn put(conn: &Connection, name: &str, agent: Option<&str>, value: &str) {
     conn.execute(
@@ -52,4 +67,123 @@ fn an_agent_has_its_own_value_else_the_shared_one() {
         ("both", "lower"),
     ];
     assert!(of(off) == variables(&want));
+}
+
+/// A core with this part only and no variables, whose agents are in its temporary home.
+fn core() -> PartCore<SessionsState, Hooks> {
+    PartCore::start(
+        PathRules::new(crate::rules()),
+        crate::testing::migrations(),
+        Hooks::default(),
+        |env, hooks| {
+            let env = env.clone();
+            Box::pin(async move {
+                let deps = Deps {
+                    kinds: Kinds::new(hub_agent::adapters::ALL),
+                    ..Deps::for_test(&env).await
+                };
+                crate::assemble(&env, deps, hooks).await
+            })
+        },
+    )
+}
+
+/// What an agent in `~/<name>` has: its settings file and how it is changed.
+fn place(c: &PartCore<SessionsState, Hooks>, name: &str) -> (PathBuf, Place) {
+    let dir = c.home().join(name);
+    fs::create_dir(&dir).unwrap();
+    let record = Record {
+        id: name.into(),
+        kind: "claude".into(),
+        dir: Some(dir.to_string_lossy().into_owned()),
+        name: name.into(),
+    };
+    let place = Place::of(&record, &c.home(), &c.state().kinds).unwrap();
+    (dir.join("settings.json"), place)
+}
+
+fn set_x() -> Change {
+    Change {
+        set: [("X".to_string(), "new".to_string())].into(),
+        ..Change::default()
+    }
+}
+
+#[test]
+fn a_file_someone_else_changes_meanwhile_is_read_again() {
+    let c = core();
+    let (path, place) = place(&c, "work");
+    fs::write(&path, "{}").unwrap();
+    // Changes the file between reading and writing it, as often as `most`.
+    let run = |most: usize| {
+        let times = Arc::new(AtomicUsize::new(0));
+        let (path, seen) = (path.clone(), times.clone());
+        let meddle = move || {
+            let n = seen.fetch_add(1, Ordering::SeqCst) + 1;
+            if n <= most {
+                // Another length each time: the times of two writes can be the same.
+                fs::write(&path, format!("{{\"theirs\": \"{}\"}}", "x".repeat(n))).unwrap();
+            }
+        };
+        let change = place.clone().change(c.state().clone(), set_x(), meddle);
+        let result = c.rt.block_on(change);
+        (result, times.load(Ordering::SeqCst))
+    };
+    assert_eq!(run(1), (Ok(()), 2));
+    let settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(settings, json!({"theirs": "x", "env": {"X": "new"}}));
+
+    fs::write(&path, "{}").unwrap();
+    let always = (Err("settings.json keeps changing".to_string()), 3);
+    assert_eq!(run(usize::MAX), always);
+    assert_eq!(fs::read(&path).unwrap(), b"{\"theirs\": \"xxx\"}");
+}
+
+type Work = BoxFuture<'static, Result<(), String>>;
+
+#[tokio::test(start_paused = true)]
+async fn an_agent_whose_disk_hangs_keeps_nobody_waiting() {
+    let keeper = Keeper::default();
+    let sync = async |works: Vec<(&str, Work)>| {
+        let works = works.into_iter().map(|(id, work)| (id.to_string(), work));
+        let start = tokio::time::Instant::now();
+        let results = keeper.each(works.collect()).await;
+        keeper.note(results);
+        (start.elapsed(), keeper.error_of("a"), keeper.error_of("b"))
+    };
+    let too_long = Some("it took too long".to_string());
+    let (free, hung) = oneshot::channel::<()>();
+    let hangs = Box::pin(async {
+        let _ = hung.await;
+        Ok(())
+    });
+    let (done, other) = oneshot::channel();
+    let quick = Box::pin(async {
+        done.send(tokio::time::Instant::now()).unwrap();
+        Ok(())
+    });
+    let start = tokio::time::Instant::now();
+    let got = sync(vec![("a", hangs), ("b", quick)]).await;
+    assert_eq!(got, (Duration::from_secs(5), too_long.clone(), None));
+    assert_eq!(other.await.unwrap(), start);
+
+    // Still hung: nothing new is begun for it.
+    let begun = Arc::new(AtomicUsize::new(0));
+    let work = || -> Work {
+        let begun = begun.clone();
+        Box::pin(async move {
+            begun.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+    };
+    let got = sync(vec![("a", work()), ("b", work())]).await;
+    assert_eq!(got, (Duration::ZERO, too_long, None));
+    assert_eq!(begun.load(Ordering::SeqCst), 1);
+
+    free.send(()).unwrap();
+    // The clock only moves on once the hung one has ended.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    let got = sync(vec![("a", work()), ("b", work())]).await;
+    assert_eq!(got, (Duration::ZERO, None, None));
+    assert_eq!(begun.load(Ordering::SeqCst), 3);
 }
