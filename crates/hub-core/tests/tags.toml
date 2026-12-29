@@ -9,7 +9,7 @@ uses = ["hub-agents", "hub-plugins", "hub-sessions"]
 uses = ["hub-machines", "hub-sessions"]
 
 [auth]
-uses = ["hub-base"]
+uses = ["hub-agents", "hub-base"]
 
 # Also runs whenever any product crate is affected.
 [basic]
@@ -85,7 +85,7 @@ runs_the_executable = "the container runs the built alweice-hub"
 uses = ["hub-machines", "hub-sessions"]
 
 [passkey]
-uses = ["hub-base"]
+uses = ["hub-base", "hub-sessions"]
 
 [pictures_cross]
 uses = ["hub-machines", "hub-sessions"]

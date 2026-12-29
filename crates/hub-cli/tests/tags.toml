@@ -10,7 +10,7 @@ uses = ["hub-cli", "hub-client", "hub-core", "hub-ssh"]
 runs_the_executable = "runs the built alweice-hub"
 
 [install]
-uses = ["hub-cli", "hub-client", "hub-core", "hub-platform"]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-machines", "hub-platform"]
 runs_the_executable = "runs the built alweice-hub"
 
 [install_swap]
@@ -37,7 +37,7 @@ uses = ["hub-cli", "hub-client", "hub-core", "hub-platform"]
 runs_the_executable = "runs the built alweice-hub"
 
 [scripts]
-uses = ["hub-cli", "hub-client", "hub-core", "hub-platform"]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-machines", "hub-platform"]
 runs_the_executable = "runs the built alweice-hub"
 
 [serve]
@@ -65,5 +65,5 @@ uses = ["hub-cli", "hub-client", "hub-core", "hub-platform"]
 runs_the_executable = "runs the built alweice-hub"
 
 [web]
-uses = ["hub-cli", "hub-client", "hub-core", "hub-platform"]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-machines", "hub-platform"]
 runs_the_executable = "runs the built alweice-hub"
