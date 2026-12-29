@@ -550,17 +550,18 @@ fn the_whole_list() {
             "agents": [{ "id": ids[0], "name": "A", "kind": "claude", "kindName": "Claude Code",
                          "available": true, "reason": null }],
             "marketplaces": [{ "id": id, "name": "qa-agent-skills", "url": repo.url(),
-                               "refreshedAt": "2027-01-15T08:00:00Z", "error": null }],
+                               "refreshedAt": "2027-01-15T08:00:00Z", "autoUpdate": true,
+                               "error": null }],
             "plugins": [
                 { "marketplace": id, "name": "jira", "description": "Look at Jira",
                   "version": "1.12.1", "skills": 2, "mcpServers": 1, "claudeOnlyText": true,
                   "install": "yes", "extras": [], "installed": false,
-                  "update": null, "updateError": null, "removing": null,
+                  "update": null, "updateError": null, "autoUpdate": null, "removing": null,
                   "agents": [{ "id": ids[0], "state": "unknown", "pending": null }] },
                 { "marketplace": id, "name": "far", "description": "Far away",
                   "version": null, "skills": null, "mcpServers": null, "claudeOnlyText": null,
                   "install": "unchecked", "extras": [], "installed": false,
-                  "update": null, "updateError": null, "removing": null,
+                  "update": null, "updateError": null, "autoUpdate": null, "removing": null,
                   "agents": [{ "id": ids[0], "state": "unknown", "pending": null }] },
             ],
             "jobs": [failed],
@@ -713,7 +714,7 @@ fn why_a_plugin_cannot_be_installed() {
             "marketplace": id, "name": "far", "description": "Far", "version": "1.0.0",
             "skills": 3, "mcpServers": 2, "claudeOnlyText": true, "install": "yes",
             "extras": [], "installed": false, "update": null, "updateError": null,
-            "agents": [], "removing": null,
+            "autoUpdate": null, "agents": [], "removing": null,
         })
     );
     result["extras"] = json!(["agents"]);

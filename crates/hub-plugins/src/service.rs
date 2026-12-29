@@ -63,7 +63,8 @@ pub(crate) const SYNC: Duration = Duration::from_secs(60);
 pub(crate) const KEEP: Duration = Duration::from_secs(10 * 60);
 
 /// Sent at every change of a job, with `{"done":true}` when one ended, and when a marketplace
-/// was removed, which is no job; also when a round of checks starts and ends.
+/// was removed or something was set to update itself or not, which are no jobs; also when a round
+/// of checks starts and ends.
 pub(crate) const EVENT: &str = "plugins.changed";
 
 /// Sends an event of a kind with its data. Must not block.

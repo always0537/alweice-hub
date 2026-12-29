@@ -4,6 +4,11 @@
 use rusqlite::{Connection, params};
 
 use super::folder::same_name;
+use super::list::in_store;
+use super::marketplaces;
+use super::package;
+use super::removals;
+use super::service::{Inner, Plugins, Refused};
 
 /// The names of the plugins that do not update themselves.
 pub(super) fn all_off(c: &Connection) -> rusqlite::Result<Vec<String>> {
@@ -33,4 +38,64 @@ pub(super) fn set(c: &Connection, plugin: &str, on: bool) -> rusqlite::Result<bo
 pub(super) fn forget(c: &Connection, plugin: &str) -> rusqlite::Result<()> {
     c.execute("DELETE FROM plugin_auto WHERE plugin = ?1", [plugin])?;
     Ok(())
+}
+
+impl Plugins {
+    /// Sets whether the marketplace `id` updates itself. Goes on to its end when the future is
+    /// dropped.
+    pub(crate) async fn set_marketplace_auto(&self, id: String, on: bool) -> Result<(), Refused> {
+        self.set_auto(move |inner| {
+            let set = inner.settings.db.call_blocking(|c| {
+                let tx = c.transaction()?;
+                if marketplaces::url(&tx, &id)?.is_none() {
+                    return Ok(None);
+                }
+                let changed = marketplaces::set_auto_update(&tx, &id, on)?;
+                tx.commit()?;
+                Ok(Some(changed))
+            });
+            set.map_err(Refused::Internal)?.ok_or(Refused::NotFound)
+        })
+        .await
+    }
+
+    /// Sets whether the installed plugin `name` updates itself. Goes on to its end when the future
+    /// is dropped.
+    pub(crate) async fn set_plugin_auto(&self, name: String, on: bool) -> Result<(), Refused> {
+        self.set_auto(move |inner| {
+            let installed = package::installed(&inner.store());
+            let there = in_store(&installed, &name).ok_or(Refused::NotFound)?;
+            let name = &there.marker.plugin;
+            let set = inner.settings.db.call_blocking(|c| {
+                let tx = c.transaction()?;
+                if removals::is_marked(&tx, name)? {
+                    return Ok(None);
+                }
+                let changed = set(&tx, name, on)?;
+                tx.commit()?;
+                Ok(Some(changed))
+            });
+            set.map_err(Refused::Internal)?.ok_or(Refused::Removing)
+        })
+        .await
+    }
+
+    /// Runs `set`, which says whether it changed anything, and tells the pages when it did. The
+    /// shelf is held the whole time: a plugin that has just left the store would get a row that
+    /// nobody deletes.
+    async fn set_auto(
+        &self,
+        set: impl FnOnce(&Inner) -> Result<bool, Refused> + Send + 'static,
+    ) -> Result<(), Refused> {
+        let shelf = self.0.read_shelf().await;
+        let inner = self.0.clone();
+        let done = tokio::task::spawn_blocking(move || {
+            let _shelf = shelf;
+            if set(&inner)? {
+                inner.publish(true);
+            }
+            Ok(())
+        });
+        done.await.map_err(|e| Refused::Internal(e.to_string()))?
+    }
 }

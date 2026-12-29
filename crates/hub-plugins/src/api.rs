@@ -33,9 +33,11 @@ const CHECK_PATH: &str = "/api/plugins/check";
 const MARKETPLACES_PATH: &str = "/api/plugins/marketplaces";
 const MARKETPLACE_PATH: &str = "/api/plugins/marketplaces/{id}";
 const REFRESH_PATH: &str = "/api/plugins/marketplaces/{id}/refresh";
+const MARKETPLACE_AUTO_PATH: &str = "/api/plugins/marketplaces/{id}/auto-update";
 const INSTALLED_PATH: &str = "/api/plugins/installed";
 const INSTALLED_ONE_PATH: &str = "/api/plugins/installed/{name}";
 const UPDATE_PATH: &str = "/api/plugins/installed/{name}/update";
+const AUTO_PATH: &str = "/api/plugins/installed/{name}/auto-update";
 const SWITCH_PATH: &str = "/api/plugins/installed/{name}/agents/{agent}";
 const SETTLE_PATH: &str = "/api/plugins/installed/{name}/agents/{agent}/settle";
 const MOVE_PATH: &str = "/api/plugins/move";
@@ -52,9 +54,11 @@ pub(crate) fn routes() -> Router<PluginsState> {
         .route(MARKETPLACES_PATH, post(add_marketplace))
         .route(MARKETPLACE_PATH, delete(remove_marketplace))
         .route(REFRESH_PATH, post(refresh_marketplace))
+        .route(MARKETPLACE_AUTO_PATH, put(set_marketplace_auto))
         .route(INSTALLED_PATH, post(install))
         .route(INSTALLED_ONE_PATH, delete(uninstall))
         .route(UPDATE_PATH, post(update))
+        .route(AUTO_PATH, put(set_plugin_auto))
         .route(SWITCH_PATH, put(switch))
         .route(SETTLE_PATH, post(settle))
         .route(MOVE_PATH, post(move_to_hub))
@@ -75,6 +79,14 @@ impl PluginsState {
 fn started(state: &PluginsState, job: Result<String, Refused>) -> Response {
     match job {
         Ok(id) => (StatusCode::ACCEPTED, Json(json!({ "job": id }))).into_response(),
+        Err(refused) => refusal(state, refused),
+    }
+}
+
+/// `204`, or why nothing was done.
+fn done(state: &PluginsState, done: Result<(), Refused>) -> Response {
+    match done {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(refused) => refusal(state, refused),
     }
 }
@@ -230,9 +242,36 @@ async fn remove_marketplace(
     if let Err(e) = allow_browser(auth.as_deref(), &headers) {
         return e.into_response();
     }
-    match state.plugins.remove(id).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(refused) => refusal(&state, refused),
+    done(&state, state.plugins.remove(id).await)
+}
+
+/// `PUT /api/plugins/marketplaces/{id}/auto-update` with `{"on":false}`: whether it is checked every
+/// hour. Not a job; waits for no check.
+async fn set_marketplace_auto(
+    State(state): State<PluginsState>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    match allow_browser(auth.as_deref(), &headers).and_then(|()| read_on(body)) {
+        Ok(on) => done(&state, state.plugins.set_marketplace_auto(id, on).await),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// `PUT /api/plugins/installed/{name}/auto-update` with `{"on":false}`: whether the plugin updates
+/// itself. Not a job; waits for no update.
+async fn set_plugin_auto(
+    State(state): State<PluginsState>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    match allow_browser(auth.as_deref(), &headers).and_then(|()| read_on(body)) {
+        Ok(on) => done(&state, state.plugins.set_plugin_auto(name, on).await),
+        Err(e) => e.into_response(),
     }
 }
 
@@ -281,15 +320,15 @@ async fn switch(
     Path((name, agent)): Path<(String, String)>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let read = || {
-        allow_browser(auth.as_deref(), &headers)?;
-        let on = object(body)?.get("on").and_then(Value::as_bool);
-        on.ok_or_else(|| ApiError::bad_request("\"on\" must be true or false."))
-    };
-    match read() {
+    match allow_browser(auth.as_deref(), &headers).and_then(|()| read_on(body)) {
         Ok(on) => started(&state, state.plugins.switch(name, agent, on).await),
         Err(e) => e.into_response(),
     }
+}
+
+fn read_on(body: Result<Bytes, BytesRejection>) -> Result<bool, ApiError> {
+    let on = object(body)?.get("on").and_then(Value::as_bool);
+    on.ok_or_else(|| ApiError::bad_request("\"on\" must be true or false."))
 }
 
 /// `POST /api/plugins/installed/{name}/agents/{agent}/settle` with `{}`: a job that brings that

@@ -44,6 +44,7 @@ pub(super) struct MarketplaceView {
     pub name: String,
     url: String,
     refreshed_at: String,
+    auto_update: bool,
     error: Option<String>,
 }
 
@@ -261,6 +262,7 @@ pub(super) async fn read_folders(inner: &Arc<Inner>) -> Result<Folders, String> 
                 name: row.name,
                 url: row.url,
                 refreshed_at: rfc3339(row.refreshed_at),
+                auto_update: row.auto_update,
                 error,
             });
         }
