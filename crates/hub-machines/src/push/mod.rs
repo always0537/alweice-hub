@@ -7,10 +7,6 @@ mod crypto;
 mod notices;
 pub mod notifier;
 pub mod payload;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the notifier does not use it yet")
-)]
 mod plugins;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod testing;

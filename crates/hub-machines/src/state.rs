@@ -6,6 +6,7 @@ use hub_base::error::{self, ApiError};
 use hub_base::log::Log;
 use hub_base::paths::PathRules;
 use hub_base::{AuthState, BaseHooks, CoreConfig, Db};
+use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 
@@ -88,9 +89,15 @@ impl MachinesState {
         self.messages.set_inbox(inbox);
     }
 
-    /// Starts pushing the `notices` of the sessions `notes` knows, which it holds weakly, and those
-    /// of this Hub's sessions on the machines; only the first call counts.
-    pub fn set_notes(&self, notes: &Arc<dyn SessionNotes>, notices: UnboundedReceiver<Notice>) {
+    /// Starts pushing the `notices` of the sessions `notes` knows, which it holds weakly, those of
+    /// this Hub's sessions on the machines, and what `plugins` has to tell of this Hub's plugins
+    /// (DESIGN-67 I3); only the first call counts.
+    pub fn set_notes(
+        &self,
+        notes: &Arc<dyn SessionNotes>,
+        notices: UnboundedReceiver<Notice>,
+        plugins: UnboundedReceiver<Value>,
+    ) {
         let mut remote = self
             .remote_notices
             .lock()
@@ -100,6 +107,7 @@ impl MachinesState {
         };
         let inputs = notifier::Inputs {
             remote,
+            plugins,
             machines: (*self.machines).clone(),
             bus: Arc::downgrade(&self.bus),
         };
