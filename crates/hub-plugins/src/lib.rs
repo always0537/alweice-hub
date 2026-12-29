@@ -1,3 +1,4 @@
+// prd66 acceptance 2a
 //! The plugins the Hub offers its agents (PRD-53): the addresses marketplaces come from, what a
 //! marketplace offers, what a plugin holds, packing one for the Hub's own marketplace, the
 //! store, and the API of it all. [`assemble`] makes the part.
