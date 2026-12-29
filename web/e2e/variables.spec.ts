@@ -109,7 +109,7 @@ test('what is set is in the settings of the agents until it is deleted (V26)', a
   await button(dialog, 'E2E_TOKEN').click()
   await button(dialog, `Set own value E2E_TOKEN for ${LONG}`).click()
   await page.keyboard.type('its own')
-  await page.keyboard.press('Enter')
+  await dialog.getByTestId('variable-form-save').click()
   const has = () => agentRow(dialog, 'E2E_TOKEN', LONG).getByTestId('variable-agent-has')
   await expect(has()).toHaveText('Own ••••••')
   await expect.poll(() => inSettings(LONG_SETTINGS, 'E2E_TOKEN')).toBe('its own')
