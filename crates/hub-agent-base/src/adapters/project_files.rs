@@ -19,7 +19,7 @@ mod tests;
 
 pub use json::{change_names, member_flag, names, set_members, set_strings};
 pub use single::SingleFile;
-pub use tables::set_tables;
+pub use tables::{set_table_strings, set_tables};
 
 /// The most read of a file.
 const MAX_FILE: u64 = 1024 * 1024;
