@@ -13,12 +13,22 @@ import { lockNow, lockState } from '../src/lock'
 import { makeRouter } from '../src/router'
 import { startSeenReporter } from '../src/sessions'
 import { registerServiceWorker, registration, startSwBridge } from '../src/swBridge'
+import { ui } from '../src/ui'
 import type { Me } from '../src/windows/me'
 import { closeRightPanel, rightPanelShown } from '../src/workspace/layout'
-import { activeTab, moveTab, parts, startTabs, tabKey, tabs } from '../src/workspace/tabs'
+import {
+  activeTab,
+  moveTab,
+  parts,
+  startTabs,
+  TABS_LAST_KEY,
+  tabKey,
+  tabs,
+} from '../src/workspace/tabs'
 import {
   answer,
   calls,
+  DEVICE,
   error,
   lastSocket,
   open,
@@ -880,5 +890,199 @@ describe('the transfers list (PRD-39)', () => {
     const push = vi.spyOn(r, 'push')
     sw.send({ type: 'alweice-open', session: 'S2' })
     expect(push).toHaveBeenCalledExactlyOnceWith('/sessions/S2?from=notification')
+  })
+})
+
+describe('the plugins of a machine (PRD-67)', () => {
+  let app: ReturnType<typeof mount> | null = null
+  let r: Router
+
+  const box: MachineView = {
+    id: 'm1',
+    name: 'dev-box',
+    target: 'wc@dev-box',
+    os: 'linux',
+    // Not connected: its page says so by name, and asks it for nothing.
+    state: 'offline',
+    reason: null,
+    actions: [],
+    warnings: [],
+    compatible: true,
+    remoteVersion: '0.18.0',
+    remoteApi: 1,
+  }
+
+  beforeEach(() => {
+    answer('GET /api/auth/state', state(true, true))
+    answer('GET /api/machines', { status: 200, body: { machines: [box], configHosts: [] } })
+    answer('GET /api/machines/m1/api/sessions', {
+      status: 200,
+      body: { sessions: [], seq: 0, run: 'R', offline: true },
+    })
+    answer('GET /api/machines/m1/api/agents', error(503, 'MACHINE_OFFLINE', 'offline'))
+    answer('GET /api/plugins/hub', {
+      status: 200,
+      body: { git: true, agents: [], marketplaces: [], plugins: [], jobs: [], checks: [] },
+    })
+    answer('GET /api/plugins/jobs', { status: 200, body: { jobs: [], checks: [] } })
+  })
+  afterEach(() => {
+    app?.unmount()
+    app = null
+  })
+
+  const settled = async () => {
+    for (let i = 0; i < 10; i++) await flushPromises()
+  }
+  /** The page loaded on `path`, as main.ts does it: the bridge before the app. */
+  async function load(path: string) {
+    const sw = fakeContainer(async () => fakeRegistration())
+    install(sw)
+    registerServiceWorker()
+    const history = createMemoryHistory()
+    history.replace(path)
+    r = makeRouter(history)
+    scoped(() => startSwBridge(r))
+    app = mount(App, { global: { plugins: [r] }, attachTo: document.body })
+    await settled()
+    return sw
+  }
+  const address = () => r.currentRoute.value.fullPath
+  const find = (test: string) => app!.find(`[data-test=${test}]`)
+  /** Which machine's plugins are on the page; `null`: none. */
+  function pluginsOn(): string | null {
+    const heading = find('settings-heading')
+    if (!heading.exists() || heading.text() !== 'Plugins') return null
+    return app!.get('#plugins-machine').text().includes('dev-box') ? 'dev-box' : 'this computer'
+  }
+  async function unlock() {
+    answer('POST /api/unlock', { status: 204 })
+    await find('lock-password').setValue('pw')
+    await app!.get('[data-test=lock-screen] form').trigger('submit')
+    await settled()
+    expect(lockState.locked).toBe(false)
+  }
+
+  it('a clicked notice opens those of its machine', async () => {
+    const sw = await load('/')
+    sw.send({ type: 'alweice-open-plugins', machine: 'm1' })
+    await settled()
+    expect(pluginsOn()).toBe('dev-box')
+    expect(find('plugins-notice').text()).toBe('dev-box is offline. Reconnect it in Machines.')
+    sw.send({ type: 'alweice-open-plugins', machine: 'local' })
+    await settled()
+    expect(pluginsOn()).toBe('this computer')
+    sw.send({ type: 'alweice-open-plugins', machine: 'm1' })
+    sw.send({ type: 'alweice-open-plugins', machine: 7 })
+    await settled()
+    expect(pluginsOn()).toBe('this computer')
+    expect(address()).toBe('/')
+  })
+
+  it('ignores anyone but its own worker', async () => {
+    const sw = await load('/')
+    for (const source of [null, {}, { scriptURL: 'https://elsewhere.example/sw.js' }]) {
+      sw.send({ type: 'alweice-open-plugins', machine: 'm1' }, source)
+    }
+    await settled()
+    expect(ui.dialog).toBe('none')
+    expect(pluginsOn()).toBe(null)
+  })
+
+  it.each([
+    ['local', 'this computer'],
+    ['m1', 'dev-box'],
+  ])('an address with `?plugins=%s` opens them, and only that goes', async (machine, on) => {
+    await load(`/?plugins=${machine}&x=1#h`)
+    expect(pluginsOn()).toBe(on)
+    expect(address()).toBe('/?x=1#h')
+  })
+
+  it.each(['/?plugins', '/?plugins=', '/?plugins=m1&plugins=m1'])(
+    'an address that names no one machine opens those of this one: %s',
+    async (path) => {
+      await load(path)
+      expect(pluginsOn()).toBe('this computer')
+      expect(address()).toBe('/')
+    },
+  )
+
+  it('opens them over the tab a new window goes back to', async () => {
+    answer('GET /api/sessions', {
+      status: 200,
+      body: { sessions: [sessionOf('S1')], seq: 0, run: 'R' },
+    })
+    answer('GET /api/sessions/S1/items', 'pending')
+    const s1 = { kind: 'session', machine: 'local', id: 'S1' } as const
+    localStorage.setItem(TABS_LAST_KEY, JSON.stringify({ tabs: [s1], active: tabKey(s1) }))
+    await load('/?plugins=m1')
+    expect(pluginsOn()).toBe('dev-box')
+    expect(tabs.value).toEqual([s1])
+    expect(address()).toBe('/sessions/S1')
+  })
+
+  it('locked, a clicked notice: they are there after unlocking', async () => {
+    const sw = await load('/')
+    lockNow()
+    await settled()
+    sw.send({ type: 'alweice-open-plugins', machine: 'm1' })
+    await settled()
+    expect(find('lock-screen').exists()).toBe(true)
+    expect(pluginsOn()).toBe(null)
+    await unlock()
+    expect(pluginsOn()).toBe('dev-box')
+  })
+
+  it('locked, the address: they are there after unlocking', async () => {
+    const locked = state(true, true, undefined, { locked: true })
+    answer('GET /api/auth/state', locked, state(true, true))
+    await load('/?plugins=m1')
+    expect(find('lock-screen').exists()).toBe(true)
+    expect(pluginsOn()).toBe(null)
+    await unlock()
+    expect(pluginsOn()).toBe('dev-box')
+    expect(address()).toBe('/')
+  })
+
+  async function signIn() {
+    expect(address()).toBe('/login')
+    answer('POST /api/auth/login', { status: 204 })
+    // With a passkey, nothing is asked after signing in that would take the place of the plugins.
+    const device = { ...DEVICE, passkey: true }
+    answer('GET /api/auth/state', state(true, true, undefined, { device }))
+    await app!.get('input[type=password]').setValue('pw')
+    await app!.get('form').trigger('submit')
+    await settled()
+    expect(address()).toBe('/')
+    expect(find('sidebar').exists()).toBe(true)
+  }
+
+  it('signed out, the address: nothing opens by itself after signing in', async () => {
+    answer('GET /api/auth/state', state(true, false))
+    await load('/?plugins=m1')
+    await signIn()
+    expect(ui.dialog).toBe('none')
+    expect(pluginsOn()).toBe(null)
+  })
+
+  it('signed out, a clicked notice: nothing opens by itself after signing in', async () => {
+    answer('GET /api/auth/state', state(true, false))
+    const sw = await load('/')
+    sw.send({ type: 'alweice-open-plugins', machine: 'm1' })
+    await signIn()
+    expect(ui.dialog).toBe('none')
+    expect(pluginsOn()).toBe(null)
+  })
+
+  it('a machine no longer there: those of this one', async () => {
+    const sw = await load('/?plugins=gone')
+    expect(pluginsOn()).toBe('this computer')
+    expect(address()).toBe('/')
+    sw.send({ type: 'alweice-open-plugins', machine: 'm1' })
+    await settled()
+    expect(pluginsOn()).toBe('dev-box')
+    sw.send({ type: 'alweice-open-plugins', machine: 'gone' })
+    await settled()
+    expect(pluginsOn()).toBe('this computer')
   })
 })

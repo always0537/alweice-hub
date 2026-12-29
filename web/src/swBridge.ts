@@ -23,6 +23,15 @@
 // - `{ type: 'alweice-open-transfers' }`: a transfer's notice was clicked; the panel opens on the
 //   list (already open, nothing moves).
 //
+// And about the plugins (PRD-67):
+//
+// - `{ type: 'alweice-open-plugins', machine }`: a notice about plugins was clicked; Settings opens
+//   on that machine's. Locked, it is there after unlocking; signed out, nothing is kept.
+//
+// A window the worker opened for one has `?plugins=<machine>` instead, which goes once signed in. Any
+// link can have it: it only opens the page, and a machine that is not on the list is this one
+// (Settings.vue).
+//
 // Only messages from this address's own /sw.js count. An address with `?from=notification`
 // (from `alweice-open`, or a window the worker opened) is settled once that machine's list is
 // there and the page is not locked: the query goes if the conversation is on the list (read again
@@ -40,7 +49,9 @@ import { lockState } from './lock'
 import { machinesState } from './machines'
 import { noticeTag, sessionPath } from './paths'
 import { selectedMachine, selectedSessionId } from './selected'
+import { session } from './session'
 import { isShown, reloadSessions, sessionsOf, shownSessions } from './sessions'
+import { openPlugins } from './ui'
 import { me } from './windows/me'
 import { openRightPanel, rightPanelShown } from './workspace/layout'
 import { closeGoneSession, tabKey, tabs } from './workspace/tabs'
@@ -101,8 +112,13 @@ function listen(router: Router, sw: ServiceWorkerContainer): void {
       openTransfers()
       return
     }
-    if (typeof data.session !== 'string') return
     const machine: MachineId = typeof data.machine === 'string' ? data.machine : 'local'
+    if (data.type === 'alweice-open-plugins') {
+      // Opened on the sign-in page, it would come up by itself after signing in.
+      if (session.phase !== 'ready' || session.signedIn) openPlugins(machine)
+      return
+    }
+    if (typeof data.session !== 'string') return
     if (data.type === 'alweice-viewing?') {
       e.ports[0]?.postMessage({ viewing: isShown(machine, data.session) })
     } else if (data.type === 'alweice-where?') {
@@ -191,6 +207,24 @@ function settleFromNotification(router: Router): void {
   )
 }
 
+/** Opens the plugins for `?plugins=<machine>` once signed in, locked or not; the query goes first. */
+function openAskedPlugins(router: Router): void {
+  watch(
+    () =>
+      session.phase === 'ready' &&
+      session.signedIn &&
+      'plugins' in router.currentRoute.value.query,
+    async (asked) => {
+      if (!asked) return
+      const route = router.currentRoute.value
+      const { plugins, ...query } = route.query
+      await router.replace({ path: route.path, query, hash: route.hash })
+      openPlugins(typeof plugins === 'string' && plugins !== '' ? plugins : 'local')
+    },
+    { immediate: true },
+  )
+}
+
 async function closeNotices(tag: string): Promise<void> {
   try {
     const reg = await registration()
@@ -214,14 +248,15 @@ function closeNoticesOnOpen(): void {
 
 /**
  * Connects the page to its service worker: answers its questions, goes where a clicked notice
- * says, settles `?from=notification` and closes the notices of a conversation that opens. Where
- * there is no service worker only the last two run (`?from=notification` may still be on the
- * address). main.ts starts it once, after making the router; it stops with the effect scope it
+ * says, settles `?from=notification` and `?plugins`, and closes the notices of a conversation that
+ * opens. Where there is no service worker only the listening is left out (the address may still have
+ * either). main.ts starts it once, after making the router; it stops with the effect scope it
  * was started in.
  */
 export function startSwBridge(router: Router): void {
   const sw = container()
   if (sw !== undefined) listen(router, sw)
   settleFromNotification(router)
+  openAskedPlugins(router)
   closeNoticesOnOpen()
 }

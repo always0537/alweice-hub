@@ -538,7 +538,6 @@ describe('a push about plugins (PRD-67)', () => {
   const noGit = { code: 'GIT_NOT_FOUND', message: 'the core said' }
   const devBox = { machine: { id: 'M1', name: 'dev-box' } }
 
-  /** What is shown for `content`. */
   async function shown(content: unknown) {
     const scope = scopeWith([])
     await push(scope, content)
@@ -850,6 +849,61 @@ describe("a click on a transfer's notice (PRD-39)", () => {
       const none = scopeWith([])
       await click(none, data)
       expect(none.clients.openWindow, JSON.stringify(data)).toHaveBeenCalledExactlyOnceWith('/')
+    }
+  })
+})
+
+describe('a click on a notice about plugins (PRD-67)', () => {
+  const theirs = { plugins: true, machine: 'M1' }
+
+  it('brings the most recent main window to the plugins of that machine', async () => {
+    // Whatever a window says it has: the question names no conversation.
+    const windows = [windowOf('A', false, true), windowOf('B', true), windowOf('A', true, true)]
+    const scope = scopeWith(windows)
+    const close = await click(scope, theirs)
+    expect(close).toHaveBeenCalledOnce()
+    expect(windows.map((w) => w.focus.mock.calls.length)).toEqual([0, 1, 0])
+    expect(windows.map(sent)).toEqual([[], [{ type: 'alweice-open-plugins', machine: 'M1' }], []])
+    expect(scope.clients.openWindow).not.toHaveBeenCalled()
+
+    const own = windowOf('A', true)
+    await click(scopeWith([own]), { plugins: true, machine: 'local' })
+    expect(sent(own)).toEqual([{ type: 'alweice-open-plugins', machine: 'local' }])
+  })
+
+  it('opens a window when there is no main one', async () => {
+    const detached = windowOf('A', false)
+    for (const windows of [[], [detached]]) {
+      const scope = scopeWith(windows)
+      await click(scope, theirs)
+      expect(scope.clients.openWindow).toHaveBeenCalledExactlyOnceWith('/?plugins=M1')
+    }
+    expect(detached.focus).not.toHaveBeenCalled()
+    expect(sent(detached)).toEqual([])
+  })
+
+  it('opens this machine for `local`, and the id is only ever a value', async () => {
+    for (const [machine, address] of [
+      ['local', '/?plugins=local'],
+      ['a&b=/#', '/?plugins=a%26b%3D%2F%23'],
+      [undefined, '/?plugins=local'],
+    ]) {
+      const scope = scopeWith([])
+      await click(scope, { plugins: true, machine })
+      expect(scope.clients.openWindow).toHaveBeenCalledExactlyOnceWith(address)
+    }
+  })
+
+  it('only `plugins: true` is about plugins: the older notices go where they did', async () => {
+    for (const [data, address] of [
+      [{ plugins: 'yes', machine: 'M1' }, '/'],
+      [{ session: null, machine: null }, '/'],
+      [{ transfers: true }, '/?transfers'],
+      [{ session: 'S1' }, '/sessions/S1?from=notification'],
+    ] as const) {
+      const scope = scopeWith([])
+      await click(scope, data)
+      expect(scope.clients.openWindow, JSON.stringify(data)).toHaveBeenCalledExactlyOnceWith(address)
     }
   })
 })

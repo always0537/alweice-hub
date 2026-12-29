@@ -23,7 +23,8 @@
 // `{ has, main, group }` (PRD-42 I9): whether it has that conversation's tab, whether it is a main
 // window, and which main window it belongs with. The worker cannot read what the windows keep in
 // localStorage, so it has to ask (ADR-42-3). A transfer's notice asks the same with no
-// conversation (`session` empty), only for `main`: a detached window has no transfers list.
+// conversation (`session` empty), only for `main`: a detached window has no transfers list. So does
+// one about plugins: which machine's page opens is for a main window.
 //
 // The repo's TypeScript has only the DOM's types, not the worker's (no ServiceWorkerGlobalScope,
 // PushEvent and the like), so the worker is described here by just what it uses. Each function
@@ -475,8 +476,10 @@ export function onPush(
   event.waitUntil(showPush(scope, readPush(event.data), newChannel))
 }
 
-/** Where a click on a notice goes: a conversation, the transfers list, or just the Hub. */
-type OpenTo = Ask | null
+/** Where a click on a notice goes: a conversation, the transfers list, the plugins of a machine. */
+type Target = Ask | { kind: 'plugins'; machine: MachineId }
+/** `null`: just the Hub. */
+type OpenTo = Target | null
 
 /** What a window says of itself when a notice is clicked. */
 interface Where {
@@ -496,11 +499,12 @@ function whereOf(answer: unknown): Where {
 /**
  * The window a clicked notice goes to (PRD-42 decision 23), of `tabs`, the most recently used
  * first: the one with the conversation, in the most recently used group that has it; else the
- * most recent main window; else the most recent one. For the transfers list only a main window.
+ * most recent main window; else the most recent one. For the transfers list and the plugins only a
+ * main window.
  */
 async function pickTab(
   tabs: readonly SwWindow[],
-  open: Ask,
+  open: Target,
   newChannel: () => Channel,
 ): Promise<SwWindow | undefined> {
   const { session, machine } = open.kind === 'session' ? open : { session: '', machine: 'local' }
@@ -509,13 +513,41 @@ async function pickTab(
     tabs.map(async (tab) => ({ tab, ...(await askTab(tab, question, whereOf, newChannel)) })),
   )
   const main = asked.find((w) => w.main)?.tab
-  if (open.kind === 'transfers') return main
+  if (open.kind !== 'session') return main
   // A group is as recent as its most recent window, which need not be the one that has it.
   const groups = [...new Set(asked.map((w) => w.group))]
   const having = groups
     .map((group) => asked.find((w) => w.has && w.group === group))
     .find((w) => w !== undefined)
   return having?.tab ?? main ?? tabs[0]
+}
+
+/**
+ * The address that opens `open`. Fixed, or made of the machine's and the conversation's ids only:
+ * never of what the push said otherwise.
+ */
+function addressOf(open: OpenTo): string {
+  switch (open?.kind) {
+    case 'session':
+      return `${sessionPath(open.machine, open.session)}?from=notification`
+    case 'transfers':
+      return '/?transfers'
+    case 'plugins':
+      return `/?plugins=${encodeURIComponent(open.machine)}`
+    default:
+      return '/'
+  }
+}
+
+function messageFor(open: Target): object {
+  switch (open.kind) {
+    case 'session':
+      return { type: 'alweice-open', session: open.session, machine: open.machine }
+    case 'transfers':
+      return { type: 'alweice-open-transfers' }
+    case 'plugins':
+      return { type: 'alweice-open-plugins', machine: open.machine }
+  }
 }
 
 async function openFromNotice(
@@ -527,30 +559,33 @@ async function openFromNotice(
   const tabs = await scope.clients.matchAll({ type: 'window', includeUncontrolled: true })
   const tab = open === null ? tabs[0] : await pickTab(tabs, open, newChannel)
   if (tab === undefined) {
-    // The path is fixed, or made of the machine's and the conversation's ids only: never of
-    // what the push said otherwise.
-    const path =
-      open === null
-        ? '/'
-        : open.kind === 'transfers'
-          ? '/?transfers'
-          : `${sessionPath(open.machine, open.session)}?from=notification`
-    await scope.clients.openWindow(path)
+    await scope.clients.openWindow(addressOf(open))
     return
   }
   await tab.focus().catch(() => {})
-  if (open === null) return
-  tab.postMessage(
-    open.kind === 'transfers'
-      ? { type: 'alweice-open-transfers' }
-      : { type: 'alweice-open', session: open.session, machine: open.machine },
-  )
+  if (open !== null) tab.postMessage(messageFor(open))
+}
+
+interface NoticeData {
+  session?: unknown
+  machine?: unknown
+  transfers?: unknown
+  plugins?: unknown
+}
+
+function targetOf(data: NoticeData | null): OpenTo {
+  if (typeof data !== 'object' || data === null) return null
+  const machine = typeof data.machine === 'string' ? data.machine : 'local'
+  if (data.transfers === true) return { kind: 'transfers' }
+  if (data.plugins === true) return { kind: 'plugins', machine }
+  return typeof data.session === 'string' ? { kind: 'session', session: data.session, machine } : null
 }
 
 /**
  * `notificationclick`: closes the notice and brings a window (`pickTab`) to its conversation, or to
- * the transfers list for a transfer's notice, or opens one when there is none for it (DESIGN-25 I8,
- * DESIGN-39 I15). A notice about neither brings the most recent window, unasked. A `machine` that is not a string (a notice an older worker showed has none) is
+ * the transfers list or the plugins for a notice about those, or opens one when there is none for it
+ * (DESIGN-25 I8, DESIGN-39 I15, DESIGN-67 I6). A notice about none of them brings the most recent
+ * window, unasked. A `machine` that is not a string (a notice an older worker showed has none) is
  * this machine.
  */
 export function onNotificationClick(
@@ -559,22 +594,7 @@ export function onNotificationClick(
   newChannel: () => Channel = newMessageChannel,
 ): void {
   event.notification.close()
-  const data = event.notification.data as {
-    session?: unknown
-    machine?: unknown
-    transfers?: unknown
-  } | null
-  const known = typeof data === 'object' && data !== null
-  const open: OpenTo =
-    known && data.transfers === true
-      ? { kind: 'transfers' }
-      : known && typeof data.session === 'string'
-        ? {
-            kind: 'session',
-            session: data.session,
-            machine: typeof data.machine === 'string' ? data.machine : 'local',
-          }
-        : null
+  const open = targetOf(event.notification.data as NoticeData | null)
   event.waitUntil(openFromNotice(scope, open, newChannel))
 }
 
