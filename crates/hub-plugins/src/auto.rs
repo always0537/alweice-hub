@@ -1,8 +1,11 @@
 //! Whether each installed plugin updates itself (PRD-67), in the `plugin_auto` table. One without a
 //! row does. For the marketplaces that is in their own rows ([`super::marketplaces`]).
 
+use std::sync::Arc;
+
 use rusqlite::{Connection, params};
 
+use super::checks;
 use super::folder::same_name;
 use super::list::in_store;
 use super::marketplaces;
@@ -41,8 +44,8 @@ pub(super) fn forget(c: &Connection, plugin: &str) -> rusqlite::Result<()> {
 }
 
 impl Plugins {
-    /// Sets whether the marketplace `id` updates itself. Goes on to its end when the future is
-    /// dropped.
+    /// Sets whether the marketplace `id` updates itself, and starts to check it when it does from
+    /// now on and is due. Goes on to its end when the future is dropped.
     pub(crate) async fn set_marketplace_auto(&self, id: String, on: bool) -> Result<(), Refused> {
         self.set_auto(move |inner| {
             let set = inner.settings.db.call_blocking(|c| {
@@ -54,7 +57,15 @@ impl Plugins {
                 tx.commit()?;
                 Ok(Some(changed))
             });
-            set.map_err(Refused::Internal)?.ok_or(Refused::NotFound)
+            let changed = set.map_err(Refused::Internal)?.ok_or(Refused::NotFound)?;
+            // It is set all the same; the next minute looks again.
+            if changed
+                && on
+                && let Err(e) = checks::start_due(inner)
+            {
+                inner.internal(e);
+            }
+            Ok(changed)
         })
         .await
     }
@@ -82,10 +93,10 @@ impl Plugins {
 
     /// Runs `set`, which says whether it changed anything, and tells the pages when it did. The
     /// shelf is held the whole time: a plugin that has just left the store would get a row that
-    /// nobody deletes.
+    /// nobody deletes, and a marketplace that was removed would stay in the round.
     async fn set_auto(
         &self,
-        set: impl FnOnce(&Inner) -> Result<bool, Refused> + Send + 'static,
+        set: impl FnOnce(&Arc<Inner>) -> Result<bool, Refused> + Send + 'static,
     ) -> Result<(), Refused> {
         let shelf = self.0.read_shelf().await;
         let inner = self.0.clone();

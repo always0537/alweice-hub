@@ -533,6 +533,11 @@ impl Checked {
         self.commit.is_some()
     }
 
+    /// Whether the plugin's own repository was at `commit`.
+    pub fn is_at(&self, commit: &str) -> bool {
+        self.commit.as_deref() == Some(commit)
+    }
+
     /// Whether it was found by `entry` as it is now.
     pub fn is_of(&self, entry: &Entry) -> bool {
         self.entry == Some(entry.id())

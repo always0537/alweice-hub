@@ -19,6 +19,7 @@ async fn no_update_or_move_while_its_marketplace_is_removed() {
         settle_limit: SETTLE_LIMIT,
         sync: SYNC,
         keep: KEEP,
+        auto: false,
         publish: Arc::new(|_, _| {}),
     });
     let plugins = plugins.await.unwrap();

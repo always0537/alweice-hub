@@ -51,6 +51,7 @@ async fn start(dir: &Path, asked: &Arc<AtomicUsize>) -> Plugins {
         settle_limit: SETTLE_LIMIT,
         sync: SYNC,
         keep: KEEP,
+        auto: false,
         publish: Arc::new(|_, _| {}),
     });
     plugins.await.unwrap()

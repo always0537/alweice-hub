@@ -143,8 +143,18 @@ impl NotedGit {
 
     /// How many downloads of the repository `name` have started.
     pub fn downloads(&self, name: &str) -> usize {
+        self.count(&[" clone ", " fetch "], name)
+    }
+
+    /// How often the repository `name` was asked for its newest commit.
+    pub fn asks(&self, name: &str) -> usize {
+        self.count(&[" ls-remote "], name)
+    }
+
+    /// The runs of one of `commands` for the repository `name`.
+    fn count(&self, commands: &[&str], name: &str) -> usize {
         let is_one = |run: &&String| {
-            (run.contains(" clone ") || run.contains(" fetch "))
+            commands.iter().any(|command| run.contains(command))
                 && run.contains(&format!("/repos/{name}"))
         };
         self.runs().iter().filter(is_one).count()

@@ -147,6 +147,7 @@ pub async fn assemble(
         settle_limit: hooks.settle_limit(),
         sync: hooks.sync(),
         keep: hooks.job_keep(),
+        auto: hooks.auto_updates(),
         publish: Arc::new(move |kind: &str, data: serde_json::Value| {
             if let Some(bus) = bus.upgrade() {
                 bus.publish(kind, None, data);

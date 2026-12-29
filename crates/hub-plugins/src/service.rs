@@ -56,11 +56,16 @@ pub(crate) const SETTLE_LIMIT: Duration = Duration::from_secs(4 * 60);
 
 pub(super) const TOO_LONG: &str = "This took too long.";
 
-/// How often the agents are looked at for what is not as it is set.
+/// How often the agents are looked at for what is not as it is set, and the marketplaces for one
+/// that is to be checked.
 pub(crate) const SYNC: Duration = Duration::from_secs(60);
 
 /// How long a failed job is kept.
 pub(crate) const KEEP: Duration = Duration::from_secs(10 * 60);
+
+/// Whether the marketplaces are checked every hour, for those that are set to it. Off until the
+/// Plugins page has the switches: nobody could turn it off before.
+pub(crate) const AUTO_UPDATES: bool = false;
 
 /// Sent at every change of a job, with `{"done":true}` when one ended, and when a marketplace
 /// was removed or something was set to update itself or not, which are no jobs; also when a round
@@ -119,6 +124,8 @@ pub(crate) struct Settings {
     pub sync: Duration,
     /// [`KEEP`] but in tests.
     pub keep: Duration,
+    /// [`AUTO_UPDATES`] but in tests.
+    pub auto: bool,
     pub publish: Publish,
 }
 
