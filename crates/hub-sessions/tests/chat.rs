@@ -567,6 +567,144 @@ fn answer_a_request() {
     assert_eq!(pending(&c, &id), ["g1-q2"]);
 }
 
+/// The calls `add_prompt`, `answer` and `refuse` the agent got, in order.
+fn told(c: &TestCore) -> Vec<Value> {
+    calls(c)
+        .into_iter()
+        .filter(|v| ["add_prompt", "answer", "refuse"].contains(&v["call"].as_str().unwrap()))
+        .collect()
+}
+
+#[test]
+fn reply_to_a_request() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    write_script(&c, live(json!({}), on_prompt(json!([request("q1")]))));
+    let session = create(&c, &agent, "go");
+    let id = id_of(&session);
+    let reply = |request: &str, body: Value| {
+        let url = path(&id, &format!("requests/{request}"));
+        send(&c, "POST", &url, Some(&body.to_string()))
+    };
+    wait_until("the request", || pending(&c, &id) == ["g1-q1"]);
+
+    let r = reply("g1-q1", json!({"reply": " \n"}));
+    assert_error(&r, 400, "EMPTY_PROMPT", "Type a message first.");
+    let r = reply("g1-q1", json!({"reply": 1}));
+    assert_error(&r, 400, "BAD_REQUEST", "\"reply\" must be a string.");
+    let r = reply("g1-q1", json!({"reply": "x", "optionId": "allow"}));
+    assert_error(
+        &r,
+        400,
+        "BAD_REQUEST",
+        "\"reply\" can't be sent together with an answer.",
+    );
+    let r = reply("g1-q9", json!({"reply": "Why?"}));
+    assert_error(&r, 404, "REQUEST_NOT_FOUND", "Request not found.");
+    assert_eq!(told(&c), Vec::<Value>::new());
+
+    // The agent does not take the message: nothing is refused, and the card stays.
+    let mut rest = on_prompt(json!([]));
+    rest["addPrompts"] = json!([{"error": {"kind": "rejected", "message": "busy"}}]);
+    write_script(&c, live(json!({}), rest));
+    let r = reply("g1-q1", json!({"reply": "Why?"}));
+    assert_error(&r, 424, "AGENT_REJECTED", "busy");
+    assert_eq!(pending(&c, &id), ["g1-q1"]);
+    assert!(told(&c).iter().all(|v| v["call"] != "refuse"));
+
+    write_script(&c, live(json!({}), json!({})));
+    let before = told(&c).len();
+    let r = reply("g1-q1", json!({"reply": " Why? "}));
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(r.body, "");
+    // The message first, then the refusal.
+    let told_now = &told(&c)[before..];
+    assert_eq!(told_now.len(), 2, "{told_now:?}");
+    assert_eq!(told_now[0]["call"], "add_prompt");
+    assert_eq!(told_now[0]["text"], " Why? ");
+    assert_eq!(told_now[1]["call"], "refuse");
+    assert_eq!(told_now[1]["requestId"], "q1");
+    assert_eq!(told_now[1]["words"], " Why? ");
+
+    wait_until("the message in the conversation", || {
+        let items = items(&c, &id)["items"].as_array().unwrap().clone();
+        let replied = items
+            .iter()
+            .position(|i| i["type"] == "request" && i["label"] == "Replied");
+        let said = items
+            .iter()
+            .position(|i| i["type"] == "user" && i["text"] == " Why? " && i["sent"] != false);
+        replied.is_some() && said.is_some()
+    });
+    assert_eq!(pending(&c, &id), Vec::<String>::new());
+
+    // Answered: not sent again.
+    let r = reply("g1-q1", json!({"reply": "Why?"}));
+    assert_error(&r, 409, "ALREADY_ANSWERED", "Already answered.");
+    let r = reply("g1-q1", json!({"optionId": "allow"}));
+    assert_error(&r, 409, "ALREADY_ANSWERED", "Already answered.");
+    assert_eq!(told(&c).len(), before + 2);
+}
+
+#[test]
+fn answer_a_question_in_own_words() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    let options = json!([{"id": "0", "label": "Red"}, {"id": "1", "label": "Blue"}]);
+    let ask = ev(
+        "request",
+        json!({"requestId": "q1", "kind": "question", "title": "Colours", "body": null, "options": [],
+               "questions": [
+                   {"id": "0", "text": "One?", "options": options, "multi": false, "own": true},
+                   {"id": "1", "text": "Many?", "options": options, "multi": true, "own": true},
+                   {"id": "2", "text": "Fixed?", "options": options, "multi": false}]}),
+    );
+    write_script(&c, live(json!({}), on_prompt(json!([ask]))));
+    let session = create(&c, &agent, "go");
+    let id = id_of(&session);
+    wait_until("the request", || pending(&c, &id) == ["g1-q1"]);
+    let questions = items(&c, &id)["pending"][0]["questions"].clone();
+    assert_eq!(questions[0]["own"], true);
+    assert!(questions[2].get("own").is_none(), "{questions}");
+
+    let answer = |body: Value| {
+        let url = path(&id, "requests/g1-q1");
+        send(&c, "POST", &url, Some(&body.to_string()))
+    };
+    for bad in [
+        json!({"answers": {"0": ["0"], "1": ["0"], "2": ["0"]}, "own": {"0": "Purple"}}),
+        json!({"answers": {"0": [], "1": ["0"], "2": ["0"]}, "own": {"0": "  "}}),
+        json!({"answers": {"0": ["0"], "1": ["0"], "2": []}, "own": {"2": "Purple"}}),
+    ] {
+        assert_error(
+            &answer(bad),
+            400,
+            "BAD_ANSWER",
+            "That answer isn't one of the options.",
+        );
+    }
+    let r = answer(json!({"answers": {"0": []}, "own": {"0": ["Purple"]}}));
+    assert_error(
+        &r,
+        400,
+        "BAD_REQUEST",
+        "\"own\" must be an object of strings.",
+    );
+
+    let good =
+        json!({"answers": {"0": [], "1": ["1"], "2": ["0"]}, "own": {"0": "Purple", "1": "Teal"}});
+    let r = answer(good.clone());
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(told(&c).last().unwrap()["answer"], good);
+    wait_until("the answer in the conversation", || {
+        items(&c, &id)["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["type"] == "request" && i["label"] == "Purple; Blue, Teal; Red")
+    });
+}
+
 #[test]
 fn switch_model_and_mode() {
     let c = core();

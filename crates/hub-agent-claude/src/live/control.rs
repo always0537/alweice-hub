@@ -150,6 +150,23 @@ pub(super) fn not_answered() -> Value {
     })
 }
 
+/// The `response` of the answer to `asked` when the person answered it with a message, `words`,
+/// which was sent as a prompt. Only the main agent reads prompts, so a subagent gets the words
+/// here.
+///
+/// ported from claude-agent-sdk 0.2.205 _internal/permissions.py answer_permission_request (the
+/// `PermissionResultDeny` shape; `agent_id` is only there for a subagent); the text is the
+/// Hub's own.
+pub(super) fn replied(asked: &Asked, words: &str) -> Value {
+    if !asked.by_subagent {
+        return not_answered();
+    }
+    json!({
+        "behavior": "deny",
+        "message": format!("The user did not allow this and replied: {words}"),
+    })
+}
+
 /// A `can_use_tool` request waiting for the person's answer.
 #[derive(Debug, Clone)]
 pub(super) struct Asked {
@@ -161,6 +178,8 @@ pub(super) struct Asked {
     /// Its `permission_suggestions`, in order: option `s<i>` is the `i`-th.
     pub suggestions: Vec<Value>,
     pub options: Vec<RequestOption>,
+    /// Whether a subagent asks (it has an `agent_id`).
+    pub by_subagent: bool,
 }
 
 /// What a control request from the CLI calls for.
@@ -283,12 +302,12 @@ fn option(id: &str, label: &str) -> RequestOption {
 
 /// The request to show for a `can_use_tool`, and what answering it needs.
 ///
-/// ported from claude-agent-sdk 0.2.190 _internal/query.py _handle_control_request (the
-/// `can_use_tool` branch up to the callback: `input`, then the suggestions, then `tool_name`
-/// are read, a missing one answered with its `KeyError` text). The callback is the person:
-/// the options are the protocol's two answers (allow, deny) and one allow per suggestion
-/// (DESIGN-05 I1); `AskUserQuestion` takes its answers in `updatedInput`, as Claude Code's
-/// documentation describes it.
+/// ported from claude-agent-sdk 0.2.205 _internal/permissions.py answer_permission_request (up
+/// to the callback: `input`, then the suggestions, then `tool_name` are read, a missing one
+/// answered with its `KeyError` text; of the rest of the context only `agent_id` is used). The
+/// callback is the person: the options are the protocol's two answers (allow, deny) and one
+/// allow per suggestion (DESIGN-05 I1); `AskUserQuestion` takes its answers in `updatedInput`,
+/// as Claude Code's documentation describes it, the person's own words in place of a label.
 fn ask(request_id: &Value, request: &Value) -> Result<(Asked, Request), String> {
     let input = request.get("input").ok_or_else(|| key_error("input"))?;
     let suggestions: Vec<Value> = match request.get("permission_suggestions") {
@@ -331,6 +350,7 @@ fn ask(request_id: &Value, request: &Value) -> Result<(Asked, Request), String> 
                         .get("multiSelect")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
+                    own: true,
                 })
                 .collect();
             (RequestKind::Question, None, Vec::new(), questions)
@@ -362,6 +382,7 @@ fn ask(request_id: &Value, request: &Value) -> Result<(Asked, Request), String> 
         input: input.clone(),
         suggestions,
         options: options.clone(),
+        by_subagent: request.get("agent_id").is_some_and(py_truthy),
     };
     let request = Request {
         request_id: id_text(request_id),
@@ -421,7 +442,7 @@ fn permission_update_to_wire(suggestion: &Value) -> Option<Value> {
 
 /// The `response` of the answer to `asked`, and the label of the answer.
 ///
-/// ported from claude-agent-sdk 0.2.190 _internal/query.py _handle_control_request (the
+/// ported from claude-agent-sdk 0.2.205 _internal/permissions.py answer_permission_request (the
 /// `PermissionResultAllow` and `PermissionResultDeny` shapes: `updatedInput` is the original
 /// input unless the answer changes it, `updatedPermissions` only when given)
 pub(super) fn answer_response(asked: &Asked, answer: &Answer) -> Result<(Value, String), String> {
@@ -457,14 +478,15 @@ pub(super) fn answer_response(asked: &Asked, answer: &Answer) -> Result<(Value, 
             };
             Ok((response, label))
         }
-        (RequestKind::Question, Answer::Answers { answers }) => {
+        (RequestKind::Question, Answer::Answers { answers, own }) => {
             let questions = asked.input.get("questions").cloned().unwrap_or(Value::Null);
             let mut by_text = serde_json::Map::new();
             let mut labels = Vec::new();
             for (i, question) in questions.as_array().into_iter().flatten().enumerate() {
                 let options = question.get("options").and_then(Value::as_array);
-                let picked: Vec<String> = answers
-                    .get(&i.to_string())
+                let id = i.to_string();
+                let mut picked: Vec<String> = answers
+                    .get(&id)
                     .into_iter()
                     .flatten()
                     .map(|j| {
@@ -476,6 +498,7 @@ pub(super) fn answer_response(asked: &Asked, answer: &Answer) -> Result<(Value, 
                             .ok_or_else(|| format!("no option {j} in question {i}"))
                     })
                     .collect::<Result<_, _>>()?;
+                picked.extend(own.get(&id).cloned());
                 let joined = picked.join(", ");
                 let text = question.get("question").map(shown).unwrap_or_default();
                 by_text.insert(text, Value::String(joined.clone()));

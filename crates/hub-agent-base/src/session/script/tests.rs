@@ -709,6 +709,7 @@ async fn script_answer_closes_the_request_with_its_label() {
             option("2", "c.rs"),
         ],
         multi,
+        own: true,
     };
     let two_questions = Request {
         request_id: "q2".into(),
@@ -760,6 +761,7 @@ async fn script_answer_closes_the_request_with_its_label() {
             .iter()
             .map(|(q, ids)| (q.to_string(), ids.iter().map(|id| id.to_string()).collect()))
             .collect(),
+        own: Default::default(),
     };
     live.prompt(&Prompt::from("pick")).await.unwrap();
     assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});

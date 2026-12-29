@@ -517,6 +517,7 @@ fn requests_serialize_as_designed() {
             text: "Which file?".into(),
             options: vec![option("0", "a.rs")],
             multi: false,
+            own: false,
         }],
     };
     let want = json!({
@@ -525,6 +526,12 @@ fn requests_serialize_as_designed() {
     });
     assert_eq!(to_json(&question), want);
     assert_eq!(serde_json::from_value::<Request>(want).unwrap(), question);
+
+    let mut own = question.clone();
+    own.questions[0].own = true;
+    let value = to_json(&own);
+    assert_eq!(value["questions"][0]["own"], true);
+    assert_eq!(serde_json::from_value::<Request>(value).unwrap(), own);
 
     let plan = Request {
         request_id: "q3".into(),
@@ -625,12 +632,21 @@ fn answers_read_both_shapes() {
         answers: [("0".to_string(), vec!["0".to_string(), "1".to_string()])]
             .into_iter()
             .collect(),
+        own: Default::default(),
     };
     assert_eq!(
         serde_json::from_value::<Answer>(answers.clone()).unwrap(),
         want
     );
     assert_eq!(to_json(&want), answers);
+
+    let typed = json!({"answers": {"0": ["1"]}, "own": {"0": " Purple "}});
+    let want = own_answers(&[("0", &["1"])], &[("0", " Purple ")]);
+    assert_eq!(
+        serde_json::from_value::<Answer>(typed.clone()).unwrap(),
+        want
+    );
+    assert_eq!(to_json(&want), typed);
 }
 
 fn pick(option_id: &str) -> Answer {
@@ -640,7 +656,16 @@ fn pick(option_id: &str) -> Answer {
 }
 
 fn answers(pairs: &[(&str, &[&str])]) -> Answer {
+    own_answers(pairs, &[])
+}
+
+/// An answer to questions with the person's own words for some.
+fn own_answers(pairs: &[(&str, &[&str])], own: &[(&str, &str)]) -> Answer {
     Answer::Answers {
+        own: own
+            .iter()
+            .map(|(q, text)| (q.to_string(), text.to_string()))
+            .collect(),
         answers: pairs
             .iter()
             .map(|(q, ids)| (q.to_string(), ids.iter().map(|id| id.to_string()).collect()))
@@ -683,6 +708,7 @@ fn check_question_answers() {
                 text: "Which file?".into(),
                 options: vec![option("0", "a.rs"), option("1", "b.rs")],
                 multi: false,
+                own: false,
             },
             Question {
                 id: "1".into(),
@@ -693,6 +719,7 @@ fn check_question_answers() {
                     option("2", "test"),
                 ],
                 multi: true,
+                own: false,
             },
         ],
     };
@@ -727,6 +754,85 @@ fn check_question_answers() {
     ];
     for (why, answer) in bad {
         assert_eq!(request.check(&answer), Err(BadAnswer), "{why}");
+    }
+}
+
+#[test]
+fn check_own_answers() {
+    let question = |id: &str, multi: bool, own: bool| Question {
+        id: id.into(),
+        text: "Which?".into(),
+        options: vec![option("0", "a"), option("1", "b")],
+        multi,
+        own,
+    };
+    let request = |questions: Vec<Question>| Request {
+        request_id: "q1".into(),
+        kind: RequestKind::Question,
+        title: "Pick".into(),
+        body: None,
+        options: vec![],
+        questions,
+    };
+    let one = request(vec![question("0", false, true)]);
+    let multi = request(vec![question("0", true, true)]);
+    let closed = request(vec![question("0", true, false)]);
+    let two = request(vec![
+        question("0", false, true),
+        question("1", false, false),
+    ]);
+    let typed: &[(&str, &str)] = &[("0", " Purple ")];
+    for (why, request, answer, ok) in [
+        ("typed", &one, own_answers(&[("0", &[])], typed), true),
+        ("typed, no picks given", &one, own_answers(&[], typed), true),
+        ("picked", &one, answers(&[("0", &["1"])]), true),
+        (
+            "both, one",
+            &one,
+            own_answers(&[("0", &["1"])], typed),
+            false,
+        ),
+        ("neither", &one, answers(&[("0", &[])]), false),
+        ("blank", &one, own_answers(&[], &[("0", " \n")]), false),
+        (
+            "blank beside a pick",
+            &multi,
+            own_answers(&[("0", &["1"])], &[("0", " ")]),
+            false,
+        ),
+        (
+            "both, multi",
+            &multi,
+            own_answers(&[("0", &["0", "1"])], typed),
+            true,
+        ),
+        (
+            "typed, multi",
+            &multi,
+            own_answers(&[("0", &[])], typed),
+            true,
+        ),
+        (
+            "not taken",
+            &closed,
+            own_answers(&[("0", &["1"])], typed),
+            false,
+        ),
+        (
+            "one typed, one picked",
+            &two,
+            own_answers(&[("1", &["0"])], typed),
+            true,
+        ),
+        ("the other left out", &two, own_answers(&[], typed), false),
+        (
+            "a question that does not exist",
+            &one,
+            own_answers(&[("0", &["1"])], &[("9", "x")]),
+            false,
+        ),
+    ] {
+        assert_eq!(request.check(&answer).is_ok(), ok, "{why}");
     }
 }
 

@@ -281,6 +281,45 @@ test('requests wait for an answer', async ({ page }) => {
   await expect(rowsOf(page).first().getByRole('img', { name: 'Needs you' })).toHaveCount(0)
 })
 
+test('a message typed in the card of a request, on a narrow screen', async ({ page }) => {
+  writeScript({
+    log: freshLog('request-reply'),
+    live: {
+      prompts: [{ steps: [permission] }],
+      addPrompts: [{ steps: [text('m1', 'Because of the tests.'), done] }],
+    },
+  })
+  await signedInWithAgent(page)
+  await newSession(page, 'Go')
+  const card = contentOf(page).getByTestId('request')
+  await expect(card).toBeVisible()
+
+  await page.setViewportSize({ width: 320, height: 640 })
+  const field = card.getByTestId('reply-text')
+  const button = card.getByTestId('send-reply')
+  await field.click()
+  await field.fill('Why do you need this?')
+  await button.scrollIntoViewIfNeeded()
+  const edges = (await card.boundingBox())!
+  for (const part of [field, button]) {
+    await expect(part).toBeInViewport({ ratio: 1 })
+    const box = (await part.boundingBox())!
+    expect(box.x).toBeGreaterThanOrEqual(edges.x)
+    expect(box.x + box.width).toBeLessThanOrEqual(edges.x + edges.width)
+  }
+  await button.click()
+
+  await expect(card).toHaveCount(0)
+  await expect(contentOf(page).locator('[data-item=assistant]')).toHaveText([
+    'Because of the tests.',
+  ])
+  await unfold(page)
+  await expect(
+    contentOf(page).getByTestId('answered-request').getByTestId('request-label'),
+  ).toHaveText('Replied')
+  await expect(itemsOf(page).getByText('Why do you need this?')).toBeVisible()
+})
+
 test('stopping a turn', async ({ page }) => {
   writeScript({
     log: freshLog('stop'),

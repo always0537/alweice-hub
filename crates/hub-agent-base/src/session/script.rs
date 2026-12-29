@@ -97,7 +97,8 @@
 //!   returns it and puts nothing.
 //! - An answer to a request handed out and not closed puts `request_closed` (answered, with the
 //!   labels of the options picked), then the steps of the first rule of `answers` with no
-//!   `match` or whose `match` is in the answer's JSON.
+//!   `match` or whose `match` is in the answer's JSON. A `refuse` puts `request_closed`
+//!   (answered, `Replied`) and nothing else.
 //! - A Hub command (`run_command`) takes the first rule of `commands` with no `match` or whose
 //!   `match` is in the command's text (`/compact keep x`). A rule with an `error` returns it
 //!   and puts nothing. Else it puts `turn_started`, then what the command starts with
@@ -254,6 +255,12 @@ pub enum ScriptCall {
         agent_session_id: String,
         request_id: String,
         answer: Answer,
+    },
+    /// `{"call":"refuse","agentSessionId":"8f1c...","requestId":"q1","words":"Why?"}`.
+    Refuse {
+        agent_session_id: String,
+        request_id: String,
+        words: String,
     },
     SetModel {
         agent_session_id: String,

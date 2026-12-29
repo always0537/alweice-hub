@@ -3,6 +3,8 @@
 //! Hub's command list. Every route sits behind the sign-in gate. Status codes, error codes and
 //! messages all come from [`SessionError`].
 
+use std::collections::BTreeMap;
+
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
@@ -344,36 +346,61 @@ async fn stop_task(
     }
 }
 
-/// The answer in a body: `{"optionId": "..."}`, or `{"answers": {"<question>": ["<option>"]}}`.
-/// Whether it fits the request is for `Sessions::answer` to say.
-fn answer_of(body: &Map<String, Value>) -> Result<Answer, ApiError> {
+/// What a request is answered with.
+enum Given {
+    Answer(Answer),
+    /// A message instead of an answer.
+    Reply(String),
+}
+
+/// What a body answers a request with: `{"optionId": "..."}`, `{"answers": {"<question>":
+/// ["<option>"]}, "own": {"<question>": "..."}}` (`own` is optional), or `{"reply": "..."}`.
+/// Whether it fits the request is for `Sessions` to say.
+fn given_of(body: &Map<String, Value>) -> Result<Given, ApiError> {
+    if body.contains_key("reply") {
+        if body.contains_key("optionId") || body.contains_key("answers") {
+            return Err(ApiError::bad_request(
+                "\"reply\" can't be sent together with an answer.",
+            ));
+        }
+        return Ok(Given::Reply(string_field(body, "reply")?.to_string()));
+    }
     if !body.contains_key("optionId")
         && let Some(answers) = body.get("answers")
     {
         let answers = serde_json::from_value(answers.clone()).map_err(|_| {
             ApiError::bad_request("\"answers\" must be an object of string arrays.")
         })?;
-        return Ok(Answer::Answers { answers });
+        let own = match body.get("own") {
+            None => BTreeMap::new(),
+            Some(own) => serde_json::from_value(own.clone())
+                .map_err(|_| ApiError::bad_request("\"own\" must be an object of strings."))?,
+        };
+        return Ok(Given::Answer(Answer::Answers { answers, own }));
     }
     let option_id = string_field(body, "optionId")?.to_string();
-    Ok(Answer::Option { option_id })
+    Ok(Given::Answer(Answer::Option { option_id }))
 }
 
-/// `POST /api/sessions/{id}/requests/{requestId}` with an answer.
+/// `POST /api/sessions/{id}/requests/{requestId}` with an answer or a message.
 async fn answer(
     State(state): State<SessionsState>,
     caller: Caller,
     Path((id, request_id)): Path<(String, String)>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let answer = match object(body).and_then(|body| answer_of(&body)) {
-        Ok(answer) => answer,
+    let given = match object(body).and_then(|body| given_of(&body)) {
+        Ok(given) => given,
         Err(e) => return e.into_response(),
     };
     if let Err(refused) = may_talk(&state, &id, &caller).await {
         return refused;
     }
-    match state.sessions.answer(&id, &request_id, answer).await {
+    let done = match given {
+        Given::Answer(answer) => state.sessions.answer(&id, &request_id, answer).await,
+        Given::Reply(text) => state.sessions.reply(&id, &request_id, &text).await,
+    };
+    match done {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => state.session_error("answer request", e),
     }

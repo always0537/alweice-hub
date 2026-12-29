@@ -12,8 +12,8 @@ use hub_agent_base::adapters::relative::relative_to;
 use hub_agent_base::agent_mcp::SERVER_NAME;
 use hub_agent_base::session::{
     AgentCtx, AgentMcpSpec, Answer, BackgroundItem, BackgroundKind, Choice, DriverError,
-    HubCommand, LiveSession, PluginSwitches, Prompt, Reply, Request, RequestOutcome, SessionEvent,
-    StartSpec, ToolKind, Trigger, TurnEnd, valid_session_id,
+    HubCommand, LiveSession, PluginSwitches, Prompt, REPLIED, Reply, Request, RequestOutcome,
+    SessionEvent, StartSpec, ToolKind, Trigger, TurnEnd, valid_session_id,
 };
 use serde_json::{Value, json};
 
@@ -149,8 +149,8 @@ fn request_id(id: &Value) -> String {
     }
 }
 
-/// The label of an answer: the option's, or for questions the picked labels of each question,
-/// in the request's order.
+/// The label of an answer: the option's, or for questions the picked labels of each question
+/// and the person's own words, in the request's order.
 fn answer_label(request: &Request, answer: &Answer) -> String {
     match answer {
         Answer::Option { option_id } => request
@@ -159,13 +159,14 @@ fn answer_label(request: &Request, answer: &Answer) -> String {
             .find(|option| option.id == *option_id)
             .map(|option| option.label.clone())
             .unwrap_or_else(|| option_id.clone()),
-        Answer::Answers { answers } => request
+        Answer::Answers { answers, own } => request
             .questions
             .iter()
-            .filter_map(|question| {
-                let picked = answers.get(&question.id)?;
-                let labels: Vec<&str> = picked
-                    .iter()
+            .map(|question| {
+                let labels: Vec<&str> = answers
+                    .get(&question.id)
+                    .into_iter()
+                    .flatten()
                     .map(|id| {
                         question
                             .options
@@ -173,8 +174,9 @@ fn answer_label(request: &Request, answer: &Answer) -> String {
                             .find(|option| option.id == *id)
                             .map_or(id.as_str(), |option| option.label.as_str())
                     })
+                    .chain(own.get(&question.id).map(String::as_str))
                     .collect();
-                Some(labels.join(", "))
+                labels.join(", ")
             })
             .collect::<Vec<_>>()
             .join("; "),
@@ -194,7 +196,7 @@ enum Out {
 /// What a [`Reply`] is answered through.
 type ReplySender = tokio::sync::oneshot::Sender<Result<(), DriverError>>;
 
-/// How a child's request is refused so the child goes on (W38): never `cancel` or the legacy
+/// How a request is refused so the agent that asked goes on (W38): never `cancel` or the legacy
 /// `abort`, which end its turn. A question has no way to refuse it: `None`.
 fn refusal(method: &str, params: &Value) -> Option<Value> {
     let option = |id: &str| Answer::Option {
@@ -394,6 +396,34 @@ impl CodexLive {
                 return Err(e);
             }
         }
+        Ok(())
+    }
+
+    /// Where the waiting request `request_id` is in `requests`.
+    fn asked_at(&self, request_id: &str) -> Result<usize, DriverError> {
+        self.requests
+            .iter()
+            .position(|asked| asked.request.request_id == request_id)
+            .ok_or_else(|| DriverError::Protocol(format!("no pending request {request_id}")))
+    }
+
+    /// Answers the waiting request at `at` with `result` and closes it as answered.
+    async fn respond(
+        &mut self,
+        at: usize,
+        result: Value,
+        label: String,
+    ) -> Result<(), DriverError> {
+        let rpc_id = self.requests[at].rpc_id.clone();
+        // Refusals read before this go first.
+        let _ = self.flush().await;
+        self.client.respond(&rpc_id, result).await?;
+        let asked = self.requests.remove(at);
+        self.queue.push_back(SessionEvent::RequestClosed {
+            request_id: asked.request.request_id,
+            outcome: RequestOutcome::Answered,
+            label: Some(label),
+        });
         Ok(())
     }
 
@@ -1532,29 +1562,21 @@ impl LiveSession for CodexLive {
     /// The answer was checked against the request by the caller; it goes back to Codex's own
     /// JSON-RPC id.
     async fn answer(&mut self, request_id: &str, answer: Answer) -> Result<(), DriverError> {
-        let Some(at) = self
-            .requests
-            .iter()
-            .position(|asked| asked.request.request_id == request_id)
-        else {
-            return Err(DriverError::Protocol(format!(
-                "no pending request {request_id}"
-            )));
-        };
+        let at = self.asked_at(request_id)?;
         let asked = &self.requests[at];
         let result = requests::to_result(&asked.method, &asked.params, &answer);
         let label = answer_label(&asked.request, &answer);
-        let rpc_id = asked.rpc_id.clone();
-        // Refusals read before this go first.
-        let _ = self.flush().await;
-        self.client.respond(&rpc_id, result).await?;
-        self.requests.remove(at);
-        self.queue.push_back(SessionEvent::RequestClosed {
-            request_id: request_id.to_string(),
-            outcome: RequestOutcome::Answered,
-            label: Some(label),
-        });
-        Ok(())
+        self.respond(at, result, label).await
+    }
+
+    /// The person's words are not passed on: a child's request is only refused, and the main
+    /// agent reads them.
+    async fn refuse(&mut self, request_id: &str, _words: &str) -> Result<(), DriverError> {
+        let at = self.asked_at(request_id)?;
+        let asked = &self.requests[at];
+        let result = refusal(&asked.method, &asked.params)
+            .unwrap_or_else(|| requests::unanswered(&asked.request.questions));
+        self.respond(at, result, REPLIED.to_string()).await
     }
 
     /// Taken with the next `turn/start`, so it takes effect at once as far as the Hub is

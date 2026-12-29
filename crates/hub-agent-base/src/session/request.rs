@@ -58,6 +58,9 @@ pub struct Question {
     pub options: Vec<RequestOption>,
     /// Whether more than one option may be picked.
     pub multi: bool,
+    /// Whether it takes an answer in the person's own words; left out of the JSON when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
 }
 
 /// The agent waits for an answer. JSON:
@@ -80,7 +83,8 @@ pub struct Request {
 
 /// An answer to a [`Request`]. JSON: `{"optionId":"allow"}` for a permission or plan request,
 /// `{"answers":{"0":["0","1"]}}` for a question request (the question's id, then the ids of the
-/// options picked).
+/// options picked), with `"own":{"0":"Purple"}` for the questions answered in the person's own
+/// words, as typed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Answer {
@@ -90,8 +94,13 @@ pub enum Answer {
     },
     Answers {
         answers: BTreeMap<String, Vec<String>>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        own: BTreeMap<String, String>,
     },
 }
+
+/// The label of a request closed by [`LiveSession::refuse`](super::LiveSession::refuse).
+pub const REPLIED: &str = "Replied";
 
 /// An answer that does not fit its request. It carries no text: what people see is written by
 /// the caller.
@@ -102,8 +111,9 @@ impl Request {
     /// Whether `answer` fits this request (K21), the one place answers are checked:
     /// - a permission or plan request takes an [`Answer::Option`] whose id is one of `options`;
     /// - a question request takes [`Answer::Answers`] answering every question and nothing
-    ///   else, each with at least one option, no option twice, only one for a question that is
-    ///   not `multi`, and only ids among that question's options.
+    ///   else, each with at least one answer, no option twice, only one answer for a question
+    ///   that is not `multi`, and only ids among that question's options. The person's own words
+    ///   are an answer too, not blank and only for a question with `own`.
     pub fn check(&self, answer: &Answer) -> Result<(), BadAnswer> {
         match (self.kind, answer) {
             (RequestKind::Permission | RequestKind::Plan, Answer::Option { option_id }) => {
@@ -113,13 +123,19 @@ impl Request {
                     Err(BadAnswer)
                 }
             }
-            (RequestKind::Question, Answer::Answers { answers }) => {
-                if answers.len() != self.questions.len() {
+            (RequestKind::Question, Answer::Answers { answers, own }) => {
+                let asked = |id: &String| self.questions.iter().any(|q| q.id == *id);
+                if !answers.keys().chain(own.keys()).all(asked) {
                     return Err(BadAnswer);
                 }
                 for question in &self.questions {
-                    let picked = answers.get(&question.id).ok_or(BadAnswer)?;
-                    if picked.is_empty() || (!question.multi && picked.len() > 1) {
+                    let picked = answers.get(&question.id).map_or(&[][..], Vec::as_slice);
+                    let typed = own.get(&question.id);
+                    if typed.is_some_and(|text| !question.own || text.trim().is_empty()) {
+                        return Err(BadAnswer);
+                    }
+                    let count = picked.len() + usize::from(typed.is_some());
+                    if count == 0 || (!question.multi && count > 1) {
                         return Err(BadAnswer);
                     }
                     let mut seen = HashSet::new();

@@ -1383,7 +1383,16 @@ async fn live_answers_permission_requests() {
 
 /// An answer to a question request.
 fn answers(pairs: &[(&str, &[&str])]) -> hub_agent_base::session::Answer {
+    own_answers(pairs, &[])
+}
+
+/// An answer to a question request with the person's own words for some.
+fn own_answers(pairs: &[(&str, &[&str])], own: &[(&str, &str)]) -> hub_agent_base::session::Answer {
     hub_agent_base::session::Answer::Answers {
+        own: own
+            .iter()
+            .map(|(q, text)| (q.to_string(), text.to_string()))
+            .collect(),
         answers: pairs
             .iter()
             .map(|(q, ids)| (q.to_string(), ids.iter().map(|i| i.to_string()).collect()))
@@ -1438,6 +1447,7 @@ async fn live_answers_questions() {
                     .map(|(j, l)| opt(&j.to_string(), l))
                     .collect(),
                 multi: false,
+                own: true,
             }],
         }
     );
@@ -1475,6 +1485,83 @@ async fn live_answers_questions() {
         json!({"behavior": "allow", "updatedInput": {
             "questions": two["request"]["input"]["questions"],
             "answers": {"Which?": "A, B", "Size?": "L"}}})
+    );
+
+    prompt_until_request(&mut live, "two.").await;
+    let typed = own_answers(&[("0", &["1"]), ("1", &[])], &[("0", " C, D "), ("1", "M")]);
+    live.answer("q2", typed).await.unwrap();
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::RequestClosed {
+            request_id: "q2".to_string(),
+            outcome: hub_agent_base::session::RequestOutcome::Answered,
+            label: Some("B,  C, D ; M".to_string()),
+        })
+    );
+    let sent = responses_after_close(&mut live, &cli).await;
+    assert_eq!(
+        sent.last().unwrap()["response"],
+        json!({"behavior": "allow", "updatedInput": {
+            "questions": two["request"]["input"]["questions"],
+            "answers": {"Which?": "B,  C, D ", "Size?": "M"}}})
+    );
+}
+
+#[tokio::test]
+async fn live_refuses_requests() {
+    let fake = Fake::new();
+    let mut asks = Vec::new();
+    for (name, fixture) in [
+        ("bash", "can_use_tool_bash.json"),
+        ("question", "ask_user_question.json"),
+        ("plan", "exit_plan_mode.json"),
+    ] {
+        let mut main = can_use_tool(fixture, name);
+        main["request"].as_object_mut().unwrap().remove("agent_id");
+        let mut sub = can_use_tool(fixture, &format!("sub-{name}"));
+        sub["request"]["agent_id"] = json!("a1b2c3");
+        asks.push((
+            name.to_string(),
+            main,
+            "The user sent a new message instead of answering.",
+        ));
+        asks.push((
+            format!("sub-{name}"),
+            sub,
+            "The user did not allow this and replied: Why \"this\"?",
+        ));
+    }
+    let rules = asks
+        .iter()
+        .map(|(id, line, _)| (format!("<{id}>"), vec![line.to_string()]))
+        .collect();
+    let cli = claude_on(&fake, rules);
+    let mut live = started(&fake).await;
+
+    for (id, _, message) in &asks {
+        prompt_until_request(&mut live, &format!("<{id}>")).await;
+        live.refuse(id, "Why \"this\"?").await.unwrap();
+        assert_eq!(
+            live.next_event().await,
+            Some(SessionEvent::RequestClosed {
+                request_id: id.clone(),
+                outcome: hub_agent_base::session::RequestOutcome::Answered,
+                label: Some("Replied".to_string()),
+            })
+        );
+        assert_eq!(
+            response_to(&cli, id).await["response"],
+            json!({"behavior": "deny", "message": message}),
+            "{id}"
+        );
+        assert!(matches!(
+            live.refuse(id, "again").await,
+            Err(DriverError::Protocol(_))
+        ));
+    }
+    assert_eq!(
+        responses_after_close(&mut live, &cli).await.len(),
+        asks.len()
     );
 }
 
