@@ -6,6 +6,7 @@ import { texts } from '../../texts'
 import type { VariablesContext } from '../../variableView'
 import type { Variable, VariableAgent } from '../../variables'
 import Btn from '../ui/Btn.vue'
+import VariableForm from './VariableForm.vue'
 import VariableValue from './VariableValue.vue'
 
 const { variable, agent, context } = defineProps<{
@@ -21,6 +22,7 @@ const isOwn = computed(() => variable.own.includes(agent.id))
 const asked = computed(() => context.shown.of(variable.name, agent.id))
 const isShown = computed(() => asked.value !== null && 'value' in asked.value)
 const showText = computed(() => (isShown.value ? texts.hideVariable : texts.showVariable))
+const editText = computed(() => (isOwn.value ? texts.editVariable : texts.setOwnVariable))
 const labelOf = (action: string) => texts.variableAction(action, variable.name, agent.name)
 </script>
 
@@ -56,8 +58,26 @@ const labelOf = (action: string) => texts.variableAction(action, variable.name, 
         >
           {{ showText }}
         </Btn>
+        <!-- One button for both words: it still has the focus once the agent has a value. -->
+        <Btn
+          size="sm"
+          variant="quiet"
+          :aria-label="labelOf(editText)"
+          data-test="variable-edit"
+          @click="
+            context.forms.show({ kind: 'value', name: variable.name, agent: agent.id }, $event)
+          "
+        >
+          {{ editText }}
+        </Btn>
       </div>
     </div>
     <VariableValue v-if="asked" :asked="asked" />
+    <VariableForm
+      v-if="context.forms.isOf(variable.name, agent.id)"
+      :context="context"
+      :of="{ name: variable.name, agent: agent.id }"
+      @close="context.forms.close()"
+    />
   </li>
 </template>

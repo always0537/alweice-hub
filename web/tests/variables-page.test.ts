@@ -196,9 +196,9 @@ describe('the list', () => {
       buttonsOf(row(name)),
     ])
     expect(lines).toEqual([
-      [['Shared ••••••'], ['Own: codex'], ['Show']],
-      [['Shared ••••••'], [], ['Show']],
-      [['No shared value'], ['Own: codex'], []],
+      [['Shared ••••••'], ['Own: codex'], ['Show', 'Edit']],
+      [['Shared ••••••'], [], ['Show', 'Edit']],
+      [['No shared value'], ['Own: codex'], ['Edit']],
     ])
   })
 
@@ -215,14 +215,14 @@ describe('the list', () => {
         return [byTest('variable-agent-has', line).text(), buttonsOf(line)]
       })
     expect(agents('TOKEN')).toEqual([
-      ['Shared', []],
-      ['Own ••••••', ['Show']],
-      ['Shared', []],
+      ['Shared', ['Set own value']],
+      ['Own ••••••', ['Show', 'Edit']],
+      ['Shared', ['Set own value']],
     ])
     expect(agents('ZONE')).toEqual([
-      ['Not set', []],
-      ['Own ••••••', ['Show']],
-      ['Not set', []],
+      ['Not set', ['Set own value']],
+      ['Own ••••••', ['Show', 'Edit']],
+      ['Not set', ['Set own value']],
     ])
     await expand('TOKEN')
     expect(has('variable-agents', row('TOKEN'))).toBe(false)
@@ -319,6 +319,265 @@ describe('Show', () => {
     await happen()
     expect(textsOf('variable-name')).toEqual(['TOKEN', 'URL', 'ZONE'])
     expect(document.body.innerHTML).not.toContain('TOKEN shared')
+  })
+})
+
+const field = (test: string) => wrapper.get<HTMLInputElement>(`[data-test=variable-form-${test}]`)
+const type = (test: string, text: string) => field(test).setValue(text)
+const isOff = (test: string) => field(test).attributes('disabled') !== undefined
+const focused = () => document.activeElement as HTMLElement
+async function add() {
+  const button = byTest('variable-add')
+  ;(button.element as HTMLElement).focus()
+  await button.trigger('click')
+  await arrive()
+}
+async function pick(agent: string) {
+  await wrapper.get('[data-test=variable-form] [aria-haspopup=listbox]').trigger('click')
+  await arrive()
+  const option = wrapper
+    .findAll('[data-test=variable-form] [role=option]')
+    .find((el) => el.text() === agent)!
+  await option.trigger('mousedown')
+  await arrive()
+}
+async function submit() {
+  await byTest('variable-form').trigger('submit')
+  await arrive()
+}
+
+describe('Add variable', () => {
+  it('saves a shared value, or one of an agent (V17)', async () => {
+    const core = await start()
+    await add()
+    expect(textsOf('variable-form').join()).toMatch(/Name.*Value.*For.*All agents/s)
+    await type('name', ' NEW ')
+    await type('value', ' x ')
+    await submit()
+    expect(textsOf('variable-name')).toEqual(['NEW', 'TOKEN', 'URL', 'ZONE'])
+    await add()
+    expect([field('name').element.value, field('value').element.value]).toEqual(['', ''])
+    await type('name', 'NEW')
+    await pick('codex')
+    await submit()
+    expect(core.sent('set')).toEqual([
+      { set: [{ name: 'NEW', agent: null, value: ' x ' }] },
+      { set: [{ name: 'NEW', agent: 'A2', value: '' }] },
+    ])
+    expect(textsOf('variable-owners', row('NEW'))).toEqual(['Own: codex'])
+  })
+
+  it('says what it replaces, and needs a name (V17)', async () => {
+    await start()
+    await add()
+    expect(isOff('save')).toBe(true)
+    await type('name', '  ')
+    expect(isOff('save')).toBe(true)
+    await type('name', ' TOKEN')
+    expect(isOff('save')).toBe(false)
+    expect(textsOf('variable-form-replaces')).toEqual(['Replaces the shared value of TOKEN.'])
+    await pick('codex')
+    expect(textsOf('variable-form-replaces')).toEqual(['Replaces the value of TOKEN for codex.'])
+    await pick('work')
+    expect(has('variable-form-replaces')).toBe(false)
+    await pick('All agents')
+    await type('name', 'ZONE')
+    expect(has('variable-form-replaces')).toBe(false)
+  })
+
+  it('that is refused says why and keeps what was typed (V17)', async () => {
+    const core = await start()
+    core.fail('set', error(400, 'BAD_NAME', 'a name can’t have that'))
+    await add()
+    await type('name', 'A=B')
+    await type('value', 'x')
+    await submit()
+    expect(textsOf('variable-form-error')).toEqual(["Couldn't save: a name can’t have that"])
+    expect([field('name').element.value, field('value').element.value]).toEqual(['A=B', 'x'])
+    core.fail('set', null)
+    await submit()
+    expect(has('variable-form')).toBe(false)
+  })
+
+  it('cannot save for an agent that is gone', async () => {
+    const core = await start()
+    await add()
+    await type('name', 'NEW')
+    await pick('codex')
+    core.removeAgent('A2')
+    variablesChanged()
+    await arrive()
+    expect(isOff('save')).toBe(true)
+  })
+
+  it('saves once, and what is typed meanwhile stays', async () => {
+    const core = await start()
+    await add()
+    await type('name', 'NEW')
+    await type('value', 'one')
+    const go = core.hold('set')
+    await submit()
+    expect(byTest('variable-form-save').attributes('aria-disabled')).toBe('true')
+    await type('value', 'two')
+    await submit()
+    go()
+    await arrive()
+    expect(core.sent('set')).toHaveLength(1)
+    expect(field('value').element.value).toBe('two')
+    await submit()
+    expect(core.values().find(({ name }) => name === 'NEW')!.value).toBe('two')
+    expect(has('variable-form')).toBe(false)
+  })
+})
+
+describe('changing a value', () => {
+  it.each<[string, string, string, string | null]>([
+    ['Edit TOKEN', 'TOKEN', 'New shared value of TOKEN', null],
+    ['Edit ZONE', 'ZONE', 'New shared value of ZONE', null],
+    ['Edit TOKEN for codex', 'TOKEN', 'New value of TOKEN for codex', 'A2'],
+    ['Set own value TOKEN for work', 'TOKEN', 'New value of TOKEN for work', 'A1'],
+  ])('%s starts empty, says whose it is, and can save nothing (V18)', async (label, name, says, agent) => {
+    const core = await start()
+    await expand(name)
+    await press(label)
+    expect(textsOf('variable-form-label')).toEqual([says])
+    expect([has('variable-form-name'), field('value').element.value]).toEqual([false, ''])
+    expect(has('variable-form-replaces')).toBe(false)
+    await submit()
+    expect(core.sent('set')).toEqual([{ set: [{ name, agent, value: '' }] }])
+    expect(core.sent('value')).toEqual([])
+  })
+
+  it('hides the value that was shown (V15)', async () => {
+    await start()
+    await press('Show TOKEN')
+    await press('Edit URL')
+    expect(values()).toEqual(['TOKEN shared'])
+    await submit()
+    expect(values()).toEqual([])
+  })
+})
+
+describe('a form', () => {
+  it('is one at a time, with the focus in its first field (V19)', async () => {
+    await start()
+    await expand('TOKEN')
+    await add()
+    expect(focused()).toBe(field('name').element)
+    await press('Edit TOKEN')
+    expect(wrapper.findAll('[data-test=variable-form]')).toHaveLength(1)
+    expect(focused()).toBe(field('value').element)
+    await press('Edit TOKEN for codex')
+    expect(textsOf('variable-form-label')).toEqual(['New value of TOKEN for codex'])
+    expect(focused()).toBe(field('value').element)
+    await type('value', 'typed')
+    await press('Edit TOKEN for codex')
+    expect(focused()).toBe(field('value').element)
+    expect(field('value').element.value).toBe('typed')
+  })
+
+  it.each(['Edit TOKEN', 'Set own value TOKEN for work'])(
+    'gives the focus back to %s when cancelled and when saved (V19)',
+    async (label) => {
+      await start()
+      await expand('TOKEN')
+      const button = labelled(label)!.element
+      await press(label)
+      await byTest('variable-form-cancel').trigger('click')
+      await arrive()
+      expect([has('variable-form'), focused()]).toEqual([false, button])
+      await press(label)
+      await submit()
+      expect([has('variable-form'), focused()]).toEqual([false, button])
+    },
+  )
+
+  it('gives the focus back to Add variable (V19)', async () => {
+    await start()
+    await add()
+    await type('name', 'NEW')
+    await submit()
+    expect(focused()).toBe(byTest('variable-add').element)
+  })
+
+  it('shows what is typed, and keeps none of it (V20)', async () => {
+    await start()
+    const before = { ...localStorage }
+    await add()
+    await type('name', 'NEW')
+    await type('value', 'typed secret')
+    for (const test of ['name', 'value']) {
+      expect(field(test).element.type).toBe('text')
+      expect(field(test).attributes()).toMatchObject({
+        autocomplete: 'off',
+        autocapitalize: 'off',
+        spellcheck: 'false',
+      })
+    }
+    expect({ ...localStorage }).toEqual(before)
+    await leaveAndReturn()
+    await add()
+    expect(field('value').element.value).toBe('')
+  })
+
+  it('is not moved by an error that comes or goes (V21)', async () => {
+    const core = await start([
+      agentOf('A1', { name: 'work', error: 'locked' }),
+      agentOf('A2', { name: 'codex' }),
+    ])
+    await press('Edit TOKEN')
+    await type('value', 'typed')
+    core.change('A1', { error: null })
+    core.change('A2', { error: 'not TOML' })
+    variablesChanged()
+    await arrive()
+    expect(core.sent('list')).toHaveLength(2)
+    expect(textsOf('variables-agent-error')).toEqual(["Couldn't update work: locked"])
+    expect([focused(), field('value').element.value]).toEqual([field('value').element, 'typed'])
+    await byTest('variable-form-cancel').trigger('click')
+    await arrive()
+    expect(textsOf('variables-agent-error')).toEqual(["Couldn't update codex: not TOML"])
+  })
+
+  it('stays when someone else deletes its variable, and adds it again', async () => {
+    const core = await start()
+    await expand('TOKEN')
+    await press('Edit TOKEN for codex')
+    await type('value', 'typed')
+    core.drop('TOKEN')
+    variablesChanged()
+    await arrive()
+    expect(textsOf('variable-name')).toEqual(['TOKEN', 'URL', 'ZONE'])
+    expect([focused(), field('value').element.value]).toEqual([field('value').element, 'typed'])
+    await submit()
+    expect(core.values()).toContainEqual({ name: 'TOKEN', agent: 'A2', value: 'typed' })
+
+    await press('Edit TOKEN for codex')
+    core.drop('TOKEN')
+    variablesChanged()
+    await arrive()
+    await byTest('variable-form-cancel').trigger('click')
+    await arrive()
+    expect(textsOf('variable-name')).toEqual(['URL', 'ZONE'])
+    expect(page().element.contains(focused())).toBe(true)
+  })
+
+  it('goes with its agent, and with the row that is closed', async () => {
+    const core = await start()
+    await expand('TOKEN')
+    await press('Edit TOKEN for codex')
+    await expand('TOKEN')
+    await expand('TOKEN')
+    expect(has('variable-form')).toBe(false)
+    await press('Edit TOKEN for codex')
+    core.removeAgent('A2')
+    variablesChanged()
+    await arrive()
+    core.change('A1', { error: 'locked' })
+    variablesChanged()
+    await arrive()
+    expect(has('variable-form')).toBe(false)
+    expect(textsOf('variables-agent-error')).toEqual(["Couldn't update work: locked"])
   })
 })
 

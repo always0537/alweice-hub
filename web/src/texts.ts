@@ -1248,6 +1248,18 @@ export const texts = {
   /** What a button is called to a screen reader: `Show TOKEN for codex`. */
   variableAction: (action: string, name: string, agent?: string) =>
     `${action} ${name}${agent === undefined ? '' : ` for ${agent}`}`,
+  editVariable: 'Edit',
+  setOwnVariable: 'Set own value',
+  addVariable: 'Add variable',
+  variableName: 'Name',
+  variableValue: 'Value',
+  variableFor: 'For',
+  allAgents: 'All agents',
+  newSharedVariable: (name: string) => `New shared value of ${name}`,
+  newOwnVariable: (name: string, agent: string) => `New value of ${name} for ${agent}`,
+  replacesShared: (names: string[]) => `Replaces the shared value of ${names.join(', ')}.`,
+  replacesOwn: (name: string, agent: string) =>
+    `Replaces the value of ${name} for ${agent}.`,
   noEqualsSign: 'there is no "="',
   noVariableName: 'there is no name',
   badVariableCharacter: "it has a character that can't be used",

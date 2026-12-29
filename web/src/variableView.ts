@@ -1,5 +1,5 @@
 // What the rows of the Variables page (PRD-68) share.
-import { onScopeDispose, shallowRef } from 'vue'
+import { nextTick, onScopeDispose, shallowRef } from 'vue'
 import type { MachineId } from './api'
 import { onVariablesChanged, type Variables } from './variables'
 
@@ -14,9 +14,43 @@ export interface ShownValue {
   hide(): void
 }
 
+/** `agent`: `null` is the shared value. */
+export type VariableForm = { kind: 'add' } | { kind: 'value'; name: string; agent: string | null }
+
+/** The one form that is open. */
+export interface VariableForms {
+  readonly open: VariableForm | null
+  isOf(name: string, agent: string | null): boolean
+  /** Opens `form` in place of the one open; `press` is on the button that has the focus after it. */
+  show(form: VariableForm, press: Event): void
+  close(): void
+}
+
 export interface VariablesContext {
   page: Variables
   shown: ShownValue
+  forms: VariableForms
+}
+
+export function useVariableForms(): VariableForms {
+  const open = shallowRef<VariableForm | null>(null)
+  let opener: HTMLElement | null = null
+  return {
+    get open() {
+      return open.value
+    },
+    isOf: (name, agent) =>
+      open.value?.kind === 'value' && open.value.name === name && open.value.agent === agent,
+    show(form, press) {
+      opener = press.currentTarget as HTMLElement
+      open.value = form
+    },
+    async close() {
+      open.value = null
+      await nextTick()
+      opener?.focus()
+    },
+  }
 }
 
 /** The only place a value that was asked for is in: gone with the scope this is called in. */

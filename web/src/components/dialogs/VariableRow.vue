@@ -8,6 +8,7 @@ import type { Variable } from '../../variables'
 import Btn from '../ui/Btn.vue'
 import Icon from '../ui/Icon.vue'
 import VariableAgentRow from './VariableAgentRow.vue'
+import VariableForm from './VariableForm.vue'
 import VariableValue from './VariableValue.vue'
 
 const { variable, context } = defineProps<{ variable: Variable; context: VariablesContext }>()
@@ -17,6 +18,14 @@ useKeptFocus(rowEl)
 
 const id = useId()
 const isOpen = ref(false)
+function toggle() {
+  isOpen.value = !isOpen.value
+  // A form that is not seen would still hold back the lines at the top of the page.
+  const form = context.forms.open
+  if (!isOpen.value && form?.kind === 'value' && form.name === variable.name && form.agent !== null) {
+    context.forms.close()
+  }
+}
 const owners = computed(() =>
   context.page.agents.filter((agent) => variable.own.includes(agent.id)).map(({ name }) => name),
 )
@@ -42,7 +51,7 @@ const showText = computed(() => (isShown.value ? texts.hideVariable : texts.show
           :aria-expanded="isOpen"
           :aria-controls="isOpen ? id : undefined"
           data-test="variable-name"
-          @click="isOpen = !isOpen"
+          @click="toggle"
         >
           <Icon
             name="chevron"
@@ -74,9 +83,24 @@ const showText = computed(() => (isShown.value ? texts.hideVariable : texts.show
         >
           {{ showText }}
         </Btn>
+        <Btn
+          size="sm"
+          variant="quiet"
+          :aria-label="texts.variableAction(texts.editVariable, variable.name)"
+          data-test="variable-edit"
+          @click="context.forms.show({ kind: 'value', name: variable.name, agent: null }, $event)"
+        >
+          {{ texts.editVariable }}
+        </Btn>
       </div>
     </div>
     <VariableValue v-if="asked" :asked="asked" />
+    <VariableForm
+      v-if="context.forms.isOf(variable.name, null)"
+      :context="context"
+      :of="{ name: variable.name, agent: null }"
+      @close="context.forms.close()"
+    />
     <ul
       v-if="isOpen"
       :id="id"
