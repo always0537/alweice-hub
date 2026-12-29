@@ -19,7 +19,8 @@ const NAME_CHARS: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Unusable {
-    /// Its name is too long or has a character MCP does not allow.
+    /// Its name is too long, or has something else than ASCII letters, digits, `_` and `-`: not
+    /// every agent takes more.
     BadName,
     /// The agents would call another tool the same.
     SameName,
