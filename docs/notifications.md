@@ -32,8 +32,9 @@ from here; to cut a device off, remove it from **Settings** › **Devices** (thi
 ## Plugin updates
 
 Every hour the Hub looks in your marketplaces for newer versions of your plugins, and installs them
-by itself. To stop that for a marketplace or a plugin, turn off its **Auto-update** in **Settings** ›
-**Plugins**. The Hub tells you what came of it:
+by itself. To keep a plugin at its version, turn off the plugin's **Auto-update** in **Settings** ›
+**Plugins**. A marketplace's **Auto-update** only stops the hourly look: a newer version found when
+you open that page or choose **Refresh** is still installed. The Hub tells you what came of it:
 
 - **Updated**: `Plugins updated`, with each plugin and its new version, for example
   `dev-team 3.7.0, jira 1.14.0`. What was updated together comes in one notification. When an agent
