@@ -27,8 +27,9 @@ pub use live::{AgentMcpSpec, ListReply, LiveSession, PluginSwitches, Reply, Star
 pub use mail::{Mail, MailFrom, may_hold_mail, split_mail, title_as_written};
 pub use process::{ExitInfo, LineOrExit, StdioProcess};
 pub use prompt::{
-    MAX_PICTURES, PICTURE_TITLE, Picture, Prompt, picture_media_type, split_pictures,
-    starts_with_picture, with_pictures,
+    MAX_PICTURES, PICTURE_TITLE, Picture, Prompt, ends_with_file, may_hold_file,
+    picture_media_type, split_pictures, starts_with_file, starts_with_picture,
+    title_without_attachments, with_pictures,
 };
 pub use request::{
     Answer, BadAnswer, Choice, Question, REPLIED, Request, RequestKind, RequestOption,

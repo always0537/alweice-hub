@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// A prompt the agent has not read yet: the user's words as typed, marked Queued, or, when the agent
+// A prompt the agent has not read yet: the user's words as typed, under the pictures
+// and the names of the files sent with them, marked Queued, or, when the agent
 // reads it only with the next message (`deferred`, PRD-49), with a line saying so. `canSendNow` puts
 // Send now beside the mark, which makes the agent read it at once; why that failed goes below.
 // `focus-send-now` tells that the button took the focus, and with `null` that the user took it away
@@ -12,9 +13,11 @@
 // in `texts.ts` (ADR-21-1).
 import { computed } from 'vue'
 import type { CommandSpec, Mail } from '../../api'
+import { splitFiles } from '../../messageFiles'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
 import MailSource from './MailSource.vue'
+import SentFiles from './SentFiles.vue'
 import SentPictures from './SentPictures.vue'
 
 const props = defineProps<{
@@ -43,9 +46,13 @@ function onBlur(e: FocusEvent) {
   if (!button.disabled && document.activeElement !== button) emit('focusSendNow', null)
 }
 
+/** What the user typed and the files named; another session's message stays as it came. */
+const own = computed(() =>
+  props.mail || props.spec ? { typed: props.text, paths: [] } : splitFiles(props.text),
+)
 const shown = computed(() => {
   const spec = props.spec
-  if (!spec) return props.text
+  if (!spec) return own.value.typed
   const head = `/${spec.name}`
   const args = (props.text.startsWith(head) ? props.text.slice(head.length) : '').trim()
   return args === '' ? spec.label : texts.queuedCommand(spec.label, args)
@@ -62,7 +69,8 @@ const cancelLabel = computed(() => (props.spec ? texts.cancelQueued(props.spec.n
     >
       <MailSource v-if="mail" :mail="mail" />
       <SentPictures v-if="pictures?.length" :ids="pictures" />
-      <div v-if="shown !== '' || !pictures?.length" class="flex min-w-0 items-center gap-1.5">
+      <SentFiles v-if="own.paths.length > 0" :paths="own.paths" />
+      <div v-if="shown !== '' || !(pictures?.length || own.paths.length)" class="flex min-w-0 items-center gap-1.5">
         <!-- No whitespace around the text: pre-wrap would show it -->
         <p
           class="min-w-0 rounded-xl border border-dashed border-line-strong bg-surface px-3.5 py-2.5 text-[14px] leading-[1.6] break-words whitespace-pre-wrap text-fg-2"

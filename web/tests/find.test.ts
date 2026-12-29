@@ -46,6 +46,8 @@ const req = (title: string, label: string | null): Item =>
   ({ type: 'request', kind: 'permission', title, label }) as Item
 const n = (text: string): Item => ({ type: 'notice', text })
 
+const MAIL = { from: { session: 'S2', title: 't', agent: 'a', machine: 'B' }, text: '' }
+
 const none = new Map<number, TodoChange>()
 const at = (m: Match) => [m.index, m.segment, m.start, m.end, m.nth]
 
@@ -54,6 +56,12 @@ describe('searchable text', () => {
     expect(segmentsOf(u('hello there'), null)).toEqual(['hello there'])
     // Not sent: only the text, never the Not sent label.
     expect(segmentsOf(u('hello there', false), null)).toEqual(['hello there'])
+
+    // The names of the files, not their paths; another session's message as it came.
+    const named = 'Look\n\n[File: C:\\app\\a.log]\n[File: /srv/b.log]'
+    expect(segmentsOf(u(named), null)).toEqual(['a.log', 'b.log', 'Look'])
+    expect(findMatches([u(named)], none, 'app')).toEqual([])
+    expect(segmentsOf({ ...u(named), mail: MAIL } as Item, null)).toEqual([named])
 
     // What the page shows, not the Markdown; not trimmed (the rendered paragraph ends in \n).
     expect(segmentsOf(a('Some **bold** [link](https://x.test) words.'), null)).toEqual([
@@ -243,7 +251,7 @@ const todoWrite = (...names: string[]): Item =>
 
 /** One of everything search looks at or skips: an ended turn, then a running one. */
 const everything: Item[] = [
-  u('Fix the build'),
+  u('Fix the build\n\n[File: /w/app.log]'),
   u('and this one never went out', false),
   a('Look at **this** [page](https://x.test):\n\n```rust\nfn main() {}\n```\n\nThen go.'),
   tool({ ok: true, kind: 'edit', target: 'src/main.rs', output: null, diff: { path: 'src/main.rs', oldText: 'a\n', newText: 'b\n' } }),

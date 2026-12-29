@@ -2823,6 +2823,65 @@ fn history_tells_merged_messages_with_pictures_apart() {
 }
 
 #[test]
+fn history_tells_merged_messages_with_files_apart() {
+    let picture = picture_line("01");
+    let one = "look\n\n[File: C:\\w\\log [v2].txt]".to_string();
+    let two = "[File: /w/a.log]\n[File: /w/b.log]".to_string();
+    let plain = "and also\nthis".to_string();
+    let both = format!("{one}\n\n{picture}");
+    let shown = |content: serde_json::Value, queued: &[&String]| -> Vec<(String, bool, usize)> {
+        let row = json!({"type": "user", "message": {"role": "user", "content": content},
+            "mergedSendUuids": vec!["x"; queued.len() - 1]});
+        let mut lines: Vec<String> = queued
+            .iter()
+            .map(|text| {
+                json!({"type": "queue-operation", "operation": "enqueue", "content": text})
+                    .to_string()
+            })
+            .collect();
+        lines.push(entry_below(1, None, &row));
+        transcript_items(&lines.join("\n"))
+            .into_iter()
+            .map(|item| match item {
+                Item::User {
+                    text,
+                    mid_turn,
+                    pictures,
+                    ..
+                } => (text, mid_turn, pictures.len()),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    // Strings become one string; with a picture among them they stay blocks.
+    for (first, second) in [(&one, &plain), (&plain, &two), (&one, &two), (&two, &one)] {
+        let want = [(first.clone(), false, 0), (second.clone(), true, 0)];
+        let merged = json!(format!("{first}\n{second}"));
+        assert_eq!(shown(merged, &[first, second]), want);
+        let blocks = json!([
+            {"type": "text", "text": format!("{first}\n")},
+            {"type": "text", "text": second},
+        ]);
+        assert_eq!(shown(blocks, &[first, second]), want);
+    }
+    let blocks = json!([
+        {"type": "text", "text": format!("{both}\n")},
+        {"type": "text", "text": two},
+    ]);
+    assert_eq!(
+        shown(blocks, &[&both, &two]),
+        [(one.clone(), false, 1), (two.clone(), true, 0)]
+    );
+    // A line like one further up is the user's own: they stay one item, as without files.
+    let typed = "[File: /w/a.log]\nis it".to_string();
+    let merged = format!("{typed}\n{plain}");
+    assert_eq!(
+        shown(json!(merged), &[&typed, &plain]),
+        [(merged.clone(), false, 0)]
+    );
+}
+
+#[test]
 fn history_shows_mail() {
     // PRD-57 R1 and R2 (Claude Code 2.1.358, 2026-12-26), de-identified: unread when a turn of
     // only text ended, then read while a command ran.

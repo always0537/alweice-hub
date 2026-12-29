@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // One entry of a conversation as V1 shows it: the user's own words as they were typed, under the
-// pictures sent with them (PRD-51; with pictures only, no empty bubble), a message of another
+// pictures (PRD-51) and the names of the files (PRD-70) sent with them (without words, no empty
+// bubble), a message of another
 // session (PRD-57) on the other side under where it came from, as plain text too, the
 // agent's answer as Markdown (with a cursor while it is still coming), a tool card, a request
 // that ended with the answer picked, the agent's thinking as a folded row (ThinkingRow), and the
@@ -10,12 +11,14 @@
 // go through Markdown; everything else is text.
 import { computed } from 'vue'
 import type { Item, ToolItem } from '../../api'
+import { splitFiles } from '../../messageFiles'
 import { texts } from '../../texts'
 import Markdown from '../ui/Markdown.vue'
 import CompactionDivider from './CompactionDivider.vue'
 import MailSource from './MailSource.vue'
 import ThinkingRow from './ThinkingRow.vue'
 import PictureCard from './PictureCard.vue'
+import SentFiles from './SentFiles.vue'
 import SentPictures from './SentPictures.vue'
 import ToolCard from './ToolCard.vue'
 
@@ -28,6 +31,13 @@ const props = defineProps<{
   /** Its position in the conversation's items (`data-index`). */
   index?: number
 }>()
+
+/** What the user typed and the files named; another session's message stays as it came. */
+const own = computed(() => {
+  const item = props.item
+  if (item.type !== 'user') return { typed: '', paths: [] }
+  return item.mail ? { typed: item.text, paths: [] } : splitFiles(item.text)
+})
 
 const small = 'text-[12px] text-faint'
 
@@ -50,13 +60,14 @@ const picture = computed<Shown | null>(() => {
     >
       <MailSource v-if="item.mail" :mail="item.mail" />
       <SentPictures v-if="item.pictures?.length" :ids="item.pictures" />
+      <SentFiles v-if="own.paths.length > 0" :paths="own.paths" searched />
       <!-- No whitespace around the text: pre-wrap would show it -->
       <p
-        v-if="item.text !== '' || !item.pictures?.length"
+        v-if="own.typed !== '' || !(item.pictures?.length || own.paths.length)"
         class="rounded-xl border border-line bg-surface px-3.5 py-2.5 text-[14px] leading-[1.6] break-words whitespace-pre-wrap text-fg"
         data-test="item-text"
         data-find
-      >{{ item.text }}</p>
+      >{{ own.typed }}</p>
       <span v-if="item.sent === false" :class="small" data-test="not-sent">{{ texts.notSent }}</span>
     </div>
     <div

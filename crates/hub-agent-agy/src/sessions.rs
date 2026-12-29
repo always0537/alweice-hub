@@ -9,8 +9,8 @@ use hub_agent_base::adapters::jsonrpc::{Header, RpcClient, RpcError};
 use hub_agent_base::adapters::rfc3339;
 use hub_agent_base::session::{
     AgentCtx, DriverError, ExistingSession, Folder, Item, LiveSession, SessionDriver, SessionEvent,
-    StartSpec, StdioProcess, Transcript, Variables, split_mail, split_pictures,
-    starts_with_picture, title_as_written, valid_session_id,
+    StartSpec, StdioProcess, Transcript, Variables, ends_with_file, split_mail, split_pictures,
+    starts_with_file, starts_with_picture, title_as_written, valid_session_id,
 };
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -255,14 +255,15 @@ impl Replay {
 
 /// Whether the chunk `text` is of another user message than the chunks `last` before it: agy
 /// sends the messages it read together one after another, with nothing between them. Only told
-/// where a message has pictures: their lines end one, and never follow text on the same line;
-/// or where one is a mail, which agy 1.6.4 sends whole, as one chunk.
+/// where a message has files or pictures: their lines end one, and never follow text on the same
+/// line; or where one is a mail, which agy 1.6.4 sends whole, as one chunk.
 fn is_next(last: &str, text: &str) -> bool {
-    let has_pictures = !split_pictures(last).1.is_empty();
+    let has_attachments = ends_with_file(last) || !split_pictures(last).1.is_empty();
+    let starts_with_attachment = starts_with_file(text) || starts_with_picture(text);
     split_mail(last).is_some()
         || split_mail(text).is_some()
-        || (has_pictures && !text.starts_with('\n'))
-        || (starts_with_picture(text) && !last.ends_with('\n'))
+        || (has_attachments && !text.starts_with('\n'))
+        || (starts_with_attachment && !last.ends_with('\n'))
 }
 
 /// The events of agy's `session/update`s that a replay and a live session share (DESIGN-04

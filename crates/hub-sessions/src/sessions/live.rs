@@ -13,7 +13,7 @@ use hub_agent_base::AgentEnv;
 use hub_agent_base::session::{
     AgentCtx, AgentMcpSpec, Answer, BackgroundItem, DriverError, ExistingSession, HubCommand,
     LiveSession, MAX_PICTURES, Mail, PluginSwitches, Prompt, StartSpec, UNSUPPORTED, Variables,
-    picture_media_type, with_pictures,
+    picture_media_type, title_without_attachments, with_pictures,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -161,8 +161,11 @@ impl Drop for StartGuard<'_> {
 }
 
 /// The first line of a prompt (without a final `\r`), cut to [`TITLE_CHARS`] characters, with
-/// no ellipsis.
+/// no ellipsis; of the lines of files after it only a name, when there is nothing else.
 pub(super) fn title_of(text: &str) -> String {
+    let typed = title_without_attachments(text);
+    // Looks like a line cut off, which only what an agent gives can be.
+    let text = if typed.is_empty() { text } else { &typed };
     let line = text.split('\n').next().unwrap_or_default();
     let line = line.strip_suffix('\r').unwrap_or(line);
     line.chars().take(TITLE_CHARS).collect()
