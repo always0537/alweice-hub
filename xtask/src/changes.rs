@@ -321,8 +321,10 @@ const READ_ELSEWHERE: &[(&str, Reader)] = &[
 
 /// Their tests run the built `alweice-hub` in a container (`hub_exe` in
 /// `crates/hub-ssh/src/testing.rs`). hub-cli depends on them, not they on it, so cargo does not
-/// show that a change to the executable affects them.
-pub(crate) const RUN_THE_EXECUTABLE: &[&str] = &["hub-core", "hub-ssh"];
+/// show that a change to the executable affects them. hub-transfers is listed for the container tests
+/// it may get.
+pub(crate) const RUN_THE_EXECUTABLE: &[&str] =
+    &["hub-core", "hub-machines", "hub-ssh", "hub-transfers"];
 
 /// Nearly every crate uses these, so a change to one selects everything.
 const BASE_CRATES: &[&str] = &["hub-base", "hub-mask", "workspace-hack"];

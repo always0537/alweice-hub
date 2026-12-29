@@ -75,7 +75,13 @@ fn classifies_each_kind_of_path() {
         (
             "crates/hub-cli/src/main.rs",
             (
-                crates(&["hub-cli", "hub-core", "hub-ssh"]),
+                crates(&[
+                    "hub-cli",
+                    "hub-core",
+                    "hub-machines",
+                    "hub-ssh",
+                    "hub-transfers",
+                ]),
                 Vitest::None,
                 true,
                 true,
@@ -85,7 +91,13 @@ fn classifies_each_kind_of_path() {
         (
             "crates/hub-cli/notes.md",
             (
-                crates(&["hub-cli", "hub-core", "hub-ssh"]),
+                crates(&[
+                    "hub-cli",
+                    "hub-core",
+                    "hub-machines",
+                    "hub-ssh",
+                    "hub-transfers",
+                ]),
                 Vitest::None,
                 true,
                 true,
@@ -136,24 +148,48 @@ fn selects_the_crates_that_depend_on_it() {
                 "hub-agent",
                 "hub-cli",
                 "hub-core",
+                "hub-machines",
                 "hub-platform",
                 "hub-ssh",
+                "hub-transfers",
                 "xtask",
             ][..],
         ),
-        // hub-core and hub-ssh do not depend on hub-cli; their tests run its executable.
+        // None of the others depends on hub-cli; their tests run its executable.
         (
             "crates/hub-cli/src/main.rs",
-            &["hub-cli", "hub-core", "hub-ssh"],
+            &[
+                "hub-cli",
+                "hub-core",
+                "hub-machines",
+                "hub-ssh",
+                "hub-transfers",
+            ],
         ),
         // hub-ssh does not depend on hub-agent, but the executable does.
         (
             "crates/hub-agent/src/lib.rs",
-            &["hub-agent", "hub-cli", "hub-core", "hub-ssh", "xtask"],
+            &[
+                "hub-agent",
+                "hub-cli",
+                "hub-core",
+                "hub-machines",
+                "hub-ssh",
+                "hub-transfers",
+                "xtask",
+            ],
         ),
         (
             "crates/hub-client/src/lib.rs",
-            &["hub-cli", "hub-client", "hub-core", "hub-ssh", "xtask"],
+            &[
+                "hub-cli",
+                "hub-client",
+                "hub-core",
+                "hub-machines",
+                "hub-ssh",
+                "hub-transfers",
+                "xtask",
+            ],
         ),
     ] {
         assert_eq!(selected(&[path]).rust, crates(expected), "{path}");
@@ -171,11 +207,27 @@ fn known_reads_across_folders() {
     let migration = selected(&["crates/hub-core/migrations/0002_agents.sql"]);
     assert_eq!(
         migration.rust,
-        crates(&["hub-agent", "hub-cli", "hub-core", "hub-ssh"]),
+        crates(&[
+            "hub-agent",
+            "hub-cli",
+            "hub-core",
+            "hub-machines",
+            "hub-ssh",
+            "hub-transfers"
+        ]),
         "not xtask, which depends on hub-agent"
     );
     let frame = selected(&["crates/hub-core/src/pictures/frame.js"]);
-    assert_eq!(frame.rust, crates(&["hub-cli", "hub-core", "hub-ssh"]));
+    assert_eq!(
+        frame.rust,
+        crates(&[
+            "hub-cli",
+            "hub-core",
+            "hub-machines",
+            "hub-ssh",
+            "hub-transfers"
+        ])
+    );
     assert_eq!(frame.vitest, files(&["tests/picture-frame.test.ts"]));
     assert_eq!(
         parts(selected(&["web/package.json"])),
@@ -193,7 +245,13 @@ fn mixed_changes_take_the_union() {
     assert_eq!(
         parts(selected(&mixed)),
         (
-            crates(&["hub-cli", "hub-core", "hub-ssh"]),
+            crates(&[
+                "hub-cli",
+                "hub-core",
+                "hub-machines",
+                "hub-ssh",
+                "hub-transfers"
+            ]),
             files(&["src/api.ts"]),
             true,
             true,
@@ -209,12 +267,12 @@ fn reasons_lines() {
         (
             &["crates/hub-platform/src/lib.rs"][..],
             "changed: crates/hub-platform → testing hub-platform, hub-agent, hub-cli, hub-core, \
-             hub-ssh, xtask (depend on it), e2e, real OS; skipping vitest",
+             hub-machines, hub-ssh, hub-transfers, xtask (depend on it), e2e, real OS; skipping vitest",
         ),
         (
             &["crates/hub-cli/src/main.rs"],
-            "changed: crates/hub-cli → testing hub-cli, hub-core, hub-ssh (depend on it), e2e, \
-             real OS; skipping vitest",
+            "changed: crates/hub-cli → testing hub-cli, hub-core, hub-machines, hub-ssh, \
+             hub-transfers (depend on it), e2e, real OS; skipping vitest",
         ),
         (
             &["web/src/api.ts"],
@@ -241,7 +299,7 @@ fn reasons_lines() {
                 "crates/hub-cli/src/main.rs",
             ],
             "changed: crates/hub-cli, crates/hub-core, docs, web → testing hub-cli, hub-core, \
-             hub-ssh (depend on it), vitest (1 files), e2e, real OS",
+             hub-machines, hub-ssh, hub-transfers (depend on it), vitest (1 files), e2e, real OS",
         ),
         (
             &["Cargo.lock"],
