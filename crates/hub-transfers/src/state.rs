@@ -103,6 +103,12 @@ impl TransfersState {
         self.transfers.start_cleanup();
     }
 
+    /// The machines this part was made with.
+    #[cfg(feature = "test-hooks")]
+    pub fn machines(&self) -> Machines {
+        self.machines.clone()
+    }
+
     /// Does not keep the state; [`TransfersState::upgrade`] takes it.
     #[cfg(feature = "test-hooks")]
     pub fn downgrade(&self) -> Weak<TransfersInner> {
