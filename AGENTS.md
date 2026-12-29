@@ -6,7 +6,7 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 
 | Path | What |
 | :--- | :--- |
-| `crates/hub-core` | HTTP server, database, web files, `core.json`, data folder lock |
+| `crates/hub-core` | Puts the parts together into one HTTP server and one `hub.db`, and hands each what it needs of the others; starting (`core.json`, the data folder lock), unlocking with a passkey, the web files; the tests that need more than one part |
 | `crates/hub-base` | What every part of the core uses: errors, clock, ids, settings, log, the database connection, opening `hub.db` and its numbered migrations (`migrations/`), sign-in, lock, the request checks and `layers`, the event bus, the path rules; its `testing` feature has `PartCore`, which serves one part for its integration tests, and a read-only `/api/events` of the part's bus; a change here runs every test |
 | `crates/hub-files` | The file routes (`/api/files/*`, `/api/dirs`): reading and changing this machine's files, the trash, uploads, previews, the file side of transfers; previews of another machine's files go through `RemoteFiles`, which the core hands in |
 | `crates/hub-folders` | The working folders of sessions: what kind of folder, its git state, kept in `hub.db` |
@@ -14,6 +14,7 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 | `crates/hub-plugins` | The plugins: marketplaces, installing, switching, moving into the Hub, the plugins of projects, packing plugins into the store; what it asks of the sessions, the core hands in (`SessionPlaces`) |
 | `crates/hub-sessions` | The sessions and what goes with them: the session list and its agents' CLIs, quotas, the agents' MCP endpoint (`/mcp`), attachments, pictures, prompts, sign-ins to the agents' accounts; which project plugins a launch gets, the core hands in (`LaunchPlugins`) |
 | `crates/hub-machines` | The other machines and what talks to them: adding and connecting machines over SSH, forwarding requests, the event sockets and relays, launches, the messages between Hubs and their mail endpoint, Web Push, updates of this Hub and the others, the device list; its `testing` feature has the sshd rig |
+| `crates/hub-transfers` | The file transfers between machines (`/api/transfers`): the queue, the engine, both ends, their pushes |
 | `crates/hub-platform` | Everything that differs between operating systems |
 | `crates/hub-agent` | The front of the agent crates: the list of agent kinds (`src/adapters/mod.rs`); exports what other crates use of `hub-agent-base` |
 | `crates/hub-agent-base` | What every agent kind shares: the `AgentKind` trait, folder and name rules, status, sessions, quotas, sign-in, installing and switching plugins, the agents registry and scan, which take the kinds as `Kinds`, and the helpers of the adapters (`src/adapters/`) |
@@ -59,7 +60,7 @@ reason).
 2. **OS-specific code lives only in `crates/hub-platform`.** Each difference has three
    implementations: Windows, Linux and a fake for tests. (`xtask` is a build tool, not part of
    the product, and may check the OS itself.) `cargo xtask check-platform` (part of
-   `cargo xtask ci`) scans `hub-core`, `hub-base`, `hub-files`, `hub-folders`, `hub-agents`, `hub-plugins`, `hub-sessions`, `hub-machines`, `hub-agent`, `hub-agent-base`, `hub-agent-claude`,
+   `cargo xtask ci`) scans `hub-core`, `hub-base`, `hub-files`, `hub-folders`, `hub-agents`, `hub-plugins`, `hub-sessions`, `hub-machines`, `hub-transfers`, `hub-agent`, `hub-agent-base`, `hub-agent-claude`,
    `hub-agent-codex`, `hub-agent-agy`, `hub-mask`, `hub-client`, `hub-http`, `hub-ssh` and `hub-cli` for `cfg(windows)`, `std::os::...`, OS crates and the like, and fails on any match. What does
    not ship is skipped: unit test files named `tests.rs`, integration tests in
    `crates/<crate>/tests/` (put tests that differ per OS there) and `build.rs` (which reads the
