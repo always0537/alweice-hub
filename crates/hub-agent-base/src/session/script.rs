@@ -165,8 +165,8 @@
 //! the path the session read last. It lets a test in another process (the core run by the browser tests)
 //! see which calls were made. A prompt with pictures has `"pictures":[{"mediaType","base64Len"}]` too.
 //! A `start` given the Hub's MCP endpoint ([`super::AgentMcpSpec`]) logs it under `agentMcp`:
-//! `{"mcpUrl", "key", "guideFile", "extraDirs", "autoAllow"}` (no guide text; the key on purpose,
-//! so a test can see the key the core gave); without one the line has no `agentMcp`.
+//! `{"mcpUrl", "key", "guideFile", "extraDirs", "autoAllow", "allowAll"}` (no guide text; the key
+//! on purpose, so a test can see the key the core gave); without one the line has no `agentMcp`.
 //! One given a project's plugin switches ([`super::PluginSwitches`]) logs them under `plugins`:
 //! `{"market", "hub", "folders", "switches": {"jira": false}}`; without any the line has no
 //! `plugins`.
@@ -318,6 +318,7 @@ pub struct ScriptMcp {
     pub guide_file: PathBuf,
     pub extra_dirs: Vec<PathBuf>,
     pub auto_allow: Vec<String>,
+    pub allow_all: bool,
 }
 
 impl From<&AgentMcpSpec> for ScriptMcp {
@@ -328,6 +329,7 @@ impl From<&AgentMcpSpec> for ScriptMcp {
             guide_file: spec.guide_file.clone(),
             extra_dirs: spec.extra_dirs.clone(),
             auto_allow: spec.auto_allow.clone(),
+            allow_all: spec.allow_all,
         }
     }
 }

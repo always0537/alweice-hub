@@ -86,6 +86,9 @@ pub struct AgentMcpSpec {
     /// The tools the agent may call without asking: tool names without any prefix
     /// (`render_html`).
     pub auto_allow: Vec<String>,
+    /// Whether `auto_allow` has every tool of this launch. The agent is then told of the server
+    /// alone: a command line with every name can get longer than Windows takes.
+    pub allow_all: bool,
 }
 
 /// The key is a secret: `{:?}` shows `"<redacted>"` in its place.
@@ -98,6 +101,7 @@ impl fmt::Debug for AgentMcpSpec {
             .field("guide_file", &self.guide_file)
             .field("extra_dirs", &self.extra_dirs)
             .field("auto_allow", &self.auto_allow)
+            .field("allow_all", &self.allow_all)
             .finish()
     }
 }
