@@ -180,6 +180,43 @@ impl Hub {
         });
     }
 
+    /// The next notice, but for its id.
+    pub fn told(&mut self) -> Value {
+        let mut told = None;
+        eventually(Duration::from_secs(30), "a notice", || {
+            told = self.notices.try_recv().ok();
+            told.is_some()
+        });
+        let mut told = told.unwrap();
+        let id = told.as_object_mut().unwrap().remove("id").unwrap();
+        assert_eq!(id.as_str().unwrap().len(), 26, "{id}");
+        told
+    }
+
+    /// The id of the content the store has.
+    pub fn content(&self, name: &str) -> String {
+        let marker = Marker::read(&store(&self.c).join("plugins").join(name));
+        marker.unwrap().content.unwrap()
+    }
+
+    /// The update that is still to be told.
+    pub fn owed(&self, name: &str) -> Option<String> {
+        let sql = "SELECT max(owed) FROM plugin_auto WHERE plugin = ?1";
+        self.c.db().query_row(sql, [name], |r| r.get(0)).unwrap()
+    }
+
+    pub fn owe(&self, name: &str, content: &str, off: &[&str]) {
+        let owed = json!({ "content": content, "off": off }).to_string();
+        let sql = "INSERT INTO plugin_auto (plugin, owed) VALUES (?1, ?2)
+                   ON CONFLICT (plugin) DO UPDATE SET owed = excluded.owed";
+        self.c.db().execute(sql, [name, &owed]).unwrap();
+    }
+
+    /// Nothing was told that no test has read.
+    pub fn has_told_all(&mut self) {
+        assert_eq!(self.notices.try_recv().ok(), None);
+    }
+
     pub fn is_quiet(&self) -> bool {
         let r = self.send("GET", JOBS, None);
         assert_eq!(r.status, 200, "{}", r.body);

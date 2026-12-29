@@ -129,7 +129,6 @@ pub(crate) struct Settings {
     pub auto: bool,
     pub publish: Publish,
     /// See [`super::Deps::notices`].
-    #[expect(dead_code, reason = "nothing is told yet")]
     pub notices: UnboundedSender<Value>,
 }
 

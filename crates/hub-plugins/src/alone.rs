@@ -74,6 +74,11 @@ impl Alone {
         self.plugins = serve(self.dir.path(), db, &self.fake, &self.events).await;
     }
 
+    /// Everything that was logged.
+    pub fn log(&self) -> String {
+        fs::read_to_string(self.dir.path().join("logs/core.log")).unwrap_or_default()
+    }
+
     pub fn inner(&self) -> &Arc<Inner> {
         &self.plugins.0
     }

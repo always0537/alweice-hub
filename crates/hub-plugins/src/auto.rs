@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use hub_agent_base::plugins::Marker;
-use hub_agent_base::registry;
+use hub_agent_base::registry::{self, Record};
 use hub_base::auth::sha256_hex;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -21,7 +21,7 @@ use super::installed::installed_from;
 use super::list::{Install, in_store};
 use super::marketplaces;
 use super::notices;
-use super::package;
+use super::package::{self, Installed};
 use super::pending::{self, Pending};
 use super::removals;
 use super::service::{Failure, Held, Inner, Plugins, Refused, Task};
@@ -468,24 +468,31 @@ fn end_batch(inner: &Arc<Inner>, held: &mut Held) {
     held.tasks.spawn(finish(inner.clone(), plugins));
 }
 
-/// Keeps why the plugins of the batch could not be replaced, hands over what became of them, and
-/// ends the batch; looks again if that was asked for meanwhile.
+/// Keeps why the plugins of the batch could not be replaced, tells what there is to tell, and ends the
+/// batch; looks again if that was asked for meanwhile.
 async fn finish(inner: Arc<Inner>, plugins: Vec<InBatch>) {
     let mut working = Working {
         inner: inner.clone(),
         is_done: false,
     };
     let kept = with_shelf(&inner, move |inner| {
-        let all = what_became(inner, plugins)?;
-        let has_changed = inner.settings.db.call_blocking(|c| {
+        let db = &inner.settings.db;
+        let installed = package::installed(&inner.store());
+        let records = db.call_blocking(|c| Ok(registry::records(c)))?;
+        let records = records.map_err(|e| e.to_string())?;
+        let all = what_became(inner, &installed, &records, plugins)?;
+        let (has_changed, told) = db.call_blocking(|c| {
             let tx = c.transaction()?;
             let mut has_changed = false;
             for Looked { plugin, store, .. } in &all {
                 has_changed |= keep_error(&tx, plugin, store)?;
             }
+            let told = notices::updated(&tx, &installed, &records)?;
             tx.commit()?;
-            Ok(has_changed)
+            Ok((has_changed, told))
         })?;
+        // After it is written: a core that stops in between tells it once less, and never twice.
+        notices::send(inner, told);
         Ok((all, has_changed))
     });
     let Some((looked, has_changed)) = kept.await else {
@@ -505,16 +512,19 @@ async fn finish(inner: Arc<Inner>, plugins: Vec<InBatch>) {
 
 /// What became of each plugin of a batch. Not of one that is not there any more, or is being removed,
 /// nor of one that a user's job has replaced since. Blocks, with the shelf held.
-fn what_became(inner: &Inner, plugins: Vec<InBatch>) -> Result<Vec<Looked>, String> {
-    let installed = package::installed(&inner.store());
+fn what_became(
+    inner: &Inner,
+    installed: &[Installed],
+    records: &[Record],
+    plugins: Vec<InBatch>,
+) -> Result<Vec<Looked>, String> {
     let read = inner.settings.db.call_blocking(|c| {
         let tx = c.transaction()?;
         let mut left = pending::all(&tx)?;
         left.retain(has_failed);
-        Ok((left, removals::all(&tx)?, registry::records(&tx)))
+        Ok((left, removals::all(&tx)?))
     });
-    let (left, removals, records) = read?;
-    let records = records.map_err(|e| e.to_string())?;
+    let (left, removals) = read?;
     let behind = |plugin: &str| {
         let left = left.iter().filter(|row| same_name(&row.plugin, plugin));
         let behind = left.filter_map(|row| {
@@ -530,7 +540,7 @@ fn what_became(inner: &Inner, plugins: Vec<InBatch>) -> Result<Vec<Looked>, Stri
     let mut became = Vec::new();
     for plugin in plugins {
         let name = &plugin.marker.plugin;
-        let own = in_store(&installed, name)
+        let own = in_store(installed, name)
             .filter(|own| own.marker.marketplace == plugin.marker.marketplace);
         let is_going = removals.iter().any(|r| same_name(&r.plugin, name));
         let Some(own) = own.filter(|_| !is_going) else {
