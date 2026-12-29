@@ -500,6 +500,8 @@ pub enum DriverError {
     Io(String),
     /// A plugin turned off for the project cannot be kept off: which one and why, on one line.
     Plugins(String),
+    /// The variables the user gives the agent could not be read; why, without any of them.
+    Variables(String),
 }
 
 impl fmt::Display for DriverError {
@@ -513,6 +515,9 @@ impl fmt::Display for DriverError {
             DriverError::Exited => f.write_str("the agent's CLI has exited"),
             DriverError::Io(why) => write!(f, "couldn't write the agent's record: {why}"),
             DriverError::Plugins(why) => write!(f, "couldn't apply the project's plugins: {why}"),
+            DriverError::Variables(why) => {
+                write!(f, "couldn't read the agent's variables: {why}")
+            }
         }
     }
 }

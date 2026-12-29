@@ -1,6 +1,7 @@
 //! The sessions and what goes with them: the session list and its agents' CLIs ([`sessions`]),
 //! the agents' quotas, their MCP endpoint (`/mcp`), the pictures they show and are sent, their
-//! prompts, and signing in to their accounts. [`assemble`] makes the part.
+//! prompts, the variables they are given, and signing in to their accounts. [`assemble`] makes the
+//! part.
 
 pub mod agent_mcp;
 pub mod attachments;
@@ -19,6 +20,7 @@ mod state;
 mod store;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+mod variables;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -38,6 +40,7 @@ use pictures::RenderHtml;
 use quotas::QuotaSettings;
 use sessions::{Notice, Sessions};
 use sign_ins::SignIns;
+use variables::Syncing;
 
 pub use hooks::Hooks;
 pub use launch_plugins::LaunchPlugins;
@@ -74,6 +77,10 @@ pub const MIGRATIONS: &[Migration] = &[
         number: 15,
         sql: include_str!("../migrations/0015_recent_folders.sql"),
     },
+    Migration {
+        number: 32,
+        sql: include_str!("../migrations/0032_agent_variables.sql"),
+    },
 ];
 
 /// What this part needs of others.
@@ -90,8 +97,8 @@ pub struct Deps {
     pub notices: Option<UnboundedSender<Notice>>,
 }
 
-/// Makes the part and starts its background work. Its stop ends the sign-ins; the live sessions
-/// end with [`Sessions::shutdown`].
+/// Makes the part and starts its background work. Its stop ends the sign-ins and the syncs of
+/// the variables; the live sessions end with [`Sessions::shutdown`].
 pub async fn assemble(
     env: &PartEnv,
     deps: Deps,
@@ -174,6 +181,7 @@ pub async fn assemble(
         sessions,
         agent_mcp,
         sign_ins: sign_ins.clone(),
+        variables: Arc::default(),
         log: env.log.clone(),
         config: env.config.clone(),
         db: env.db.clone(),
@@ -183,10 +191,15 @@ pub async fn assemble(
         kinds: deps.kinds,
         agent_env: deps.agent_env,
     };
+    let syncing = Syncing::start(&state, hooks.variables_every());
     Ok(Part {
         router: routes().with_state(state.clone()),
         state,
-        stop: Box::new(move || Box::pin(async move { sign_ins.shutdown().await })),
+        stop: Box::new(move || {
+            Box::pin(async move {
+                tokio::join!(sign_ins.shutdown(), syncing.stop());
+            })
+        }),
     })
 }
 
@@ -198,5 +211,6 @@ fn routes() -> Router<SessionsState> {
         .merge(pictures::api::routes())
         .merge(attachments::api::routes())
         .merge(prompts::routes())
+        .merge(variables::api::routes())
         .merge(sign_ins::api::routes())
 }

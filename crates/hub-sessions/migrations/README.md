@@ -12,3 +12,4 @@ Only this crate reads and writes these tables.
 | 9 | `0009_pictures.sql` | creates `pictures` | the pictures agents show |
 | 12 | `0012_session_title_by_user.sql` | changes `sessions` | whether the user gave the title |
 | 15 | `0015_recent_folders.sql` | creates `recent_folders` | the folders each agent last opened a session in |
+| 32 | `0032_agent_variables.sql` | creates `agent_variables` | the environment variables the user gives the agents |

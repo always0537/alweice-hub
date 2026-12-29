@@ -58,16 +58,19 @@ pub struct Saved {
 
 /// Writes what `make_content` gives to `target`, if its content is still the one of hash `base`
 /// (`None`: there should be no file, and it is made with the folders above it). `make_content` gets
-/// the bytes the file has now. Call it while holding the file's turn.
+/// the bytes the file has now. A file that is made gets the permission bits `new_mode` on Linux
+/// (`None`: those any new file gets); one that is there keeps its own. Call it while holding the
+/// file's turn.
 pub fn write(
     ctx: &Ctx,
     target: &Target,
     base: Option<&str>,
+    new_mode: Option<u32>,
     make_content: impl FnOnce(Option<&[u8]>) -> Result<Vec<u8>, ApiError>,
 ) -> Result<Saved, ApiError> {
     let saved = match (base, target.exists) {
         (Some(base), true) => replace(ctx, base, &target.path, make_content),
-        (None, false) => make(ctx, &target.path, make_content),
+        (None, false) => make(ctx, &target.path, new_mode, make_content),
         (Some(_), false) => Err(ItemError::gone().into_api()),
         (None, true) => Err(changed()),
     }?;
@@ -317,6 +320,7 @@ fn looks_same(a: &Metadata, b: &Metadata) -> bool {
 fn make(
     ctx: &Ctx,
     target: &Path,
+    mode: Option<u32>,
     make_content: impl FnOnce(Option<&[u8]>) -> Result<Vec<u8>, ApiError>,
 ) -> Result<Saved, ApiError> {
     let (Some(folder), Some(name)) = (target.parent(), target.file_name()) else {
@@ -337,8 +341,12 @@ fn make(
         return Err(path_locked(lock));
     }
     let temp = part_beside(target)?;
-    // Made as any new file is, so it gets the permissions one gets here.
-    let written = File::create_new(temp.path()).and_then(|mut file| {
+    let made = match mode {
+        Some(mode) => hub_platform::create_new_with_mode(temp.path(), mode),
+        // Made as any new file is, so it gets the permissions one gets here.
+        None => File::create_new(temp.path()),
+    };
+    let written = made.and_then(|mut file| {
         file.write_all(&content)?;
         file.sync_all()
     });

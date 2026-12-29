@@ -10,6 +10,7 @@ use crate::quotas::{IDLE_EVERY, ReadOverride};
 #[cfg(feature = "test-hooks")]
 use crate::quotas::{ReadStarts, script::script_reader};
 use crate::sign_ins::{KEEP, LIMIT};
+use crate::variables::EVERY;
 
 /// Switches for tests; without the `test-hooks` feature this is empty and changes nothing.
 #[derive(Debug, Clone, Default)]
@@ -28,6 +29,9 @@ pub struct Hooks {
     /// `None` is [`IDLE_EVERY`].
     #[cfg(feature = "test-hooks")]
     pub quota_idle: Option<Duration>,
+    /// `None` is [`EVERY`].
+    #[cfg(feature = "test-hooks")]
+    pub variables_every: Option<Duration>,
     /// Every agent's quota is read from this file instead of from its agent, read again on every
     /// read.
     #[cfg(feature = "test-hooks")]
@@ -82,6 +86,15 @@ impl Hooks {
             return idle;
         }
         IDLE_EVERY
+    }
+
+    /// How often the agents' settings files are brought in step with their variables.
+    pub fn variables_every(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(every) = self.variables_every {
+            return every;
+        }
+        EVERY
     }
 
     /// What every quota read goes through instead of the agent's reader, when a test set it.

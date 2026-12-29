@@ -163,3 +163,6 @@ uses = ["hub-files", "hub-machines", "hub-transfers"]
 
 [transfers_run]
 uses = ["hub-files", "hub-machines", "hub-transfers"]
+
+[variables_cross]
+uses = ["hub-agents", "hub-files", "hub-machines", "hub-sessions"]
