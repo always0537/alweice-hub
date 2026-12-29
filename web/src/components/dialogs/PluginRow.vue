@@ -6,12 +6,12 @@
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { viewAgent } from '../../agentView'
 import { useKeptFocus } from '../../keptFocus'
+import { failureText, updateFailureText } from '../../pluginFailures'
 import {
   agentNameOf,
   canUpdate,
   type Change,
   contentsText,
-  failureText,
   hasOwnCopy,
   inAgent,
   isChange,
@@ -23,7 +23,6 @@ import {
   pluginNotes,
   type PluginsContext,
   type SwitchHint,
-  updateFailureText,
   updateText,
   usePluginRequest,
   waitingButton,

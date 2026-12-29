@@ -1,8 +1,8 @@
 // What the plugins page shows of a plugin in one agent (PRD-55, PRD-63, PRD-64): the state of its
 // switch, and what there is to say under the row. Why a switch takes no press is said beside the
 // plugin's name.
+import { failureText } from './pluginFailures'
 import {
-  failureText,
   inAgent,
   isUnfinished,
   jobsOf,

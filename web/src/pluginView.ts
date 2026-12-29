@@ -3,12 +3,12 @@
 import { reactive, ref, watch } from 'vue'
 import { ApiError, type MachineId } from './api'
 import { machineOf, machineReady, machinesState } from './machines'
+import { type FailureText, failureText, updateFailureText, whyNot } from './pluginFailures'
 import type { PluginTurns } from './pluginTurns'
 import type { ProjectSwitches } from './projectSwitches'
 import {
   type FoundPlugin,
   type HubAgent,
-  type Installable,
   movePlugin,
   type OutsideMove,
   type Plugin,
@@ -106,24 +106,6 @@ export const pluginNotes = ({ claudeOnlyText, mcpServers }: Plugin): string[] =>
   ...(claudeOnlyText ? [texts.pluginClaudeOnly] : []),
   ...(mcpServers ? [texts.pluginMcpSignIn] : []),
 ]
-
-/** Words that go on the sentence `texts.cantInstallNewer`. */
-function whyNot(install: Installable, extras: string[]): string {
-  switch (install) {
-    case 'extras':
-      return texts.pluginExtras(extras)
-    case 'settings':
-      return texts.pluginNeedsSettings
-    case 'dependencies':
-      return texts.pluginNeedsPlugins
-    case 'empty':
-      return texts.pluginEmpty
-    case 'source':
-      return texts.pluginSource
-    default:
-      return texts.pluginUnreadable
-  }
-}
 
 /** Whether there is a newer version that can be installed. */
 export const canUpdate = (plugin: Plugin) => plugin.update !== null && plugin.update.blocked === null
@@ -281,55 +263,6 @@ export function jobText(job: PluginJob): string {
   const step = job.step
   return step === null || step === 'changing' ? texts.pluginJob.waiting : texts.pluginJob[step]
 }
-
-export interface FailureText {
-  text: string
-  /** Words from outside, shown under it. */
-  detail: string | null
-}
-
-/** Why a request or a job failed. */
-export function failureText(
-  error: { code: string; message: string; detail?: string },
-  machineName: string,
-  plugin = '',
-): FailureText {
-  const say = (text: string, detail: string | null = null) => ({ text, detail })
-  switch (error.code) {
-    case 'DOWNLOAD_FAILED':
-      return say(texts.pluginDownloadFailed(machineName), error.message)
-    case 'NOT_A_MARKETPLACE':
-      return say(texts.notAMarketplace)
-    case 'BAD_MARKETPLACE':
-      return say(texts.badMarketplace(error.message))
-    case 'ALREADY_ADDED':
-      return say(texts.marketplaceAlreadyAdded)
-    case 'URL_HAS_SECRET':
-      return say(texts.marketplaceHasSecret(machineName))
-    case 'GIT_NOT_FOUND':
-      return say(texts.gitNotInstalled(machineName))
-    case 'TIMED_OUT':
-      return say(texts.pluginTimedOut)
-    case 'BAD_URL':
-      return say(texts.marketplaceBadUrl)
-    case 'BUSY':
-      return say(texts.marketplaceBusy)
-    case 'PLUGINS_INSTALLED':
-      return say(texts.marketplaceHasPlugins(error.detail ?? ''))
-    case 'SAME_NAME':
-      return say(texts.pluginSameName(plugin))
-    case 'IN_USE':
-      return say(texts.pluginInUse)
-    default:
-      return say(error.message)
-  }
-}
-
-/** An internal error's message does not say what failed: the row has more buttons than Update. */
-export const updateFailureText = (error: { code: string; message: string }, machineName: string) =>
-  error.code === 'INTERNAL'
-    ? { text: texts.couldntUpdatePlugin(error.message), detail: null }
-    : failureText(error, machineName)
 
 /**
  * Codes that say only that the list is out of date: what to say is in it once it is read again.
