@@ -1,6 +1,6 @@
 // What the plugins page (PRD-53, PRD-64) says of what the core sent: whether a plugin can be installed
 // or moved, what each agent has of it, what a job does and why one failed.
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { ApiError, type MachineId } from './api'
 import { machineOf, machineReady, machinesState } from './machines'
 import { type FailureText, failureText, updateFailureText, whyNot } from './pluginFailures'
@@ -326,6 +326,35 @@ export function usePluginRequest(context: () => PluginsContext, plugin = () => '
     }
   }
   return { busy, refused, run }
+}
+
+/**
+ * The switch that has a marketplace or a plugin update itself. `said`: what the list says; `send`
+ * sets it.
+ */
+export function useAutoUpdate(
+  context: () => PluginsContext,
+  said: () => boolean | null | undefined,
+  send: (on: boolean) => Promise<void>,
+) {
+  const { busy, refused, run } = usePluginRequest(context)
+  /** Kept until the list is read again: what it said before would show for a moment. */
+  const pressed = ref<boolean | null>(null)
+  /** `null`: there is no switch. */
+  const on = computed(() => {
+    const now = said() ?? null
+    return now === null ? null : (pressed.value ?? now)
+  })
+
+  async function turn(to: boolean) {
+    if (busy.value) return
+    pressed.value = to
+    await run(null, () => send(to))
+    pressed.value = null
+  }
+  // Another page has changed it: what was refused is about what it was.
+  watch(said, () => (refused.value = null))
+  return { on, busy, refused, turn }
 }
 
 export type PluginUpdates = ReturnType<typeof usePluginUpdates>
