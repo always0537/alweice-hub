@@ -14,7 +14,6 @@ mod rules;
 pub mod server;
 pub mod startup;
 pub mod store;
-mod transfers;
 mod web;
 mod webauthn;
 
@@ -30,3 +29,4 @@ pub(crate) use hub_machines::{messages, push};
 pub use hub_plugins as plugins;
 pub(crate) use hub_sessions::sign_ins;
 pub use hub_sessions::{agent_mcp, sessions, sessions_api};
+pub(crate) use hub_transfers as transfers;

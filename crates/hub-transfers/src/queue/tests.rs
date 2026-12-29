@@ -1,18 +1,18 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use hub_base::clock::ManualClock;
+use hub_files::list::Kind;
+use hub_files::manage::conflicts::Conflict;
+use hub_files::transfer::TransferKind;
+use hub_files::transfer::source::Top;
+use hub_machines::machines::datalink::LinkError;
 use tokio::sync::{Notify, Semaphore};
 
 use super::*;
-use crate::clock::ManualClock;
-use crate::files::list::Kind;
-use crate::files::manage::conflicts::Conflict;
-use crate::files::transfer::TransferKind;
-use crate::files::transfer::source::Top;
-use crate::machines::datalink::LinkError;
-use crate::transfers::fake::{Act, Fake, FakeSides};
-use crate::transfers::plan::{Planned, Ready};
-use crate::transfers::run::side::SideError;
+use crate::fake::{Act, Fake, FakeSides};
+use crate::plan::{Planned, Ready};
+use crate::run::side::SideError;
 
 const NOW: i64 = 1_800_000_000;
 const MTIME: i64 = 1000;
@@ -1134,46 +1134,46 @@ async fn an_end_and_a_stuck_wait_are_noticed() {
 struct Offline;
 
 #[async_trait::async_trait]
-impl crate::transfers::wait::Links for Offline {
+impl crate::wait::Links for Offline {
     async fn client(
         &self,
-        _m: &crate::machines::MachineId,
-    ) -> Result<crate::machines::datalink::TransferClient, LinkError> {
+        _m: &hub_machines::machines::MachineId,
+    ) -> Result<hub_machines::machines::datalink::TransferClient, LinkError> {
         Err(LinkError::MachineOffline)
     }
 }
 
 #[async_trait::async_trait]
-impl crate::transfers::wait::Probe for Offline {
-    async fn reason(&self, _m: &crate::machines::MachineId) -> Option<crate::transfers::wait::Why> {
-        Some(crate::transfers::wait::Why::Offline)
+impl crate::wait::Probe for Offline {
+    async fn reason(&self, _m: &hub_machines::machines::MachineId) -> Option<crate::wait::Why> {
+        Some(crate::wait::Why::Offline)
     }
 
-    async fn connect(&self, _m: &crate::machines::MachineId) {}
+    async fn connect(&self, _m: &hub_machines::machines::MachineId) {}
 }
 
 /// The fake machines, waited for by a real waiter.
 struct WaiterSides {
     fake: Arc<Fake>,
-    waiter: crate::transfers::wait::Waiter,
+    waiter: crate::wait::Waiter,
 }
 
 #[async_trait::async_trait]
 impl Sides for WaiterSides {
     async fn side(
         &self,
-        m: &crate::machines::MachineId,
-    ) -> Result<Arc<dyn crate::transfers::run::side::Side>, SideError> {
+        m: &hub_machines::machines::MachineId,
+    ) -> Result<Arc<dyn crate::run::side::Side>, SideError> {
         FakeSides(self.fake.clone()).side(m).await
     }
 
     async fn wait(
         &self,
         t: &TransferId,
-        m: &crate::machines::MachineId,
+        m: &hub_machines::machines::MachineId,
         cancel: &tokio_util::sync::CancellationToken,
-        _broke: Option<crate::transfers::run::side::BrokeOff>,
-    ) -> Result<Arc<dyn crate::transfers::run::side::Side>, crate::transfers::wait::Cancelled> {
+        _broke: Option<crate::run::side::BrokeOff>,
+    ) -> Result<Arc<dyn crate::run::side::Side>, crate::wait::Cancelled> {
         self.waiter.until_usable(t, m, cancel).await?;
         Ok(self.fake.clone())
     }
@@ -1184,7 +1184,7 @@ async fn a_transfer_that_waits_an_hour_is_noticed_stuck() {
     let queue: Arc<std::sync::OnceLock<Transfers>> = Arc::default();
     let told = queue.clone();
     let r = rig_with(move |db, fake| {
-        let waiter = crate::transfers::wait::Waiter::new(
+        let waiter = crate::wait::Waiter::new(
             db,
             Arc::new(Offline),
             Arc::new(|_: &TransferId| {}),

@@ -4,10 +4,10 @@
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
-use crate::files::transfer::TransferKind;
-use crate::files::transfer::target::OnConflict;
-use crate::machines::MachineId;
-use crate::server::Db;
+use hub_base::Db;
+use hub_files::transfer::TransferKind;
+use hub_files::transfer::target::OnConflict;
+use hub_machines::machines::MachineId;
 
 /// What the engine needs of a `transfers` row.
 #[derive(Debug, Clone)]

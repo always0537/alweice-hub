@@ -9,14 +9,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use hub_base::Db;
+use hub_machines::machines::datalink::{DataLinks, LinkError, Older, TransferClient};
+use hub_machines::machines::{MachineId, Machines, Reason, Route};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::TransferId;
-use crate::machines::datalink::{DataLinks, LinkError, Older, TransferClient};
-use crate::machines::{MachineId, Machines, Reason, Route};
-use crate::server::Db;
 
 /// How often the machine is asked about again.
 const ASK_EVERY: Duration = Duration::from_secs(5);
@@ -49,7 +49,7 @@ pub(crate) fn link_reason(m: &MachineId) -> Value {
 
 /// Why a machine cannot be used, as known without opening its data link.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Why {
+pub enum Why {
     Offline,
     /// Offline for a reason connecting again cannot mend (DESIGN-39 detail 26): its sign-in
     /// was refused or its host key changed. Trying once a minute could get this machine's
@@ -85,7 +85,7 @@ fn offline_for(reason: Option<Reason>) -> Why {
 
 /// Where a machine's [`TransferClient`] comes from.
 #[async_trait]
-pub(crate) trait Links: Send + Sync {
+pub trait Links: Send + Sync {
     async fn client(&self, m: &MachineId) -> Result<TransferClient, LinkError>;
 }
 
@@ -98,7 +98,7 @@ impl Links for DataLinks {
 
 /// What a wait asks of the machines.
 #[async_trait]
-pub(crate) trait Probe: Links {
+pub trait Probe: Links {
     /// Why `m` cannot be used, read without opening the data link: updating, offline or
     /// incompatible (with what `wait` says then), or `None` when it is connected and compatible.
     async fn reason(&self, m: &MachineId) -> Option<Why>;
@@ -144,7 +144,7 @@ impl Probe for MachineProbe {
     }
 }
 
-pub(crate) struct Waiter {
+pub struct Waiter {
     db: Db,
     probe: Arc<dyn Probe>,
     /// Called once a transfer's `wait` changed.
@@ -160,7 +160,7 @@ pub(crate) struct Waiter {
 }
 
 impl Waiter {
-    pub(crate) fn new(
+    pub fn new(
         db: Db,
         probe: Arc<dyn Probe>,
         on_change: Arc<dyn Fn(&TransferId) + Send + Sync>,

@@ -1,22 +1,53 @@
-//! A transfer planned in one batch and written without new names or conflicts, then run by the
-//! queue as a started one is, for the tests of the engine between two real cores
-//! (`test-hooks` only).
+//! What the tests of this crate and of those that use it share.
 
 use std::path::PathBuf;
-
 use std::time::Duration;
 
 use futures_util::StreamExt;
+#[cfg(any(test, feature = "testing"))]
+use hub_base::{PartEnv, store::Migration};
+use hub_files::transfer::source::PlanLine;
 use tokio::sync::broadcast::error::RecvError;
 
-use super::queue::TransferNotice;
-use crate::files::transfer::source::PlanLine;
-use crate::server::AppState;
+use crate::queue::TransferNotice;
+use crate::state::TransfersInner;
 
-/// Plans `paths` on `from` (one batch), writes the transfer to `dest` on `to` with every item
+/// The upgrades a database needs for this part and those it is made with.
+#[cfg(any(test, feature = "testing"))]
+pub fn migrations() -> Vec<Migration> {
+    [
+        hub_base::store::MIGRATIONS,
+        hub_files::MIGRATIONS,
+        hub_machines::MIGRATIONS,
+        crate::MIGRATIONS,
+    ]
+    .concat()
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl crate::Deps {
+    /// The files and the machines of `env`, made for tests too. Their routes are not served and
+    /// nothing stops them.
+    pub async fn for_test(env: &PartEnv) -> crate::Deps {
+        let files = hub_files::Deps::for_test(env);
+        let files = hub_files::assemble(env, files, Default::default());
+        let machines = hub_machines::Deps::for_test(env);
+        let machines = hub_machines::assemble(env, machines, Default::default());
+        let files = files.await.unwrap_or_else(|e| panic!("{e}")).state;
+        let machines = machines.await.unwrap_or_else(|e| panic!("{e}")).state;
+        crate::Deps {
+            files,
+            machines: (*machines.machines).clone(),
+            datalinks: machines.datalinks,
+            push: machines.push,
+        }
+    }
+}
+
+/// A transfer between two real cores without the routes: plans `paths` on `from` (one batch), writes the transfer to `dest` on `to` with every item
 /// under its own name and the answer `fail`, and queues it: how it ended, or why it did not run.
-pub(crate) async fn run(
-    state: &AppState,
+pub async fn run(
+    state: &TransfersInner,
     op: &str,
     from: &str,
     paths: Vec<String>,
@@ -46,7 +77,7 @@ pub(crate) async fn run(
         return "the plan stopped".to_string();
     };
     let id = ulid::Ulid::new().to_string();
-    let at = state.config.clock.now().saturating_mul(1000);
+    let at = state.clock.now().saturating_mul(1000);
     let (t, op, from, to, dest) = (
         id.clone(),
         op.to_string(),
@@ -154,8 +185,8 @@ pub(crate) async fn run(
 
 /// One write of a part (I5) on machine `m` through its side: `Ok(())` or the `SideError`, as
 /// their `Debug` text.
-pub(crate) async fn write(
-    state: &AppState,
+pub async fn write(
+    state: &TransfersInner,
     m: &str,
     id: &str,
     dest: &str,
@@ -163,7 +194,7 @@ pub(crate) async fn write(
     len: u64,
     body: Vec<u8>,
 ) -> String {
-    let Some(id) = crate::files::transfer::target::FileId::parse(id) else {
+    let Some(id) = hub_files::transfer::target::FileId::parse(id) else {
         return "not a file id".to_string();
     };
     let side = match state.transfers.sides().side(&m.to_string()).await {

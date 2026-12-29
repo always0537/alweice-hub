@@ -6,8 +6,6 @@ use std::path::Path;
 use hub_base::store::{Migration, open_all};
 use rusqlite::Connection;
 
-#[cfg(test)]
-pub(crate) use hub_base::store::write_elsewhere;
 pub use hub_base::store::{DB_FILE, NEWER_MESSAGE, StoreError, hub_id, version};
 
 /// The upgrades of the whole program, in number order.
@@ -20,6 +18,7 @@ pub fn all_migrations() -> Vec<Migration> {
         hub_machines::MIGRATIONS,
         hub_plugins::MIGRATIONS,
         hub_sessions::MIGRATIONS,
+        hub_transfers::MIGRATIONS,
     ]
     .concat();
     all.sort_by_key(|m| m.number);

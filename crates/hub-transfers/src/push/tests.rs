@@ -1,7 +1,7 @@
+use hub_machines::machines::MachineState;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::machines::MachineState;
 
 fn machine(id: &str, name: &str) -> MachineView {
     MachineView {

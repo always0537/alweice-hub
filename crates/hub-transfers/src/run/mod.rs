@@ -20,6 +20,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use hub_base::Db;
+use hub_base::clock::Clock;
+use hub_files::transfer::TransferKind;
+use hub_files::transfer::target::{FileId, Finish, OnConflict};
+use hub_machines::machines::MachineId;
+use hub_machines::machines::datalink::{LOCAL, LinkError};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -31,12 +37,6 @@ use self::side::{BrokeOff, Side, SideError, Sides};
 use self::speed::Speed;
 use super::TransferId;
 use super::wait;
-use crate::clock::Clock;
-use crate::files::transfer::TransferKind;
-use crate::files::transfer::target::{FileId, Finish, OnConflict};
-use crate::machines::MachineId;
-use crate::machines::datalink::{LOCAL, LinkError};
-use crate::server::Db;
 
 /// The largest file sent in one request (ADR-39-5).
 const SMALL_MAX: u64 = 8 * 1024 * 1024;
@@ -61,7 +61,7 @@ pub(crate) enum RunEvent {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EndState {
+pub enum EndState {
     Done,
     Partial,
     Failed,
@@ -110,8 +110,7 @@ impl Runner {
         &self.gone
     }
 
-    /// Waits this long before each file or link (`TestHooks::transfer_item_delay`).
-    #[cfg(any(test, feature = "test-hooks"))]
+    /// Waits this long before each file or link ([`crate::Hooks::transfer_item_delay`]).
     pub(crate) fn with_item_delay(mut self, delay: Option<Duration>) -> Runner {
         self.item_delay = delay;
         self
@@ -281,7 +280,7 @@ struct Run {
     /// Held while pending states are written, so two writes of one item keep their order.
     flushing: Arc<tokio::sync::Mutex<()>>,
     /// The part of the large file under way.
-    large: Option<crate::files::transfer::target::Part>,
+    large: Option<hub_files::transfer::target::Part>,
 }
 
 /// `rel` (parts between `/`) under `base`, on a machine whose paths may not be this one's: `/`

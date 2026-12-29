@@ -13,16 +13,16 @@ use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use hub_base::auth::Auth;
+use hub_base::error::ApiError;
+use hub_base::lock::browser_sign_in;
+use hub_files::manage::conflicts::parse_answers;
+use hub_machines::machines::MachineId;
 use serde_json::{Value, json};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::plan::{self, Env};
-use crate::auth::Auth;
-use crate::error::ApiError;
-use crate::files::manage::conflicts::parse_answers;
-use crate::lock::browser_sign_in;
-use crate::machines::MachineId;
-use crate::server::AppState;
+use crate::state::TransfersInner;
 
 pub(crate) const TRANSFERS_PATH: &str = "/api/transfers";
 pub(crate) const PLAN_PATH: &str = "/api/transfers/plan";
@@ -30,7 +30,7 @@ pub(crate) const CLEAR_PATH: &str = "/api/transfers/clear";
 pub(crate) const CANCEL_PATH: &str = "/api/transfers/{id}/cancel";
 pub(crate) const RESULTS_PATH: &str = "/api/transfers/{id}/results";
 
-pub(crate) fn routes() -> Router<Arc<AppState>> {
+pub fn routes() -> Router<Arc<TransfersInner>> {
     Router::new()
         .route(TRANSFERS_PATH, get(list).post(start))
         .route(PLAN_PATH, post(plan))
@@ -53,27 +53,27 @@ fn answer(result: Result<Value, ApiError>) -> Response {
 /// `POST /api/transfers/plan`: one batch of a plan. No time limit: walking many files takes a
 /// while, and the browser waits for it.
 async fn plan(
-    State(state): State<Arc<AppState>>,
+    State(state): State<Arc<TransfersInner>>,
     auth: Option<Extension<Auth>>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Err(resp) = browser_sign_in(auth) {
         return resp;
     }
-    let body = match crate::body::object(body) {
+    let body = match hub_base::body::object(body) {
         Ok(body) => body,
         Err(e) => return e.into_response(),
     };
-    let machines = state.machines_part.machines.clone();
+    let machines = state.machines.clone();
     let machine = move |m: &MachineId| machines.get(m).map(|view| (view, machines.is_updating(m)));
     let internal = |context: &str, e: String| state.internal(context, e);
     let env = Env {
         sides: &**state.transfers.sides(),
         db: &state.db,
-        home: state.config.home.as_deref(),
+        home: state.home.as_deref(),
         machine: &machine,
         local_windows: hub_platform::host_os() == hub_platform::HostOs::Windows,
-        now: state.config.clock.now(),
+        now: state.clock.now(),
         internal: &internal,
     };
     answer(plan::post(&env, state.transfers.plans(), &body).await)
@@ -81,7 +81,7 @@ async fn plan(
 
 /// `POST /api/transfers` with `{"plan", "answers"?, "noTrash"?}`: starts a planned transfer.
 async fn start(
-    State(state): State<Arc<AppState>>,
+    State(state): State<Arc<TransfersInner>>,
     auth: Option<Extension<Auth>>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
@@ -89,8 +89,8 @@ async fn start(
         return resp;
     }
     let started = async {
-        let body = crate::body::object(body)?;
-        let plan = crate::body::string_field(&body, "plan")?;
+        let body = hub_base::body::object(body)?;
+        let plan = hub_base::body::string_field(&body, "plan")?;
         let answers = match body.get("answers") {
             None => Default::default(),
             Some(v) => parse_answers(v)?,
@@ -106,7 +106,7 @@ async fn start(
 }
 
 /// `GET /api/transfers`: `{"transfers": [...]}`, the newest first.
-async fn list(State(state): State<Arc<AppState>>, auth: Option<Extension<Auth>>) -> Response {
+async fn list(State(state): State<Arc<TransfersInner>>, auth: Option<Extension<Auth>>) -> Response {
     if let Err(resp) = browser_sign_in(auth) {
         return resp;
     }
@@ -121,7 +121,7 @@ async fn list(State(state): State<Arc<AppState>>, auth: Option<Extension<Auth>>)
 
 /// `POST /api/transfers/{id}/cancel`: `{"transfer"}` once it stopped.
 async fn cancel(
-    State(state): State<Arc<AppState>>,
+    State(state): State<Arc<TransfersInner>>,
     auth: Option<Extension<Auth>>,
     UrlPath(id): UrlPath<String>,
 ) -> Response {
@@ -132,7 +132,10 @@ async fn cancel(
 }
 
 /// `POST /api/transfers/clear`: drops every transfer that ended.
-async fn clear(State(state): State<Arc<AppState>>, auth: Option<Extension<Auth>>) -> Response {
+async fn clear(
+    State(state): State<Arc<TransfersInner>>,
+    auth: Option<Extension<Auth>>,
+) -> Response {
     if let Err(resp) = browser_sign_in(auth) {
         return resp;
     }
@@ -147,7 +150,7 @@ async fn clear(State(state): State<Arc<AppState>>, auth: Option<Extension<Auth>>
 
 /// `GET /api/transfers/{id}/results`: the items that failed or got another name.
 async fn results(
-    State(state): State<Arc<AppState>>,
+    State(state): State<Arc<TransfersInner>>,
     auth: Option<Extension<Auth>>,
     UrlPath(id): UrlPath<String>,
 ) -> Response {

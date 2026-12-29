@@ -273,7 +273,7 @@ async fn a_machine_connecting_again_cannot_mend_is_not_connected() {
 
 #[test]
 fn only_a_refused_sign_in_or_a_changed_host_key_is_not_connected_again() {
-    use crate::machines::Reason;
+    use hub_machines::machines::Reason;
     for (reason, why) in [
         (Some(Reason::AuthFailed), Why::OfflineUntilConnected),
         (Some(Reason::HostKeyChanged), Why::OfflineUntilConnected),

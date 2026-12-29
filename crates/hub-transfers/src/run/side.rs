@@ -12,15 +12,15 @@ use std::task::{Context, Poll};
 use async_trait::async_trait;
 use axum::body::Bytes;
 use futures_util::Stream;
+use hub_base::error::ApiError;
+use hub_files::transfer::source::{Hashed, PlanLine};
+use hub_files::transfer::target::{Checked, FileId, Finish, Incoming, Part};
+use hub_machines::machines::MachineId;
+use hub_machines::machines::datalink::{LinkError, TransferError};
 use tokio_util::sync::CancellationToken;
 
-use crate::error::ApiError;
-use crate::files::transfer::source::{Hashed, PlanLine};
-use crate::files::transfer::target::{Checked, FileId, Finish, Incoming, Part};
-use crate::machines::MachineId;
-use crate::machines::datalink::{LinkError, TransferError};
-use crate::transfers::TransferId;
-use crate::transfers::wait::Cancelled;
+use crate::TransferId;
+use crate::wait::Cancelled;
 
 /// A file's bytes as they are read; an `Err` item means they stopped short.
 pub(crate) type ByteStream = Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send>>;
@@ -169,7 +169,7 @@ pub(crate) trait Sides: Send + Sync {
     /// The waits from now on go through `waiter` (a test's, with fake machines); sides that
     /// wait without one ignore it.
     #[cfg(feature = "test-hooks")]
-    fn replace_waiter_for_test(&self, _waiter: crate::transfers::wait::Waiter) {}
+    fn replace_waiter_for_test(&self, _waiter: crate::wait::Waiter) {}
 }
 
 /// A body sent on to a target that notes whether it ended in an error: the target then stopped

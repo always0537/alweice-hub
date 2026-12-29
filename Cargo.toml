@@ -19,6 +19,7 @@ members = [
     "crates/hub-plugins",
     "crates/hub-sessions",
     "crates/hub-ssh",
+    "crates/hub-transfers",
     "crates/hub-cli",
     "crates/workspace-hack",
     "xtask",
@@ -48,6 +49,7 @@ hub-platform = { path = "crates/hub-platform" }
 hub-plugins = { path = "crates/hub-plugins" }
 hub-sessions = { path = "crates/hub-sessions" }
 hub-ssh = { path = "crates/hub-ssh" }
+hub-transfers = { path = "crates/hub-transfers" }
 workspace-hack = { path = "crates/workspace-hack" }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 serde = { version = "1.0.229", features = ["derive"] }

@@ -6,26 +6,26 @@ use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use axum::body::Bytes;
+use hub_base::error::ApiError;
+use hub_files::transfer::source::{self, Hashed};
+use hub_files::transfer::target::{self, Checked, FileId, Finish, Incoming, Part};
 
 use super::side::{
     ByteStream, OFFSET_MISMATCH, PlanStream, ReadStream, Side, SideError, Watched, written,
 };
-use crate::error::ApiError;
-use crate::files::transfer::source::{self, Hashed};
-use crate::files::transfer::target::{self, Checked, FileId, Finish, Incoming, Part};
-use crate::server::AppState;
+use crate::state::TransfersInner;
 
 pub(crate) struct LocalSide {
     /// Weak: the engine lives in the state; once it cannot be had the core is stopping.
-    state: Weak<AppState>,
+    state: Weak<TransfersInner>,
 }
 
 impl LocalSide {
-    pub(crate) fn new(state: Weak<AppState>) -> LocalSide {
+    pub(crate) fn new(state: Weak<TransfersInner>) -> LocalSide {
         LocalSide { state }
     }
 
-    fn state(&self) -> Result<Arc<AppState>, SideError> {
+    fn state(&self) -> Result<Arc<TransfersInner>, SideError> {
         self.state.upgrade().ok_or_else(SideError::offline)
     }
 }

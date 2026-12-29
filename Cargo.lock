@@ -1129,6 +1129,7 @@ dependencies = [
  "hub-platform",
  "hub-plugins",
  "hub-sessions",
+ "hub-transfers",
  "rand 0.10.4",
  "ring",
  "rusqlite",
@@ -1139,8 +1140,6 @@ dependencies = [
  "time",
  "tokio",
  "tokio-tungstenite",
- "tokio-util",
- "tower-http",
  "ulid",
  "workspace-hack",
  "zip",
@@ -1309,6 +1308,28 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "ulid",
+ "workspace-hack",
+]
+
+[[package]]
+name = "hub-transfers"
+version = "0.18.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "futures-util",
+ "hub-base",
+ "hub-files",
+ "hub-machines",
+ "hub-platform",
+ "rusqlite",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tower-http",
  "ulid",
  "workspace-hack",
 ]

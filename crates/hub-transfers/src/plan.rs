@@ -10,18 +10,19 @@ use std::sync::{Arc, Mutex};
 
 use axum::http::StatusCode;
 use futures_util::StreamExt;
+use hub_base::Db;
+use hub_base::error::ApiError;
+use hub_files::list::Kind;
+use hub_files::manage::conflicts::Conflict;
+use hub_files::transfer::TransferKind;
+use hub_files::transfer::source::{PlanItem, PlanLine, Top};
+use hub_files::transfer::target::Incoming;
+use hub_machines::machines::datalink::LOCAL;
+use hub_machines::machines::{MachineId, MachineState, MachineView};
 use serde_json::{Map, Value, json};
 
 use super::run::side::{Side, SideError, Sides};
-use crate::error::ApiError;
-use crate::files::list::Kind;
-use crate::files::manage::conflicts::Conflict;
-use crate::files::transfer::TransferKind;
-use crate::files::transfer::source::{PlanItem, PlanLine, Top};
-use crate::files::transfer::target::Incoming;
-use crate::machines::datalink::LOCAL;
-use crate::machines::{MachineId, MachineState, MachineView};
-use crate::server::Db;
+use crate::errors;
 
 /// How long a plan is kept for its start, in seconds.
 pub(crate) const PLAN_KEPT: i64 = 600;
@@ -201,9 +202,9 @@ impl Plans {
             Some((Kept::Ready(ready), at)) if now < *at + PLAN_KEPT => ready.clone(),
             Some((_, at)) if now >= *at + PLAN_KEPT => {
                 table.remove(id);
-                return Err(ApiError::plan_gone());
+                return Err(errors::plan_gone());
             }
-            _ => return Err(ApiError::plan_gone()),
+            _ => return Err(errors::plan_gone()),
         };
         check(&ready)?;
         table.remove(id);
@@ -233,10 +234,10 @@ pub(crate) async fn post(
             let id = id
                 .as_str()
                 .ok_or_else(|| ApiError::bad_request("\"plan\" must be a string."))?;
-            let paths = crate::files::trash::string_list(body, "paths")?;
+            let paths = hub_files::trash::string_list(body, "paths")?;
             let mut draft = plans
                 .take_draft(id, env.now)
-                .ok_or_else(ApiError::plan_gone)?;
+                .ok_or_else(errors::plan_gone)?;
             draft.paths.extend(paths.iter().map(|p| p.to_string()));
             (id.to_string(), draft)
         }
@@ -259,11 +260,11 @@ pub(crate) async fn post(
 
 /// The first batch: where from and to, checked in the order the spec gives.
 fn first(env: &Env<'_>, body: &Map<String, Value>) -> Result<Draft, ApiError> {
-    let op = crate::body::string_field(body, "op")?;
-    let from = crate::body::string_field(body, "from")?;
-    let to = crate::body::string_field(body, "to")?;
-    let dest = crate::body::string_field(body, "dest")?;
-    let paths = crate::files::trash::string_list(body, "paths")?;
+    let op = hub_base::body::string_field(body, "op")?;
+    let from = hub_base::body::string_field(body, "from")?;
+    let to = hub_base::body::string_field(body, "to")?;
+    let dest = hub_base::body::string_field(body, "dest")?;
+    let paths = hub_files::trash::string_list(body, "paths")?;
     let op = Op::parse(op).ok_or_else(|| ApiError::bad_request("\"op\" must be copy or move."))?;
     for m in [from, to] {
         if m != LOCAL && (env.machine)(&m.to_string()).is_none() {
@@ -288,13 +289,13 @@ fn first(env: &Env<'_>, body: &Map<String, Value>) -> Result<Draft, ApiError> {
 /// updating, a version that does not work with this one, or one without transfers.
 pub(crate) fn machine_check(m: &str, view: &MachineView, updating: bool) -> Result<(), ApiError> {
     if updating || view.state != MachineState::Connected {
-        return Err(ApiError::machine_unavailable(m));
+        return Err(errors::machine_unavailable(m));
     }
     if !view.compatible {
-        return Err(ApiError::machine_incompatible_id(m));
+        return Err(errors::machine_incompatible_id(m));
     }
     if !view.features.iter().any(|f| f == FILES_TRANSFER) {
-        return Err(ApiError::machine_outdated(m));
+        return Err(errors::machine_outdated(m));
     }
     Ok(())
 }
@@ -335,7 +336,7 @@ fn item_error(code: &str, message: String) -> ApiError {
 fn side_error(m: &str, e: SideError) -> ApiError {
     match e {
         SideError::Item { code, message, .. } => item_error(&code, message),
-        SideError::Machine(_) | SideError::Interrupted(_) => ApiError::machine_unavailable(m),
+        SideError::Machine(_) | SideError::Interrupted(_) => errors::machine_unavailable(m),
     }
 }
 
@@ -351,7 +352,7 @@ fn absolute(env: &Env<'_>, raw: &str) -> Result<PathBuf, ApiError> {
             hub_platform::NO_HOME_MESSAGE.to_string(),
         ));
     };
-    crate::files::normalize_path(raw, home)
+    hub_files::normalize_path(raw, home)
         .map_err(|_| ApiError::bad_request(format!("Not an absolute path: {raw}")))
 }
 
@@ -412,7 +413,7 @@ async fn walk(
         }
         // A plan that stops short broke off with the machine.
         if !ended {
-            return Err(ApiError::machine_unavailable(m));
+            return Err(errors::machine_unavailable(m));
         }
     }
     Ok((tops, items))
@@ -532,7 +533,7 @@ async fn check(
             .await
             .map_err(|e| side_error(m, e))?;
         if checked.items.len() != incoming.len() {
-            return Err(ApiError::machine_unavailable(m));
+            return Err(errors::machine_unavailable(m));
         }
         for (&(n, _), c) in run.iter().zip(checked.items) {
             if c.target != items[n].dest_rel {

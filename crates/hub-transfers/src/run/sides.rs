@@ -4,25 +4,25 @@
 use std::sync::{Arc, RwLock, Weak};
 
 use async_trait::async_trait;
+use hub_machines::machines::MachineId;
+use hub_machines::machines::datalink::LOCAL;
 use tokio_util::sync::CancellationToken;
 
 use super::local::LocalSide;
 use super::remote::RemoteSide;
 use super::side::{BrokeOff, Side, SideError, Sides};
-use crate::machines::MachineId;
-use crate::machines::datalink::LOCAL;
-use crate::server::AppState;
-use crate::transfers::TransferId;
-use crate::transfers::wait::{AFTER_BREAKS, Cancelled, Waiter};
+use crate::TransferId;
+use crate::state::TransfersInner;
+use crate::wait::{AFTER_BREAKS, Cancelled, Waiter};
 
 pub(crate) struct TransferSides {
     /// Weak: the engine lives in the state; once it cannot be had the core is stopping.
-    state: Weak<AppState>,
+    state: Weak<TransfersInner>,
     waiter: RwLock<Arc<Waiter>>,
 }
 
 impl TransferSides {
-    pub(crate) fn new(state: Weak<AppState>, waiter: Waiter) -> TransferSides {
+    pub(crate) fn new(state: Weak<TransfersInner>, waiter: Waiter) -> TransferSides {
         TransferSides {
             state,
             waiter: RwLock::new(Arc::new(waiter)),
@@ -47,16 +47,13 @@ impl Sides for TransferSides {
             return Ok(self.local());
         }
         let state = self.state.upgrade().ok_or_else(SideError::offline)?;
-        let client = state.machines_part.datalinks.client(m).await?;
+        let client = state.datalinks.client(m).await?;
         Ok(Arc::new(RemoteSide::new(client)))
     }
 
     async fn first_try_over(&self, m: &MachineId) {
         // The state is not held meanwhile, so the core can stop.
-        let machines = self
-            .state
-            .upgrade()
-            .map(|s| s.machines_part.machines.clone());
+        let machines = self.state.upgrade().map(|s| s.machines.clone());
         if let Some(machines) = machines {
             machines.first_try_over(m).await;
         }

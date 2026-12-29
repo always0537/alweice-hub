@@ -15,7 +15,7 @@ publish = false
 # (a browser's push keys that decrypt what the core sends) (hub-cli's test-hooks turns this on), and
 # TestHooks::ssh_config (every ssh run reads that config file instead of the user's); never enabled
 # in release builds.
-test-hooks = ["hub-agent/fake", "hub-base/test-hooks", "hub-files/test-hooks", "hub-machines/test-hooks", "hub-plugins/test-hooks", "hub-sessions/test-hooks"]
+test-hooks = ["hub-agent/fake", "hub-base/test-hooks", "hub-files/test-hooks", "hub-machines/test-hooks", "hub-plugins/test-hooks", "hub-sessions/test-hooks", "hub-transfers/test-hooks"]
 
 [dependencies]
 async-trait = "0.1.92"
@@ -32,17 +32,14 @@ hub-machines.workspace = true
 hub-platform = { workspace = true, features = ["process"] }
 hub-plugins.workspace = true
 hub-sessions.workspace = true
+hub-transfers.workspace = true
 rand = "0.10.4"
 ring = "0.17"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.11.3"
 time = { version = "0.3.55", features = ["formatting", "macros"] }
 tokio = { workspace = true, features = ["fs", "process"] }
-tokio-util = "0.7.20"
-tower-http = { version = "0.6.11", features = ["set-header"] }
-ulid = "1.2.1"
 workspace-hack.workspace = true
 
 [dev-dependencies]
@@ -57,8 +54,11 @@ hub-machines = { workspace = true, features = ["testing"] }
 hub-platform = { workspace = true, features = ["fake"] }
 hub-plugins = { workspace = true, features = ["testing"] }
 hub-sessions = { workspace = true, features = ["testing"] }
+hub-transfers = { workspace = true, features = ["testing"] }
+sha2 = "0.11.3"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 # The event tests' WebSocket client; the version axum uses.
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
+ulid = "1.2.1"
 zip = { version = "9.10.0", default-features = false, features = ["deflate"] }

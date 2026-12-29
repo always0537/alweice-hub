@@ -12,18 +12,16 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::body::Bytes;
 use futures_util::StreamExt;
+use hub_files::transfer::source::{Hashed, PlanLine, open_read};
+use hub_files::transfer::target::{Checked, FileId, Finish, Incoming, Part};
+use hub_machines::machines::MachineId;
 use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
 
-use crate::files::transfer::source::{Hashed, PlanLine, open_read};
-use crate::files::transfer::target::{Checked, FileId, Finish, Incoming, Part};
-use crate::machines::MachineId;
-use crate::transfers::TransferId;
-use crate::transfers::run::side::{
-    BrokeOff, ByteStream, PlanStream, ReadStream, Side, SideError, Sides,
-};
-use crate::transfers::wait::Cancelled;
+use crate::TransferId;
+use crate::run::side::{BrokeOff, ByteStream, PlanStream, ReadStream, Side, SideError, Sides};
+use crate::wait::Cancelled;
 
 pub(crate) const X: &str = "local";
 pub(crate) const Y: &str = "m1";
@@ -438,7 +436,7 @@ impl Side for Fake {
         if let Some(path) = self.placed.lock().unwrap().get(&seq) {
             return Ok(PathBuf::from(path));
         }
-        if f.kind != crate::files::transfer::TransferKind::File {
+        if f.kind != hub_files::transfer::TransferKind::File {
             return Ok(f.dest.clone());
         }
         let part = self.parts.lock().unwrap().get(&seq).cloned();

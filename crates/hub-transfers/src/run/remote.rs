@@ -12,24 +12,24 @@ use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, header};
 use axum::response::Response;
 use futures_util::{Stream, StreamExt};
+use hub_files::download::encode_name;
+use hub_files::list::Kind;
+use hub_files::manage::conflicts::Conflict;
+use hub_files::manage::errors::{ItemCode, ItemError};
+use hub_files::transfer::source::{Hashed, PlanItem, PlanLine, Top};
+use hub_files::transfer::target::{
+    Checked, CheckedItem, FileId, Finish, Incoming, OnConflict, Part,
+};
+use hub_files::transfer::{
+    CHECK_PATH, DISCARD_PATH, FILE_PATH, FINISH_PATH, HASH_PATH, PART_PATH, PLAN_PATH, READ_PATH,
+    TRASH_PATH, TransferKind,
+};
+use hub_machines::machines::datalink::TransferClient;
 use serde_json::{Value, json};
 
 use super::side::{
     ByteStream, OFFSET_MISMATCH, PlanStream, ReadStream, Side, SideError, Watched, written,
 };
-use crate::files::download::encode_name;
-use crate::files::list::Kind;
-use crate::files::manage::conflicts::Conflict;
-use crate::files::manage::errors::{ItemCode, ItemError};
-use crate::files::transfer::source::{Hashed, PlanItem, PlanLine, Top};
-use crate::files::transfer::target::{
-    Checked, CheckedItem, FileId, Finish, Incoming, OnConflict, Part,
-};
-use crate::files::transfer::{
-    CHECK_PATH, DISCARD_PATH, FILE_PATH, FINISH_PATH, HASH_PATH, PART_PATH, PLAN_PATH, READ_PATH,
-    TRASH_PATH, TransferKind,
-};
-use crate::machines::datalink::TransferClient;
 
 /// The most a JSON answer may be; a check of thousands of items stays well under it.
 const JSON_LIMIT: usize = 16 * 1024 * 1024;

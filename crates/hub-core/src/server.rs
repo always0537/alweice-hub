@@ -11,7 +11,9 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, Weak};
+#[cfg(feature = "test-hooks")]
+use std::sync::Weak;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -42,7 +44,9 @@ use crate::auth::{self, AuthState};
 use crate::clock::Clock;
 use crate::config::{CoreConfig, ProxyOrigin};
 use crate::error::ApiError;
-use crate::files::{self, FilesState};
+use crate::files;
+#[cfg(feature = "test-hooks")]
+use crate::files::FilesState;
 use crate::lock;
 use crate::log::Log;
 use crate::machines::Machines;
@@ -56,11 +60,9 @@ use crate::rules::path_rules;
 use crate::self_update::Updater;
 use crate::sessions::Sessions;
 use crate::sign_ins::SignIns;
-use crate::transfers::TransferId;
-use crate::transfers::queue::{Publish, Transfers};
-use crate::transfers::run::Runner;
-use crate::transfers::run::sides::TransferSides;
-use crate::transfers::wait::{MachineProbe, Waiter};
+use crate::transfers::TransfersInner;
+#[cfg(feature = "test-hooks")]
+use crate::transfers::wait::Waiter;
 use crate::web::WebFiles;
 #[cfg(feature = "test-hooks")]
 pub use hub_sessions::quotas::{ReadStart, ReadStarts};
@@ -338,6 +340,17 @@ impl TestHooks {
         hub_machines::Hooks::default()
     }
 
+    /// Those of the transfers.
+    fn transfers(&self) -> hub_transfers::Hooks {
+        #[cfg(feature = "test-hooks")]
+        return hub_transfers::Hooks {
+            transfer_item_delay: self.transfer_item_delay,
+        };
+        // Not `Hooks {}`, as for `base`.
+        #[cfg(not(feature = "test-hooks"))]
+        hub_transfers::Hooks::default()
+    }
+
     /// Those of the sessions.
     fn sessions(&self) -> hub_sessions::Hooks {
         #[cfg(feature = "test-hooks")]
@@ -398,9 +411,7 @@ pub struct AppState {
     pub(crate) machines_part: MachinesState,
     /// The queue of file transfers between machines (PRD-39 C3b), with the engine that runs
     /// them and both ends of each.
-    pub(crate) transfers: Transfers,
-    /// What the file routes keep (PRD-37).
-    pub(crate) files: FilesState,
+    pub(crate) transfers: Arc<TransfersInner>,
     /// The sign-ins to the agents' accounts (PRD-45).
     pub(crate) sign_ins: SignIns,
     /// The plugin marketplaces, the installed plugins and the jobs that change them (PRD-53).
@@ -434,8 +445,8 @@ pub(crate) fn body_limit_of(path: &str) -> usize {
 pub(crate) fn router(state: Arc<AppState>, parts: Router) -> Router {
     let routes = Router::new()
         .merge(passkey::routes())
-        .merge(crate::transfers::api::routes())
         .with_state(state.clone())
+        .merge(crate::transfers::api::routes().with_state(state.transfers.clone()))
         .merge(parts)
         .merge(auth::routes(state.env.auth.clone()))
         .merge(lock::routes(state.env.auth.clone()));
@@ -453,7 +464,7 @@ pub struct RunningServer {
     stop_requested: watch::Receiver<bool>,
     /// Set by `stop`: closes the event sockets.
     closing: watch::Sender<bool>,
-    /// `AppState::files`, for tests.
+    /// What the file routes keep, for tests.
     #[cfg(feature = "test-hooks")]
     files: FilesState,
     sessions: Arc<Sessions>,
@@ -461,9 +472,9 @@ pub struct RunningServer {
     machines: MachinesState,
     /// The state, for the tests of the transfer engine.
     #[cfg(feature = "test-hooks")]
-    transfers: Weak<AppState>,
+    transfers: Weak<TransfersInner>,
     /// The queue of transfers, whose engines stop with the server.
-    queue: Transfers,
+    queue: crate::transfers::queue::Transfers,
     /// `Part::stop` of the machines, of the sessions and of the plugins; the mutex only makes each
     /// `Sync`, as the tests share the server.
     stop_machines: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
@@ -752,66 +763,35 @@ pub async fn serve(
     sessions.set_launch_plugins(Arc::new(PluginsOfLaunch(
         plugins.state.project_plugins.clone(),
     )));
-    // The engine reaches this machine through the state it is part of, so it is made with it.
-    let state = Arc::new_cyclic(|weak: &Weak<AppState>| {
-        let probe = Arc::new(MachineProbe {
-            datalinks: machines_part.state.datalinks.clone(),
-            machines: (*machines).clone(),
-        });
-        // Called while a transfer waits, so it only hands the change to the queue.
-        let state = weak.clone();
-        let on_change = Arc::new(move |t: &TransferId| {
-            if let Some(state) = state.upgrade() {
-                state.transfers.changed(t);
-            }
-        });
-        let state = weak.clone();
-        let on_stuck = Arc::new(move |t: &TransferId| {
-            if let Some(state) = state.upgrade() {
-                state.transfers.stuck(t);
-            }
-        });
-        let waiter = Waiter::new(db.clone(), probe, on_change, on_stuck);
-        let sides = Arc::new(TransferSides::new(weak.clone(), waiter));
-        let runner = Runner::new(db.clone(), sides.clone(), config.clock.clone());
-        #[cfg(feature = "test-hooks")]
-        let runner = runner.with_item_delay(config.hooks.transfer_item_delay);
-        // Weak, as for the machines: the bus must not outlive the server for this.
-        let bus = Arc::downgrade(&sessions);
-        let publish: Publish = Arc::new(move |kind: &str, data: serde_json::Value| {
-            if let Some(sessions) = bus.upgrade() {
-                sessions.publish(kind, None, data);
-            }
-        });
-        let transfers = Transfers::new(
-            db.clone(),
-            sides,
-            runner,
-            config.clock.clone(),
-            log.clone(),
-            publish,
-        );
-        AppState {
-            port: addr.port(),
-            log,
-            db,
-            sessions: sessions.clone(),
-            machines_part: machines_part.state.clone(),
-            web,
-            config,
-            auth,
-            env,
-            rules: path_rules().clone(),
-            passkey_challenges: Challenges::default(),
-            transfers,
+    let transfers = TransfersInner::new(
+        &env,
+        hub_transfers::Deps {
             files: files.state.clone(),
-            sign_ins: sessions_part.state.sign_ins.clone(),
-            plugins: plugins.state,
-        }
+            machines: (*machines).clone(),
+            datalinks: machines_part.state.datalinks.clone(),
+            push: machines_part.state.push.clone(),
+        },
+        &config.hooks.transfers(),
+    );
+    let state = Arc::new(AppState {
+        port: addr.port(),
+        log,
+        db,
+        sessions: sessions.clone(),
+        machines_part: machines_part.state.clone(),
+        web,
+        config,
+        auth,
+        env,
+        rules: path_rules().clone(),
+        passkey_challenges: Challenges::default(),
+        transfers,
+        sign_ins: sessions_part.state.sign_ins.clone(),
+        plugins: plugins.state,
     });
     agent_parts.connect(&state);
     #[cfg(feature = "test-hooks")]
-    let transfers = Arc::downgrade(&state);
+    let transfers = Arc::downgrade(&state.transfers);
     let parts = files
         .router
         .merge(agents.router)
@@ -833,14 +813,14 @@ pub async fn serve(
     // to subscribe.
     crate::transfers::push::spawn_transfers(
         state.machines_part.push.clone(),
-        state.transfers.notices(),
+        state.transfers.transfers.notices(),
         (*state.machines_part.machines).clone(),
         state.env.closing.clone(),
     );
     // After the machines start connecting: a transfer waits for one that is not there yet.
-    state.transfers.start_up().await;
-    state.transfers.start_cleanup();
-    let queue = state.transfers.clone();
+    state.transfers.transfers.start_up().await;
+    state.transfers.transfers.start_cleanup();
+    let queue = state.transfers.transfers.clone();
     state.machines_part.follow();
     Ok(RunningServer {
         queue,

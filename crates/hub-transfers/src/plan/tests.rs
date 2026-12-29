@@ -2,13 +2,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use hub_files::manage::errors::ItemError;
+use hub_files::transfer::target::{Checked, CheckedItem};
+use hub_machines::machines::datalink::LinkError;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::files::manage::errors::ItemError;
-use crate::files::transfer::target::{Checked, CheckedItem};
-use crate::machines::datalink::LinkError;
-use crate::transfers::fake::{Fake, FakeSides};
+use crate::fake::{Fake, FakeSides};
 
 const NOW: i64 = 1_800_000_000;
 
@@ -24,8 +24,11 @@ fn view(id: &str, os: &str) -> MachineView {
         warnings: Vec::new(),
         compatible: true,
         remote_version: Some("1.0.0".to_string()),
-        remote_api: Some(crate::API_VERSION),
-        features: crate::hub::FEATURES.iter().map(|f| f.to_string()).collect(),
+        remote_api: Some(hub_base::API_VERSION),
+        features: hub_machines::hub::FEATURES
+            .iter()
+            .map(|f| f.to_string())
+            .collect(),
         held_build: None,
     }
 }
@@ -778,7 +781,7 @@ async fn x_s_plan_failing_is_answered() {
     // Y's side not there.
     let r = rig(world(&[("/x/a", vec![file("", 1)])]));
     r.fake.hook(|call| {
-        (call == "side m1").then_some(crate::transfers::fake::Act::Fail(SideError::Machine(
+        (call == "side m1").then_some(crate::fake::Act::Fail(SideError::Machine(
             LinkError::MachineOffline,
         )))
     });

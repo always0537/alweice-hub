@@ -6,16 +6,16 @@ use axum::body::Bytes;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use futures_util::StreamExt;
+use hub_base::error::ApiError;
+use hub_files::manage::errors::{ItemCode, ItemError};
+use hub_files::transfer::TransferKind;
+use hub_files::transfer::source::{PlanItem, PlanLine, Top, open_read};
+use hub_files::transfer::target::{FileId, Part};
+use hub_machines::machines::datalink::{LinkError, TransferClient, TransferError};
 
 use super::local::api_error;
 use super::remote::{Counted, RemoteSide, answer_error, discard_batches, plan_line};
 use super::side::{ByteStream, Side, SideError, written};
-use crate::error::ApiError;
-use crate::files::manage::errors::{ItemCode, ItemError};
-use crate::files::transfer::TransferKind;
-use crate::files::transfer::source::{PlanItem, PlanLine, Top, open_read};
-use crate::files::transfer::target::{FileId, Part};
-use crate::machines::datalink::{LinkError, TransferClient, TransferError};
 
 const FILE: &str = "01JF0000000000000000000000-3";
 
@@ -283,7 +283,7 @@ async fn part_route(
 ) -> String {
     use axum::routing::put;
     let app = axum::Router::new().route(
-        crate::files::transfer::PART_PATH,
+        hub_files::transfer::PART_PATH,
         put(move |body: axum::body::Body| {
             let answer = answer.clone();
             async move {
@@ -399,14 +399,14 @@ async fn a_remote_offset_mismatch_answers_the_length() {
 use std::sync::Mutex;
 use std::time::Duration;
 
+use hub_base::Db;
+use hub_base::clock::ManualClock;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use super::speed::{Speed, eta};
 use super::{EndState, RunEvent, RunHandle, Runner};
-use crate::clock::ManualClock;
-use crate::server::Db;
-use crate::transfers::fake::{Act, Changes, Fake, FakeSides, X, Y, write_real};
+use crate::fake::{Act, Changes, Fake, FakeSides, X, Y, write_real};
 
 const T: &str = "01JF0000000000000000000000";
 const MIB: u64 = 1024 * 1024;
@@ -1637,13 +1637,12 @@ impl Links {
 }
 
 #[async_trait::async_trait]
-impl crate::transfers::wait::Probe for Links {
-    async fn reason(&self, _m: &crate::machines::MachineId) -> Option<crate::transfers::wait::Why> {
-        (!self.up.load(std::sync::atomic::Ordering::SeqCst))
-            .then_some(crate::transfers::wait::Why::Offline)
+impl crate::wait::Probe for Links {
+    async fn reason(&self, _m: &hub_machines::machines::MachineId) -> Option<crate::wait::Why> {
+        (!self.up.load(std::sync::atomic::Ordering::SeqCst)).then_some(crate::wait::Why::Offline)
     }
 
-    async fn connect(&self, _m: &crate::machines::MachineId) {
+    async fn connect(&self, _m: &hub_machines::machines::MachineId) {
         self.connected
             .lock()
             .unwrap()
@@ -1652,8 +1651,11 @@ impl crate::transfers::wait::Probe for Links {
 }
 
 #[async_trait::async_trait]
-impl crate::transfers::wait::Links for Links {
-    async fn client(&self, _m: &crate::machines::MachineId) -> Result<TransferClient, LinkError> {
+impl crate::wait::Links for Links {
+    async fn client(
+        &self,
+        _m: &hub_machines::machines::MachineId,
+    ) -> Result<TransferClient, LinkError> {
         self.asked.lock().unwrap().push(tokio::time::Instant::now());
         if self.up.load(std::sync::atomic::Ordering::SeqCst) {
             Ok(TransferClient::for_test("http://127.0.0.1:1"))
@@ -1666,22 +1668,25 @@ impl crate::transfers::wait::Links for Links {
 /// The fake machines, with the waits of the default waiter.
 struct WaiterSides {
     fake: Arc<Fake>,
-    waiter: crate::transfers::wait::Waiter,
+    waiter: crate::wait::Waiter,
 }
 
 #[async_trait::async_trait]
 impl super::side::Sides for WaiterSides {
-    async fn side(&self, m: &crate::machines::MachineId) -> Result<Arc<dyn Side>, SideError> {
+    async fn side(
+        &self,
+        m: &hub_machines::machines::MachineId,
+    ) -> Result<Arc<dyn Side>, SideError> {
         FakeSides(self.fake.clone()).side(m).await
     }
 
     async fn wait(
         &self,
-        t: &crate::transfers::TransferId,
-        m: &crate::machines::MachineId,
+        t: &crate::TransferId,
+        m: &hub_machines::machines::MachineId,
         cancel: &CancellationToken,
         broke: Option<super::side::BrokeOff>,
-    ) -> Result<Arc<dyn Side>, crate::transfers::wait::Cancelled> {
+    ) -> Result<Arc<dyn Side>, crate::wait::Cancelled> {
         match broke {
             None => self.waiter.until_usable(t, m, cancel).await?,
             Some(b) => {
@@ -1718,13 +1723,13 @@ async fn a_machine_that_goes_away_is_waited_for_and_the_file_goes_on() {
     let changed = changes.clone();
     let sides = WaiterSides {
         fake: s.fake.clone(),
-        waiter: crate::transfers::wait::Waiter::new(
+        waiter: crate::wait::Waiter::new(
             s.db.clone(),
             links.clone(),
-            Arc::new(move |_: &crate::transfers::TransferId| {
+            Arc::new(move |_: &crate::TransferId| {
                 changed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }),
-            Arc::new(|_: &crate::transfers::TransferId| {}),
+            Arc::new(|_: &crate::TransferId| {}),
         ),
     };
     let r = Runner::new(
@@ -2206,11 +2211,11 @@ async fn a_link_that_stays_up_while_requests_fail_is_asked_every_5_seconds() {
     let links = Links::new(true);
     let sides = WaiterSides {
         fake: s.fake.clone(),
-        waiter: crate::transfers::wait::Waiter::new(
+        waiter: crate::wait::Waiter::new(
             s.db.clone(),
             links,
-            Arc::new(|_: &crate::transfers::TransferId| {}),
-            Arc::new(|_: &crate::transfers::TransferId| {}),
+            Arc::new(|_: &crate::TransferId| {}),
+            Arc::new(|_: &crate::TransferId| {}),
         ),
     };
     let r = Runner::new(

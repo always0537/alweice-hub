@@ -10,6 +10,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use hub_base::Db;
+use hub_base::clock::Clock;
+use hub_base::error::ApiError;
+use hub_base::log::Log;
+use hub_files::manage::conflicts::Answer;
+use hub_files::transfer::target::{FileId, Part};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, broadcast};
 use tokio_util::sync::CancellationToken;
@@ -19,12 +25,7 @@ use super::plan::{Op, Planned, Plans, Ready, and_above, totals};
 use super::run::side::Sides;
 use super::run::speed::eta;
 use super::run::{EndState, RunEvent, RunHandle, Runner};
-use crate::clock::Clock;
-use crate::error::ApiError;
-use crate::files::manage::conflicts::Answer;
-use crate::files::transfer::target::{FileId, Part};
-use crate::log::Log;
-use crate::server::Db;
+use crate::errors;
 
 /// What a transfer that ended is in.
 const ENDED: &str = "('done', 'partial', 'failed', 'cancelled')";
@@ -42,7 +43,7 @@ pub(crate) type Publish = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
 /// An end or a stuck wait, for the pushes (PRD39-S5, S6). `to` is `local` or a machine's id.
 #[derive(Debug, Clone)]
-pub(crate) enum TransferNotice {
+pub enum TransferNotice {
     Ended {
         id: String,
         name: String,
@@ -59,7 +60,7 @@ pub(crate) enum TransferNotice {
 }
 
 #[derive(Clone)]
-pub(crate) struct Transfers(Arc<Inner>);
+pub struct Transfers(Arc<Inner>);
 
 struct Inner {
     db: Db,
@@ -309,7 +310,7 @@ impl Transfers {
 
     /// The waits from now on go through `waiter` (a test's, with fake machines).
     #[cfg(feature = "test-hooks")]
-    pub(crate) fn replace_waiter_for_test(&self, waiter: super::wait::Waiter) {
+    pub fn replace_waiter_for_test(&self, waiter: super::wait::Waiter) {
         self.0.sides.replace_waiter_for_test(waiter);
     }
 
@@ -319,7 +320,7 @@ impl Transfers {
     }
 
     /// Every end and every stuck wait from now on (a slow receiver may miss some).
-    pub(crate) fn notices(&self) -> broadcast::Receiver<TransferNotice> {
+    pub fn notices(&self) -> broadcast::Receiver<TransferNotice> {
         self.0.notices.subscribe()
     }
 
@@ -654,7 +655,7 @@ impl Transfers {
             .row(t)
             .await
             .map_err(|e| self.internal("read a transfer", e))?
-            .ok_or_else(ApiError::transfer_not_found)?;
+            .ok_or_else(errors::transfer_not_found)?;
         if row.ended() {
             drop(queue);
             return Ok(json!({ "transfer": row.json(None) }));
@@ -694,7 +695,7 @@ impl Transfers {
     /// again, before those that were queued, each in the order they had, and the queue goes on.
     /// The engine gives a machine being connected time for that; one that cannot be connected
     /// it waits for, and the next transfer runs meanwhile.
-    pub(crate) async fn start_up(&self) {
+    pub async fn start_up(&self) {
         let requeued = self
             .0
             .db
@@ -716,7 +717,7 @@ impl Transfers {
     }
 
     /// The core stops: every engine stops where it is, writing nothing, and none starts again.
-    pub(crate) fn stop_all(&self) {
+    pub fn stop_all(&self) {
         self.0.runner.stop_all();
     }
 
@@ -781,7 +782,7 @@ impl Transfers {
     }
 
     /// [`Transfers::cleanup`] now and every 6 hours, until the core stops.
-    pub(crate) fn start_cleanup(&self) {
+    pub fn start_cleanup(&self) {
         let me = self.clone();
         tokio::spawn(async move {
             me.cleanup().await;
@@ -860,7 +861,7 @@ impl Transfers {
     }
 
     /// Transfer `t` has waited an hour; tells why it waits.
-    pub(crate) async fn notify_stuck(&self, t: &TransferId) {
+    pub async fn notify_stuck(&self, t: &TransferId) {
         match self.row(t).await {
             Ok(Some(row)) => {
                 let wait = row
@@ -914,7 +915,7 @@ impl Transfers {
             })
             .await
             .map_err(|e| self.internal("read a transfer's items", e))?
-            .ok_or_else(ApiError::transfer_not_found)?;
+            .ok_or_else(errors::transfer_not_found)?;
         let items: Vec<Value> = found
             .into_iter()
             .filter_map(|(top, rel, dest_rel, error, saved_as)| {

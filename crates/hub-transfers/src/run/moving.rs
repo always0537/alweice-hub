@@ -4,9 +4,10 @@
 
 use std::path::PathBuf;
 
+use hub_files::transfer::TransferKind;
+
 use super::db::{self, ItemState};
 use super::{Run, Stop};
-use crate::files::transfer::TransferKind;
 
 const ITEM_GONE: &str = "ITEM_GONE";
 

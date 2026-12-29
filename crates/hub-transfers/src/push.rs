@@ -2,15 +2,15 @@
 
 use std::sync::Arc;
 
+use hub_machines::machines::datalink::LOCAL;
+use hub_machines::machines::{MachineView, Machines};
+use hub_machines::push::notifier::send;
+use hub_machines::push::{Push, payload};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
 
 use super::queue::TransferNotice;
 use super::run::EndState;
-use crate::machines::datalink::LOCAL;
-use crate::machines::{MachineView, Machines};
-use crate::push::notifier::send;
-use crate::push::{Push, payload};
 
 #[cfg(test)]
 mod tests;
@@ -69,7 +69,7 @@ pub(crate) fn transfer_push(
 /// Starts the task that pushes the transfers' ends and stuck waits from `notices`, which the
 /// caller took before any transfer could end. It ends when the core stops (`closing`) or the
 /// queue is gone.
-pub(crate) fn spawn_transfers(
+pub fn spawn_transfers(
     push: Arc<Push>,
     notices: broadcast::Receiver<TransferNotice>,
     machines: Machines,
