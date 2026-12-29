@@ -279,6 +279,10 @@ pub(super) fn start_due(inner: &Arc<Inner>) -> Result<(), String> {
     let now = inner.settings.clock.now();
     let starts = {
         let mut held = inner.lock();
+        // Nobody would end the round.
+        if held.stopping {
+            return Ok(());
+        }
         let checks = &mut held.checks;
         let is_one_due = rows.iter().any(|row| {
             let failed_at = checks.failed.get(&row.id).map(|failed| failed.at);

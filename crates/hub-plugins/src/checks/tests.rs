@@ -284,6 +284,18 @@ async fn nothing_is_told_while_it_is_off() {
     alone.plugins.shutdown().await;
 }
 
+#[tokio::test]
+async fn no_round_starts_while_the_core_stops() {
+    let alone = Alone::start(true).await;
+    alone.add("near", None).await;
+    alone.clock.advance(EVERY);
+    alone.plugins.shutdown().await;
+    look_for_due(alone.inner()).await;
+    let held = alone.inner().lock();
+    assert!(!held.checks.running);
+    assert!(held.checks.round.is_empty());
+}
+
 #[test]
 fn what_was_found_later_counts() {
     let failed = |marketplace: &str, plugin: Option<&str>, why: &str| NotChecked {
