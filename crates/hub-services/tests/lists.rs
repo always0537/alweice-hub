@@ -21,7 +21,6 @@ const TOOLS: [&str; 4] = [
 fn listed() -> (TestCore, String, FakeService) {
     let (core, cookie, fake) = start_with_jira();
     fake.sign_in(&core, &cookie);
-    wait_until_listed(&core);
     (core, cookie, fake)
 }
 
@@ -58,7 +57,7 @@ fn after_signing_in() {
     let (core, cookie, fake) = start_with_jira();
     let mut socket = events(&core, &cookie);
     let held = fake.hold(Step::List);
-    fake.sign_in(&core, &cookie);
+    sign_in_only(&core, &cookie, &fake);
     assert_eq!(next_change(&mut socket), 1);
     held.reached();
     let now = status(&core);
@@ -172,7 +171,7 @@ fn without_an_account_line() {
         if let Some(account) = account {
             fake.answer_next(Step::Account, account);
         }
-        fake.sign_in(&core, &cookie);
+        sign_in_only(&core, &cookie, &fake);
         wait_until("the list", || status(&core).listed_at.is_some());
         let now = status(&core);
         assert_eq!(now.state, ServiceState::Connected);
@@ -187,7 +186,7 @@ fn without_an_account_line() {
         account: None,
         ..fake.service()
     }]));
-    fake.sign_in(&core, &cookie);
+    sign_in_only(&core, &cookie, &fake);
     wait_until("the list", || status(&core).listed_at.is_some());
     assert!(fake.seen(Step::Account).is_empty());
 }
@@ -284,7 +283,7 @@ fn another_account_starts_clean() {
             fake.answer_next(Step::List, Reply::Status(503));
         }
         let held = fake.hold(Step::List);
-        fake.sign_in(&core, &cookie);
+        sign_in_only(&core, &cookie, &fake);
         held.reached();
         let now = status(&core);
         assert_eq!((now.account, now.sites.len()), (None, 0));
@@ -324,7 +323,7 @@ fn a_list_of_an_earlier_sign_in_is_dropped() {
         if after_the_read {
             old.release();
         }
-        fake.sign_in(&core, &cookie);
+        sign_in_only(&core, &cookie, &fake);
         old.release();
         // The next read starts only after the old one was dealt with.
         new.reached();
@@ -340,7 +339,6 @@ fn what_the_catalog_has() {
     let (mut core, cookie, fake) = start_with_jira();
     assert_eq!(tools(&core), None);
     fake.sign_in(&core, &cookie);
-    wait_until_listed(&core);
     let catalog = core.state().services.catalog();
     assert_eq!(*catalog[0].tools, TOOLS.map(tool));
 

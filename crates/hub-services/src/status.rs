@@ -1,6 +1,9 @@
 use serde::Serialize;
 
-use crate::services::{Services, Slot};
+use crate::names::{Unusable, named};
+use crate::services::{Services, Slot, lock};
+use crate::settings::Setting;
+use crate::store::SignIn;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,16 +34,60 @@ pub struct ServiceStatus {
     pub list_problem: Option<String>,
 }
 
+/// A service with its tools, as the browsers get it.
+#[derive(Debug, Serialize)]
+pub(crate) struct ServiceView {
+    #[serde(flatten)]
+    status: ServiceStatus,
+    tools: Vec<ToolView>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ToolView {
+    /// The tool's name at the service.
+    name: String,
+    title: Option<String>,
+    description: String,
+    read_only: bool,
+    setting: Setting,
+    unusable: Option<Unusable>,
+}
+
 impl Services {
+    pub(crate) fn views(&self) -> Vec<ServiceView> {
+        self.0.slots.iter().map(|slot| slot.view()).collect()
+    }
+
     /// Every service as it is now; asks none of them.
     pub fn status(&self) -> Vec<ServiceStatus> {
-        self.0.slots.iter().map(|slot| slot.status()).collect()
+        self.0
+            .slots
+            .iter()
+            .map(|slot| slot.status(slot.sign_in()))
+            .collect()
     }
 }
 
 impl Slot {
-    fn status(&self) -> ServiceStatus {
-        let sign_in = self.sign_in();
+    pub(crate) fn view(&self) -> ServiceView {
+        let known = lock(&self.known);
+        let tools = named(&self.service.id, known.list()).into_iter();
+        let tools = tools.map(|tool| ToolView {
+            name: tool.own_name.to_string(),
+            title: tool.title().map(str::to_string),
+            description: tool.description().to_string(),
+            read_only: tool.is_read_only(),
+            setting: known.setting(tool.own_name),
+            unusable: tool.unusable,
+        });
+        ServiceView {
+            tools: tools.collect(),
+            status: self.status(known.sign_in.clone()),
+        }
+    }
+
+    fn status(&self, sign_in: Option<SignIn>) -> ServiceStatus {
         let state = match &sign_in {
             None => ServiceState::Off,
             Some(sign_in) if sign_in.access_token.is_some() => ServiceState::Connected,

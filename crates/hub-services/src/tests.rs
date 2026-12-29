@@ -7,7 +7,9 @@ fn no_path_goes_to_another_machine() {
     let rules = PathRules::new(rules());
     for path in [
         "/api/services",
+        "/api/services/refresh",
         "/api/services/callback",
+        "/api/services/jira/tools",
         "/api/services/jira/connect",
         "/api/services/jira/sign-in",
     ] {

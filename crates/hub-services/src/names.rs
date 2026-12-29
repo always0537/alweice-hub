@@ -89,6 +89,10 @@ impl Tool<'_> {
         self.described["description"].as_str().unwrap_or_default()
     }
 
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.described["annotations"]["readOnlyHint"] == true
+    }
+
     pub(crate) fn def(&self, service: &Service) -> ToolDef {
         let object = |key: &str| self.described.get(key).filter(|v| v.is_object()).cloned();
         ToolDef {

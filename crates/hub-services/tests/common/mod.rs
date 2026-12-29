@@ -77,6 +77,12 @@ pub fn come_back(c: &Client, cookie: &str, fake: &FakeService, url: &str) -> Res
     finish(c, cookie, url, json!({ "code": fake.authorize(url) }))
 }
 
+/// Signs in to `jira` again or for the first time, without waiting for its list of tools.
+pub fn sign_in_only(c: &Client, cookie: &str, fake: &FakeService) {
+    let r = come_back(c, cookie, fake, &page(c, cookie));
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
 /// `POST /api/services/callback` with these fields and the state of `url`.
 pub fn finish(c: &Client, cookie: &str, url: &str, mut fields: Value) -> Resp {
     fields["state"] = json!(state_of(url));

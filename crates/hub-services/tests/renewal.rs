@@ -23,7 +23,6 @@ fn signed_in(hooks: Hooks) -> (TestCore, String, FakeService) {
         ..hooks
     });
     fake.sign_in(&core, &cookie);
-    wait_until_listed(&core);
     (core, cookie, fake)
 }
 
@@ -218,7 +217,6 @@ fn renewed_every_day() {
         ..with(&[fake.service(), off])
     });
     fake.sign_in(&core, &cookie);
-    wait_until_listed(&core);
     core.clock.advance(DAY - 1);
     for day in 1..=2 {
         assert_eq!(renewals(&fake), day - 1);
