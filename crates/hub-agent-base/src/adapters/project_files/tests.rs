@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use tempfile::TempDir;
 
@@ -256,6 +257,188 @@ fn toml_that_makes_no_sense() {
     }
     let odd = "[[plugins.\"jira~\"]]\nx = 1\n";
     assert_eq!(toml(odd, &[]), Err(ProjectProblem::Unreadable));
+}
+
+type Strings = fn(Option<&str>, &[(&str, &str)], &[&str]) -> Result<Edited, ProjectProblem>;
+
+fn in_json(
+    text: Option<&str>,
+    set: &[(&str, &str)],
+    unset: &[&str],
+) -> Result<Edited, ProjectProblem> {
+    let (set, unset) = own(set, unset);
+    set_strings(text, "settings.json", "env", &set, &unset)
+}
+
+fn own(set: &[(&str, &str)], unset: &[&str]) -> (BTreeMap<String, String>, BTreeSet<String>) {
+    let set = set
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()));
+    (
+        set.collect(),
+        unset.iter().map(|key| key.to_string()).collect(),
+    )
+}
+
+/// `text` becomes `with`, which the same change leaves alone.
+fn becomes(edit: Strings, text: &str, set: &[(&str, &str)], unset: &[&str], with: &str) {
+    let edited = edit(Some(text), set, unset);
+    assert_eq!(edited, Ok(Edited::To(with.into())), "{text}");
+    let again = edit(Some(with), set, unset);
+    assert_eq!(again, Ok(Edited::Same), "{text}");
+}
+
+fn fails(edit: Strings, text: &str, why: &str) {
+    for (set, unset) in [(&[("A", "1")][..], &[][..]), (&[], &["A"])] {
+        let edited = edit(Some(text), set, unset);
+        assert_eq!(edited, Err(ProjectProblem::Failed(why.into())), "{text}");
+    }
+}
+
+/// Names and values that have to be written with care.
+const HARD: [(&str, &str); 12] = [
+    ("QUOTES", "a \"b\" 'c' \"\"\""),
+    ("BACKSLASH", "C:\\new\\table\\"),
+    ("LINES", "one\ntwo\r\n\tthree\n"),
+    ("CONTROL", "\u{1}\u{8}\u{c}\u{1b}\u{1f}\u{7f}"),
+    ("HASH", "a#b, c = { d } [e]"),
+    ("CHINESE", "\u{8b8a}\u{6578} \u{1f600}"),
+    ("EMPTY", ""),
+    ("with space", "1"),
+    ("with.dot", "2"),
+    ("with/slash \"\\\u{7f}", "3"),
+    ("\u{540d}\u{7a31}", "4"),
+    ("quotes", "another than QUOTES"),
+];
+
+#[test]
+fn json_strings_come() {
+    let new = "{\n  \"env\": {\n    \"A\": \"1\",\n    \"B\": \"2\"\n  }\n}\n";
+    let both = [("A", "1"), ("B", "2")];
+    assert_eq!(in_json(None, &both, &["C"]), to(new));
+    assert_eq!(in_json(Some(new), &both, &["C"]), Ok(Edited::Same));
+    for (text, with) in [
+        ("{}", "{\n  \"env\": {\n    \"A\": \"1\"\n  }\n}"),
+        (
+            "{\n  \"z\": 1\n}\n",
+            "{\n  \"z\": 1,\n  \"env\": {\n    \"A\": \"1\"\n  }\n}\n",
+        ),
+        (
+            "{\n  \"env\": {},\n  \"z\": 1\n}\n",
+            "{\n  \"env\": {\n    \"A\": \"1\"\n  },\n  \"z\": 1\n}\n",
+        ),
+        // Neither the order of the keys, the odd spaces nor the numbers change.
+        (
+            "{\n  \"z\" : 1.50,\n  \"env\": {\n    \"Z\" :  \"\\u0041\",\n    \"B\": \"x\"\n  },\n  \"a\": [1,2]\n}\n",
+            "{\n  \"z\" : 1.50,\n  \"env\": {\n    \"Z\" :  \"\\u0041\",\n    \"B\": \"x\",\n    \"A\": \"1\"\n  },\n  \"a\": [1,2]\n}\n",
+        ),
+        // Line ends of Windows, tabs, no line end at the end.
+        (
+            "{\r\n\t\"env\": {\r\n\t\t\"B\": \"x\"\r\n\t}\r\n}",
+            "{\r\n\t\"env\": {\r\n\t\t\"B\": \"x\",\r\n\t\t\"A\": \"1\"\r\n\t}\r\n}",
+        ),
+        (
+            "{\"z\":1,\"env\":{\"B\":\"x\"}}",
+            "{\"z\":1,\"env\":{\"B\":\"x\",\"A\": \"1\"}}",
+        ),
+        // Only the value of one that is there.
+        (
+            "{ \"env\": { \"A\" :\"0\" , \"B\": \"x\" } }",
+            "{ \"env\": { \"A\" :\"1\" , \"B\": \"x\" } }",
+        ),
+    ] {
+        becomes(in_json, text, &[("A", "1")], &[], with);
+    }
+    for odd in [
+        "1",
+        "1.50",
+        "true",
+        "null",
+        "[\"1\"]",
+        "{\"x\": {\"y\": 1}}",
+    ] {
+        let text = format!("{{\"env\": {{\"A\": {odd}, \"B\": 2}}}}");
+        let with = "{\"env\": {\"A\": \"1\", \"B\": 2}}";
+        becomes(in_json, &text, &[("A", "1")], &[], with);
+    }
+}
+
+#[test]
+fn json_strings_go() {
+    let text = "{\n  \"env\": {\n    \"A\": \"1\",\n    \"B\": \"2\",\n    \"C\": \"3\"\n  },\n  \"z\": 1\n}\n";
+    let with = "{\n  \"env\": {\n    \"A\": \"1\",\n    \"C\": \"3\"\n  },\n  \"z\": 1\n}\n";
+    becomes(in_json, text, &[], &["B", "none"], with);
+    let with = "{\n  \"env\": {\n    \"A\": \"9\",\n    \"D\": \"4\"\n  },\n  \"z\": 1\n}\n";
+    becomes(in_json, text, &[("A", "9"), ("D", "4")], &["B", "C"], with);
+    becomes(in_json, text, &[], &["A", "B", "C"], "{\n  \"z\": 1\n}\n");
+    // The object stays where it is when all that was in it is replaced.
+    let with = "{\n  \"env\": {\n    \"D\": \"4\"\n  },\n  \"z\": 1\n}\n";
+    becomes(in_json, text, &[("D", "4")], &["A", "B", "C"], with);
+    // The file stays, even with nothing in it.
+    becomes(in_json, "{\"env\": {\"A\": \"1\"}}\n", &[], &["A"], "{}\n");
+}
+
+#[test]
+fn json_strings_that_are_right() {
+    let same = Ok(Edited::Same);
+    for text in [
+        "{\"env\": {\"A\": \"1\"}}",
+        "{\"env\": {\"\\u0041\": \"\\u0031\"}}",
+    ] {
+        assert_eq!(in_json(Some(text), &[("A", "1")], &["B"]), same, "{text}");
+        assert_eq!(in_json(Some(text), &[], &[]), same, "{text}");
+    }
+    assert_eq!(in_json(None, &[], &[]), same);
+    assert_eq!(in_json(None, &[], &["A"]), same);
+    for text in [
+        "{}",
+        "{\"env\": {}}",
+        "{\"env\": {\"a\": \"1\"}}",
+        "{\"A\": \"1\"}",
+    ] {
+        assert_eq!(in_json(Some(text), &[], &["A"]), same, "{text}");
+    }
+}
+
+#[test]
+fn json_strings_are_escaped() {
+    for text in [None, Some("{\"z\":1}"), Some("{\"env\": {\"EMPTY\": 1}}")] {
+        let Ok(Edited::To(now)) = in_json(text, &HARD, &[]) else {
+            panic!("{text:?}");
+        };
+        let file: serde_json::Value = serde_json::from_str(&now).unwrap();
+        let there: BTreeMap<String, String> = serde_json::from_value(file["env"].clone()).unwrap();
+        assert_eq!(there, own(&HARD, &[]).0);
+        assert_eq!(in_json(Some(&now), &HARD, &[]), Ok(Edited::Same));
+        let names = HARD.map(|(name, _)| name);
+        let gone = in_json(Some(&now), &[], &names);
+        assert!(matches!(gone, Ok(Edited::To(_))), "{gone:?}");
+    }
+}
+
+#[test]
+fn json_strings_have_no_place() {
+    for text in [
+        "",
+        "{\"env\": {\"T\": \"fake-secret\"}",
+        "[{\"T\": \"fake-secret\"}]",
+        "\"fake-secret\"",
+        "{ // fake-secret\n}",
+        "{\"env\": {\"T\": \"fake-secret\",}}",
+    ] {
+        fails(in_json, text, "settings.json could not be read as JSON");
+    }
+    for there in ["[\"fake-secret\"]", "\"fake-secret\"", "null"] {
+        let text = format!("{{\"env\": {there}}}");
+        fails(in_json, &text, "env in settings.json is not an object");
+    }
+    for text in [
+        "{\"env\": {\"T\": \"fake-secret\", \"T\": \"2\"}}",
+        "{\"env\": {}, \"\\u0065nv\": {\"T\": \"fake-secret\"}}",
+        "{\"z\": [{\"x\": \"fake-secret\", \"x\": 1}]}",
+    ] {
+        fails(in_json, text, "settings.json has the same key twice");
+    }
 }
 
 /// A project of its own, with the folder `f` in it.

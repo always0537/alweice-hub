@@ -17,7 +17,7 @@ mod tables;
 #[cfg(test)]
 mod tests;
 
-pub use json::{change_names, member_flag, names, set_members};
+pub use json::{change_names, member_flag, names, set_members, set_strings};
 pub use single::SingleFile;
 pub use tables::set_tables;
 
@@ -364,6 +364,12 @@ fn put_back(old: &Path, path: &Path) -> bool {
 
 fn failed(what: &str, rel: &str, e: &io::Error) -> ProjectProblem {
     ProjectProblem::failed(&format!("cannot {what} {rel}: {e}"))
+}
+
+/// The problem of a `file` whose changed text does not say what it should, or no longer says
+/// everything else as before.
+fn changed_unsafely(file: &str) -> ProjectProblem {
+    ProjectProblem::failed(&format!("{file} could not be changed safely"))
 }
 
 /// What ends the lines of `text`.
