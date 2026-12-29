@@ -19,7 +19,6 @@ fn limits() -> [PathRule; 2] {
         ..PathRule::new(path)
     };
     [
-        limit(PrefixSuffix("/api/sessions", "/mail")),
         // The answer may be the whole list of sessions.
         limit(Prefix(REQUESTS_PATH)),
     ]
