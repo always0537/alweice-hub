@@ -49,7 +49,7 @@ pub(crate) fn offered() -> Vec<Service> {
 }
 
 /// The scopes for deleting and administering are left out: companies have those tools off.
-fn jira() -> Service {
+pub(crate) fn jira() -> Service {
     Service {
         id: "jira".to_string(),
         name: "Jira".to_string(),

@@ -3,9 +3,16 @@
 //! the agents never see a sign-in. [`assemble`] makes the part.
 
 mod api;
+mod errors;
 mod hooks;
+mod http;
+mod mcp;
+mod oauth;
+mod secret;
 mod service;
 mod services;
+mod sign_in;
+mod store;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
@@ -45,12 +52,12 @@ pub struct ServicesState {
 
 /// Makes the part and starts its background work.
 pub async fn assemble(
-    _env: &PartEnv,
+    env: &PartEnv,
     _deps: Deps,
     hooks: Hooks,
 ) -> Result<Part<ServicesState>, String> {
     let state = ServicesState {
-        services: Services::new(hooks.services()),
+        services: Services::new(env, &hooks),
     };
     Ok(Part {
         router: api::routes().with_state(state.clone()),

@@ -1,0 +1,104 @@
+//! What goes wrong with a service, and how the user is told.
+
+use std::fmt;
+
+use axum::http::StatusCode;
+use hub_base::error::ApiError;
+
+/// The most characters shown of what a service says itself.
+const SAID_CHARS: usize = 300;
+
+/// Why a service could not be reached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reason {
+    HostNotFound,
+    Failed,
+    Tls,
+    Proxy,
+    Timeout,
+    /// It answered with this `5xx`.
+    Status(u16),
+    Redirect,
+    /// Its answer makes no sense.
+    Garbled,
+}
+
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Reason::HostNotFound => "Its address could not be found.",
+            Reason::Failed => "The connection failed.",
+            Reason::Tls => "A secure connection could not be made.",
+            Reason::Proxy => "The proxy did not work. Check HTTPS_PROXY.",
+            Reason::Timeout => "It did not answer in time.",
+            Reason::Status(status) => return write!(f, "It answered with error {status}."),
+            Reason::Redirect => "It sent the Hub to another address.",
+            Reason::Garbled => "Its answer could not be read.",
+        })
+    }
+}
+
+/// The first of `texts` that says something, fit to show; `None` when none does. It comes from
+/// outside: it may be shown to the user and the agents, but not logged.
+pub(crate) fn said<'a>(texts: impl IntoIterator<Item = Option<&'a str>>) -> Option<String> {
+    texts.into_iter().flatten().find_map(|text| {
+        let plain: String = text
+            .chars()
+            .map(|c| if c.is_whitespace() { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .collect();
+        let short: String = plain.trim().chars().take(SAID_CHARS).collect();
+        (!short.is_empty()).then_some(short)
+    })
+}
+
+/// `text` as a sentence.
+pub(crate) fn sentence(text: &str) -> String {
+    let end = if text.ends_with('.') { "" } else { "." };
+    format!("{text}{end}")
+}
+
+/// Why signing in did not work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SignInError {
+    NoOrigin,
+    /// The service lacks something the Hub needs.
+    Unsupported,
+    Unreachable(Reason),
+    /// The service said no, and this.
+    Refused(String),
+    /// Why the database did not do what it was asked; only for the log.
+    Database(String),
+}
+
+impl SignInError {
+    /// The answer to the browser; `name` is the service's.
+    pub(crate) fn answer(&self, name: &str) -> ApiError {
+        let failed =
+            |message| ApiError::new(StatusCode::FAILED_DEPENDENCY, "SERVICE_FAILED", message);
+        match self {
+            SignInError::NoOrigin => {
+                ApiError::bad_request("Open the Hub in a browser to connect a service.")
+            }
+            SignInError::Unsupported => ApiError::new(
+                StatusCode::CONFLICT,
+                "SERVICE_UNSUPPORTED",
+                format!("This Hub can't sign in to {name}. Check for a newer Alweice Hub."),
+            ),
+            SignInError::Unreachable(reason @ Reason::Proxy) => {
+                failed(format!("Could not reach {name}: {reason}"))
+            }
+            SignInError::Unreachable(reason) => failed(format!(
+                "Could not reach {name}: {reason} Try again in a few minutes."
+            )),
+            SignInError::Database(_) => ApiError::internal(),
+            SignInError::Refused(why) => failed(format!(
+                "{name} did not accept the sign-in: {} Try signing in again.",
+                sentence(why)
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

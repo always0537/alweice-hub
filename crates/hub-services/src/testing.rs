@@ -1,8 +1,12 @@
 //! What the tests of this crate and of those that use it share.
 
+mod fake_service;
+
 use hub_base::store::Migration;
 
 use crate::Deps;
+
+pub use fake_service::{FakeService, Held, Part, Reply, Seen, Step};
 
 /// The upgrades a database needs for this part.
 pub fn migrations() -> Vec<Migration> {
