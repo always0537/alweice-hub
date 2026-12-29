@@ -22,8 +22,8 @@ use std::time::Duration;
 use hub_agent_base::session::command::{spec_of, text_of};
 use hub_agent_base::session::{
     Answer, BackgroundItem, Choice, DriverError, ExistingSession, Folder, HubCommand, Item,
-    LiveSession, Mail, PICTURE_TITLE, Prompt, Reply, Request, RequestOutcome, SessionEvent,
-    TurnEnd,
+    LiveSession, Mail, PICTURE_TITLE, Prompt, REPLIED, Reply, Request, RequestOutcome,
+    SessionEvent, TurnEnd,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -36,6 +36,10 @@ use super::{
     db,
 };
 use crate::agent_mcp::LaunchTicket;
+
+pub(super) mod questions;
+
+use questions::{Answered, Question, ToolCommand};
 
 /// What a running session is asked to do.
 pub(super) enum Command {
@@ -124,6 +128,8 @@ pub(super) enum Command {
         caller: Caller,
         reply: oneshot::Sender<Result<(SessionView, Option<Launch>), SessionError>>,
     },
+    /// About a question of the Hub's own.
+    Tool(ToolCommand),
     /// The content as it is now.
     Items {
         reply: oneshot::Sender<Snapshot>,
@@ -228,12 +234,19 @@ struct Sending {
     give_up_at: Instant,
 }
 
-/// A request of the agent not closed yet.
+/// A request not closed yet.
 struct Open {
     /// As the agent sent it (its own id).
     request: Request,
-    /// Answered through the Hub; closed once the agent says so.
-    answered: bool,
+    asker: Asker,
+}
+
+enum Asker {
+    Agent {
+        /// Answered through the Hub; closed once the agent says so.
+        answered: bool,
+    },
+    Hub(Question),
 }
 
 pub(super) struct Actor {
@@ -253,9 +266,11 @@ pub(super) struct Actor {
     /// The content before a resumed session went on; `None` for a session opened new.
     history: Option<Vec<Item>>,
     folder: Folder,
-    /// The agent's requests not closed yet, oldest first.
+    /// The requests not closed yet, oldest first.
     open: Vec<Open>,
-    /// The agent's ids of the requests closed in this generation.
+    /// The number of the Hub's last question.
+    questions: u64,
+    /// The ids of the requests closed in this generation, without its prefix.
     closed: HashSet<String>,
     /// The prompts handed to the agent that it has not read yet, oldest first.
     unread: Vec<Queued>,
@@ -332,6 +347,7 @@ impl Actor {
             history: None,
             folder: Folder::new(),
             open: Vec::new(),
+            questions: 0,
             closed: HashSet::new(),
             unread: Vec::new(),
             deferred: Vec::new(),
@@ -522,7 +538,7 @@ impl Actor {
                     .retain(|open| open.request.request_id != request.request_id);
                 self.open.push(Open {
                     request: request.clone(),
-                    answered: false,
+                    asker: Asker::Agent { answered: false },
                 });
                 self.forward(&event);
                 self.update_state();
@@ -539,10 +555,13 @@ impl Actor {
                 self.set_turn_running(true);
             }
             SessionEvent::TurnEnded(end) => {
-                // A turn that ends leaves no request open (K128(2)): cancel what the agent did
-                // not close, here only; nothing is sent to the agent.
-                let left = std::mem::take(&mut self.open);
-                for open in left {
+                // Cancelled here only; nothing is sent to the agent.
+                let in_background = !self.background.is_empty();
+                let (stay, over) = std::mem::take(&mut self.open)
+                    .into_iter()
+                    .partition(|open| open.outlives(end, in_background));
+                self.open = stay;
+                for open in over {
                     self.cancel(&open.request.request_id);
                 }
                 // `session.turn_ended` goes out before the `session.state` that says no turn runs.
@@ -808,6 +827,7 @@ impl Actor {
             Command::TakeOver { caller, reply } => {
                 let _ = reply.send(self.take_over(&caller).await);
             }
+            Command::Tool(command) => self.on_tool(command),
             Command::Items { reply } => {
                 let _ = reply.send(self.snapshot());
             }
@@ -1159,7 +1179,7 @@ impl Actor {
                 SessionError::RequestNotFound
             });
         };
-        if self.open[index].answered {
+        if let Asker::Agent { answered: true } = self.open[index].asker {
             return Err(SessionError::AlreadyAnswered);
         }
         Ok(index)
@@ -1173,9 +1193,16 @@ impl Actor {
         open.request
             .check(&answer)
             .map_err(|_| SessionError::BadAnswer)?;
+        if let (Asker::Hub(_), Answer::Option { option_id }) = (&open.asker, &answer) {
+            let mut options = open.request.options.iter();
+            let picked = options.find(|option| option.id == *option_id);
+            let label = picked.map(|option| option.label.clone());
+            self.answer_question(index, Answered::of(option_id), &label.unwrap_or_default());
+            return Ok(());
+        }
         match self.live.answer(&open.request.request_id, answer).await {
             Ok(()) => {
-                open.answered = true;
+                open.asker = Asker::Agent { answered: true };
                 Ok(())
             }
             Err(e) => Err(self.command_error(e)),
@@ -1190,9 +1217,13 @@ impl Actor {
         self.prompt(text.clone(), Vec::new(), None, prompt).await?;
         // No event is taken in between, so the request is still at `index`.
         let open = &mut self.open[index];
+        if let Asker::Hub(_) = open.asker {
+            self.answer_question(index, Answered::Denied, REPLIED);
+            return Ok(());
+        }
         match self.live.refuse(&open.request.request_id, &text).await {
             Ok(()) => {
-                open.answered = true;
+                open.asker = Asker::Agent { answered: true };
                 Ok(())
             }
             Err(e) => Err(self.command_error(e)),
@@ -1254,14 +1285,19 @@ impl Actor {
         }
     }
 
-    /// Cancels an open request of the agent (by its id): closed here, as if the agent said so.
-    fn cancel(&mut self, agent_id: &str) {
+    /// Cancels a request (by its id without the prefix), as if the agent said so.
+    fn cancel(&mut self, request_id: &str) {
+        self.close(request_id, RequestOutcome::Cancelled, None);
+    }
+
+    /// Says that a request taken out of `open` is closed.
+    fn close(&mut self, request_id: &str, outcome: RequestOutcome, label: Option<String>) {
         let event = SessionEvent::RequestClosed {
-            request_id: agent_id.to_string(),
-            outcome: RequestOutcome::Cancelled,
-            label: None,
+            request_id: request_id.to_string(),
+            outcome,
+            label,
         };
-        self.closed.insert(agent_id.to_string());
+        self.closed.insert(request_id.to_string());
         self.folder.push_event(&event);
         self.forward(&event);
     }

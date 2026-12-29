@@ -42,6 +42,7 @@ mod recent;
 mod rename;
 mod view;
 
+pub use actor::questions::{Answered, CallId, ToolQuestion};
 use bus::Bus;
 pub use bus::{BusEvent, DEFAULT_CAPACITY as BUS_CAPACITY, Subscription};
 pub use mail::{Delivered, Reachable};
