@@ -22,7 +22,8 @@
 // are the field's own. While the picked one is being opened the list stays and the field cannot be
 // typed in: it is emptied once that is done, and words typed meanwhile would be lost.
 // Pictures (PRD-51) are pasted into the field or, on a phone or tablet, chosen with the button; a
-// computer has no button (PRD-70). The view keeps them and takes those dropped. Pasting something
+// computer has no button (PRD-70). The view keeps them and takes those dropped, and the files
+// dragged from a file list. Pasting something
 // with text in it (a part of a Word document comes with a picture of it) pastes the text, as always.
 import { computed, nextTick, ref, useId, useTemplateRef, watch } from 'vue'
 import type { Choice, CommandSpec, ContextUsage } from '../../api'
@@ -65,6 +66,10 @@ const props = defineProps<{
   pictures?: readonly PendingPicture[]
   // More were added than a message can have.
   tooManyPictures?: boolean
+  // The full paths of the files added and not sent yet.
+  files?: readonly string[]
+  // Why some of what was dropped last was not added.
+  notAdded?: readonly string[]
 }>()
 const text = defineModel<string>({ required: true })
 const emit = defineEmits<{
@@ -80,6 +85,7 @@ const emit = defineEmits<{
   addPictures: [files: File[]]
   removePicture: [picture: PendingPicture]
   retryPicture: [picture: PendingPicture]
+  removeFile: [path: string]
 }>()
 
 // A chip only shows once the agent has said what is in use: a guess would show the wrong
@@ -299,8 +305,10 @@ const plain =
       />
       <ComposerPictures
         :pictures="pictures ?? []"
+        :files="files ?? []"
         @remove="emit('removePicture', $event)"
         @retry="emit('retryPicture', $event)"
+        @remove-file="emit('removeFile', $event)"
         @emptied="(pictureButton ?? field)?.focus()"
       />
       <textarea
@@ -430,6 +438,15 @@ const plain =
       data-test="too-many-pictures"
     >
       {{ texts.tooManyPictures }}
+    </p>
+    <p
+      v-for="why in notAdded"
+      :key="why"
+      :class="[errorText, 'mt-1.5']"
+      role="alert"
+      data-test="not-added"
+    >
+      {{ why }}
     </p>
     <p
       v-if="sendError"

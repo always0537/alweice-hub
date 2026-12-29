@@ -8,6 +8,33 @@ import type { MachineId } from '../api'
 export interface Dragged {
   machine: MachineId
   paths: string[]
+  /** Those of `paths` that are folders; missing when none is. */
+  dirs?: string[]
+}
+
+/**
+ * Rows dragged in the tree carry their own type, so a drop knows them from files dragged in from
+ * the computer (`Files`).
+ */
+export const ROWS_TYPE = 'application/x-alweice-paths'
+
+export const carriesRows = (e: DragEvent): boolean =>
+  e.dataTransfer?.types.includes(ROWS_TYPE) ?? false
+
+const areStrings = (list: unknown): list is string[] =>
+  Array.isArray(list) && list.every((s) => typeof s === 'string')
+
+/** The rows dropped; `null` when they are not as this page writes them. */
+export function droppedRows(e: DragEvent): Dragged | null {
+  let data: unknown
+  try {
+    data = JSON.parse(e.dataTransfer?.getData(ROWS_TYPE) ?? '')
+  } catch {
+    return null
+  }
+  const { machine, paths, dirs = [] } = (data ?? {}) as Record<string, unknown>
+  if (typeof machine !== 'string' || !areStrings(paths) || !areStrings(dirs)) return null
+  return { machine, paths, dirs }
 }
 
 let source: Dragged | null = null

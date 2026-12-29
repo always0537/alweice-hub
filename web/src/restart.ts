@@ -30,6 +30,7 @@ import { moveDraft } from './draft'
 import { isEmpty } from './earlier'
 import { lockState } from './lock'
 import { machineOf, machinesState } from './machines'
+import { moveFiles } from './pendingFiles'
 import { movePictures } from './pendingPictures'
 import { resumeFailure, resumeUnanswered, startResume } from './resume'
 import { addSession, loadOwners, removeSessions, sessionsOf } from './sessions'
@@ -325,6 +326,7 @@ async function replace(m: MachineId, s: Session): Step {
   addSession(added, m)
   moveDraft(`${m}/${s.id}`, `${m}/${added.id}`)
   movePictures(`${m}/${s.id}`, `${m}/${added.id}`)
+  moveFiles(`${m}/${s.id}`, `${m}/${added.id}`)
   const swap = () => replaceSessionTab(m, s.id, added.id, { onlyInPlace: true })
   await swap()
   if (!isReady(m)) {

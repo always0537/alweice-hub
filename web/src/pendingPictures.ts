@@ -1,21 +1,31 @@
 // The pictures added to a conversation's message and not sent yet (PRD-51), by conversation
 // (`<machine>/<id>`, as the drafts). In this page's memory only: they outlive switching to another
 // conversation, not loading the page again, and go on signing out or locking. Each is uploaded as
-// soon as it is added; sending the message then only names it.
+// soon as it is added; sending the message then only names it. One dragged from a file list
+// (PRD-70) is first read from the machine it is on.
 import { reactive } from 'vue'
 import { ApiError, type MachineId, Unreachable } from './api'
-import { putLarge } from './files/api'
+import { putLarge, readRaw } from './files/api'
 import { machineOf } from './machines'
+import { fileNameOf } from './messageFiles'
 import { preparePicture } from './pictureFile'
 import { texts } from './texts'
 
 /** The most pictures the core takes with one message. */
 export const MAX_PICTURES = 5
 
+/** A picture on a machine, by its full path. */
+export interface PictureOnMachine {
+  machine: MachineId
+  path: string
+}
+
 export interface PendingPicture {
   /** Tells it from every other one of this page. */
   key: number
   name: string
+  /** Where it is read from; `null` for one the browser had already. */
+  from: PictureOnMachine | null
   state: 'adding' | 'ready' | 'failed'
   /** What is sent, once made ready, and its address for an `<img>`. */
   content: Blob | null
@@ -47,12 +57,17 @@ const isPending = (p: PendingPicture) => [...pending.values()].some((list) => li
  * Adds `files` to `conversation`, on machine `m`, and starts uploading them; answers whether some
  * were left out because a message can have no more.
  */
-export function addPictures(conversation: string, m: MachineId, files: File[]): boolean {
+export function addPictures(
+  conversation: string,
+  m: MachineId,
+  files: (File | PictureOnMachine)[],
+): boolean {
   const room = MAX_PICTURES - pendingPictures(conversation).length
   for (const file of files.slice(0, room)) {
     const p: PendingPicture = reactive({
       key: ++lastKey,
-      name: file.name,
+      name: file instanceof File ? file.name : fileNameOf(file.path),
+      from: file instanceof File ? null : file,
       state: 'adding',
       content: null,
       preview: null,
@@ -63,9 +78,22 @@ export function addPictures(conversation: string, m: MachineId, files: File[]): 
     const list = pending.get(conversation)
     if (list) list.push(p)
     else pending.set(conversation, [p])
-    void prepare(m, p, file)
+    if (file instanceof File) void prepare(m, p, file)
+    else void read(m, p, file)
   }
   return files.length > room
+}
+
+async function read(m: MachineId, p: PendingPicture, from: PictureOnMachine) {
+  p.state = 'adding'
+  let file: File
+  try {
+    file = new File([await readRaw(from.machine, from.path)], p.name)
+  } catch (e) {
+    fail(p, e instanceof ApiError ? e.message : texts.cantReachShort)
+    return
+  }
+  await prepare(m, p, file)
 }
 
 async function prepare(m: MachineId, p: PendingPicture, file: File) {
@@ -115,7 +143,9 @@ function fail(p: PendingPicture, reason: string) {
 }
 
 export function retryPicture(m: MachineId, p: PendingPicture): void {
-  if (p.state === 'failed' && p.retryable) void upload(m, p)
+  if (p.state !== 'failed' || !p.retryable) return
+  if (p.content === null && p.from) void read(m, p, p.from)
+  else void upload(m, p)
 }
 
 /** The core no longer has (some of) these: each can be uploaded again. */
