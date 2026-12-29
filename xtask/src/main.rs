@@ -16,6 +16,7 @@ mod rust_report;
 mod scripts;
 mod slowest;
 mod smoke;
+mod tags;
 mod version;
 mod warm;
 mod web_tarball;

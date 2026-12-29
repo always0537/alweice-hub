@@ -4,8 +4,15 @@ use super::*;
 /// `Workspace::parse` reads, with the repo root as `/repo` and `/` for `\`.
 const METADATA: &str = include_str!("../../testdata/cargo-metadata.json");
 
+/// The same at d05f9ef, recorded 2026-12-29: the workspace with a crate for each part.
+const PARTS_METADATA: &str = include_str!("../../testdata/cargo-metadata-parts.json");
+
 fn workspace() -> Workspace {
     Workspace::parse(METADATA, "/repo").unwrap()
+}
+
+fn parts_workspace() -> Workspace {
+    Workspace::parse(PARTS_METADATA, "/repo").unwrap()
 }
 
 fn select_with(changed: &[&str], exists: impl Fn(&str) -> bool) -> Selection {
@@ -415,6 +422,21 @@ fn package_folders_with_either_separator() {
         Some("xtask")
     );
     assert_eq!(package_folder("/repo2/xtask/Cargo.toml", "/repo"), None);
+}
+
+#[test]
+fn reads_the_workspace_with_the_parts() {
+    let workspace = parts_workspace();
+    assert_eq!(
+        Vec::from_iter(workspace.with_dependents(&BTreeSet::from(["hub-plugins".to_string()]))),
+        ["hub-cli", "hub-core", "hub-plugins"]
+    );
+    assert!(
+        workspace
+            .tests_of("hub-core")
+            .contains(&"basic".to_string())
+    );
+    assert!(workspace.has_feature("hub-core", "test-hooks"));
 }
 
 #[test]
