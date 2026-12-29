@@ -74,6 +74,10 @@ pub const MIGRATIONS: &[Migration] = &[
         number: 15,
         sql: include_str!("../migrations/0015_recent_folders.sql"),
     },
+    Migration {
+        number: 32,
+        sql: include_str!("../migrations/0032_agent_variables.sql"),
+    },
 ];
 
 /// What this part needs of others.
