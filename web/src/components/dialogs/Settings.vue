@@ -85,14 +85,14 @@ watch(
     <nav
       v-show="!isBig"
       :aria-label="texts.settings"
-      class="scroll-thin flex gap-1 border-line p-2 max-md:flex-wrap max-md:border-b md:w-[180px] md:shrink-0 md:flex-col md:overflow-y-auto md:border-r"
+      class="scroll-thin flex gap-1 border-line p-2 max-md:flex-wrap max-md:gap-x-0.5 max-md:border-b md:w-[180px] md:shrink-0 md:flex-col md:overflow-y-auto md:border-r"
       :class="ui.section === 'systemPrompt' ? 'max-md:overflow-y-auto' : 'max-md:shrink-0'"
     >
       <button
         v-for="{ id, label, icon } in SECTIONS"
         :key="id"
         type="button"
-        class="inline-flex h-8 shrink-0 items-center gap-2 rounded-lg px-2.5 text-left text-[13px] hover:bg-sunken hover:text-fg"
+        class="inline-flex h-8 shrink-0 items-center gap-2 rounded-lg px-2.5 text-left text-[13px] hover:bg-sunken hover:text-fg max-md:gap-1 max-md:px-1.5"
         :class="ui.section === id ? 'bg-sunken font-medium text-fg' : 'text-muted'"
         :aria-current="ui.section === id ? 'page' : undefined"
         :data-test="`settings-nav-${id}`"
