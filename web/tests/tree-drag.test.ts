@@ -71,6 +71,8 @@ describe('dragging rows (V8)', () => {
     fire(rowOf('/w/p/a.txt').element, 'dragstart', carried)
     expect(JSON.parse(carried.getData(DRAGGED))).toEqual({ machine: 'local', paths: ['/w/p/a.txt'] })
     expect(carried.effectAllowed).toBe('copyMove')
+    fire(rowOf('/w/p/docs').element, 'dragstart', carried)
+    expect(JSON.parse(carried.getData(DRAGGED)).dirs).toEqual(['/w/p/docs'])
   })
 
   it('not on a Hub that cannot change files', async () => {

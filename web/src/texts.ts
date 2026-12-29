@@ -1030,7 +1030,12 @@ export const texts = {
   pictureNotOpenable: (name: string) => `${name} is not a picture this browser can open.`,
   tooManyPictures: 'A message can have 5 pictures.',
   couldntAddPicture: (name: string, why: string) => `Couldn't add ${name}: ${why}`,
-  removePicturesFirst: 'Remove the pictures to run a command.',
+  removePicturesFirst: 'Remove the pictures and files to run a command.',
+  // The files dragged from a file list into a message (PRD-70).
+  dropFiles: 'Drop files here',
+  removeFile: 'Remove file',
+  foldersNotAdded: "Folders can't be added to a message.",
+  otherMachineNotAdded: "The agent can't read files on another machine.",
   sentPictureGone: 'This picture is no longer kept.',
   sentPictureFailed: "Couldn't load this picture.",
   diffStat: (added: number, removed: number) => `${added} lines added, ${removed} removed`,

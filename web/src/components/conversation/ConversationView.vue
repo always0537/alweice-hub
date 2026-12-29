@@ -38,7 +38,9 @@
 // The pictures of the message being written (PRD-51) are kept per conversation too, in memory only
 // (`pendingPictures.ts`). They are sent with the text, or alone; not with a command, and not while
 // one is still uploaded or could not be: a message never goes without a picture it shows. Files can
-// be dropped anywhere on the conversation.
+// be dropped anywhere on the conversation, and rows of a file list too (PRD-70): a picture is added as
+// one, any other file of the conversation's machine by its path (`pendingFiles.ts`), which goes at the
+// end of the text (`messageFiles.ts`) and is otherwise kept and sent as the pictures are.
 // A conversation of another machine (PRD-33, `/m/<machine>/sessions/<id>`) is read from and
 // acted on through that machine. While the core cannot reach the machine, or its Hub's API
 // differs from this one's, the conversation is read-only: what the cache holds stays, a line
@@ -93,8 +95,11 @@ import {
   onSessionEvent,
   type SessionEvent,
 } from '../../events'
+import { carriesRows, type Dragged, droppedRows, endDragging } from '../../files/dragging'
 import { conversationPathsKey } from '../../files/pathLinks'
 import { machineOf, machinesState } from '../../machines'
+import { withFiles } from '../../messageFiles'
+import { addFiles, pendingFiles, removeFiles } from '../../pendingFiles'
 import {
   addPictures,
   MAX_PICTURES,
@@ -222,6 +227,7 @@ function resetPage() {
   text.value = ''
   sendError.value = ''
   leftOut.value = false
+  notAdded.value = []
   switchError.value = ''
   endError.value = ''
   takeOverError.value = ''
@@ -337,11 +343,12 @@ const { commands, load } = useCommands(() => machine.value)
 const canSend = computed(
   () =>
     !sending.value &&
-    (text.value.trim() !== '' || pictures.value.length > 0) &&
+    (text.value.trim() !== '' || pictures.value.length + files.value.length > 0) &&
     pictures.value.every((p) => p.state === 'ready'),
 )
 
 const pictures = computed(() => pendingPictures(shownKey.value))
+const files = computed(() => pendingFiles(shownKey.value))
 
 // What was typed in the card of a request goes once the request is closed, also when it was closed
 // while another conversation was shown.
@@ -352,48 +359,81 @@ watch(
   },
   { immediate: true },
 )
-const picturesTaken = computed(
-  () => view.value !== null && talks.value && !readOnly.value && takesPictures(machine.value),
-)
+
+/** The field to write in is there. */
+const writable = computed(() => view.value !== null && talks.value && !readOnly.value)
+const picturesTaken = computed(() => writable.value && takesPictures(machine.value))
 /** Some were left out as they were added last. */
 const leftOut = ref(false)
 
-function addFiles(files: File[]) {
-  leftOut.value = addPictures(shownKey.value, machine.value, files)
+/** Why some of the rows dropped last were not added. */
+const notAdded = ref<string[]>([])
+
+function addFromComputer(added: File[]) {
+  notAdded.value = []
+  leftOut.value = addPictures(shownKey.value, machine.value, added)
+}
+
+/** The formats every agent takes. */
+const PICTURE_NAME = /\.(?:png|jpe?g|gif|webp)$/i
+
+function addRows({ machine: from, paths, dirs = [] }: Dragged) {
+  const all = paths.filter((path) => !dirs.includes(path))
+  const isPicture = (path: string) => picturesTaken.value && PICTURE_NAME.test(path)
+  const shownAs = all.filter(isPicture).map((path) => ({ machine: from, path }))
+  const named = all.filter((path) => !isPicture(path))
+  leftOut.value = addPictures(shownKey.value, machine.value, shownAs)
+  const here = from === machine.value
+  if (here) addFiles(shownKey.value, machine.value, named)
+  notAdded.value = [
+    ...(dirs.length > 0 ? [texts.foldersNotAdded] : []),
+    ...(!here && named.length > 0 ? [texts.otherMachineNotAdded] : []),
+  ]
 }
 
 watch(
-  () => pictures.value.length,
-  (count) => {
-    if (count < MAX_PICTURES) leftOut.value = false
-    if (count === 0 && sendError.value === texts.removePicturesFirst) sendError.value = ''
+  () => [pictures.value.length, files.value.length] as const,
+  ([shownAs, named]) => {
+    if (shownAs < MAX_PICTURES) leftOut.value = false
+    if (shownAs + named === 0 && sendError.value === texts.removePicturesFirst) sendError.value = ''
   },
 )
 
-/** Files are dragged over the conversation, which takes them. */
-const dropping = ref(false)
+/** What is dragged over the conversation, which takes it. */
+const dropping = ref<'files' | 'rows' | null>(null)
 
-// A tab and a row of the file lists carry no files, so they go on to what takes those.
-const takesDrag = (e: DragEvent) =>
-  picturesTaken.value && (e.dataTransfer?.types.includes('Files') ?? false)
+// A tab carries neither, so it goes on to what takes those.
+function dragKind(e: DragEvent): 'files' | 'rows' | null {
+  if (writable.value && carriesRows(e)) return 'rows'
+  return picturesTaken.value && e.dataTransfer?.types.includes('Files') ? 'files' : null
+}
 
 function onDragOver(e: DragEvent) {
-  if (!takesDrag(e)) return
+  const kind = dragKind(e)
+  if (!kind) return
   e.preventDefault()
+  // Never a move: a row would be taken from its folder.
   e.dataTransfer!.dropEffect = 'copy'
-  dropping.value = true
+  dropping.value = kind
 }
 
 function onDragLeave(e: DragEvent) {
   const to = e.relatedTarget
-  if (!(to instanceof Node && root.value?.contains(to))) dropping.value = false
+  if (!(to instanceof Node && root.value?.contains(to))) dropping.value = null
 }
 
 function onDrop(e: DragEvent) {
-  dropping.value = false
-  if (!takesDrag(e)) return
+  dropping.value = null
+  const kind = dragKind(e)
+  if (!kind) return
   e.preventDefault()
-  addFiles([...e.dataTransfer!.files])
+  if (kind === 'files') {
+    addFromComputer([...e.dataTransfer!.files])
+  } else {
+    endDragging()
+    const rows = droppedRows(e)
+    if (rows) addRows(rows)
+  }
   if (!touchPrimary()) composer.value?.focus()
 }
 
@@ -436,6 +476,7 @@ function runHere(command: { name: string; args?: string }) {
 
 function emptyField() {
   sendError.value = ''
+  notAdded.value = []
   clearDraft(shownKey.value)
   text.value = ''
 }
@@ -465,8 +506,10 @@ async function reload(args: string | undefined) {
 async function send() {
   if (!canSend.value) return
   const added = [...pictures.value]
+  const named = [...files.value]
+  const hasMore = added.length + named.length > 0
   const here = parseWebCommand(text.value, commands.value)
-  if (added.length === 0 && here) return runHere(here)
+  if (!hasMore && here) return runHere(here)
   resumedNotice.value = null
   const sessionId = id.value
   const m = machine.value
@@ -475,13 +518,14 @@ async function send() {
   sendError.value = ''
   const typed = text.value
   let sent = added
+  let sentFiles = named
   try {
     // Only text starting with `/` can be a command: anything else goes at once, list or not.
     // Without the list (not read yet, or the read failed) it is read first; failing, nothing is
     // sent, so a command is never sent as a message.
     const list = typed.startsWith('/') ? (commands.value ?? (await load())) : null
     const command = parseCommand(typed, list)
-    if (command && added.length > 0) {
+    if (command && hasMore) {
       if (at === shownKey.value) sendError.value = texts.removePicturesFirst
       return
     }
@@ -496,16 +540,23 @@ async function send() {
     } else {
       // Without those taken off while the list was read; the core refuses the same one twice.
       sent = added.filter((p) => pendingPictures(at).includes(p))
+      sentFiles = named.filter((path) => pendingFiles(at).includes(path))
+      // As with pictures, white space around nothing is nothing.
+      const words = typed.trim() === '' ? '' : typed
       const ids = [...new Set(sent.map((p) => p.id!))]
-      const key = `${at}/${await sendPrompt(sessionId, typed, m, ids)}`
+      const key = `${at}/${await sendPrompt(sessionId, withFiles(words, sentFiles), m, ids)}`
       if (refusedEarly.has(key)) showRefusal(at, refusedEarly.get(key))
       else sentHere.add(key)
     }
     clearDraft(at)
     removePictures(at, sent)
-    if (at === shownKey.value) text.value = ''
+    removeFiles(at, sentFiles)
+    if (at === shownKey.value) {
+      text.value = ''
+      notAdded.value = []
+    }
   } catch (e) {
-    // What was typed stays, and so do the pictures.
+    // What was typed stays, and so do the pictures and files.
     if (e instanceof ApiError && e.code === 'PICTURE_GONE') picturesGone(sent)
     if (e instanceof ApiError && at === shownKey.value) sendError.value = e.message
   } finally {
@@ -521,12 +572,12 @@ const earlier = useEarlier({
   shownKey,
   text,
   commands,
-  writable: computed(() => view.value !== null && talks.value && !readOnly.value),
+  writable,
   error: sendError,
 })
 
 function pickEarlier(id: string) {
-  if (pictures.value.length > 0) sendError.value = texts.removePicturesFirst
+  if (pictures.value.length + files.value.length > 0) sendError.value = texts.removePicturesFirst
   else void earlier.pick(id)
 }
 
@@ -1314,7 +1365,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
       class="absolute inset-2 z-20 grid place-items-center rounded-xl border-2 border-dashed border-accent bg-accent-tint text-[15px] font-medium text-fg"
       data-test="drop-pictures"
     >
-      {{ texts.dropPictures }}
+      {{ dropping === 'rows' ? texts.dropFiles : texts.dropPictures }}
     </div>
     <div class="relative flex min-h-0 flex-1">
       <div
@@ -1478,13 +1529,16 @@ const notice = 'self-center text-center text-[13px] text-faint'
           :takes-pictures="picturesTaken"
           :pictures="pictures"
           :too-many-pictures="leftOut"
+          :files="files"
+          :not-added="notAdded"
           @send="send"
           @pick-earlier="pickEarlier($event.id)"
           @close-earlier="earlier.close()"
           @load-commands="load().catch(() => {})"
           @compact="compact"
-          @add-pictures="addFiles"
+          @add-pictures="addFromComputer"
           @remove-picture="removePictures(shownKey, [$event])"
+          @remove-file="removeFiles(shownKey, [$event])"
           @retry-picture="retryPicture(machine, $event)"
           @stop="stop"
           @pick-model="pickModel"

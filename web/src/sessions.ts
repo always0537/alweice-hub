@@ -70,6 +70,7 @@ import {
 import { lockState } from './lock'
 import { machineReady, machinesState, resetMachines, setUpdateInfo } from './machines'
 import { sessionPath } from './paths'
+import { clearPendingFiles } from './pendingFiles'
 import { clearPendingPictures } from './pendingPictures'
 import { clearPromptDrafts } from './promptDrafts'
 import { clearRequestDrafts } from './requestDrafts'
@@ -408,6 +409,7 @@ export function resetSessions(): void {
   resetConversationCache()
   resetResumes()
   clearPendingPictures()
+  clearPendingFiles()
   clearRequestDrafts()
   resetCommands()
   resetUsage()

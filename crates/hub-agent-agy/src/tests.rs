@@ -1582,6 +1582,70 @@ async fn history_shows_the_pictures_the_text_names() {
 }
 
 #[tokio::test]
+async fn history_tells_messages_with_files_apart() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let picture = picture_line("01");
+    let (one, two) = ("[File: C:\\w\\log [v2].txt]", "[File: /w/b.log]");
+    let user = |text: &str| chunk("user_message_chunk", text);
+    let answer = || chunk("agent_message_chunk", "Done.");
+    let replay = [
+        // The first has a file.
+        user(&format!("look\n\n{one}")),
+        user("and this"),
+        answer(),
+        // The second.
+        user("look"),
+        user(two),
+        answer(),
+        // Both, and one message in two chunks.
+        user("look"),
+        user(&format!("\n\n{one}\n{two}")),
+        user(two),
+        user(&format!("more\n\n{one}")),
+        answer(),
+        // A file and a picture.
+        user(&format!("{one}\n\n{picture}")),
+        user(&format!("{two}\n\n{picture}")),
+        user("last"),
+    ]
+    .map(update);
+    history_agy(
+        &fake,
+        json!([s1_entry(&work)]),
+        &replay,
+        &reply(LOAD_RESULT),
+    );
+
+    let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+
+    let shown: Vec<_> = transcript
+        .items
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::User { text, pictures, .. } => Some((text, pictures.len())),
+            _ => None,
+        })
+        .collect();
+    let user = |text: &str, pictures: usize| (text.to_string(), pictures);
+    assert_eq!(
+        shown,
+        [
+            user(&format!("look\n\n{one}"), 0),
+            user("and this", 0),
+            user("look", 0),
+            user(two, 0),
+            user(&format!("look\n\n{one}\n{two}"), 0),
+            user(two, 0),
+            user(&format!("more\n\n{one}"), 0),
+            user(one, 1),
+            user(two, 1),
+            user("last", 0),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn history_shows_mail() {
     let fake = Fake::new();
     let work = work_dir(&fake);

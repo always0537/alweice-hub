@@ -7,7 +7,8 @@
 use std::collections::{HashMap, HashSet};
 
 use hub_agent_base::session::{
-    Folder, Item, SessionEvent, Trigger, may_hold_mail, split_mail, split_pictures,
+    Folder, Item, SessionEvent, Trigger, ends_with_file, may_hold_file, may_hold_mail, split_mail,
+    split_pictures,
 };
 use serde_json::Value;
 
@@ -742,9 +743,9 @@ fn push_user_entry(
 
 /// Adds the user's words of one entry. Claude Code writes the messages still unread when a turn
 /// ends as one entry, a text block for each, all but the last with a `\n` added (only strings
-/// become one string: [`split_merged`]). With pictures or a mail ([`split_mail`]) they are the
-/// messages they were again, as live. Without, they stay one item, joined with `\n`. The SDK
-/// knows neither; both are the Hub's own.
+/// become one string: [`split_merged`]). When one [`stands_alone`] they are the messages they were
+/// again, as live. Without, they stay one item, joined with `\n`. The SDK knows neither; both are
+/// the Hub's own.
 fn push_user_texts(folder: &mut Folder, texts: &[&str]) {
     let messages: Vec<&str> = match texts {
         [text] => vec![text],
@@ -753,13 +754,23 @@ fn push_user_texts(folder: &mut Folder, texts: &[&str]) {
             .map(|text| text.strip_suffix('\n').unwrap_or(text))
             .collect(),
     };
-    let stands_alone =
-        |text: &&str| !split_pictures(text).1.is_empty() || split_mail(text).is_some();
-    if messages.iter().any(stands_alone) {
+    if messages.iter().any(|text| stands_alone(text)) {
         push_messages(folder, &messages);
     } else if !texts.is_empty() {
         folder.push_user(&texts.join("\n"), true);
     }
+}
+
+/// Whether a message has files or pictures or is a mail. They are only known by where it ends or
+/// starts, so it is not joined with another.
+fn stands_alone(text: &str) -> bool {
+    ends_with_file(text) || !split_pictures(text).1.is_empty() || split_mail(text).is_some()
+}
+
+/// Whether a message that [`stands_alone`] may be in a `text` of several: a cheap look before a
+/// dear one. One with pictures never is, as it is sent in blocks.
+fn may_stand_alone(text: &str) -> bool {
+    may_hold_mail(text) || may_hold_file(text)
 }
 
 /// Adds messages the agent read together: the first starts the turn, the others were read in it.
@@ -773,15 +784,16 @@ fn push_messages(folder: &mut Folder, messages: &[&str]) {
     }
 }
 
-/// The messages of a `text` that holds a mail and was several messages when they were sent;
-/// `None` for any other text, and when they cannot be told apart for certain.
+/// The messages of a `text` that holds a mail or names files and was several messages when they
+/// were sent; `None` for any other text, and when they cannot be told apart for certain.
 ///
-/// The Hub's own rule (PRD-57), for a record the SDK does not split either: Claude Code 2.1.358
-/// joins messages that are strings with `\n` into one string, with nothing in it to tell a mail
-/// from what the user typed after it. The entry says how many it joined (`mergedSendUuids`: all
-/// but one), and `sent` has the text of each ([`sent_texts`]).
+/// The Hub's own rule (PRD-57, PRD-70), for a record the SDK does not split either: Claude Code
+/// 2.1.358 joins messages that are strings with `\n` into one string, with nothing in it to tell a
+/// mail from what the user typed after it, or the line of a file at the end of a message from one
+/// typed further up. The entry says how many it joined (`mergedSendUuids`: all but one), and `sent`
+/// has the text of each ([`sent_texts`]).
 fn split_merged<'a>(text: &str, entry: &Value, sent: &'a [String]) -> Option<Vec<&'a str>> {
-    if !may_hold_mail(text) {
+    if !may_stand_alone(text) {
         return None;
     }
     let count = entry.get("mergedSendUuids")?.as_array()?.len() + 1;
@@ -809,7 +821,7 @@ fn split_merged<'a>(text: &str, entry: &Value, sent: &'a [String]) -> Option<Vec
     })?;
     messages
         .iter()
-        .any(|message| split_mail(message).is_some())
+        .any(|message| stands_alone(message))
         .then_some(messages)
 }
 
@@ -889,7 +901,7 @@ fn push_assistant_entry(folder: &mut Folder, names: &mut HashMap<String, String>
 /// `mid_turn`, where the agent read it.
 pub(super) fn transcript_items(content: &str) -> Vec<Item> {
     let entries = parse_transcript_entries(content);
-    let sent = if may_hold_mail(content) {
+    let sent = if may_stand_alone(content) {
         sent_texts(content)
     } else {
         Vec::new()

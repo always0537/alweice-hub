@@ -305,7 +305,7 @@ describe('sending (V5)', () => {
     await settle()
     expect(wrapper.findAll('[id*=earlier-option]')).toHaveLength(count)
     await send()
-    expect(find('send-error').text()).toBe('Remove the pictures to run a command.')
+    expect(find('send-error').text()).toBe('Remove the pictures and files to run a command.')
     expect(calls.filter((c) => c.method === 'POST' && /S1|import/.test(c.path))).toEqual([])
     expect(wrapper.find('dialog').exists()).toBe(false)
     expect([typed(), tiles()]).toEqual([command, ['ready']])

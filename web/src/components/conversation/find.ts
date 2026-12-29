@@ -1,7 +1,8 @@
 // Search in a conversation: the text of each item that search looks at, and where a query
 // matches it. The text comes from the items, not the page, so folded groups count too.
 //
-// What is searched: a user message's text; an answer's text as the page shows it (rendered by the
+// What is searched: the names of the files in a user message, not their paths, and its text;
+// an answer's text as the page shows it (rendered by the
 // same `md`, without the code blocks' heads); a tool's target, or its title when it has no kind;
 // a to-do call's change row instead, when there is one; an answered request's title and label
 // (a cancelled one: nothing); a notice's text; not the agent's thinking (PRD-12 decision 8), nor
@@ -10,6 +11,7 @@
 // place is counted in the original string.
 import type { Item } from '../../api'
 import { md } from '../../markdown'
+import { fileNameOf, splitFiles } from '../../messageFiles'
 import { todoChangeText, type TodoChange } from './todos'
 
 /** One place a query matches. */
@@ -54,8 +56,11 @@ function answerText(item: object, text: string): string {
  */
 export function segmentsOf(item: Item, change: TodoChange | null): string[] {
   switch (item.type) {
-    case 'user':
-      return [item.text]
+    case 'user': {
+      if (item.mail) return [item.text]
+      const { typed, paths } = splitFiles(item.text)
+      return [...paths.map(fileNameOf), typed]
+    }
     case 'assistant':
       return [answerText(item, item.text)]
     case 'tool': {

@@ -6,7 +6,15 @@ import PasteProgress from '../components/files/PasteProgress.vue'
 import WorkFoldersAsk from '../components/files/WorkFoldersAsk.vue'
 import { texts } from '../texts'
 import { type Clip, clipboard, setClipboard } from './clipboard'
-import { type Dragged, dragSource, endDragging, startDragging } from './dragging'
+import {
+  carriesRows,
+  type Dragged,
+  dragSource,
+  droppedRows,
+  endDragging,
+  ROWS_TYPE,
+  startDragging,
+} from './dragging'
 import { addPanelFooter } from './footer'
 import { filesManage } from './manage'
 import { notify } from './notice'
@@ -168,32 +176,15 @@ registerTopAction({
   run: ({ machine, root }) => void paste(machine, root),
 })
 
-/**
- * Rows dragged in the tree carry their own type, so a drop knows them from files dragged in from
- * the computer (`Files`, taken by the upload).
- */
-const DRAGGED = 'application/x-alweice-paths'
-
 onRowDrag((rows, e, machine) => {
   if (!e.dataTransfer || rows.length === 0) return
-  const dragged = { machine, paths: rows.map((r) => r.path) }
-  e.dataTransfer.setData(DRAGGED, JSON.stringify(dragged))
+  const dragged: Dragged = { machine, paths: rows.map((r) => r.path) }
+  const dirs = rows.filter((r) => r.dir).map((r) => r.path)
+  if (dirs.length > 0) dragged.dirs = dirs
+  e.dataTransfer.setData(ROWS_TYPE, JSON.stringify(dragged))
   e.dataTransfer.effectAllowed = 'copyMove'
   startDragging(dragged)
 })
-
-/** What was dragged, as dropped; `null` when it is not as this page writes it. */
-function draggedIn(e: DragEvent): Dragged | null {
-  let data: unknown
-  try {
-    data = JSON.parse(e.dataTransfer?.getData(DRAGGED) ?? '')
-  } catch {
-    return null
-  }
-  const { machine, paths } = (data ?? {}) as { machine?: unknown; paths?: unknown }
-  if (typeof machine !== 'string' || !Array.isArray(paths)) return null
-  return paths.every((p): p is string => typeof p === 'string') ? { machine, paths } : null
-}
 
 /** Why one of `machines` cannot be an end of a transfer now; `null` when all can. */
 function transferError(...machines: MachineId[]): ApiError | null {
@@ -209,7 +200,7 @@ function transferError(...machines: MachineId[]): ApiError | null {
 // On its own machine moved, or copied with Ctrl (PRD-38 decision 9); to another machine always
 // copied (PRD-43 decision 33).
 onDropOnFolder({
-  accepts: (e) => [...(e.dataTransfer?.types ?? [])].includes(DRAGGED),
+  accepts: carriesRows,
   effect: ({ machine }, e) => {
     const from = dragSource()?.machine
     // From another window, which machine's is not known before the drop: anything goes until then.
@@ -218,7 +209,7 @@ onDropOnFolder({
   },
   drop: ({ machine: to, folder }, e) => {
     endDragging()
-    const dragged = draggedIn(e)
+    const dragged = droppedRows(e)
     if (dragged === null || dragged.paths.length === 0) return
     const { machine: from, paths } = dragged
     if (from === to) {

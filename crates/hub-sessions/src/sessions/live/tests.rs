@@ -583,6 +583,9 @@ fn titles() {
     assert_eq!(title_of(&"x".repeat(81)), "x".repeat(80));
     // Only a final `\r` goes.
     assert_eq!(title_of("a\rb\nc"), "a\rb");
+    assert_eq!(title_of("a\nb\n\n[File: /w/c.log]"), "a");
+    assert_eq!(title_of("[File: /w/c.log]\n[File: /w/d.log]"), "c.log");
+    assert_eq!(title_of("[File: /w"), "[File: /w");
 }
 
 fn allow(option: &str) -> hub_agent_base::session::Answer {
@@ -5342,6 +5345,31 @@ async fn a_prompt_with_pictures() {
             json!([as_sent(&fx, "Compare\nthem", &[&b, &a]), [picture, picture]]),
         ]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_prompt_with_files_gives_a_title_without_paths() {
+    let files = "[File: C:\\app\\log [v2].txt]\n[File: C:\\app\\app.log]";
+    let long = format!("[File: /{}/app.log]", "folder/".repeat(40));
+    for (text, title) in [
+        (format!("Why does it fail?\n\n{files}"), "Why does it fail?"),
+        (files.to_string(), "log [v2].txt"),
+        (long, "app.log"),
+    ] {
+        for with_picture in [false, true] {
+            let fx = Fixture::new();
+            fx.write_script(live(json!({}), json!({})));
+            let sessions = fx.open();
+            let pictures: Vec<String> = with_picture
+                .then(|| keep_picture(&fx, "0a"))
+                .into_iter()
+                .collect();
+            let id = fx.create(&sessions, "").await;
+            sessions.prompt(&id, &text, &pictures).await.unwrap();
+            let view = sessions.items(&id).await.unwrap();
+            assert_eq!(view.session.title, title, "{text}");
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

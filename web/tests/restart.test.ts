@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ItemsView, Session } from '../src/api'
 import { loadDraft } from '../src/draft'
 import { lockState } from '../src/lock'
+import { addFiles, pendingFiles } from '../src/pendingFiles'
 import { addPictures, pendingPictures } from '../src/pendingPictures'
 import { resetRestarts, restartBlock, restartSession, restartState } from '../src/restart'
 import { session } from '../src/session'
@@ -579,7 +580,7 @@ describe('restarts an empty conversation', () => {
     expect(document.activeElement).toBe(input().element)
   })
 
-  it('pictures added meanwhile go along, also one still being uploaded', async () => {
+  it('pictures and files added meanwhile go along, also one still being uploaded', async () => {
     await shows(EMPTY, { items: [] })
     vi.stubGlobal('XMLHttpRequest', FakeXhr)
     const adding = later()
@@ -587,8 +588,10 @@ describe('restarts an empty conversation', () => {
     answer(DELETE, { status: 204 })
     const done = restartSession('local', 'S1')
     addPictures('local/S1', 'local', [new File(['x'], 'a.png', { type: 'image/png' })])
+    addFiles('local/S1', 'local', ['/w/a.log'])
     adding.give(ok(S2, 201))
     await done
+    expect(pendingFiles('local/S2')).toEqual(['/w/a.log'])
     expect(pendingPictures('local/S1')).toEqual([])
     expect(pendingPictures('local/S2').map((p) => p.name)).toEqual(['a.png'])
     // It went on: made ready, or failed as jsdom cannot open it.

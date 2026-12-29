@@ -127,21 +127,95 @@ fn titles_lose_the_lines_wherever_they_were_cut() {
             let flat = whole.replace('\n', " ");
             let squeezed = flat.replace("  ", " ");
             for text in [whole, flat, squeezed] {
-                assert_eq!(title_without_pictures(&text), want, "{text}");
+                assert_eq!(title_without_attachments(&text), want, "{text}");
                 // One character is left of the marker at the least, and the cut may be marked.
                 let marker = text.find("[Picture").unwrap();
                 for (end, _) in text.char_indices().filter(|(at, _)| *at > marker) {
                     for mark in ["…", "..."] {
                         let cut = format!("{}{mark}", &text[..end]);
-                        assert_eq!(title_without_pictures(&cut), want, "{cut}");
+                        assert_eq!(title_without_attachments(&cut), want, "{cut}");
                     }
                     // Cut just after a `]` of the folder's name, nothing tells it from a line the
                     // user typed.
                     if end > marker + 1 && !text[..end].ends_with(']') {
-                        assert_eq!(title_without_pictures(&text[..end]), want, "{text} {end}");
+                        assert_eq!(
+                            title_without_attachments(&text[..end]),
+                            want,
+                            "{text} {end}"
+                        );
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn titles_lose_the_lines_of_files() {
+    let picture = with_pictures("", &paths("/data", '/', &[id(1, "png")]));
+    for (files, name) in [
+        (
+            &[r"C:\app\log [v2].txt", r"C:\app\app.log"][..],
+            "log [v2].txt",
+        ),
+        (&["/home/wc/a [1] b.log"], "a [1] b.log"),
+        (&[r"\\nas\share\報告.pdf", "D:/x"], "報告.pdf"),
+        (&[r"/srv/odd\name"], r"odd\name"),
+    ] {
+        let lines: Vec<String> = files.iter().map(|f| format!("[File: {f}]")).collect();
+        let lines = lines.join("\n");
+        for last in ["", &format!("\n\n{picture}")] {
+            for (typed, want) in [
+                ("", name),
+                ("Why does it fail?\n\n", "Why does it fail?"),
+                ("[File: /my/own] is it\n\n", "[File: /my/own] is it"),
+            ] {
+                let whole = format!("{typed}{lines}{last}");
+                let flat = whole.replace('\n', " ");
+                let squeezed = flat.replace("  ", " ");
+                for text in [&whole, &flat, &squeezed] {
+                    assert_eq!(title_without_attachments(text), want, "{text}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_line_of_a_file_starts_or_ends_a_text() {
+    for (text, starts, ends) in [
+        (r"[File: C:\app\log [v2].txt]", true, true),
+        ("[File: /a.txt]\n[File: D:/b]", true, true),
+        ("look\n\n[File: \\\\nas\\a b.log]", false, true),
+        ("[File: /a.txt]\nis it", true, false),
+        ("look\n[File: /a.txt]\n", false, false),
+        ("see [File: /a.txt]", false, false),
+        ("[File: a.txt]", false, false),
+        ("[File: /a.txt", false, false),
+        ("", false, false),
+    ] {
+        assert_eq!(
+            (starts_with_file(text), ends_with_file(text)),
+            (starts, ends),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn titles_cut_in_the_line_of_a_file_have_no_path() {
+    let lines = r"[File: C:\app\log [v2].txt] [File: /home/wc/app.log]";
+    let first = lines.find("] [").unwrap() + 1;
+    for (end, _) in lines.char_indices().skip(2) {
+        for mark in ["", "…", "..."] {
+            let cut = format!("{}{mark}", &lines[..end]);
+            // Just after the `]` in the name, nothing tells it from the end of the line.
+            if lines[..end].ends_with("[v2]") {
+                continue;
+            }
+            let want = if end < first { "" } else { "log [v2].txt" };
+            assert_eq!(title_without_attachments(&cut), want, "{cut}");
+            assert_eq!(title_without_attachments(&format!("Why? {cut}")), "Why?");
         }
     }
 }
@@ -158,17 +232,29 @@ fn other_titles_stay_as_they_are() {
         "Why does [Picture above, saved at: x] show?",
         "[Picture above, saved at: /home/wc/cat.png] what is it",
         "[Picture above, saved at: /home/wc/cat.png]",
+        "[File: notes.txt]",
+        "[File: /home/wc/cat.png] what is it",
+        "[File: /home/wc/cat.png]\nwhat is it",
+        "See[File: /home/wc/cat.png]",
     ] {
-        assert_eq!(title_without_pictures(title), title);
+        assert_eq!(title_without_attachments(title), title);
     }
 }
 
 #[test]
 fn a_long_title_full_of_brackets_stays_as_it_is() {
-    for piece in ["[INFO] ready\n", "[ ", " [Picture] "] {
+    for piece in [
+        "[INFO] ready\n",
+        "[ ",
+        " [Picture] ",
+        "[File: ab ",
+        "[File: /a] b ",
+    ] {
         let title = piece.repeat(1_000_000 / piece.len());
-        assert!(title_without_pictures(&title) == title, "{piece:?}");
+        assert!(title_without_attachments(&title) == title, "{piece:?}");
     }
+    let title = "[File: /a]\n".repeat(100_000) + "b";
+    assert!(title_without_attachments(&title) == title);
 }
 
 #[test]

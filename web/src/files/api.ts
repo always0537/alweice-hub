@@ -166,9 +166,17 @@ export async function readChunk(m: MachineId, path: string, offset: number): Pro
   return chunk
 }
 
+const rawPath = (path: string) => `/api/files/raw?path=${encodeURIComponent(path)}`
+
 /** The address of the file `path` on machine `m` as it is, for an `<img>` or a new tab. */
 export function rawUrl(m: MachineId, path: string): string {
-  return machinePath(m, `/api/files/raw?path=${encodeURIComponent(path)}`)
+  return machinePath(m, rawPath(path))
+}
+
+/** The whole file `path` on machine `m` as it is. */
+export async function readRaw(m: MachineId, path: string): Promise<Blob> {
+  const opts = { machine: m, quiet: true, apiErrors: true }
+  return (await request('GET', rawPath(path), undefined, SLOW_TIMEOUT_MS, opts)).blob()
 }
 
 /** The address that downloads `path` on machine `m` (a folder as a zip). */

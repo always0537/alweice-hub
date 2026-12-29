@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::prompt::{title_without_pictures, without_cut_mark};
+use super::prompt::{title_without_attachments, without_cut_mark};
 
 const HEAD: &str = "[Alweice Hub] This message is from another session, not from the user.";
 const FROM: &str = "From: ";
@@ -66,10 +66,10 @@ pub fn may_hold_mail(text: &str) -> bool {
 }
 
 /// A title an agent made of a first message, as the title of what the user typed or a session
-/// wrote: without the lines of its pictures, or without what [`Mail::to_prompt`] adds. Empty
+/// wrote: without the lines of its files and pictures, or without what [`Mail::to_prompt`] adds. Empty
 /// when it was cut before the mail's own text.
 pub fn title_as_written(title: &str) -> String {
-    title_of_mail(title).unwrap_or_else(|| title_without_pictures(title))
+    title_of_mail(title).unwrap_or_else(|| title_without_attachments(title))
 }
 
 /// `None` when `title` is not of a mail. The agent may have put the lines on one line, and may
