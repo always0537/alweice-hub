@@ -1,3 +1,4 @@
+// prd66 acceptance 3
 //! What every part of the core uses and that seldom changes. It knows no part of the core: what a
 //! part has to say (its paths' rules, its tools) it hands in.
 
