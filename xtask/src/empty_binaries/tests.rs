@@ -52,3 +52,22 @@ fn the_binaries_that_may_be_empty() {
     assert!(allowed["hub-client"].contains("production"));
     assert!(allowed["hub-platform"].contains("user_path"));
 }
+
+#[test]
+fn finds_the_binaries_with_only_ignored_tests() {
+    let found = |list: &str| find_ignored(list, &binaries(&["volume"])).unwrap();
+    let volume = BTreeSet::from(["hub-platform::volume".to_string()]);
+    let none = BTreeSet::new();
+    let all_run = found(LIST);
+    assert_eq!(
+        (&all_run.only_ignored, &all_run.none_ignored),
+        (&none, &volume)
+    );
+    let ignored = found(&LIST.replace("\"ignored\": false", "\"ignored\": true"));
+    assert_eq!(
+        (&ignored.only_ignored, &ignored.none_ignored),
+        (&volume, &none)
+    );
+    let mixed = found(&LIST.replacen("\"ignored\": false", "\"ignored\": true", 1));
+    assert_eq!(mixed, Found::default());
+}

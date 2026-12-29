@@ -15,6 +15,7 @@ use crate::changes::{self, Pick, Rust, Selection, Vitest, Workspace};
 use crate::junit::{self, Counts, TestCase};
 use crate::{
     e2e_report, empty_binaries, hakari, kinds, layers, nextest, platform, repo_root, rust_report,
+    tags,
 };
 
 /// `Command::new("npm")` does not find `npm.cmd` on Windows.
@@ -119,14 +120,21 @@ enum Plan {
 
 /// The nextest filterset for the tests of `crates`.
 fn filterset(crates: &BTreeMap<String, Pick>) -> String {
+    let ids = |name: &str, binaries: &[String]| -> Vec<String> {
+        binaries
+            .iter()
+            .map(|binary| format!("binary_id({name}::{binary})"))
+            .collect()
+    };
     let tests: Vec<_> = crates
         .iter()
         .flat_map(|(name, pick)| match pick {
             Pick::All => vec![format!("package({name})")],
-            Pick::Binaries(binaries) => binaries
-                .iter()
-                .map(|binary| format!("binary_id({name}::{binary})"))
-                .collect(),
+            Pick::Binaries(binaries) => ids(name, binaries),
+            Pick::UnitTestsAnd(binaries) => {
+                let unit_tests = format!("(package({name}) - kind(test))");
+                [vec![unit_tests], ids(name, binaries)].concat()
+            }
         })
         .collect();
     tests.join(" | ")
@@ -142,16 +150,20 @@ fn built_tests(
         .map(|(name, pick)| {
             let tests = match pick {
                 Pick::All => workspace.tests_of(name).to_vec(),
-                Pick::Binaries(binaries) => binaries.clone(),
+                Pick::Binaries(binaries) | Pick::UnitTestsAnd(binaries) => binaries.clone(),
             };
             (name.clone(), tests)
         })
         .collect();
     // Cargo builds a package's executable only for its integration tests, so hub-cli needs one,
     // also when none of its tests run.
-    let runs_the_executable =
-        |name: &String| name == "hub-cli" || changes::RUN_THE_EXECUTABLE.contains(&name.as_str());
-    if built.keys().any(runs_the_executable) {
+    let needs_the_executable = built.iter().any(|(name, tests)| {
+        name == "hub-cli"
+            || tests
+                .iter()
+                .any(|test| workspace.runs_the_executable(name, test))
+    });
+    if needs_the_executable {
         let of_cli = built.entry("hub-cli".to_string()).or_default();
         if of_cli.is_empty() {
             of_cli.push("cli".to_string());
@@ -361,6 +373,27 @@ impl RustTests {
         args
     }
 
+    /// Why the selected test files of `part` have nothing for this step, if so: only the real OS
+    /// step runs `#[ignore]` tests, and it runs no others.
+    fn nothing_to_run(&self, part: &Part, found: &empty_binaries::Found) -> Option<&'static str> {
+        let (without, why) = if self.real_os {
+            (&found.none_ignored, "no #[ignore] tests selected")
+        } else {
+            (&found.only_ignored, "only #[ignore] tests selected")
+        };
+        part.run
+            .iter()
+            .all(|(name, pick)| match pick {
+                Pick::All => false,
+                // Unit tests are not `#[ignore]`.
+                Pick::UnitTestsAnd(_) if !self.real_os => false,
+                Pick::Binaries(tests) | Pick::UnitTestsAnd(tests) => tests
+                    .iter()
+                    .all(|test| without.contains(&format!("{name}::{test}"))),
+            })
+            .then_some(why)
+    }
+
     /// What to build and run of `selection`; `None` when the step builds all it has.
     fn part(&self, selection: &Selection) -> Option<Part> {
         let crates = match &selection.rust {
@@ -493,15 +526,18 @@ impl RustTests {
         if !built {
             return Ok(false);
         }
-        if let Some(part) = &part
-            && !self.real_os
-        {
+        if let Some(part) = &part {
             let workspace = &selection.workspace;
-            empty_binaries::check(
+            let found = empty_binaries::check(
                 root,
                 &selected_args(&part.build, workspace),
                 &built_tests(&part.build, workspace),
             )?;
+            if let Some(why) = self.nothing_to_run(part, &found) {
+                println!("{}: {why}", self.name);
+                rust_report::not_run(self.name, &report_to.env, report_to.summary.as_deref());
+                return Ok(true);
+            }
         }
         // Every run with this profile writes the same file: a run that writes none must not
         // leave the numbers of the one before it.
@@ -604,6 +640,7 @@ const STEPS: &[&str] = &[
     "check-hakari",
     "check-release-features",
     "check-layers",
+    "check-tags",
     "check-platform",
     "check-kinds",
     "check-cli-core",
@@ -644,6 +681,7 @@ fn run_step(
         "check-hakari" => hakari::run(env.ci),
         "check-release-features" => hakari::run_release_features(),
         "check-layers" => layers::run(),
+        "check-tags" => tags::run(),
         "check-platform" => platform::run(),
         "check-kinds" => kinds::run_kinds(),
         "check-cli-core" => kinds::run_cli_core(),

@@ -13,8 +13,8 @@ publish = false
 # ServerConfig::hooks,
 # store::bump_version_for_test for hub-cli's <executable>.test-bump-db, hub_core::push_testing
 # (a browser's push keys that decrypt what the core sends) (hub-cli's test-hooks turns this on), and
-# TestHooks::ssh_config (every ssh run reads that config file instead of the user's); never enabled
-# in release builds.
+# hub_machines::Hooks::ssh_config (every ssh run reads that config file instead of the user's);
+# never enabled in release builds.
 test-hooks = ["hub-agent/fake", "hub-base/test-hooks", "hub-files/test-hooks", "hub-machines/test-hooks", "hub-plugins/test-hooks", "hub-sessions/test-hooks", "hub-transfers/test-hooks"]
 
 [dependencies]

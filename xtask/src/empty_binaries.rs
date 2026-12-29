@@ -1,32 +1,30 @@
 //! Finds selected test binaries without a test: a feature that is no longer on, or a `cfg`,
 //! can leave a file in `tests/` empty, and it would pass without testing anything. The ones that
-//! may be empty say so in `crates/<crate>/tests/tags.toml`, a table for each binary:
-//!
-//! ```toml
-//! [user_path]
-//! may_be_empty = "cfg(unix): no test on Windows"
-//! ```
+//! may be empty say so with `may_be_empty` in `crates/<crate>/tests/tags.toml` (`tags.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::ErrorKind;
 use std::path::Path;
 
 use serde_json::Value;
 
 use crate::changes::output_of;
 use crate::ci::cargo_command;
+use crate::tags::{self, Tags};
 
 /// By crate, the names of files in `tests/`.
 type Binaries = BTreeMap<String, Vec<String>>;
 
-/// The binaries of a `tags.toml` that have a reason to be empty; other keys are not looked at.
+/// The binaries of a `tags.toml` that have a reason to be empty.
+#[cfg(test)]
 fn may_be_empty(tags: &str) -> Result<BTreeSet<String>, String> {
-    let tags: toml::Table = tags.parse().map_err(|e: toml::de::Error| e.to_string())?;
-    Ok(tags
-        .into_iter()
-        .filter(|(_, tag)| tag.get("may_be_empty").is_some_and(|why| why.is_str()))
+    tags::parse(tags).map(empty_ones)
+}
+
+fn empty_ones(tags: Tags) -> BTreeSet<String> {
+    tags.into_iter()
+        .filter(|(_, tag)| tag.may_be_empty)
         .map(|(binary, _)| binary)
-        .collect())
+        .collect()
 }
 
 /// A line for each of `binaries` that has no test in `list` (what `cargo nextest list
@@ -60,26 +58,48 @@ fn problems(
     Ok(problems)
 }
 
+/// The ids of the binaries with only `#[ignore]` tests, and of the ones with none of them; one
+/// without any test is in both.
+#[derive(Debug, Default, PartialEq)]
+pub struct Found {
+    pub only_ignored: BTreeSet<String>,
+    pub none_ignored: BTreeSet<String>,
+}
+
+fn find_ignored(list: &str, binaries: &Binaries) -> Result<Found, String> {
+    let list: Value =
+        serde_json::from_str(list).map_err(|e| format!("cargo nextest list: not JSON: {e}"))?;
+    let mut found = Found::default();
+    for (name, tests) in binaries {
+        for test in tests {
+            let id = format!("{name}::{test}");
+            let Some(cases) = list["rust-suites"][&id]["testcases"].as_object() else {
+                continue;
+            };
+            if cases.values().all(|case| case["ignored"] == true) {
+                found.only_ignored.insert(id.clone());
+            }
+            if cases.values().all(|case| case["ignored"] == false) {
+                found.none_ignored.insert(id);
+            }
+        }
+    }
+    Ok(found)
+}
+
 fn read_allowed(
     root: &Path,
     binaries: &Binaries,
 ) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     let mut allowed = BTreeMap::new();
     for name in binaries.keys() {
-        let path = root.join("crates").join(name).join("tests/tags.toml");
-        let tags = match std::fs::read_to_string(&path) {
-            Ok(tags) => tags,
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
-        };
-        let names = may_be_empty(&tags).map_err(|e| format!("{}: {e}", path.display()))?;
-        allowed.insert(name.clone(), names);
+        allowed.insert(name.clone(), empty_ones(tags::read(root, name)?));
     }
     Ok(allowed)
 }
 
 /// Checks `binaries`, which were built with `args`; the error is the lines to print.
-pub fn check(root: &Path, args: &[String], binaries: &Binaries) -> Result<(), String> {
+pub fn check(root: &Path, args: &[String], binaries: &Binaries) -> Result<Found, String> {
     let list = output_of(
         "cargo nextest list",
         cargo_command()
@@ -90,7 +110,7 @@ pub fn check(root: &Path, args: &[String], binaries: &Binaries) -> Result<(), St
     )?;
     let problems = problems(&list, binaries, &read_allowed(root, binaries)?)?;
     if problems.is_empty() {
-        Ok(())
+        find_ignored(&list, binaries)
     } else {
         Err(problems.join("\n"))
     }

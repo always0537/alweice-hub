@@ -35,19 +35,54 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 Run every check with `cargo xtask ci`: fmt and the `check-*` steps run every time, clippy and the tests
 only where the changes since the merge-base with `origin/master` (uncommitted ones too) affect them.
 `cargo xtask e2e` runs the browser tests, also only when the changes affect them. `--all` (or
-`HUB_TEST_ALL=1`) runs every test; `cargo xtask changes` prints what would run and why.
+`HUB_TEST_ALL=1`) runs every test.
+`cargo xtask changes` prints what runs and why; a part's change runs that part, the parts that use
+it, the tests of the core tagged with them, its unit tests and `basic`. The tags are in
+`tests/tags.toml` of `hub-core` and `hub-cli`; a change to one of these two crates itself runs all of
+its tests, a change to one test file only that file. The unit tests of `hub-cli` also run when a
+crate it depends on directly changes.
 When only some crates are selected, only those are built, tested and checked by clippy; when none
 is, neither runs (except clippy on the release build of `hub-client`).
-`crates/hub-core/tests/basic.rs` starts the whole server and runs for every PR that changes Rust, so
-only short flows belong in it. `cargo xtask check-layers` (part of `cargo xtask ci`) checks that the
-crates depend on each other only along the table in `xtask/src/layers.rs`; a new dependency between
-parts needs a design change first.
+`crates/hub-core/tests/basic.rs` starts the whole server and runs for every change to the product, so
+only short flows belong in it. `cargo xtask check-tags` (part of `cargo xtask ci`) fails on a test
+file of `hub-core` or `hub-cli` without tags. `cargo xtask check-layers` (part of `cargo xtask ci`)
+checks that the crates depend on each other only along the table in `xtask/src/layers.rs`; a new
+dependency between parts needs a design change first.
 After adding a third-party dependency or changing its features, run `cargo hakari generate` and
 `cargo hakari manage-deps`, and update `xtask/release-features.txt` (`cargo xtask
 check-release-features` prints the differences; a feature the release build did not have needs a
 reason).
 `cargo xtask dist` builds `target/release/alweice-hub` with the web app next to it.
 `cargo xtask smoke-scan` shows what `agent scan` finds on this machine (real CLIs, `--version` only).
+
+## Adding a part, an endpoint, a migration, a test across parts
+
+**An endpoint**, for example in the plugins: add the route to `routes()` in
+`crates/hub-plugins/src/api.rs`, with a handler that takes `State<PluginsState>`. A path with a body
+limit, an upload or a content policy of its own, or one that is only for browsers or not passed on to
+other machines, needs a `PathRule` in `hub_plugins::rules()`. The test goes in
+`crates/hub-plugins/tests/` and starts the part with `common::start()`. Nothing changes in `hub-core`.
+
+**A migration**: take the next number of the whole program and put the file in `migrations/` of the
+part that owns the table; add it to that part's `MIGRATIONS` and `migrations/README.md`. One that
+changes tables of two or more parts, or of `hub-base`, goes in `hub-base`. When two PRs take the same
+number, the database no longer opens in the tests of the one merged later: give that one the next
+number.
+
+**A part** is a new crate that exports `Deps`, `rules()`, `assemble`, `MIGRATIONS`, `Hooks` and a
+`testing` feature, as `crates/hub-plugins/src/lib.rs` does.
+
+1. Give it a row in the table in `xtask/src/layers.rs`; which parts it may use is a design decision.
+2. In `hub-core`: call its `assemble` in `server.rs` after the parts it needs, add its `Hooks` to
+   `TestHooks`, its `rules()` to `rules.rs`, its `MIGRATIONS` to `all_migrations()`, and its routes and
+   background work to `tests/basic.rs`.
+3. Add it to `SCANNED_CRATES` in `xtask/src/platform.rs`, and to the layout and rule 2 here.
+
+**A test across parts** goes in `crates/hub-core/tests/` and uses `TestCore`. Add its file to
+`crates/hub-core/tests/tags.toml` with `uses`, the parts it uses; when in doubt, name more, as a
+missing one means the test does not run when that part changes. If it runs the built `alweice-hub`,
+add `runs_the_executable` with the reason, and `hub-cli` to `uses`. A test that needs one part, and
+the ones that part may use, goes in that part instead.
 
 ## Rules
 

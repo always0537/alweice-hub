@@ -1,0 +1,161 @@
+# What `cargo xtask` needs to know about the test files in this folder.
+# `uses`: the crates a file's tests use, whose changes run them; when in doubt, name more.
+# `hub-base` alone means only the core itself is tested: a change to hub-base runs everything.
+
+[agents_cross]
+uses = ["hub-agents", "hub-plugins", "hub-sessions"]
+
+[attachments_cross]
+uses = ["hub-machines", "hub-sessions"]
+
+[auth]
+uses = ["hub-agents", "hub-base"]
+
+# Also runs whenever any product crate is affected.
+[basic]
+uses = [
+    "hub-agents",
+    "hub-files",
+    "hub-folders",
+    "hub-machines",
+    "hub-plugins",
+    "hub-sessions",
+    "hub-transfers",
+]
+
+[db_busy]
+uses = ["hub-agents", "hub-files", "hub-machines"]
+
+[devices_cross]
+uses = ["hub-machines", "hub-sessions"]
+
+[events]
+uses = ["hub-agents", "hub-machines", "hub-sessions"]
+
+[files_download_cross]
+uses = ["hub-files", "hub-machines"]
+
+[files_edit_cross]
+uses = ["hub-files", "hub-machines"]
+
+[files_forward]
+uses = ["hub-files", "hub-machines"]
+
+[files_jobs_cross]
+uses = ["hub-files", "hub-machines"]
+
+[files_manage_cross]
+uses = ["hub-files", "hub-machines"]
+
+[files_roots_cross]
+uses = ["hub-files", "hub-machines"]
+
+[files_trash_cross]
+uses = ["hub-files", "hub-machines"]
+
+[files_upload_cross]
+uses = ["hub-files", "hub-machines"]
+
+[files_view]
+uses = ["hub-files", "hub-machines"]
+
+[files_watch_cross]
+uses = ["hub-files", "hub-machines"]
+
+[forward_cross]
+uses = ["hub-agents", "hub-files", "hub-machines", "hub-plugins", "hub-sessions", "hub-transfers"]
+
+[http]
+uses = ["hub-base"]
+
+[hub_cross]
+uses = ["hub-machines"]
+
+[lock]
+uses = ["hub-agents", "hub-base", "hub-machines", "hub-sessions"]
+
+[lock_live]
+uses = ["hub-agents", "hub-machines", "hub-sessions"]
+
+[machines_datalink_cross]
+uses = ["hub-cli", "hub-files", "hub-machines"]
+runs_the_executable = "the container runs the built alweice-hub"
+
+[mcp_cross]
+uses = ["hub-machines", "hub-sessions"]
+
+[passkey]
+uses = ["hub-base", "hub-sessions"]
+
+[pictures_cross]
+uses = ["hub-machines", "hub-sessions"]
+
+[plugin_checks_cross]
+uses = ["hub-agents", "hub-machines", "hub-plugins"]
+
+[plugin_move_cross]
+uses = ["hub-agents", "hub-machines", "hub-plugins"]
+
+[plugin_settings_cross]
+uses = ["hub-agents", "hub-machines", "hub-plugins"]
+
+[plugin_updates_cross]
+uses = ["hub-agents", "hub-machines", "hub-plugins"]
+
+[plugins_cross]
+uses = ["hub-agents", "hub-machines", "hub-plugins", "hub-sessions"]
+
+[plugins_install_cross]
+uses = ["hub-agents", "hub-machines", "hub-plugins"]
+
+[project_copies]
+uses = ["hub-agents", "hub-machines", "hub-plugins", "hub-sessions"]
+
+[project_files]
+uses = ["hub-agents", "hub-machines", "hub-plugins", "hub-sessions"]
+
+[project_plugins_cross]
+uses = ["hub-agents", "hub-machines", "hub-plugins", "hub-sessions"]
+
+[prompts_cross]
+uses = ["hub-agents", "hub-files", "hub-machines", "hub-sessions"]
+
+[push_cross]
+uses = ["hub-agents", "hub-machines", "hub-sessions"]
+
+[push_testing]
+uses = ["hub-machines"]
+
+[push_transfers]
+uses = ["hub-files", "hub-machines", "hub-transfers"]
+
+[quota_schedule_cross]
+uses = ["hub-agents", "hub-machines", "hub-sessions"]
+
+[relay_cross]
+uses = ["hub-machines", "hub-sessions"]
+
+[relay_side_cross]
+uses = ["hub-agents", "hub-machines", "hub-sessions"]
+
+[remote_notices]
+uses = ["hub-cli", "hub-machines", "hub-sessions"]
+runs_the_executable = "the container runs the built alweice-hub"
+
+[session_messages]
+uses = ["hub-agents", "hub-machines", "hub-sessions"]
+
+[session_messages_remote]
+uses = ["hub-agents", "hub-machines", "hub-sessions"]
+
+[session_owner]
+uses = ["hub-agents", "hub-machines", "hub-sessions"]
+
+[sign_in]
+uses = ["hub-agents", "hub-machines", "hub-sessions"]
+
+[transfers_api_cross]
+uses = ["hub-files", "hub-machines", "hub-transfers"]
+
+[transfers_run]
+uses = ["hub-files", "hub-machines", "hub-transfers"]

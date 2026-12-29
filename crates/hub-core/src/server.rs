@@ -124,272 +124,16 @@ impl ServerConfig {
     }
 }
 
-/// Switches for tests, set by `serve` from `HUB_TEST_*` variables. Without the `test-hooks`
-/// feature this is empty and changes nothing.
+/// Switches for tests, set by `serve` from `HUB_TEST_*` variables or by the tests themselves.
+/// Without the `test-hooks` feature each part's are empty and change nothing.
 #[derive(Debug, Clone, Default)]
 pub struct TestHooks {
-    /// `HUB_TEST_HANG`: every `/api/*` request is accepted and never answered, like a core that
-    /// is stuck.
-    #[cfg(feature = "test-hooks")]
-    pub hang: bool,
-    /// The version `GET /api/hub` reports instead of the package version (the executable's
-    /// `.test-version` file, read by `serve`).
-    #[cfg(feature = "test-hooks")]
-    pub version: Option<String>,
-    /// `HUB_TEST_SESSION_SCRIPT`: every agent's sessions are read through a
-    /// `hub_agent::session::script::ScriptDriver` on this file, which it reads again on every
-    /// driver call.
-    #[cfg(feature = "test-hooks")]
-    pub session_script: Option<PathBuf>,
-    /// How far an event socket may fall behind before it is closed; `None` is the default of
-    /// `Sessions` (DESIGN-05 K127). Only for tests that run the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub events_capacity: Option<usize>,
-    /// `HUB_TEST_EVENTS_PING_MS`: how often an event socket is pinged and its sign-in checked
-    /// again; `None` is every 20 seconds.
-    #[cfg(feature = "test-hooks")]
-    pub events_ping: Option<Duration>,
-    /// `HUB_TEST_GIT`: the git to run instead of the one on PATH; an empty path is as if there
-    /// were none. Not checked for `.cmd` or `.bat`.
-    #[cfg(feature = "test-hooks")]
-    pub git: Option<PathBuf>,
-    /// How often the working folders are looked at; `None` is every 2 seconds. Only for tests
-    /// that run the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub folders_poll: Option<Duration>,
-    /// How often expired file watch leases are swept; `None` is every 5 seconds. Only for tests
-    /// that run the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub watch_sweep: Option<Duration>,
-    /// How long an upload may go without a byte before it counts as stopped; `None` is 60
-    /// seconds. Only for tests that run the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub upload_idle: Option<Duration>,
-    /// `HUB_TEST_UPLOAD_THROTTLE`: an upload is written no faster than this many bytes a
-    /// second, so a progress bar can be seen moving; `None` is as fast as it comes.
-    #[cfg(feature = "test-hooks")]
-    pub upload_throttle: Option<u64>,
-    /// How long a copy or move job waits before each item that is not a folder, so a test can
-    /// watch it run (`HUB_TEST_JOB_ITEM_DELAY_MS`); `None` waits not at all.
-    #[cfg(feature = "test-hooks")]
-    pub job_item_delay: Option<Duration>,
-    /// How long a transfer waits before each file or link, so a test can stop it on the way
-    /// (`HUB_TEST_TRANSFER_ITEM_DELAY_MS`); `None` waits not at all.
-    #[cfg(feature = "test-hooks")]
-    pub transfer_item_delay: Option<Duration>,
-    /// How long an agent idles before its quota is read again; `None` is 15 minutes. Only for
-    /// tests that run the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub quota_idle: Option<Duration>,
-    /// `HUB_TEST_QUOTA_SCRIPT`: every agent's quota is read from this file instead of from its
-    /// agent, read again on every read.
-    #[cfg(feature = "test-hooks")]
-    pub quota_script: Option<PathBuf>,
-    /// Where the quota service notes the start of every read (agent, trigger, moment); `None`
-    /// notes nothing. Only for tests that run the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub quota_starts: Option<ReadStarts>,
-    /// How long a sign-in to an agent's account may take; `None` is 15 minutes. Only for tests
-    /// that run the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub sign_in_limit: Option<Duration>,
-    /// How long the result of such a sign-in is kept; `None` is 10 minutes. Only for tests that
-    /// run the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub sign_in_keep: Option<Duration>,
-    /// How long a job of the plugins may take; `None` is 5 minutes. Only for tests that run the
-    /// core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub plugin_job_limit: Option<Duration>,
-    /// How long an update may take in each agent; `None` is 4 minutes. Only for tests that run
-    /// the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub plugin_settle_limit: Option<Duration>,
-    /// How often the agents are looked at for plugins that are not as they are set; `None` is
-    /// every minute. Only for tests that run the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub plugin_sync: Option<Duration>,
-    /// How long a failed job is kept; `None` is 10 minutes. Only for tests that run the core
-    /// in-process.
-    #[cfg(feature = "test-hooks")]
-    pub plugin_job_keep: Option<Duration>,
-    /// Manages the plugins of every kind of agent instead of the kind's own driver. Only for
-    /// tests that run the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub plugin_drivers: Option<PluginDrivers>,
-    /// `HUB_TEST_PICTURE_SAVE_FAIL=1`: `render_html` fails every time it saves a copy.
-    #[cfg(feature = "test-hooks")]
-    pub picture_save_fail: bool,
-    /// `HUB_TEST_LOCK_IDLE_SECS`: how many seconds a browser may go unused before it locks;
-    /// `None` is 5 minutes.
-    #[cfg(feature = "test-hooks")]
-    pub lock_idle_secs: Option<i64>,
-    /// Every ssh run reads this config file instead of the user's `~/.ssh/config`. Only for
-    /// tests that run the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub ssh_config: Option<PathBuf>,
-    /// The `ssh` and `ssh-keygen` the machines run instead of the ones found on this machine
-    /// (a test's `ssh` that stops answering, as a machine gone quiet does). Only for tests that
-    /// run the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub ssh_programs: Option<(PathBuf, PathBuf)>,
-    /// How long a remote core may take to answer through a new forward; `None` is 30 seconds.
-    /// Only for tests that run the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub remote_start_wait: Option<Duration>,
-    /// `HUB_TEST_INSTALL_BASE`: where a machine being added downloads the install script from,
-    /// instead of the GitHub Pages site (`<base>/install.sh`, `<base>/install.ps1`).
-    #[cfg(feature = "test-hooks")]
-    pub install_base: Option<String>,
-    /// The `hubId` the `hub` step of adding a machine reads instead of the remote's (a hub
-    /// installed by the test itself has an id the test cannot know beforehand). Only for tests
-    /// that run the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub add_hub_id: Option<String>,
-    /// The `hub` step of adding a machine waits for a permit of this once it has read the
-    /// `hubId`, so a test can cancel it there. Only for tests that run the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub add_hold: Option<Arc<tokio::sync::Semaphore>>,
-    /// How long the browser the last relay held is kept after its socket ends; `None` is 5
-    /// seconds. Only for tests that run the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub relay_grace: Option<Duration>,
-    /// How long a relay may answer no ping before its socket is closed; `None` is 30 seconds.
-    /// Only for tests that run the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub relay_pong_timeout: Option<Duration>,
-    /// How long the Hub a message is for may take; `None` is 60 seconds. Only for tests that run
-    /// the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub mail_wait: Option<Duration>,
-    /// How long an agent waits for the Hub that owns its session to do what it called a tool for;
-    /// `None` is 75 seconds. Only for tests that run the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub request_wait: Option<Duration>,
-    /// The update batch a core carries on after its restart waits for a permit of this once the
-    /// result of its own update has been taken over, so a test can connect the machines first.
-    /// Only for tests that run the core in-process.
-    #[cfg(feature = "test-hooks")]
-    pub carry_on_hold: Option<Arc<tokio::sync::Notify>>,
-}
-
-impl TestHooks {
-    /// Those of what is in hub-base.
-    pub fn base(&self) -> BaseHooks {
-        #[cfg(feature = "test-hooks")]
-        return BaseHooks {
-            lock_idle_secs: self.lock_idle_secs,
-            upload_idle: self.upload_idle,
-            events_capacity: self.events_capacity,
-            events_ping: self.events_ping,
-            hang: self.hang,
-            version: self.version.clone(),
-        };
-        // Not `BaseHooks {}`: hub-base's `testing` gives it its fields without this crate's feature.
-        #[cfg(not(feature = "test-hooks"))]
-        BaseHooks::default()
-    }
-
-    /// Those of the files.
-    fn files(&self) -> files::Hooks {
-        #[cfg(feature = "test-hooks")]
-        return files::Hooks {
-            watch_sweep: self.watch_sweep,
-            upload_throttle: self.upload_throttle,
-            job_item_delay: self.job_item_delay,
-        };
-        // Not `Hooks {}`, as for `base`.
-        #[cfg(not(feature = "test-hooks"))]
-        files::Hooks::default()
-    }
-
-    /// Those of the plugins.
-    fn plugins(&self) -> plugins::Hooks {
-        #[cfg(feature = "test-hooks")]
-        return plugins::Hooks {
-            job_limit: self.plugin_job_limit,
-            settle_limit: self.plugin_settle_limit,
-            sync: self.plugin_sync,
-            job_keep: self.plugin_job_keep,
-            drivers: self.plugin_drivers.clone(),
-            git: self.git.clone(),
-        };
-        // Not `Hooks {}`, as for `base`.
-        #[cfg(not(feature = "test-hooks"))]
-        plugins::Hooks::default()
-    }
-
-    /// Those of the machines.
-    fn machines(&self) -> hub_machines::Hooks {
-        #[cfg(feature = "test-hooks")]
-        return hub_machines::Hooks {
-            ssh_config: self.ssh_config.clone(),
-            ssh_programs: self.ssh_programs.clone(),
-            remote_start_wait: self.remote_start_wait,
-            install_base: self.install_base.clone(),
-            add_hub_id: self.add_hub_id.clone(),
-            add_hold: self.add_hold.clone(),
-            relay_grace: self.relay_grace,
-            relay_pong_timeout: self.relay_pong_timeout,
-            mail_wait: self.mail_wait,
-            request_wait: self.request_wait,
-            carry_on_hold: self.carry_on_hold.clone(),
-        };
-        // Not `Hooks {}`, as for `base`.
-        #[cfg(not(feature = "test-hooks"))]
-        hub_machines::Hooks::default()
-    }
-
-    /// Those of the transfers.
-    fn transfers(&self) -> hub_transfers::Hooks {
-        #[cfg(feature = "test-hooks")]
-        return hub_transfers::Hooks {
-            transfer_item_delay: self.transfer_item_delay,
-        };
-        // Not `Hooks {}`, as for `base`.
-        #[cfg(not(feature = "test-hooks"))]
-        hub_transfers::Hooks::default()
-    }
-
-    /// Those of the sessions.
-    fn sessions(&self) -> hub_sessions::Hooks {
-        #[cfg(feature = "test-hooks")]
-        return hub_sessions::Hooks {
-            session_script: self.session_script.clone(),
-            git: self.git.clone(),
-            folders_poll: self.folders_poll,
-            quota_idle: self.quota_idle,
-            quota_script: self.quota_script.clone(),
-            quota_starts: self.quota_starts.clone(),
-            sign_in_limit: self.sign_in_limit,
-            sign_in_keep: self.sign_in_keep,
-            picture_save_fail: self.picture_save_fail,
-        };
-        // Not `Hooks {}`, as for `base`.
-        #[cfg(not(feature = "test-hooks"))]
-        hub_sessions::Hooks::default()
-    }
-
-    fn hang(&self) -> bool {
-        #[cfg(feature = "test-hooks")]
-        return self.hang;
-        #[cfg(not(feature = "test-hooks"))]
-        false
-    }
-
-    /// The broadcast capacity of the event bus, when a test set one.
-    fn events_capacity(&self) -> Option<usize> {
-        #[cfg(feature = "test-hooks")]
-        return self.events_capacity;
-        #[cfg(not(feature = "test-hooks"))]
-        None
-    }
-
-    /// How long an agent idles before its quota is read again.
-    #[cfg(test)]
-    pub(crate) fn quota_idle(&self) -> Duration {
-        self.sessions().quota_idle()
-    }
+    pub base: BaseHooks,
+    pub files: hub_files::Hooks,
+    pub plugins: hub_plugins::Hooks,
+    pub sessions: hub_sessions::Hooks,
+    pub machines: hub_machines::Hooks,
+    pub transfers: hub_transfers::Hooks,
 }
 
 pub struct AppState {
@@ -450,7 +194,7 @@ pub(crate) fn router(state: Arc<AppState>, parts: Router) -> Router {
         .merge(auth::routes(state.env.auth.clone()))
         .merge(lock::routes(state.env.auth.clone()));
     let auth = state.env.auth.clone();
-    let hang = state.config.hooks.hang();
+    let hang = state.config.hooks.base.hang();
     let rules = state.rules.clone();
     let web = Router::new().fallback(fallback).with_state(state);
     layers(routes, auth, rules, hang, Some(web))
@@ -669,7 +413,7 @@ pub async fn serve(
     let log = Log::new(&config.data_dir);
     let db = Db::new(conn);
     let bus = Arc::new(Bus::new());
-    if let Some(capacity) = config.hooks.events_capacity() {
+    if let Some(capacity) = config.hooks.base.events_capacity() {
         bus.set_capacity(capacity);
     }
     let auth = AuthState::new(
@@ -677,7 +421,7 @@ pub async fn serve(
         config.core(),
         db.clone(),
         log.clone(),
-        config.hooks.base(),
+        config.hooks.base.clone(),
     );
     let env = PartEnv {
         config: config.core(),
@@ -688,7 +432,7 @@ pub async fn serve(
         closing: closing_rx.clone(),
         stop_requested: stop_tx.clone(),
         auth: auth.clone(),
-        hooks: config.hooks.base(),
+        hooks: config.hooks.base.clone(),
     };
     let (notices_tx, notices) = tokio::sync::mpsc::unbounded_channel();
     let kinds = Kinds::new(hub_agent::adapters::ALL);
@@ -698,7 +442,7 @@ pub async fn serve(
         files::Deps {
             remote: remote.clone(),
         },
-        config.hooks.files(),
+        config.hooks.files.clone(),
     )
     .await
     .map_err(io::Error::other)?;
@@ -722,7 +466,7 @@ pub async fn serve(
             updater: config.updater.clone(),
             browsers: browsers_tx,
         },
-        config.hooks.machines(),
+        config.hooks.machines.clone(),
     )
     .await
     .map_err(io::Error::other)?;
@@ -743,7 +487,7 @@ pub async fn serve(
             // Needs you, done and failed go to the notifier, which pushes them (PRD-25).
             notices: Some(notices_tx),
         },
-        config.hooks.sessions(),
+        config.hooks.sessions.clone(),
     )
     .await
     .map_err(io::Error::other)?;
@@ -760,7 +504,7 @@ pub async fn serve(
             folders: sessions.folders().clone(),
             places: Arc::new(PluginSessions(sessions.clone())),
         },
-        config.hooks.plugins(),
+        config.hooks.plugins.clone(),
     )
     .await
     .map_err(io::Error::other)?;
@@ -775,7 +519,7 @@ pub async fn serve(
             datalinks: machines_part.state.datalinks.clone(),
             push: machines_part.state.push.clone(),
         },
-        config.hooks.transfers(),
+        config.hooks.transfers.clone(),
     )
     .await
     .map_err(io::Error::other)?;

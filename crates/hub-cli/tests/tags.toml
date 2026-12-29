@@ -1,0 +1,69 @@
+# What `cargo xtask` needs to know about the test files in this folder.
+# `uses`: the crates a file's tests use, whose changes run them; when in doubt, name more.
+
+[agent]
+uses = ["hub-agent-base", "hub-cli", "hub-client", "hub-core", "hub-platform"]
+runs_the_executable = "runs the built alweice-hub"
+
+[cli]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-ssh"]
+runs_the_executable = "runs the built alweice-hub"
+
+[install]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-machines", "hub-platform"]
+runs_the_executable = "runs the built alweice-hub"
+
+[install_swap]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-platform"]
+runs_the_executable = "runs the built alweice-hub"
+
+[manage]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-machines", "hub-platform"]
+runs_the_executable = "runs the built alweice-hub"
+
+[manifest]
+uses = ["hub-cli"]
+runs_the_executable = "reads the built alweice-hub"
+
+[password]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-platform"]
+runs_the_executable = "runs the built alweice-hub"
+
+[ports]
+uses = ["hub-cli"]
+
+[real_os]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-platform"]
+runs_the_executable = "runs the built alweice-hub"
+
+[scripts]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-machines", "hub-platform"]
+runs_the_executable = "runs the built alweice-hub"
+
+[serve]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-platform"]
+runs_the_executable = "runs the built alweice-hub"
+
+[serve_update]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-machines", "hub-platform"]
+runs_the_executable = "runs the built alweice-hub"
+
+[update]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-machines", "hub-platform"]
+runs_the_executable = "runs the built alweice-hub"
+
+[update_background]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-platform"]
+runs_the_executable = "runs the built alweice-hub"
+
+[update_check]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-machines", "hub-platform"]
+runs_the_executable = "runs the built alweice-hub"
+
+[update_command]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-platform"]
+runs_the_executable = "runs the built alweice-hub"
+
+[web]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-machines", "hub-platform"]
+runs_the_executable = "runs the built alweice-hub"

@@ -198,7 +198,13 @@ fn workspace() -> Workspace {
     ];
     let members: Vec<_> = packages.iter().map(|p| p["id"].clone()).collect();
     let metadata = serde_json::json!({"workspace_members": members, "packages": packages});
-    Workspace::parse(&metadata.to_string(), "/repo").unwrap()
+    Workspace::parse(&metadata.to_string(), "/repo")
+        .unwrap()
+        .with_tags(|name| match name {
+            "hub-core" => tags::parse("http.runs_the_executable = 'starts it'"),
+            _ => Ok(tags::Tags::new()),
+        })
+        .unwrap()
 }
 
 fn picks(crates: &[(&str, Pick)]) -> BTreeMap<String, Pick> {
@@ -320,6 +326,87 @@ fn only_a_selection_of_crates_is_built_alone() {
     for step in [RustTests::workspace(), RustTests::real_os()] {
         assert_eq!(step.part(&all()), None);
     }
+}
+
+#[test]
+fn executable_tests_build_the_executable() {
+    let build = |pick| super::selected_build_args(&picks(&[("hub-core", pick)]), &workspace());
+    let with_the_executable = [
+        "-p",
+        "hub-cli",
+        "--test",
+        "cli",
+        "--features",
+        "hub-cli/test-hooks,hub-core/test-hooks",
+    ];
+    for pick in [Pick::All, binaries(&["basic", "http"])] {
+        let args = build(pick);
+        for pair in with_the_executable.chunks(2) {
+            assert!(
+                args.windows(2).any(|args| args == pair),
+                "{pair:?}: {args:?}"
+            );
+        }
+    }
+    assert_eq!(
+        build(binaries(&["basic"])).join(" "),
+        "test --no-run -p hub-core --lib --bins --test basic --features hub-core/test-hooks"
+    );
+}
+
+#[test]
+fn ignored_tests_alone_are_left_to_the_real_os_step() {
+    let found = empty_binaries::Found {
+        only_ignored: ["hub-cli::real_os".to_string()].into(),
+        none_ignored: ["hub-cli::cli".to_string()].into(),
+    };
+    let nothing_to_run = |step: RustTests, crates: &[(&str, Pick)]| {
+        let part = Part {
+            build: picks(crates),
+            run: picks(crates),
+        };
+        step.nothing_to_run(&part, &found)
+    };
+    let real_os = [("hub-cli", binaries(&["real_os"]))];
+    let cli = [("hub-cli", binaries(&["cli"]))];
+    let only = Some("only #[ignore] tests selected");
+    assert_eq!(nothing_to_run(RustTests::workspace(), &real_os), only);
+    assert_eq!(nothing_to_run(RustTests::workspace(), &cli), None);
+    let no = Some("no #[ignore] tests selected");
+    assert_eq!(nothing_to_run(RustTests::real_os(), &cli), no);
+    assert_eq!(nothing_to_run(RustTests::real_os(), &real_os), None);
+    for crates in [
+        &[("hub-cli", binaries(&["cli", "real_os"]))][..],
+        &[("hub-cli", Pick::All)],
+    ] {
+        assert_eq!(nothing_to_run(RustTests::workspace(), crates), None);
+        assert_eq!(nothing_to_run(RustTests::real_os(), crates), None);
+    }
+    let unit_tests = |test: &str| [("hub-cli", Pick::UnitTestsAnd(vec![test.to_string()]))];
+    for test in ["cli", "real_os"] {
+        assert_eq!(
+            nothing_to_run(RustTests::workspace(), &unit_tests(test)),
+            None
+        );
+    }
+    assert_eq!(nothing_to_run(RustTests::real_os(), &unit_tests("cli")), no);
+    assert_eq!(
+        nothing_to_run(RustTests::real_os(), &unit_tests("real_os")),
+        None
+    );
+}
+
+#[test]
+fn unit_tests_run_with_the_binaries() {
+    let crates = picks(&[("hub-core", Pick::UnitTestsAnd(vec!["basic".to_string()]))]);
+    assert_eq!(
+        filterset(&crates),
+        "(package(hub-core) - kind(test)) | binary_id(hub-core::basic)"
+    );
+    assert_eq!(
+        super::selected_build_args(&crates, &workspace()).join(" "),
+        "test --no-run -p hub-core --lib --bins --test basic --features hub-core/test-hooks"
+    );
 }
 
 #[test]

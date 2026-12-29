@@ -22,7 +22,7 @@ use crate::package;
 use crate::service::PluginDrivers;
 
 /// The plugins of every kind of agent, in memory, in place of the agents' own drivers
-/// (`TestHooks::plugin_drivers`). Agents of one kind share theirs. Clones are the same one.
+/// (`Hooks::drivers`). Agents of one kind share theirs. Clones are the same one.
 #[derive(Clone, Default)]
 pub struct FakePlugins(Arc<Mutex<Fakes>>);
 
