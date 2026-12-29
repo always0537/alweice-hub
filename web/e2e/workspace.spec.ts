@@ -148,6 +148,15 @@ test('three areas, tabs kept and file addresses', async ({ page, browser }) => {
       return el.scrollLeft
     }),
   ).toBeGreaterThan(0)
+  // The mouse wheel scrolls it too, up to the left and down to the right.
+  const scrolled = () => strip.evaluate((el) => el.scrollLeft)
+  const atEnd = await scrolled()
+  await strip.hover()
+  await page.mouse.wheel(0, -100)
+  await expect.poll(scrolled).toBeLessThan(atEnd)
+  const left = await scrolled()
+  await page.mouse.wheel(0, 50)
+  await expect.poll(scrolled).toBeGreaterThan(left)
 
   // 8. On a narrow screen the files drawer covers the main area until it is closed.
   await page.setViewportSize({ width: 375, height: 700 })

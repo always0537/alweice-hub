@@ -20,9 +20,9 @@
 // changed, Enter opens the selected one, also on a phone, and Escape closes it. Tab and Shift+Enter
 // are the field's own. While the picked one is being opened the list stays and the field cannot be
 // typed in: it is emptied once that is done, and words typed meanwhile would be lost.
-// Pictures (PRD-51) are pasted into the field or chosen with the button; the view keeps them and
-// takes those dropped. Pasting something with text in it (a part of a Word document comes with a
-// picture of it) pastes the text, as always.
+// Pictures (PRD-51) are pasted into the field or, on a phone or tablet, chosen with the button; a
+// computer has no button (PRD-70). The view keeps them and takes those dropped. Pasting something
+// with text in it (a part of a Word document comes with a picture of it) pastes the text, as always.
 import { computed, nextTick, ref, useId, useTemplateRef, watch } from 'vue'
 import type { Choice, CommandSpec, ContextUsage } from '../../api'
 import { parseWebCommand } from '../../commands'
@@ -263,7 +263,6 @@ function onChosen() {
   input.value = ''
   if (files.length === 0) return
   emit('addPictures', files)
-  if (!onTouch) field.value?.focus()
 }
 
 const round =
@@ -301,7 +300,7 @@ const plain =
         :pictures="pictures ?? []"
         @remove="emit('removePicture', $event)"
         @retry="emit('retryPicture', $event)"
-        @emptied="pictureButton?.focus()"
+        @emptied="(pictureButton ?? field)?.focus()"
       />
       <textarea
         ref="field"
@@ -327,7 +326,7 @@ const plain =
       <!-- Too narrow for both, the buttons on the right go on a line of their own. -->
       <div class="flex min-w-0 flex-wrap items-center gap-1 px-2 pt-1 pb-2">
         <div class="flex min-w-0 flex-[1_1_150px] items-center gap-1">
-          <template v-if="takesPictures">
+          <template v-if="takesPictures && onTouch">
             <input
               ref="pictureInput"
               type="file"
