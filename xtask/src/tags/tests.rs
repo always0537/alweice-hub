@@ -69,3 +69,59 @@ fn a_crate_without_tags_has_none() {
     let root = tempfile::tempdir().unwrap();
     assert_eq!(read(root.path(), "hub-files"), Ok(Tags::new()));
 }
+
+/// A workspace of hub-core, with `tests` and these tags, and hub-plugins.
+fn workspace(tests: &[&str], tags: &str) -> Workspace {
+    let targets: Vec<_> = tests
+        .iter()
+        .map(|test| serde_json::json!({"name": test, "kind": ["test"]}))
+        .collect();
+    let package = |name: &str, targets: &[serde_json::Value]| {
+        serde_json::json!({
+            "id": name,
+            "name": name,
+            "manifest_path": format!("/repo/crates/{name}/Cargo.toml"),
+            "dependencies": [],
+            "targets": targets,
+        })
+    };
+    let metadata = serde_json::json!({
+        "workspace_members": ["hub-core", "hub-plugins"],
+        "packages": [package("hub-core", &targets), package("hub-plugins", &[])],
+    });
+    Workspace::parse(&metadata.to_string(), "/repo")
+        .unwrap()
+        .with_tags(|name| parse(if name == "hub-core" { tags } else { "" }))
+        .unwrap()
+}
+
+#[test]
+fn an_untagged_binary_fails() {
+    let tagged = "[basic]\nuses = [\"hub-plugins\"]\n";
+    assert_eq!(problems(&workspace(&["basic"], tagged)), [""; 0]);
+    assert_eq!(
+        problems(&workspace(&["basic", "events"], tagged)),
+        ["hub-core::events: not in crates/hub-core/tests/tags.toml"]
+    );
+    for no_uses in ["[basic]\nmay_be_empty = \"why\"", "[basic]\nuses = []"] {
+        assert_eq!(
+            problems(&workspace(&["basic"], no_uses)),
+            ["hub-core::basic: no `uses` in crates/hub-core/tests/tags.toml"]
+        );
+    }
+}
+
+#[test]
+fn a_tag_without_a_binary_fails() {
+    assert_eq!(
+        problems(&workspace(&[], "[gone]\nuses = [\"hub-plugins\"]")),
+        ["hub-core::gone: in crates/hub-core/tests/tags.toml, but there is no such test"]
+    );
+    assert_eq!(
+        problems(&workspace(&["basic"], "[basic]\nuses = [\"hub-plugin\"]")),
+        [
+            "hub-core::basic: uses hub-plugin in crates/hub-core/tests/tags.toml, but there is \
+             no such crate"
+        ]
+    );
+}

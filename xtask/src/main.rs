@@ -28,9 +28,9 @@ use std::process::ExitCode;
 const USAGE: &str = "Usage: cargo xtask <command>
 
   ci [--all]      Run every check: fmt, clippy, tests, check-hakari, check-release-features,
-                  check-layers, check-platform, check-kinds, check-cli-core, check-versions,
-                  check-workflows, check-e2e-imports, web build and tests. Only the tests
-                  the changes since HUB_TEST_BASE (default: the merge-base with origin/master)
+                  check-layers, check-tags, check-platform, check-kinds, check-cli-core,
+                  check-versions, check-workflows, check-e2e-imports, web build and tests. Only
+                  the tests the changes since HUB_TEST_BASE (default: the merge-base with origin/master)
                   affect; --all or HUB_TEST_ALL=1 runs every test
   changes [--github-output]
                   Print which tests the changes since HUB_TEST_BASE (default: the merge-base with
@@ -43,6 +43,8 @@ const USAGE: &str = "Usage: cargo xtask <command>
                   xtask/release-features.txt, and that no feature for tests is on in it
   check-layers    Check that the crates of the core depend on each other only along the edges in
                   xtask/src/layers.rs
+  check-tags      Check that every test file of the core and the CLI says in its crate's
+                  tests/tags.toml which crates it uses
   check-platform  Check that OS-specific code stays in hub-platform (integration tests in
                   crates/*/tests/, tests.rs files and build.rs are not checked)
   check-kinds     Check that only the agent adapters name an agent kind
@@ -116,6 +118,7 @@ fn main() -> ExitCode {
         ["check-hakari"] => hakari::run(nextest::Env::read().ci),
         ["check-release-features"] => hakari::run_release_features(),
         ["check-layers"] => layers::run(),
+        ["check-tags"] => tags::run(),
         ["check-platform"] => platform::run(),
         ["check-kinds"] => kinds::run_kinds(),
         ["check-cli-core"] => kinds::run_cli_core(),

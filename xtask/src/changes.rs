@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use crate::ci::cargo_command;
 use crate::repo_root;
+use crate::tags::{self, Tag, Tags};
 
 /// The tests to run, and why.
 #[derive(Debug, PartialEq)]
@@ -88,6 +89,8 @@ struct Package {
     tests: Vec<String>,
     has_lib: bool,
     features: BTreeSet<String>,
+    /// Empty until [`Workspace::with_tags`].
+    tags: Tags,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -135,13 +138,14 @@ impl Workspace {
                         .as_object()
                         .map(|features| features.keys().cloned().collect())
                         .unwrap_or_default(),
+                    tags: Tags::new(),
                 })
             })
             .collect::<Result<_, String>>()?;
         Ok(Workspace { packages })
     }
 
-    /// The workspace at `root`; the error names the command that failed.
+    /// The workspace at `root` with the tags of its tests; the error names what failed.
     pub fn read(root: &Path) -> Result<Workspace, String> {
         let metadata = output_of(
             "cargo metadata",
@@ -150,7 +154,26 @@ impl Workspace {
                 .current_dir(root),
         )?;
         Workspace::parse(&metadata, &root.to_string_lossy())
-            .map_err(|e| format!("cargo metadata failed: {e}"))
+            .map_err(|e| format!("cargo metadata failed: {e}"))?
+            .with_tags(|name| tags::read(root, name))
+    }
+
+    /// With what `tags` gives for each package.
+    pub fn with_tags(
+        mut self,
+        tags: impl Fn(&str) -> Result<Tags, String>,
+    ) -> Result<Workspace, String> {
+        for package in &mut self.packages {
+            package.tags = tags(&package.name)?;
+        }
+        Ok(self)
+    }
+
+    /// What the `tags.toml` of the package `name` says, also about tests that do not exist.
+    pub fn tags_of(&self, name: &str) -> impl Iterator<Item = (&str, &Tag)> {
+        self.package(name)
+            .into_iter()
+            .flat_map(|p| p.tags.iter().map(|(test, tag)| (test.as_str(), tag)))
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
@@ -325,6 +348,10 @@ const READ_ELSEWHERE: &[(&str, Reader)] = &[
 /// it may get.
 pub(crate) const RUN_THE_EXECUTABLE: &[&str] =
     &["hub-core", "hub-machines", "hub-ssh", "hub-transfers"];
+
+/// They put every part together, so their tests run by their tags, not by what the crates depend
+/// on (ADR-66-5).
+pub(crate) const ASSEMBLY: &[&str] = &["hub-core", "hub-cli"];
 
 /// Nearly every crate uses these, so a change to one selects everything.
 const BASE_CRATES: &[&str] = &["hub-base", "hub-mask", "workspace-hack"];

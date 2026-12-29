@@ -21,6 +21,9 @@ use std::path::Path;
 
 use toml::Value;
 
+use crate::changes::{ASSEMBLY, Workspace};
+use crate::repo_root;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tag {
     /// The crates its tests use; `None` when it does not say.
@@ -76,6 +79,61 @@ pub fn read(root: &Path, name: &str) -> Result<Tags, String> {
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
     parse(&tags).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// A line for each test of the core and the CLI that does not say what it uses, and for each tag
+/// that names a test or a crate that does not exist: its changes would run nothing.
+fn problems(workspace: &Workspace) -> Vec<String> {
+    let crates: BTreeSet<&str> = workspace.names().collect();
+    let mut problems = Vec::new();
+    for &name in &crates {
+        let file = format!("crates/{name}/tests/tags.toml");
+        let tags: BTreeMap<&str, &Tag> = workspace.tags_of(name).collect();
+        let tests = workspace.tests_of(name);
+        if ASSEMBLY.contains(&name) {
+            for test in tests {
+                match tags.get(test.as_str()).map(|tag| &tag.uses) {
+                    None => problems.push(format!("{name}::{test}: not in {file}")),
+                    Some(uses) if uses.as_ref().is_none_or(BTreeSet::is_empty) => {
+                        problems.push(format!("{name}::{test}: no `uses` in {file}"));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        for (&test, tag) in &tags {
+            if !tests.iter().any(|t| t == test) {
+                problems.push(format!(
+                    "{name}::{test}: in {file}, but there is no such test"
+                ));
+            }
+            for used in tag.uses.iter().flatten() {
+                if !crates.contains(used.as_str()) {
+                    problems.push(format!(
+                        "{name}::{test}: uses {used} in {file}, but there is no such crate"
+                    ));
+                }
+            }
+        }
+    }
+    problems
+}
+
+/// `cargo xtask check-tags`
+pub fn run() -> bool {
+    let problems = match Workspace::read(&repo_root()) {
+        Ok(workspace) => problems(&workspace),
+        Err(e) => vec![e],
+    };
+    if problems.is_empty() {
+        println!("check-tags: ok");
+        return true;
+    }
+    for problem in &problems {
+        eprintln!("{problem}");
+    }
+    eprintln!("check-tags: {} problems", problems.len());
+    false
 }
 
 #[cfg(test)]
