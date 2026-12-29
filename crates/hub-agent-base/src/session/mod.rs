@@ -129,13 +129,17 @@ pub enum SessionEvent {
         truncated: bool,
     },
     /// A live session has started (after [`SessionEvent::History`] when it was resumed). The
-    /// lists are empty when the agent cannot switch; `model` and `mode` are `null` when unknown.
+    /// lists are empty when the agent cannot switch; `model`, `mode` and `effort` are `null` when
+    /// unknown. `efforts` are the ones the model in use takes: none when it has no effort, and
+    /// `effort` is then `null` too.
     Ready {
         agent_session_id: String,
         models: Vec<Choice>,
         model: Option<String>,
         modes: Vec<Choice>,
         mode: Option<String>,
+        efforts: Vec<Choice>,
+        effort: Option<String>,
     },
     /// The content before a resumed session went on; once, only when resuming.
     History {
@@ -194,6 +198,13 @@ pub enum SessionEvent {
     },
     ModeChanged {
         mode: String,
+    },
+    /// The efforts to pick from and the one in use, both as in [`SessionEvent::Ready`]: another
+    /// model changes the two together.
+    /// `{"type":"effort_changed","data":{"efforts":[{"id":"high","name":"High"}],"effort":"high"}}`.
+    EffortChanged {
+        efforts: Vec<Choice>,
+        effort: Option<String>,
     },
     /// How much context the session uses, as the agent reported it last: `used` tokens of
     /// `size`. `{"type":"usage","data":{"used":46210,"size":200000}}`. Adds no item; an adapter

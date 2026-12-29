@@ -35,6 +35,7 @@
 //!       "delayMs": 0, "hang": false, "error": null, "agentSessionId": null,
 //!       "models": [{"id": "default", "name": "Default"}], "model": "default",
 //!       "modes": [{"id": "default", "name": "Ask before edits"}], "mode": "default",
+//!       "efforts": [{"id": "high", "name": "High"}], "effort": "high",
 //!       "canSendNow": false, "events": []
 //!     },
 //!     "prompts": [
@@ -66,6 +67,7 @@
 //!     "stopTask": [{"match": "b1", "reply": "ok", "message": "", "delayMs": 0, "steps": []}],
 //!     "setModel": {"reply": "ok", "message": "", "delayMs": 0},
 //!     "setMode": {"reply": "ok", "message": "", "delayMs": 0},
+//!     "setEffort": {"reply": "ok", "message": "", "delayMs": 0},
 //!     "rename": {"reply": "ok", "message": "", "delayMs": 0},
 //!     "listExisting": {"reply": "ok", "message": "", "delayMs": 0, "existing": []},
 //!     "close": {"exit": true}
@@ -75,7 +77,7 @@
 //!
 //! A step is the JSON of a [`super::SessionEvent`], or `{"delayMs": N}` (the next step comes N
 //! milliseconds later, on Tokio's clock). Missing keys take the values shown above, except
-//! that `start` has no models or modes (`[]`, `null`), `prompts`, `answers`, `commands`,
+//! that `start` has no models, modes or efforts (`[]`, `null`), `prompts`, `answers`, `commands`,
 //! `addPrompts` and `stopTask` are `[]`, and `rename` and `listExisting` are `{"reply": "not_supported"}`.
 //! For example, a step can be `{"type":"background","data":{"items":[…]}}` or
 //! `{"type":"reply_arrived","data":{}}`; and a `turn_ended` followed by `{"delayMs": N}` and
@@ -133,14 +135,15 @@
 //!   prompts stay unread, and closing the requests does not make the agent read them. Between
 //!   turns, a `send_now` with `read` starts the new turn at once, its first prompt with
 //!   `midTurn` false.
-//! - `interrupt`, `setModel`, `setMode` and `rename` return a [`super::Reply`] at once; `reply`
+//! - `interrupt`, `setModel`, `setMode`, `setEffort` and `rename` return a [`super::Reply`] at once; `reply`
 //!   says what it gets (`ok`, `reject` with `message`, or `hang`: never), `delayMs` after the
 //!   steps before it. An interrupt that is `ok` drops the steps not handed out yet, cancels the
 //!   open requests, hands out `prompt_dropped` (`reason` null) for each unread prompt, puts its
 //!   `steps`, then `turn_ended` interrupted when `endTurn` and a turn is
 //!   running. With `"unread": "defer"` it hands out `prompt_deferred` instead, and the next turn
 //!   that a prompt starts has a `prompt_taken` (`midTurn` false) for each of those after its
-//!   `turn_started`. A prompt added before that `turn_ended` is read in a new turn. A switch that is `ok` hands out `model_changed`/`mode_changed`; a `rename` that is
+//!   `turn_started`. A prompt added before that `turn_ended` is read in a new turn. A switch that is `ok` hands out `model_changed`/`mode_changed`/`effort_changed`
+//!   (with the efforts last handed out); a `rename` that is
 //!   `ok` hands out nothing. Unlike the others, `rename` defaults to `not_supported`: no
 //!   [`super::Reply`] (`Ok(None)`).
 //! - `listExisting` answers a live session's `list_existing` as `rename` is answered (also
@@ -269,6 +272,10 @@ pub enum ScriptCall {
     SetMode {
         agent_session_id: String,
         mode: String,
+    },
+    SetEffort {
+        agent_session_id: String,
+        effort: String,
     },
     /// A rename of a session not running:
     /// `{"call":"rename","agentSessionId":"8f1c...","title":"My name"}`.
@@ -473,6 +480,7 @@ struct LiveScript {
     stop_task: Vec<StopTaskRule>,
     set_model: SwitchScript,
     set_mode: SwitchScript,
+    set_effort: SwitchScript,
     rename: LiveRenameScript,
     list_existing: LiveListScript,
     close: CloseScript,
@@ -489,6 +497,8 @@ struct StartScript {
     model: Option<String>,
     modes: Vec<Choice>,
     mode: Option<String>,
+    efforts: Vec<Choice>,
+    effort: Option<String>,
     can_send_now: bool,
     events: Vec<ScriptStep>,
 }
@@ -903,6 +913,8 @@ impl SessionDriver for ScriptDriver {
             model: start.model,
             modes: start.modes,
             mode: start.mode,
+            efforts: start.efforts,
+            effort: start.effort,
         }));
         steps.extend(start.events.into_iter().map(Step::from));
         Ok(Box::new(ScriptLive::new(

@@ -467,6 +467,8 @@ async fn script_starts_a_new_session() {
             "model": "default",
             "modes": [{"id": "default", "name": "Ask before edits"}, {"id": "plan", "name": "Plan"}],
             "mode": "plan",
+            "efforts": [{"id": "low", "name": "Low"}],
+            "effort": "low",
             "events": [text_step("hello")]
         }}}),
     );
@@ -487,6 +489,8 @@ async fn script_starts_a_new_session() {
                 choice("plan", "Plan")
             ],
             mode: Some("plan".into()),
+            efforts: vec![choice("low", "Low")],
+            effort: Some("low".into()),
         }
     );
     assert_eq!(next(&mut live).await, text("m1", "hello"));
@@ -621,6 +625,8 @@ async fn script_start_errors_hangs_and_defaults() {
             model: None,
             modes: vec![],
             mode: None,
+            efforts: vec![],
+            effort: None,
         }
     );
     quiet(&mut live).await;
@@ -926,12 +932,12 @@ async fn script_interrupt_replies_cancels_and_ends_the_turn() {
     assert_eq!(interrupts, 7);
 }
 
-/// `set_mode("m2")` when `mode`, else `set_model("m2")`.
-async fn switch(live: &mut Box<dyn LiveSession>, mode: bool) -> Result<Reply, DriverError> {
-    if mode {
-        live.set_mode("m2").await
-    } else {
-        live.set_model("m2").await
+/// `set_model`, `set_mode` or `set_effort` with `m2`, by the script key of its switch.
+async fn switch(live: &mut Box<dyn LiveSession>, key: &str) -> Result<Reply, DriverError> {
+    match key {
+        "setModel" => live.set_model("m2").await,
+        "setMode" => live.set_mode("m2").await,
+        _ => live.set_effort("m2").await,
     }
 }
 
@@ -941,17 +947,27 @@ async fn script_switches_reply_through_next_event() {
     let path = dir.path().join("script.json");
     let driver = ScriptDriver::new(path.clone());
     let env = env(dir.path());
-    for mode in [false, true] {
-        let key = if mode { "setMode" } else { "setModel" };
-        let changed = if mode {
-            SessionEvent::ModeChanged { mode: "m2".into() }
-        } else {
-            SessionEvent::ModelChanged { model: "m2".into() }
-        };
-
-        write(&path, &json!({"live": {key: {"reply": "ok"}}}));
+    for (key, changed) in [
+        (
+            "setModel",
+            SessionEvent::ModelChanged { model: "m2".into() },
+        ),
+        ("setMode", SessionEvent::ModeChanged { mode: "m2".into() }),
+        (
+            "setEffort",
+            SessionEvent::EffortChanged {
+                efforts: vec![choice("m2", "Two")],
+                effort: Some("m2".into()),
+            },
+        ),
+    ] {
+        let start = json!({"efforts": [{"id": "m2", "name": "Two"}]});
+        write(
+            &path,
+            &json!({"live": {"start": start, key: {"reply": "ok"}}}),
+        );
         let mut live = ready(&driver, &env, dir.path()).await;
-        let mut rx = switch(&mut live, mode).await.unwrap();
+        let mut rx = switch(&mut live, key).await.unwrap();
         assert!(rx.try_recv().is_err(), "{key}: replied before next_event");
         assert_eq!(next(&mut live).await, changed, "{key}");
         assert_eq!(rx.try_recv(), Ok(Ok(())), "{key}");
@@ -960,7 +976,7 @@ async fn script_switches_reply_through_next_event() {
             &path,
             &json!({"live": {key: {"reply": "reject", "message": "no"}}}),
         );
-        let rx = switch(&mut live, mode).await.unwrap();
+        let rx = switch(&mut live, key).await.unwrap();
         quiet(&mut live).await;
         assert_eq!(
             rx.await,
@@ -969,13 +985,13 @@ async fn script_switches_reply_through_next_event() {
         );
 
         write(&path, &json!({"live": {key: {"reply": "hang"}}}));
-        let mut rx = switch(&mut live, mode).await.unwrap();
+        let mut rx = switch(&mut live, key).await.unwrap();
         assert!(tokio::time::timeout(QUIET, &mut rx).await.is_err(), "{key}");
         live.kill();
         assert!(matches!(next(&mut live).await, SessionEvent::Exited { .. }));
         assert!(rx.await.is_err(), "{key}: the sender was dropped");
         assert_eq!(
-            switch(&mut live, mode).await.err(),
+            switch(&mut live, key).await.err(),
             Some(DriverError::Exited)
         );
     }
@@ -985,11 +1001,13 @@ async fn script_switches_reply_through_next_event() {
         .filter(|call| {
             matches!(
                 call,
-                ScriptCall::SetModel { .. } | ScriptCall::SetMode { .. }
+                ScriptCall::SetModel { .. }
+                    | ScriptCall::SetMode { .. }
+                    | ScriptCall::SetEffort { .. }
             )
         })
         .collect();
-    assert_eq!(id_calls.len(), 6);
+    assert_eq!(id_calls.len(), 9);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1408,6 +1426,7 @@ async fn script_appends_calls_to_the_log() {
     drop(live.interrupt().await.unwrap());
     drop(live.set_model("m2").await.unwrap());
     drop(live.set_mode("plan").await.unwrap());
+    drop(live.set_effort("low").await.unwrap());
     live.close().await;
     let _ = driver.list_existing(ctx(&env), &cwd).await;
     let _ = driver.history(ctx(&env), ID1, &cwd).await;
@@ -1419,6 +1438,7 @@ async fn script_appends_calls_to_the_log() {
             json!({"call": "interrupt", "agentSessionId": id}),
             json!({"call": "set_model", "agentSessionId": id, "model": "m2"}),
             json!({"call": "set_mode", "agentSessionId": id, "mode": "plan"}),
+            json!({"call": "set_effort", "agentSessionId": id, "effort": "low"}),
             json!({"call": "close", "agentSessionId": id}),
             json!({"call": "list_existing", "cwd": cwd, "dir": null}),
             json!({"call": "history", "agentSessionId": ID1, "cwd": cwd, "dir": null}),

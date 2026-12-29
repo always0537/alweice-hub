@@ -1,8 +1,9 @@
 //! A live Claude Code session: `claude` kept running, driven over stream-json on stdin and
 //! stdout and the control protocol (`initialize`, `can_use_tool`, `hook_callback`, `interrupt`,
-//! `set_model`, `set_permission_mode`, `stop_task`, `rename_session`, and `get_context_usage`:
-//! once at the start, for the model and the context in use, and once after the `result` of a
-//! manual compaction that succeeded, for the context left).
+//! `set_model`, `set_permission_mode`, `apply_flag_settings`, `stop_task`, `rename_session`,
+//! `get_settings`: for the effort in use, at the start and after each switch, and
+//! `get_context_usage`: once at the start, for the model and the context in use, and once after
+//! the `result` of a manual compaction that succeeded, for the context left).
 //!
 //! The official Claude Agent SDK (Python) is the only description of that protocol, so what it
 //! does is ported from it; each ported function names its source and the SDK version, and
@@ -10,6 +11,8 @@
 //! recordings:
 //! - `rename_session` ([`LiveSession::rename`]), which the SDK does not send (0.2.193): its
 //!   shape is the one Claude Code 2.1.346 answered;
+//! - `get_settings` and `apply_flag_settings` ([`LiveSession::set_effort`]), which the SDK does
+//!   not send either (0.2.205): as Claude Code 2.1.358 took and answered them;
 //! - prompts given while a turn runs ([`LiveSession::add_prompt`], [`unread`]): the SDK
 //!   (0.2.205) does not tell whether one was read; from Claude Code 2.1.356;
 //! - reading them at once ([`LiveSession::send_now`]): the request `background_tasks` and the
@@ -265,6 +268,26 @@ enum Pending {
     Rename(tokio::sync::oneshot::Sender<Result<(), DriverError>>),
     /// `get_context_usage` after a compaction: its answer becomes a `Usage` event.
     Usage,
+    /// `apply_flag_settings` with this effort.
+    Effort(
+        tokio::sync::oneshot::Sender<Result<(), DriverError>>,
+        String,
+    ),
+    /// `get_settings`: its answer becomes an `EffortChanged` event.
+    Settings(Asker),
+}
+
+/// What a `get_settings` follows.
+enum Asker {
+    /// Nobody waits for the answer.
+    Nobody,
+    /// A `set_model`, which had taken effect.
+    Model(tokio::sync::oneshot::Sender<Result<(), DriverError>>),
+    /// An `apply_flag_settings` with this effort: taken when it is the one in use.
+    Effort(
+        tokio::sync::oneshot::Sender<Result<(), DriverError>>,
+        String,
+    ),
 }
 
 /// A manual compaction (`/compact`, sent by [`LiveSession::run_command`]) of the turn that
@@ -288,6 +311,8 @@ struct Model {
     name: String,
     /// The model id it stands for now (`system` `init` messages name this one).
     resolved: Option<String>,
+    /// The efforts it takes; empty when it has none.
+    efforts: Vec<Choice>,
 }
 
 /// A running `claude`. See the module documentation.
@@ -317,6 +342,10 @@ pub(super) struct ClaudeLive {
     models: Vec<Model>,
     /// The model in use, as one of `models` when known.
     model: Option<String>,
+    /// The effort in use; `None` when it is not known or the model has none.
+    effort: Option<String>,
+    /// The CLI answered the `get_settings` of the start.
+    tells_settings: bool,
     /// The model id the last `system` `init` named (such as `claude-opus-5-5`), as it is: the
     /// key of the current model in a `result`'s `modelUsage`. A switch does not change it; the
     /// next turn's `init` names the new model.
@@ -376,6 +405,8 @@ impl ClaudeLive {
             sent: 0,
             models: Vec::new(),
             model: None,
+            effort: None,
+            tells_settings: false,
             init_model: None,
             mode: None,
             message_id: None,
@@ -454,22 +485,60 @@ impl ClaudeLive {
     }
 
     /// Asks for the context in use (after a compaction); the answer comes back through
-    /// `next_event` as a `Usage` event ([`ClaudeLive::take_response`]). The request goes into
-    /// the outbox, as `send_request` writes it: a line is taken in by the synchronous
-    /// [`ClaudeLive::take_line`], which cannot write, and the outbox is written before the
-    /// next line is read.
+    /// `next_event` as a `Usage` event ([`ClaudeLive::take_response`]).
     ///
-    /// ported from claude-agent-sdk 0.2.193 client.py get_context_usage (the request) and
-    /// _internal/query.py _send_control_request (the line; the wait for the answer is
-    /// `next_event`'s)
+    /// ported from claude-agent-sdk 0.2.193 client.py get_context_usage (the request)
     fn ask_usage(&mut self) {
+        self.ask_later("get_context_usage", Pending::Usage);
+    }
+
+    /// A line is taken in by the synchronous [`ClaudeLive::take_line`], which cannot write: its
+    /// requests go into the outbox, written before the next line is read.
+    ///
+    /// ported from claude-agent-sdk 0.2.193 _internal/query.py _send_control_request (the line, as
+    /// `send_request` writes it; the wait for the answer is `next_event`'s)
+    fn ask_later(&mut self, subtype: &str, pending: Pending) {
         let request_id = self.next_request_id();
         self.outbox.push_back(json!({
             "type": "control_request",
             "request_id": request_id,
-            "request": {"subtype": "get_context_usage"},
+            "request": {"subtype": subtype},
         }));
-        self.pending.insert(request_id, Pending::Usage);
+        self.pending.insert(request_id, pending);
+    }
+
+    /// The model in use is `model` now. Its efforts are handed out at once, with none in use
+    /// until the CLI has said which: it may have picked another one for this model.
+    fn model_changed(&mut self, model: String, asker: Asker) {
+        let before = (self.efforts(), self.effort.take());
+        self.model = Some(model.clone());
+        self.queue.push_back(SessionEvent::ModelChanged { model });
+        let efforts = self.efforts();
+        if before != (efforts.clone(), None) {
+            self.queue.push_back(SessionEvent::EffortChanged {
+                efforts,
+                effort: None,
+            });
+        }
+        self.ask_later("get_settings", Pending::Settings(asker));
+    }
+
+    fn efforts(&self) -> Vec<Choice> {
+        self.models
+            .iter()
+            .find(|model| Some(&model.value) == self.model.as_ref())
+            .map(|model| model.efforts.clone())
+            .unwrap_or_default()
+    }
+
+    /// The effort in use by the answer to `get_settings`. Nothing else of it is read or logged:
+    /// it has all the user's settings.
+    fn effort_of(&self, settings: &Value) -> Option<String> {
+        settings
+            .pointer("/applied/effort")
+            .and_then(Value::as_str)
+            .filter(|_| !self.efforts().is_empty())
+            .map(str::to_string)
     }
 
     /// Writes what is waiting in the outbox. A line leaves it before its write: one cut off by a
@@ -553,8 +622,9 @@ impl ClaudeLive {
     /// comes later in the stream (`task_updated`, `background_tasks_changed`). Nor does a
     /// rename: the name comes back as a `Title` when the file is read after the next turn. The
     /// answer to `get_context_usage` after a compaction becomes a `Usage` event, from its
-    /// `response` ([`starting_usage`]); an error answer, or one without the usage, none. An
-    /// answer nothing waits for is skipped.
+    /// `response` ([`starting_usage`]); an error answer, or one without the usage, none. The
+    /// answer to `apply_flag_settings` only leads to a `get_settings`, whose answer tells the
+    /// effort in use. An answer nothing waits for is skipped.
     ///
     /// ported from claude-agent-sdk 0.2.190 _internal/query.py _read_messages (an `error`
     /// answer is the error, its text `error` or `Unknown error`) and _send_control_request
@@ -583,10 +653,16 @@ impl ClaudeLive {
                 self.stop_answered(ok, response);
             }
             Pending::Model(reply, model) => {
-                let _ = reply.send(result);
-                if ok {
-                    self.model = Some(model.clone());
-                    self.queue.push_back(SessionEvent::ModelChanged { model });
+                // Answered once the effort is known: a caller that then reads it (as to set again
+                // the one the user picked) must not take it for lost. A CLI that did not answer
+                // before may never do.
+                if ok && self.tells_settings {
+                    self.model_changed(model, Asker::Model(reply));
+                } else {
+                    let _ = reply.send(result);
+                    if ok {
+                        self.model_changed(model, Asker::Nobody);
+                    }
                 }
             }
             Pending::Mode(reply, mode) => {
@@ -607,6 +683,47 @@ impl ClaudeLive {
                 let data = response.get("response").unwrap_or(&Value::Null);
                 if ok && let Some((used, size)) = starting_usage(data) {
                     self.queue.push_back(SessionEvent::Usage { used, size });
+                }
+            }
+            Pending::Effort(reply, effort) => {
+                if ok {
+                    // Claude Code answers so to any value, also one it does not know.
+                    self.ask_later(
+                        "get_settings",
+                        Pending::Settings(Asker::Effort(reply, effort)),
+                    );
+                } else {
+                    let _ = reply.send(result);
+                }
+            }
+            Pending::Settings(asked) => {
+                let effort = response
+                    .get("response")
+                    .filter(|_| ok)
+                    .and_then(|settings| self.effort_of(settings));
+                match asked {
+                    Asker::Nobody => {}
+                    Asker::Model(reply) => {
+                        let _ = reply.send(Ok(()));
+                    }
+                    Asker::Effort(reply, wanted) => {
+                        let taken = if effort.as_ref() == Some(&wanted) {
+                            Ok(())
+                        } else {
+                            Err(DriverError::Rejected(format!(
+                                "{} didn't take the effort {wanted}",
+                                Claude.kind_name()
+                            )))
+                        };
+                        let _ = reply.send(taken);
+                    }
+                }
+                if effort != self.effort {
+                    self.effort = effort.clone();
+                    self.queue.push_back(SessionEvent::EffortChanged {
+                        efforts: self.efforts(),
+                        effort,
+                    });
                 }
             }
         }
@@ -723,10 +840,17 @@ impl ClaudeLive {
                     .get("resolvedModel")
                     .and_then(Value::as_str)
                     .map(str::to_string);
+                let efforts = model
+                    .get("supportedEffortLevels")
+                    .and_then(Value::as_array)
+                    .map(|levels| levels.iter().filter_map(Value::as_str))
+                    .map(|levels| levels.map(Choice::effort).collect())
+                    .unwrap_or_default();
                 Some(Model {
                     value,
                     name,
                     resolved,
+                    efforts,
                 })
             })
             .collect();
@@ -757,6 +881,15 @@ impl ClaudeLive {
             .and_then(Value::as_str)
             .map(|id| pick_model(&self.models, id));
         (model, starting_usage(&data))
+    }
+
+    /// The effort the CLI starts with, for the model in use. `None` when it does not answer
+    /// within [`USAGE_WAIT`] or answers with an error, as a CLI without `get_settings` does.
+    async fn starting_effort(&mut self) -> Option<String> {
+        let call = self.call(json!({"subtype": "get_settings"}));
+        let settings = tokio::time::timeout(USAGE_WAIT, call).await.ok()?.ok()?;
+        self.tells_settings = true;
+        self.effort_of(&settings)
     }
 }
 
@@ -798,7 +931,7 @@ fn starting_usage(data: &Value) -> Option<(u64, u64)> {
     Some((used, size))
 }
 
-/// How long the start waits for the answer to `get_context_usage`.
+/// How long the start waits for the answer to `get_context_usage`, and to `get_settings`.
 const USAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The model to show for `id` (a model id): an offered model other than `default` standing
@@ -871,6 +1004,7 @@ pub(super) async fn start(
     let mode = live.initialize().await?;
     let (model, usage) = live.starting_model().await;
     live.model = model;
+    live.effort = live.starting_effort().await;
     let ready = SessionEvent::Ready {
         agent_session_id: session_id,
         models: live
@@ -891,6 +1025,8 @@ pub(super) async fn start(
             })
             .collect(),
         mode,
+        efforts: live.efforts(),
+        effort: live.effort.clone(),
     };
     live.queue.push_front(ready);
     // Right after `ready` (and before what the CLI sent meanwhile).
@@ -1123,6 +1259,21 @@ impl LiveSession for ClaudeLive {
         let owned = mode.to_string();
         let request = json!({"subtype": "set_permission_mode", "mode": mode});
         self.send_pending(request, |reply| Pending::Mode(reply, owned))
+            .await
+    }
+
+    /// The control request `apply_flag_settings`, then `get_settings` once it is answered: it
+    /// answers with success to any value, so only the effort read back tells whether it was
+    /// taken. One of the user's environment variables can hold the effort where it is. Taken
+    /// during a turn too, which goes on. Neither is in claude-agent-sdk (0.2.205):
+    /// their shapes are the ones Claude Code 2.1.358 took and answered.
+    async fn set_effort(&mut self, effort: &str) -> Result<Reply, DriverError> {
+        let owned = effort.to_string();
+        let request = json!({
+            "subtype": "apply_flag_settings",
+            "settings": {"effortLevel": effort},
+        });
+        self.send_pending(request, |reply| Pending::Effort(reply, owned))
             .await
     }
 

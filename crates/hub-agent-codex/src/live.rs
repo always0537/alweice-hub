@@ -42,14 +42,28 @@ pub(super) struct CodexLive {
     cwd: PathBuf,
     /// The Hub's extra folders, writable in the default mode.
     extra_dirs: Vec<String>,
-    /// The mode and model picked since the last turn started: Codex takes them with the next
-    /// `turn/start` and keeps them for the turns after it.
+    /// The mode, model and effort picked since the last turn started: Codex takes them with the
+    /// next `turn/start` and keeps them for the turns after it.
     next_mode: Option<String>,
     next_model: Option<String>,
-    /// The mode and model Codex last took: the start's, or those of the last `turn/start` it
-    /// accepted. A switch Codex refuses goes back to them.
+    next_effort: Option<String>,
+    /// `next_effort` is a model's default in place of the one set, not the user's pick.
+    next_is_default: bool,
+    /// The mode, model and effort Codex last took: the start's, or those of the last
+    /// `turn/start` it accepted. A switch Codex refuses goes back to them.
     mode: String,
     model: Option<String>,
+    /// `None` when neither the user's config nor a switch set one: Codex then works with the
+    /// default of the model.
+    effort: Option<String>,
+    /// The effort of a `turn/start` Codex has not answered.
+    sent_effort: Option<String>,
+    /// The efforts of each model of `model/list`.
+    model_efforts: HashMap<String, Efforts>,
+    /// The model, and the efforts and effort, last handed out.
+    shown_model: Option<String>,
+    shown_efforts: Vec<Choice>,
+    shown_effort: Option<String>,
     /// Events read but not handed out yet.
     queue: VecDeque<SessionEvent>,
     /// What to write on stdin before reading on: answers, and requests that follow from a
@@ -88,6 +102,11 @@ pub(super) struct CodexLive {
     file_changes: HashMap<String, Vec<String>>,
     /// `Exited` has been handed out.
     exited: bool,
+}
+
+struct Efforts {
+    choices: Vec<Choice>,
+    default: Option<String>,
 }
 
 /// Where the Hub's own compaction is.
@@ -221,11 +240,9 @@ fn refusal(method: &str, params: &Value) -> Option<Value> {
 
 /// A request of the Hub's whose response is waited for.
 enum Waiting {
-    /// With the mode and model it carried, if any, and the message of `add_prompt` it opened
-    /// the turn with.
+    /// With the switches it carried, and the message of `add_prompt` it opened the turn with.
     TurnStart {
-        mode: Option<String>,
-        model: Option<String>,
+        switches: Switches,
         prompt_id: Option<String>,
     },
     /// `turn/steer` of `turn` with the message `prompt_id`.
@@ -256,6 +273,13 @@ enum Waiting {
     Rename {
         reply: ReplySender,
     },
+}
+
+/// The mode, model and effort a `turn/start` carried, each if it was picked.
+struct Switches {
+    mode: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
 }
 
 /// The JSON-RPC error Codex answers `turn/interrupt` with when the turn has already ended.
@@ -342,6 +366,7 @@ impl CodexLive {
         cwd: &Path,
         extra_dirs: Vec<String>,
         model: Option<String>,
+        effort: Option<String>,
     ) -> CodexLive {
         CodexLive {
             client,
@@ -350,8 +375,16 @@ impl CodexLive {
             extra_dirs,
             next_mode: None,
             next_model: None,
+            next_effort: None,
+            next_is_default: false,
             mode: AUTO_MODE.to_string(),
+            shown_model: model.clone(),
             model,
+            effort,
+            sent_effort: None,
+            model_efforts: HashMap::new(),
+            shown_efforts: Vec::new(),
+            shown_effort: None,
             queue: VecDeque::new(),
             outbox: VecDeque::new(),
             pending: HashMap::new(),
@@ -435,10 +468,10 @@ impl CodexLive {
         });
     }
 
-    /// The params of a `turn/start` with `prompt`, and the mode and model it carries. Those are
+    /// The params of a `turn/start` with `prompt`, and the switches it carries. Those are
     /// sent once: Codex keeps what it took for the turns after; what it refuses is put back
     /// when the response says so.
-    fn turn_params(&mut self, prompt: &Prompt) -> (Value, Option<String>, Option<String>) {
+    fn turn_params(&mut self, prompt: &Prompt) -> (Value, Switches) {
         let mut params = json!({
             "threadId": self.thread_id,
             "input": input_of(prompt),
@@ -455,7 +488,68 @@ impl CodexLive {
         if let Some(model) = &model {
             params["model"] = json!(model);
         }
-        (params, mode, model)
+        let effort = self.next_effort.take();
+        if let Some(effort) = &effort {
+            params["effort"] = json!(effort);
+        }
+        self.sent_effort = effort.clone();
+        let switches = Switches {
+            mode,
+            model,
+            effort,
+        };
+        (params, switches)
+    }
+
+    /// The efforts of `model` as handed out: none when it is not in `model/list`.
+    fn efforts_of(&self, model: Option<&str>) -> Vec<Choice> {
+        model
+            .and_then(|model| self.model_efforts.get(model))
+            .map(|efforts| efforts.choices.clone())
+            .unwrap_or_default()
+    }
+
+    fn default_effort(&self, model: Option<&String>) -> Option<String> {
+        self.model_efforts.get(model?)?.default.clone()
+    }
+
+    /// Notes the efforts of the model shown and the one in use, and hands them out when they
+    /// changed. A model without efforts has none in use.
+    fn show_effort(&mut self, effort: Option<String>) {
+        let efforts = self.efforts_of(self.shown_model.as_deref());
+        let effort = effort.filter(|_| !efforts.is_empty());
+        if self.shown_efforts != efforts || self.shown_effort != effort {
+            self.shown_efforts = efforts.clone();
+            self.shown_effort = effort.clone();
+            self.queue
+                .push_back(SessionEvent::EffortChanged { efforts, effort });
+        }
+    }
+
+    /// Goes on with `effort` under the model shown, which may be another one now. When that does
+    /// not have it, its default goes with the next `turn/start` in its place: Codex takes any
+    /// effort there, and the turn then fails.
+    ///
+    /// While none is set, the model's default is only shown. Codex keeps an effort it was sent, for
+    /// every model, and nothing clears it (0.180.0): a model that takes none would fail from then on.
+    fn fit_effort(&mut self, effort: Option<String>) {
+        let default = self.default_effort(self.shown_model.as_ref());
+        let set = [&self.next_effort, &self.sent_effort, &self.effort];
+        if set.iter().all(|effort| effort.is_none()) {
+            self.show_effort(default);
+            return;
+        }
+        let efforts = self.efforts_of(self.shown_model.as_deref());
+        if efforts
+            .iter()
+            .any(|choice| Some(&choice.id) == effort.as_ref())
+        {
+            self.show_effort(effort);
+            return;
+        }
+        self.next_effort = default.clone();
+        self.next_is_default = true;
+        self.show_effort(default);
     }
 
     /// Sends the messages kept, as far as Codex takes them now: into the running turn, or the
@@ -476,14 +570,13 @@ impl CodexLive {
             {
                 first.state = Handed::Opens;
                 let (prompt_id, prompt) = (first.prompt_id.clone(), first.prompt.clone());
-                let (mut params, mode, model) = self.turn_params(&prompt);
+                let (mut params, switches) = self.turn_params(&prompt);
                 params["clientUserMessageId"] = json!(prompt_id);
                 self.send_later(
                     "turn/start",
                     params,
                     Waiting::TurnStart {
-                        mode,
-                        model,
+                        switches,
                         prompt_id: Some(prompt_id),
                     },
                 );
@@ -721,20 +814,23 @@ impl CodexLive {
     fn responded(&mut self, waiting: Waiting, result: Result<Value, RpcError>) {
         match waiting {
             Waiting::TurnStart {
-                mode,
-                model,
+                switches,
                 prompt_id,
             } => {
+                self.sent_effort = None;
                 let Err(e) = result else {
-                    if let Some(mode) = mode {
+                    if let Some(mode) = switches.mode {
                         self.mode = mode;
                     }
-                    if model.is_some() {
-                        self.model = model;
+                    if switches.model.is_some() {
+                        self.model = switches.model;
+                    }
+                    if switches.effort.is_some() {
+                        self.effort = switches.effort;
                     }
                     return;
                 };
-                self.switch_refused(mode, model);
+                self.switch_refused(&switches);
                 // Codex sends no `turn/started` for a turn it refused; the caller waits for
                 // the turn `prompt` began, so it gets one with its end.
                 let stopped = self.turn_refused();
@@ -1048,19 +1144,33 @@ impl CodexLive {
 
     /// Codex refused a `turn/start` that carried a switch: it keeps what it had, so the Hub
     /// shows that again (W37), unless the user has picked something newer since.
-    fn switch_refused(&mut self, mode: Option<String>, model: Option<String>) {
-        if mode.is_some() && self.next_mode.is_none() {
+    fn switch_refused(&mut self, switches: &Switches) {
+        if switches.mode.is_some() && self.next_mode.is_none() {
             self.queue.push_back(SessionEvent::ModeChanged {
                 mode: self.mode.clone(),
             });
         }
-        if model.is_some()
+        if switches.model.is_some()
             && self.next_model.is_none()
             && let Some(model) = &self.model
         {
+            self.shown_model = Some(model.clone());
             self.queue.push_back(SessionEvent::ModelChanged {
                 model: model.clone(),
             });
+        }
+        if switches.model.is_some() || switches.effort.is_some() {
+            if self.next_is_default {
+                // It stood in for what was refused.
+                self.next_effort = None;
+            }
+            if self.next_model.is_none() && self.next_effort.is_none() {
+                let default = self.default_effort(self.model.as_ref());
+                self.show_effort(self.effort.clone().or(default));
+            } else {
+                let effort = self.next_effort.clone().or_else(|| self.effort.clone());
+                self.fit_effort(effort);
+            }
         }
     }
 
@@ -1313,6 +1423,33 @@ async fn check_sandbox(client: &mut RpcClient, initialize: &Value) -> Result<(),
     )))
 }
 
+/// The efforts of each model of `model/list`, a hidden one's too: it may be the one in use.
+fn model_efforts(list: Option<&Value>) -> HashMap<String, Efforts> {
+    let models = list
+        .and_then(|list| list.get("data"))
+        .and_then(Value::as_array);
+    models
+        .into_iter()
+        .flatten()
+        .filter_map(|model| {
+            let choices: Vec<Choice> = model
+                .get("supportedReasoningEfforts")?
+                .as_array()?
+                .iter()
+                .filter_map(|effort| str_at(effort, "/reasoningEffort"))
+                .map(Choice::effort)
+                .collect();
+            let default = str_at(model, "/defaultReasoningEffort")
+                .filter(|default| choices.iter().any(|choice| choice.id == *default))
+                .map(str::to_string);
+            Some((
+                str_at(model, "/id")?.to_string(),
+                Efforts { choices, default },
+            ))
+        })
+        .collect()
+}
+
 /// The models to pick from: the visible ones of `model/list` (its first page), and the current
 /// one last when it is not among them (a model set in the user's config may not be listed).
 fn models(list: Option<&Value>, current: Option<&str>) -> Vec<Choice> {
@@ -1400,18 +1537,27 @@ pub(super) async fn start(
         &spec.cwd,
         extra_dirs,
         model.map(str::to_string),
+        str_at(&result, "/reasoningEffort").map(str::to_string),
     );
     if spec.resume.is_some() {
         let items = history::read(&mut live.client, thread, &spec.cwd).await?;
         live.queue.push_back(SessionEvent::History { items });
     }
     let list = call(&mut live.client, "model/list", json!({})).await.ok();
+    live.model_efforts = model_efforts(list.as_ref());
+    live.shown_efforts = live.efforts_of(model);
+    if !live.shown_efforts.is_empty() {
+        let default = live.default_effort(live.model.as_ref());
+        live.shown_effort = live.effort.clone().or(default);
+    }
     live.queue.push_back(SessionEvent::Ready {
         agent_session_id: live.thread_id.clone(),
         models: models(list.as_ref(), model),
         model: model.map(str::to_string),
         modes: modes(),
         mode: Some(AUTO_MODE.to_string()),
+        efforts: live.shown_efforts.clone(),
+        effort: live.shown_effort.clone(),
     });
     Ok(Box::new(live))
 }
@@ -1451,13 +1597,12 @@ impl LiveSession for CodexLive {
     /// Sends `turn/start` and does not wait: `turn/started` starts the turn's events.
     async fn prompt(&mut self, prompt: &Prompt) -> Result<(), DriverError> {
         let _ = self.flush().await;
-        let (params, mode, model) = self.turn_params(prompt);
+        let (params, switches) = self.turn_params(prompt);
         let id = self.client.request("turn/start", params).await?;
         self.pending.insert(
             id,
             Waiting::TurnStart {
-                mode,
-                model,
+                switches,
                 prompt_id: None,
             },
         );
@@ -1584,8 +1729,25 @@ impl LiveSession for CodexLive {
     /// concerned.
     async fn set_model(&mut self, model: &str) -> Result<Reply, DriverError> {
         self.next_model = Some(model.to_string());
+        self.shown_model = Some(model.to_string());
         self.queue.push_back(SessionEvent::ModelChanged {
             model: model.to_string(),
+        });
+        self.fit_effort(self.shown_effort.clone());
+        Ok(done())
+    }
+
+    /// As `set_model`.
+    async fn set_effort(&mut self, effort: &str) -> Result<Reply, DriverError> {
+        if !self.shown_efforts.iter().any(|choice| choice.id == effort) {
+            return Err(DriverError::Rejected("unknown effort".to_string()));
+        }
+        self.next_effort = Some(effort.to_string());
+        self.next_is_default = false;
+        self.shown_effort = Some(effort.to_string());
+        self.queue.push_back(SessionEvent::EffortChanged {
+            efforts: self.shown_efforts.clone(),
+            effort: self.shown_effort.clone(),
         });
         Ok(done())
     }

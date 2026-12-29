@@ -232,11 +232,16 @@ fn fixture_ready() -> SessionEvent {
     SessionEvent::Ready {
         agent_session_id: ID.to_string(),
         models: vec![
-            choice("gemini-4-neon-high", "Gemini 4 Neon (High)"),
-            choice("gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)"),
-            choice("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"),
+            choice("gemini-4-neon", "Gemini 4 Neon"),
+            choice("gemini-4-carbon", "Gemini 4 Carbon"),
+            choice("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+            choice("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+            choice("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+            choice("gemini-pro-orchestrator-argon", "Orchestrator (Argon)"),
+            choice("claude-opus-5-5", "Claude Opus 5.5"),
+            choice("claude-sonnet-5-5", "Claude Sonnet 5.5"),
         ],
-        model: Some("gemini-4-neon-high".to_string()),
+        model: Some("gemini-4-neon".to_string()),
         modes: vec![
             choice("default", "Default"),
             choice("accept-edits", "Accept edits"),
@@ -244,7 +249,19 @@ fn fixture_ready() -> SessionEvent {
             choice("plan", "Plan"),
         ],
         mode: Some("auto".to_string()),
+        efforts: fixture_efforts(),
+        effort: Some("high".to_string()),
     }
+}
+
+/// The efforts of the fixtures, by agy's own names.
+fn fixture_efforts() -> Vec<Choice> {
+    vec![
+        choice("low", "Low"),
+        choice("medium", "Medium"),
+        choice("high", "High"),
+        choice("xhigh", "Extra"),
+    ]
 }
 
 #[tokio::test]
@@ -293,6 +310,8 @@ async fn live_start_without_lists() {
             model: None,
             modes: vec![],
             mode: None,
+            efforts: vec![],
+            effort: None,
         })
     );
 }
@@ -534,6 +553,21 @@ async fn started(fake: &Fake) -> Box<dyn LiveSession> {
     let mut live = fake.start(None).await.unwrap();
     assert_eq!(live.next_event().await, Some(fixture_ready()));
     live
+}
+
+/// The same of an agy without config options, whose `Ready` is another one.
+async fn started_without_options(
+    fake: &Fake,
+    mut rules: Vec<(String, Vec<String>)>,
+) -> (Box<dyn LiveSession>, PathBuf) {
+    rules.push(without_options(fake));
+    let cli = fake.agy(rules);
+    let mut live = fake.start(None).await.unwrap();
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Ready { .. })
+    ));
+    (live, cli)
 }
 
 /// The events up to and with the next `TurnEnded`.
@@ -1162,6 +1196,184 @@ async fn reply_without_events<T>(
     }
 }
 
+/// A rule answering `session/new` as an agy without config options does.
+fn without_options(fake: &Fake) -> (String, Vec<String>) {
+    let mut result = in_auto(fake.json("session_new.json"));
+    result.as_object_mut().unwrap().remove("configOptions");
+    on("session/new", vec![result_of(&result)])
+}
+
+/// The fixture's `configOptions` with `model` current, and `effort` unless the model has none.
+fn options(fake: &Fake, model: &str, effort: Option<&str>) -> Value {
+    let mut options = fake.json("session_new.json")["configOptions"].take();
+    let list = options.as_array_mut().unwrap();
+    for option in &mut *list {
+        match option["category"].as_str() {
+            Some("model") => option["currentValue"] = json!(model),
+            Some("thought_level") => option["currentValue"] = json!(effort),
+            _ => {}
+        }
+    }
+    list.retain(|option| !option["currentValue"].is_null());
+    json!({ "configOptions": options })
+}
+
+const SET_OPTION: &str = "session/set_config_option";
+
+fn model_changed(model: &str) -> SessionEvent {
+    SessionEvent::ModelChanged {
+        model: model.to_string(),
+    }
+}
+
+fn effort_changed(effort: &str) -> SessionEvent {
+    SessionEvent::EffortChanged {
+        efforts: fixture_efforts(),
+        effort: Some(effort.to_string()),
+    }
+}
+
+#[tokio::test]
+async fn live_without_config_options() {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![without_options(&fake)]);
+    let mut live = fake.start(None).await.unwrap();
+    match live.next_event().await {
+        Some(SessionEvent::Ready {
+            models,
+            model,
+            efforts,
+            effort,
+            ..
+        }) => {
+            assert_eq!(
+                models,
+                [
+                    choice("gemini-4-neon-high", "Gemini 4 Neon (High)"),
+                    choice("gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)"),
+                    choice("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"),
+                ]
+            );
+            assert_eq!(model.as_deref(), Some("gemini-4-neon-high"));
+            assert_eq!((efforts, effort), (vec![], None));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        live.set_effort("low").await,
+        Err(DriverError::Rejected(_))
+    ));
+    let sent = closed(&mut live, &cli).await;
+    assert!(sent.iter().all(|l| l["method"] != SET_OPTION), "{sent:?}");
+}
+
+#[tokio::test]
+async fn live_switches_follow_the_answer() {
+    // What is asked for, what agy has after it, and the events.
+    let cases = [
+        (
+            ("thought_level", "low"),
+            ("gemini-4-neon", Some("low")),
+            vec![effort_changed("low")],
+        ),
+        (
+            ("model", "gemini-4-carbon"),
+            ("gemini-4-carbon", Some("high")),
+            vec![model_changed("gemini-4-carbon")],
+        ),
+        // agy picked another effort for the model by itself.
+        (
+            ("model", "gemini-4-carbon"),
+            ("gemini-4-carbon", Some("medium")),
+            vec![model_changed("gemini-4-carbon"), effort_changed("medium")],
+        ),
+        (
+            ("model", "gemini-4-hydrogen"),
+            ("gemini-4-hydrogen", None),
+            vec![
+                model_changed("gemini-4-hydrogen"),
+                SessionEvent::EffortChanged {
+                    efforts: vec![],
+                    effort: None,
+                },
+            ],
+        ),
+    ];
+    for ((option, value), (model, effort), changed) in cases {
+        let fake = Fake::new();
+        let answer = result_of(&options(&fake, model, effort));
+        let cli = fake.agy(vec![on(SET_OPTION, vec![answer])]);
+        let mut live = started(&fake).await;
+        let mut reply = if option == "model" {
+            live.set_model(value).await.unwrap()
+        } else {
+            live.set_effort(value).await.unwrap()
+        };
+        for event in changed {
+            assert_eq!(live.next_event().await, Some(event), "{value}");
+        }
+        assert_eq!(reply.try_recv(), Ok(Ok(())));
+        let sent = closed(&mut live, &cli).await;
+        assert_eq!(
+            request(&sent, SET_OPTION)["params"],
+            json!({"sessionId": ID, "configId": option, "value": value})
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_refused_options_change_nothing() {
+    let fake = Fake::new();
+    let kept = result_of(&options(&fake, "gemini-4-neon", Some("high")));
+    let cases = [
+        (error_of("nope"), "nope"),
+        // Answered, but not switched; and an answer that does not tell.
+        (kept, "Antigravity CLI didn't switch to low"),
+        (
+            result_of(&json!({})),
+            "Antigravity CLI didn't switch to low",
+        ),
+    ];
+    for (answer, why) in cases {
+        let fake = Fake::new();
+        fake.agy(vec![on(SET_OPTION, vec![answer])]);
+        let mut live = started(&fake).await;
+        let reply = live.set_effort("low").await.unwrap();
+        assert_eq!(
+            reply_without_events(&mut live, reply).await,
+            Ok(Err(DriverError::Rejected(why.to_string())))
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_late_option_updates_change_nothing() {
+    let fake = Fake::new();
+    let late = |model: &str, effort: &str| {
+        let mut content = options(&fake, model, Some(effort));
+        content["sessionUpdate"] = json!("config_option_update");
+        update(content)
+    };
+    // Out of order: the newer one first.
+    let updates = vec![
+        result_of(&options(&fake, "gemini-4-neon", Some("low"))),
+        late("gemini-4-neon", "low"),
+        late("gemini-4-carbon", "high"),
+        update(json!({"sessionUpdate": "session_info_update", "title": "T"})),
+    ];
+    fake.agy(vec![on(SET_OPTION, updates)]);
+    let mut live = started(&fake).await;
+    drop(live.set_effort("low").await.unwrap());
+    assert_eq!(live.next_event().await, Some(effort_changed("low")));
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Title {
+            title: "T".to_string(),
+            by_user: false,
+        })
+    );
+}
+
 #[tokio::test]
 async fn live_switches_reply_through_next_event() {
     let cases = [
@@ -1188,8 +1400,8 @@ async fn live_switches_reply_through_next_event() {
 
         // Taken.
         let fake = Fake::new();
-        let cli = fake.agy(vec![on(method, vec![result_of(&json!({}))])]);
-        let mut live = started(&fake).await;
+        let rules = vec![on(method, vec![result_of(&json!({}))])];
+        let (mut live, cli) = started_without_options(&fake, rules).await;
         let mut reply = switch(&mut live).await.unwrap();
         let sent = wait_sent(&cli, |line| line["method"] == method).await;
         assert_eq!(sent["params"], json!({"sessionId": ID, key: value}));
@@ -1198,8 +1410,8 @@ async fn live_switches_reply_through_next_event() {
 
         // Refused: no event.
         let fake = Fake::new();
-        fake.agy(vec![on(method, vec![error_of("nope")])]);
-        let mut live = started(&fake).await;
+        let rules = vec![on(method, vec![error_of("nope")])];
+        let (mut live, _) = started_without_options(&fake, rules).await;
         let reply = switch(&mut live).await.unwrap();
         assert_eq!(
             reply_without_events(&mut live, reply).await,
@@ -1208,8 +1420,7 @@ async fn live_switches_reply_through_next_event() {
 
         // agy ends first: the sender is dropped.
         let fake = Fake::new();
-        fake.agy(vec![]);
-        let mut live = started(&fake).await;
+        let (mut live, _) = started_without_options(&fake, vec![]).await;
         let reply = switch(&mut live).await.unwrap();
         live.close().await;
         assert!(matches!(

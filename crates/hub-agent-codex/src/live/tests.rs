@@ -286,6 +286,9 @@ fn ready() -> SessionEvent {
             choice("full-access", "Full Access"),
         ],
         mode: Some("auto".to_string()),
+        // The model in use is not in `model/list`.
+        efforts: vec![],
+        effort: None,
     }
 }
 
@@ -1073,7 +1076,13 @@ async fn live_mode_rides_on_the_next_turn() {
         json!({"type": "readOnly", "networkAccess": false})
     );
     assert!(starts[0].get("permissions").is_none());
-    for key in ["approvalPolicy", "sandboxPolicy", "model", "permissions"] {
+    for key in [
+        "approvalPolicy",
+        "sandboxPolicy",
+        "model",
+        "effort",
+        "permissions",
+    ] {
         assert!(starts[1].get(key).is_none(), "{key}");
     }
 }
@@ -1146,6 +1155,435 @@ async fn live_model_rides_on_the_next_turn() {
     live.prompt(&Prompt::from("x")).await.unwrap();
     turn(&mut live).await;
     assert_eq!(turn_starts(&cli)[0]["model"], "gpt-5.6-luna");
+}
+
+/// `model/list` with the models `sol` (the one of the start, `gpt-5.6-sol`), `mini` and `plain`,
+/// each with its efforts and default; written by hand after `model_list.json`.
+fn effort_models() -> (String, Vec<String>) {
+    let model = |id: &str, efforts: &[&str], default: &str| {
+        let efforts: Vec<Value> = efforts
+            .iter()
+            .map(|effort| json!({"reasoningEffort": effort, "description": ""}))
+            .collect();
+        json!({"id": id, "displayName": id, "hidden": false,
+               "supportedReasoningEfforts": efforts, "defaultReasoningEffort": default})
+    };
+    let models = [
+        model("gpt-5.6-sol", &["low", "medium", "xhigh"], "low"),
+        model("mini", &["low", "high"], "high"),
+        model("wide", &["low", "medium", "high", "xhigh"], "medium"),
+        model("plain", &[], "medium"),
+    ];
+    on(
+        "model/list",
+        vec![reply(&json!({"data": models, "nextCursor": null}))],
+    )
+}
+
+/// The efforts of the model in `model_list.json`.
+const LUNA: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+const SOL: [&str; 3] = ["low", "medium", "xhigh"];
+const MINI: [&str; 2] = ["low", "high"];
+const WIDE: [&str; 4] = ["low", "medium", "high", "xhigh"];
+
+fn effort_changed(ids: &[&str], effort: Option<&str>) -> SessionEvent {
+    SessionEvent::EffortChanged {
+        efforts: ids.iter().map(|id| Choice::effort(id)).collect(),
+        effort: effort.map(str::to_string),
+    }
+}
+
+fn model_changed(model: &str) -> SessionEvent {
+    SessionEvent::ModelChanged {
+        model: model.to_string(),
+    }
+}
+
+/// A conversation on [`effort_models`] answering by `rules`, past its `Ready`: `medium` is in use.
+async fn started_with_efforts(
+    fake: &Fake,
+    mut rules: Vec<(String, Vec<String>)>,
+) -> (Box<dyn LiveSession>, PathBuf) {
+    rules.push(effort_models());
+    let cli = fake.codex(rules);
+    let mut live = fake.start(None).await.unwrap();
+    match live.next_event().await {
+        Some(SessionEvent::Ready {
+            efforts, effort, ..
+        }) => assert_eq!(
+            SessionEvent::EffortChanged { efforts, effort },
+            effort_changed(&SOL, Some("medium"))
+        ),
+        other => panic!("{other:?}"),
+    }
+    (live, cli)
+}
+
+async fn next_events(live: &mut Box<dyn LiveSession>, n: usize) -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    for _ in 0..n {
+        events.push(live.next_event().await.unwrap());
+    }
+    events
+}
+
+#[tokio::test]
+async fn live_resume_tells_the_effort() {
+    let fake = Fake::new();
+    fake.codex(vec![effort_models()]);
+    let mut live = fake.start(Some(ID)).await.unwrap();
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::History { .. })
+    ));
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Ready { efforts, effort, .. })
+            if efforts.len() == SOL.len() && effort.as_deref() == Some("medium")
+    ));
+}
+
+/// The rule answering `method` (`fixture`) with no effort: the user's config has none.
+fn unset_effort(fake: &Fake, method: &str, fixture: &str) -> (String, Vec<String>) {
+    let mut result = fake.json(fixture);
+    result["reasoningEffort"] = Value::Null;
+    on(method, vec![reply(&result)])
+}
+
+/// A new conversation on [`effort_models`] whose effort is not set, past its `Ready`: `low`, the
+/// default of its model, is in use.
+async fn started_unset(
+    fake: &Fake,
+    mut rules: Vec<(String, Vec<String>)>,
+) -> (Box<dyn LiveSession>, PathBuf) {
+    rules.push(unset_effort(fake, "thread/start", "thread_start.json"));
+    rules.push(effort_models());
+    let cli = fake.codex(rules);
+    let mut live = fake.start(None).await.unwrap();
+    assert_eq!(
+        ready_effort(&mut live).await,
+        effort_changed(&SOL, Some("low"))
+    );
+    (live, cli)
+}
+
+/// The efforts of the `Ready`, which comes next or after the history.
+async fn ready_effort(live: &mut Box<dyn LiveSession>) -> SessionEvent {
+    loop {
+        match live.next_event().await {
+            Some(SessionEvent::History { .. }) => {}
+            Some(SessionEvent::Ready {
+                efforts, effort, ..
+            }) => return SessionEvent::EffortChanged { efforts, effort },
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn live_an_effort_not_set_is_the_models_default() {
+    let fake = Fake::new();
+    let (mut live, cli) = started_unset(&fake, quick_turns()).await;
+    live.prompt(&Prompt::from("x")).await.unwrap();
+    turn(&mut live).await;
+    // Only shown: the user picked none.
+    assert!(turn_starts(&cli)[0].get("effort").is_none());
+
+    let fake = Fake::new();
+    fake.codex(vec![
+        unset_effort(&fake, "thread/resume", "thread_resume.json"),
+        effort_models(),
+    ]);
+    let mut live = fake.start(Some(ID)).await.unwrap();
+    assert_eq!(
+        ready_effort(&mut live).await,
+        effort_changed(&SOL, Some("low"))
+    );
+
+    // A default the model does not list, as Codex gives one without any.
+    let fake = Fake::new();
+    let (on_list, lines) = effort_models();
+    let default = "\"defaultReasoningEffort\":\"low\"";
+    assert!(lines[0].contains(default));
+    let lines = vec![lines[0].replace(default, "\"defaultReasoningEffort\":\"none\"")];
+    fake.codex(vec![
+        unset_effort(&fake, "thread/start", "thread_start.json"),
+        (on_list, lines),
+    ]);
+    let mut live = fake.start(None).await.unwrap();
+    assert_eq!(ready_effort(&mut live).await, effort_changed(&SOL, None));
+}
+
+#[tokio::test]
+async fn live_a_refused_switch_goes_back_to_the_default() {
+    for model in [None, Some("mini")] {
+        let fake = Fake::new();
+        let (mut live, cli) = started_unset(&fake, refusing()).await;
+        let mut expected = vec![];
+        if let Some(model) = model {
+            live.set_model(model).await.unwrap();
+            live.set_effort("low").await.unwrap();
+            expected.extend([
+                model_changed(model),
+                effort_changed(&MINI, Some("high")),
+                effort_changed(&MINI, Some("low")),
+                model_changed("gpt-5.6-sol"),
+            ]);
+        } else {
+            live.set_effort("xhigh").await.unwrap();
+            expected.push(effort_changed(&SOL, Some("xhigh")));
+        }
+        expected.push(effort_changed(&SOL, Some("low")));
+        live.prompt(&Prompt::from("refused")).await.unwrap();
+        let events = turn(&mut live).await;
+        assert_eq!(events[..expected.len()], expected);
+        live.prompt(&Prompt::from("x")).await.unwrap();
+        turn(&mut live).await;
+        assert!(turn_starts(&cli)[1].get("effort").is_none());
+    }
+}
+
+#[tokio::test]
+async fn live_an_effort_not_set_is_never_sent() {
+    // The model in use is not in `model/list`, as one of the user's own provider.
+    let fake = Fake::new();
+    let mut own = fake.json("thread_start.json");
+    own["reasoningEffort"] = Value::Null;
+    own["model"] = json!("own");
+    let mut rules = quick_turns();
+    rules.extend([on("thread/start", vec![reply(&own)]), effort_models()]);
+    let cli = fake.codex(rules);
+    let mut live = fake.start(None).await.unwrap();
+    assert_eq!(ready_effort(&mut live).await, effort_changed(&[], None));
+
+    // `mini` has the default of `gpt-5.6-sol` too, but Codex works with its own.
+    let models = [
+        ("gpt-5.6-sol", effort_changed(&SOL, Some("low"))),
+        ("mini", effort_changed(&MINI, Some("high"))),
+        ("own", effort_changed(&[], None)),
+    ];
+    for (model, changed) in models {
+        live.set_model(model).await.unwrap();
+        live.prompt(&Prompt::from("x")).await.unwrap();
+        assert_eq!(
+            turn(&mut live).await[..2],
+            [model_changed(model), changed],
+            "{model}"
+        );
+    }
+    let starts = turn_starts(&cli);
+    assert_eq!(starts.len(), 3);
+    for start in &starts {
+        assert!(start.get("effort").is_none(), "{start}");
+    }
+
+    // Once picked, it is set.
+    live.set_model("wide").await.unwrap();
+    live.set_effort("xhigh").await.unwrap();
+    live.prompt(&Prompt::from("x")).await.unwrap();
+    turn(&mut live).await;
+    live.set_model("mini").await.unwrap();
+    live.prompt(&Prompt::from("x")).await.unwrap();
+    turn(&mut live).await;
+    let starts = turn_starts(&cli);
+    assert_eq!(starts[3]["effort"], "xhigh");
+    assert_eq!(starts[4]["effort"], "high");
+}
+
+#[tokio::test]
+async fn live_a_refused_pick_is_not_set_for_a_newer_model() {
+    // The model picked meanwhile has the refused effort, or not and its default took its place.
+    for (model, changed) in [
+        ("wide", effort_changed(&WIDE, Some("medium"))),
+        ("mini", effort_changed(&MINI, Some("high"))),
+    ] {
+        let fake = Fake::new();
+        let (mut live, cli) = started_unset(&fake, refusing()).await;
+        live.set_effort("xhigh").await.unwrap();
+        live.prompt(&Prompt::from("refused")).await.unwrap();
+        live.set_model(model).await.unwrap();
+        let events = turn(&mut live).await;
+        let shown = events
+            .iter()
+            .rfind(|e| matches!(e, SessionEvent::EffortChanged { .. }));
+        assert_eq!(shown, Some(&changed));
+        live.prompt(&Prompt::from("x")).await.unwrap();
+        turn(&mut live).await;
+        let start = &turn_starts(&cli)[1];
+        assert_eq!(start["model"], model);
+        assert!(start.get("effort").is_none(), "{start}");
+    }
+}
+
+#[tokio::test]
+async fn live_effort_rides_on_the_next_turn() {
+    let fake = Fake::new();
+    let (mut live, cli) = started_with_efforts(&fake, quick_turns()).await;
+    assert_eq!(
+        live.set_effort("high").await.err(),
+        Some(DriverError::Rejected("unknown effort".to_string()))
+    );
+    let reply = live.set_effort("xhigh").await.unwrap();
+    assert_eq!(reply.await, Ok(Ok(())));
+    assert_eq!(
+        live.next_event().await,
+        Some(effort_changed(&SOL, Some("xhigh")))
+    );
+    for _ in 0..2 {
+        live.prompt(&Prompt::from("x")).await.unwrap();
+        turn(&mut live).await;
+    }
+    let starts = turn_starts(&cli);
+    assert_eq!(starts[0]["effort"], "xhigh");
+    assert!(starts[0].get("model").is_none());
+    // Sent once: Codex keeps it.
+    assert!(starts[1].get("effort").is_none());
+}
+
+#[tokio::test]
+async fn live_another_model_has_its_own_efforts() {
+    // The model picked, the events, and what the next `turn/start` carries as its effort.
+    let cases = [
+        (
+            "mini",
+            Some(effort_changed(&MINI, Some("high"))),
+            json!("high"),
+        ),
+        // It has the one in use, which Codex keeps.
+        (
+            "wide",
+            Some(effort_changed(&WIDE, Some("medium"))),
+            Value::Null,
+        ),
+        ("plain", Some(effort_changed(&[], None)), Value::Null),
+        // Not in `model/list`.
+        ("own", Some(effort_changed(&[], None)), Value::Null),
+    ];
+    for (model, changed, carried) in cases {
+        let fake = Fake::new();
+        let (mut live, cli) = started_with_efforts(&fake, quick_turns()).await;
+        live.set_model(model).await.unwrap();
+        live.prompt(&Prompt::from("x")).await.unwrap();
+        let mut expected = vec![model_changed(model)];
+        expected.extend(changed);
+        expected.push(SessionEvent::TurnStarted {});
+        expected.push(SessionEvent::TurnEnded(TurnEnd::Done));
+        assert_eq!(turn(&mut live).await, expected, "{model}");
+        let start = &turn_starts(&cli)[0];
+        assert_eq!(start["model"], model);
+        assert_eq!(start["effort"], carried, "{model}");
+    }
+}
+
+#[tokio::test]
+async fn live_an_effort_picked_before_the_model_is_not_sent_without_it() {
+    let fake = Fake::new();
+    let (mut live, cli) = started_with_efforts(&fake, quick_turns()).await;
+    live.set_effort("xhigh").await.unwrap();
+    live.set_model("plain").await.unwrap();
+    // Back at a model with efforts: which one Codex would use is not known, so the default.
+    live.prompt(&Prompt::from("x")).await.unwrap();
+    turn(&mut live).await;
+    live.set_model("gpt-5.6-sol").await.unwrap();
+    live.prompt(&Prompt::from("x")).await.unwrap();
+    assert_eq!(
+        turn(&mut live).await[..2],
+        [
+            model_changed("gpt-5.6-sol"),
+            effort_changed(&SOL, Some("low"))
+        ]
+    );
+    let starts = turn_starts(&cli);
+    assert!(starts[0].get("effort").is_none());
+    assert_eq!(starts[1]["effort"], "low");
+}
+
+/// Refuses the `turn/start` that says `refused`; the others run.
+fn refusing() -> Vec<(String, Vec<String>)> {
+    let mut rules = vec![(
+        "\"refused\"".to_string(),
+        vec![error_reply(-32600, "not allowed")],
+    )];
+    rules.extend(quick_turns());
+    rules
+}
+
+#[tokio::test]
+async fn live_refused_effort_goes_back() {
+    let fake = Fake::new();
+    let (mut live, cli) = started_with_efforts(&fake, refusing()).await;
+    let refused = [
+        SessionEvent::TurnStarted {},
+        SessionEvent::TurnEnded(TurnEnd::Error {
+            message: "not allowed".to_string(),
+        }),
+    ];
+    // Alone.
+    live.set_effort("xhigh").await.unwrap();
+    live.prompt(&Prompt::from("refused")).await.unwrap();
+    let mut expected = vec![
+        effort_changed(&SOL, Some("xhigh")),
+        effort_changed(&SOL, Some("medium")),
+    ];
+    expected.extend(refused.clone());
+    assert_eq!(turn(&mut live).await, expected);
+
+    // With the model it came with.
+    live.set_model("mini").await.unwrap();
+    live.prompt(&Prompt::from("refused")).await.unwrap();
+    let mut expected = vec![
+        model_changed("mini"),
+        effort_changed(&MINI, Some("high")),
+        model_changed("gpt-5.6-sol"),
+        effort_changed(&SOL, Some("medium")),
+    ];
+    expected.extend(refused);
+    assert_eq!(turn(&mut live).await, expected);
+
+    live.prompt(&Prompt::from("x")).await.unwrap();
+    turn(&mut live).await;
+    let start = &turn_starts(&cli)[2];
+    for key in ["model", "effort"] {
+        assert!(start.get(key).is_none(), "{key}");
+    }
+}
+
+#[tokio::test]
+async fn live_refused_effort_keeps_a_newer_pick() {
+    // A newer effort of the model that is refused: not one of the model gone back to.
+    let fake = Fake::new();
+    let (mut live, cli) = started_with_efforts(&fake, refusing()).await;
+    live.set_model("wide").await.unwrap();
+    live.prompt(&Prompt::from("refused")).await.unwrap();
+    live.set_effort("high").await.unwrap();
+    turn(&mut live).await;
+    live.prompt(&Prompt::from("x")).await.unwrap();
+    turn(&mut live).await;
+    let start = &turn_starts(&cli)[1];
+    assert!(start.get("model").is_none());
+    assert_eq!(start["effort"], "low");
+
+    // A newer model, which has the effort that is still in use.
+    let fake = Fake::new();
+    let (mut live, cli) = started_with_efforts(&fake, refusing()).await;
+    live.set_effort("xhigh").await.unwrap();
+    live.prompt(&Prompt::from("refused")).await.unwrap();
+    live.set_model("wide").await.unwrap();
+    assert_eq!(
+        next_events(&mut live, 4).await,
+        [
+            effort_changed(&SOL, Some("xhigh")),
+            model_changed("wide"),
+            effort_changed(&WIDE, Some("xhigh")),
+            effort_changed(&WIDE, Some("medium")),
+        ]
+    );
+    turn(&mut live).await;
+    live.prompt(&Prompt::from("x")).await.unwrap();
+    turn(&mut live).await;
+    let start = &turn_starts(&cli)[1];
+    assert_eq!(start["model"], "wide");
+    assert!(start.get("effort").is_none());
 }
 
 /// The events up to and with the next `Request`, and that request.
@@ -2330,11 +2768,7 @@ async fn live_refused_switch_goes_back() {
     live.set_mode("full-access").await.unwrap();
     live.set_model("gpt-5.6-luna").await.unwrap();
     live.prompt(&Prompt::from("one")).await.unwrap();
-    let mut events = vec![
-        live.next_event().await.unwrap(),
-        live.next_event().await.unwrap(),
-    ];
-    events.extend(turn(&mut live).await);
+    let events = turn(&mut live).await;
     let changed = |mode: &str, model: &str| {
         vec![
             SessionEvent::ModeChanged {
@@ -2346,8 +2780,10 @@ async fn live_refused_switch_goes_back() {
         ]
     };
     let mut expected = changed("full-access", "gpt-5.6-luna");
-    // Back to what Codex took at the start.
+    expected.push(effort_changed(&LUNA, Some("medium")));
+    // Back to what Codex took at the start, a model it does not list.
     expected.extend(changed("auto", "gpt-5.6-sol"));
+    expected.push(effort_changed(&[], None));
     expected.extend([
         SessionEvent::TurnStarted {},
         SessionEvent::TurnEnded(TurnEnd::Error {

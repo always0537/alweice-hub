@@ -80,9 +80,12 @@ impl Fake {
     }
 
     /// The fake `claude` with `script`; a `get_context_usage` the script does not answer gets
-    /// [`usage_rule`].
+    /// [`usage_rule`], a `get_settings` the effort `high`.
     fn claude_with(&self, mut script: CliScript) -> PathBuf {
         script.replies.push(usage_rule("claude-opus-5-5"));
+        script
+            .replies
+            .push(settings_rule(ON_SETTINGS, json!("high")));
         write_recording_cli(&self.bin, Claude.executable(), &script).unwrap()
     }
 
@@ -218,6 +221,38 @@ fn usage_rule(model: &str) -> (String, Vec<String>) {
             &json!({"type": "control_response", "response": response}),
         )],
     )
+}
+
+const ON_SETTINGS: &str = "\"get_settings\"";
+
+/// A rule answering the `get_settings` that holds `on` with `effort` as the one in use, in the
+/// shape Claude Code 2.1.358 answered; `effective` asks for another one, which is not read.
+fn settings_rule(on: &str, effort: Value) -> (String, Vec<String>) {
+    let response = json!({
+        "effective": {"effortLevel": "max"},
+        "applied": {"model": "claude-opus-5-5", "effort": effort},
+    });
+    (on.to_string(), vec![success_of(response)])
+}
+
+/// A success answer with `response`, as one line the fake fills in.
+fn success_of(response: Value) -> String {
+    templated(&json!({"type": "control_response", "response": {
+        "subtype": "success", "request_id": "__REQUEST__", "response": response}}))
+}
+
+/// The efforts `ids`, by the names the Hub gives them.
+fn efforts(ids: &[&str]) -> Vec<Choice> {
+    ids.iter().map(|id| Choice::effort(id)).collect()
+}
+
+const ALL_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+fn effort_changed(ids: &[&str], effort: Option<&str>) -> SessionEvent {
+    SessionEvent::EffortChanged {
+        efforts: efforts(ids),
+        effort: effort.map(str::to_string),
+    }
 }
 
 /// The lines the fake read so far, as JSON.
@@ -455,6 +490,8 @@ async fn live_start_reads_initialize() {
             model: Some("opus".to_string()),
             modes: modes(),
             mode: Some("default".to_string()),
+            efforts: efforts(&ALL_EFFORTS),
+            effort: Some("high".to_string()),
         })
     );
     let init = &sent(&cli)[0];
@@ -482,6 +519,7 @@ fn pick_model_names_the_id_by_an_offered_model() {
         value: value.to_string(),
         name: value.to_string(),
         resolved: Some(resolved.to_string()),
+        efforts: vec![],
     };
     let models = [
         model("default", "claude-opus-5-5"),
@@ -1739,6 +1777,7 @@ async fn live_interrupt_replies_like_the_sdk() {
             json!({"subtype": "initialize",
                    "hooks": {"Stop": [{"matcher": null, "hookCallbackIds": ["hook_0"]}]}}),
             json!({"subtype": "get_context_usage"}),
+            json!({"subtype": "get_settings"}),
             json!({"subtype": "interrupt"})
         ]
     );
@@ -1861,6 +1900,14 @@ async fn live_switches_reply_through_next_event() {
         let line = wait_sent(&cli, |l| l["request"]["subtype"] == subtype).await;
         assert_eq!(line["request"], json!({"subtype": subtype, key: good}));
         assert_eq!(live.next_event().await, Some(event(good)));
+        if subtype == "set_model" {
+            // Answered only once the effort is known.
+            for effort in [None, Some("high")] {
+                assert!(reply.try_recv().is_err());
+                let changed = effort_changed(&ALL_EFFORTS, effort);
+                assert_eq!(live.next_event().await, Some(changed));
+            }
+        }
         assert_eq!(reply.try_recv(), Ok(Ok(())), "{subtype}");
 
         let reply = switch(&mut live, "bad").await.unwrap();
@@ -1877,6 +1924,220 @@ async fn live_switches_reply_through_next_event() {
         );
         assert!(gone.await.is_err(), "{subtype}");
     }
+}
+
+#[tokio::test]
+async fn live_start_without_an_effort() {
+    let error = templated(&json!({"type": "control_response", "response": {
+        "subtype": "error", "request_id": "__REQUEST__", "error": "Unsupported"}}));
+    let silent = (ON_SETTINGS.to_string(), vec![]);
+    let cases = [
+        // The model has none, whatever the settings say.
+        (
+            "claude-haiku-4-5-20251001",
+            settings_rule(ON_SETTINGS, json!("high")),
+            vec![],
+        ),
+        // Not one of the models offered.
+        (
+            "x-model-1",
+            settings_rule(ON_SETTINGS, json!("high")),
+            vec![],
+        ),
+        // Not known.
+        (
+            "claude-opus-5-5",
+            settings_rule(ON_SETTINGS, Value::Null),
+            efforts(&ALL_EFFORTS),
+        ),
+        (
+            "claude-opus-5-5",
+            (ON_SETTINGS.to_string(), vec![error]),
+            efforts(&ALL_EFFORTS),
+        ),
+        ("claude-opus-5-5", silent, efforts(&ALL_EFFORTS)),
+    ];
+    for (model, rule, offered) in cases {
+        let fake = Fake::new();
+        fake.claude_with(CliScript {
+            replies: vec![init_rule(&[]), usage_rule(model), rule.clone()],
+            ..CliScript::default()
+        });
+        let mut live = fake.start(None).await.unwrap();
+        match live.next_event().await {
+            Some(SessionEvent::Ready {
+                efforts, effort, ..
+            }) => assert_eq!((efforts, effort), (offered, None), "{model} {rule:?}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn live_set_model_with_settings_that_are_never_told() {
+    let fake = Fake::new();
+    claude_on(
+        &fake,
+        vec![
+            ("\"set_model\"".to_string(), vec![success_of(json!({}))]),
+            (ON_SETTINGS.to_string(), vec![]),
+        ],
+    );
+    let mut live = started(&fake).await;
+    let mut reply = live.set_model("sonnet").await.unwrap();
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::ModelChanged {
+            model: "sonnet".to_string()
+        })
+    );
+    assert_eq!(reply.try_recv(), Ok(Ok(())));
+}
+
+/// The rules of a session whose `apply_flag_settings` is answered with success and the
+/// `get_settings` after it (`req_5_`) with `effort`.
+fn effort_rules(effort: Value) -> Vec<(String, Vec<String>)> {
+    vec![
+        (
+            "\"apply_flag_settings\"".to_string(),
+            vec![success_of(json!({}))],
+        ),
+        settings_rule("\"req_5_", effort),
+    ]
+}
+
+#[tokio::test]
+async fn live_set_effort_is_read_back() {
+    let fake = Fake::new();
+    let cli = claude_on(&fake, effort_rules(json!("low")));
+    let mut live = started(&fake).await;
+    let mut reply = live.set_effort("low").await.unwrap();
+    let line = wait_sent(&cli, |l| l["request"]["subtype"] == "apply_flag_settings").await;
+    assert_eq!(
+        line["request"],
+        json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "low"}})
+    );
+    assert!(reply.try_recv().is_err(), "answered before it was read");
+    assert_eq!(
+        live.next_event().await,
+        Some(effort_changed(&ALL_EFFORTS, Some("low")))
+    );
+    assert_eq!(reply.try_recv(), Ok(Ok(())));
+}
+
+#[tokio::test]
+async fn live_set_effort_not_taken() {
+    let rejected = |why: &str| Err(DriverError::Rejected(why.to_string()));
+    // Answered with success, but the effort stays: nothing changed, so no event.
+    let fake = Fake::new();
+    claude_on(&fake, effort_rules(json!("high")));
+    let mut live = started(&fake).await;
+    let reply = live.set_effort("low").await.unwrap();
+    assert_eq!(
+        answer_of(&mut live, reply).await,
+        rejected("Claude Code didn't take the effort low")
+    );
+
+    // Another one than asked for is in use.
+    let fake = Fake::new();
+    claude_on(&fake, effort_rules(json!("medium")));
+    let mut live = started(&fake).await;
+    let mut reply = live.set_effort("low").await.unwrap();
+    assert_eq!(
+        live.next_event().await,
+        Some(effort_changed(&ALL_EFFORTS, Some("medium")))
+    );
+    assert_eq!(
+        reply.try_recv(),
+        Ok(rejected("Claude Code didn't take the effort low"))
+    );
+
+    // Refused.
+    let fake = Fake::new();
+    let refused = json!({"type": "control_response", "response": {
+        "subtype": "error", "request_id": "__REQUEST__", "error": "nope"}});
+    claude_on(
+        &fake,
+        vec![(
+            "\"apply_flag_settings\"".to_string(),
+            vec![templated(&refused)],
+        )],
+    );
+    let mut live = started(&fake).await;
+    let reply = live.set_effort("low").await.unwrap();
+    assert_eq!(answer_of(&mut live, reply).await, rejected("nope"));
+}
+
+#[tokio::test]
+async fn live_set_effort_during_a_turn() {
+    let fake = Fake::new();
+    let result = json!({"type": "result", "subtype": "success", "is_error": false});
+    let mut rules = effort_rules(json!("low"));
+    // The turn ends only after the switch.
+    rules[1].1.push(result.to_string());
+    let cli = claude_on(&fake, rules);
+    let mut live = started(&fake).await;
+    live.prompt(&Prompt::from("go")).await.unwrap();
+    let mut reply = live.set_effort("low").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        [
+            SessionEvent::TurnStarted {},
+            effort_changed(&ALL_EFFORTS, Some("low")),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+    assert_eq!(reply.try_recv(), Ok(Ok(())));
+    assert!(!control_subtypes(&cli).contains(&"interrupt".to_string()));
+}
+
+#[tokio::test]
+async fn live_another_model_has_its_own_efforts() {
+    const PLAIN: &str = "claude-haiku-4-5-20251001";
+    let fake = Fake::new();
+    let result = json!({"type": "result", "subtype": "success", "is_error": false});
+    let cli = claude_on(
+        &fake,
+        vec![
+            ("\"set_model\"".to_string(), vec![success_of(json!({}))]),
+            (
+                "\"type\":\"user\"".to_string(),
+                vec![init_message("claude-sonnet-5-5"), result.to_string()],
+            ),
+            settings_rule("\"req_6_", json!("medium")),
+        ],
+    );
+    let mut live = started(&fake).await;
+
+    // Picked: one without an effort, though the settings still name one.
+    drop(live.set_model(PLAIN).await.unwrap());
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::ModelChanged {
+            model: PLAIN.to_string()
+        })
+    );
+    assert_eq!(live.next_event().await, Some(effort_changed(&[], None)));
+    no_event(&mut live).await;
+
+    // Another one named by a turn's `init`: asked again.
+    live.prompt(&Prompt::from("go")).await.unwrap();
+    let mut events = turn(&mut live).await;
+    events.push(live.next_event().await.unwrap());
+    assert_eq!(
+        events,
+        [
+            SessionEvent::TurnStarted {},
+            SessionEvent::ModelChanged {
+                model: "sonnet".to_string()
+            },
+            effort_changed(&ALL_EFFORTS, None),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+            effort_changed(&ALL_EFFORTS, Some("medium")),
+        ]
+    );
+    let asked = control_subtypes(&cli);
+    assert_eq!(asked.iter().filter(|s| *s == "get_settings").count(), 3);
 }
 
 #[tokio::test]
@@ -1902,8 +2163,11 @@ async fn live_set_model_without_models() {
     );
     live.close().await;
     until_exited(&mut live).await;
-    // `initialize` and `get_context_usage`, no switch.
-    assert_eq!(sent(&cli).len(), 2);
+    // What the start asks, no switch.
+    assert_eq!(
+        control_subtypes(&cli),
+        ["initialize", "get_context_usage", "get_settings"]
+    );
 }
 
 #[tokio::test]
@@ -2750,6 +3014,11 @@ async fn live_model_switch_keeps_usage() {
             model: "sonnet".to_string()
         })
     );
+    // The efforts, not known and then known; no `Usage`.
+    for effort in [None, Some("high")] {
+        let changed = effort_changed(&ALL_EFFORTS, effort);
+        assert_eq!(live.next_event().await, Some(changed));
+    }
     assert_eq!(reply.try_recv(), Ok(Ok(())));
     assert_eq!(
         rest_after_close(&mut live).await,
@@ -3955,11 +4224,19 @@ async fn live_manual_compaction_events() {
     assert_eq!(reply.try_recv(), Ok(Ok(())));
 }
 
+/// The model the `init` of every compaction recording names; a session that starts with it is not
+/// switched by one.
+const COMPACTED_MODEL: &str = "claude-haiku-5-5";
+
 /// The marks of the turn of a prompt, the fake printing the fixture `name` on it; and the
 /// subtypes of the control requests the Hub wrote, once closed.
 async fn prompted_compaction(name: &str) -> (Vec<String>, Vec<String>) {
     let fake = Fake::new();
-    let cli = fake.claude(&[on_prompt(live_lines(name))]);
+    let (on, lines) = on_prompt(live_lines(name));
+    let cli = claude_on(
+        &fake,
+        vec![(on.to_string(), lines), usage_rule(COMPACTED_MODEL)],
+    );
     let mut live = started(&fake).await;
     live.prompt(&Prompt::from("Reply with OK only."))
         .await
@@ -3987,7 +4264,10 @@ async fn live_auto_compaction_events() {
         ]
     );
     // Its `result` has the usage: no `get_context_usage` after it.
-    assert_eq!(requests, ["initialize", "get_context_usage"]);
+    assert_eq!(
+        requests,
+        ["initialize", "get_context_usage", "get_settings"]
+    );
 
     // probe/claude-auto-failed.jsonl lines 1-6, de-identified: the turn goes on.
     let (marks, _) = prompted_compaction("compact_auto_failed.jsonl").await;
@@ -4068,10 +4348,10 @@ async fn live_compacting_outside_a_turn_is_ignored() {
     );
 }
 
-/// The rule answering the `get_context_usage` after a manual compaction (`req_3_`: after
-/// `initialize` and the start's), before the rule answering the start's.
+/// The rule answering the `get_context_usage` after a manual compaction (`req_4_`: after the
+/// three requests of the start), before the rule answering the start's.
 fn usage_after_compaction_rule(out: Vec<String>) -> (String, Vec<String>) {
-    ("\"req_3_".to_string(), out)
+    ("\"req_4_".to_string(), out)
 }
 
 #[tokio::test]
@@ -4129,6 +4409,7 @@ async fn live_usage_after_a_manual_compaction() {
         [
             "initialize",
             "get_context_usage",
+            "get_settings",
             "user",
             "get_context_usage"
         ]
@@ -4137,8 +4418,7 @@ async fn live_usage_after_a_manual_compaction() {
 
 #[tokio::test]
 async fn live_no_usage_after_a_manual_compaction() {
-    // An error answer; and an answer without `rawMaxTokens` (`Fake::claude_with`'s, for the
-    // start's too): no `Usage`.
+    // An error answer; and an answer without `rawMaxTokens` (the start's too): no `Usage`.
     let error = json!({"type": "control_response", "response": {
         "subtype": "error", "request_id": "__REQUEST__", "error": "no"}});
     for rules in [
@@ -4157,6 +4437,7 @@ async fn live_no_usage_after_a_manual_compaction() {
                 "\"type\":\"user\"".to_string(),
                 live_lines("compact_manual.jsonl"),
             ),
+            usage_rule(COMPACTED_MODEL),
         ],
     ] {
         let with_start = rules.len() == 4;
@@ -4183,7 +4464,7 @@ async fn live_no_usage_after_a_manual_compaction() {
             l["request"]["subtype"] == "get_context_usage"
                 && l["request_id"]
                     .as_str()
-                    .is_some_and(|id| id.starts_with("req_3_"))
+                    .is_some_and(|id| id.starts_with("req_4_"))
         })
         .await;
         assert_eq!(
@@ -4208,10 +4489,15 @@ async fn live_no_usage_asked_after_other_compactions() {
                 vec![
                     ("\"type\":\"user\"".to_string(), vec![lines[0].clone()]),
                     (ON_INTERRUPT.to_string(), answering(&lines[1..], "h2")),
+                    usage_rule(COMPACTED_MODEL),
                 ],
             )
         } else {
-            fake.claude(&[on_prompt(lines)])
+            let (on, lines) = on_prompt(lines);
+            claude_on(
+                &fake,
+                vec![(on.to_string(), lines), usage_rule(COMPACTED_MODEL)],
+            )
         };
         let mut live = started(&fake).await;
         live.run_command(&compact(None)).await.unwrap();
@@ -4230,7 +4516,10 @@ async fn live_no_usage_asked_after_other_compactions() {
     }
     // Automatic: its `result` has the usage (see `live_auto_compaction_events`).
     let (_, requests) = prompted_compaction("compact_auto.jsonl").await;
-    assert_eq!(requests, ["initialize", "get_context_usage"]);
+    assert_eq!(
+        requests,
+        ["initialize", "get_context_usage", "get_settings"]
+    );
 }
 
 #[tokio::test]
@@ -4824,13 +5113,15 @@ async fn live_prompt_dropped_by_the_cli() {
     }
 }
 
-/// The `request` of each control request the fake has read, once it read one like `last`.
+/// The `request` of each control request the fake has read, once it read one like `last`; without
+/// the `get_settings` that follow the model a recording's `init` names.
 async fn requests_until(player: &Player, last: &Value) -> Vec<Value> {
     player.wait_sent(|l| l["request"] == *last).await;
     sent(&player.cli)
         .into_iter()
         .filter(|l| l["type"] == "control_request")
         .map(|l| l["request"].clone())
+        .filter(|request| request["subtype"] != "get_settings")
         .collect()
 }
 
