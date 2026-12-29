@@ -20,19 +20,22 @@ use super::market::{MarketError, Marketplace, Rev, read_marketplace};
 use super::package;
 use super::service::{self, Failure, Inner, NotSwapped, Refused, Run, move_folder, remove_folder};
 
+#[derive(Clone)]
 pub(super) struct Row {
     pub id: String,
     pub name: String,
     pub url: String,
     pub commit: String,
-    /// Unix seconds.
+    /// Unix seconds of the last download or check that worked.
     pub refreshed_at: i64,
+    /// Whether it is checked, and its plugins updated, without being asked.
+    pub auto_update: bool,
 }
 
 /// Every marketplace, in the order they were added.
 pub(super) fn rows(c: &Connection) -> rusqlite::Result<Vec<Row>> {
     c.prepare(
-        "SELECT id, name, url, commit_id, refreshed_at FROM plugin_marketplaces
+        "SELECT id, name, url, commit_id, refreshed_at, auto_update FROM plugin_marketplaces
          ORDER BY added_at, rowid",
     )?
     .query_map([], |r| {
@@ -42,9 +45,25 @@ pub(super) fn rows(c: &Connection) -> rusqlite::Result<Vec<Row>> {
             url: r.get(2)?,
             commit: r.get(3)?,
             refreshed_at: r.get(4)?,
+            auto_update: r.get(5)?,
         })
     })?
     .collect()
+}
+
+/// Whether the marketplace `id` updates itself; not when it is gone.
+pub(super) fn is_auto_update(c: &Connection, id: &str) -> rusqlite::Result<bool> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM plugin_marketplaces WHERE id = ?1 AND auto_update = 1)";
+    c.query_row(sql, [id], |r| r.get(0))
+}
+
+/// Sets whether the marketplace `id` updates itself; whether that changed anything.
+pub(super) fn set_auto_update(c: &Connection, id: &str, on: bool) -> rusqlite::Result<bool> {
+    let changed = c.execute(
+        "UPDATE plugin_marketplaces SET auto_update = ?2 WHERE id = ?1 AND auto_update <> ?2",
+        params![id, on],
+    )?;
+    Ok(changed > 0)
 }
 
 /// What was found in the plugins kept outside their marketplace's repository, by the id of the
@@ -172,6 +191,41 @@ fn already_added(name: &str) -> Failure {
     Failure::new("ALREADY_ADDED", &message)
 }
 
+/// Notes that the marketplace `id` was checked and is as new as can be at `commit`; `false` when it
+/// is not at that any more, or is gone.
+pub(super) fn note_checked(
+    c: &Connection,
+    id: &str,
+    commit: &str,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    let changed = c.execute(
+        "UPDATE plugin_marketplaces SET refreshed_at = ?3 WHERE id = ?1 AND commit_id = ?2",
+        params![id, commit, now],
+    )?;
+    Ok(changed > 0)
+}
+
+fn download_failed(message: String) -> Failure {
+    Failure::new("DOWNLOAD_FAILED", &message)
+}
+
+fn git_of(inner: &Inner) -> Result<&Path, Failure> {
+    let git = inner.settings.git.as_deref();
+    git.ok_or_else(|| download_failed(GIT_NOT_FOUND.to_string()))
+}
+
+/// See [`git::newest`].
+pub(super) async fn newest(
+    inner: &Inner,
+    url: &str,
+    rev: Option<&Rev>,
+    work: &Path,
+) -> Result<Option<String>, Failure> {
+    let asked = git::newest(git_of(inner)?, url, rev, work).await;
+    asked.map_err(download_failed)
+}
+
 /// Downloads the repository at `url` to `dir`, a new folder in `work`; the commit.
 pub(super) async fn download(
     inner: &Inner,
@@ -180,11 +234,8 @@ pub(super) async fn download(
     dir: &Path,
     work: &Path,
 ) -> Result<String, Failure> {
-    let failed = |message: String| Failure::new("DOWNLOAD_FAILED", &message);
-    let git = inner.settings.git.as_deref();
-    let git = git.ok_or_else(|| failed(GIT_NOT_FOUND.to_string()))?;
-    let done = git::download(git, url, rev, dir, work).await;
-    done.map_err(failed)
+    let done = git::download(git_of(inner)?, url, rev, dir, work).await;
+    done.map_err(download_failed)
 }
 
 /// A marketplace that was downloaded and is not in its place yet.

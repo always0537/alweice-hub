@@ -15,6 +15,7 @@ use hub_agent_base::plugins::Stamp;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
 use super::agents::{Asked, agents, ask, ask_agents, has_agents, stamps};
+use super::checks;
 use super::installed::rebuild_index;
 use super::list::in_store;
 use super::package::{self, Installed};
@@ -86,7 +87,7 @@ pub(super) fn start(inner: &Arc<Inner>, held: &mut Held, look_at: Look) {
     held.tasks.spawn(look(inner.clone(), look_at));
 }
 
-/// Looks every `every` until the core stops.
+/// Looks every `every` until the core stops, also for marketplaces to check.
 pub(super) fn keep_looking(inner: &Arc<Inner>, every: Duration) {
     // Weak: the task is in what it would keep alive.
     let weak = Arc::downgrade(inner);
@@ -100,6 +101,7 @@ pub(super) fn keep_looking(inner: &Arc<Inner>, every: Duration) {
             };
             start(&inner, &mut inner.lock(), Look::Changed);
             inner.project_sync.wake();
+            checks::look_for_due(&inner).await;
         }
     });
 }

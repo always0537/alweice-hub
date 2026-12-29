@@ -12,3 +12,4 @@ Only this crate reads and writes these tables.
 | 27 | `0027_plugin_removals.sql` | creates `plugin_removals` | the plugins that are being removed |
 | 28 | `0028_project_switches.sql` | creates `project_switches`, drops `project_plugins` | the plugins of one project, by kind of agent |
 | 29 | `0029_project_files.sql` | creates `project_files` | the project files the Hub wrote to |
+| 30 | `0030_plugin_auto.sql` | creates `plugin_auto`, adds columns to `plugin_marketplaces` | whether the marketplaces and plugins update themselves |

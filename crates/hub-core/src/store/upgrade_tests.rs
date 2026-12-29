@@ -55,50 +55,62 @@ fn the_first_29_migrations_are_those_of_0_18_0() {
     }
 }
 
-/// Every table but `schema_version`, with its rows as text.
-fn rows(conn: &Connection) -> Vec<(String, Vec<String>)> {
-    let tables: Vec<String> = conn
-        .prepare(
-            "SELECT name FROM sqlite_master
-             WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'schema_version'
-             ORDER BY name",
-        )
-        .unwrap()
-        .query_map([], |r| r.get(0))
+/// Every table but `schema_version`, with the names of its columns.
+fn tables(conn: &Connection) -> Vec<(String, Vec<String>)> {
+    let names = |sql: &str, of: &[&str]| -> Vec<String> {
+        let mut stmt = conn.prepare(sql).unwrap();
+        let names = stmt.query_map(rusqlite::params_from_iter(of), |r| r.get(0));
+        names.unwrap().map(Result::unwrap).collect()
+    };
+    let tables = names(
+        "SELECT name FROM sqlite_master
+         WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'schema_version'
+         ORDER BY name",
+        &[],
+    );
+    let columns = "SELECT name FROM pragma_table_info(?1) ORDER BY cid";
+    let with_columns = |table: String| {
+        let columns = names(columns, &[&table]);
+        (table, columns)
+    };
+    tables.into_iter().map(with_columns).collect()
+}
+
+/// The rows of each of `tables` as text, with these columns only.
+fn rows(conn: &Connection, tables: &[(String, Vec<String>)]) -> Vec<Vec<String>> {
+    let rows_of = |(table, columns): &(String, Vec<String>)| {
+        let names = columns.join(", ");
+        let mut stmt = conn
+            .prepare(&format!("SELECT {names} FROM {table} ORDER BY rowid"))
+            .unwrap();
+        stmt.query_map([], |r| {
+            let row: Result<Vec<Value>, _> = (0..columns.len()).map(|i| r.get(i)).collect();
+            Ok(format!("{:?}", row?))
+        })
         .unwrap()
         .map(Result::unwrap)
-        .collect();
-    tables
-        .into_iter()
-        .map(|table| {
-            let mut stmt = conn
-                .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
-                .unwrap();
-            let columns = stmt.column_count();
-            let rows = stmt
-                .query_map([], |r| {
-                    let row: Result<Vec<Value>, _> = (0..columns).map(|i| r.get(i)).collect();
-                    Ok(format!("{:?}", row?))
-                })
-                .unwrap()
-                .map(Result::unwrap)
-                .collect();
-            (table, rows)
-        })
         .collect()
+    };
+    tables.iter().map(rows_of).collect()
+}
+
+/// A new folder with the database of 0.18.0.
+fn folder_of_0_18_0() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = include_bytes!("../../tests/fixtures/hub-0.18.0/hub.db");
+    std::fs::write(dir.path().join(DB_FILE), fixture).unwrap();
+    dir
 }
 
 #[test]
 fn a_database_from_0_18_0_opens_with_its_data() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join(DB_FILE);
-    let fixture = include_bytes!("../../tests/fixtures/hub-0.18.0/hub.db");
-    std::fs::write(&file, fixture).unwrap();
-
-    let old = Connection::open(&file).unwrap();
+    let dir = folder_of_0_18_0();
+    let old = Connection::open(dir.path().join(DB_FILE)).unwrap();
     assert_eq!(version(&old).unwrap(), 29);
-    let rows_before = rows(&old);
-    let empty: Vec<_> = rows_before.iter().filter(|(_, r)| r.is_empty()).collect();
+    let tables = tables(&old);
+    let rows_before = rows(&old, &tables);
+    let filled = tables.iter().zip(&rows_before);
+    let empty: Vec<_> = filled.filter(|(_, rows)| rows.is_empty()).collect();
     assert!(empty.is_empty(), "the fixture has no rows in {empty:?}");
     let id_before = hub_id(&old).unwrap();
     assert!(id_before.is_some());
@@ -106,10 +118,22 @@ fn a_database_from_0_18_0_opens_with_its_data() {
 
     let conn = open(dir.path()).unwrap();
     assert_eq!(version(&conn).unwrap(), all_migrations().len());
-    let rows_after = rows(&conn);
-    for (table, before) in &rows_before {
-        let after = rows_after.iter().find(|(name, _)| name == table);
-        assert_eq!(after.map(|(_, r)| r), Some(before), "{table}");
+    let rows_after = rows(&conn, &tables);
+    for (((table, _), before), after) in tables.iter().zip(&rows_before).zip(&rows_after) {
+        assert_eq!(after, before, "{table}");
     }
     assert_eq!(hub_id(&conn).unwrap(), id_before);
+}
+
+#[test]
+fn every_marketplace_from_0_18_0_updates_itself() {
+    let dir = folder_of_0_18_0();
+    let conn = open(dir.path()).unwrap();
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let all = count("SELECT count(*) FROM plugin_marketplaces");
+    assert!(all > 0);
+    let as_new = "SELECT count(*) FROM plugin_marketplaces
+                  WHERE auto_update = 1 AND failing_since IS NULL AND told = '[]'";
+    assert_eq!(count(as_new), all);
+    assert_eq!(count("SELECT count(*) FROM plugin_auto"), 0);
 }

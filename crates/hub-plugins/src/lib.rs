@@ -8,6 +8,7 @@
 pub mod address;
 mod agents;
 mod api;
+mod auto;
 mod backups;
 mod checks;
 mod errors;
@@ -90,6 +91,10 @@ pub const MIGRATIONS: &[Migration] = &[
         number: 29,
         sql: include_str!("../migrations/0029_project_files.sql"),
     },
+    Migration {
+        number: 30,
+        sql: include_str!("../migrations/0030_plugin_auto.sql"),
+    },
 ];
 
 /// The rules of this part's paths.
@@ -142,6 +147,7 @@ pub async fn assemble(
         settle_limit: hooks.settle_limit(),
         sync: hooks.sync(),
         keep: hooks.job_keep(),
+        auto: hooks.auto_updates(),
         publish: Arc::new(move |kind: &str, data: serde_json::Value| {
             if let Some(bus) = bus.upgrade() {
                 bus.publish(kind, None, data);

@@ -44,6 +44,7 @@ pub(super) struct MarketplaceView {
     pub name: String,
     url: String,
     refreshed_at: String,
+    auto_update: bool,
     error: Option<String>,
 }
 
@@ -261,6 +262,7 @@ pub(super) async fn read_folders(inner: &Arc<Inner>) -> Result<Folders, String> 
                 name: row.name,
                 url: row.url,
                 refreshed_at: rfc3339(row.refreshed_at),
+                auto_update: row.auto_update,
                 error,
             });
         }
@@ -529,6 +531,11 @@ impl Checked {
     /// Whether it says what is needed to tell if there is a newer one.
     pub fn is_whole(&self) -> bool {
         self.commit.is_some()
+    }
+
+    /// Whether the plugin's own repository was at `commit`.
+    pub fn is_at(&self, commit: &str) -> bool {
+        self.commit.as_deref() == Some(commit)
     }
 
     /// Whether it was found by `entry` as it is now.

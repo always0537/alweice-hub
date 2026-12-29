@@ -4,6 +4,7 @@
 use serde::Serialize;
 
 use super::agents::{Asked, agents};
+use super::auto;
 use super::folder::same_name;
 use super::list::{MarketplaceView, Offered, Shown, is_in_hand, read_folders, show};
 use super::package::Installed;
@@ -38,6 +39,9 @@ struct AgentView {
 struct PluginView {
     #[serde(flatten)]
     plugin: Shown,
+    /// Whether it updates itself; `None` when it is not installed.
+    #[serde(rename = "autoUpdate")]
+    auto_update: Option<bool>,
     agents: Vec<StateView>,
     /// Set when it is being removed.
     removing: Option<RemovingView>,
@@ -86,6 +90,8 @@ struct Known {
     left: Vec<Pending>,
     set: Vec<Setting>,
     removals: Vec<Removal>,
+    /// The names of the plugins that do not update themselves.
+    auto_off: Vec<String>,
 }
 
 impl Plugins {
@@ -99,9 +105,11 @@ impl Plugins {
         // Together: a row that goes becomes what is set.
         let read = inner.settings.db.call(|c| {
             let tx = c.transaction()?;
-            Ok((pending::all(&tx)?, settings::all(&tx)?, removals::all(&tx)?))
+            let left = pending::all(&tx)?;
+            let (set, removals) = (settings::all(&tx)?, removals::all(&tx)?);
+            Ok((left, set, removals, auto::all_off(&tx)?))
         });
-        let (left, set, removals) = read.await?;
+        let (left, set, removals, auto_off) = read.await?;
         let known = Known {
             agents,
             installed: folders.installed,
@@ -109,6 +117,7 @@ impl Plugins {
             left,
             set,
             removals,
+            auto_off,
         };
         Ok(HubList {
             git: inner.settings.git.is_some(),
@@ -150,6 +159,7 @@ fn view(offered: &Offered, known: &Known) -> PluginView {
         }
     });
     PluginView {
+        auto_update: own.map(|own| auto::is_on(&known.auto_off, &own.marker.plugin)),
         agents: states.collect(),
         removing: own.and_then(|own| removing(&own.marker.plugin, known)),
         plugin: show(offered, own, &known.installed),

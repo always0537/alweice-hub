@@ -17,6 +17,7 @@ use rusqlite::Connection;
 use serde_json::Value;
 
 use super::agents::{Asked, ask_agents};
+use super::auto;
 use super::backups;
 use super::errors;
 use super::installed::{
@@ -401,6 +402,7 @@ pub(super) fn put_in_store(
         let tx = c.transaction()?;
         projects::forget(&tx, &name)?;
         settings::forget(&tx, &name)?;
+        auto::forget(&tx, &name)?;
         tx.commit()
     });
     forgotten.map_err(|e| inner.internal(e))?;

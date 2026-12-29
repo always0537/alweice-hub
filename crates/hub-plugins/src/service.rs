@@ -43,7 +43,7 @@ use super::project_place::Place;
 use super::projects::ProjectPlugins;
 use super::switch_folders::SwitchFolders;
 use super::{
-    checks, errors, fill, installed, marketplaces, moves, package, pending, project_moves,
+    auto, checks, errors, fill, installed, marketplaces, moves, package, pending, project_moves,
     project_sync, removals, updates,
 };
 
@@ -56,14 +56,20 @@ pub(crate) const SETTLE_LIMIT: Duration = Duration::from_secs(4 * 60);
 
 pub(super) const TOO_LONG: &str = "This took too long.";
 
-/// How often the agents are looked at for what is not as it is set.
+/// How often the agents are looked at for what is not as it is set, and the marketplaces for one
+/// that is to be checked.
 pub(crate) const SYNC: Duration = Duration::from_secs(60);
 
 /// How long a failed job is kept.
 pub(crate) const KEEP: Duration = Duration::from_secs(10 * 60);
 
+/// Whether the marketplaces are checked every hour, for those that are set to it. Off until the
+/// Plugins page has the switches: nobody could turn it off before.
+pub(crate) const AUTO_UPDATES: bool = false;
+
 /// Sent at every change of a job, with `{"done":true}` when one ended, and when a marketplace
-/// was removed, which is no job; also when a round of checks starts and ends.
+/// was removed or something was set to update itself or not, which are no jobs; also when a round
+/// of checks starts and ends.
 pub(crate) const EVENT: &str = "plugins.changed";
 
 /// Sends an event of a kind with its data. Must not block.
@@ -118,6 +124,8 @@ pub(crate) struct Settings {
     pub sync: Duration,
     /// [`KEEP`] but in tests.
     pub keep: Duration,
+    /// [`AUTO_UPDATES`] but in tests.
+    pub auto: bool,
     pub publish: Publish,
 }
 
@@ -478,6 +486,7 @@ pub(super) struct Held {
     jobs: Vec<Job>,
     pub checks: checks::State,
     pub fill: fill::State,
+    pub auto: auto::State,
     /// The tasks of the running job and the round of checks, and those not seen ending yet.
     pub tasks: JoinSet<()>,
     /// The ids of the marketplaces being removed: no job of theirs starts.

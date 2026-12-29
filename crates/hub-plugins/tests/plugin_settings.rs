@@ -685,7 +685,7 @@ fn the_whole_answer() {
         json!({ "marketplace": hub.market, "name": name, "description": null, "version": null,
                 "skills": 1, "mcpServers": 0, "claudeOnlyText": false, "install": "yes",
                 "extras": [], "installed": installed, "update": null, "updateError": null,
-                "agents": agents, "removing": null })
+                "autoUpdate": installed.then_some(true), "agents": agents, "removing": null })
     };
     assert_eq!(
         hub.get(HUB),
@@ -697,7 +697,8 @@ fn the_whole_answer() {
                 agent(AGY, "C", shown["agents"][AGY]["kindName"].as_str().unwrap(), hint),
             ],
             "marketplaces": [{ "id": hub.market, "name": "qa", "url": hub.repo.url(),
-                               "refreshedAt": "2027-01-15T08:00:00Z", "error": null }],
+                               "refreshedAt": "2027-01-15T08:00:00Z", "autoUpdate": true,
+                               "error": null }],
             "plugins": [
                 plugin("jira", true, json!([
                     state(CLAUDE, "on", json!({ "error": "no" })),

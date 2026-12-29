@@ -16,6 +16,7 @@ use hub_base::ids::new_hex_id;
 use rusqlite::Connection;
 
 use super::agents::{Asked, Change, agents, ask_agents, ask_to_remove, change};
+use super::auto;
 use super::errors;
 use super::folder::same_name;
 use super::inspect::{Found, inspect};
@@ -519,12 +520,13 @@ pub(super) fn take_out(inner: &Inner, plugin: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Forgets what is set for the agents and the projects, what the agents were still to become, and
-/// that it was to be removed.
+/// Forgets what is set for the agents and the projects, whether it updates itself, what the agents
+/// were still to become, and that it was to be removed.
 fn forget(c: &mut Connection, plugin: &str) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
     projects::forget(&tx, plugin)?;
     settings::forget(&tx, plugin)?;
+    auto::forget(&tx, plugin)?;
     pending::forget(&tx, plugin)?;
     removals::forget(&tx, plugin)?;
     tx.commit()
