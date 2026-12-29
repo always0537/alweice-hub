@@ -9,11 +9,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use hub_agent_base::adapters::project_files::set_table_strings;
 use hub_agent_base::quota::BoxFuture;
 use hub_agent_base::session::{AgentCtx, SessionDriver};
 use hub_agent_base::sign_in::{SignInError, SignInIo};
 use hub_agent_base::{
-    AgentEnv, AgentKind, PromptFile, Status, cli_not_found_hint, dir_missing_hint,
+    AgentEnv, AgentKind, PromptFile, Status, VariablesFile, cli_not_found_hint, dir_missing_hint,
     not_signed_in_hint,
 };
 
@@ -40,6 +41,8 @@ const DIR_NAME: &str = ".codex";
 const DIR_PREFIX: &str = ".codex-";
 const AUTH_FILE: &str = "auth.json";
 const CONFIG_FILE: &str = "config.toml";
+/// The table in it with the variables Codex gives the commands it runs.
+const VARIABLES_TABLE: [&str; 2] = ["shell_environment_policy", "set"];
 const STORE_KEY: &str = "cli_auth_credentials_store";
 
 /// Whether `config.toml` in `folder` keeps credentials where `auth.json` may not exist.
@@ -84,6 +87,15 @@ impl AgentKind for Codex {
             instead: Some("AGENTS.override.md"),
             max_bytes: None,
         }
+    }
+
+    fn variables_file(&self) -> Option<VariablesFile> {
+        Some(VariablesFile {
+            name: CONFIG_FILE,
+            edit: |text, set, unset| {
+                set_table_strings(text, CONFIG_FILE, VARIABLES_TABLE, set, unset)
+            },
+        })
     }
 
     fn candidate_dirs(&self, home: &Path) -> Vec<PathBuf> {

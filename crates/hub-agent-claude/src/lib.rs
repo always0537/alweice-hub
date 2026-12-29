@@ -15,11 +15,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use hub_agent_base::account::clean_email;
+use hub_agent_base::adapters::project_files::set_strings;
 use hub_agent_base::quota::BoxFuture;
 use hub_agent_base::session::{AgentCtx, SessionDriver};
 use hub_agent_base::sign_in::{SignInError, SignInIo};
 use hub_agent_base::{
-    AgentEnv, AgentKind, PromptFile, Status, cli_not_found_hint, dir_missing_hint,
+    AgentEnv, AgentKind, PromptFile, Status, VariablesFile, cli_not_found_hint, dir_missing_hint,
     not_signed_in_hint,
 };
 use serde::de::{IgnoredAny, MapAccess, Visitor};
@@ -42,6 +43,9 @@ mod transcript;
 mod tests;
 
 pub struct Claude;
+
+/// The account's settings, in its folder.
+const SETTINGS_FILE: &str = "settings.json";
 
 const DIR_NAME: &str = ".claude";
 const DIR_PREFIX: &str = ".claude-";
@@ -143,6 +147,13 @@ impl AgentKind for Claude {
             instead: None,
             max_bytes: None,
         }
+    }
+
+    fn variables_file(&self) -> Option<VariablesFile> {
+        Some(VariablesFile {
+            name: SETTINGS_FILE,
+            edit: |text, set, unset| set_strings(text, SETTINGS_FILE, "env", set, unset),
+        })
     }
 
     fn candidate_dirs(&self, home: &Path) -> Vec<PathBuf> {

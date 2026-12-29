@@ -36,6 +36,9 @@ impl AgentKind for Fake {
             max_bytes: None,
         }
     }
+    fn variables_file(&self) -> Option<hub_agent_base::VariablesFile> {
+        None
+    }
     fn candidate_dirs(&self, _home: &Path) -> Vec<PathBuf> {
         Vec::new()
     }

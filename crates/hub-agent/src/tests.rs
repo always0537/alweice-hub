@@ -378,6 +378,9 @@ impl AgentKind for Plain {
             max_bytes: None,
         }
     }
+    fn variables_file(&self) -> Option<hub_agent_base::VariablesFile> {
+        None
+    }
     fn candidate_dirs(&self, _home: &Path) -> Vec<PathBuf> {
         Vec::new()
     }
@@ -442,6 +445,23 @@ fn where_each_kind_keeps_its_prompt() {
         ("claude", "CLAUDE.md", None, None),
         ("codex", "AGENTS.md", Some("AGENTS.override.md"), None),
         ("agy", "AGENTS.md", None, Some(24_000)),
+    ];
+    assert_eq!(found.len(), want.len());
+    for kind in want {
+        assert!(found.contains(&kind), "{kind:?}: {found:?}");
+    }
+}
+
+#[test]
+fn where_each_kind_keeps_its_variables() {
+    let found = adapters::ALL.iter();
+    let found: Vec<_> = found
+        .map(|kind| (kind.kind(), kind.variables_file().map(|file| file.name)))
+        .collect();
+    let want = [
+        ("claude", Some("settings.json")),
+        ("codex", Some("config.toml")),
+        ("agy", None),
     ];
     assert_eq!(found.len(), want.len());
     for kind in want {
