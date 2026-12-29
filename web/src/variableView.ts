@@ -1,5 +1,5 @@
 // What the rows of the Variables page (PRD-68) share.
-import { nextTick, onScopeDispose, shallowRef } from 'vue'
+import { nextTick, onScopeDispose, reactive, shallowRef } from 'vue'
 import type { MachineId } from './api'
 import { onVariablesChanged, type Variables } from './variables'
 
@@ -80,6 +80,50 @@ export function useShownValue(m: MachineId, valueOf: Variables['valueOf']): Show
       const mine = turn
       const answer = await valueOf(name, agent)
       if (mine === turn) shown.value = { name, agent, asked: answer }
+    },
+  }
+}
+
+/** Deleting the whole variable (`agent` is `null`) or the agent's own value of it. */
+export function useRemoval(
+  { page, shown, forms }: VariablesContext,
+  which: () => { name: string; agent: string | null },
+) {
+  const state = reactive({ asking: false, error: null as string | null })
+  let opener: HTMLElement | null = null
+
+  async function stopAsking() {
+    state.asking = false
+    await nextTick()
+    opener?.focus()
+  }
+
+  return {
+    state,
+    stopAsking,
+    /** `press` is on the button that has the focus after it. */
+    ask(press: Event) {
+      if (page.busy) return
+      opener = press.currentTarget as HTMLElement
+      state.error = null
+      state.asking = true
+    },
+    async remove() {
+      if (page.busy) return
+      state.error = null
+      const { name, agent } = which()
+      state.error = await page.remove(name, agent)
+      if (state.error !== null) {
+        if (state.asking) void stopAsking()
+        return
+      }
+      state.asking = false
+      shown.hide()
+      const form = forms.open
+      // Its form would bring back the row that is to go.
+      if (form?.kind === 'value' && form.name === name && (agent === null || form.agent === agent)) {
+        forms.close()
+      }
     },
   }
 }

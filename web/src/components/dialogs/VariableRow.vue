@@ -2,12 +2,14 @@
 // A variable: its shared value, and under it, once it is opened, what each agent has of it.
 import { computed, ref, useId, useTemplateRef } from 'vue'
 import { useKeptFocus } from '../../keptFocus'
+import { waitingButton } from '../../pluginView'
 import { texts } from '../../texts'
-import type { VariablesContext } from '../../variableView'
+import { useRemoval, type VariablesContext } from '../../variableView'
 import type { Variable } from '../../variables'
 import Btn from '../ui/Btn.vue'
 import Icon from '../ui/Icon.vue'
 import VariableAgentRow from './VariableAgentRow.vue'
+import VariableDelete from './VariableDelete.vue'
 import VariableForm from './VariableForm.vue'
 import VariableValue from './VariableValue.vue'
 
@@ -33,6 +35,19 @@ const owners = computed(() =>
 const asked = computed(() => context.shown.of(variable.name, null))
 const isShown = computed(() => asked.value !== null && 'value' in asked.value)
 const showText = computed(() => (isShown.value ? texts.hideVariable : texts.showVariable))
+
+const {
+  state: removal,
+  ask,
+  stopAsking,
+  remove,
+} = useRemoval(context, () => ({ name: variable.name, agent: null }))
+/** The agents whose settings have it. */
+const inSettings = computed(() =>
+  context.page.agents
+    .filter(({ id, terminal }) => terminal && (variable.shared || variable.own.includes(id)))
+    .map(({ name }) => name),
+)
 </script>
 
 <template>
@@ -92,9 +107,35 @@ const showText = computed(() => (isShown.value ? texts.hideVariable : texts.show
         >
           {{ texts.editVariable }}
         </Btn>
+        <Btn
+          size="sm"
+          variant="quiet"
+          :class="waitingButton"
+          :aria-label="texts.variableAction(texts.deleteVariable, variable.name)"
+          :aria-disabled="context.page.busy || undefined"
+          data-test="variable-delete"
+          @click="ask"
+        >
+          {{ texts.deleteVariable }}
+        </Btn>
       </div>
     </div>
     <VariableValue v-if="asked" :asked="asked" />
+    <VariableDelete
+      v-if="removal.asking"
+      :text="texts.deleteVariableConfirm(variable.name, inSettings)"
+      :busy="context.page.busy"
+      @cancel="stopAsking"
+      @confirm="remove"
+    />
+    <p
+      v-if="removal.error"
+      class="text-xs whitespace-pre-line text-error"
+      role="alert"
+      data-test="variable-delete-error"
+    >
+      {{ removal.error }}
+    </p>
     <VariableForm
       v-if="context.forms.isOf(variable.name, null)"
       :context="context"

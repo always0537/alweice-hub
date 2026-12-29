@@ -196,9 +196,9 @@ describe('the list', () => {
       buttonsOf(row(name)),
     ])
     expect(lines).toEqual([
-      [['Shared ••••••'], ['Own: codex'], ['Show', 'Edit']],
-      [['Shared ••••••'], [], ['Show', 'Edit']],
-      [['No shared value'], ['Own: codex'], ['Edit']],
+      [['Shared ••••••'], ['Own: codex'], ['Show', 'Edit', 'Delete']],
+      [['Shared ••••••'], [], ['Show', 'Edit', 'Delete']],
+      [['No shared value'], ['Own: codex'], ['Edit', 'Delete']],
     ])
   })
 
@@ -216,12 +216,12 @@ describe('the list', () => {
       })
     expect(agents('TOKEN')).toEqual([
       ['Shared', ['Set own value']],
-      ['Own ••••••', ['Show', 'Edit']],
+      ['Own ••••••', ['Show', 'Edit', 'Use shared']],
       ['Shared', ['Set own value']],
     ])
     expect(agents('ZONE')).toEqual([
       ['Not set', ['Set own value']],
-      ['Own ••••••', ['Show', 'Edit']],
+      ['Own ••••••', ['Show', 'Edit', 'Delete']],
       ['Not set', ['Set own value']],
     ])
     await expand('TOKEN')
@@ -578,6 +578,143 @@ describe('a form', () => {
     await arrive()
     expect(has('variable-form')).toBe(false)
     expect(textsOf('variables-agent-error')).toEqual(["Couldn't update work: locked"])
+  })
+})
+
+const confirm = async (what: 'go' | 'cancel') => {
+  const button = byTest(`variable-delete-${what}`)
+  ;(button.element as HTMLElement).focus()
+  await button.trigger('click')
+  await arrive()
+}
+const question = () => textsOf('variable-delete-text')
+
+describe('Delete', () => {
+  it('asks first, and names the settings it is deleted from (V22)', async () => {
+    const core = await start()
+    await press('Delete TOKEN')
+    expect(question()).toEqual([
+      'Delete TOKEN? It is also deleted from the settings of work, codex.',
+    ])
+    expect(focused()).toBe(byTest('variable-delete-cancel').element)
+    await confirm('cancel')
+    expect(question()).toEqual([])
+    expect(focused()).toBe(labelled('Delete TOKEN')!.element)
+    await press('Delete ZONE')
+    expect(question()).toEqual(['Delete ZONE? It is also deleted from the settings of codex.'])
+    expect(core.sent('remove')).toEqual([])
+
+    await confirm('go')
+    expect(core.sent('remove')).toEqual([{ name: 'ZONE', agent: null }])
+    expect(textsOf('variable-name')).toEqual(['TOKEN', 'URL'])
+    expect(focused()).toBe(page().element)
+  })
+
+  it('says less when no settings have it (V22)', async () => {
+    await start(AGENTS(), [own('TOKEN', 'A3')])
+    await press('Delete TOKEN')
+    expect(question()).toEqual(['Delete TOKEN?'])
+  })
+
+  it('that fails says where and why, and can be pressed again (V22)', async () => {
+    const core = await start()
+    core.failRemovals({ agent: 'A2', message: 'config.toml is locked' })
+    await press('Delete TOKEN')
+    await confirm('go')
+    expect(textsOf('variable-delete-error', row('TOKEN'))).toEqual([
+      "Couldn't delete it from codex: config.toml is locked",
+    ])
+    expect(question()).toEqual([])
+    expect(focused()).toBe(labelled('Delete TOKEN')!.element)
+    core.failRemovals()
+    await press('Delete TOKEN')
+    expect(has('variable-delete-error')).toBe(false)
+    await confirm('go')
+    expect(textsOf('variable-name')).toEqual(['URL', 'ZONE'])
+  })
+
+  it('takes the form of the variable with it (V22)', async () => {
+    await start()
+    await press('Edit TOKEN')
+    await press('Delete TOKEN')
+    await confirm('go')
+    expect([has('variable-form'), textsOf('variable-name')]).toEqual([false, ['URL', 'ZONE']])
+    expect(focused()).toBe(page().element)
+  })
+
+  it('and Save wait while something is saved or deleted', async () => {
+    const core = await start()
+    await expand('TOKEN')
+    await add()
+    await type('name', 'NEW')
+    await press('Delete URL')
+    const go = core.hold('remove')
+    await confirm('go')
+    for (const label of ['Delete TOKEN', 'Use shared TOKEN for codex']) {
+      expect(labelled(label)!.attributes('aria-disabled')).toBe('true')
+      await press(label)
+    }
+    await confirm('go')
+    expect(byTest('variable-form-save').attributes('aria-disabled')).toBe('true')
+    await submit()
+    expect(core.sent('remove')).toHaveLength(1)
+    expect(core.sent('set')).toEqual([])
+    expect(question()).toHaveLength(1)
+    go()
+    await arrive()
+    expect(labelled('Delete TOKEN')!.attributes('aria-disabled')).toBeUndefined()
+  })
+})
+
+describe("an agent's own value", () => {
+  it('goes at once when there is a shared one (V23)', async () => {
+    const core = await start()
+    await expand('TOKEN')
+    await press('Show TOKEN for codex')
+    await press('Use shared TOKEN for codex')
+    expect(question()).toEqual([])
+    expect(core.sent('remove')).toEqual([{ name: 'TOKEN', agent: 'A2' }])
+    const line = agentRow('TOKEN', 'codex')
+    expect([byTest('variable-agent-has', line).text(), values()]).toEqual(['Shared', []])
+    expect(focused()).toBe(line.element)
+  })
+
+  it('that cannot go says why (V23)', async () => {
+    const core = await start()
+    await expand('TOKEN')
+    core.fail('remove', 'network-error')
+    await press('Use shared TOKEN for codex')
+    expect(byTest('variable-delete-error', agentRow('TOKEN', 'codex')).text()).toMatch(
+      /^Couldn't delete it: Can't reach/,
+    )
+    expect(focused()).toBe(labelled('Use shared TOKEN for codex')!.element)
+  })
+
+  it('is asked about when there is no other (V23)', async () => {
+    const core = await start(AGENTS(), [own('ZONE', 'A2'), own('ZONE', 'A3')])
+    await expand('ZONE')
+    await press('Delete ZONE for agy')
+    expect(question()).toEqual(['Delete ZONE for agy?'])
+    await confirm('cancel')
+    await press('Delete ZONE for codex')
+    expect(question()).toEqual(['Delete ZONE for codex? It is also deleted from its settings.'])
+    expect(focused()).toBe(byTest('variable-delete-cancel').element)
+    expect(core.sent('remove')).toEqual([])
+    await confirm('go')
+    expect(core.sent('remove')).toEqual([{ name: 'ZONE', agent: 'A2' }])
+    expect(byTest('variable-agent-has', agentRow('ZONE', 'codex')).text()).toBe('Not set')
+    expect(focused()).toBe(agentRow('ZONE', 'codex').element)
+  })
+
+  it('is not asked about any more once someone else set a shared one', async () => {
+    const core = await start()
+    await expand('ZONE')
+    await press('Delete ZONE for codex')
+    core.put(shared('ZONE'))
+    variablesChanged()
+    await arrive()
+    expect(question()).toEqual([])
+    expect(page().element.contains(focused())).toBe(true)
   })
 })
 

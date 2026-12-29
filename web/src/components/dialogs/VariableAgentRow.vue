@@ -1,11 +1,13 @@
 <script setup lang="ts">
 // What one agent has of a variable: the shared value, one of its own, or none.
-import { computed, useTemplateRef } from 'vue'
+import { computed, useTemplateRef, watch } from 'vue'
 import { useKeptFocus } from '../../keptFocus'
+import { waitingButton } from '../../pluginView'
 import { texts } from '../../texts'
-import type { VariablesContext } from '../../variableView'
+import { useRemoval, type VariablesContext } from '../../variableView'
 import type { Variable, VariableAgent } from '../../variables'
 import Btn from '../ui/Btn.vue'
+import VariableDelete from './VariableDelete.vue'
 import VariableForm from './VariableForm.vue'
 import VariableValue from './VariableValue.vue'
 
@@ -24,6 +26,23 @@ const isShown = computed(() => asked.value !== null && 'value' in asked.value)
 const showText = computed(() => (isShown.value ? texts.hideVariable : texts.showVariable))
 const editText = computed(() => (isOwn.value ? texts.editVariable : texts.setOwnVariable))
 const labelOf = (action: string) => texts.variableAction(action, variable.name, agent.name)
+
+const {
+  state: removal,
+  ask,
+  stopAsking,
+  remove,
+} = useRemoval(context, () => ({ name: variable.name, agent: agent.id }))
+const removeText = computed(() =>
+  variable.shared ? texts.useSharedVariable : texts.deleteVariable,
+)
+// What was asked is not so any more: someone else deleted the value, or there is a shared one now.
+watch(
+  () => isOwn.value && !variable.shared,
+  (canAsk) => {
+    if (!canAsk) removal.asking = false
+  },
+)
 </script>
 
 <template>
@@ -70,9 +89,36 @@ const labelOf = (action: string) => texts.variableAction(action, variable.name, 
         >
           {{ editText }}
         </Btn>
+        <Btn
+          v-if="isOwn"
+          size="sm"
+          variant="quiet"
+          :class="waitingButton"
+          :aria-label="labelOf(removeText)"
+          :aria-disabled="context.page.busy || undefined"
+          data-test="variable-remove-own"
+          @click="variable.shared ? remove() : ask($event)"
+        >
+          {{ removeText }}
+        </Btn>
       </div>
     </div>
     <VariableValue v-if="asked" :asked="asked" />
+    <VariableDelete
+      v-if="removal.asking"
+      :text="texts.deleteOwnVariableConfirm(variable.name, agent.name, agent.terminal)"
+      :busy="context.page.busy"
+      @cancel="stopAsking"
+      @confirm="remove"
+    />
+    <p
+      v-if="removal.error && isOwn"
+      class="text-xs whitespace-pre-line text-error"
+      role="alert"
+      data-test="variable-delete-error"
+    >
+      {{ removal.error }}
+    </p>
     <VariableForm
       v-if="context.forms.isOf(variable.name, agent.id)"
       :context="context"

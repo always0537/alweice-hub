@@ -1250,6 +1250,16 @@ export const texts = {
     `${action} ${name}${agent === undefined ? '' : ` for ${agent}`}`,
   editVariable: 'Edit',
   setOwnVariable: 'Set own value',
+  useSharedVariable: 'Use shared',
+  deleteVariable: 'Delete',
+  /** `agents`: those whose settings have it. */
+  deleteVariableConfirm: (name: string, agents: string[]) =>
+    `Delete ${name}?` +
+    (agents.length === 0
+      ? ''
+      : ` It is also deleted from the settings of ${agents.join(', ')}.`),
+  deleteOwnVariableConfirm: (name: string, agent: string, inSettings: boolean) =>
+    `Delete ${name} for ${agent}?` + (inSettings ? ' It is also deleted from its settings.' : ''),
   addVariable: 'Add variable',
   variableName: 'Name',
   variableValue: 'Value',
