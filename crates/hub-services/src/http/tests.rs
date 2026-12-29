@@ -1,3 +1,5 @@
+use std::net::TcpListener;
+
 use super::*;
 
 fn io(kind: io::ErrorKind) -> ureq::Error {
@@ -6,6 +8,7 @@ fn io(kind: io::ErrorKind) -> ureq::Error {
 
 #[test]
 fn only_what_surely_was_not_sent_counts_as_that() {
+    let not_sent = |error| not_sent(error, false, || true);
     for (error, reason) in [
         (ureq::Error::HostNotFound, Reason::HostNotFound),
         (io(io::ErrorKind::ConnectionRefused), Reason::Failed),
@@ -18,14 +21,13 @@ fn only_what_surely_was_not_sent_counts_as_that() {
             Reason::Proxy,
         ),
     ] {
-        assert_eq!(failure(error, false), Failure::before(reason));
+        assert_eq!(not_sent(error), Failure::before(reason));
     }
     for (error, reason) in [
         (io(io::ErrorKind::ConnectionReset), Reason::Failed),
-        (io(io::ErrorKind::UnexpectedEof), Reason::Failed),
         (ureq::Error::Timeout(Timeout::Global), Reason::Timeout),
     ] {
-        assert_eq!(failure(error, false), Failure::after(reason));
+        assert_eq!(not_sent(error), Failure::after(reason));
     }
 }
 
@@ -35,9 +37,51 @@ fn a_connection_that_fails_behind_a_proxy_is_the_proxys() {
     for error in [
         ureq::Error::HostNotFound,
         io(io::ErrorKind::ConnectionRefused),
+        io(io::ErrorKind::Other),
     ] {
-        assert_eq!(failure(error, true), Failure::before(Reason::Proxy));
+        let failure = not_sent(error, true, || false);
+        assert_eq!(failure, Failure::before(Reason::Proxy));
     }
+}
+
+/// A broken TLS record looks the same during the handshake and after the request.
+#[test]
+fn a_secure_connection_that_breaks_later_says_nothing_of_the_request() {
+    assert_eq!(lost(&io(io::ErrorKind::InvalidData)), Reason::Failed);
+}
+
+fn post(url: &str) -> Failure {
+    let request = Request::post(url, "text/plain", b"abc".to_vec());
+    request.run(Duration::from_secs(20)).err().unwrap()
+}
+
+/// No part of a name may have more than 63 characters, so nobody is asked for this one.
+#[test]
+fn a_name_that_cannot_be_found_is_told() {
+    let url = format!("https://{}.invalid/", "a".repeat(64));
+    assert_eq!(post(&url), Failure::before(Reason::HostNotFound));
+}
+
+#[test]
+fn a_request_is_sent_once_its_body_is_read() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"abc") {
+            let mut part = [0; 1024];
+            let read = stream.read(&mut part).unwrap();
+            assert!(read > 0);
+            request.extend_from_slice(&part[..read]);
+        }
+        String::from_utf8(request).unwrap()
+    });
+    let failure = post(&format!("http://127.0.0.1:{port}/"));
+    assert_eq!(failure, Failure::after(Reason::Failed));
+    let request = server.join().unwrap().to_ascii_lowercase();
+    assert!(request.contains("content-length: 3\r\n"), "{request}");
+    assert!(!request.contains("transfer-encoding"), "{request}");
 }
 
 #[test]

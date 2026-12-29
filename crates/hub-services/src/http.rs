@@ -1,15 +1,16 @@
-//! Onread(response.map_err(|e| failure(e, proxied))?, self.id) HTTP request to a service or its sign-in server.
+//! One HTTP request to a service or its sign-in server.
 //!
 //! Each runs on a thread of its own, not on the runtime's blocking ones: those are waited for when
 //! the runtime ends, so a service that does not answer would keep the Hub from stopping.
 
 use std::io::{self, Read};
+use std::net::ToSocketAddrs;
 use std::thread;
 use std::time::Duration;
 
 use hub_http::ureq::config::Config;
-use hub_http::ureq::http::{Response, header};
-use hub_http::ureq::{self, Body, RequestBuilder, Timeout};
+use hub_http::ureq::http::{Response, Uri, header};
+use hub_http::ureq::{self, Body, RequestBuilder, SendBody, Timeout};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout_at};
 
@@ -22,7 +23,7 @@ const CONNECT: Duration = Duration::from_secs(10);
 /// The most bytes read of one answer.
 const ANSWER_LIMIT: usize = 8 * 1024 * 1024;
 
-/// By hand no `Debug`: the headers and the body hold secrets.
+/// It has no `Debug`: the headers and the body hold secrets.
 pub(crate) struct Request {
     url: String,
     headers: Vec<(&'static str, String)>,
@@ -124,12 +125,29 @@ impl Request {
         let connect = left.min(CONNECT);
         let agent = hub_http::agent(&self.url, connect, left)
             .map_err(|_| Failure::before(Reason::Proxy))?;
-        let proxied = Config::proxy(agent.config()).is_some();
+        let proxy = Config::proxy(agent.config()).map(|p| format!("{}:{}", p.host(), p.port()));
+        let mut body = Watched {
+            body: self.body.as_deref().unwrap_or_default(),
+            read: false,
+        };
         let response = match &self.body {
             None => self.prepare(agent.get(&self.url), connect).call(),
-            Some(body) => self.prepare(agent.post(&self.url), connect).send(&body[..]),
+            Some(bytes) => self
+                .prepare(agent.post(&self.url), connect)
+                // The body does not tell its length by itself.
+                .header("Content-Length", bytes.len())
+                .send(SendBody::from_reader(&mut body)),
         };
-        read(response.map_err(|e| failure(e, proxied))?, self.id)
+        let sent = body.read;
+        let response = response.map_err(|e| {
+            if sent {
+                return Failure::after(lost(&e));
+            }
+            let address = proxy.clone().or_else(|| address(&self.url));
+            let found = || address.is_some_and(|a| a.to_socket_addrs().is_ok());
+            not_sent(e, proxy.is_some(), found)
+        });
+        read(response?, self.id)
     }
 
     fn prepare<B>(&self, mut request: RequestBuilder<B>, connect: Duration) -> RequestBuilder<B> {
@@ -145,30 +163,58 @@ impl Request {
     }
 }
 
-/// Only what surely happens before anything is sent counts as not sent.
-fn failure(error: ureq::Error, proxied: bool) -> Failure {
+/// A body that knows whether it was read. The connection is made, with TLS too, before that, and a
+/// service can do nothing with a request that lacks its body.
+struct Watched<'a> {
+    body: &'a [u8],
+    read: bool,
+}
+
+impl Read for Watched<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.read = true;
+        self.body.read(buf)
+    }
+}
+
+/// `host:port` of `url`.
+fn address(url: &str) -> Option<String> {
+    let uri: Uri = url.parse().ok()?;
+    let usual = if uri.scheme_str() == Some("http") {
+        80
+    } else {
+        443
+    };
+    let port = uri.port_u16().unwrap_or(usual);
+    Some(format!("{}:{port}", uri.host()?))
+}
+
+/// The failure of a request whose body was not read. Only what surely comes before it counts as not
+/// sent. `found` tells whether the name of the service, or of the proxy, can be looked up: a lookup
+/// that fails looks like any other failure of the connection.
+fn not_sent(error: ureq::Error, proxied: bool, found: impl FnOnce() -> bool) -> Failure {
     let unless_proxied = |reason| if proxied { Reason::Proxy } else { reason };
-    match error {
-        ureq::Error::HostNotFound => Failure::before(unless_proxied(Reason::HostNotFound)),
+    Failure::before(match error {
+        ureq::Error::HostNotFound => unless_proxied(Reason::HostNotFound),
         ureq::Error::Io(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
-            Failure::before(unless_proxied(Reason::Failed))
+            unless_proxied(Reason::Failed)
         }
-        ureq::Error::Timeout(Timeout::Resolve | Timeout::Connect) => {
-            Failure::before(Reason::Timeout)
-        }
-        ureq::Error::ConnectProxyFailed(_) | ureq::Error::InvalidProxyUrl => {
-            Failure::before(Reason::Proxy)
-        }
-        ureq::Error::Tls(_) | ureq::Error::Rustls(_) => Failure::before(Reason::Tls),
+        ureq::Error::Timeout(Timeout::Resolve | Timeout::Connect) => Reason::Timeout,
+        ureq::Error::ConnectProxyFailed(_) | ureq::Error::InvalidProxyUrl => Reason::Proxy,
+        ureq::Error::Tls(_) | ureq::Error::Rustls(_) => Reason::Tls,
         // How a failed handshake comes out of the connection.
-        ureq::Error::Io(e) if e.kind() == io::ErrorKind::InvalidData => {
-            Failure::before(Reason::Tls)
-        }
-        ureq::Error::Timeout(_) => Failure::after(Reason::Timeout),
-        ureq::Error::Protocol(_) | ureq::Error::LargeResponseHeader(..) => {
-            Failure::after(Reason::Garbled)
-        }
-        _ => Failure::after(Reason::Failed),
+        ureq::Error::Io(e) if e.kind() == io::ErrorKind::InvalidData => Reason::Tls,
+        ureq::Error::Io(_) if !found() => unless_proxied(Reason::HostNotFound),
+        e => return Failure::after(lost(&e)),
+    })
+}
+
+/// Why no answer came to a request that may be there.
+fn lost(error: &ureq::Error) -> Reason {
+    match error {
+        ureq::Error::Timeout(_) => Reason::Timeout,
+        ureq::Error::Protocol(_) | ureq::Error::LargeResponseHeader(..) => Reason::Garbled,
+        _ => Reason::Failed,
     }
 }
 
@@ -204,7 +250,7 @@ fn read(mut response: Response<Body>, id: Option<u64>) -> Result<Answer, Failure
         Ok(Found::TooLarge) => answer.too_large = true,
         Ok(Found::End) => return Err(Failure::after(Reason::Failed)),
         Err(e) if status.is_success() => {
-            return Err(Failure::after(failure(ureq::Error::from(e), false).reason));
+            return Err(Failure::after(lost(&ureq::Error::from(e))));
         }
         Err(_) => {}
     }

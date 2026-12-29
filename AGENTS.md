@@ -24,7 +24,7 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 | `crates/hub-agent-agy` | The Antigravity CLI adapter |
 | `crates/hub-mask` | Masking e-mail addresses, tokens and the like in text that is shown or logged |
 | `crates/hub-client` | The CLI's way to the core: `core.json`, the token, the API, connection messages; version numbers, the latest version (`latest.json`), release downloads, `SHA256SUMS` and its signature, the web app archive, the install lock |
-| `crates/hub-http` | HTTPS requests to the outside: the TLS setup and the proxy rule, for `hub-client` and `hub-agent-claude` |
+| `crates/hub-http` | HTTPS requests to the outside: the TLS setup and the proxy rule, for `hub-client`, `hub-machines`, `hub-services` and `hub-agent-claude` |
 | `crates/hub-ssh` | SSH to other machines through the system OpenSSH client, run as child processes: targets, host keys, fixed remote commands, the hub's own key, port forwarding; the sshd container the tests use |
 | `crates/hub-cli` | The `alweice-hub` executable |
 | `crates/workspace-hack` | No code: its `Cargo.toml`, which `cargo hakari` writes, makes any subset of the crates resolve the same third-party features, so they share one build cache |

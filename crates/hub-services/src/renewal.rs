@@ -173,6 +173,8 @@ impl Services {
                 expires_at: tokens.lasts.map(|secs| now.saturating_add(secs)),
                 refresh_token: tokens.refresh.or(sign_in.refresh_token),
                 renewed_at: Some(now),
+                // The old access token may have been given up meanwhile.
+                problem: None,
                 ..sign_in
             }))
         });
