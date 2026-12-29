@@ -1,0 +1,41 @@
+[package]
+name = "hub-transfers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# The fields of Hooks, and running a transfer or one write of it without the routes (testing::run and
+# write); hub-core's test-hooks turns this on, release builds never do.
+test-hooks = ["hub-base/test-hooks", "hub-files/test-hooks", "hub-machines/test-hooks"]
+# Deps::for_test and the migrations: for tests only, so no normal dependency may turn it on.
+testing = ["test-hooks", "hub-base/testing", "hub-files/testing", "hub-machines/testing"]
+
+[dependencies]
+async-trait = "0.1.92"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
+futures-util = { version = "0.3.34", default-features = false }
+hub-base.workspace = true
+hub-files.workspace = true
+hub-machines.workspace = true
+hub-platform.workspace = true
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde_json.workspace = true
+sha2 = "0.11.3"
+tokio.workspace = true
+tokio-util = "0.7.20"
+tower-http = { version = "0.6.11", features = ["set-header"] }
+ulid = "1.2.1"
+workspace-hack.workspace = true
+
+[dev-dependencies]
+hub-base = { workspace = true, features = ["testing"] }
+hub-files = { workspace = true, features = ["testing"] }
+hub-machines = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+# No code uses workspace-hack, and the lint cannot leave out one dependency.
+[lints.cargo]
+unused_dependencies = "allow"

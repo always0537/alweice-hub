@@ -20,12 +20,13 @@ fn all() -> Vec<PathRule> {
     rules.extend(hub_plugins::rules());
     rules.extend(hub_sessions::rules());
     rules.extend(hub_machines::rules());
+    rules.extend(hub_transfers::rules());
     rules.extend(refused());
     rules
 }
 
 /// The paths of this core alone that no part above has: the browser's sign-in and lock are this
-/// core's, and so is the queue of `transfers` (PRD-39 I11).
+/// core's.
 fn refused() -> Vec<PathRule> {
     [
         Exact("/api/auth"),
@@ -36,8 +37,6 @@ fn refused() -> Vec<PathRule> {
         Prefix("/api/lock/"),
         Exact("/api/passkey"),
         Prefix("/api/passkey/"),
-        Exact("/api/transfers"),
-        Prefix("/api/transfers/"),
         Prefix("/api/unlock"),
     ]
     .map(|path| PathRule {

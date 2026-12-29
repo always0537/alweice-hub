@@ -36,10 +36,6 @@ pub const MIGRATIONS: &[Migration] = &[
         number: 13,
         sql: include_str!("../migrations/0013_hub_meta.sql"),
     },
-    Migration {
-        number: 19,
-        sql: include_str!("../migrations/0019_transfers.sql"),
-    },
 ];
 
 pub const NEWER_MESSAGE: &str = "This data folder was created by a newer version.";
