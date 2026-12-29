@@ -58,6 +58,14 @@ pub(crate) fn sentence(text: &str) -> String {
     format!("{text}{end}")
 }
 
+pub(crate) fn over() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "SIGN_IN_OVER",
+        "This sign-in is over. Start it again.",
+    )
+}
+
 /// Why signing in did not work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SignInError {
@@ -67,6 +75,12 @@ pub(crate) enum SignInError {
     Unreachable(Reason),
     /// The service said no, and this.
     Refused(String),
+    /// The service no longer knows the Hub by the name it registered with.
+    Forgotten,
+    /// The Hub waited long enough; it goes on by itself.
+    Slow,
+    /// The user said no at the service.
+    Cancelled,
     /// Why the database did not do what it was asked; only for the log.
     Database(String),
 }
@@ -91,6 +105,18 @@ impl SignInError {
             SignInError::Unreachable(reason) => failed(format!(
                 "Could not reach {name}: {reason} Try again in a few minutes."
             )),
+            SignInError::Forgotten => failed(format!(
+                "{name} no longer knows this Hub. Try signing in again."
+            )),
+            SignInError::Slow => failed(format!(
+                "{name} is slow to answer. Wait a minute. If you are still not signed in, try \
+                 again."
+            )),
+            SignInError::Cancelled => ApiError::new(
+                StatusCode::CONFLICT,
+                "SIGN_IN_CANCELLED",
+                "You did not finish signing in. Try again when you are ready.",
+            ),
             SignInError::Database(_) => ApiError::internal(),
             SignInError::Refused(why) => failed(format!(
                 "{name} did not accept the sign-in: {} Try signing in again.",

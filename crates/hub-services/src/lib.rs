@@ -57,7 +57,7 @@ pub async fn assemble(
     hooks: Hooks,
 ) -> Result<Part<ServicesState>, String> {
     let state = ServicesState {
-        services: Services::new(env, &hooks),
+        services: Services::start(env, &hooks).await?,
     };
     Ok(Part {
         router: api::routes().with_state(state.clone()),

@@ -11,9 +11,11 @@ use tokio::time::Instant;
 
 use crate::errors::{Reason, SignInError, said};
 use crate::http::{Answer, Request};
+use crate::secret::Secret;
 use crate::service::Service;
 
 const JSON: &str = "application/json";
+const FORM: &str = "application/x-www-form-urlencoded";
 
 /// What a service and its sign-in server say of signing in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +25,26 @@ pub(crate) struct Metadata {
     pub(crate) authorization_endpoint: String,
     pub(crate) token_endpoint: String,
     registration_endpoint: Option<String>,
+    revocation_endpoint: Option<String>,
+}
+
+/// What the service gives for a code or a refresh token.
+#[derive(Debug)]
+pub(crate) struct Tokens {
+    pub(crate) access: Secret,
+    pub(crate) refresh: Option<Secret>,
+    /// Seconds.
+    pub(crate) lasts: Option<i64>,
+}
+
+/// Why it gives none.
+#[derive(Debug)]
+pub(crate) enum NoTokens {
+    /// The code or the refresh token no longer counts; what the service says.
+    Grant(String),
+    /// The service does not know the Hub by this name.
+    Client,
+    Other(SignInError),
 }
 
 /// The sign-in server of one service, and where to note what fails.
@@ -79,6 +101,35 @@ impl OAuth<'_> {
         id.map(str::to_string).ok_or(GARBLED)
     }
 
+    /// Asks for tokens with `fields`.
+    pub(crate) async fn tokens(
+        &self,
+        step: &str,
+        metadata: &Metadata,
+        fields: &[(&str, &str)],
+        deadline: Instant,
+    ) -> Result<Tokens, NoTokens> {
+        let request = Request::post(&metadata.token_endpoint, FORM, form(fields).into_bytes());
+        let answer = self.ask(step, request, deadline).await;
+        tokens(&answer.map_err(NoTokens::Other)?)
+    }
+
+    /// Tells the service that `token` is not used any more, when it wants to know.
+    pub(crate) async fn revoke(
+        &self,
+        metadata: &Metadata,
+        client_id: &str,
+        token: &Secret,
+        deadline: Instant,
+    ) {
+        if let Some(endpoint) = &metadata.revocation_endpoint {
+            let fields = form(&[("client_id", client_id), ("token", &token.0)]);
+            let request = Request::post(endpoint, FORM, fields.into_bytes());
+            // What fails is in the log.
+            let _ = self.ask("revoke", request, deadline).await;
+        }
+    }
+
     async fn read(&self, step: &str, url: &str, by: Instant) -> Result<Answer, SignInError> {
         self.ask(step, Request::get(url), by).await
     }
@@ -125,6 +176,29 @@ fn parsed(answer: &Answer) -> Result<Value, SignInError> {
 
 fn refused(answer: &Answer) -> SignInError {
     SignInError::Refused(explanation(answer))
+}
+
+/// Some services answer an error with `200`.
+fn tokens(answer: &Answer) -> Result<Tokens, NoTokens> {
+    let body: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
+    if let Some(access) = body["access_token"]
+        .as_str()
+        .filter(|_| answer.status < 400)
+    {
+        return Ok(Tokens {
+            access: Secret(access.to_string()),
+            refresh: body["refresh_token"]
+                .as_str()
+                .map(|t| Secret(t.to_string())),
+            lasts: body["expires_in"].as_i64(),
+        });
+    }
+    match body["error"].as_str() {
+        Some("invalid_grant") => Err(NoTokens::Grant(explanation(answer))),
+        Some("invalid_client") => Err(NoTokens::Client),
+        None if answer.status < 400 => Err(NoTokens::Other(GARBLED)),
+        _ => Err(NoTokens::Other(refused(answer))),
+    }
 }
 
 /// What the service says of its error.
@@ -192,6 +266,8 @@ fn metadata(resource: &Value, server: &Value) -> Result<Metadata, SignInError> {
         authorization_endpoint: endpoint("authorization_endpoint")?,
         token_endpoint: endpoint("token_endpoint")?,
         registration_endpoint: text(&server["registration_endpoint"]),
+        // Signing out works without one.
+        revocation_endpoint: endpoint("revocation_endpoint").ok(),
     })
 }
 

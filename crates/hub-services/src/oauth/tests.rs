@@ -78,6 +78,7 @@ fn a_query_of_the_page_is_kept() {
         authorization_endpoint: "https://a.example/authorize?x=1".to_string(),
         token_endpoint: "https://a.example/token".to_string(),
         registration_endpoint: None,
+        revocation_endpoint: None,
     };
     let page = sign_in_page(&metadata, &[], "me", "http://b/c", "s", "v");
     let start = "https://a.example/authorize?x=1&response_type=code&client_id=me\

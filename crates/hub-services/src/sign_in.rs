@@ -1,17 +1,25 @@
 //! Signing in to a service: the user's browser goes to the service's page and comes back with a
 //! code.
 
-use hub_base::random_secret;
-use tokio::time::Instant;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
-use crate::errors::SignInError;
-use crate::oauth::{Metadata, OAuth, sign_in_page};
+use hub_base::auth::same_secret;
+use hub_base::random_secret;
+use tokio::time::{Instant, timeout};
+
+use crate::errors::{SignInError, said};
+use crate::oauth::{Metadata, NoTokens, OAuth, Tokens, sign_in_page};
 use crate::secret::Secret;
-use crate::services::{Services, Slot, lock};
+use crate::services::{Leaving, Services, Slot, lock};
+use crate::store::{self, SignIn};
 
 /// Where the service sends the browser back to, after the Hub's own address: a page of the web app,
 /// as the sign-in cookie does not come along with a visit from another site.
 const CALLBACK_PAGE: &str = "/services/callback";
+
+/// How many seconds the user has at the service.
+const PENDING_SECS: i64 = 15 * 60;
 
 /// The presses of the button that signs in to one service.
 #[derive(Default)]
@@ -23,7 +31,6 @@ pub(crate) struct Attempt {
 
 /// A browser is at the service's page. Only in memory: a Hub that starts again knows none.
 #[derive(Debug)]
-#[expect(dead_code, reason = "the next commit finishes a sign-in")]
 pub(crate) struct Pending {
     pub(crate) state: Secret,
     pub(crate) verifier: Secret,
@@ -34,6 +41,16 @@ pub(crate) struct Pending {
     pub(crate) id_hash: String,
     /// Unix seconds.
     pub(crate) since: i64,
+}
+
+/// What the browser came back with.
+#[derive(Debug)]
+pub(crate) enum Returned {
+    Code(Secret),
+    Error {
+        code: String,
+        description: Option<String>,
+    },
 }
 
 impl Services {
@@ -60,6 +77,7 @@ impl Services {
         };
         let deadline = Instant::now() + self.0.limits.sign_in;
         let metadata = self.oauth(slot).find(deadline).await?;
+        *lock(&slot.metadata) = Some(metadata.clone());
         let redirect_uri = format!("{origin}{CALLBACK_PAGE}");
         let client_id = match &slot.service.client_id {
             Some(id) => id.clone(),
@@ -103,10 +121,7 @@ impl Services {
         deadline: Instant,
     ) -> Result<String, SignInError> {
         let key = (slot.service.id.clone(), redirect_uri.to_string());
-        let known = self
-            .0
-            .db
-            .call(move |c| crate::store::client(c, &key.0, &key.1));
+        let known = self.0.db.call(move |c| store::client(c, &key.0, &key.1));
         if let Some(id) = known.await.map_err(SignInError::Database)? {
             return Ok(id);
         }
@@ -120,8 +135,182 @@ impl Services {
         let saved = self
             .0
             .db
-            .call(move |c| crate::store::save_client(c, &row.0, &row.1, &row.2));
+            .call(move |c| store::save_client(c, &row.0, &row.1, &row.2));
         saved.await.map_err(SignInError::Database)?;
         Ok(id)
+    }
+
+    /// Takes the sign-in that waits for `state` in the browser `id_hash`: it is used up.
+    pub(crate) fn returned(&self, state: &str, id_hash: &str) -> Option<(Arc<Slot>, Pending)> {
+        let now = self.0.clock.now();
+        self.0.slots.iter().find_map(|slot| {
+            let mut attempt = lock(&slot.attempt);
+            let pending = attempt.pending.take_if(|pending| {
+                same_secret(&pending.state.0, state) && pending.id_hash == id_hash
+            })?;
+            (now - pending.since < PENDING_SECS).then(|| (slot.clone(), pending))
+        })
+    }
+
+    /// Ends a sign-in the browser came back from. When this is dropped or takes too long, it goes on
+    /// by itself.
+    pub(crate) async fn finish(
+        &self,
+        slot: &Arc<Slot>,
+        pending: Pending,
+        returned: Returned,
+    ) -> Result<(), SignInError> {
+        let code = match returned {
+            Returned::Code(code) => code,
+            Returned::Error { code, .. } if code == "access_denied" => {
+                return Err(SignInError::Cancelled);
+            }
+            Returned::Error { code, description } => {
+                let why = said([description.as_deref(), Some(&code)]);
+                return Err(SignInError::Refused(why.unwrap_or("error".to_string())));
+            }
+        };
+        let (services, slot) = (self.clone(), slot.clone());
+        let exchange = async move { services.exchange(&slot, pending, code).await };
+        let exchange = self.0.runtime.spawn(exchange);
+        match timeout(self.0.limits.callback, exchange).await {
+            Ok(Ok(done)) => done,
+            Ok(Err(e)) => Err(SignInError::Database(e.to_string())),
+            Err(_) => Err(SignInError::Slow),
+        }
+    }
+
+    async fn exchange(
+        &self,
+        slot: &Arc<Slot>,
+        pending: Pending,
+        code: Secret,
+    ) -> Result<(), SignInError> {
+        let _turn = slot.turn.lock().await;
+        let deadline = Instant::now() + self.0.limits.sign_in;
+        let Pending {
+            client_id,
+            metadata,
+            ..
+        } = pending;
+        let fields = [
+            ("grant_type", "authorization_code"),
+            ("code", &code.0),
+            ("redirect_uri", &pending.redirect_uri),
+            ("client_id", &client_id),
+            ("code_verifier", &pending.verifier.0),
+            ("resource", &metadata.resource),
+        ];
+        let oauth = self.oauth(slot);
+        match oauth.tokens("sign in", &metadata, &fields, deadline).await {
+            Ok(tokens) => self.signed_in(slot, client_id, tokens).await,
+            Err(NoTokens::Grant(why)) => Err(SignInError::Refused(why)),
+            Err(NoTokens::Client) if slot.service.client_id.is_some() => {
+                Err(SignInError::Unsupported)
+            }
+            Err(NoTokens::Client) => {
+                self.forget_client(slot, client_id).await?;
+                Err(SignInError::Forgotten)
+            }
+            Err(NoTokens::Other(e)) => Err(e),
+        }
+    }
+
+    /// The next press of the button registers the Hub again.
+    async fn forget_client(&self, slot: &Slot, client_id: String) -> Result<(), SignInError> {
+        let service = slot.service.id.clone();
+        let forgotten = self
+            .0
+            .db
+            .call(move |c| store::forget_client(c, &service, &client_id));
+        forgotten.await.map_err(SignInError::Database)
+    }
+
+    /// Keeps a new sign-in. It may be another account's: what was read with the old one goes, but
+    /// for the list of tools, which stays until there is a new one, as sessions use it. The old
+    /// tokens are not revoked: for the same account that might end the new ones too.
+    async fn signed_in(
+        &self,
+        slot: &Arc<Slot>,
+        client_id: String,
+        tokens: Tokens,
+    ) -> Result<(), SignInError> {
+        let number = slot.numbers.fetch_add(1, Ordering::SeqCst);
+        let (now, service) = (self.0.clock.now(), slot.service.id.clone());
+        let kept = self.change(slot, move |c, old| {
+            store::clear_allowed(c, &service)?;
+            let (tools, listed_at) = old
+                .map(|old| (old.tools, old.listed_at))
+                .unwrap_or_default();
+            Ok(Some(SignIn {
+                number,
+                client_id,
+                expires_at: tokens.lasts.map(|secs| now.saturating_add(secs)),
+                access_token: Some(tokens.access),
+                refresh_token: tokens.refresh,
+                renewed_at: Some(now),
+                problem: None,
+                account: None,
+                sites: None,
+                tools,
+                listed_at,
+                list_problem: None,
+            }))
+        });
+        kept.await.map_err(SignInError::Database)
+    }
+
+    /// Signs out of a service. Goes on when this is dropped: the user wanted it.
+    pub(crate) async fn sign_out(&self, slot: &Arc<Slot>) -> Result<(), String> {
+        let leaving = Leaving::new(slot);
+        let (services, slot) = (self.clone(), slot.clone());
+        let sign_out = async move {
+            let _leaving = leaving;
+            let _turn = slot.turn.lock().await;
+            let old = slot.sign_in();
+            let service = slot.service.id.clone();
+            let removed = services.change(&slot, move |c, _| {
+                store::clear_allowed(c, &service)?;
+                Ok(None)
+            });
+            removed.await?;
+            if let Some(old) = old {
+                let revoke = services.clone();
+                let slot = slot.clone();
+                let revoke = async move { revoke.revoke(&slot, old).await };
+                services.0.runtime.spawn(revoke);
+            }
+            Ok(())
+        };
+        let done = self.0.runtime.spawn(sign_out).await;
+        done.unwrap_or_else(|e| Err(e.to_string()))
+    }
+
+    /// Tells the service that a sign-in is over, as far as that works.
+    async fn revoke(&self, slot: &Slot, old: SignIn) {
+        let Some(token) = old.refresh_token.or(old.access_token) else {
+            return;
+        };
+        let deadline = Instant::now() + self.0.limits.revoke;
+        if let Ok(metadata) = self.metadata(slot, deadline).await {
+            let oauth = self.oauth(slot);
+            oauth
+                .revoke(&metadata, &old.client_id, &token, deadline)
+                .await;
+        }
+    }
+
+    /// What the service says of signing in, asked once in each run of the Hub.
+    pub(crate) async fn metadata(
+        &self,
+        slot: &Slot,
+        deadline: Instant,
+    ) -> Result<Metadata, SignInError> {
+        if let Some(metadata) = lock(&slot.metadata).clone() {
+            return Ok(metadata);
+        }
+        let metadata = self.oauth(slot).find(deadline).await?;
+        *lock(&slot.metadata) = Some(metadata.clone());
+        Ok(metadata)
     }
 }

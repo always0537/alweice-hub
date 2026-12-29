@@ -5,11 +5,12 @@
 #![allow(dead_code, unused_imports)]
 
 pub use hub_base::testing::*;
-pub use hub_services::testing::{FakeService, Held, Part, Reply, Seen, Step};
+pub use hub_services::testing::{FakeService, Held, Part, Reply, Seen, Step, state_of};
 pub use hub_services::{Hooks, Service, Services};
 
 use hub_base::paths::PathRules;
 use hub_services::{Deps, ServicesState};
+use serde_json::{Value, json};
 
 pub type TestCore = PartCore<ServicesState, Hooks>;
 
@@ -66,4 +67,56 @@ pub fn query<'a>(url: &'a str, name: &str) -> Option<&'a str> {
 pub fn count(c: &TestCore, table: &str) -> i64 {
     let sql = format!("SELECT COUNT(*) FROM {table}");
     c.db().query_row(&sql, [], |r| r.get(0)).unwrap()
+}
+
+/// Comes back from the sign-in page at `url` as the user who allowed it.
+pub fn come_back(c: &Client, cookie: &str, fake: &FakeService, url: &str) -> Resp {
+    finish(c, cookie, url, json!({ "code": fake.authorize(url) }))
+}
+
+/// `POST /api/services/callback` with these fields and the state of `url`.
+pub fn finish(c: &Client, cookie: &str, url: &str, mut fields: Value) -> Resp {
+    fields["state"] = json!(state_of(url));
+    let body = fields.to_string();
+    browser(c, cookie, "POST", "/api/services/callback", Some(&body))
+}
+
+pub fn disconnect(c: &Client, cookie: &str) -> Resp {
+    browser(c, cookie, "DELETE", "/api/services/jira/sign-in", None)
+}
+
+/// Unlocks the browser, which stays the same one.
+pub fn unlock(c: &Client, cookie: &str) {
+    let body = json!({ "password": PASSWORD }).to_string();
+    let r = browser(c, cookie, "POST", "/api/unlock", Some(&body));
+    assert_eq!(r.status, 204, "{}", r.body);
+}
+
+/// The refresh token in the database; `None` without a sign-in.
+pub fn kept_refresh_token(c: &TestCore) -> Option<String> {
+    let sql = "SELECT refresh_token FROM service_sign_ins WHERE service = 'jira'";
+    c.db().query_row(sql, [], |r| r.get(0)).ok().flatten()
+}
+
+/// What S2 keeps: one tool allowed for a session, and one turned off. Another service's stay.
+pub fn add_settings(c: &TestCore) {
+    c.db()
+        .execute_batch(
+            "INSERT INTO service_allowed VALUES ('local', 's1', 'jira', 'a'), ('local', 's1', 'x', 'a');
+             INSERT INTO service_tools VALUES ('jira', 'b', 'off');",
+        )
+        .unwrap();
+}
+
+/// The services with something allowed for a session, and how many tools have a setting.
+pub fn settings(c: &TestCore) -> (Vec<String>, i64) {
+    let db = c.db();
+    let mut sql = db.prepare("SELECT service FROM service_allowed").unwrap();
+    let services = sql.query_map([], |r| r.get(0)).unwrap();
+    let services = services.map(Result::unwrap).collect();
+    (services, count(c, "service_tools"))
+}
+
+pub fn core_log(c: &TestCore) -> String {
+    std::fs::read_to_string(c.data_dir().join("logs/core.log")).unwrap_or_default()
 }

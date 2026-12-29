@@ -11,6 +11,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hub_base::random_secret;
+use hub_base::testing::{Client, browser};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -237,6 +238,18 @@ impl FakeService {
         code
     }
 
+    /// Signs in to the service as the user would with this Hub cookie. The list of tools comes
+    /// later.
+    pub fn sign_in(&self, core: &Client, cookie: &str) {
+        let path = format!("/api/services/{}/connect", self.service().id);
+        let r = browser(core, cookie, "POST", &path, Some("{}"));
+        assert_eq!(r.status, 200, "{}", r.body);
+        let url = r.json()["url"].as_str().unwrap().to_string();
+        let body = json!({ "state": state_of(&url), "code": self.authorize(&url) }).to_string();
+        let r = browser(core, cookie, "POST", "/api/services/callback", Some(&body));
+        assert_eq!(r.status, 200, "{}", r.body);
+    }
+
     /// Every request for `step` so far.
     pub fn seen(&self, step: Step) -> Vec<Seen> {
         let state = self.state();
@@ -295,6 +308,12 @@ impl Drop for FakeService {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+/// The `state` of a sign-in page.
+pub fn state_of(url: &str) -> String {
+    let (_, query) = url.split_once('?').unwrap();
+    fields(query)["state"].as_str().unwrap().to_string()
 }
 
 fn accept(

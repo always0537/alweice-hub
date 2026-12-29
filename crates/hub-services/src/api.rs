@@ -11,14 +11,16 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, post};
 use axum::{Extension, Json, Router};
 use hub_base::auth::Auth;
-use hub_base::body::object;
+use hub_base::body::{object, string_field};
 use hub_base::error::ApiError;
 use hub_base::lock::browser_sign_in;
 use serde_json::json;
 
 use crate::ServicesState;
-use crate::errors::SignInError;
+use crate::errors::{SignInError, over};
+use crate::secret::Secret;
 use crate::services::{Services, Slot};
+use crate::sign_in::Returned;
 
 const CONNECT_PATH: &str = "/api/services/{id}/connect";
 const CALLBACK_PATH: &str = "/api/services/callback";
@@ -79,20 +81,59 @@ async fn connect(
     }
 }
 
-async fn callback(auth: Option<Extension<Auth>>) -> Response {
-    match browser_sign_in(auth) {
-        Ok(_) => ApiError::not_found().into_response(),
-        Err(refused) => refused,
+/// `POST /api/services/callback` with `{"state":"…","code":"…"}` or `{"state":"…","error":"…"}`,
+/// the latter with an `errorDescription` perhaps: `{"service":"jira"}`.
+async fn callback(
+    State(state): State<ServicesState>,
+    auth: Option<Extension<Auth>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let id_hash = match browser_sign_in(auth) {
+        Ok(id_hash) => id_hash,
+        Err(refused) => return refused,
+    };
+    let (secret, returned) = match read_callback(body) {
+        Ok(read) => read,
+        Err(e) => return e.into_response(),
+    };
+    let services = &state.services;
+    let Some((slot, pending)) = services.returned(&secret, &id_hash) else {
+        return over().into_response();
+    };
+    let service = &slot.service;
+    match services.finish(&slot, pending, returned).await {
+        Ok(()) => Json(json!({ "service": service.id })).into_response(),
+        Err(e) => refusal(services, &service.name, e),
     }
 }
 
+fn read_callback(body: Result<Bytes, BytesRejection>) -> Result<(String, Returned), ApiError> {
+    let body = object(body)?;
+    let state = string_field(&body, "state")?.to_string();
+    let returned = if body.contains_key("error") {
+        let description = body.get("errorDescription").and_then(|v| v.as_str());
+        Returned::Error {
+            code: string_field(&body, "error")?.to_string(),
+            description: description.map(str::to_string),
+        }
+    } else {
+        Returned::Code(Secret(string_field(&body, "code")?.to_string()))
+    };
+    Ok((state, returned))
+}
+
+/// `DELETE /api/services/{id}/sign-in`: `204`, also when nobody is signed in.
 async fn sign_out(
     State(state): State<ServicesState>,
     auth: Option<Extension<Auth>>,
     Path(id): Path<String>,
 ) -> Response {
-    match asked(&state, auth, &id) {
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(refused) => refused,
+    let (_, slot) = match asked(&state, auth, &id) {
+        Ok(asked) => asked,
+        Err(refused) => return refused,
+    };
+    match state.services.sign_out(&slot).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => state.services.internal(e).into_response(),
     }
 }

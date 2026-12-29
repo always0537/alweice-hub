@@ -6,7 +6,7 @@ use hub_base::store::Migration;
 
 use crate::Deps;
 
-pub use fake_service::{FakeService, Held, Part, Reply, Seen, Step};
+pub use fake_service::{FakeService, Held, Part, Reply, Seen, Step, state_of};
 
 /// The upgrades a database needs for this part.
 pub fn migrations() -> Vec<Migration> {

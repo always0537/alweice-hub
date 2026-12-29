@@ -4,6 +4,8 @@
 
 mod common;
 
+use std::io::Write;
+use std::net::TcpStream;
 use std::time::Duration;
 
 use common::*;
@@ -172,7 +174,7 @@ fn connect_that_fails() {
 
     fake.close();
     wait_until("the service to be gone", || {
-        std::net::TcpStream::connect(("127.0.0.1", fake.port())).is_err()
+        TcpStream::connect(("127.0.0.1", fake.port())).is_err()
     });
     let r = connect(&core, &cookie);
     let message = unreachable("The connection failed.");
@@ -205,4 +207,196 @@ fn connect_that_is_refused() {
     );
     assert_error(&r, 404, "NOT_FOUND", "Not found.");
     assert!(fake.seen(Step::Probe).is_empty());
+}
+
+const OVER: &str = "This sign-in is over. Start it again.";
+
+#[test]
+fn signing_in_is_kept() {
+    let (mut core, cookie, fake) = start_with_jira();
+    let url = page(&core, &cookie);
+    let r = come_back(&core, &cookie, &fake, &url);
+    assert_eq!((r.status, r.json()), (200, json!({ "service": "jira" })));
+    let form = &fake.seen(Step::Exchange)[0].body;
+    assert_eq!(form["code_verifier"].as_str().unwrap().len(), 43);
+    let back = format!("{}/services/callback", origin(&core));
+    assert_eq!(form["redirect_uri"], back);
+    assert_eq!(form["resource"], fake.service().url);
+
+    core.restart_on_same_port();
+    unlock(&core, &cookie);
+    assert_eq!(kept_refresh_token(&core), Some(fake.newest_refresh_token()));
+}
+
+#[test]
+fn a_sign_in_that_is_over() {
+    let (mut core, cookie, fake) = start_with_jira();
+    let over = |r: Resp| assert_error(&r, 409, "SIGN_IN_OVER", OVER);
+
+    let url = page(&core, &cookie);
+    let unknown = url.replace("state=", "state=x");
+    over(come_back(&core, &cookie, &fake, &unknown));
+
+    let other = sign_in(&core);
+    over(come_back(&core, &other, &fake, &url));
+
+    let newer = page(&core, &cookie);
+    over(come_back(&core, &cookie, &fake, &url));
+
+    core.clock.advance(15 * 60);
+    unlock(&core, &cookie);
+    over(come_back(&core, &cookie, &fake, &newer));
+
+    let url = page(&core, &cookie);
+    core.restart_on_same_port();
+    unlock(&core, &cookie);
+    over(come_back(&core, &cookie, &fake, &url));
+    assert!(fake.seen(Step::Exchange).is_empty());
+
+    let url = page(&core, &cookie);
+    assert_eq!(come_back(&core, &cookie, &fake, &url).status, 200);
+    over(come_back(&core, &cookie, &fake, &url));
+    assert_eq!(fake.seen(Step::Exchange).len(), 1);
+}
+
+#[test]
+fn a_sign_in_that_fails() {
+    let (core, cookie, fake) = start_with_jira();
+    let back = |fields| finish(&core, &cookie, &page(&core, &cookie), fields);
+
+    let r = back(json!({ "error": "access_denied", "errorDescription": "No." }));
+    let message = "You did not finish signing in. Try again when you are ready.";
+    assert_error(&r, 409, "SIGN_IN_CANCELLED", message);
+
+    let refused = |why| format!("Jira did not accept the sign-in: {why} Try signing in again.");
+    let r = back(json!({ "error": "invalid_scope", "errorDescription": "Ask your admin" }));
+    assert_error(&r, 424, "SERVICE_FAILED", &refused("Ask your admin."));
+    let r = back(json!({ "error": "invalid_scope" }));
+    assert_error(&r, 424, "SERVICE_FAILED", &refused("invalid_scope."));
+
+    let reply = Reply::OAuthError("invalid_grant".to_string(), "The code is old.".to_string());
+    fake.answer_next(Step::Exchange, reply);
+    let r = back(json!({ "code": "x" }));
+    assert_error(&r, 424, "SERVICE_FAILED", &refused("The code is old."));
+
+    let r = back(json!({}));
+    assert_error(&r, 400, "BAD_REQUEST", "\"code\" must be a string.");
+    assert_eq!(count(&core, "service_sign_ins"), 0);
+}
+
+#[test]
+fn a_forgotten_client_registers_again() {
+    let reply = || Reply::OAuthError("invalid_client".to_string(), "Who?".to_string());
+    let (core, cookie, fake) = start_with_jira();
+    let url = page(&core, &cookie);
+    fake.answer_next(Step::Exchange, reply());
+    let r = come_back(&core, &cookie, &fake, &url);
+    let message = "Jira no longer knows this Hub. Try signing in again.";
+    assert_error(&r, 424, "SERVICE_FAILED", message);
+    assert_eq!(count(&core, "service_clients"), 0);
+    page(&core, &cookie);
+    assert_eq!(fake.seen(Step::Register).len(), 2);
+
+    let fake = FakeService::start();
+    let service = Service {
+        client_id: Some("hub-7".to_string()),
+        ..fake.service()
+    };
+    let (core, cookie) = start(with(&[service]));
+    let url = page(&core, &cookie);
+    fake.answer_next(Step::Exchange, reply());
+    let r = come_back(&core, &cookie, &fake, &url);
+    assert_error(&r, 409, "SERVICE_UNSUPPORTED", UNSUPPORTED);
+    assert!(fake.seen(Step::Register).is_empty());
+}
+
+#[test]
+fn leaving_does_not_lose_a_sign_in() {
+    let (core, cookie, fake) = start_with_jira();
+    let url = page(&core, &cookie);
+    let held = fake.hold(Step::Exchange);
+    let body = json!({ "state": state_of(&url), "code": fake.authorize(&url) }).to_string();
+    let mut browser = TcpStream::connect(("127.0.0.1", core.port)).unwrap();
+    write!(
+        browser,
+        "POST /api/services/callback HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nCookie: {cookie}\r\n\
+         Origin: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        core.port,
+        origin(&core),
+        body.len()
+    )
+    .unwrap();
+    held.reached();
+    drop(browser);
+    held.release();
+    wait_until("the sign-in to be kept", || {
+        kept_refresh_token(&core).is_some()
+    });
+}
+
+#[test]
+fn disconnecting() {
+    let gone = |core: &TestCore| {
+        assert_eq!(count(core, "service_sign_ins"), 0);
+        assert_eq!(settings(core), (vec!["x".to_string()], 1));
+    };
+    let (core, cookie, fake) = start_with_jira();
+    fake.sign_in(&core, &cookie);
+    add_settings(&core);
+    let token = fake.newest_refresh_token();
+    // It does not wait for the service.
+    let held = fake.hold(Step::Revoke);
+    assert_eq!(disconnect(&core, &cookie).status, 204);
+    gone(&core);
+    held.reached();
+    held.release();
+    assert_eq!(fake.seen(Step::Revoke)[0].body["token"], token);
+    assert_eq!(disconnect(&core, &cookie).status, 204);
+
+    fake.sign_in(&core, &cookie);
+    fake.answer_next(Step::Revoke, Reply::Status(500));
+    assert_eq!(disconnect(&core, &cookie).status, 204);
+    wait_until("the failure in the log", || {
+        core_log(&core).contains("service jira: revoke: It answered with error 500.")
+    });
+    // Neither did the one without a sign-in ask the service.
+    assert_eq!(fake.seen(Step::Revoke).len(), 2);
+
+    let (core, cookie, fake) = start_with_jira();
+    fake.without(Part::Revocation);
+    fake.sign_in(&core, &cookie);
+    add_settings(&core);
+    assert_eq!(disconnect(&core, &cookie).status, 204);
+    gone(&core);
+    fake.sign_in(&core, &cookie);
+    assert!(fake.seen(Step::Revoke).is_empty());
+}
+
+#[test]
+fn a_sign_in_follows_no_redirect() {
+    let (core, cookie, fake) = start_with_jira();
+    let message = unreachable("It sent the Hub to another address.");
+    let failed = |r: Resp| assert_error(&r, 424, "SERVICE_FAILED", &message);
+    let redirect = || Reply::Redirect(307);
+
+    fake.answer_next(Step::Probe, redirect());
+    failed(connect(&core, &cookie));
+    fake.answer_next(Step::Metadata, redirect());
+    failed(connect(&core, &cookie));
+    fake.answer_next(Step::Metadata, Reply::Result(fake.resource()));
+    fake.answer_next(Step::Metadata, redirect());
+    failed(connect(&core, &cookie));
+    fake.answer_next(Step::Register, redirect());
+    failed(connect(&core, &cookie));
+    let url = page(&core, &cookie);
+    fake.answer_next(Step::Exchange, redirect());
+    failed(come_back(&core, &cookie, &fake, &url));
+
+    fake.sign_in(&core, &cookie);
+    fake.answer_next(Step::Revoke, redirect());
+    assert_eq!(disconnect(&core, &cookie).status, 204);
+    wait_until("the failure in the log", || {
+        core_log(&core).contains("service jira: revoke: It sent the Hub to another address.")
+    });
+    assert_eq!(fake.elsewhere(), 0);
 }
