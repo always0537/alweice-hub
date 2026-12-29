@@ -1,4 +1,7 @@
 //! What the routes of this crate refuse with, besides what `hub_base::error` has.
+//!
+//! A failure out on another machine is 424 with this body, never 502 or 504, whose body a proxy
+//! replaces, nor another 5xx: the web app takes those for the whole Hub being unreachable.
 
 use axum::http::StatusCode;
 use hub_base::error::ApiError;
@@ -183,6 +186,9 @@ pub(crate) fn duplicate_job() -> ApiError {
         "This machine is already being added.",
     )
 }
+
+// The ones below only end a job of adding a machine (`machine.add` `failed`); their status is never
+// sent.
 
 pub(crate) fn root_user() -> ApiError {
     ApiError::new(

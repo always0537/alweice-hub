@@ -1,8 +1,6 @@
 //! The sockets that count as a browser for the quota service or not, as in `tests/common` of
 //! hub-core.
 
-use std::time::Duration;
-
 use super::{Socket, TestCore, next, origin, sign_in, try_connect};
 
 /// Connects to the event socket as a browser (with a new sign-in); its `hello` read.
@@ -15,9 +13,8 @@ pub fn browser(c: &TestCore) -> Socket {
     socket
 }
 
-/// Closes the socket and waits a little for the core to count it gone.
+/// Closes the socket; the core counts it gone a little later.
 pub fn close(mut socket: Socket) {
     let _ = socket.close(None);
     while socket.read().is_ok() {}
-    std::thread::sleep(Duration::from_millis(300));
 }

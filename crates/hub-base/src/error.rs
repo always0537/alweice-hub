@@ -191,9 +191,6 @@ impl ApiError {
         )
     }
 
-    // The forwarding to a machine (PRD-33): like the five below, the machine failing is 424, never
-    // 502 or 504, whose body a proxy replaces, nor a 5xx without this body.
-
     pub fn machine_offline() -> ApiError {
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -256,13 +253,6 @@ impl ApiError {
             format!("Machine {id} can't be used now."),
         )
     }
-
-    // The machine routes (PRD-33) and adding a machine share the five below. A failure out on
-    // the remote side is 424 with this body, never 502 or 504, whose body a proxy replaces, nor
-    // another 5xx: the web app takes those for the whole Hub being unreachable.
-
-    // The ones below only end a job of adding a machine (`machine.add` `failed`); their status
-    // is never sent.
 
     /// Not in the API's list of common codes; `OPTIONS` (no CORS) and wrong methods get it.
     pub fn method_not_allowed() -> ApiError {
