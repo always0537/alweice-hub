@@ -1,6 +1,6 @@
-// Adding pictures to a message (PRD-51): pasted, dropped and chosen, uploaded as they are added, and
-// sent with the text or alone. Making a picture ready is stood in for here: a file named `bad…`
-// cannot be opened, any other is sent as it is.
+// Adding pictures to a message (PRD-51): pasted, dropped and, on a phone or tablet, chosen with the
+// button (PRD-70), uploaded as they are added, and sent with the text or alone. Making a picture
+// ready is stood in for here: a file named `bad…` cannot be opened, any other is sent as it is.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { lockedByCore } from '../src/lock'
 import { pendingPictures } from '../src/pendingPictures'
@@ -16,6 +16,7 @@ import {
   RESUME,
   router,
   sessionOf,
+  setTouchPrimary,
   settle,
   useFakeCore,
   wrapper,
@@ -90,6 +91,7 @@ async function paste(text: string, files: File[]) {
   await settle()
   return e
 }
+const add = (...files: File[]) => paste('', files)
 async function choose(...files: File[]) {
   const el = find('picture-input').element
   Object.defineProperty(el, 'files', { value: files, configurable: true })
@@ -165,10 +167,33 @@ describe('dropping (V2)', () => {
   })
 })
 
+describe('the picture button (PRD-70)', () => {
+  it('is not there on a computer', async () => {
+    await openS1()
+    expect(find('add-pictures').exists()).toBe(false)
+    expect(find('picture-input').exists()).toBe(false)
+  })
+  it('on touch adds the files chosen, and has the focus once the last one is taken off', async () => {
+    setTouchPrimary(true)
+    await openS1()
+    const opened = vi.spyOn(find('picture-input').element as HTMLInputElement, 'click')
+    await find('add-pictures').trigger('click')
+    expect(opened).toHaveBeenCalledOnce()
+    await choose(png(), png('b.png'))
+    expect(tiles()).toEqual(['adding', 'adding'])
+    for (let left = 2; left > 0; left--) {
+      await find('remove-picture').trigger('click')
+      await settle()
+    }
+    expect(tiles()).toEqual([])
+    expect(document.activeElement).toBe(find('add-pictures').element)
+  })
+})
+
 describe('the pictures over the field (V3, V4)', () => {
   it('nothing is sent while one is uploaded', async () => {
     await openS1()
-    await choose(png())
+    await add(png())
     await input().setValue('look')
     expect(canSend()).toBe(false)
     await send()
@@ -180,7 +205,7 @@ describe('the pictures over the field (V3, V4)', () => {
   })
   it('one the browser cannot open says so, and can only be taken off', async () => {
     await openS1()
-    await choose(new File(['x'], 'bad.heic'))
+    await add(new File(['x'], 'bad.heic', { type: 'image/heic' }))
     expect(tiles()).toEqual(['failed'])
     expect(errors()).toEqual(['bad.heic is not a picture this browser can open.'])
     expect(find('retry-picture').exists()).toBe(false)
@@ -190,12 +215,12 @@ describe('the pictures over the field (V3, V4)', () => {
     await find('remove-picture').trigger('click')
     await settle()
     expect(tiles()).toEqual([])
-    expect(document.activeElement).toBe(find('add-pictures').element)
+    expect(document.activeElement).toBe(input().element)
     expect(canSend()).toBe(true)
   })
   it('one that could not be uploaded says why, and can be tried again', async () => {
     await openS1()
-    await choose(png())
+    await add(png())
     FakeXhr.last().respond(507, { error: { code: 'DISK_FULL', message: 'The disk is full.' } })
     await settle()
     expect(tiles()).toEqual(['failed'])
@@ -208,7 +233,7 @@ describe('the pictures over the field (V3, V4)', () => {
   })
   it('one taken off is not sent, also when its upload ends later', async () => {
     await openS1()
-    await choose(png(), png('b.png'), png('c.png'))
+    await add(png(), png('b.png'), png('c.png'))
     await uploaded(0, 'a')
     await uploaded(2, 'c')
     const buttons = wrapper.findAll('[data-test=remove-picture]')
@@ -223,9 +248,9 @@ describe('the pictures over the field (V3, V4)', () => {
   })
   it('a sixth is left out, and the limit is told until there is room', async () => {
     await openS1()
-    await choose(...[1, 2, 3, 4].map((n) => png(`${n}.png`)))
+    await add(...[1, 2, 3, 4].map((n) => png(`${n}.png`)))
     expect(find('too-many-pictures').exists()).toBe(false)
-    await choose(png('5.png'), png('6.png'))
+    await add(png('5.png'), png('6.png'))
     expect(tiles()).toHaveLength(5)
     expect(find('too-many-pictures').text()).toBe('A message can have 5 pictures.')
     await find('remove-picture').trigger('click')
@@ -237,11 +262,11 @@ describe('the pictures over the field (V3, V4)', () => {
 describe('sending (V5)', () => {
   it('goes with pictures alone, and with text', async () => {
     await openS1()
-    await choose(png())
+    await add(png())
     await uploaded(0, 'a')
     await send()
     expect(tiles()).toEqual([])
-    await choose(png())
+    await add(png())
     await uploaded(1, 'b')
     await input().setValue('look')
     await send()
@@ -255,7 +280,7 @@ describe('sending (V5)', () => {
   })
   it('names the same picture added twice once', async () => {
     await openS1()
-    await choose(png(), png())
+    await add(png(), png())
     await uploaded(0, 'a')
     await uploaded(1, 'a')
     await send()
@@ -274,7 +299,7 @@ describe('sending (V5)', () => {
       status: 200,
       body: { sessions: [{ agentSessionId: 'x1', title: 'Old', updatedAt: 1 }].slice(0, count) },
     })
-    await choose(png())
+    await add(png())
     await uploaded(0, 'a')
     await input().setValue(command)
     await settle()
@@ -298,12 +323,12 @@ describe('each conversation has its own (V6)', () => {
 
   it('they are there again on coming back, and go on locking', async () => {
     await openS1()
-    await choose(png())
+    await add(png())
     await go('S2')
     expect(tiles()).toEqual([])
     // Uploaded meanwhile.
     await uploaded(0, 'a')
-    await choose(png('b.png'), png('c.png'))
+    await add(png('b.png'), png('c.png'))
     await go('S1')
     expect(tiles()).toEqual(['ready'])
     await go('S2')
@@ -316,7 +341,7 @@ describe('each conversation has its own (V6)', () => {
   it('text and pictures stay when sending fails', async () => {
     await openS1()
     answer(PROMPTS, error(409, 'SESSION_ENDED', 'This session has ended.'))
-    await choose(png())
+    await add(png())
     await uploaded(0, 'a')
     await input().setValue('look')
     await send()
@@ -327,14 +352,14 @@ describe('each conversation has its own (V6)', () => {
     await openS1()
     const sent = later()
     answer(PROMPTS, sent.reply)
-    await choose(png())
+    await add(png())
     await uploaded(0, 'a')
     await input().setValue('look')
     await send()
     // Added after it was sent.
-    await choose(png('late.png'))
+    await add(png('late.png'))
     await go('S2')
-    await choose(png('b.png'))
+    await add(png('b.png'))
     await input().setValue('other')
     sent.give({ status: 200, body: { queueId: 'p1' } })
     await settle()
@@ -350,7 +375,7 @@ describe('each conversation has its own (V6)', () => {
       error(409, 'PICTURE_GONE', 'A picture is no longer there. Add it again.'),
       { status: 200, body: { queueId: 'p1' } },
     )
-    await choose(png())
+    await add(png())
     await uploaded(0, 'a')
     await send()
     expect(tiles()).toEqual(['failed'])
@@ -381,6 +406,8 @@ describe('another machine (V9)', () => {
   }
 
   it('whose Hub does not take pictures has no button, and takes none', async () => {
+    // A computer has no button anyway.
+    setTouchPrimary(true)
     await openRemote(['files', 'files-manage'])
     expect(input().exists()).toBe(true)
     expect(find('add-pictures').exists()).toBe(false)
@@ -395,7 +422,7 @@ describe('another machine (V9)', () => {
   })
   it('whose Hub does gets them, once more after its sign-in', async () => {
     await openRemote([...(m1.features ?? []), 'send-pictures'])
-    await choose(png())
+    await add(png())
     const url = '/api/machines/m1/api/attachments'
     expect(FakeXhr.last().url).toBe(url)
     FakeXhr.last().respond(424, { error: { code: 'MACHINE_UNREACHABLE', message: 'Offline.' } })

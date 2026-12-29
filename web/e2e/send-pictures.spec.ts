@@ -16,6 +16,9 @@ import {
 // The rest is in tests/add-pictures.test.ts.
 const AGENT = 'e2e send pictures'
 
+// Only a phone or tablet has the picture button (PRD-70).
+test.use({ hasTouch: true, isMobile: true })
+
 test.afterEach(async () => {
   writeScript({})
   await removeAgents((name) => name === AGENT)
@@ -94,6 +97,8 @@ test('large pictures are sent smaller and stay in the message', async ({ page })
   await signIn(page)
   await addAgent(page, '~/.claude-e2e', AGENT)
   await startConversation(page, work, 'Hello')
+  // On touch Enter does not send.
+  await page.getByTestId('send').click()
   await expect(page.getByTestId('content').getByText('Seen.')).toBeVisible()
 
   const files = [
