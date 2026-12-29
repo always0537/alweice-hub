@@ -198,7 +198,13 @@ fn workspace() -> Workspace {
     ];
     let members: Vec<_> = packages.iter().map(|p| p["id"].clone()).collect();
     let metadata = serde_json::json!({"workspace_members": members, "packages": packages});
-    Workspace::parse(&metadata.to_string(), "/repo").unwrap()
+    Workspace::parse(&metadata.to_string(), "/repo")
+        .unwrap()
+        .with_tags(|name| match name {
+            "hub-core" => tags::parse("http.runs_the_executable = 'starts it'"),
+            _ => Ok(tags::Tags::new()),
+        })
+        .unwrap()
 }
 
 fn picks(crates: &[(&str, Pick)]) -> BTreeMap<String, Pick> {
@@ -320,6 +326,49 @@ fn only_a_selection_of_crates_is_built_alone() {
     for step in [RustTests::workspace(), RustTests::real_os()] {
         assert_eq!(step.part(&all()), None);
     }
+}
+
+#[test]
+fn executable_tests_build_the_executable() {
+    let build = |pick| super::selected_build_args(&picks(&[("hub-core", pick)]), &workspace());
+    let with_the_executable = [
+        "-p",
+        "hub-cli",
+        "--test",
+        "cli",
+        "--features",
+        "hub-cli/test-hooks,hub-core/test-hooks",
+    ];
+    for pick in [Pick::All, binaries(&["basic", "http"])] {
+        let args = build(pick);
+        for pair in with_the_executable.chunks(2) {
+            assert!(
+                args.windows(2).any(|args| args == pair),
+                "{pair:?}: {args:?}"
+            );
+        }
+    }
+    assert_eq!(
+        build(binaries(&["basic"])).join(" "),
+        "test --no-run -p hub-core --lib --bins --test basic --features hub-core/test-hooks"
+    );
+}
+
+#[test]
+fn ignored_tests_alone_are_left_to_the_real_os_step() {
+    let ignored = BTreeSet::from(["hub-cli::real_os".to_string()]);
+    let only_ignored = |crates: &[(&str, Pick)]| {
+        let part = Part {
+            build: picks(crates),
+            run: picks(crates),
+        };
+        RustTests::only_ignored(&part, &ignored)
+    };
+    let real_os = ("hub-cli", binaries(&["real_os"]));
+    assert!(only_ignored(std::slice::from_ref(&real_os)));
+    assert!(!only_ignored(&[real_os, ("hub-core", binaries(&["http"]))]));
+    assert!(!only_ignored(&[("hub-cli", binaries(&["cli", "real_os"]))]));
+    assert!(!only_ignored(&[("hub-cli", Pick::All)]));
 }
 
 #[test]

@@ -58,6 +58,21 @@ fn problems(
     Ok(problems)
 }
 
+/// The ids of `binaries` whose tests in `list` are all `#[ignore]`.
+fn only_ignored(list: &str, binaries: &Binaries) -> Result<BTreeSet<String>, String> {
+    let list: Value =
+        serde_json::from_str(list).map_err(|e| format!("cargo nextest list: not JSON: {e}"))?;
+    Ok(binaries
+        .iter()
+        .flat_map(|(name, tests)| tests.iter().map(move |test| format!("{name}::{test}")))
+        .filter(|id| {
+            list["rust-suites"][id]["testcases"]
+                .as_object()
+                .is_some_and(|cases| cases.values().all(|case| case["ignored"] == true))
+        })
+        .collect())
+}
+
 fn read_allowed(
     root: &Path,
     binaries: &Binaries,
@@ -69,8 +84,13 @@ fn read_allowed(
     Ok(allowed)
 }
 
-/// Checks `binaries`, which were built with `args`; the error is the lines to print.
-pub fn check(root: &Path, args: &[String], binaries: &Binaries) -> Result<(), String> {
+/// Checks `binaries`, which were built with `args`; the error is the lines to print. Returns the
+/// ids of the ones whose tests are all `#[ignore]`.
+pub fn check(
+    root: &Path,
+    args: &[String],
+    binaries: &Binaries,
+) -> Result<BTreeSet<String>, String> {
     let list = output_of(
         "cargo nextest list",
         cargo_command()
@@ -81,7 +101,7 @@ pub fn check(root: &Path, args: &[String], binaries: &Binaries) -> Result<(), St
     )?;
     let problems = problems(&list, binaries, &read_allowed(root, binaries)?)?;
     if problems.is_empty() {
-        Ok(())
+        only_ignored(&list, binaries)
     } else {
         Err(problems.join("\n"))
     }

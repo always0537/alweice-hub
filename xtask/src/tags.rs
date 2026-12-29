@@ -70,9 +70,14 @@ fn texts(value: &Value) -> Option<BTreeSet<String>> {
         .collect()
 }
 
+/// Where the tags of the crate `name` are, relative to the repo root.
+pub fn path(name: &str) -> String {
+    format!("crates/{name}/tests/tags.toml")
+}
+
 /// The tags of the crate `name` of the repo at `root`; empty when it has no `tags.toml`.
 pub fn read(root: &Path, name: &str) -> Result<Tags, String> {
-    let path = root.join("crates").join(name).join("tests/tags.toml");
+    let path = root.join(path(name));
     let tags = match std::fs::read_to_string(&path) {
         Ok(tags) => tags,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Tags::new()),
@@ -87,7 +92,7 @@ fn problems(workspace: &Workspace) -> Vec<String> {
     let crates: BTreeSet<&str> = workspace.names().collect();
     let mut problems = Vec::new();
     for &name in &crates {
-        let file = format!("crates/{name}/tests/tags.toml");
+        let file = path(name);
         let tags: BTreeMap<&str, &Tag> = workspace.tags_of(name).collect();
         let tests = workspace.tests_of(name);
         if ASSEMBLY.contains(&name) {

@@ -17,7 +17,13 @@ fn parts_workspace() -> Workspace {
 
 fn select_with(changed: &[&str], exists: impl Fn(&str) -> bool) -> Selection {
     let changed: Vec<String> = changed.iter().map(|p| p.to_string()).collect();
-    select(&changed, &workspace(), "HEAD^1", exists)
+    select(
+        &changed,
+        &workspace(),
+        &ChangedTags::new(),
+        "HEAD^1",
+        exists,
+    )
 }
 
 fn selected(changed: &[&str]) -> Selection {
@@ -81,35 +87,11 @@ fn classifies_each_kind_of_path() {
         ),
         (
             "crates/hub-cli/src/main.rs",
-            (
-                crates(&[
-                    "hub-cli",
-                    "hub-core",
-                    "hub-machines",
-                    "hub-ssh",
-                    "hub-transfers",
-                ]),
-                Vitest::None,
-                true,
-                true,
-                false,
-            ),
+            (crates(&["hub-cli"]), Vitest::None, true, true, false),
         ),
         (
             "crates/hub-cli/notes.md",
-            (
-                crates(&[
-                    "hub-cli",
-                    "hub-core",
-                    "hub-machines",
-                    "hub-ssh",
-                    "hub-transfers",
-                ]),
-                Vitest::None,
-                true,
-                true,
-                false,
-            ),
+            (crates(&["hub-cli"]), Vitest::None, true, true, false),
         ),
         ("docs/proxy.md", (none(), Vitest::None, false, false, false)),
         (
@@ -151,58 +133,18 @@ fn selects_the_crates_that_depend_on_it() {
     for (path, expected) in [
         (
             "crates/hub-platform/src/lib.rs",
-            &[
-                "hub-agent",
-                "hub-cli",
-                "hub-core",
-                "hub-machines",
-                "hub-platform",
-                "hub-ssh",
-                "hub-transfers",
-                "xtask",
-            ][..],
+            &["hub-agent", "hub-platform", "hub-ssh", "xtask"][..],
         ),
-        // None of the others depends on hub-cli; their tests run its executable.
-        (
-            "crates/hub-cli/src/main.rs",
-            &[
-                "hub-cli",
-                "hub-core",
-                "hub-machines",
-                "hub-ssh",
-                "hub-transfers",
-            ],
-        ),
-        // hub-ssh does not depend on hub-agent, but the executable does.
-        (
-            "crates/hub-agent/src/lib.rs",
-            &[
-                "hub-agent",
-                "hub-cli",
-                "hub-core",
-                "hub-machines",
-                "hub-ssh",
-                "hub-transfers",
-                "xtask",
-            ],
-        ),
+        ("crates/hub-cli/src/main.rs", &["hub-cli"]),
+        ("crates/hub-agent/src/lib.rs", &["hub-agent", "xtask"]),
         (
             "crates/hub-client/src/lib.rs",
-            &[
-                "hub-cli",
-                "hub-client",
-                "hub-core",
-                "hub-machines",
-                "hub-ssh",
-                "hub-transfers",
-                "xtask",
-            ],
+            &["hub-client", "hub-ssh", "xtask"],
         ),
     ] {
         assert_eq!(selected(&[path]).rust, crates(expected), "{path}");
     }
-    // Without the tests that run the executable: hub-core and hub-ssh only have hub-client as a
-    // dev-dependency.
+    // hub-core and hub-ssh only have hub-client as a dev-dependency.
     assert_eq!(
         Vec::from_iter(workspace().with_dependents(&BTreeSet::from(["hub-client".to_string()]))),
         ["hub-cli", "hub-client", "hub-core", "hub-ssh", "xtask"]
@@ -211,31 +153,17 @@ fn selects_the_crates_that_depend_on_it() {
 
 #[test]
 fn known_reads_across_folders() {
-    let migration = selected(&["crates/hub-core/migrations/0002_agents.sql"]);
-    assert_eq!(
-        migration.rust,
-        crates(&[
-            "hub-agent",
-            "hub-cli",
-            "hub-core",
-            "hub-machines",
-            "hub-ssh",
-            "hub-transfers"
-        ]),
-        "not xtask, which depends on hub-agent"
-    );
-    let frame = selected(&["crates/hub-core/src/pictures/frame.js"]);
+    let frame = selected_in_parts(&["crates/hub-sessions/src/pictures/frame.js"]);
     assert_eq!(
         frame.rust,
-        crates(&[
-            "hub-cli",
-            "hub-core",
-            "hub-machines",
-            "hub-ssh",
-            "hub-transfers"
+        rust(&[
+            ("hub-core", only(&["basic", "events", "remote_notices"])),
+            ("hub-sessions", Pick::All),
         ])
     );
     assert_eq!(frame.vitest, files(&["tests/picture-frame.test.ts"]));
+    let elsewhere = selected_in_parts(&["crates/hub-sessions/src/pictures/api.rs"]);
+    assert_eq!(elsewhere.vitest, Vitest::None);
     assert_eq!(
         parts(selected(&["web/package.json"])),
         (crates(&["xtask"]), Vitest::All, true, false, false)
@@ -252,13 +180,7 @@ fn mixed_changes_take_the_union() {
     assert_eq!(
         parts(selected(&mixed)),
         (
-            crates(&[
-                "hub-cli",
-                "hub-core",
-                "hub-machines",
-                "hub-ssh",
-                "hub-transfers"
-            ]),
+            crates(&["hub-cli"]),
             files(&["src/api.ts"]),
             true,
             true,
@@ -273,13 +195,12 @@ fn reasons_lines() {
     for (changed, line) in [
         (
             &["crates/hub-platform/src/lib.rs"][..],
-            "changed: crates/hub-platform → testing hub-platform, hub-agent, hub-cli, hub-core, \
-             hub-machines, hub-ssh, hub-transfers, xtask (depend on it), e2e, real OS; skipping vitest",
+            "changed: crates/hub-platform → testing hub-platform, hub-agent, hub-ssh, xtask \
+             (depend on it), e2e, real OS; skipping vitest",
         ),
         (
             &["crates/hub-cli/src/main.rs"],
-            "changed: crates/hub-cli → testing hub-cli, hub-core, hub-machines, hub-ssh, \
-             hub-transfers (depend on it), e2e, real OS; skipping vitest",
+            "changed: crates/hub-cli → testing hub-cli, e2e, real OS; skipping vitest",
         ),
         (
             &["web/src/api.ts"],
@@ -306,7 +227,7 @@ fn reasons_lines() {
                 "crates/hub-cli/src/main.rs",
             ],
             "changed: crates/hub-cli, crates/hub-core, docs, web → testing hub-cli, hub-core, \
-             hub-machines, hub-ssh, hub-transfers (depend on it), vitest (1 files), e2e, real OS",
+             vitest (1 files), e2e, real OS",
         ),
         (
             &["Cargo.lock"],
@@ -365,7 +286,15 @@ const BASE_CRATES_METADATA: &str = r#"{
 #[test]
 fn base_crates_select_everything() {
     let workspace = Workspace::parse(BASE_CRATES_METADATA, "/repo").unwrap();
-    let selected = |path: &str| select(&[path.to_string()], &workspace, "HEAD^1", |_| true);
+    let selected = |path: &str| {
+        select(
+            &[path.to_string()],
+            &workspace,
+            &ChangedTags::new(),
+            "HEAD^1",
+            |_| true,
+        )
+    };
     for path in [
         "crates/hub-base/src/x.rs",
         "crates/hub-mask/src/lib.rs",
@@ -437,6 +366,284 @@ fn reads_the_workspace_with_the_parts() {
             .contains(&"basic".to_string())
     );
     assert!(workspace.has_feature("hub-core", "test-hooks"));
+}
+
+/// Tags of some of the tests in `PARTS_METADATA`; the real ones change with the tests.
+fn tags_in_parts(name: &str) -> Result<Tags, String> {
+    tags::parse(match name {
+        "hub-core" => {
+            r#"
+            auth.uses = ["hub-base"]
+            basic.uses = ["hub-files", "hub-plugins", "hub-sessions"]
+            events.uses = ["hub-machines", "hub-sessions"]
+            files_view.uses = ["hub-files", "hub-machines"]
+            plugins_cross.uses = ["hub-machines", "hub-plugins"]
+            [remote_notices]
+            uses = ["hub-machines", "hub-sessions"]
+            runs_the_executable = "in a container"
+            "#
+        }
+        "hub-cli" => {
+            r#"
+            manifest.uses = ["hub-cli"]
+            real_os.uses = ["hub-cli", "hub-client", "hub-core", "hub-platform"]
+            [serve]
+            uses = ["hub-cli", "hub-client", "hub-core", "hub-platform"]
+            runs_the_executable = "starts it"
+            "#
+        }
+        "hub-machines" => "machines.runs_the_executable = 'in a container'",
+        "hub-ssh" => {
+            "install_key.runs_the_executable = 'askpass'\nsshd.runs_the_executable = 'in a container'"
+        }
+        _ => "",
+    })
+}
+
+fn tagged_workspace() -> Workspace {
+    parts_workspace().with_tags(tags_in_parts).unwrap()
+}
+
+/// `rows`: the changed tags of hub-core.
+fn selected_with_rows(changed: &[&str], rows: &[&str]) -> Selection {
+    let changed: Vec<String> = changed.iter().map(|p| p.to_string()).collect();
+    let rows = rows.iter().map(|row| row.to_string()).collect();
+    select(
+        &changed,
+        &tagged_workspace(),
+        &ChangedTags::from([("hub-core".to_string(), rows)]),
+        "HEAD^1",
+        |_| true,
+    )
+}
+
+fn selected_in_parts(changed: &[&str]) -> Selection {
+    selected_with_rows(changed, &[])
+}
+
+fn only(tests: &[&str]) -> Pick {
+    Pick::Binaries(tests.iter().map(|test| test.to_string()).collect())
+}
+
+fn rust(picks: &[(&str, Pick)]) -> Rust {
+    Rust::Crates(
+        picks
+            .iter()
+            .map(|(name, pick)| (name.to_string(), pick.clone()))
+            .collect(),
+    )
+}
+
+/// The pick of `name` when `path` changed.
+fn pick_of(path: &str, name: &str) -> Option<Pick> {
+    match selected_in_parts(&[path]).rust {
+        Rust::Crates(mut crates) => crates.remove(name),
+        _ => None,
+    }
+}
+
+#[test]
+fn only_plugins_picks_its_assembly_tests() {
+    for path in [
+        "crates/hub-plugins/src/x.rs",
+        "crates/hub-plugins/migrations/0030_x.sql",
+    ] {
+        let selection = selected_in_parts(&[path]);
+        assert_eq!(
+            selection.reasons,
+            "changed: crates/hub-plugins → testing hub-plugins, hub-core (basic, plugins_cross) \
+             (depend on it), e2e; skipping vitest, real OS",
+            "{path}"
+        );
+        assert_eq!(
+            parts(selection),
+            (
+                rust(&[
+                    ("hub-core", only(&["basic", "plugins_cross"])),
+                    ("hub-plugins", Pick::All),
+                ]),
+                Vitest::None,
+                true,
+                false,
+                false
+            )
+        );
+    }
+}
+
+#[test]
+fn only_an_adapter_picks_its_users() {
+    assert_eq!(
+        selected_in_parts(&["crates/hub-agent-codex/src/x.rs"]).reasons,
+        "changed: crates/hub-agent-codex → testing hub-agent-codex, hub-agent, hub-agents, \
+         hub-core (basic, events, plugins_cross, remote_notices), hub-plugins, hub-sessions, \
+         xtask (depend on it), e2e; skipping vitest, real OS"
+    );
+}
+
+#[test]
+fn the_base_picks_everything() {
+    assert_eq!(
+        selected_in_parts(&["crates/hub-base/src/x.rs"]),
+        Selection::everything("changed crates/hub-base/src/x.rs (base crate)")
+    );
+}
+
+#[test]
+fn a_test_file_of_the_core_picks_only_itself() {
+    // `auth/x.rs`: a module of the test.
+    for path in [
+        "crates/hub-core/tests/auth.rs",
+        "crates/hub-core/tests/auth/x.rs",
+    ] {
+        let selection = selected_in_parts(&[path]);
+        assert_eq!(
+            selection.reasons,
+            "changed: crates/hub-core → testing hub-core (auth); skipping vitest, e2e, real OS"
+        );
+        assert_eq!(selection.rust, rust(&[("hub-core", only(&["auth"]))]));
+    }
+    assert_eq!(
+        selected_in_parts(&["crates/hub-cli/tests/manifest.rs"]).rust,
+        rust(&[("hub-cli", only(&["manifest"]))])
+    );
+    // With a crate that picks others.
+    assert_eq!(
+        selected_in_parts(&[
+            "crates/hub-core/tests/auth.rs",
+            "crates/hub-plugins/src/x.rs"
+        ])
+        .rust,
+        rust(&[
+            ("hub-core", only(&["auth", "basic", "plugins_cross"])),
+            ("hub-plugins", Pick::All),
+        ])
+    );
+}
+
+#[test]
+fn the_core_itself_picks_all_its_tests() {
+    for path in [
+        "crates/hub-core/src/server.rs",
+        "crates/hub-core/Cargo.toml",
+        "crates/hub-core/tests/common/mod.rs",
+        // Read by the unit tests.
+        "crates/hub-core/tests/fixtures/hub-0.18.0/hub.db",
+        // Not a test any more.
+        "crates/hub-core/tests/gone.rs",
+    ] {
+        assert_eq!(
+            selected_in_parts(&[path]).rust,
+            rust(&[
+                ("hub-cli", only(&["real_os", "serve"])),
+                ("hub-core", Pick::All),
+                ("hub-machines", only(&["machines"])),
+                ("hub-ssh", only(&["install_key", "sshd"])),
+            ]),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_changed_tag_picks_its_row() {
+    let tags = "crates/hub-core/tests/tags.toml";
+    // A row whose test is gone has nothing to run.
+    assert_eq!(
+        selected_with_rows(&[tags], &["events", "gone"]).rust,
+        rust(&[("hub-core", only(&["events"]))])
+    );
+    assert_eq!(
+        selected_with_rows(&[tags], &[]).reasons,
+        "changed: crates/hub-core → no tests"
+    );
+
+    let parse = |tags: &str| tags::parse(tags).unwrap();
+    let before = parse("a.uses = ['x']\nb.uses = ['x']\nc.uses = ['x']");
+    let now = parse("# moved\nb.uses = ['x', 'y']\na.uses = ['x']\nd.uses = ['x']");
+    assert_eq!(Vec::from_iter(changed_tags(&before, &now)), ["b", "c", "d"]);
+}
+
+#[test]
+fn basic_runs_for_every_product_change() {
+    for name in tagged_workspace().names() {
+        let path = format!("crates/{name}/src/x.rs");
+        let selection = selected_in_parts(&[&path]);
+        let basic = match &selection.rust {
+            Rust::All => true,
+            Rust::None => false,
+            Rust::Crates(crates) => match crates.get("hub-core") {
+                Some(Pick::All) => true,
+                Some(Pick::Binaries(tests)) => tests.contains(&"basic".to_string()),
+                None => false,
+            },
+        };
+        assert!(basic, "{path}: {}", selection.reasons);
+    }
+    assert_eq!(selected_in_parts(&["web/src/api.ts"]).rust, Rust::None);
+    assert_eq!(
+        selected_in_parts(&["web/package.json"]).rust,
+        crates(&["xtask"])
+    );
+}
+
+#[test]
+fn the_executable_tests_run_by_their_roll_call() {
+    let of_cli = |path| pick_of(path, "hub-cli");
+    let starts_it = Some(only(&["real_os", "serve"]));
+    assert_eq!(of_cli("crates/hub-client/src/x.rs"), starts_it);
+    assert_eq!(of_cli("crates/hub-platform/src/x.rs"), starts_it);
+    assert_eq!(of_cli("crates/hub-core/src/x.rs"), starts_it);
+    assert_eq!(of_cli("crates/hub-cli/src/x.rs"), Some(Pick::All));
+    assert_eq!(of_cli("crates/hub-machines/src/x.rs"), None);
+
+    for path in ["crates/hub-core/src/x.rs", "crates/hub-cli/src/x.rs"] {
+        assert_eq!(pick_of(path, "hub-machines"), Some(only(&["machines"])));
+        assert_eq!(
+            pick_of(path, "hub-ssh"),
+            Some(only(&["install_key", "sshd"]))
+        );
+    }
+    let ssh = "crates/hub-ssh/src/x.rs";
+    assert_eq!(pick_of(ssh, "hub-ssh"), Some(Pick::All));
+    assert_eq!(pick_of(ssh, "hub-machines"), Some(Pick::All));
+    assert_eq!(pick_of("crates/hub-files/src/x.rs", "hub-machines"), None);
+    // A single test of the CLI is not a change of the executable.
+    assert_eq!(
+        pick_of("crates/hub-cli/tests/serve.rs", "hub-machines"),
+        None
+    );
+
+    let notices = |path| match pick_of(path, "hub-core") {
+        Some(Pick::Binaries(tests)) => tests.contains(&"remote_notices".to_string()),
+        pick => panic!("{path}: {pick:?}"),
+    };
+    assert!(notices("crates/hub-sessions/src/x.rs"));
+    assert!(notices("crates/hub-machines/src/x.rs"));
+    assert!(!notices("crates/hub-plugins/src/x.rs"));
+}
+
+#[test]
+fn e2e_and_real_os_follow_the_crates() {
+    for (path, e2e, real_os) in [
+        ("crates/hub-cli/src/x.rs", true, true),
+        ("crates/hub-client/src/x.rs", true, true),
+        ("crates/hub-core/src/x.rs", true, true),
+        ("crates/hub-platform/src/x.rs", true, true),
+        ("crates/hub-files/src/x.rs", true, false),
+        ("crates/hub-http/src/x.rs", true, true),
+        ("crates/hub-ssh/src/x.rs", true, false),
+        ("crates/hub-core/tests/auth.rs", false, false),
+        ("docs/proxy.md", false, false),
+    ] {
+        let selection = selected_in_parts(&[path]);
+        assert_eq!(
+            (selection.e2e, selection.real_os),
+            (e2e, real_os),
+            "{path}: {}",
+            selection.reasons
+        );
+    }
 }
 
 #[test]

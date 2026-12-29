@@ -5,7 +5,7 @@
 //! does for the cache. For a selection they build only its crates; `crates/workspace-hack` keeps
 //! the features of the third-party crates the same, so those still come from that cache.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -150,9 +150,13 @@ fn built_tests(
         .collect();
     // Cargo builds a package's executable only for its integration tests, so hub-cli needs one,
     // also when none of its tests run.
-    let runs_the_executable =
-        |name: &String| name == "hub-cli" || changes::RUN_THE_EXECUTABLE.contains(&name.as_str());
-    if built.keys().any(runs_the_executable) {
+    let needs_the_executable = built.iter().any(|(name, tests)| {
+        name == "hub-cli"
+            || tests
+                .iter()
+                .any(|test| workspace.runs_the_executable(name, test))
+    });
+    if needs_the_executable {
         let of_cli = built.entry("hub-cli".to_string()).or_default();
         if of_cli.is_empty() {
             of_cli.push("cli".to_string());
@@ -362,6 +366,17 @@ impl RustTests {
         args
     }
 
+    /// Whether `part` is only test files whose tests are all `#[ignore]` (`ignored`), which the
+    /// real OS step runs and this one does not.
+    fn only_ignored(part: &Part, ignored: &BTreeSet<String>) -> bool {
+        part.run.iter().all(|(name, pick)| match pick {
+            Pick::All => false,
+            Pick::Binaries(tests) => tests
+                .iter()
+                .all(|test| ignored.contains(&format!("{name}::{test}"))),
+        })
+    }
+
     /// What to build and run of `selection`; `None` when the step builds all it has.
     fn part(&self, selection: &Selection) -> Option<Part> {
         let crates = match &selection.rust {
@@ -498,11 +513,16 @@ impl RustTests {
             && !self.real_os
         {
             let workspace = &selection.workspace;
-            empty_binaries::check(
+            let ignored = empty_binaries::check(
                 root,
                 &selected_args(&part.build, workspace),
                 &built_tests(&part.build, workspace),
             )?;
+            if RustTests::only_ignored(part, &ignored) {
+                println!("{}: only #[ignore] tests selected", self.name);
+                rust_report::not_run(self.name, &report_to.env, report_to.summary.as_deref());
+                return Ok(true);
+            }
         }
         // Every run with this profile writes the same file: a run that writes none must not
         // leave the numbers of the one before it.
