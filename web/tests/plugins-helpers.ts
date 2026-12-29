@@ -54,6 +54,7 @@ export const plugin = (name: string, over: Partial<Plugin> = {}): Plugin => ({
   update: null,
   updateError: null,
   autoUpdate: null,
+  autoError: null,
   agents: [{ id: 'A1', state: 'unknown', pending: null }],
   ...over,
 })
@@ -274,7 +275,7 @@ export const machine = (id: string, over: Partial<MachineView> = {}): MachineVie
   compatible: true,
   remoteVersion: '0.18.0',
   remoteApi: 1,
-  features: ['files', 'plugins', 'plugin-settings'],
+  features: ['files', 'plugins', 'plugin-settings', 'plugin-auto-update'],
   ...over,
 })
 export const remote = (id: string) => `/api/machines/${id}/api`

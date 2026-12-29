@@ -328,6 +328,10 @@ export function usePluginRequest(context: () => PluginsContext, plugin = () => '
   return { busy, refused, run }
 }
 
+/** Whether the Hub on machine `m` is too old to update plugins by itself. */
+export const isAutoUpdateOutdated = (m: MachineId) =>
+  pluginsSupport(m, 'plugin-auto-update') === 'outdated'
+
 /**
  * The switch that has a marketplace or a plugin update itself. `said`: what the list says; `send`
  * sets it.
@@ -342,7 +346,7 @@ export function useAutoUpdate(
   const pressed = ref<boolean | null>(null)
   /** `null`: there is no switch. */
   const on = computed(() => {
-    const now = said() ?? null
+    const now = isAutoUpdateOutdated(context().machine) ? null : (said() ?? null)
     return now === null ? null : (pressed.value ?? now)
   })
 

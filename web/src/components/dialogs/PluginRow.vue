@@ -241,6 +241,15 @@ const jobFailure = computed(() => {
   }
   return { ...said, retry: told.length > 0 ? turnOn : undefined }
 })
+/** Why it did not update itself, unless an update asked for or tried since says how that goes. */
+const autoFailure = computed(() => {
+  if (!plugin.autoError) return null
+  if (job.value?.kind === 'update' || doing.value?.kind === 'update') return null
+  return {
+    ...updateFailureText(plugin.autoError, context.machineName),
+    retry: canUpdate(plugin) ? update : undefined,
+  }
+})
 /** A refused request is later than the job that failed. */
 const failure = computed(() => {
   if (refused.value && isHalfRemoved.value) {
@@ -253,7 +262,7 @@ const failure = computed(() => {
   if (refused.value) {
     return { ...refused.value, retry: asked.value === 'install' ? install : remove }
   }
-  return jobFailure.value
+  return jobFailure.value ?? autoFailure.value
 })
 </script>
 

@@ -190,9 +190,11 @@ export const texts = {
   marketplacePlaceholder: 'owner/repo or Git address',
   pluginsTrust: 'Only install plugins you trust. They can run programs on this machine.',
   pluginsWhen:
-    'Changes apply to conversations you start or resume after this. Running ones may change or lose a plugin you update or turn off.',
+    'Changes apply to conversations you start or resume after this. Running ones may change or lose a plugin that is updated or turned off.',
   /** The switch of a marketplace or a plugin (PRD-67). */
   autoUpdate: 'Auto-update',
+  autoUpdateOutdated: (machine: string) =>
+    `Update the Hub on ${machine} in Machines to use auto-update.`,
   // Newer versions of the plugins, and the user's own copies (PRD-55).
   checkingForUpdates: 'Checking for updates…',
   /** `when`: how long ago. */

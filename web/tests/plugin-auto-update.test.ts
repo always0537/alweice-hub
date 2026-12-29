@@ -1,12 +1,15 @@
 // The plugins page (PRD-67): what updates itself, and turning that on and off.
 import { describe, expect, it } from 'vitest'
+import type { Plugin, PluginJob } from '../src/plugins'
 import { texts } from '../src/texts'
 import { answer, calls, error, later, openSection, settle } from './harness'
 import {
+  accepted,
   answerHub,
   change,
   changes,
   dialog,
+  failed,
   found,
   goTo,
   has,
@@ -16,6 +19,7 @@ import {
   inside,
   installed,
   isOff,
+  job,
   LIST,
   machine,
   market,
@@ -32,10 +36,13 @@ import {
   row,
   sent,
   start,
+  textOf,
   usePlugins,
 } from './plugins-helpers'
 
 usePlugins()
+
+const update = { version: '2.0.0', blocked: null, extras: [], addsMcpServers: 0 }
 
 /** The switches of one kind: whose, what a press asks for, and a hub that has it so. */
 const KINDS = [
@@ -192,7 +199,6 @@ describe('the auto-update switches', () => {
   })
 
   it('one does not turn the other off', async () => {
-    const update = { version: '2.0.0', blocked: null, extras: [], addsMcpServers: 0 }
     await openPlugins({
       ...MARKETPLACE.set(false),
       plugins: [installed('jira'), installed('docs', { autoUpdate: false, update })],
@@ -226,5 +232,88 @@ describe('the auto-update switches', () => {
     expect(failureIn(one)).toEqual([])
     await change(true, one.set(true))
     expect(isOn(one)).toBe(true)
+  })
+})
+
+describe('says why it was not updated', () => {
+  const UPDATE = 'POST /api/plugins/installed/jira/update'
+  const stuck = (code: string, over: Partial<Plugin> = {}) =>
+    installed('jira', { update, autoError: { code, message: 'fatal: no' }, ...over })
+  const updating = (over: Partial<PluginJob> = {}) =>
+    job({ kind: 'update', plugin: 'jira', marketplace: 'M1', step: 'updating', ...over })
+  const said = () => inRow('jira', 'plugin-failure')
+
+  it.each([
+    ['IN_USE', texts.pluginInUse],
+    ['INTERNAL', "Couldn't update it: fatal: no"],
+  ])('%s, and tries again as Update does', async (code, why) => {
+    await openPlugins({ plugins: [stuck(code)] })
+    expect(said()).toEqual([`${why}Try again`])
+    answer(UPDATE, accepted())
+    hub.jobs = [updating()]
+    answerHub()
+    await inside('jira', 'plugin-try-again')
+    expect(changes().map((c) => [`${c.method} ${c.path}`, c.body])).toEqual([[UPDATE, '{}']])
+    expect(said()).toEqual([])
+    expect(inRow('jira', 'plugin-update')).toEqual(['Updating…'])
+  })
+
+  it('with nothing to try again when there is no newer one any more', async () => {
+    await openPlugins({ plugins: [stuck('IN_USE', { update: null })] })
+    expect(said()).toEqual([texts.pluginInUse])
+  })
+
+  it('not while it is updated, and once when that failed', async () => {
+    await openPlugins({ plugins: [stuck('IN_USE')], jobs: [updating()] })
+    expect(said()).toEqual([])
+    const over = { kind: 'update', plugin: 'jira', marketplace: 'M1' } as const
+    await change(true, { jobs: [failed('INTERNAL', 'locked', over)] })
+    expect(said()).toEqual(["Couldn't update it: lockedTry again"])
+    await change(true, { jobs: [] })
+    expect(said()).toEqual([`${texts.pluginInUse}Try again`])
+  })
+
+  it('only why an update was refused after it', async () => {
+    await openPlugins({ plugins: [stuck('IN_USE')] })
+    answer(UPDATE, error(500, 'INTERNAL', 'the core said'))
+    await inside('jira', 'plugin-update')
+    expect(said()).toEqual(["Couldn't update it: the core saidTry again"])
+  })
+})
+
+describe('a Hub that is too old', () => {
+  const OUTDATED = 'Update the Hub on box-a in Machines to use auto-update.'
+  const openOn = async (features: string[]) => {
+    await openWith(machine('a', { features }))
+    expect(has('auto-update-outdated')).toBe(false)
+    hub.plugins = [installed('jira', { update }), plugin('new')]
+    answerHub('a')
+    await pick('box-a')
+  }
+
+  it('has no switch, and says so once', async () => {
+    await openOn(['plugins', 'plugin-settings'])
+    expect(dialog().findAll('[data-test=auto-update-outdated]').map((one) => one.text())).toEqual([
+      OUTDATED,
+    ])
+    // Not in the block that is folded.
+    expect(dialog().get('[data-test=marketplaces]').isVisible()).toBe(false)
+    expect(dialog().get('[data-test=auto-update-outdated]').isVisible()).toBe(true)
+    for (const { kind } of KINDS) expect(has(`${kind}-auto-update`)).toBe(false)
+    expect(inRow('jira', 'plugin-update')).toEqual(['Update'])
+    expect(inRow('jira', 'plugin-agent')).toEqual(['agent-A1'])
+    expect(textOf('plugins-tab-not-installed')).toBe('Not installed (1)')
+  })
+
+  it('is not one that knows it, whose switches ask that machine', async () => {
+    await openOn(['plugins', 'plugin-settings', 'plugin-auto-update'])
+    expect(has('auto-update-outdated')).toBe(false)
+    for (const one of KINDS) {
+      const key = `PUT ${remote('a')}${one.path}`
+      answer(key, { status: 204 })
+      await turn(one)
+      expect(sent(key).map((c) => c.body)).toEqual(['{"on":false}'])
+    }
+    expect(changes()).toEqual([])
   })
 })
