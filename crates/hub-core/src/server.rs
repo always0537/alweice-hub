@@ -547,7 +547,6 @@ pub async fn serve(
         .merge(agents.router)
         .merge(machines_part.router)
         .merge(sessions_part.router)
-        .merge(plugins.router)
         .merge(transfers_part.router);
     let app = router(state.clone(), parts);
     let (stop, stopped) = oneshot::channel::<()>();
