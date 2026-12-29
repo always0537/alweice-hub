@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use hub_agent_base::plugins::Marker;
 
 use super::agents::{Asked, ask_agents};
+use super::auto;
 use super::errors;
 use super::inspect::Found;
 use super::installed::{
@@ -416,6 +417,10 @@ fn replace(
     }
     *rest.lock().unwrap_or_else(|p| p.into_inner()) = left;
     changed.store(true, Ordering::SeqCst);
+    // It is updated all the same.
+    if let Err(e) = db.call_blocking(|c| auto::forget_error(c, plugin)) {
+        inner.internal(e);
+    }
     Ok(true)
 }
 

@@ -1021,6 +1021,8 @@ struct Turn {
     inner: Arc<Inner>,
     id: String,
     result: Result<(), Failure>,
+    /// [`Run::changed`].
+    changed: Arc<AtomicBool>,
 }
 
 impl Drop for Turn {
@@ -1035,7 +1037,9 @@ impl Drop for Turn {
                 return;
             };
             held.fill.job_ended();
-            auto::job_ended(&self.inner, &mut held, &self.id);
+            let (why, changed) = (self.result.as_ref().err(), &self.changed);
+            let changed = changed.load(Ordering::SeqCst);
+            auto::job_ended(&self.inner, &mut held, &self.id, why, changed);
             let log = &self.inner.settings.log;
             let what = format!("plugin job {} {}", self.id, held.jobs[at].task.kind());
             if matches!(held.jobs[at].task, Task::Fill(_))
@@ -1121,12 +1125,13 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
         inner: inner.clone(),
         id: id.clone(),
         result: Err(Failure::internal()),
+        changed: Arc::default(),
     };
     let run = Run {
         inner: inner.clone(),
         id,
         work: work.clone(),
-        changed: Arc::default(),
+        changed: turn.changed.clone(),
     };
     if task.is_auto() {
         match auto::is_wanted(&inner, &task).await {

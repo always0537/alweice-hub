@@ -498,3 +498,80 @@ fn tries_again_with_every_marketplace_off() {
     is_tried_in_an_hour(&mut hub, "install_copy");
     assert_eq!(hub.copy("codex", "jira"), Some((true, true)));
 }
+
+/// Only Windows keeps a folder with an open file in it from being moved.
+#[cfg(windows)]
+#[test]
+fn one_in_use_is_tried_again() {
+    let mut hub = Hub::looking();
+    let open = fs::File::open(store(&hub.c).join("plugins/jira/skills/a/SKILL.md")).unwrap();
+    hub.commit("2", &[]);
+    let before = KINDS.map(|kind| hub.copy(kind, "jira"));
+    hub.refresh();
+    hub.has("wiki", "2");
+    let error = json!({
+        "code": "IN_USE",
+        "message": "Some of its files are in use. End the conversations that use it, \
+                    then try again.",
+    });
+    wait_until("the reason", || hub.row("jira")["autoError"] == error);
+    assert_eq!(hub.row("wiki")["autoError"], Value::Null);
+    assert_eq!(hub.in_store("jira"), "1");
+    assert_eq!(KINDS.map(|kind| hub.copy(kind, "jira")), before);
+    assert_eq!(hub.left(), [""; 0]);
+
+    drop(open);
+    hub.later(HOUR);
+    hub.has("jira", "2");
+    assert_eq!(hub.row("jira")["autoError"], Value::Null);
+}
+
+#[test]
+fn says_why_it_was_not_replaced() {
+    let mut hub = Hub::new();
+    let skill = |version: &str| format!("{SKILL}{version}");
+    let far = Repo::new(&hub.c, "far", &[("skills/a/SKILL.md", &skill("1"))]);
+    let source = json!({ "source": "url", "url": far.url() });
+    let offered = json!({ "name": "more", "plugins": [{ "name": "far", "source": source }] });
+    let repo = Repo::market(&hub.c, "more", &offered, &[]);
+    hub.market = add(&hub.c, &hub.cookie, &repo.url());
+    let install = json!({ "marketplace": hub.market, "plugin": "far" });
+    assert_eq!(hub.run("POST", INSTALLED, Some(install)), None);
+    let away = far.dir.with_extension("away");
+    let error = |hub: &Hub| hub.row("far")["autoError"].clone();
+
+    // Turned on when a newer one is known and cannot be downloaded any more.
+    let fail = |hub: &Hub, version: &str| {
+        hub.set_plugin("far", false);
+        assert_eq!(error(hub), Value::Null);
+        far.commit(&[("skills/a/SKILL.md", &skill(version))]);
+        hub.refresh();
+        eventually(Duration::from_secs(30), "the check", || {
+            hub.is_quiet() && !hub.row("far")["update"].is_null()
+        });
+        fs::rename(&far.dir, &away).unwrap();
+        hub.set_plugin("far", true);
+        wait_until("the reason", || !error(hub).is_null());
+        assert_eq!(error(hub)["code"], "DOWNLOAD_FAILED");
+        assert!(error(hub)["message"].is_string());
+        fs::rename(&away, &far.dir).unwrap();
+    };
+    fail(&hub, "2");
+    hub.c.restart();
+    hub.cookie = sign_in(&hub.c);
+    assert_eq!(error(&hub)["code"], "DOWNLOAD_FAILED");
+    assert_eq!(hub.in_store("far"), "1");
+
+    assert_eq!(hub.update("far"), None);
+    assert_eq!(hub.in_store("far"), "2");
+    assert_eq!(error(&hub), Value::Null);
+
+    fail(&hub, "3");
+    hub.set_plugin("far", false);
+    assert_eq!(error(&hub), Value::Null);
+
+    fail(&hub, "4");
+    assert_eq!(hub.run("DELETE", &format!("{INSTALLED}/far"), None), None);
+    assert_eq!(hub.row("far")["installed"], false);
+    assert_eq!(error(&hub), Value::Null);
+}

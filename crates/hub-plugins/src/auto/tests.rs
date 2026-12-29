@@ -176,3 +176,68 @@ async fn does_not_finish_a_move_that_began_meanwhile() {
     assert!(db.call(|c| pending::all(c)).await.unwrap().is_empty());
     alone.plugins.shutdown().await;
 }
+
+/// What was found in a plugin kept elsewhere, whose content has the id `content`.
+fn checked(content: &str) -> Value {
+    json!({
+        "extras": [], "version": null, "skills": 1, "mcp": {}, "claudeOnlyText": false,
+        "content": content, "commit": "f", "entry": "x",
+    })
+}
+
+/// Looks, and waits until everything that comes of it is over; how many events said that something
+/// is done.
+async fn look_and_wait(alone: &Alone) -> usize {
+    let done = || {
+        let events = alone.events.lock().unwrap();
+        let is_done = |event: &&Value| **event == json!({ "done": true });
+        events.iter().filter(is_done).count()
+    };
+    let before = done();
+    look(alone.inner(), &mut alone.inner().lock(), Found::default());
+    let is_idle = || alone.inner().lock().auto.is_idle();
+    alone.until("the end of the look", is_idle).await;
+    done() - before
+}
+
+async fn why_not(alone: &Alone) -> Option<Value> {
+    let db = &alone.inner().settings.db;
+    let mut errors = db.call(|c| errors(c)).await.unwrap();
+    errors.pop().map(|(_, error)| error["code"].clone())
+}
+
+#[tokio::test]
+async fn the_pages_are_told_when_it_is_written() {
+    let alone = Alone::start(&["claude"]).await;
+    alone.offer("c1", &[("jira", "1")]).await;
+    alone.install("jira").await;
+    alone.offer_far("c2", "jira", Some(checked("other"))).await;
+    // The job, and what was written after it.
+    assert_eq!(look_and_wait(&alone).await, 2);
+    assert_eq!(why_not(&alone).await, Some(json!("DOWNLOAD_FAILED")));
+    // The same again.
+    assert_eq!(look_and_wait(&alone).await, 1);
+    // Nobody knows more of it.
+    alone.offer_far("c3", "jira", None).await;
+    assert_eq!(look_and_wait(&alone).await, 0);
+    assert_eq!(why_not(&alone).await, Some(json!("DOWNLOAD_FAILED")));
+    // There is no newer one any more.
+    alone.offer("c4", &[("jira", "1")]).await;
+    assert_eq!(look_and_wait(&alone).await, 1);
+    assert_eq!(why_not(&alone).await, None);
+
+    // Turned off while its update goes on: nothing is kept.
+    alone.offer_far("c5", "jira", Some(checked("other"))).await;
+    let off = "INSERT OR REPLACE INTO plugin_auto (plugin, is_on) VALUES ('jira', 0)";
+    let not = Store::NotReplaced {
+        why: Failure::new("IN_USE", "x"),
+    };
+    let db = &alone.inner().settings.db;
+    let kept = db.call(move |c| {
+        c.execute(off, [])?;
+        keep_error(c, "jira", &not)
+    });
+    assert!(!kept.await.unwrap());
+    assert_eq!(why_not(&alone).await, None);
+    alone.plugins.shutdown().await;
+}

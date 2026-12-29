@@ -2,7 +2,7 @@
 //! marketplace that is only a folder and a row.
 
 use std::fs;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hub_agent::adapters;
@@ -16,15 +16,17 @@ use serde_json::{Value, json};
 use crate::Hooks;
 use crate::service::{Inner, KEEP, LIMIT, Plugins, SETTLE_LIMIT, SYNC, Settings, Task};
 use crate::store;
-use crate::testing::{FakePlugins, SKILL, write};
+use crate::testing::{FakePlugins, SKILL, file_url, write};
 
 /// The id of the marketplace.
 pub const MARKET: &str = "01M";
 
 pub struct Alone {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     pub plugins: Plugins,
     pub fake: FakePlugins,
+    /// The data of every event so far.
+    pub events: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Alone {
@@ -35,6 +37,8 @@ impl Alone {
         for folder in [&data, &home, &bin] {
             fs::create_dir(folder).unwrap();
         }
+        let events: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let sent = events.clone();
         let fake = FakePlugins::default();
         fake.turn_on_copies("codex");
         let db = Db::new(store::open(&data).unwrap());
@@ -67,12 +71,13 @@ impl Alone {
             sync: SYNC,
             keep: KEEP,
             auto: true,
-            publish: Arc::new(|_, _| {}),
+            publish: Arc::new(move |_, data| sent.lock().unwrap().push(data)),
         });
         Alone {
             plugins: plugins.await.unwrap(),
-            _dir: dir,
+            dir,
             fake,
+            events,
         }
     }
 
@@ -83,14 +88,44 @@ impl Alone {
     /// The marketplace is at the commit `commit` now and has these plugins, each with this text
     /// at the end of its skill. Files that were there stay.
     pub async fn offer(&self, commit: &str, plugins: &[(&str, &str)]) {
-        let root = self.inner().marketplaces().join(MARKET);
         for (name, text) in plugins {
-            let skill = format!("{SKILL}{text}");
-            write(&root, &format!("{name}/skills/a/SKILL.md"), &skill);
+            self.write(
+                &format!("{name}/skills/a/SKILL.md"),
+                &format!("{SKILL}{text}"),
+            );
         }
         let entry =
             |(name, _): &(&str, &str)| json!({ "name": name, "source": format!("./{name}") });
-        let entries: Vec<Value> = plugins.iter().map(entry).collect();
+        self.offer_entries(commit, plugins.iter().map(entry).collect())
+            .await;
+    }
+
+    /// Writes a file of the marketplace.
+    pub fn write(&self, rel: &str, text: &str) {
+        write(&self.inner().marketplaces().join(MARKET), rel, text);
+    }
+
+    /// The marketplace is at the commit `commit` now and has only `plugin`, in a repository that
+    /// is not there. `found` is what was found in it, `None` when nobody has looked yet.
+    pub async fn offer_far(&self, commit: &str, plugin: &str, found: Option<Value>) {
+        let url = file_url(&self.dir.path().join("gone"));
+        let source = json!({ "source": "url", "url": url });
+        let entry = json!({ "name": plugin, "source": source });
+        self.offer_entries(commit, vec![entry]).await;
+        let Some(found) = found else {
+            return;
+        };
+        let (plugin, commit) = (plugin.to_string(), commit.to_string());
+        let kept = self.inner().settings.db.call(move |c| {
+            let sql = "INSERT OR REPLACE INTO plugin_checks
+                           (marketplace_id, plugin, commit_id, result) VALUES (?1, ?2, ?3, ?4)";
+            c.execute(sql, [MARKET, &plugin, &commit, &found.to_string()])
+        });
+        kept.await.unwrap();
+    }
+
+    async fn offer_entries(&self, commit: &str, entries: Vec<Value>) {
+        let root = self.inner().marketplaces().join(MARKET);
         let offered = json!({ "name": "qa", "plugins": entries }).to_string();
         write(&root, ".claude-plugin/marketplace.json", &offered);
         let commit = commit.to_string();
