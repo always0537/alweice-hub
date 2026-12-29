@@ -1228,6 +1228,26 @@ export const texts = {
   promptChangedOutside: 'This file was changed somewhere else while you were editing.',
 
   // Variables of Settings (PRD-68).
+  variables: 'Variables',
+  aboutVariables:
+    'Agents use the shared value, unless you give one its own. New and resumed conversations use what you change here; one that is already open may not.',
+  variablesOnlyInHub: (agent: string) =>
+    `${agent} gets these only in conversations opened from the Hub, not in a terminal.`,
+  variablesNotUpdated: (agent: string, why: string) => `Couldn't update ${agent}: ${why}`,
+  noVariables: 'No variables yet.',
+  variablesUnreadable: (why: string) => `Couldn't read the variables: ${why}`,
+  sharedVariable: 'Shared',
+  ownVariable: 'Own',
+  hiddenVariable: '••••••',
+  noSharedVariable: 'No shared value',
+  variableOwnedBy: (agents: string[]) => `Own: ${agents.join(', ')}`,
+  variableNotSet: 'Not set',
+  showVariable: 'Show',
+  hideVariable: 'Hide',
+  variableNotShown: (why: string) => `Couldn't show it: ${why}`,
+  /** What a button is called to a screen reader: `Show TOKEN for codex`. */
+  variableAction: (action: string, name: string, agent?: string) =>
+    `${action} ${name}${agent === undefined ? '' : ` for ${agent}`}`,
   noEqualsSign: 'there is no "="',
   noVariableName: 'there is no name',
   badVariableCharacter: "it has a character that can't be used",

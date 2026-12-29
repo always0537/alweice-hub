@@ -130,7 +130,8 @@ const sent = (method: string, path: string) =>
   calls.filter((c) => c.method === method && c.path === path)
 /** What Agents asks for as it is shown. */
 const scans = () => calls.map((c) => c.path).filter((p) => p.endsWith('/agents/scan'))
-const PICKER = '#agents-machine, #system-prompt-machine, #plugins-machine'
+const PICKER = 
+  '#agents-machine, #system-prompt-machine, #plugins-machine, #variables-machine'
 async function pick(name: string) {
   const picker = wrapper.get(PICKER)
   await picker.trigger('click')
@@ -162,6 +163,7 @@ describe('the parts', () => {
       'Agents',
       'System prompt',
       'Plugins',
+      'Variables',
       'Machines',
       'Devices',
     ])
@@ -171,6 +173,7 @@ describe('the parts', () => {
       agents: ['Agents', 'add-form'],
       systemPrompt: ['System prompt', 'system-prompt'],
       plugins: ['Plugins', 'plugin-manager'],
+      variables: ['Variables', 'variable-manager'],
       machines: ['Machines', 'machine-local-row'],
       devices: ['Devices', 'device'],
     } as const
@@ -424,7 +427,7 @@ describe('machines', () => {
   })
 })
 
-describe('the machine of Agents, System prompt and Plugins', () => {
+describe('the machine of Agents, System prompt, Plugins and Variables', () => {
   it('is the same one in all', async () => {
     await start(machine('a'))
     await openAt(() => openAgentSettings())
@@ -438,10 +441,13 @@ describe('the machine of Agents, System prompt and Plugins', () => {
     await go('plugins')
     expect(picked()).toBe('box-a')
     expect(sent('GET', '/api/machines/a/api/plugins/hub')).toHaveLength(1)
+    await go('variables')
+    expect(picked()).toBe('box-a')
+    expect(sent('GET', '/api/machines/a/api/variables')).toHaveLength(1)
     await go('agents')
     expect(picked()).toBe('box-a')
     expect(agentNames()).toEqual(['on a'])
-    const paths = calls.map((c) => c.path).filter((p) => /\/api\/(agent|plugins)/.test(p))
+    const paths = calls.map((c) => c.path).filter((p) => /\/api\/(agent|plugins|variables)/.test(p))
     expect(paths.filter((p) => !p.startsWith('/api/machines/a/api/'))).toEqual([])
   })
 

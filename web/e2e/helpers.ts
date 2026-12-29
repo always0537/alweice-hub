@@ -130,7 +130,7 @@ export async function endShown(page: Page) {
 
 export async function openSettings(
   page: Page,
-  section: 'thisDevice' | 'agents' | 'systemPrompt' | 'plugins' | 'machines' | 'devices',
+  section: 'thisDevice' | 'agents' | 'systemPrompt' | 'plugins' | 'variables' | 'machines' | 'devices',
 ) {
   await sidebarOf(page).getByTestId('settings').click()
   const dialog = page.getByRole('dialog', { name: 'Settings', exact: true })

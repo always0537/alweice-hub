@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// Which machine Agents, System prompt or Plugins of Settings is about: `ui.machine`, picked here once
-// there is another machine.
+// Which machine Agents, System prompt, Plugins or Variables of Settings is about: `ui.machine`, picked
+// here once there is another machine.
 import { computed } from 'vue'
 import { machinesState } from '../../machines'
 import { texts } from '../../texts'

@@ -18,6 +18,7 @@ import Machines from './Machines.vue'
 import Plugins from './Plugins.vue'
 import SystemPrompt from './SystemPrompt.vue'
 import ThisDevice from './ThisDevice.vue'
+import Variables from './Variables.vue'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -26,6 +27,7 @@ const SECTIONS: { id: SettingsSection; label: string; icon: IconName }[] = [
   { id: 'agents', label: texts.agents, icon: 'terminal' },
   { id: 'systemPrompt', label: texts.systemPrompt, icon: 'file' },
   { id: 'plugins', label: texts.plugins, icon: 'plug' },
+  { id: 'variables', label: texts.variables, icon: 'list' },
   { id: 'machines', label: texts.machines, icon: 'server' },
   { id: 'devices', label: texts.devices, icon: 'devices' },
 ]
@@ -61,7 +63,8 @@ watch(
   { flush: 'post' },
 )
 
-// The machine picked in Agents, System prompt or Plugins was removed. Here, as it can be while Machines is shown.
+// The machine picked in Agents, System prompt, Plugins or Variables was removed. Here, as it can be
+// while Machines is shown.
 watch(
   () => machinesState.loaded && ui.machine !== 'local' && machineOf(ui.machine) === null,
   (isGone) => {
@@ -123,6 +126,7 @@ watch(
       <ThisDevice v-if="ui.section === 'thisDevice'" />
       <Agents v-else-if="ui.section === 'agents'" />
       <Plugins v-else-if="ui.section === 'plugins'" />
+      <Variables v-else-if="ui.section === 'variables'" />
       <Devices v-else-if="ui.section === 'devices'" @close="emit('close')" />
       <Machines v-if="machinesShown" v-show="ui.section === 'machines'" />
     </div>
