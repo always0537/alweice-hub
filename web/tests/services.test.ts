@@ -1,8 +1,10 @@
 // Services of Settings (PRD-72): the services and their tools, what the agents may do with each, and
 // signing in and out.
-import { describe, expect, it, vi } from 'vitest'
-import type { Service, ServiceTool } from '../src/services'
-import { closeDialog, openSettings } from '../src/ui'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { lockNow, markUnlocked, resetLock } from '../src/lock'
+import { browser, resetServices, type Service, type ServiceTool } from '../src/services'
+import { resetSession, session } from '../src/session'
+import { closeDialog, openSettings, ui } from '../src/ui'
 import {
   answer,
   calls,
@@ -10,6 +12,7 @@ import {
   later,
   lastSocket,
   open,
+  router,
   settle,
   state,
   useFakeCore,
@@ -17,6 +20,7 @@ import {
 } from './harness'
 
 useFakeCore()
+afterEach(() => vi.restoreAllMocks())
 
 const ok = (body: unknown) => ({ status: 200, body })
 const CANT_REACH = "Can't reach the Hub. Check that it is running, then try again."
@@ -393,6 +397,18 @@ describe('what agents may do with a tool', () => {
     expect(pressed('search')).toEqual(['Ask first'])
   })
 
+  it('a failure of a choice made again since is not told', async () => {
+    await show(list(connected()))
+    const first = later()
+    answer(PUT, first.reply, ok(withSettings({ search: 'ask' })))
+    await choose('search', 'Off')
+    await choose('search', 'Ask first')
+    first.give(error(500, 'INTERNAL', 'The Hub could not save it.'))
+    await settle()
+    expect(pressed('search')).toEqual(['Ask first'])
+    expect(has('service-error')).toBe(false)
+  })
+
   it('an old reading does not undo a change, nor its answer a newer reading', async () => {
     await show(list(connected()))
     const [reading, saving] = [later(), later()]
@@ -433,5 +449,280 @@ describe('what agents may do with a tool', () => {
     expect(rows().filter((r) => !before.includes(r))).toHaveLength(1)
     expect(rows()).toEqual(expect.arrayContaining(before))
     expect(document.activeElement).toBe(button)
+  })
+})
+
+const PAGE = 'https://auth.example.com/authorize?state=S'
+const ADDRESS = '/services/callback?state=S&code=C'
+const CONNECT = '/api/services/jira/connect'
+const CALLBACK = '/api/services/callback'
+const isDisabled = () => cardButton().attributes('disabled') !== undefined
+/** Runs `what` and then `ms` of a faked clock. */
+async function after(ms: number, what: () => Promise<unknown>) {
+  vi.useFakeTimers()
+  try {
+    await what()
+    await vi.advanceTimersByTimeAsync(ms)
+  } finally {
+    vi.useRealTimers()
+  }
+  await settle()
+}
+
+/** Leaves the page: the next one in this tab has only what the browser keeps. */
+function leave() {
+  wrapper.unmount()
+  closeDialog()
+  resetSession()
+  resetLock()
+  resetServices()
+  calls.length = 0
+}
+
+describe('signing in', () => {
+  it('connecting', async () => {
+    const opened = vi.spyOn(browser, 'open').mockImplementation(() => {})
+    await show(list(OFF))
+    answer(`POST ${CONNECT}`, error(424, 'SERVICE_FAILED', 'Jira did not answer.'))
+    await press('service-button')
+    expect(byTest('service-error').text()).toBe('Jira did not answer.')
+    expect(isDisabled()).toBe(false)
+
+    answer(`POST ${CONNECT}`, 'pending')
+    await after(40_000, async () => {
+      await cardButton().trigger('click')
+      expect(has('service-error')).toBe(false)
+      await vi.advanceTimersByTimeAsync(39_000)
+      expect(isDisabled()).toBe(true)
+    })
+    expect(byTest('service-error').text()).toBe(CANT_REACH)
+    expect(has('unreachable')).toBe(false)
+    expect(isDisabled()).toBe(false)
+    expect(opened).not.toHaveBeenCalled()
+
+    const connecting = later()
+    answer(`POST ${CONNECT}`, connecting.reply)
+    await press('service-button')
+    expect(isDisabled()).toBe(true)
+    connecting.give(ok({ url: PAGE }))
+    await settle()
+    expect(sent('POST', CONNECT).at(-1)!.body).toBe('{}')
+    expect(opened.mock.calls).toEqual([[PAGE]])
+    expect(isDisabled()).toBe(true)
+  })
+
+  it('can be started again when the page was not left, or is shown again', async () => {
+    vi.spyOn(browser, 'open').mockImplementation(() => {})
+    await show(list(OFF))
+    answer(`POST ${CONNECT}`, ok({ url: PAGE }))
+    await press('service-button')
+    window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    await vi.waitFor(() => expect(sent('POST', CONNECT)).toHaveLength(1))
+    expect(isDisabled()).toBe(true)
+
+    const asked = new Event('beforeunload', { cancelable: true })
+    asked.preventDefault()
+    window.dispatchEvent(asked)
+    await vi.waitFor(() => expect(isDisabled()).toBe(false))
+
+    await press('service-button')
+    expect(isDisabled()).toBe(true)
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+    await settle()
+    expect(isDisabled()).toBe(false)
+  })
+
+  it('can be started again when the sign-in page did not come', async () => {
+    const navigation = new EventTarget()
+    vi.stubGlobal('navigation', navigation)
+    vi.spyOn(browser, 'open').mockImplementation(() => {})
+    await show(list(OFF))
+    answer(`POST ${CONNECT}`, ok({ url: PAGE }))
+    await press('service-button')
+    expect(isDisabled()).toBe(true)
+    navigation.dispatchEvent(new Event('navigateerror'))
+    await settle()
+    expect(isDisabled()).toBe(false)
+
+    await after(40_000, async () => {
+      await cardButton().trigger('click')
+      await vi.advanceTimersByTimeAsync(39_000)
+      expect(isDisabled()).toBe(true)
+    })
+    expect(isDisabled()).toBe(false)
+  })
+
+  it('says what to do when the address is not allowed', async () => {
+    const origin = vi.spyOn(browser, 'origin')
+    for (const here of ['http://localhost:7801', 'http://127.0.0.1:7801']) {
+      origin.mockReturnValue(here)
+      await show(list(OFF))
+      expect(has('service-address')).toBe(false)
+      leave()
+    }
+    origin.mockReturnValue('https://hub.example.com')
+    await show(list(OFF))
+    expect(byTest('service-address').text()).toBe(
+      'If Jira says this address is not allowed, open the Hub with localhost on the computer it runs on and connect there. Or ask your Jira admin to allow https://hub.example.com.',
+    )
+    answer('GET /api/services', list(connected()))
+    await send('services.changed')
+    expect(has('service-address')).toBe(false)
+  })
+
+  /** The page the service sends the browser back to, in the tab Connect was pressed in. */
+  async function comeBack(address = ADDRESS, services = OFF) {
+    vi.spyOn(browser, 'open').mockImplementation(() => {})
+    await show(list(services))
+    answer(`POST ${CONNECT}`, ok({ url: PAGE }))
+    await press('service-button')
+    leave()
+    await open(address)
+    await hello()
+  }
+  const callbacks = () => sent('POST', CALLBACK).map((c) => JSON.parse(c.body!))
+  const isAtServices = () => [router.currentRoute.value.fullPath, ui.dialog, ui.section]
+
+  it('coming back from the service', async () => {
+    const finishing = later()
+    answer(`POST ${CALLBACK}`, finishing.reply)
+    await comeBack()
+    expect(isAtServices()).toEqual(['/', 'settings', 'services'])
+    expect(byTest('service-signing-in').text()).toBe('Signing in…')
+    expect(isDisabled()).toBe(true)
+    expect(callbacks()).toEqual([{ state: 'S', code: 'C' }])
+    expect(reads()).toBe(1)
+
+    answer('GET /api/services', list(connected()))
+    finishing.give(ok({ service: 'jira' }))
+    await settle()
+    expect(reads()).toBe(2)
+    expect(has('service-signing-in')).toBe(false)
+    expect(cardButton().text()).toBe('Disconnect')
+    expect(callbacks()).toHaveLength(1)
+  })
+
+  it('coming back from the service: 30 seconds are not too long', async () => {
+    answer(`POST ${CALLBACK}`, 'pending')
+    await after(30_000, () => comeBack())
+    expect(has('service-signing-in')).toBe(true)
+    expect(has('service-error')).toBe(false)
+  })
+
+  it('coming back from the service with an error', async () => {
+    answer(`POST ${CALLBACK}`, error(424, 'SERVICE_FAILED', 'Jira said: No.'))
+    await comeBack('/services/callback?state=S&error=server_error&error_description=No.')
+    expect(callbacks()).toEqual([{ state: 'S', error: 'server_error', errorDescription: 'No.' }])
+  })
+
+  it('coming back while locked', async () => {
+    answer(`POST ${CALLBACK}`, ok({ service: 'jira' }))
+    await show(list(OFF))
+    leave()
+    answer('GET /api/auth/state', state(true, true, undefined, { locked: true }))
+    await open(ADDRESS)
+    expect(has('lock-screen')).toBe(true)
+    expect(router.currentRoute.value.fullPath).toBe('/')
+    expect(callbacks()).toEqual([])
+
+    markUnlocked()
+    await settle()
+    expect(isAtServices()).toEqual(['/', 'settings', 'services'])
+    expect(callbacks()).toEqual([{ state: 'S', code: 'C' }])
+    lockNow()
+    await settle()
+    markUnlocked()
+    await settle()
+    expect(callbacks()).toHaveLength(1)
+  })
+
+  it('a sign-in that did not work', async () => {
+    const over = 'This sign-in is over. Start it again.'
+    for (const [reply, reason] of [
+      [error(409, 'SIGN_IN_OVER', over), over],
+      [error(424, 'SERVICE_FAILED', 'Jira said: No.'), 'Jira said: No.'],
+      [error(409, 'SIGN_IN_CANCELLED', 'The sign-in was cancelled.'), null],
+    ] as const) {
+      answer(`POST ${CALLBACK}`, reply)
+      await comeBack()
+      expect(has('service-error') ? byTest('service-error').text() : null).toBe(reason)
+      expect(has('service-signing-in')).toBe(false)
+      expect(isDisabled()).toBe(false)
+      leave()
+    }
+
+    answer(`POST ${CALLBACK}`, 'pending')
+    await after(40_000, () => comeBack())
+    expect(byTest('service-error').text()).toBe(CANT_REACH)
+    expect(isDisabled()).toBe(false)
+    expect(has('unreachable')).toBe(false)
+    await send('services.changed')
+    expect(byTest('service-error').text()).toBe(CANT_REACH)
+    answer('GET /api/services', list(connected()))
+    await send('services.changed')
+    expect(has('service-error')).toBe(false)
+  })
+
+  it('without knowing which service it was, it is said above them', async () => {
+    const finishing = later()
+    answer(`POST ${CALLBACK}`, finishing.reply)
+    await start(list(OFF))
+    leave()
+    await open(ADDRESS)
+    expect(byTest('services-signing-in').text()).toBe('Signing in…')
+    expect(has('service-signing-in')).toBe(false)
+    finishing.give(error(424, 'SERVICE_FAILED', 'Jira said: No.'))
+    await settle()
+    expect(has('services-signing-in')).toBe(false)
+    expect(byTest('services-error').text()).toBe('Jira said: No.')
+  })
+
+  it('reloading sends nothing again', async () => {
+    await start(list(OFF))
+    leave()
+    await open('/services/callback')
+    expect(isAtServices()).toEqual(['/', 'settings', 'services'])
+    expect(callbacks()).toEqual([])
+    expect(has('service-signing-in')).toBe(false)
+  })
+
+  it('disconnecting', async () => {
+    const SIGN_IN = '/api/services/jira/sign-in'
+    await show(list(connected()))
+    answer(`DELETE ${SIGN_IN}`, error(500, 'INTERNAL', 'The Hub could not save it.'))
+    await press('service-button')
+    expect(byTest('service-error').text()).toBe('The Hub could not save it.')
+    expect(cardButton().text()).toBe('Disconnect')
+
+    answer(`DELETE ${SIGN_IN}`, 'pending')
+    await after(40_000, async () => {
+      await cardButton().trigger('click')
+      await vi.advanceTimersByTimeAsync(39_000)
+      expect(isDisabled()).toBe(true)
+    })
+    expect(byTest('service-error').text()).toBe(CANT_REACH)
+    expect(cardButton().text()).toBe('Disconnect')
+    expect(isDisabled()).toBe(false)
+    expect(has('unreachable')).toBe(false)
+
+    answer(`DELETE ${SIGN_IN}`, { status: 204 })
+    await press('service-button')
+    expect(reads()).toBe(1)
+    answer('GET /api/services', list(OFF))
+    await send('services.changed')
+    expect(card().text()).toBe('JiraRead and change Jira issuesConnect')
+  })
+
+  it('signing out forgets what was under way', async () => {
+    const opened = vi.spyOn(browser, 'open').mockImplementation(() => {})
+    const connecting = later()
+    await show(list(OFF))
+    answer(`POST ${CONNECT}`, connecting.reply)
+    await press('service-button')
+    session.signedIn = false
+    await settle()
+    connecting.give(ok({ url: PAGE }))
+    await settle()
+    expect(opened).not.toHaveBeenCalled()
   })
 })

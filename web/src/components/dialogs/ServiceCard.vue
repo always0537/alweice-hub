@@ -1,9 +1,15 @@
 <script setup lang="ts">
-// One service of Services (PRD-72): whether it is connected and as whom, and its tools. What the
-// service wrote is shown as text only.
+// One service of Services (PRD-72): whether it is connected and as whom, signing in and out, and its
+// tools. What the service wrote is shown as text only.
 import { computed } from 'vue'
 import { useNow } from '../../now'
-import { type Service, servicesState } from '../../services'
+import {
+  browser,
+  connectService,
+  disconnectService,
+  type Service,
+  servicesState,
+} from '../../services'
 import { texts } from '../../texts'
 import { ago } from '../../time'
 import Btn from '../ui/Btn.vue'
@@ -17,7 +23,17 @@ const button = computed(() => {
   if (isConnected.value) return texts.disconnectService
   return service.state === 'off' ? texts.connectService : texts.signInAgain
 })
-const error = computed(() => servicesState.problems.get(service.id) ?? null)
+const isSigningIn = computed(() => servicesState.signingIn?.service === service.id)
+const error = computed(() => servicesState.problems.get(service.id)?.text ?? null)
+// Said before Connect is pressed: a service that refuses the address does not send the browser back.
+const origin = browser.origin()
+const isLocal = ['localhost', '127.0.0.1'].includes(new URL(origin).hostname)
+
+function press() {
+  if (isConnected.value) void disconnectService(service.id)
+  else void connectService(service.id)
+}
+
 const listProblem = computed(() => {
   const { listProblem: why, listedAt } = service
   if (why === null) return null
@@ -40,10 +56,27 @@ const groups = computed(() => [
         <h4 class="text-[14px] font-medium wrap-anywhere">{{ service.name }}</h4>
         <p class="text-xs wrap-anywhere text-muted">{{ service.about }}</p>
       </div>
-      <Btn size="sm" data-test="service-button">{{ button }}</Btn>
+      <Btn
+        size="sm"
+        :disabled="isSigningIn || servicesState.busy.has(service.id)"
+        data-test="service-button"
+        @click="press"
+      >
+        {{ button }}
+      </Btn>
     </div>
+    <p
+      v-if="!isConnected && !isLocal"
+      class="text-xs wrap-anywhere text-muted"
+      data-test="service-address"
+    >
+      {{ texts.serviceAddressRefused(service.name, origin) }}
+    </p>
+    <p v-if="isSigningIn" class="text-[13px]" role="status" data-test="service-signing-in">
+      {{ texts.signingInToService }}
+    </p>
     <div v-if="service.state !== 'off'" class="flex flex-col gap-0.5 text-[13px] wrap-anywhere">
-      <p v-if="isConnected" data-test="service-state">{{ texts.serviceConnected }}</p>
+      <p v-if="isConnected && !isSigningIn" data-test="service-state">{{ texts.serviceConnected }}</p>
       <p v-if="service.account !== null" class="text-muted" data-test="service-account">
         {{ texts.signedInAs(service.account) }}
       </p>

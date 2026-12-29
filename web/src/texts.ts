@@ -89,6 +89,9 @@ export const texts = {
   connectService: 'Connect',
   disconnectService: 'Disconnect',
   signInAgain: 'Sign in again',
+  signingInToService: 'Signing in…',
+  serviceAddressRefused: (service: string, origin: string) =>
+    `If ${service} says this address is not allowed, open the Hub with localhost on the computer it runs on and connect there. Or ask your ${service} admin to allow ${origin}.`,
   toolGroup: { read: 'Read', write: 'Write' },
   allTools: { read: 'All read tools', write: 'All write tools' },
   toolSetting: { off: 'Off', ask: 'Ask first', allow: 'Allow' },

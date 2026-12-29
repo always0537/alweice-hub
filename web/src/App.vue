@@ -43,13 +43,13 @@ import { localUpdateState } from './localUpdate'
 import { lockState } from './lock'
 import { connectAgain, resetNotifications } from './notifications'
 import { resetRestarts } from './restart'
-import { resetServices } from './services'
+import { finishSignIn, resetServices } from './services'
 import { session } from './session'
 import { watchSignIn } from './sessions'
 import { resetSignIns } from './signIns'
 import { loadState } from './state'
 import { texts } from './texts'
-import { closeDialog, setDrawer, setRightDrawer, ui } from './ui'
+import { closeDialog, openSettings, setDrawer, setRightDrawer, ui } from './ui'
 import { detached } from './windows/me'
 import { reopenWindows } from './windows/restore'
 import { focusContent } from './workspace/layout'
@@ -141,7 +141,8 @@ watchSignIn()
 // unlocking (PRD-14, PRD-27). The Hub's command list is read then too (only once signed in: a 401
 // would sign out), quietly: a read that failed is tried again when a command is typed (PRD-21).
 // And this browser's push subscription goes to the sign-in, when it turned notifications on
-// (PRD-25 decision 15). What this window kept of files being edited is there again (PRD-40).
+// (PRD-25 decision 15). What this window kept of files being edited is there again (PRD-40). Back from
+// a service's sign-in page, the sign-in is completed where the services are (PRD-72).
 watch(
   () => session.signedIn && session.phase === 'ready' && !lockState.locked,
   (ready) => {
@@ -151,6 +152,7 @@ watch(
     void connectAgain()
     void reopenWindows()
     startConversationCache()
+    if (finishSignIn()) openSettings('services')
     useCommands()
       .load({ quiet: true })
       .catch(() => {})
