@@ -844,6 +844,8 @@ export interface Question {
   text: string
   options: RequestOption[]
   multi: boolean
+  /** It takes an answer in the user's own words; missing otherwise. */
+  own?: boolean
 }
 
 /** What the agent waits for an answer to. `questions` only for `question` (then `options` is empty). */
@@ -857,8 +859,14 @@ export interface Request {
   questions?: Question[]
 }
 
-/** The answer to a request: one option, or the options picked per question id. */
-export type Answer = { optionId: string } | { answers: Record<string, string[]> }
+/**
+ * The answer to a request: one option; the options picked per question id, with what was typed
+ * for some; or a message, which refuses the request.
+ */
+export type Answer =
+  | { optionId: string }
+  | { answers: Record<string, string[]>; own?: Record<string, string> }
+  | { reply: string }
 
 /** A prompt the agent has not read yet, or a Hub command waiting for the turn before it to end. */
 export interface QueuedPrompt {

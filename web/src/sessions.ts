@@ -72,6 +72,7 @@ import { machineReady, machinesState, resetMachines, setUpdateInfo } from './mac
 import { sessionPath } from './paths'
 import { clearPendingPictures } from './pendingPictures'
 import { clearPromptDrafts } from './promptDrafts'
+import { clearRequestDrafts } from './requestDrafts'
 import { resetResumes } from './resume'
 import { session } from './session'
 import { showToast } from './toast'
@@ -407,6 +408,7 @@ export function resetSessions(): void {
   resetConversationCache()
   resetResumes()
   clearPendingPictures()
+  clearRequestDrafts()
   resetCommands()
   resetUsage()
   resetWatches()

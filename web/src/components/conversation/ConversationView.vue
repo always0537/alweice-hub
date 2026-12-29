@@ -104,6 +104,7 @@ import {
   retryPicture,
   takesPictures,
 } from '../../pendingPictures'
+import { keepRequestDrafts } from '../../requestDrafts'
 import { restartBlock, restartSession, restartState, takeNoteBelow } from '../../restart'
 import { resumeState, startResume } from '../../resume'
 import { isRunning } from '../../update'
@@ -341,6 +342,16 @@ const canSend = computed(
 )
 
 const pictures = computed(() => pendingPictures(shownKey.value))
+
+// What was typed in the card of a request goes once the request is closed, also when it was closed
+// while another conversation was shown.
+watch(
+  () => view.value?.pending.map((r) => r.requestId),
+  (open) => {
+    if (open) keepRequestDrafts(shownKey.value, open)
+  },
+  { immediate: true },
+)
 const picturesTaken = computed(
   () => view.value !== null && talks.value && !readOnly.value && takesPictures(machine.value),
 )
@@ -1387,7 +1398,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
             <template v-if="live && !readOnly">
               <RequestCard
                 v-for="r in view.pending"
-                :key="r.requestId"
+                :key="`${shownKey}/${r.requestId}`"
                 :session-id="current.id"
                 :request="r"
                 :view-only="viewOnly"

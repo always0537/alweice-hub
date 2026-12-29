@@ -709,6 +709,10 @@ export const texts = {
   removeAgentConversations: (count: number) =>
     `Its ${count} conversation(s) will also be removed from the list.`,
   sendAnswers: 'Send answers',
+  ownAnswer: 'Your own answer',
+  replyToRequest: 'Reply in your own words',
+  replyHint: 'Sending a reply means no for now. The agent reads it, then goes on.',
+  sendReply: 'Send reply',
   permissionMode: 'Permission mode',
   settingRejected: (why: string) => `The agent didn't accept this setting: ${why}`,
   resumeConversation: 'Resume conversation',
