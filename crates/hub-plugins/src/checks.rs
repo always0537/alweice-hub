@@ -126,7 +126,6 @@ impl State {
         ids.into_iter().map(view).collect()
     }
 
-    /// Whether a round runs.
     pub fn is_running(&self) -> bool {
         self.running
     }

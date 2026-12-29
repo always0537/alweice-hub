@@ -92,12 +92,12 @@ impl Alone {
             .await;
     }
 
-    /// Writes a file of the marketplace.
     pub fn write(&self, rel: &str, text: &str) {
         write(&self.inner().marketplaces().join(MARKET), rel, text);
     }
 
-    /// Where the plugin of [`Alone::offer_far`] is downloaded from. There is no repository.
+    /// Where the plugin of [`Alone::offer_far`] is downloaded from: a repository only once a test
+    /// makes one there.
     pub fn far(&self) -> PathBuf {
         self.dir.path().join("far")
     }
