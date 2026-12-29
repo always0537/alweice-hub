@@ -10,7 +10,15 @@
 // no agent behind and both scripts empty.
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { test as base, expect, request, type APIResponse, type Locator, type Page } from '@playwright/test'
+import {
+  test as base,
+  expect,
+  request,
+  type APIRequestContext,
+  type APIResponse,
+  type Locator,
+  type Page,
+} from '@playwright/test'
 
 /** One element of the cores file (`cargo xtask e2e` writes it). */
 interface Core {
@@ -264,18 +272,16 @@ export async function startConversation(page: Page, folder: string, text: string
 }
 
 /** Throws, with what the core answered, unless `res` is a 2xx. */
-async function expectOk(res: APIResponse, what: string) {
+export async function expectOk(res: APIResponse, what: string) {
   if (!res.ok()) throw new Error(`${what}: ${res.status()} ${await res.text()}`)
 }
 
 /**
- * Removes the agents whose names `remove` picks (which ends their running sessions first),
- * signed in on a request context of its own. Signing in again ends the sign-in this context
- * already had, so a page sharing it (`page.request`) could get a 401 that clears the cookie the
- * removal needs; a context of its own shares no cookie with any page. A request that fails
- * throws, so a test fails here instead of leaving an agent behind.
+ * Runs `work` signed in on a request context of its own. Signing in again ends the sign-in this
+ * context already had, so a page sharing it (`page.request`) could get a 401 that clears the cookie
+ * `work` needs; a context of its own shares no cookie with any page.
  */
-export async function removeAgents(remove: (name: string) => boolean) {
+export async function withOwnSignIn(work: (api: APIRequestContext) => Promise<void>) {
   const api = await request.newContext({ baseURL: core.url })
   try {
     await expectOk(
@@ -285,6 +291,19 @@ export async function removeAgents(remove: (name: string) => boolean) {
       }),
       'POST /api/auth/login',
     )
+    await work(api)
+  } finally {
+    await api.dispose()
+  }
+}
+
+/**
+ * Removes the agents whose names `remove` picks (which ends their running sessions first),
+ * signed in on its own (`withOwnSignIn`). A request that fails throws, so a test fails here instead
+ * of leaving an agent behind.
+ */
+export async function removeAgents(remove: (name: string) => boolean) {
+  await withOwnSignIn(async (api) => {
     const res = await api.get('/api/agents')
     await expectOk(res, 'GET /api/agents')
     const { agents } = (await res.json()) as { agents: { id: string; name: string }[] }
@@ -298,9 +317,7 @@ export async function removeAgents(remove: (name: string) => boolean) {
         `DELETE ${path}`,
       )
     }
-  } finally {
-    await api.dispose()
-  }
+  })
 }
 
 /**
