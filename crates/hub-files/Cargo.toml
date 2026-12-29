@@ -12,6 +12,7 @@ test-hooks = ["hub-base/test-hooks"]
 testing = ["test-hooks", "hub-base/testing"]
 
 [dependencies]
+hub-machines.workspace = true
 async-trait = "0.1.92"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query"] }
 base64 = "0.22.1"
