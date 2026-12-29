@@ -58,6 +58,14 @@ export class ApiError extends Error {
 /** The core could not be reached, or failed (5xx). Already shown by the app. */
 export class Unreachable extends Error {}
 
+/** Why a request failed, to show. */
+export const reasonOf = (e: unknown) =>
+  e instanceof ApiError ? e.message || texts.httpStatus(e.status) : texts.unreachable
+
+/** Whether a request that failed was answered; else nobody knows what became of it. */
+export const isAnswered = (e: unknown) =>
+  e instanceof ApiError && e.code !== 'MACHINE_UNREACHABLE'
+
 /** This browser as the core knows it (`GET /api/auth/state`'s `device`). */
 export interface DeviceInfo {
   id: string

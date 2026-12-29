@@ -6,7 +6,7 @@
 // over the content it was made of (its `base`). A read and a write can cross: one sent before a
 // write was over is dropped and made again, so that what was there before never comes back on screen.
 import { computed, effectScope, onScopeDispose, reactive, watch } from 'vue'
-import { ApiError, type MachineId, request } from './api'
+import { ApiError, isAnswered, type MachineId, reasonOf, request } from './api'
 import { type StatItem, timeoutOf } from './files/api'
 import { pathKey } from './files/path'
 import { watchStat } from './files/watch'
@@ -161,9 +161,6 @@ export function resetPrompts(): void {
   for (const mp of machines.values()) mp.stopFollowing?.()
   machines.clear()
 }
-
-const reasonOf = (e: unknown) =>
-  e instanceof ApiError ? e.message || texts.httpStatus(e.status) : texts.unreachable
 
 const fileOf = (mp: MachinePrompts, id: string) => mp.state.files.find((file) => file.id === id)
 
@@ -341,8 +338,6 @@ function follow(mp: MachinePrompts) {
 }
 
 // --- Writing ---
-
-const isAnswered = (e: unknown) => e instanceof ApiError && e.code !== 'MACHINE_UNREACHABLE'
 
 /**
  * Writes `content` (`null`: deletes the file) over the content `base` is the hash of. What happened

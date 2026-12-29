@@ -1226,4 +1226,61 @@ export const texts = {
   promptJustChanged: 'its file just changed. Check it and copy again.',
   promptChangedAfterCopy: 'its file changed after the copy.',
   promptChangedOutside: 'This file was changed somewhere else while you were editing.',
+
+  // Variables of Settings (PRD-68).
+  variables: 'Variables',
+  aboutVariables:
+    'Agents use the shared value, unless you give one its own. New and resumed conversations use what you change here; one that is already open may not.',
+  variablesOnlyInHub: (agent: string) =>
+    `${agent} gets these only in conversations opened from the Hub, not in a terminal.`,
+  variablesNotUpdated: (agent: string, why: string) => `Couldn't update ${agent}: ${why}`,
+  noVariables: 'No variables yet.',
+  variablesUnreadable: (why: string) => `Couldn't read the variables: ${why}`,
+  sharedVariable: 'Shared',
+  ownVariable: 'Own',
+  hiddenVariable: '••••••',
+  noSharedVariable: 'No shared value',
+  variableOwnedBy: (agents: string[]) => `Own: ${agents.join(', ')}`,
+  variableNotSet: 'Not set',
+  showVariable: 'Show',
+  hideVariable: 'Hide',
+  variableNotShown: (why: string) => `Couldn't show it: ${why}`,
+  /** What a button is called to a screen reader: `Show TOKEN for codex`. */
+  variableAction: (action: string, name: string, agent?: string) =>
+    `${action} ${name}${agent === undefined ? '' : ` for ${agent}`}`,
+  editVariable: 'Edit',
+  setOwnVariable: 'Set own value',
+  useSharedVariable: 'Use shared',
+  deleteVariable: 'Delete',
+  /** `agents`: those whose settings have it. */
+  deleteVariableConfirm: (name: string, agents: string[]) =>
+    `Delete ${name}?` +
+    (agents.length === 0
+      ? ''
+      : ` It is also deleted from the settings of ${agents.join(', ')}.`),
+  deleteOwnVariableConfirm: (name: string, agent: string, inSettings: boolean) =>
+    `Delete ${name} for ${agent}?` + (inSettings ? ' It is also deleted from its settings.' : ''),
+  addVariable: 'Add variable',
+  variableName: 'Name',
+  variableValue: 'Value',
+  variableFor: 'For',
+  allAgents: 'All agents',
+  newSharedVariable: (name: string) => `New shared value of ${name}`,
+  newOwnVariable: (name: string, agent: string) => `New value of ${name} for ${agent}`,
+  replacesShared: (names: string[]) => `Replaces the shared value of ${names.join(', ')}.`,
+  replacesOwn: (name: string, agent: string) =>
+    `Replaces the value of ${name} for ${agent}.`,
+  pasteVariables: 'Paste many',
+  variableLines: 'One NAME=value on each line',
+  variableLinesShared: 'They are saved as shared values.',
+  badVariableLine: (line: number, reason: string) => `Line ${line}: ${reason}`,
+  noEqualsSign: 'there is no "="',
+  noVariableName: 'there is no name',
+  badVariableCharacter: "it has a character that can't be used",
+  variableTooLong: 'it is longer than 32,000 characters',
+  variableNotSaved: (why: string) => `Couldn't save: ${why}`,
+  variablesTooBig: 'This is too much to save at once.',
+  variableNotDeleted: (why: string) => `Couldn't delete it: ${why}`,
+  variableNotDeletedFrom: (agent: string, why: string) =>
+    `Couldn't delete it from ${agent}: ${why}`,
 } as const
