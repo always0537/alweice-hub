@@ -29,13 +29,18 @@ pub(crate) fn modes() -> Value {
     json!([{"id": "default", "name": "Ask"}, {"id": "auto", "name": "Auto"}])
 }
 
-/// A `live` script: `start` with models and modes and `start_extra` merged in, and the rest of
-/// `live` from `rest`.
+pub(crate) fn efforts() -> Value {
+    json!([{"id": "low", "name": "Low"}, {"id": "high", "name": "High"}])
+}
+
+/// A `live` script: `start` with models, modes and efforts and `start_extra` merged in, and the
+/// rest of `live` from `rest`.
 pub(crate) fn live(start_extra: Value, rest: Value) -> Value {
     let mut start = json!({
         "agentSessionId": AS,
         "models": models(), "model": "default",
         "modes": modes(), "mode": "default",
+        "efforts": efforts(), "effort": "low",
     });
     for (k, v) in start_extra.as_object().unwrap() {
         start[k] = v.clone();
@@ -239,14 +244,16 @@ async fn create_starts_and_sends_the_first_prompt() {
     assert_eq!(
         events[1]["data"],
         json!({"state": "running", "turnRunning": false, "background": [], "models": models(),
-               "modes": modes(), "model": "default", "mode": "default"})
+               "modes": modes(), "model": "default", "mode": "default",
+               "efforts": efforts(), "effort": "low"})
     );
     assert_eq!(events[2]["data"], json!({"queueId": "p1", "text": text}));
     assert_eq!(events[3]["data"], json!({"queueId": "p1", "text": text}));
     assert_eq!(
         events[4]["data"],
         json!({"state": "running", "turnRunning": true, "background": [], "models": models(),
-               "modes": modes(), "model": "default", "mode": "default"})
+               "modes": modes(), "model": "default", "mode": "default",
+               "efforts": efforts(), "effort": "low"})
     );
     assert_eq!(events[5]["data"], json!({}));
 
@@ -472,6 +479,7 @@ async fn live_events_fold_into_items() {
     assert_eq!(view.mode.as_deref(), Some("default"));
     assert_eq!(serde_json::to_value(&view.models).unwrap(), models());
     assert_eq!(serde_json::to_value(&view.modes).unwrap(), modes());
+    assert_eq!(serde_json::to_value(&view.efforts).unwrap(), efforts());
     let json = serde_json::to_value(&view).unwrap();
     assert_eq!(json["turnRunning"], false);
     assert_eq!(json["queued"], json!([]));
@@ -993,7 +1001,7 @@ async fn answers_check_and_strip_the_generation() {
     );
 }
 
-/// `set_model` or `set_mode`, by the script key of its switch.
+/// `set_model`, `set_mode` or `set_effort`, by the script key of its switch.
 async fn switch(
     sessions: &Sessions,
     id: &str,
@@ -1002,19 +1010,31 @@ async fn switch(
 ) -> Result<String, SessionError> {
     match key {
         "setModel" => sessions.set_model(id, value).await,
-        _ => sessions.set_mode(id, value).await,
+        "setMode" => sessions.set_mode(id, value).await,
+        _ => sessions.set_effort(id, value).await,
     }
 }
 
-async fn check_switch(key: &str, unknown: SessionError, name: &str, event: &str, field: &str) {
+/// The switch with `key` from `first`, the one of the start, to `value` and back.
+async fn check_switch(
+    key: &str,
+    unknown: SessionError,
+    name: &str,
+    [event, field]: [&str; 2],
+    [first, value]: [&str; 2],
+) {
     let fx = Fixture::new();
     let script = |reply: Value, steps: Value| {
         let mut rest = on_prompt(steps);
         rest[key] = reply;
         live(json!({"agentSessionId": null}), rest)
     };
-    let is_switch =
-        |c: &ScriptCall| matches!(c, ScriptCall::SetModel { .. } | ScriptCall::SetMode { .. });
+    let is_switch = |c: &ScriptCall| {
+        matches!(
+            c,
+            ScriptCall::SetModel { .. } | ScriptCall::SetMode { .. } | ScriptCall::SetEffort { .. }
+        )
+    };
     fx.write_script(script(json!({"reply": "ok"}), json!([])));
     let sessions = fx.open();
     let mut sub = subscribe(&sessions).await;
@@ -1025,18 +1045,21 @@ async fn check_switch(key: &str, unknown: SessionError, name: &str, event: &str,
         Err(unknown.clone())
     );
     assert_eq!(count_calls(&fx, is_switch), 0);
-    let value = if key == "setModel" { "fast" } else { "auto" };
     assert_eq!(
         switch(&sessions, &id, key, value).await,
         Ok(value.to_string())
     );
     let events = until_kind(&mut sub, event).await;
-    assert_eq!(events.last().unwrap()["data"], json!({ field: value }));
+    let mut data = json!({ field: value });
+    if key == "setEffort" {
+        data["efforts"] = efforts();
+    }
+    assert_eq!(events.last().unwrap()["data"], data);
     let view = sessions.items(&id).await.unwrap();
-    let current = if key == "setModel" {
-        view.model
-    } else {
-        view.mode
+    let current = match key {
+        "setModel" => view.model,
+        "setMode" => view.mode,
+        _ => view.effort,
     };
     assert_eq!(current.as_deref(), Some(value));
 
@@ -1045,7 +1068,7 @@ async fn check_switch(key: &str, unknown: SessionError, name: &str, event: &str,
         json!([]),
     ));
     assert_eq!(
-        switch(&sessions, &id, key, "default").await,
+        switch(&sessions, &id, key, first).await,
         Err(SessionError::AgentRejected("no".into()))
     );
 
@@ -1053,8 +1076,9 @@ async fn check_switch(key: &str, unknown: SessionError, name: &str, event: &str,
     fx.write_script(script(json!({"reply": "hang"}), json!([])));
     let before = tokio::time::Instant::now();
     let waiting = {
-        let (sessions, id, key) = (sessions.clone(), id.clone(), key.to_string());
-        tokio::spawn(async move { switch(&sessions, &id, &key, "default").await })
+        let (sessions, id) = (sessions.clone(), id.clone());
+        let (key, first) = (key.to_string(), first.to_string());
+        tokio::spawn(async move { switch(&sessions, &id, &key, &first).await })
     };
     tokio::task::yield_now().await;
     let prompting = {
@@ -1081,11 +1105,11 @@ async fn check_switch(key: &str, unknown: SessionError, name: &str, event: &str,
     ));
     let other = fx.create(&sessions, "go").await;
     assert_eq!(
-        switch(&sessions, &other, key, "default").await,
+        switch(&sessions, &other, key, first).await,
         Err(SessionError::SessionEnded)
     );
     assert_eq!(
-        switch(&sessions, &other, key, "default").await,
+        switch(&sessions, &other, key, first).await,
         Err(SessionError::SessionEnded)
     );
 }
@@ -1096,16 +1120,24 @@ async fn switching_waits_for_the_agent_while_events_flow() {
         "setModel",
         SessionError::UnknownModel,
         "set_model",
-        "session.model_changed",
-        "model",
+        ["session.model_changed", "model"],
+        ["default", "fast"],
     )
     .await;
     check_switch(
         "setMode",
         SessionError::UnknownMode,
         "set_mode",
-        "session.mode_changed",
-        "mode",
+        ["session.mode_changed", "mode"],
+        ["default", "auto"],
+    )
+    .await;
+    check_switch(
+        "setEffort",
+        SessionError::UnknownEffort,
+        "set_effort",
+        ["session.effort_changed", "effort"],
+        ["low", "high"],
     )
     .await;
 }
@@ -1745,6 +1777,8 @@ fn check_state_keys(events: &[Value]) {
             keys,
             [
                 "background",
+                "effort",
+                "efforts",
                 "mode",
                 "model",
                 "models",
@@ -1794,7 +1828,8 @@ async fn turn_running_goes_out_as_session_state() {
     assert_eq!(
         events[7]["data"],
         json!({"state": "running", "turnRunning": false, "background": [], "models": models(),
-               "modes": modes(), "model": "default", "mode": "default"})
+               "modes": modes(), "model": "default", "mode": "default",
+               "efforts": efforts(), "effort": "low"})
     );
     check_state_keys(&events);
 }
@@ -4612,7 +4647,8 @@ impl Feed {
         let feed = Feed { events, calls };
         feed.put(
             "ready",
-            json!({"agentSessionId": AS, "models": [], "model": null, "modes": [], "mode": null}),
+            json!({"agentSessionId": AS, "models": [], "model": null, "modes": [], "mode": null,
+                   "efforts": [], "effort": null}),
         );
         (fx.open_with(Some(fx.env()), Arc::new(driver)), feed)
     }

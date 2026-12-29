@@ -7,48 +7,15 @@
 mod common;
 
 use std::fs;
-use std::net::TcpStream;
 use std::time::Duration;
 
 use common::live::*;
-use common::{Socket, TestCore, next};
+use common::{Socket, TestCore, connect, until};
 use hub_base::clock::Clock;
 use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 /// Another id for a new session of an agent that used [`AS`] already.
 const S1: &str = "8f1c2a4e-0000-4000-8000-000000000001";
-
-/// `/api/events?since=0` with the CLI's token, its `hello` read.
-fn connect(c: &TestCore) -> Socket {
-    let url = format!("ws://127.0.0.1:{}/api/events?since=0", c.port);
-    let mut request = url.into_client_request().unwrap();
-    request
-        .headers_mut()
-        .insert("Authorization", HeaderValue::from_str(&c.bearer()).unwrap());
-    let stream = TcpStream::connect(("127.0.0.1", c.port)).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(20)))
-        .unwrap();
-    let (mut socket, _) = tungstenite::client::client(request, stream).unwrap();
-    assert_eq!(next(&mut socket)["type"], "hello");
-    socket
-}
-
-/// The messages up to and including the first for which `pick` holds.
-fn until(socket: &mut Socket, pick: impl Fn(&Value) -> bool) -> Vec<Value> {
-    let mut seen = Vec::new();
-    loop {
-        let event = next(socket);
-        let done = pick(&event);
-        seen.push(event);
-        if done {
-            return seen;
-        }
-    }
-}
 
 /// Reads on until `events` holds a `session.turn_ended` from `from` on (the service sends
 /// `agent.quota` in its own time: before or after the end of the turn).

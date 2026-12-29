@@ -534,10 +534,11 @@ fn take_overs_of_one_session_go_out_one_at_a_time() {
 
 /// Every request that says something to the agent of session `id`, in an order in which each
 /// has something to do in a turn of [`busy_script`], with the status it then gets.
-fn talking(id: &str) -> [(&'static str, String, Option<&'static str>, u16); 9] {
+fn talking(id: &str) -> [(&'static str, String, Option<&'static str>, u16); 10] {
     [
         ("PUT", path(id, "model"), Some(r#"{"model":"fast"}"#), 200),
         ("PUT", path(id, "mode"), Some(r#"{"mode":"plan"}"#), 200),
+        ("PUT", path(id, "effort"), Some(r#"{"effort":"high"}"#), 200),
         ("POST", path(id, "background/b1/stop"), Some("{}"), 202),
         (
             "POST",

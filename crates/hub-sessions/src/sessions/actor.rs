@@ -99,6 +99,11 @@ pub(super) enum Command {
         mode: String,
         reply: oneshot::Sender<Result<String, SessionError>>,
     },
+    /// Switches the effort; answers it once the agent did.
+    SetEffort {
+        effort: String,
+        reply: oneshot::Sender<Result<String, SessionError>>,
+    },
     /// Ends the session: asks the CLI to end, and kills it after `grace` (decision 15).
     End {
         grace: Duration,
@@ -184,7 +189,7 @@ enum Then {
     },
     /// A stop of one piece of background work.
     StopTask(oneshot::Sender<Result<(), SessionError>>),
-    /// What was asked for, and the switch it was (`set_model`, `set_mode`).
+    /// What was asked for, and the switch it was (`set_model`, `set_mode`, `set_effort`).
     Switch(
         String,
         &'static str,
@@ -217,6 +222,8 @@ pub(super) struct Snapshot {
     pub mode: Option<String>,
     pub models: Vec<Choice>,
     pub modes: Vec<Choice>,
+    pub efforts: Vec<Choice>,
+    pub effort: Option<String>,
     pub usage: Option<Usage>,
     pub sending_now: bool,
     pub can_send_now: bool,
@@ -300,6 +307,9 @@ pub(super) struct Actor {
     modes: Vec<Choice>,
     model: Option<String>,
     mode: Option<String>,
+    /// The efforts of the model in use.
+    efforts: Vec<Choice>,
+    effort: Option<String>,
     /// The context usage the agent reported last.
     usage: Option<Usage>,
     state: SessionState,
@@ -367,6 +377,8 @@ impl Actor {
             modes: Vec::new(),
             model: None,
             mode: None,
+            efforts: Vec::new(),
+            effort: None,
             usage: None,
             state: SessionState::Running,
             ended_by: EndedBy::Agent,
@@ -442,6 +454,8 @@ impl Actor {
                 "modes": self.modes,
                 "model": self.model,
                 "mode": self.mode,
+                "efforts": self.efforts,
+                "effort": self.effort,
             }),
         );
     }
@@ -523,12 +537,16 @@ impl Actor {
                 model,
                 modes,
                 mode,
+                efforts,
+                effort,
                 ..
             } => {
                 self.models = models.clone();
                 self.model = model.clone();
                 self.modes = modes.clone();
                 self.mode = mode.clone();
+                self.efforts = efforts.clone();
+                self.effort = effort.clone();
                 self.publish_state();
                 return;
             }
@@ -597,6 +615,11 @@ impl Actor {
             }
             SessionEvent::ModeChanged { mode } => {
                 self.mode = Some(mode.clone());
+                self.forward(&event);
+            }
+            SessionEvent::EffortChanged { efforts, effort } => {
+                self.efforts = efforts.clone();
+                self.effort = effort.clone();
                 self.forward(&event);
             }
             SessionEvent::Usage { used, size } => {
@@ -825,6 +848,7 @@ impl Actor {
             }
             Command::SetModel { model, reply } => self.set_model(model, reply).await,
             Command::SetMode { mode, reply } => self.set_mode(mode, reply).await,
+            Command::SetEffort { effort, reply } => self.set_effort(effort, reply).await,
             Command::Rename { title, reply } => self.rename(title, reply).await,
             Command::ListExisting { reply } => self.list_existing(reply).await,
             Command::TakeOver { caller, reply } => {
@@ -894,6 +918,19 @@ impl Actor {
         self.wait_switch(sent, mode, "set_mode", reply);
     }
 
+    async fn set_effort(
+        &mut self,
+        effort: String,
+        reply: oneshot::Sender<Result<String, SessionError>>,
+    ) {
+        if !self.efforts.iter().any(|e| e.id == effort) {
+            let _ = reply.send(Err(SessionError::UnknownEffort));
+            return;
+        }
+        let sent = self.live.set_effort(&effort).await;
+        self.wait_switch(sent, effort, "set_effort", reply);
+    }
+
     /// Asks the agent to take a new name of the session; the answer comes once the agent
     /// replied (or did not within [`REPLY_TIMEOUT`]). A turn running goes on.
     async fn rename(
@@ -954,8 +991,8 @@ impl Actor {
         None
     }
 
-    /// Waits for the agent's answer to a switch, in the `select!`; the `model_changed` or
-    /// `mode_changed` the agent sends is forwarded as any event.
+    /// Waits for the agent's answer to a switch, in the `select!`; the `model_changed`,
+    /// `mode_changed` or `effort_changed` the agent sends is forwarded as any event.
     fn wait_switch(
         &mut self,
         sent: Result<Reply, DriverError>,
@@ -1557,6 +1594,8 @@ impl Actor {
             mode: self.mode.clone(),
             models: self.models.clone(),
             modes: self.modes.clone(),
+            efforts: self.efforts.clone(),
+            effort: self.effort.clone(),
             usage: self.usage,
             sending_now: self.sending.is_some(),
             can_send_now: self.live.can_send_now(),

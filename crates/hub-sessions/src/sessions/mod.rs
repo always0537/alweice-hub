@@ -212,8 +212,8 @@ pub struct Usage {
 
 /// An opened session: its conversation, or `unavailable` when it cannot be read. A live
 /// session's is what the core holds; an ended one's is read from the agent's history, and its
-/// `pending`, `queued`, `turnRunning`, `model`, `mode`, `models`, `modes`, `usage`,
-/// `sendingNow` and `canSendNow` are empty.
+/// `pending`, `queued`, `turnRunning`, `model`, `mode`, `models`, `modes`, `efforts`, `effort`,
+/// `usage`, `sendingNow` and `canSendNow` are empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemsView {
@@ -230,6 +230,9 @@ pub struct ItemsView {
     pub mode: Option<String>,
     pub models: Option<Vec<Choice>>,
     pub modes: Option<Vec<Choice>>,
+    /// The efforts of the model in use; empty when it has none.
+    pub efforts: Option<Vec<Choice>>,
+    pub effort: Option<String>,
     /// The usage the agent of a live session reported last; `null` until it reports one.
     pub usage: Option<Usage>,
     /// The agent is being made to read its unread prompts now.
@@ -277,6 +280,7 @@ pub enum SessionError {
     BadAnswer,
     UnknownModel,
     UnknownMode,
+    UnknownEffort,
     /// The core is stopping: no session is started any more.
     ShuttingDown,
     /// A prompt with nothing but white space.
@@ -337,6 +341,7 @@ impl SessionError {
             SessionError::BadAnswer => "BAD_ANSWER",
             SessionError::UnknownModel => "UNKNOWN_MODEL",
             SessionError::UnknownMode => "UNKNOWN_MODE",
+            SessionError::UnknownEffort => "UNKNOWN_EFFORT",
             SessionError::ShuttingDown => "SHUTTING_DOWN",
             SessionError::EmptyPrompt => "EMPTY_PROMPT",
             SessionError::BadPictures => "BAD_REQUEST",
@@ -384,6 +389,7 @@ impl SessionError {
             | SessionError::BadAnswer
             | SessionError::UnknownModel
             | SessionError::UnknownMode
+            | SessionError::UnknownEffort
             | SessionError::EmptyPrompt
             | SessionError::BadPictures
             | SessionError::UnknownCommand => StatusCode::BAD_REQUEST,
@@ -423,6 +429,7 @@ impl fmt::Display for SessionError {
             SessionError::BadAnswer => f.write_str("That answer isn't one of the options."),
             SessionError::UnknownModel => f.write_str("Unknown model."),
             SessionError::UnknownMode => f.write_str("Unknown mode."),
+            SessionError::UnknownEffort => f.write_str("Unknown effort."),
             SessionError::ShuttingDown => f.write_str("Alweice Hub is shutting down."),
             SessionError::EmptyPrompt => f.write_str("Type a message first."),
             SessionError::BadPictures => {
@@ -891,6 +898,8 @@ impl Sessions {
                 mode: snapshot.mode,
                 models: Some(snapshot.models),
                 modes: Some(snapshot.modes),
+                efforts: Some(snapshot.efforts),
+                effort: snapshot.effort,
                 usage: snapshot.usage,
                 sending_now: snapshot.sending_now,
                 can_send_now: snapshot.can_send_now,
@@ -925,6 +934,8 @@ impl Sessions {
             mode: None,
             models: None,
             modes: None,
+            efforts: None,
+            effort: None,
             usage: None,
             sending_now: false,
             can_send_now: false,

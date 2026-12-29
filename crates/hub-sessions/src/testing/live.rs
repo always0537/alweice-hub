@@ -15,13 +15,18 @@ pub fn modes() -> Value {
     json!([{"id": "default", "name": "Ask"}, {"id": "plan", "name": "Plan"}])
 }
 
-/// A script with a `live` part: `start` with models and modes and `start_extra` merged in, and
-/// the rest of `live` from `rest`.
+pub fn efforts() -> Value {
+    json!([{"id": "low", "name": "Low"}, {"id": "high", "name": "High"}])
+}
+
+/// A script with a `live` part: `start` with models, modes and efforts and `start_extra` merged
+/// in, and the rest of `live` from `rest`.
 pub fn live(start_extra: Value, rest: Value) -> Value {
     let mut start = json!({
         "agentSessionId": AS,
         "models": models(), "model": "default",
         "modes": modes(), "mode": "default",
+        "efforts": efforts(), "effort": "low",
     });
     for (k, v) in start_extra.as_object().unwrap() {
         start[k] = v.clone();
