@@ -61,7 +61,7 @@ pub(crate) enum RunEvent {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EndState {
+pub(crate) enum EndState {
     Done,
     Partial,
     Failed,

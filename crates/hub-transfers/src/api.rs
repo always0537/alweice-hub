@@ -4,8 +4,6 @@
 //! and start a transfer (PRD-39 acceptance 11). The routes are never forwarded to another
 //! machine either: each machine's queue is its own.
 
-use std::sync::Arc;
-
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path as UrlPath, State};
@@ -22,7 +20,7 @@ use serde_json::{Value, json};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::plan::{self, Env};
-use crate::state::TransfersInner;
+use crate::state::TransfersState;
 
 pub(crate) const TRANSFERS_PATH: &str = "/api/transfers";
 pub(crate) const PLAN_PATH: &str = "/api/transfers/plan";
@@ -30,7 +28,7 @@ pub(crate) const CLEAR_PATH: &str = "/api/transfers/clear";
 pub(crate) const CANCEL_PATH: &str = "/api/transfers/{id}/cancel";
 pub(crate) const RESULTS_PATH: &str = "/api/transfers/{id}/results";
 
-pub fn routes() -> Router<Arc<TransfersInner>> {
+pub(crate) fn routes() -> Router<TransfersState> {
     Router::new()
         .route(TRANSFERS_PATH, get(list).post(start))
         .route(PLAN_PATH, post(plan))
@@ -53,7 +51,7 @@ fn answer(result: Result<Value, ApiError>) -> Response {
 /// `POST /api/transfers/plan`: one batch of a plan. No time limit: walking many files takes a
 /// while, and the browser waits for it.
 async fn plan(
-    State(state): State<Arc<TransfersInner>>,
+    State(state): State<TransfersState>,
     auth: Option<Extension<Auth>>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
@@ -81,7 +79,7 @@ async fn plan(
 
 /// `POST /api/transfers` with `{"plan", "answers"?, "noTrash"?}`: starts a planned transfer.
 async fn start(
-    State(state): State<Arc<TransfersInner>>,
+    State(state): State<TransfersState>,
     auth: Option<Extension<Auth>>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
@@ -106,7 +104,7 @@ async fn start(
 }
 
 /// `GET /api/transfers`: `{"transfers": [...]}`, the newest first.
-async fn list(State(state): State<Arc<TransfersInner>>, auth: Option<Extension<Auth>>) -> Response {
+async fn list(State(state): State<TransfersState>, auth: Option<Extension<Auth>>) -> Response {
     if let Err(resp) = browser_sign_in(auth) {
         return resp;
     }
@@ -121,7 +119,7 @@ async fn list(State(state): State<Arc<TransfersInner>>, auth: Option<Extension<A
 
 /// `POST /api/transfers/{id}/cancel`: `{"transfer"}` once it stopped.
 async fn cancel(
-    State(state): State<Arc<TransfersInner>>,
+    State(state): State<TransfersState>,
     auth: Option<Extension<Auth>>,
     UrlPath(id): UrlPath<String>,
 ) -> Response {
@@ -132,10 +130,7 @@ async fn cancel(
 }
 
 /// `POST /api/transfers/clear`: drops every transfer that ended.
-async fn clear(
-    State(state): State<Arc<TransfersInner>>,
-    auth: Option<Extension<Auth>>,
-) -> Response {
+async fn clear(State(state): State<TransfersState>, auth: Option<Extension<Auth>>) -> Response {
     if let Err(resp) = browser_sign_in(auth) {
         return resp;
     }
@@ -150,7 +145,7 @@ async fn clear(
 
 /// `GET /api/transfers/{id}/results`: the items that failed or got another name.
 async fn results(
-    State(state): State<Arc<TransfersInner>>,
+    State(state): State<TransfersState>,
     auth: Option<Extension<Auth>>,
     UrlPath(id): UrlPath<String>,
 ) -> Response {

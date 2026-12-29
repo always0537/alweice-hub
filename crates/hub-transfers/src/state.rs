@@ -1,3 +1,4 @@
+use std::ops::Deref;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
@@ -15,7 +16,12 @@ use crate::run::sides::TransferSides;
 use crate::wait::{MachineProbe, Waiter};
 use crate::{Deps, Hooks, TransferId};
 
-/// What the routes and the engine work with.
+/// What the routes of this part work with; its clones share everything.
+#[derive(Clone)]
+pub struct TransfersState(Arc<TransfersInner>);
+
+/// What a [`TransfersState`] shares. The engine is in it and holds it weakly: once it is gone the core
+/// is stopping.
 pub struct TransfersInner {
     pub(crate) home: Option<PathBuf>,
     pub(crate) db: Db,
@@ -25,13 +31,21 @@ pub struct TransfersInner {
     pub(crate) machines: Machines,
     pub(crate) datalinks: DataLinks,
     /// The queue, with the engine that runs the transfers and both ends of each.
-    pub transfers: Transfers,
+    pub(crate) transfers: Transfers,
 }
 
-impl TransfersInner {
+impl Deref for TransfersState {
+    type Target = TransfersInner;
+
+    fn deref(&self) -> &TransfersInner {
+        &self.0
+    }
+}
+
+impl TransfersState {
     /// The engine reaches this machine through the state it is part of, so it is made with it.
-    pub fn new(env: &PartEnv, deps: Deps, hooks: &Hooks) -> Arc<TransfersInner> {
-        Arc::new_cyclic(|weak: &Weak<TransfersInner>| {
+    pub(crate) fn new(env: &PartEnv, deps: Deps, hooks: &Hooks) -> TransfersState {
+        TransfersState(Arc::new_cyclic(|weak: &Weak<TransfersInner>| {
             let probe = Arc::new(MachineProbe {
                 datalinks: deps.datalinks.clone(),
                 machines: deps.machines.clone(),
@@ -78,7 +92,70 @@ impl TransfersInner {
                 datalinks: deps.datalinks,
                 transfers,
             }
-        })
+        }))
+    }
+
+    /// Goes on with the transfers of the run before this one, and starts dropping those that ended
+    /// long ago. For after the machines start connecting: a transfer waits for one that is not there
+    /// yet.
+    pub async fn start_up(&self) {
+        self.transfers.start_up().await;
+        self.transfers.start_cleanup();
+    }
+
+    /// Does not keep the state; [`TransfersState::upgrade`] takes it.
+    #[cfg(feature = "test-hooks")]
+    pub fn downgrade(&self) -> Weak<TransfersInner> {
+        Arc::downgrade(&self.0)
+    }
+
+    /// `None` once the core stopped.
+    #[cfg(feature = "test-hooks")]
+    pub fn upgrade(weak: &Weak<TransfersInner>) -> Option<TransfersState> {
+        weak.upgrade().map(TransfersState)
+    }
+
+    /// Plans `paths` on machine `from` (one batch), writes the transfer to `dest` on `to` without new
+    /// names or conflicts (every answer `fail`), and runs it to its end: `done`, `partial`, `failed`
+    /// or `cancelled`, or why it could not run.
+    #[cfg(feature = "test-hooks")]
+    pub async fn run_transfer(
+        &self,
+        op: &str,
+        from: &str,
+        paths: Vec<String>,
+        to: &str,
+        dest: &str,
+        no_trash: Option<&str>,
+    ) -> String {
+        crate::testing::run(self, op, from, paths, to, dest, no_trash).await
+    }
+
+    /// One write of a part (I5) on machine `m` (`local` too) through the engine's side of it:
+    /// `Ok(())` or the error, as their `Debug` text.
+    #[cfg(feature = "test-hooks")]
+    pub async fn transfer_write(
+        &self,
+        m: &str,
+        id: &str,
+        dest: &str,
+        offset: u64,
+        len: u64,
+        body: Vec<u8>,
+    ) -> String {
+        crate::testing::write(self, m, id, dest, offset, len, body).await
+    }
+
+    /// The transfers wait through `waiter` from now on, one with fake machines.
+    #[cfg(feature = "test-hooks")]
+    pub fn replace_waiter_for_test(&self, waiter: Waiter) {
+        self.transfers.replace_waiter_for_test(waiter);
+    }
+
+    /// Tells why transfer `id` waits, as an hour of waiting would (PRD39-S5).
+    #[cfg(feature = "test-hooks")]
+    pub async fn notify_stuck_for_test(&self, id: &str) {
+        self.transfers.notify_stuck(&id.to_string()).await;
     }
 
     /// Logs what went wrong and returns the 500 to send. `context` and `err` must not hold

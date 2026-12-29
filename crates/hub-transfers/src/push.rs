@@ -69,7 +69,7 @@ pub(crate) fn transfer_push(
 /// Starts the task that pushes the transfers' ends and stuck waits from `notices`, which the
 /// caller took before any transfer could end. It ends when the core stops (`closing`) or the
 /// queue is gone.
-pub fn spawn_transfers(
+pub(crate) fn spawn_transfers(
     push: Arc<Push>,
     notices: broadcast::Receiver<TransferNotice>,
     machines: Machines,

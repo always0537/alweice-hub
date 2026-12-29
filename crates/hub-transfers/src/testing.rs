@@ -10,7 +10,7 @@ use hub_files::transfer::source::PlanLine;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::queue::TransferNotice;
-use crate::state::TransfersInner;
+use crate::state::TransfersState;
 
 /// The upgrades a database needs for this part and those it is made with.
 #[cfg(any(test, feature = "testing"))]
@@ -47,7 +47,7 @@ impl crate::Deps {
 /// A transfer between two real cores without the routes: plans `paths` on `from` (one batch), writes the transfer to `dest` on `to` with every item
 /// under its own name and the answer `fail`, and queues it: how it ended, or why it did not run.
 pub async fn run(
-    state: &TransfersInner,
+    state: &TransfersState,
     op: &str,
     from: &str,
     paths: Vec<String>,
@@ -186,7 +186,7 @@ pub async fn run(
 /// One write of a part (I5) on machine `m` through its side: `Ok(())` or the `SideError`, as
 /// their `Debug` text.
 pub async fn write(
-    state: &TransfersInner,
+    state: &TransfersState,
     m: &str,
     id: &str,
     dest: &str,

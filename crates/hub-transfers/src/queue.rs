@@ -43,7 +43,7 @@ pub(crate) type Publish = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
 /// An end or a stuck wait, for the pushes (PRD39-S5, S6). `to` is `local` or a machine's id.
 #[derive(Debug, Clone)]
-pub enum TransferNotice {
+pub(crate) enum TransferNotice {
     Ended {
         id: String,
         name: String,
@@ -60,7 +60,7 @@ pub enum TransferNotice {
 }
 
 #[derive(Clone)]
-pub struct Transfers(Arc<Inner>);
+pub(crate) struct Transfers(Arc<Inner>);
 
 struct Inner {
     db: Db,
@@ -310,7 +310,7 @@ impl Transfers {
 
     /// The waits from now on go through `waiter` (a test's, with fake machines).
     #[cfg(feature = "test-hooks")]
-    pub fn replace_waiter_for_test(&self, waiter: super::wait::Waiter) {
+    pub(crate) fn replace_waiter_for_test(&self, waiter: super::wait::Waiter) {
         self.0.sides.replace_waiter_for_test(waiter);
     }
 
@@ -320,7 +320,7 @@ impl Transfers {
     }
 
     /// Every end and every stuck wait from now on (a slow receiver may miss some).
-    pub fn notices(&self) -> broadcast::Receiver<TransferNotice> {
+    pub(crate) fn notices(&self) -> broadcast::Receiver<TransferNotice> {
         self.0.notices.subscribe()
     }
 
@@ -695,7 +695,7 @@ impl Transfers {
     /// again, before those that were queued, each in the order they had, and the queue goes on.
     /// The engine gives a machine being connected time for that; one that cannot be connected
     /// it waits for, and the next transfer runs meanwhile.
-    pub async fn start_up(&self) {
+    pub(crate) async fn start_up(&self) {
         let requeued = self
             .0
             .db
@@ -717,7 +717,7 @@ impl Transfers {
     }
 
     /// The core stops: every engine stops where it is, writing nothing, and none starts again.
-    pub fn stop_all(&self) {
+    pub(crate) fn stop_all(&self) {
         self.0.runner.stop_all();
     }
 
@@ -782,7 +782,7 @@ impl Transfers {
     }
 
     /// [`Transfers::cleanup`] now and every 6 hours, until the core stops.
-    pub fn start_cleanup(&self) {
+    pub(crate) fn start_cleanup(&self) {
         let me = self.clone();
         tokio::spawn(async move {
             me.cleanup().await;
@@ -861,7 +861,7 @@ impl Transfers {
     }
 
     /// Transfer `t` has waited an hour; tells why it waits.
-    pub async fn notify_stuck(&self, t: &TransferId) {
+    pub(crate) async fn notify_stuck(&self, t: &TransferId) {
         match self.row(t).await {
             Ok(Some(row)) => {
                 let wait = row

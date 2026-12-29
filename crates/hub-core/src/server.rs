@@ -60,7 +60,7 @@ use crate::rules::path_rules;
 use crate::self_update::Updater;
 use crate::sessions::Sessions;
 use crate::sign_ins::SignIns;
-use crate::transfers::TransfersInner;
+use crate::transfers::TransfersState;
 #[cfg(feature = "test-hooks")]
 use crate::transfers::wait::Waiter;
 use crate::web::WebFiles;
@@ -411,7 +411,7 @@ pub struct AppState {
     pub(crate) machines_part: MachinesState,
     /// The queue of file transfers between machines (PRD-39 C3b), with the engine that runs
     /// them and both ends of each.
-    pub(crate) transfers: Arc<TransfersInner>,
+    pub(crate) transfers: TransfersState,
     /// The sign-ins to the agents' accounts (PRD-45).
     pub(crate) sign_ins: SignIns,
     /// The plugin marketplaces, the installed plugins and the jobs that change them (PRD-53).
@@ -446,7 +446,6 @@ pub(crate) fn router(state: Arc<AppState>, parts: Router) -> Router {
     let routes = Router::new()
         .merge(passkey::routes())
         .with_state(state.clone())
-        .merge(crate::transfers::api::routes().with_state(state.transfers.clone()))
         .merge(parts)
         .merge(auth::routes(state.env.auth.clone()))
         .merge(lock::routes(state.env.auth.clone()));
@@ -472,11 +471,10 @@ pub struct RunningServer {
     machines: MachinesState,
     /// The state, for the tests of the transfer engine.
     #[cfg(feature = "test-hooks")]
-    transfers: Weak<TransfersInner>,
-    /// The queue of transfers, whose engines stop with the server.
-    queue: crate::transfers::queue::Transfers,
-    /// `Part::stop` of the machines, of the sessions and of the plugins; the mutex only makes each
-    /// `Sync`, as the tests share the server.
+    transfers: Weak<crate::transfers::TransfersInner>,
+    /// `Part::stop` of the transfers, of the machines, of the sessions and of the plugins; the mutex
+    /// only makes each `Sync`, as the tests share the server.
+    stop_transfers: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_machines: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_sessions: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_plugins: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
@@ -572,10 +570,12 @@ impl RunningServer {
         dest: &str,
         no_trash: Option<&str>,
     ) -> String {
-        let Some(state) = self.transfers.upgrade() else {
+        let Some(state) = TransfersState::upgrade(&self.transfers) else {
             return "the core stopped".to_string();
         };
-        crate::transfers::testing::run(&state, op, from, paths, to, dest, no_trash).await
+        state
+            .run_transfer(op, from, paths, to, dest, no_trash)
+            .await
     }
 
     /// One write of a part (I5) on machine `m` (`local` too) through the transfer engine's
@@ -590,10 +590,10 @@ impl RunningServer {
         len: u64,
         body: Vec<u8>,
     ) -> String {
-        let Some(state) = self.transfers.upgrade() else {
+        let Some(state) = TransfersState::upgrade(&self.transfers) else {
             return "the core stopped".to_string();
         };
-        crate::transfers::testing::write(&state, m, id, dest, offset, len, body).await
+        state.transfer_write(m, id, dest, offset, len, body).await
     }
 
     /// The transfers wait through `waiter` from now on, one with fake machines.
@@ -601,15 +601,17 @@ impl RunningServer {
     #[cfg(feature = "test-hooks")]
     #[allow(dead_code)]
     pub(crate) fn replace_waiter_for_test(&self, waiter: Waiter) {
-        if let Some(state) = self.transfers.upgrade() {
-            state.transfers.replace_waiter_for_test(waiter);
+        if let Some(state) = TransfersState::upgrade(&self.transfers) {
+            state.replace_waiter_for_test(waiter);
         }
     }
 
     /// Tells why transfer `id` waits, as an hour of waiting would (PRD39-S5).
     #[cfg(feature = "test-hooks")]
     pub async fn notify_stuck_for_test(&self, id: &str) {
-        self.queue.notify_stuck(&id.to_string()).await;
+        if let Some(state) = TransfersState::upgrade(&self.transfers) {
+            state.notify_stuck_for_test(id).await;
+        }
     }
 
     /// Stops accepting, closes the event sockets and the machines' forwards, ends the sign-ins and the
@@ -617,7 +619,9 @@ impl RunningServer {
     /// and returns. The live sessions are not ended here: see [`Sessions::shutdown`].
     pub async fn stop(mut self) -> io::Result<()> {
         // First: an engine must write nothing once another core may run on the same data.
-        self.queue.stop_all();
+        let stop_transfers = self.stop_transfers.into_inner();
+        let stop_transfers = stop_transfers.unwrap_or_else(|p| p.into_inner());
+        stop_transfers().await;
         self.closing.send_replace(true);
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
@@ -763,7 +767,7 @@ pub async fn serve(
     sessions.set_launch_plugins(Arc::new(PluginsOfLaunch(
         plugins.state.project_plugins.clone(),
     )));
-    let transfers = TransfersInner::new(
+    let transfers_part = hub_transfers::assemble(
         &env,
         hub_transfers::Deps {
             files: files.state.clone(),
@@ -771,8 +775,10 @@ pub async fn serve(
             datalinks: machines_part.state.datalinks.clone(),
             push: machines_part.state.push.clone(),
         },
-        &config.hooks.transfers(),
-    );
+        config.hooks.transfers(),
+    )
+    .await
+    .map_err(io::Error::other)?;
     let state = Arc::new(AppState {
         port: addr.port(),
         log,
@@ -785,19 +791,20 @@ pub async fn serve(
         env,
         rules: path_rules().clone(),
         passkey_challenges: Challenges::default(),
-        transfers,
+        transfers: transfers_part.state,
         sign_ins: sessions_part.state.sign_ins.clone(),
         plugins: plugins.state,
     });
     agent_parts.connect(&state);
     #[cfg(feature = "test-hooks")]
-    let transfers = Arc::downgrade(&state.transfers);
+    let transfers = state.transfers.downgrade();
     let parts = files
         .router
         .merge(agents.router)
         .merge(machines_part.router)
         .merge(sessions_part.router)
-        .merge(plugins.router);
+        .merge(plugins.router)
+        .merge(transfers_part.router);
     let app = router(state.clone(), parts);
     let (stop, stopped) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
@@ -809,21 +816,10 @@ pub async fn serve(
     });
     // After the routes are up; no machine waits for another.
     state.machines_part.connect();
-    // Taken before `start_up`: a transfer it carries on with may end before a task would get
-    // to subscribe.
-    crate::transfers::push::spawn_transfers(
-        state.machines_part.push.clone(),
-        state.transfers.transfers.notices(),
-        (*state.machines_part.machines).clone(),
-        state.env.closing.clone(),
-    );
     // After the machines start connecting: a transfer waits for one that is not there yet.
-    state.transfers.transfers.start_up().await;
-    state.transfers.transfers.start_cleanup();
-    let queue = state.transfers.transfers.clone();
+    state.transfers.start_up().await;
     state.machines_part.follow();
     Ok(RunningServer {
-        queue,
         addr,
         web_found,
         stop: Some(stop),
@@ -836,6 +832,7 @@ pub async fn serve(
         machines: machines_part.state,
         #[cfg(feature = "test-hooks")]
         transfers,
+        stop_transfers: Mutex::new(transfers_part.stop),
         stop_machines: Mutex::new(machines_part.stop),
         stop_sessions: Mutex::new(sessions_part.stop),
         stop_plugins: Mutex::new(plugins.stop),
