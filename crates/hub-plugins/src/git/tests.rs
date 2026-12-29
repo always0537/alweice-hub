@@ -242,6 +242,128 @@ async fn downloads_a_repo() {
 }
 
 #[tokio::test]
+async fn the_newest_commit_is_what_a_download_gets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    fs::create_dir(&work).unwrap();
+    let repo = tmp.path().join("repo");
+    init(&repo);
+    let make = |name: &str| {
+        fs::write(repo.join("a.txt"), name).unwrap();
+        commit_all(&repo, name)
+    };
+    let with_message = |name: &str| {
+        let who = [
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+        ];
+        let tag = ["-c", "tag.gpgsign=false", "tag", "-a", "-m", "x", name];
+        sh(&[&["-C", s(&repo)], &who[..], &tag[..]].concat());
+    };
+    let first = make("one");
+    sh(&["-C", s(&repo), "tag", "light"]);
+    with_message("told");
+    with_message("both");
+    let second = make("two");
+    sh(&["-C", s(&repo), "branch", "both"]);
+    let third = make("three");
+    // Listed too when git is asked for HEAD.
+    let other = "refs/remotes/origin/HEAD";
+    sh(&["-C", s(&repo), "update-ref", other, &first]);
+
+    let url = url_of(&repo);
+    let named = |name: &str| Some(Rev::Ref(name.to_string()));
+    let revs = [
+        (None, &third),
+        (named("main"), &third),
+        (named("light"), &first),
+        (named("told"), &first),
+        (named("both"), &second),
+        (Some(Rev::Sha(second.clone())), &second),
+    ];
+    for (i, (rev, commit)) in revs.iter().enumerate() {
+        let asked = newest(&git(), &url, rev.as_ref(), &work).await;
+        assert_eq!(asked.unwrap().as_ref(), Some(*commit), "{rev:?}");
+        assert_eq!(fs::read_dir(&work).unwrap().count(), 0);
+        let to = tmp.path().join(format!("to-{i}"));
+        let got = download(&git(), &url, rev.as_ref(), &to, &work).await;
+        assert_eq!(got.as_ref(), Ok(*commit), "{rev:?}");
+    }
+
+    let gone = url_of(&tmp.path().join("no-such-repo"));
+    assert!(newest(&git(), &gone, None, &work).await.is_err());
+    assert_eq!(fs::read_dir(&work).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn asks_for_whole_names_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init(&repo);
+    let (git, url) = (git(), url_of(&repo));
+    assert_eq!(newest(&git, &url, None, tmp.path()).await, Ok(None));
+
+    fs::write(repo.join("a.txt"), "x").unwrap();
+    commit_all(&repo, "x");
+    sh(&["-C", s(&repo), "branch", "foo/v1"]);
+    for name in ["v1", "none"] {
+        let rev = Rev::Ref(name.into());
+        let asked = newest(&git, &url, Some(&rev), tmp.path()).await;
+        assert_eq!(asked, Ok(None), "{name}");
+        let to = tmp.path().join(name);
+        let got = download(&git, &url, Some(&rev), &to, tmp.path()).await;
+        assert!(got.is_err(), "{name}");
+    }
+
+    let names = ["HEAD".to_string()];
+    let id = "0123456789abcdef".repeat(4);
+    for (commit, is_one) in [
+        (&id[..40], true),
+        (&id[..], true),
+        (&id[..39], false),
+        (&id.to_uppercase()[..40], false),
+        ("ref: refs/heads/main", false),
+    ] {
+        let expected = is_one.then(|| commit.to_string());
+        let listed = format!("{commit}\tHEAD\n");
+        assert_eq!(commit_of(&listed, &names), expected, "{commit}");
+        let listed = format!("{commit}\trefs/remotes/origin/HEAD\n");
+        assert_eq!(commit_of(&listed, &names), None);
+    }
+}
+
+#[test]
+fn the_question_is_as_limited_as_a_download() {
+    let url = "https://github.com/owner/repo.git";
+    let (git, hooks, work) = (Path::new("git"), Path::new("empty"), Path::new("work"));
+    let names = ["refs/heads/v1", "refs/tags/v1^{}"].map(str::to_string);
+    for ssh_is_set in [false, true] {
+        let clone = Download {
+            git,
+            url,
+            rev: None,
+            dir: Path::new("to"),
+            work,
+            hooks,
+            ssh_is_set,
+        };
+        let clone = clone.commands().remove(0);
+        let asks = question(git, hooks, ssh_is_set, work, url, &names);
+
+        let of_clone = args(&clone);
+        let limits = of_clone.iter().position(|arg| arg == "clone").unwrap();
+        let rest = ["ls-remote", "--", url, &names[0], &names[1]];
+        let rest = rest.map(str::to_string);
+        assert_eq!(args(&asks), [&of_clone[..limits], &rest].concat());
+        let (asks, clone) = (asks.as_std(), clone.as_std());
+        assert!(asks.get_envs().eq(clone.get_envs()));
+        assert_eq!(asks.get_current_dir(), clone.get_current_dir());
+    }
+}
+
+#[tokio::test]
 async fn a_download_that_fails() {
     let tmp = tempfile::tempdir().unwrap();
     let url = url_of(&tmp.path().join("no-such-repo"));
