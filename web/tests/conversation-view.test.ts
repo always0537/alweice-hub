@@ -243,6 +243,63 @@ describe('the conversation area', () => {
     expect(byTest('mode-menu').exists()).toBe(false)
   })
 
+  it('switches the effort, and follows the model', async () => {
+    const switched = later()
+    const EFFORT = 'PUT /api/sessions/S1/effort'
+    answer(EFFORT, switched.reply, error(424, 'AGENT_REJECTED', 'no'))
+    const efforts = [
+      { id: 'low', name: 'Low' },
+      { id: 'high', name: 'High' },
+    ]
+    const models = [
+      { id: 'm1', name: 'Small' },
+      { id: 'm2', name: 'Big' },
+    ]
+    await openS1(viewOf({ models, model: 'm1', efforts, effort: 'low' }))
+    const effort = () => wrapper.find('[id$=session-effort]')
+    async function pick(label: string) {
+      await effort().trigger('keydown', { key: 'ArrowDown' })
+      await settle()
+      const options = wrapper.findAll('[id$=session-effort-list] [role=option]')
+      await options.find((o) => o.text() === label)!.trigger('mousedown')
+      await settle()
+    }
+
+    // The new value once the agent switched.
+    await pick('High')
+    const puts = calls.filter((c) => c.path === '/api/sessions/S1/effort')
+    expect(puts.map((c) => [c.method, JSON.parse(c.body!)])).toEqual([['PUT', { effort: 'high' }]])
+    expect(effort().text()).toBe('Low')
+    switched.give({ status: 200, body: { effort: 'high' } })
+    await settle()
+    expect(effort().text()).toBe('High')
+
+    // Refused: the old value, and why.
+    await pick('Low')
+    expect(effort().text()).toBe('High')
+    expect(byTest('switch-error').text()).toBe("The agent didn't accept this setting: no")
+
+    // Another model has other efforts, or none.
+    await send(ev(6, 'model_changed', { model: 'm2' }))
+    const others = [{ id: 'max', name: 'Max' }, efforts[0]]
+    await send(ev(7, 'effort_changed', { efforts: others, effort: 'max' }))
+    expect(effort().text()).toBe('Max')
+    await effort().trigger('keydown', { key: 'ArrowDown' })
+    await settle()
+    const offered = wrapper.findAll('[id$=session-effort-list] [role=option]')
+    expect(offered.map((o) => o.text())).toEqual(['Max', 'Low'])
+    await send(ev(8, 'effort_changed', { efforts: [], effort: null }))
+    expect(byTest('effort-menu').exists()).toBe(false)
+
+    // `session.state` has both; an older core's has neither.
+    const state = { state: 'running', models, model: 'm2', modes: [], mode: null }
+    await send(ev(9, 'state', { ...state, efforts, effort: 'low' }))
+    expect(effort().text()).toBe('Low')
+    await send(ev(10, 'state', state))
+    expect(byTest('effort-menu').exists()).toBe(false)
+    expect(byTest('model-menu').exists()).toBe(true)
+  })
+
   it('no meter before the agent reports', async () => {
     await openS1(viewOf({ usage: null }))
     expect(byTest('chat-input').exists()).toBe(true)

@@ -68,6 +68,7 @@ import {
   sendCommand,
   sendNow,
   sendPrompt,
+  setEffort,
   setMode,
   setModel,
   takeOver,
@@ -734,7 +735,7 @@ async function stop() {
   }
 }
 
-// The model and permission mode chips: the new value shows once the agent switched.
+// The model, effort and permission mode chips: the new value shows once the agent switched.
 const switchError = ref('')
 
 async function pickModel(model: string) {
@@ -744,6 +745,20 @@ async function pickModel(model: string) {
   try {
     const now = await setModel(id.value, model, machine.value)
     if (view.value === shown) shown.model = now
+  } catch (e) {
+    if (e instanceof ApiError && view.value === shown) {
+      switchError.value = texts.settingRejected(e.message)
+    }
+  }
+}
+
+async function pickEffort(effort: string) {
+  const shown = view.value
+  if (!shown || effort === shown.effort) return
+  switchError.value = ''
+  try {
+    const now = await setEffort(id.value, effort, machine.value)
+    if (view.value === shown) shown.effort = now
   } catch (e) {
     if (e instanceof ApiError && view.value === shown) {
       switchError.value = texts.settingRejected(e.message)
@@ -1516,6 +1531,8 @@ const notice = 'self-center text-center text-[13px] text-faint'
           :stopping="stopping"
           :models="view.models"
           :model="view.model"
+          :efforts="view.efforts"
+          :effort="view.effort"
           :modes="view.modes"
           :mode="view.mode"
           :send-error="sendError"
@@ -1542,6 +1559,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
           @retry-picture="retryPicture(machine, $event)"
           @stop="stop"
           @pick-model="pickModel"
+          @pick-effort="pickEffort"
           @pick-mode="pickMode"
         >
           <template #more>

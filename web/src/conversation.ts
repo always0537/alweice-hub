@@ -163,6 +163,10 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
     case 'session.mode_changed':
       view.mode = d.mode
       break
+    case 'session.effort_changed':
+      view.efforts = d.efforts
+      view.effort = d.effort
+      break
     case 'session.usage':
       view.usage = { used: d.used, size: d.size }
       break
@@ -171,6 +175,8 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
       view.modes = d.modes ?? null
       view.model = d.model ?? null
       view.mode = d.mode ?? null
+      view.efforts = d.efforts ?? null
+      view.effort = d.effort ?? null
       break
     case 'session.updated': {
       const was = view.session.state
@@ -189,6 +195,8 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
         view.modes = null
         view.model = null
         view.mode = null
+        view.efforts = null
+        view.effort = null
         view.usage = null
       } else if (was === 'ended') {
         return 'read-again'

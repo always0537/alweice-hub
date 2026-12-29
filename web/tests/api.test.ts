@@ -25,6 +25,7 @@ import {
   sendCommand,
   sendNow,
   sendPrompt,
+  setEffort,
   setMode,
   setModel,
   setPinned,
@@ -575,6 +576,10 @@ describe('chat calls', () => {
     expect(await setMode('S/1', 'plan')).toBe('plan')
     expect(last()).toEqual({ method: 'PUT', path: `${P}/mode`, body: { mode: 'plan' } })
 
+    answer(`PUT ${P}/effort`, { status: 200, body: { effort: 'high' } })
+    expect(await setEffort('S/1', 'high')).toBe('high')
+    expect(last()).toEqual({ method: 'PUT', path: `${P}/effort`, body: { effort: 'high' } })
+
     answer(`POST ${P}/end`, { status: 202, body: {} })
     await endSession('S/1')
     expect(last()).toEqual({ method: 'POST', path: `${P}/end`, body: {} })
@@ -609,6 +614,7 @@ describe('chat calls', () => {
       `POST ${P}/background/b%2F1/stop`,
       `PUT ${P}/model`,
       `PUT ${P}/mode`,
+      `PUT ${P}/effort`,
       `POST ${P}/end`,
       `POST ${P}/resume`,
       `DELETE ${P}`,
@@ -626,6 +632,7 @@ describe('chat calls', () => {
     await timesOutAfter(() => stopBackgroundTask('S/1', 'b/1'), 10_000)
     await timesOutAfter(() => setModel('S/1', 'x'), 10_000)
     await timesOutAfter(() => setMode('S/1', 'x'), 10_000)
+    await timesOutAfter(() => setEffort('S/1', 'x'), 10_000)
     await timesOutAfter(() => endSession('S/1'), 10_000)
   })
 })

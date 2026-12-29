@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// The field to write in, as in V1: the model and permission mode chips and the details button on
-// the toolbar under it, and on the right one round button in one place, Send while no turn runs
+// The field to write in, as in V1: the model, effort and permission mode chips and the details
+// button on the toolbar under it, and on the right one round button in one place, Send while no turn runs
 // and Stop while one does. On a computer Enter sends (also while a turn runs) and
 // Shift+Enter goes to the next line. On a phone or tablet (`touchPrimary`), whose keyboard has no
 // Shift+Enter, Enter goes to the next line and only Send sends, so while a turn runs Send shows
@@ -45,6 +45,9 @@ const props = defineProps<{
   stopping: boolean
   models: Choice[] | null | undefined
   model: string | null | undefined
+  // Both missing from an older core.
+  efforts?: Choice[] | null
+  effort?: string | null
   modes: Choice[] | null | undefined
   mode: string | null | undefined
   sendError: string
@@ -76,6 +79,7 @@ const emit = defineEmits<{
   send: []
   stop: []
   pickModel: [id: string]
+  pickEffort: [id: string]
   pickMode: [id: string]
   compact: []
   // `/` was typed before the command list was read.
@@ -89,7 +93,7 @@ const emit = defineEmits<{
 }>()
 
 // A chip only shows once the agent has said what is in use: a guess would show the wrong
-// model or mode. A current value the list doesn't have (a model id a turn named) is added as is.
+// model, effort or mode. A current value the list doesn't have (a model id a turn named) is added as is.
 const asOptions = (list: Choice[] | null | undefined, current: string | null | undefined) => {
   if (!current || !list || list.length === 0) return []
   const options = list.map((c) => ({ id: c.id, label: c.name }))
@@ -97,6 +101,7 @@ const asOptions = (list: Choice[] | null | undefined, current: string | null | u
   return options
 }
 const modelOptions = computed(() => asOptions(props.models, props.model))
+const effortOptions = computed(() => asOptions(props.efforts, props.effort))
 const modeOptions = computed(() => asOptions(props.modes, props.mode))
 
 // The command list under `/`.
@@ -104,6 +109,7 @@ const field = useTemplateRef<HTMLTextAreaElement>('field')
 // Several composers can be on the page: an id is only this one's with what `useId` gives.
 const uid = useId()
 const modelId = `${uid}-session-model`
+const effortId = `${uid}-session-effort`
 const modeId = `${uid}-session-mode`
 const slashListId = `${uid}-slash-menu`
 const optionId = (spec: CommandSpec) => `${uid}-slash-option-${spec.name}`
@@ -274,6 +280,10 @@ function onChosen() {
 
 const round =
   'inline-grid size-8 shrink-0 place-items-center rounded-full bg-fg text-bg transition-colors duration-100 enabled:hover:opacity-85 disabled:opacity-40'
+// With three menus a narrow toolbar shares its width between them, however long their names are, so
+// that some of each can be read; what still does not fit goes on a second line.
+const isCrowded = computed(() => effortOptions.value.length > 0)
+const menuBox = computed(() => (isCrowded.value ? 'min-w-0 max-w-max flex-[1_1_76px]' : 'min-w-0'))
 const errorText = 'text-[13px] text-error'
 // An icon button without a background, unlike Send and Stop.
 const plain =
@@ -334,7 +344,10 @@ const plain =
       />
       <!-- Too narrow for both, the buttons on the right go on a line of their own. -->
       <div class="flex min-w-0 flex-wrap items-center gap-1 px-2 pt-1 pb-2">
-        <div class="flex min-w-0 flex-[1_1_150px] items-center gap-1">
+        <div
+          class="flex min-w-0 items-center gap-1"
+          :class="isCrowded ? 'flex-[1_1_270px] flex-wrap' : 'flex-[1_1_150px]'"
+        >
           <template v-if="takesPictures && onTouch">
             <input
               ref="pictureInput"
@@ -360,8 +373,9 @@ const plain =
             </button>
           </template>
           <span :id="`${modelId}-label`" class="sr-only">{{ texts.modelLabel }}</span>
+          <span :id="`${effortId}-label`" class="sr-only">{{ texts.effortLabel }}</span>
           <span :id="`${modeId}-label`" class="sr-only">{{ texts.permissionMode }}</span>
-          <span v-if="modelOptions.length > 0" class="min-w-0" data-test="model-menu">
+          <span v-if="modelOptions.length > 0" :class="menuBox" data-test="model-menu">
             <Select
               :id="modelId"
               variant="chip"
@@ -371,7 +385,17 @@ const plain =
               @update:model-value="emit('pickModel', $event)"
             />
           </span>
-          <span v-if="modeOptions.length > 0" class="min-w-0" data-test="mode-menu">
+          <span v-if="effortOptions.length > 0" :class="menuBox" data-test="effort-menu">
+            <Select
+              :id="effortId"
+              variant="chip"
+              :model-value="effort ?? ''"
+              :options="effortOptions"
+              :labelledby="`${effortId}-label`"
+              @update:model-value="emit('pickEffort', $event)"
+            />
+          </span>
+          <span v-if="modeOptions.length > 0" :class="menuBox" data-test="mode-menu">
             <Select
               :id="modeId"
               variant="chip"
