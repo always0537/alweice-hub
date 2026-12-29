@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 
+use super::auto::{self, Found, NotChecked};
 use super::installed::look_elsewhere;
 use super::list::{Checked, in_store};
 use super::market::{Entry, Rev, Source, read_marketplace};
@@ -50,6 +51,8 @@ pub(super) struct State {
     /// By the id of the marketplace and the plugin's name: what was found in plugins kept
     /// elsewhere before the marketplace was downloaded again.
     before: HashMap<String, HashMap<String, Checked>>,
+    /// What the round found so far, for [`auto::look`].
+    found: Found,
 }
 
 #[derive(Clone)]
@@ -153,6 +156,7 @@ impl State {
         self.forget_errors(marketplace, None);
         self.round.retain(|item| item.marketplace != marketplace);
         self.before.remove(marketplace);
+        self.found.forget(marketplace);
     }
 
     /// Whether what `item` finds still counts: not when its marketplace was removed, or
@@ -190,6 +194,8 @@ pub(super) fn downloaded(
     let known = state.before.entry(marketplace.to_string()).or_default();
     known.extend(before);
     if by_refresh {
+        // Now, and not once the job has ended: the round can have come to its plugins by then.
+        state.found.forget_failures(marketplace);
         let items = state.round.iter_mut();
         for item in items.filter(|item| item.marketplace == marketplace) {
             if item.is_started {
@@ -205,10 +211,15 @@ pub(super) fn downloaded(
     Ok(())
 }
 
-/// After a refresh: has the plugins kept elsewhere checked, if there are any. Whether a round
-/// started.
+/// After a refresh that worked: has the plugins kept elsewhere checked, if there are any. Whether a
+/// round started.
 pub(super) fn start_rest(inner: &Arc<Inner>, held: &mut Held, marketplace: &str) -> bool {
+    held.checks.found.succeeded.insert(marketplace.to_string());
     if !held.checks.refreshed.remove(marketplace) {
+        // The end of a round that runs tells it too.
+        if !held.checks.running {
+            tell(inner, held);
+        }
         return false;
     }
     let mut items = held.checks.round.iter();
@@ -439,6 +450,14 @@ fn run(inner: &Arc<Inner>, held: &mut Held) -> bool {
     true
 }
 
+/// Hands on what was found.
+fn tell(inner: &Arc<Inner>, held: &mut Held) {
+    let found = std::mem::take(&mut held.checks.found);
+    if inner.settings.auto && !held.stopping {
+        auto::look(inner, held, found);
+    }
+}
+
 /// The round that runs. Dropping it ends the round, also after a panic.
 struct Round {
     inner: Arc<Inner>,
@@ -456,6 +475,7 @@ impl Round {
         if next.is_none() {
             held.checks.running = false;
             self.is_over = true;
+            tell(&self.inner, &mut held);
         }
         next
     }
@@ -501,14 +521,14 @@ async fn check(inner: &Arc<Inner>, item: &Item) {
         match in_time(inner, &work, &is_done, newest).await {
             // A refresh was faster, or it was removed.
             Ok(()) if !is_done.load(Ordering::SeqCst) => return,
-            Ok(()) => all = true,
-            Err(why) => {
-                let failed = failed(inner, "marketplace", item, why);
+            Ok(()) => {
+                all = true;
                 let mut held = inner.lock();
                 if held.checks.is_wanted(item) {
-                    held.checks.failed.insert(item.marketplace.clone(), failed);
+                    held.checks.found.succeed(&item.marketplace);
                 }
             }
+            Err(why) => failed(inner, item, None, why).await,
         }
     }
     let (row, rest) = match rest(inner, item, all).await {
@@ -535,25 +555,54 @@ async fn check(inner: &Arc<Inner>, item: &Item) {
             looked.await.map(|_| ())
         };
         if let Err(why) = in_time(inner, &work, &kept, looked).await {
-            let failed = failed(inner, "a plugin", item, why);
-            let mut held = inner.lock();
-            if held.checks.is_wanted(item) {
-                let key = key(&row.id, &far.name);
-                held.checks.failed_plugins.insert(key, failed);
-            }
+            failed(inner, item, Some(far.name), why).await;
         }
     }
 }
 
-fn failed(inner: &Inner, what: &str, item: &Item, why: Failure) -> Failed {
+/// Notes why the marketplace, or the `plugin` of it that is kept elsewhere, could not be checked,
+/// unless that does not count any more.
+async fn failed(inner: &Inner, item: &Item, plugin: Option<String>, why: Failure) {
+    let id = item.marketplace.clone();
+    let what = match &plugin {
+        Some(_) => "a plugin",
+        None => "marketplace",
+    };
     // Not the message: git's can name the address.
     inner.settings.log.info(&format!(
-        "plugin check of {what} in {} failed: {}",
-        item.marketplace, why.code
+        "plugin check of {what} in {id} failed: {}",
+        why.code
     ));
-    Failed {
-        message: why.message,
+    let failed = Failed {
+        message: why.message.clone(),
         at: inner.settings.clock.now(),
+    };
+    let db = &inner.settings.db;
+    let is_auto = db.call(move |c| marketplaces::is_auto_update(c, &id)).await;
+    let is_auto = is_auto.unwrap_or_else(|e| {
+        inner.internal(e);
+        false
+    });
+    let mut held = inner.lock();
+    let checks = &mut held.checks;
+    if !checks.is_wanted(item) {
+        return;
+    }
+    let id = item.marketplace.clone();
+    match &plugin {
+        Some(plugin) => {
+            checks.failed_plugins.insert(key(&id, plugin), failed);
+        }
+        None => {
+            checks.failed.insert(id.clone(), failed);
+        }
+    }
+    if is_auto {
+        checks.found.fail(NotChecked {
+            marketplace: id,
+            plugin,
+            why,
+        });
     }
 }
 

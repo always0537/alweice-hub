@@ -43,7 +43,7 @@ use super::project_place::Place;
 use super::projects::ProjectPlugins;
 use super::switch_folders::SwitchFolders;
 use super::{
-    checks, errors, fill, installed, marketplaces, moves, package, pending, project_moves,
+    auto, checks, errors, fill, installed, marketplaces, moves, package, pending, project_moves,
     project_sync, removals, updates,
 };
 
@@ -486,6 +486,7 @@ pub(super) struct Held {
     jobs: Vec<Job>,
     pub checks: checks::State,
     pub fill: fill::State,
+    pub auto: auto::State,
     /// The tasks of the running job and the round of checks, and those not seen ending yet.
     pub tasks: JoinSet<()>,
     /// The ids of the marketplaces being removed: no job of theirs starts.

@@ -51,6 +51,12 @@ pub(super) fn rows(c: &Connection) -> rusqlite::Result<Vec<Row>> {
     .collect()
 }
 
+/// Whether the marketplace `id` updates itself; not when it is gone.
+pub(super) fn is_auto_update(c: &Connection, id: &str) -> rusqlite::Result<bool> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM plugin_marketplaces WHERE id = ?1 AND auto_update = 1)";
+    c.query_row(sql, [id], |r| r.get(0))
+}
+
 /// Sets whether the marketplace `id` updates itself; whether that changed anything.
 pub(super) fn set_auto_update(c: &Connection, id: &str, on: bool) -> rusqlite::Result<bool> {
     let changed = c.execute(
