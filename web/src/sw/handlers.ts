@@ -15,6 +15,10 @@
 // Before it shows, the tabs in front are asked whether they have the transfers list open; the
 // page answers that (PRD39-S8), and a page that does not know the question counts as no.
 //
+// A push about plugins (PRD-67) says which were updated, or what could not be updated or checked,
+// and on which machine when it is another one. No tab is asked before it shows: the page does not
+// say what was updated, so a notice held back would be told nowhere.
+//
 // On a click every window is asked `{ type: 'alweice-where?', session, machine }`, and answers
 // `{ has, main, group }` (PRD-42 I9): whether it has that conversation's tab, whether it is a main
 // window, and which main window it belongs with. The worker cannot read what the windows keep in
@@ -33,6 +37,8 @@
 import type { MachineId } from '../api'
 import { fromBase64url } from '../base64url'
 import { noticeTag, sessionPath } from '../paths'
+import { noticeReason, type NoticeWhy } from '../pluginFailures'
+import type { Installable } from '../plugins'
 import { texts } from '../texts'
 
 /**
@@ -207,12 +213,115 @@ function machineOf(push: Record<string, unknown>): { id: string; name: string } 
     : undefined
 }
 
+type Fields = Record<string, unknown>
+const isFields = (v: unknown): v is Fields => typeof v === 'object' && v !== null
+const isListOf = <T>(v: unknown, is: (item: unknown) => item is T): v is T[] =>
+  Array.isArray(v) && v.every(is)
+const isText = (v: unknown): v is string => typeof v === 'string'
+
+interface UpdatedPlugin {
+  name: string
+  version: string | null
+  off: string[]
+}
+const isUpdatedPlugin = (v: unknown): v is UpdatedPlugin =>
+  isFields(v) && isText(v.name) && isNameOrNull(v.version) && isListOf(v.off, isText)
+
+interface Problem {
+  kind: 'update' | 'check'
+  name: string
+  why?: unknown
+}
+const isProblem = (v: unknown): v is Problem =>
+  isFields(v) && (v.kind === 'update' || v.kind === 'check') && isText(v.name)
+
+const isAgentFailure = (v: unknown): v is { agent: string; message: string } =>
+  isFields(v) && isText(v.agent) && isText(v.message)
+
+/** Why `problem` failed; `undefined` when it cannot be read. */
+function whyOf({ kind, why }: Problem): NoticeWhy | undefined {
+  if (!isFields(why) || !isText(why.code) || !isText(why.message)) return undefined
+  const { code, message, blocked, extras, failures } = why
+  if (kind === 'update' && code === 'CANT_INSTALL') {
+    if (!isText(blocked) || !isListOf(extras, isText)) return undefined
+    // One a newer core added is said as `unreadable` is, as on the page.
+    return { code, message, blocked: blocked as Installable, extras }
+  }
+  if (kind === 'update' && code === 'AGENTS_FAILED') {
+    if (!isListOf(failures, isAgentFailure) || failures.length === 0) return undefined
+    return { code, message, failures }
+  }
+  return { code, message }
+}
+
+/** The title and the body for `problems`, of which `more` did not fit in the push. */
+function problemsText(
+  problems: Problem[],
+  more: number,
+  machineName: string,
+): { title: string; body: string } | undefined {
+  const words = texts.pushPlugins
+  const [first] = problems
+  if (first === undefined) return undefined
+  if (problems.length === 1 && more === 0) {
+    const why = whyOf(first)
+    if (why === undefined) return undefined
+    return {
+      title: first.kind === 'update' ? words.couldntUpdate(first.name) : words.couldntCheck(first.name),
+      body: noticeReason(first.kind, why, machineName),
+    }
+  }
+  const updates = problems.filter(({ kind }) => kind === 'update').length
+  // The core leaves the last ones out, and those about updates come first: with one of these here,
+  // what is missing can be of either kind; with none, it is all checks.
+  const title =
+    updates === 0
+      ? words.couldntCheckMany
+      : more === 0 && updates === problems.length
+        ? words.couldntUpdateMany(updates)
+        : words.couldntUpdateSome
+  return { title, body: words.list(problems.map(({ name }) => name), more) }
+}
+
+/**
+ * The notification for a push about plugins (DESIGN-67 I5): `{ v: 1, kind: 'plugins', id, event,
+ * more }`, with `plugins` when `updated` or `problems` when `failed`, and `machine` as a
+ * conversation's has. `undefined` when it cannot be read.
+ */
+function pluginsNotice(push: Fields): Notice | undefined {
+  const { id, event, plugins, problems, more = 0 } = push
+  const machine = machineOf(push)
+  if (!isText(id) || machine === undefined) return undefined
+  if (typeof more !== 'number' || !Number.isInteger(more) || more < 0) return undefined
+  let said: { title: string; body: string } | undefined
+  if (event === 'updated' && isListOf(plugins, isUpdatedPlugin) && plugins.length > 0) {
+    const words = texts.pushPlugins
+    const names = plugins.map(({ name, version, off }) => words.plugin(name, version, off))
+    said = { title: words.updated, body: words.list(names, more) }
+  } else if (event === 'failed' && isListOf(problems, isProblem)) {
+    said = problemsText(problems, more, machine?.name ?? texts.thisComputer)
+  }
+  if (said === undefined) return undefined
+  return {
+    title: machine === null ? said.title : texts.pushKindOn(said.title, machine.name),
+    options: {
+      body: said.body,
+      ...ICONS,
+      tag: `plugins-${id}`,
+      renotify: true,
+      data: { plugins: true, machine: machine?.id ?? 'local' },
+    },
+    ask: null,
+  }
+}
+
 /**
  * The notification for a push's content (DESIGN-25 I6): `{ v: 1, kind, session, title }`, and
  * `machine: { id, name }` for another machine's conversation (DESIGN-34 I3). Something it cannot
  * read (another version, a field missing, not JSON) still shows one, as every push must: only a
  * core and web app of different versions send that. For the click, `data` has `session` and
- * `machine` (`null` for this machine's), or `transfers: true` for a transfer's notice.
+ * `machine` (`null` for this machine's), or `transfers: true` for a transfer's notice, or
+ * `plugins: true` and `machine` (`local` for this one) for one about plugins.
  */
 export function noticeFor(data: unknown): Notice {
   const push = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>
@@ -230,6 +339,10 @@ export function noticeFor(data: unknown): Notice {
   }
   if (push.v === 1 && push.kind === 'transfer') {
     const notice = transferNotice(push)
+    if (notice !== undefined) return notice
+  }
+  if (push.v === 1 && push.kind === 'plugins') {
+    const notice = pluginsNotice(push)
     if (notice !== undefined) return notice
   }
   const { session, title } = push
