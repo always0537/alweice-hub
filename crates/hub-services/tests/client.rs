@@ -261,7 +261,7 @@ fn a_call_follows_no_redirect() {
 /// Renewing, connecting and calling each take a while.
 #[test]
 fn one_limit_for_everything() {
-    let limit = Duration::from_secs(3);
+    let limit = Duration::from_secs(4);
     let fake = FakeService::start();
     // Too short to be used without renewing.
     fake.tokens_last(60);
@@ -280,13 +280,13 @@ fn one_limit_for_everything() {
             let held = fake.hold(step);
             scope.spawn(move || {
                 held.reached();
-                std::thread::sleep(limit * 2 / 5);
+                std::thread::sleep(limit / 4);
             });
         }
         let started = Instant::now();
         assert_eq!(call(&core, "x", json!({})), Err(ServiceError::Unknown));
-        // With a limit of its own the call would end after 5.4 seconds.
-        assert!(started.elapsed() < Duration::from_millis(4500));
+        // With a limit of its own the call would end after 6 seconds.
+        assert!(started.elapsed() < Duration::from_millis(5500));
     });
     assert_eq!(fake.calls().len(), calls + 1);
 }

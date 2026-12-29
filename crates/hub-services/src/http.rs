@@ -177,7 +177,6 @@ impl Read for Watched<'_> {
     }
 }
 
-/// `host:port` of `url`.
 fn address(url: &str) -> Option<String> {
     let uri: Uri = url.parse().ok()?;
     let usual = if uri.scheme_str() == Some("http") {
@@ -257,7 +256,6 @@ fn read(mut response: Response<Body>, id: Option<u64>) -> Result<Answer, Failure
     Ok(answer)
 }
 
-/// Everything there is.
 fn read_all(reader: impl Read, limit: usize) -> io::Result<Found> {
     let mut body = Vec::new();
     reader.take(limit as u64 + 1).read_to_end(&mut body)?;

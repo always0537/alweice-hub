@@ -53,7 +53,6 @@ pub struct Hooks {
     pub tick: Option<Duration>,
 }
 
-/// How long things may take.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limits {
     pub(crate) call: Duration,
@@ -66,7 +65,6 @@ pub(crate) struct Limits {
 }
 
 impl Hooks {
-    /// The services there are.
     pub(crate) fn services(&self) -> Vec<Service> {
         #[cfg(feature = "test-hooks")]
         if let Some(services) = &self.services {

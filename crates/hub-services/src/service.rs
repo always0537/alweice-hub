@@ -43,7 +43,6 @@ pub struct Lookup {
     pub keep: BTreeMap<String, String>,
 }
 
-/// The services this Hub offers.
 pub(crate) fn offered() -> Vec<Service> {
     if OPEN { vec![jira()] } else { Vec::new() }
 }

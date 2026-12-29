@@ -12,7 +12,6 @@ use crate::service::Lookup;
 use crate::services::{Services, Slot, lock};
 use crate::store::SignIn;
 
-/// One service and its tools.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServiceTools {
     pub id: String,

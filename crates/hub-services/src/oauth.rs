@@ -104,7 +104,6 @@ impl OAuth<'_> {
         id.map(str::to_string).ok_or(GARBLED)
     }
 
-    /// Asks for tokens with `fields`.
     pub(crate) async fn tokens(
         &self,
         step: &str,
@@ -205,7 +204,6 @@ fn tokens(answer: &Answer) -> Result<Tokens, NoTokens> {
     }
 }
 
-/// What the service says of its error.
 pub(crate) fn explanation(answer: &Answer) -> String {
     let body: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
     said([

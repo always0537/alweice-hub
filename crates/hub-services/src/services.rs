@@ -88,7 +88,6 @@ impl Slot {
 }
 
 impl Services {
-    /// Reads the sign-ins kept.
     pub(crate) async fn start(env: &PartEnv, hooks: &Hooks) -> Result<Services, String> {
         let services = hooks.services();
         let read = env.db.call(move |c| {

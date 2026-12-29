@@ -8,7 +8,6 @@ use hub_base::error::ApiError;
 /// The most characters shown of what a service says itself.
 const SAID_CHARS: usize = 300;
 
-/// Why a service could not be reached.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reason {
     HostNotFound,
@@ -57,7 +56,7 @@ pub(crate) fn said<'a>(texts: impl IntoIterator<Item = Option<&'a str>>) -> Opti
     })
 }
 
-/// `text` as a sentence.
+/// Some services end what they say with a full stop, others do not.
 pub(crate) fn sentence(text: &str) -> String {
     let end = if text.ends_with('.') { "" } else { "." };
     format!("{text}{end}")
@@ -106,7 +105,6 @@ pub(crate) fn over() -> ApiError {
     )
 }
 
-/// Why signing in did not work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SignInError {
     NoOrigin,
