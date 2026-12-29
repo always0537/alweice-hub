@@ -1,13 +1,15 @@
 <script setup lang="ts">
 // The tab bar of one part of the main area on a wide screen (PRD-37, PRD-42): the part's tabs
-// (scrolled sideways when they do not fit; the current one is kept in view) and All tabs. The part
-// in the top left corner also has Show sidebar while the sidebar is collapsed, the one in the top
-// right corner Files. A tab clicked is the current one; its × or a middle click closes it. A tab
-// dragged onto another, of this part or another one, takes that one's place, and goes last anywhere
-// else on the bar (workspace/tabDrag.ts). The focus on a closed tab goes to the tab current after it.
+// (scrolled sideways when they do not fit, with the mouse wheel too; the current one is kept in
+// view) and All tabs. The part in the top left corner also has Show sidebar while the sidebar is
+// collapsed, the one in the top right corner Files. A tab clicked is the current one; its × or a
+// middle click closes it. A tab dragged onto another, of this part or another one, takes that one's
+// place, and goes last anywhere else on the bar (workspace/tabDrag.ts). The focus on a closed tab
+// goes to the tab current after it.
 import { computed, nextTick, onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
 import { isStuck } from '../../files/edit/tabEdits'
 import { kindOf, sessionsOf } from '../../sessions'
+import { scrollSideways } from '../../tabWheel'
 import { texts } from '../../texts'
 import { touchPrimary } from '../../touch'
 import { focusContent, focusCurrentTab, rightPanel, toggleRightPanel } from '../../workspace/layout'
@@ -135,6 +137,7 @@ function onKey(t: Tab, e: KeyboardEvent) {
       class="scroll-thin flex h-full min-w-0 flex-1 items-stretch overflow-x-auto overflow-y-hidden"
       tabindex="-1"
       data-test="tab-strip"
+      @wheel="scrollSideways"
     >
       <div
         v-for="(t, i) in part.tabs"

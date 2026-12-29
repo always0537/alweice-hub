@@ -1,12 +1,13 @@
 <script setup lang="ts">
 // The file lists as tabs on a narrow screen (PRD-43), where one shows at a time: the tabs scroll
-// sideways, Transfers and New panel stay beside them. There with the main list alone too, as those
-// two have no other place there. Closing a list is on its own top, not here, where it would be
-// pressed by mistake.
+// sideways, with the mouse wheel too; Transfers and New panel stay beside them. There with the main
+// list alone too, as those two have no other place there. Closing a list is on its own top, not
+// here, where it would be pressed by mistake.
 import { computed, onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
 import { activePane, scrollToShow, showTab } from '../../files/extraPanes'
 import { paneNames } from '../../files/paneNames'
 import { allPanes, type PaneId } from '../../files/panes'
+import { scrollSideways } from '../../tabWheel'
 import { texts } from '../../texts'
 import NewPanelButton from './NewPanelButton.vue'
 import TransfersButton from './TransfersButton.vue'
@@ -63,6 +64,7 @@ function onKey(e: KeyboardEvent) {
       :aria-label="texts.files"
       class="scroll-thin flex h-full min-w-0 flex-1 items-stretch overflow-x-auto overflow-y-hidden"
       @keydown="onKey"
+      @wheel="scrollSideways"
     >
       <button
         v-for="t in tabs"
