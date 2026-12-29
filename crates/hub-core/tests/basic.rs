@@ -174,6 +174,42 @@ fn the_machines_part_starts_its_work() {
     assert_eq!((r.status, r.body.as_str()), (200, "null"));
 }
 
+/// It goes on with the transfer the core before it left running, which then waits for its machine, and
+/// drops the one that ended long ago. Nothing asks it to.
+#[test]
+fn the_transfers_part_starts_its_work() {
+    let (mut c, _) = core();
+    // Nothing listens there.
+    c.db()
+        .execute_batch(
+            "INSERT INTO machines (id, name, target, host_key_alias, dedupe_key, os, created_at)
+             VALUES ('m1', 'box', 'wc@127.0.0.1:1', 'alweice-m1', 'hub-m1', 'linux', 1);
+             INSERT INTO transfers (id, op, from_machine, to_machine, dest, name, count, state,
+                                    files, done_files, bytes, done_bytes, failed, seq, at, ended)
+             VALUES ('01JF000000000000000000000A', 'copy', 'm1', 'local', '/in', 'a', 1, 'running', 1, 0, 1, 0, 0, 1, 1, NULL),
+                    ('01JF0000000000000000000000', 'copy', 'm1', 'local', '/in', 'b', 1, 'done', 1, 1, 1, 1, 0, 0, 1, 1);
+             INSERT INTO transfer_items (transfer, seq, top, rel, kind, size, dest_rel, answer, state)
+             VALUES ('01JF000000000000000000000A', 0, '/a', '', 'file', 1, 'a', 'fail', 'todo');",
+        )
+        .unwrap();
+    c.restart();
+    let cookie = sign_in(&c);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let r = browser(&c, &cookie, "GET", "/api/transfers", None);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let list = r.json();
+        let transfers = list["transfers"].as_array().unwrap();
+        if transfers.len() == 1 && transfers[0]["state"] == "waiting" {
+            assert_eq!(transfers[0]["id"], "01JF000000000000000000000A", "{list}");
+            assert_eq!(transfers[0]["wait"]["machine"], "m1", "{list}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "not taken over: {list}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// The answer is that of the sessions, which take the agent off the list.
 #[test]
 fn removing_an_agent_goes_through_the_other_parts() {
