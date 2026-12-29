@@ -651,13 +651,16 @@ pub(super) fn is_on(off: &[String], plugin: &str) -> bool {
 }
 
 /// Whether that changed anything. Why it could not be updated is forgotten: turned off, that says
-/// nothing any more.
+/// nothing any more. So is what [`super::notices`] keeps of its failures when it is turned off.
 pub(super) fn set(c: &Connection, plugin: &str, on: bool) -> rusqlite::Result<bool> {
     let changed = c.execute(
         "INSERT INTO plugin_auto (plugin, is_on)
          SELECT ?1, ?2
          WHERE ?2 = 0 OR EXISTS (SELECT 1 FROM plugin_auto WHERE plugin = ?1)
-         ON CONFLICT (plugin) DO UPDATE SET is_on = excluded.is_on, error = NULL
+         ON CONFLICT (plugin) DO UPDATE
+         SET is_on = excluded.is_on, error = NULL,
+             failing_since = CASE WHEN excluded.is_on THEN failing_since END,
+             told = CASE WHEN excluded.is_on THEN told ELSE '[]' END
          WHERE plugin_auto.is_on <> excluded.is_on",
         params![plugin, on],
     )?;

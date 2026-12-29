@@ -130,6 +130,15 @@ pub(super) struct Over<'a> {
     pub looked: &'a [Looked],
 }
 
+impl Over<'_> {
+    /// Whether the marketplace with the id `marketplace` was checked, however that ended.
+    fn has_looked_at(&self, marketplace: &str) -> bool {
+        let mut failed = self.found.failed.iter();
+        self.found.succeeded.contains(marketplace)
+            || failed.any(|failed| failed.marketplace == marketplace && failed.plugin.is_none())
+    }
+}
+
 /// What is kept of the failures of a plugin or a marketplace.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Kept {
@@ -287,6 +296,13 @@ fn work_out(over: &Over, plugins: &mut [Plugin], marketplaces: &mut [Marketplace
         problems.extend(of_check(over, plugin).filter(|_| is_checked));
         if !problems.is_empty() {
             to_tell.extend(plugin.kept.go_on(problems, over.now));
+            continue;
+        }
+        // Without a problem it only works when somebody has looked: the first look after a start can
+        // come before any check.
+        let is_unknown = looked.is_some_and(|looked| matches!(looked.store, Store::Unknown));
+        if !is_unknown && (!is_checked || over.has_looked_at(&plugin.marketplace)) {
+            plugin.kept = Kept::default();
         }
     }
     // Of one plugin only one is told, which can be of its check.

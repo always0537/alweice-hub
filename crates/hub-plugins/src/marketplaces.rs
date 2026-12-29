@@ -57,10 +57,15 @@ pub(super) fn is_auto_update(c: &Connection, id: &str) -> rusqlite::Result<bool>
     c.query_row(sql, [id], |r| r.get(0))
 }
 
-/// Sets whether the marketplace `id` updates itself; whether that changed anything.
+/// Sets whether the marketplace `id` updates itself; whether that changed anything. Turned off, what
+/// [`super::notices`] keeps of its failures is forgotten.
 pub(super) fn set_auto_update(c: &Connection, id: &str, on: bool) -> rusqlite::Result<bool> {
     let changed = c.execute(
-        "UPDATE plugin_marketplaces SET auto_update = ?2 WHERE id = ?1 AND auto_update <> ?2",
+        "UPDATE plugin_marketplaces
+         SET auto_update = ?2,
+             failing_since = CASE WHEN ?2 THEN failing_since END,
+             told = CASE WHEN ?2 THEN told ELSE '[]' END
+         WHERE id = ?1 AND auto_update <> ?2",
         params![id, on],
     )?;
     Ok(changed > 0)

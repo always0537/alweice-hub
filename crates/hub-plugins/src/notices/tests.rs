@@ -1,6 +1,8 @@
 use super::*;
 use crate::alone::Alone;
 use crate::auto::Behind;
+use crate::marketplaces::set_auto_update;
+use crate::store;
 
 /// Has the plugins looked at, and waits until everything that comes of it is over.
 async fn look(alone: &Alone) {
@@ -231,4 +233,105 @@ fn one_at_a_time() {
     let far = found(false, &[(Some("jira"), "gone"), (None, "gone")]);
     assert!(tell(NOW, &far, all(), &mut jira, &mut qa).is_empty());
     assert_eq!((&jira.kept, &qa.kept), (&Kept::default(), &Kept::default()));
+}
+
+#[test]
+fn what_is_forgotten_when() {
+    let old = || Kept {
+        failing_since: Some(NOW - 5),
+        told: vec!["x".into()],
+    };
+    let gone = Kept::default;
+    /// What is left of what was kept of the plugin and of its marketplace.
+    fn left(
+        (is_on, has_marketplace): (bool, bool),
+        found: &Found,
+        looked: Option<Looked>,
+        old: Kept,
+    ) -> (Kept, Kept) {
+        let (mut jira, mut qa) = (plugin("jira"), marketplace());
+        (jira.kept, qa.kept, qa.is_on) = (old.clone(), old, is_on);
+        if !has_marketplace {
+            jira.marketplace = "gone".into();
+        }
+        assert!(tell(NOW, found, looked, &mut jira, &mut qa).is_empty());
+        (jira.kept, qa.kept)
+    }
+    let on = (true, true);
+    let same = || Some(looked(Store::Same, &[]));
+    let unknown = || Some(looked(Store::Unknown, &[]));
+    let (works, fails, nothing) = (
+        found(true, &[]),
+        found(false, &[(None, "x")]),
+        Found::default(),
+    );
+
+    // The marketplace was checked, and the plugin has no problem.
+    assert_eq!(left(on, &works, same(), old()), (gone(), gone()));
+    assert_eq!(left(on, &works, None, old()), (gone(), gone()));
+    assert_eq!(left(on, &fails, same(), old()), (gone(), old()));
+    // Nobody has looked.
+    assert_eq!(left(on, &nothing, same(), old()), (old(), old()));
+    assert_eq!(left(on, &nothing, None, old()), (old(), old()));
+    let other = found(true, &[(Some("wiki"), "x")]);
+    assert_eq!(left(on, &other, same(), old()), (gone(), gone()));
+    let other = found(false, &[(Some("wiki"), "x")]);
+    assert_eq!(left(on, &other, same(), old()), (old(), old()));
+    // Nobody checks it.
+    assert_eq!(
+        left((false, true), &nothing, same(), old()),
+        (gone(), old())
+    );
+    assert_eq!(
+        left((true, false), &nothing, same(), old()),
+        (gone(), old())
+    );
+    // Not looked into yet.
+    assert_eq!(left(on, &works, unknown(), old()), (old(), gone()));
+
+    let since = |failing_since, told: &[&str]| Kept {
+        failing_since,
+        told: told.iter().map(|id| id.to_string()).collect(),
+    };
+    let behind = |store| Some(looked(store, &[("a", "no")]));
+    let replaced = Some(looked(Store::Replaced, &[]));
+    assert_eq!(left(on, &nothing, replaced, old()).0, gone());
+    let replaced = left(on, &nothing, behind(Store::Replaced), old()).0;
+    assert_eq!(replaced, since(Some(NOW), &[]));
+    for store in [Store::Same, Store::Unknown] {
+        assert_eq!(left(on, &works, behind(store), old()).0, old());
+    }
+
+    // The switches, and removing.
+    let dir = tempfile::tempdir().unwrap();
+    let c = store::open(dir.path()).unwrap();
+    c.execute_batch(
+        "INSERT INTO plugin_marketplaces
+             (id, name, url, url_key, commit_id, refreshed_at, added_at, failing_since, told)
+         VALUES ('01M', 'qa', 'x', 'x', 'c', 1, 1, 7, '[\"x\"]');
+         INSERT INTO plugin_auto (plugin, failing_since, told) VALUES ('jira', 7, '[\"x\"]');",
+    )
+    .unwrap();
+    let read = |table: &str| {
+        let sql = format!("SELECT failing_since, told FROM {table}");
+        let row = c.query_row(&sql, [], |r| kept(r.get(0)?, r.get(1)?));
+        row.optional().unwrap()
+    };
+    let all = || [read("plugin_auto"), read("plugin_marketplaces")];
+    let set = |on| {
+        let changed = [auto::set(&c, "jira", on), set_auto_update(&c, "01M", on)];
+        changed.map(Result::unwrap)
+    };
+    let kept = || Some(since(Some(7), &["x"]));
+    assert_eq!(set(true), [false; 2]);
+    assert_eq!(all(), [kept(), kept()]);
+    assert_eq!(set(false), [true; 2]);
+    assert_eq!(all(), [Some(gone()), Some(gone())]);
+    // A plugin that is off can fail in a check of its marketplace, which goes on.
+    c.execute_batch("UPDATE plugin_auto SET failing_since = 7, told = '[\"x\"]'")
+        .unwrap();
+    assert_eq!(set(true), [true; 2]);
+    assert_eq!(all(), [kept(), Some(gone())]);
+    auto::forget(&c, "jira").unwrap();
+    assert_eq!(read("plugin_auto"), None);
 }

@@ -400,3 +400,42 @@ fn a_restart_does_not_tell_it_again() {
     }
     hub.has_told_all();
 }
+
+#[test]
+fn turning_it_off_starts_over() {
+    let mut hub = Hub::looking();
+    hub.fake.fail("codex", "install_copy", "no");
+    hub.commit("2", &[("jira/hooks/hooks.json", "{}")]);
+    hub.refresh();
+    assert_eq!(hub.told(), updated(&[("wiki", "2.0.0", &[])]));
+    let hooks = failed(&[cant_install("jira", "extras", &["hooks"])]);
+    assert_eq!(hub.told(), hooks);
+    hub.set_plugin("jira", false);
+    hub.set_plugin("jira", true);
+    assert_eq!(hub.told(), hooks);
+
+    only_wiki_is_told(&mut hub, 23 * HOUR);
+    assert!(hub.plugin_fails("wiki").is_some());
+    hub.set_plugin("wiki", false);
+    assert_eq!(hub.plugin_fails("wiki"), None);
+    hub.set_plugin("wiki", true);
+    wait_until("the failure", || hub.plugin_fails("wiki").is_some());
+    only_wiki_is_told(&mut hub, 23 * HOUR);
+    hub.later(HOUR);
+    assert_eq!(hub.told(), failed(&[codex_failed("wiki", "no")]));
+
+    let _away = Away::new(&hub.repo);
+    hub.later(HOUR);
+    wait_until("the failure", || hub.marketplace_fails().is_some());
+    hub.later(24 * HOUR);
+    assert_not_checked(&hub.told(), &[], "qa");
+    hub.set_marketplace(false);
+    assert_eq!(hub.marketplace_fails(), None);
+    hub.set_marketplace(true);
+    hub.later(HOUR);
+    wait_until("the failure", || hub.marketplace_fails().is_some());
+    only_wiki_is_told(&mut hub, 23 * HOUR);
+    hub.later(HOUR);
+    assert_not_checked(&hub.told(), &[], "qa");
+    hub.has_told_all();
+}
