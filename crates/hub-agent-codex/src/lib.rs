@@ -1,3 +1,4 @@
+// prd66 acceptance 2b
 //! Codex CLI (`codex`). Another account lives in another folder, picked with `CODEX_HOME`.
 //!
 //! Signed in when the folder has `auth.json` (written for a ChatGPT or API key sign-in while
