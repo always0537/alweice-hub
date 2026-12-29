@@ -15,7 +15,10 @@ export interface ShownValue {
 }
 
 /** `agent`: `null` is the shared value. */
-export type VariableForm = { kind: 'add' } | { kind: 'value'; name: string; agent: string | null }
+export type VariableForm =
+  | { kind: 'add' }
+  | { kind: 'paste' }
+  | { kind: 'value'; name: string; agent: string | null }
 
 /** The one form that is open. */
 export interface VariableForms {

@@ -1270,6 +1270,10 @@ export const texts = {
   replacesShared: (names: string[]) => `Replaces the shared value of ${names.join(', ')}.`,
   replacesOwn: (name: string, agent: string) =>
     `Replaces the value of ${name} for ${agent}.`,
+  pasteVariables: 'Paste many',
+  variableLines: 'One NAME=value on each line',
+  variableLinesShared: 'They are saved as shared values.',
+  badVariableLine: (line: number, reason: string) => `Line ${line}: ${reason}`,
   noEqualsSign: 'there is no "="',
   noVariableName: 'there is no name',
   badVariableCharacter: "it has a character that can't be used",

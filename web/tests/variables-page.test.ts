@@ -718,6 +718,98 @@ describe("an agent's own value", () => {
   })
 })
 
+async function paste(text: string) {
+  const button = byTest('variable-paste')
+  ;(button.element as HTMLElement).focus()
+  await button.trigger('click')
+  await byTest('variable-paste-text').setValue(text)
+  await arrive()
+}
+const pasted = () => wrapper.get<HTMLTextAreaElement>('[data-test=variable-paste-text]')
+const canPaste = () => byTest('variable-paste-save').attributes('disabled') === undefined
+async function savePasted() {
+  await byTest('variable-paste-form').trigger('submit')
+  await arrive()
+}
+
+describe('Paste many', () => {
+  it('says what is wrong and what is replaced while typing, and saves the rest (V24)', async () => {
+    const core = await start()
+    await paste('')
+    expect(focused()).toBe(pasted().element)
+    expect(byTest('variable-paste-form').text()).toMatch(
+      /^One NAME=value on each line.*They are saved as shared values\./s,
+    )
+    expect(canPaste()).toBe(false)
+    await pasted().setValue('oops')
+    expect([textsOf('variable-paste-problem'), canPaste()]).toEqual([
+      ['Line 1: there is no "="'],
+      false,
+    ])
+    await pasted().setValue('# mine\nTOKEN=1\n  oops \n\nNEW=a=b\n=x\nZONE=2\nURL=3')
+    expect(textsOf('variable-paste-problem')).toEqual([
+      'Line 3: there is no "="',
+      'Line 6: there is no name',
+    ])
+    expect(textsOf('variable-paste-replaces')).toEqual([
+      'Replaces the shared value of TOKEN, URL.',
+    ])
+    await savePasted()
+    expect(core.sent('set')).toEqual([
+      {
+        set: [
+          { name: 'TOKEN', agent: null, value: '1' },
+          { name: 'NEW', agent: null, value: 'a=b' },
+          { name: 'ZONE', agent: null, value: '2' },
+          { name: 'URL', agent: null, value: '3' },
+        ],
+      },
+    ])
+    expect(textsOf('variable-name')).toEqual(['NEW', 'TOKEN', 'URL', 'ZONE'])
+    expect(pasted().element.value).toBe('  oops \n=x')
+    expect([canPaste(), focused()]).toEqual([false, pasted().element])
+
+    await pasted().setValue('OOPS=1')
+    await savePasted()
+    expect(has('variable-paste-form')).toBe(false)
+    expect(focused()).toBe(byTest('variable-paste').element)
+  })
+
+  it('keeps the text when it is too much, and when it fails (V25)', async () => {
+    const core = await start()
+    core.fail('set', { status: 413 })
+    await paste('A=1\noops')
+    await savePasted()
+    expect(textsOf('variable-paste-error')).toEqual(['This is too much to save at once.'])
+    expect(pasted().element.value).toBe('A=1\noops')
+    core.fail('set', error(500, 'INTERNAL', 'the disk is full'))
+    await savePasted()
+    expect(textsOf('variable-paste-error')).toEqual(["Couldn't save: the disk is full"])
+    expect(pasted().element.value).toBe('A=1\noops')
+  })
+
+  it('keeps what is typed while it saves', async () => {
+    const core = await start()
+    await paste('A=1')
+    const go = core.hold('set')
+    await savePasted()
+    await pasted().setValue('A=1\nB=2')
+    go()
+    await arrive()
+    expect(pasted().element.value).toBe('A=1\nB=2')
+  })
+
+  it('takes the place of another form', async () => {
+    await start()
+    await add()
+    await paste('A=1')
+    expect([has('variable-form'), has('variable-paste-form')]).toEqual([false, true])
+    await byTest('variable-paste-cancel').trigger('click')
+    await arrive()
+    expect([has('variable-paste-form'), focused()]).toEqual([false, byTest('variable-paste').element])
+  })
+})
+
 async function leaveAndReturn() {
   for (const section of ['agents', 'variables']) {
     await wrapper.get(`[data-test=settings-nav-${section}]`).trigger('click')

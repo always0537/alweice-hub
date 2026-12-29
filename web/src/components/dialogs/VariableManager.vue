@@ -8,6 +8,7 @@ import { useShownValue, useVariableForms, type VariablesContext } from '../../va
 import { useVariables } from '../../variables'
 import Btn from '../ui/Btn.vue'
 import VariableForm from './VariableForm.vue'
+import VariablePaste from './VariablePaste.vue'
 import VariableRow from './VariableRow.vue'
 
 const { machine } = defineProps<{ machine: MachineId }>()
@@ -103,8 +104,12 @@ watch(
         >
           {{ texts.addVariable }}
         </Btn>
+        <Btn data-test="variable-paste" @click="forms.show({ kind: 'paste' }, $event)">
+          {{ texts.pasteVariables }}
+        </Btn>
       </div>
       <VariableForm v-if="forms.open?.kind === 'add'" :context="context" @close="forms.close()" />
+      <VariablePaste v-if="forms.open?.kind === 'paste'" :context="context" @close="forms.close()" />
     </template>
   </div>
 </template>
