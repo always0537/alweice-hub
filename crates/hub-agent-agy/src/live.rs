@@ -748,7 +748,11 @@ pub(super) async fn start(
         return Err(DriverError::HistoryMissing);
     }
     // The working folder, unlike the short-lived processes: agy works in it.
-    let mut live = AgyLive::new(spawn_acp(env, &spec.cwd)?, &spec.cwd, &env.home);
+    let mut live = AgyLive::new(
+        spawn_acp(env, &spec.cwd, &spec.variables)?,
+        &spec.cwd,
+        &env.home,
+    );
     let result = live
         .call("initialize", initialize_params(), &mut |_| {})
         .await?

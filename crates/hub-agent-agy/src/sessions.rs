@@ -9,8 +9,8 @@ use hub_agent_base::adapters::jsonrpc::{Header, RpcClient, RpcError};
 use hub_agent_base::adapters::rfc3339;
 use hub_agent_base::session::{
     AgentCtx, DriverError, ExistingSession, Folder, Item, LiveSession, SessionDriver, SessionEvent,
-    StartSpec, StdioProcess, Transcript, split_mail, split_pictures, starts_with_picture,
-    title_as_written, valid_session_id,
+    StartSpec, StdioProcess, Transcript, Variables, split_mail, split_pictures,
+    starts_with_picture, title_as_written, valid_session_id,
 };
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -21,11 +21,17 @@ use super::tools::Tools;
 /// How long a process may take to end once its stdin is closed before it is killed.
 const END_WAIT: Duration = Duration::from_secs(3);
 
-/// Finds `agy` on PATH and runs `agy acp` in `dir`: no shell, the one fixed argument.
-pub(super) fn spawn_acp(env: &AgentEnv, dir: &Path) -> Result<RpcClient, DriverError> {
+/// Finds `agy` on PATH and runs `agy acp` in `dir`: no shell, the one fixed argument. Only a
+/// conversation is given `variables`.
+pub(super) fn spawn_acp(
+    env: &AgentEnv,
+    dir: &Path,
+    variables: &Variables,
+) -> Result<RpcClient, DriverError> {
     let exe = env.find_cli(&Agy).ok_or(DriverError::CliNotFound)?;
     let mut cmd = Command::new(exe);
     cmd.arg("acp").current_dir(dir);
+    variables.give_to(&mut cmd);
     let process = StdioProcess::spawn(cmd).map_err(|e| DriverError::Spawn(e.to_string()))?;
     Ok(RpcClient::new(process, Header::Required))
 }
@@ -59,7 +65,7 @@ impl ShortLived {
     /// records has no business in a project folder.
     pub(super) async fn start(env: &AgentEnv) -> Result<ShortLived, DriverError> {
         let mut agy = ShortLived {
-            client: spawn_acp(env, &env.home)?,
+            client: spawn_acp(env, &env.home, &Variables::default())?,
         };
         let result = agy
             .request("initialize", initialize_params(), |_, _| {})

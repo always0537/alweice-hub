@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use hub_agent_base::session::{AgentCtx, DriverError};
+use hub_agent_base::session::{AgentCtx, DriverError, Variables};
 use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
@@ -116,6 +116,7 @@ async fn spawn_runs_app_server_in_the_folder() {
             dir: Some(&account),
         },
         &work,
+        &Variables::default(),
     )
     .unwrap();
     client.process().close_stdin();
@@ -145,7 +146,7 @@ fn default_folder_removes_codex_home() {
             })
             .collect()
     };
-    let default = command(exe, cwd, None);
+    let default = command(exe, cwd, None, &Variables::default());
     assert_eq!(envs(&default), [("CODEX_HOME".to_string(), None)]);
     assert_eq!(
         default.as_std().get_args().collect::<Vec<_>>(),
@@ -154,11 +155,24 @@ fn default_folder_removes_codex_home() {
     assert_eq!(default.as_std().get_current_dir(), Some(cwd));
 
     let dir = Path::new("other");
-    let custom = command(exe, cwd, Some(dir));
+    let custom = command(exe, cwd, Some(dir), &Variables::default());
     assert_eq!(
         envs(&custom),
         [("CODEX_HOME".to_string(), Some("other".to_string()))]
     );
+}
+
+#[test]
+fn variables_do_not_change_the_account() {
+    let all = [("CODEX_HOME", "fake"), ("FAKE_NAME", "1")];
+    let all = Variables(all.map(|(name, value)| (name.into(), value.into())).into());
+    for dir in [None, Some("other")] {
+        let cmd = command("codex".as_ref(), "work".as_ref(), dir.map(Path::new), &all);
+        let envs: Vec<_> = cmd.as_std().get_envs().collect();
+        let account = ("CODEX_HOME".as_ref(), dir.map(OsStr::new));
+        let given = ("FAKE_NAME".as_ref(), Some("1".as_ref()));
+        assert_eq!(envs, [account, given]);
+    }
 }
 
 #[tokio::test]
@@ -166,7 +180,7 @@ async fn no_cli_is_cli_not_found() {
     let fake = Fake::new();
     let env = fake.env();
     assert_eq!(
-        spawn(ctx(&env), &fake.home).err(),
+        spawn(ctx(&env), &fake.home, &Variables::default()).err(),
         Some(DriverError::CliNotFound)
     );
     assert_eq!(
@@ -181,7 +195,7 @@ async fn handshake_sends_initialize_then_initialized() {
     let cli = fake.codex(&[]);
     let env = fake.env();
 
-    let mut client = spawn(ctx(&env), &fake.home).unwrap();
+    let mut client = spawn(ctx(&env), &fake.home, &Variables::default()).unwrap();
     let result = handshake(&mut client).await.unwrap();
     client.process().close_stdin();
     client.process().wait_exit().await;
@@ -211,7 +225,7 @@ async fn handshake_errors() {
     let fake = Fake::new();
     fake.codex_with(vec![("\"initialize\"".to_string(), vec![reply("{}")])]);
     let env = fake.env();
-    let mut client = spawn(ctx(&env), &fake.home).unwrap();
+    let mut client = spawn(ctx(&env), &fake.home, &Variables::default()).unwrap();
     assert_eq!(
         handshake(&mut client).await,
         Err(DriverError::Protocol(
@@ -225,7 +239,7 @@ async fn handshake_errors() {
         vec![error_reply(-32600, "bad")],
     )]);
     let env = fake.env();
-    let mut client = spawn(ctx(&env), &fake.home).unwrap();
+    let mut client = spawn(ctx(&env), &fake.home, &Variables::default()).unwrap();
     assert_eq!(
         handshake(&mut client).await,
         Err(DriverError::Rejected("bad".to_string()))

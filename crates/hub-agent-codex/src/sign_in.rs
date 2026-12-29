@@ -7,7 +7,7 @@ use std::time::Duration;
 use hub_agent_base::adapters::jsonrpc::{METHOD_NOT_FOUND, MessageOrExit, RpcClient, RpcMessage};
 use hub_agent_base::adapters::sign_in::LINK_LIMIT;
 use hub_agent_base::make_default_dir;
-use hub_agent_base::session::{AgentCtx, DriverError};
+use hub_agent_base::session::{AgentCtx, DriverError, Variables};
 use hub_agent_base::sign_in::{SignInError, SignInIo, SignInStep};
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout, timeout_at};
@@ -58,7 +58,7 @@ async fn sign_in_within(
     ctx.env.find_cli(&Codex).ok_or(SignInError::CliNotFound)?;
     make_default_dir(&Codex, ctx).map_err(|_| SignInError::Start)?;
     let deadline = Instant::now() + limit;
-    let mut client = spawn(ctx, &ctx.env.home).map_err(|e| match e {
+    let mut client = spawn(ctx, &ctx.env.home, &Variables::default()).map_err(|e| match e {
         DriverError::CliNotFound => SignInError::CliNotFound,
         _ => SignInError::Start,
     })?;

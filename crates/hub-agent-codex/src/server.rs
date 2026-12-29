@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use hub_agent_base::adapters::jsonrpc::{Header, RpcClient};
-use hub_agent_base::session::{AgentCtx, DriverError, StdioProcess};
+use hub_agent_base::session::{AgentCtx, DriverError, StdioProcess, Variables};
 use serde_json::{Value, json};
 use tokio::process::Command;
 
@@ -18,10 +18,12 @@ pub(super) const CLIENT_NAME: &str = "alweice-hub";
 /// killed.
 pub(super) const END_WAIT: Duration = Duration::from_secs(3);
 
-/// `codex app-server` in `cwd`: no shell, the one fixed argument.
-fn command(exe: &Path, cwd: &Path, dir: Option<&Path>) -> Command {
+/// `codex app-server` in `cwd`: no shell, the one fixed argument. The account's folder is that of
+/// `dir`, whatever `variables` say.
+fn command(exe: &Path, cwd: &Path, dir: Option<&Path>, variables: &Variables) -> Command {
     let mut cmd = Command::new(exe);
     cmd.arg("app-server").current_dir(cwd);
+    variables.give_to(&mut cmd);
     set_account(&mut cmd, dir);
     cmd
 }
@@ -35,10 +37,15 @@ pub(super) fn set_account(cmd: &mut Command, dir: Option<&Path>) {
     };
 }
 
-/// Finds `codex` on PATH and starts `codex app-server` in `cwd` for the account in `ctx`.
-pub(super) fn spawn(ctx: AgentCtx<'_>, cwd: &Path) -> Result<RpcClient, DriverError> {
+/// Finds `codex` on PATH and starts `codex app-server` in `cwd` for the account in `ctx`. Only a
+/// conversation is given `variables`.
+pub(super) fn spawn(
+    ctx: AgentCtx<'_>,
+    cwd: &Path,
+    variables: &Variables,
+) -> Result<RpcClient, DriverError> {
     let exe = ctx.env.find_cli(&Codex).ok_or(DriverError::CliNotFound)?;
-    let process = StdioProcess::spawn(command(&exe, cwd, ctx.dir))
+    let process = StdioProcess::spawn(command(&exe, cwd, ctx.dir, variables))
         .map_err(|e| DriverError::Spawn(e.to_string()))?;
     Ok(RpcClient::new(process, Header::Optional))
 }
@@ -90,7 +97,7 @@ impl ShortLived {
     }
 
     pub async fn start_in(ctx: AgentCtx<'_>, dir: &Path) -> Result<ShortLived, DriverError> {
-        let mut client = spawn(ctx, dir)?;
+        let mut client = spawn(ctx, dir, &Variables::default())?;
         handshake(&mut client).await?;
         Ok(ShortLived { client })
     }

@@ -1,6 +1,7 @@
 //! The live agy session against a fake `agy` (`write_recording_cli`), its answers taken from
 //! what agy 1.5.27 printed (`tests/fixtures/agy/live/`).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -12,7 +13,7 @@ use hub_agent_base::session::{
     AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, HubCommand, Item,
     LiveSession, PictureCall, PictureShown, PluginSwitches, Prompt, Request, RequestKind,
     RequestOption, RequestOutcome, SessionDriver, SessionEvent, StartSpec, ToolDiff, ToolKind,
-    Trigger, TurnEnd,
+    Trigger, TurnEnd, Variables,
 };
 use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
@@ -114,16 +115,21 @@ impl Fake {
         agent_mcp: Option<AgentMcpSpec>,
         plugins: Option<PluginSwitches>,
     ) -> Result<Box<dyn LiveSession>, DriverError> {
-        let env = self.env();
-        let ctx = AgentCtx {
-            env: &env,
-            dir: None,
-        };
-        let spec = StartSpec {
+        self.start_spec(StartSpec {
             cwd: self.work.clone(),
             resume: resume.map(str::to_string),
             agent_mcp,
             plugins,
+            variables: Variables::default(),
+        })
+        .await
+    }
+
+    async fn start_spec(&self, spec: StartSpec) -> Result<Box<dyn LiveSession>, DriverError> {
+        let env = self.env();
+        let ctx = AgentCtx {
+            env: &env,
+            dir: None,
         };
         driver().start(ctx, spec).await
     }
@@ -4215,4 +4221,41 @@ async fn live_plugins_leave_the_project_alone() {
         .await
         .unwrap();
     assert_eq!(tree(&fake.work), before);
+}
+
+/// Variables with values that something on the way could change.
+fn variables() -> Variables {
+    let all = [
+        ("FAKE_TOKEN", "fake a=b;c %FAKE_TOKEN% \"q\" \\"),
+        ("FAKE_NAME", "\u{8b8a}\u{6578}"),
+    ];
+    Variables(all.map(|(name, value)| (name.into(), value.into())).into())
+}
+
+/// Whether the process had every one of [`variables`].
+fn assert_given(env: &BTreeMap<String, String>) {
+    for (name, value) in variables().0 {
+        assert_eq!(env.get(&name), Some(&value), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn live_start_with_variables() {
+    let fake = Fake::new();
+    let cli = fake.agy(Vec::new());
+    for resume in [None, Some(ID)] {
+        let spec = StartSpec {
+            cwd: fake.work.clone(),
+            resume: resume.map(str::to_string),
+            agent_mcp: None,
+            plugins: None,
+            variables: variables(),
+        };
+        let live = fake.start_spec(spec).await;
+        let recording = read_recording(&cli).unwrap();
+        drop(live.unwrap());
+        assert_given(&recording.env);
+        // Others can read a command line.
+        assert!(!recording.args.concat().contains("fake"));
+    }
 }

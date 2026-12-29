@@ -1338,7 +1338,7 @@ pub(super) async fn start(
         return Err(DriverError::HistoryMissing);
     }
     // Dropping the client on any error below kills the process.
-    let mut client = spawn(ctx, &spec.cwd)?;
+    let mut client = spawn(ctx, &spec.cwd, &spec.variables)?;
     let initialize = handshake(&mut client).await?;
     check_sandbox(&mut client, &initialize).await?;
     let mut params = thread_params(&spec.cwd, spec.agent_mcp.as_ref(), spec.plugins.as_ref());

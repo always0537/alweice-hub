@@ -23,7 +23,7 @@ mod tool;
 
 pub use command::HubCommand;
 pub use fold::{Folder, fold};
-pub use live::{AgentMcpSpec, ListReply, LiveSession, PluginSwitches, Reply, StartSpec};
+pub use live::{AgentMcpSpec, ListReply, LiveSession, PluginSwitches, Reply, StartSpec, Variables};
 pub use mail::{Mail, MailFrom, may_hold_mail, split_mail, title_as_written};
 pub use process::{ExitInfo, LineOrExit, StdioProcess};
 pub use prompt::{

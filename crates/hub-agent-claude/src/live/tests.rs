@@ -1,7 +1,7 @@
 //! The live Claude session against a fake `claude` (`write_recording_cli`), its answers taken
 //! from what Claude Code 2.1.340 printed (`tests/fixtures/claude/live/`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -12,8 +12,8 @@ use hub_agent_base::adapters::testing::{
 use hub_agent_base::session::{
     AgentCtx, AgentMcpSpec, BackgroundItem, BackgroundKind, Choice, DriverError, HubCommand, Item,
     LiveSession, PluginSwitches, Prompt, Reply, SessionDriver, SessionEvent, StartSpec,
-    StdioProcess, TodoEntry, TodoOp, TodoStatus, ToolKind, ToolTodos, Trigger, TurnEnd, fold,
-    valid_session_id,
+    StdioProcess, TodoEntry, TodoOp, TodoStatus, ToolKind, ToolTodos, Trigger, TurnEnd, Variables,
+    fold, valid_session_id,
 };
 use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
@@ -122,6 +122,7 @@ impl Fake {
             resume: resume.map(str::to_string),
             agent_mcp: None,
             plugins: None,
+            variables: Variables::default(),
         }
     }
 
@@ -5367,4 +5368,58 @@ async fn live_plugins_leave_the_project_alone() {
     };
     let _live = fake.start_spec(None, spec).await.unwrap();
     assert_eq!(tree(&fake.work), before);
+}
+
+/// Variables with values that something on the way could change.
+fn variables() -> Variables {
+    let all = [
+        ("FAKE_TOKEN", "fake a=b;c %FAKE_TOKEN% \"q\" \\"),
+        ("FAKE_NAME", "\u{8b8a}\u{6578}"),
+    ];
+    Variables(all.map(|(name, value)| (name.into(), value.into())).into())
+}
+
+/// Whether the process had every one of [`variables`].
+fn assert_given(env: &BTreeMap<String, String>) {
+    for (name, value) in variables().0 {
+        assert_eq!(env.get(&name), Some(&value), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn live_start_with_variables() {
+    let fake = Fake::new();
+    let cli = fake.claude(&[]);
+    session_file(
+        &fake.account(),
+        &fake.work,
+        ID,
+        &fixture_in("compact.jsonl", &fake.work.to_string_lossy(), ID),
+    );
+    let other = fake.home.join(".claude-work");
+    std::fs::create_dir_all(&other).unwrap();
+    // The last ones are the Hub's to decide.
+    let mut given = variables();
+    for name in ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_ENTRYPOINT", "CLAUDECODE"] {
+        given.0.insert(name.into(), "fake".into());
+    }
+    for (dir, resume) in [(None, None), (None, Some(ID)), (Some(&other), None)] {
+        let spec = StartSpec {
+            variables: given.clone(),
+            ..fake.spec(resume)
+        };
+        let live = fake.start_spec(dir.map(PathBuf::as_path), spec).await;
+        let recording = read_recording(&cli).unwrap();
+        drop(live.unwrap());
+        assert_given(&recording.env);
+        let get = |name: &str| recording.env.get(name).map(String::as_str);
+        assert_eq!(
+            get("CLAUDE_CONFIG_DIR"),
+            dir.map(|dir| dir.to_str().unwrap())
+        );
+        assert_eq!(get("CLAUDE_CODE_ENTRYPOINT"), Some("local-agent"));
+        assert_eq!(get("CLAUDECODE"), None);
+        // Others can read a command line.
+        assert!(!recording.args.concat().contains("fake"));
+    }
 }

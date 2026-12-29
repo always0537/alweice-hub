@@ -855,6 +855,12 @@ pub(super) async fn start(
         .current_dir(&spec.cwd);
     let inherited: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     let env = child_env(&inherited, ctx.dir, &spec.cwd);
+    // Difference from the SDK, on purpose: `options.env` wins over its own `CLAUDE_CODE_ENTRYPOINT`
+    // and keeps a `CLAUDECODE` it is given. Here what the Hub sets and removes comes last: the
+    // Hub decides the account's folder and the entrypoint, so that no variable moves the
+    // conversation to another account, and with `CLAUDECODE` the CLI would take itself to run
+    // inside another Claude Code.
+    spec.variables.give_to(&mut cmd);
     for key in &env.remove {
         cmd.env_remove(key);
     }
