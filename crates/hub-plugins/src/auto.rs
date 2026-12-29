@@ -15,6 +15,7 @@ use hub_base::auth::sha256_hex;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
+use super::agents::agents;
 use super::checks;
 use super::folder::same_name;
 use super::installed::installed_from;
@@ -500,6 +501,17 @@ async fn finish(inner: Arc<Inner>, plugins: Vec<InBatch>) {
         let batch = held.auto.batch.as_ref();
         batch.map(|batch| batch.found.clone()).unwrap_or_default()
     };
+    // Looks for the agents' CLIs and folders: not with a lock held.
+    let usable: Vec<String> = match agents(&inner, None).await {
+        Ok(agents) => {
+            let usable = agents.into_iter().filter(|agent| agent.view.available);
+            usable.map(|agent| agent.view.id).collect()
+        }
+        Err(e) => {
+            inner.internal(e);
+            return;
+        }
+    };
     let kept = with_shelf(&inner, move |inner| {
         let db = &inner.settings.db;
         let installed = package::installed(&inner.store());
@@ -519,7 +531,7 @@ async fn finish(inner: Arc<Inner>, plugins: Vec<InBatch>) {
                 looked: &all,
             };
             let told = [
-                notices::updated(&tx, &installed, &records)?,
+                notices::updated(&tx, &installed, &records, &usable)?,
                 notices::failed(&tx, &installed, &over)?,
             ];
             tx.commit()?;

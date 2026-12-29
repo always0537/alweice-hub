@@ -268,7 +268,6 @@ fn what_is_forgotten_when() {
 
     // The marketplace was checked, and the plugin has no problem.
     assert_eq!(left(on, &works, same(), old()), (gone(), gone()));
-    assert_eq!(left(on, &works, None, old()), (gone(), gone()));
     assert_eq!(left(on, &fails, same(), old()), (gone(), old()));
     // Nobody has looked.
     assert_eq!(left(on, &nothing, same(), old()), (old(), old()));
@@ -286,6 +285,21 @@ fn what_is_forgotten_when() {
         left((true, false), &nothing, same(), old()),
         (gone(), old())
     );
+    // A user's job has it.
+    assert_eq!(left(on, &works, None, old()), (old(), gone()));
+    assert_eq!(left((false, true), &nothing, None, old()), (old(), old()));
+    // One that is off is never in the batch.
+    let off = |found: &Found| {
+        let mut jira = Plugin {
+            is_on: false,
+            kept: old(),
+            ..plugin("jira")
+        };
+        tell(NOW, found, None, &mut jira, &mut marketplace());
+        jira.kept
+    };
+    assert_eq!([off(&works), off(&fails)], [gone(), gone()]);
+    assert_eq!(off(&nothing), old());
     // Not looked into yet.
     assert_eq!(left(on, &works, unknown(), old()), (old(), gone()));
 

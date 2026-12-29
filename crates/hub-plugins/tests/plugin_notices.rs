@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use common::hub::{HOUR, Hub, KINDS, MCP};
 use common::live::wait_until;
-use common::plugins::Repo;
+use common::plugins::{INSTALLED, JOBS, Repo, ended, started};
 use common::sign_in;
 use hub_base::clock::Clock;
 use serde_json::{Value, json};
@@ -437,5 +437,76 @@ fn turning_it_off_starts_over() {
     only_wiki_is_told(&mut hub, 23 * HOUR);
     hub.later(HOUR);
     assert_not_checked(&hub.told(), &[], "qa");
+    hub.has_told_all();
+}
+
+#[test]
+fn one_that_is_off_or_gone_does_not_count() {
+    let mut hub = Hub::looking();
+    all_keep_copies(&hub);
+    for name in ["jira", "wiki"] {
+        assert_eq!(hub.switch(name, 2, false), None);
+    }
+    for file in fs::read_dir(hub.c.bin()).unwrap() {
+        let path = file.unwrap().path();
+        if path.file_stem().is_some_and(|name| name == "codex") {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    assert_eq!(hub.states("jira"), ["on", "unavailable", "off"]);
+    hub.fake.fail("claude", "install_copy", "no");
+    hub.commit("2", &[]);
+    hub.refresh();
+    let left = ["0 jira 1 - no", "0 wiki 1 - no"];
+    hub.has_left(&left);
+    // The next batch comes after the end of the first.
+    let tries = hub.count("claude install_copy wiki");
+    hub.later(HOUR);
+    wait_until("the next try", || {
+        hub.count("claude install_copy wiki") > tries
+    });
+    hub.has_told_all();
+    assert!(hub.owed("jira").is_some() && hub.owed("wiki").is_some());
+    hub.has_left(&left);
+    hub.fake.mend("claude", "install_copy");
+    hub.later(HOUR);
+    let expected = updated(&[("jira", "2.0.0", &[]), ("wiki", "2.0.0", &[])]);
+    assert_eq!(hub.told(), expected);
+    hub.has_told_all();
+}
+
+#[test]
+fn trying_it_oneself_does_not_start_over() {
+    let mut hub = Hub::looking();
+    hub.fake.fail("codex", "install_copy", "no");
+    hub.commit("2", &[]);
+    hub.refresh();
+    let expected = updated(&[("jira", "2.0.0", &[]), ("wiki", "2.0.0", &[])]);
+    assert_eq!(hub.told(), expected);
+    hub.has_left(&["1 jira 1 - no", "1 wiki 1 - no"]);
+    let since = hub.plugin_fails("wiki");
+    hub.later(24 * HOUR);
+    let both = [codex_failed("jira", "no"), codex_failed("wiki", "no")];
+    assert_eq!(hub.told(), failed(&both));
+
+    // The user presses `Try again` while the Hub's own job waits, which is theirs then.
+    let held = hub.fake.hold("codex", "install_copy");
+    hub.later(HOUR);
+    let waiting = |hub: &Hub| {
+        let jobs = hub.send("GET", JOBS, None).json();
+        let mut jobs = jobs["jobs"].as_array().unwrap().clone();
+        jobs.retain(|job| job["plugin"] == "wiki" && job["state"] == "waiting");
+        jobs.first().map(|job| job["id"].clone())
+    };
+    wait_until("the Hub's own job", || waiting(&hub).is_some());
+    let path = format!("{INSTALLED}/wiki/agents/{}/settle", hub.ids[1]);
+    let job = started(&hub.send("POST", &path, Some(json!({}))));
+    assert_eq!(waiting(&hub), Some(json!(job)));
+    held.add_permits(999);
+    assert!(ended(&hub.c, &hub.cookie, &job).is_some());
+    for secs in [HOUR, 24 * HOUR, HOUR] {
+        only_wiki_is_told(&mut hub, secs);
+    }
+    assert_eq!(hub.plugin_fails("wiki"), since);
     hub.has_told_all();
 }

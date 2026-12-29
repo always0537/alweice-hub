@@ -80,11 +80,13 @@ fn notice(event: &str, of: &str, all: Vec<Value>) -> Option<Value> {
 
 /// The notice of every update that is owed and has reached an agent, which is not owed any more
 /// then. Those that have not reached one wait. Not only of the plugins in the batch: a core can have
-/// stopped before it told. Call it in a transaction, with the shelf held.
+/// stopped before it told. `usable` are the ids of the agents that can be used now. Call it in a
+/// transaction, with the shelf held.
 pub(super) fn updated(
     c: &Connection,
     installed: &[Installed],
     records: &[Record],
+    usable: &[String],
 ) -> rusqlite::Result<Option<Value>> {
     let (left, set, removals) = (pending::all(c)?, settings::all(c)?, removals::all(c)?);
     let mut updated = Vec::new();
@@ -97,7 +99,7 @@ pub(super) fn updated(
             continue;
         };
         let is_there = own.marker.content.as_ref() == Some(&owed.content);
-        if is_there && !has_reached_one(name, &left, &set) {
+        if is_there && !has_reached_one(name, &left, &set, usable) {
             continue;
         }
         owe(c, name, None)?;
@@ -110,12 +112,16 @@ pub(super) fn updated(
     Ok(notice("updated", "plugins", updated))
 }
 
-/// Whether an agent has what the store has of `plugin`, or none has to get it.
-fn has_reached_one(plugin: &str, left: &[Pending], set: &[Setting]) -> bool {
+/// Whether an agent uses what the store has of `plugin`, or none has to get it. One where it is off,
+/// or that cannot be used, has no row either and need not have it.
+fn has_reached_one(plugin: &str, left: &[Pending], set: &[Setting], usable: &[String]) -> bool {
     let left = left.iter().filter(|row| same_name(&row.plugin, plugin));
     let behind: Vec<&str> = left.map(|row| row.agent.as_str()).collect();
     let mut set = set.iter().filter(|set| same_name(&set.plugin, plugin));
-    behind.is_empty() || set.any(|set| !behind.contains(&set.agent.as_str()))
+    behind.is_empty()
+        || set.any(|set| {
+            set.is_on && usable.contains(&set.agent) && !behind.contains(&set.agent.as_str())
+        })
 }
 
 /// A batch that is over.
@@ -299,9 +305,13 @@ fn work_out(over: &Over, plugins: &mut [Plugin], marketplaces: &mut [Marketplace
             continue;
         }
         // Without a problem it only works when somebody has looked: the first look after a start can
-        // come before any check.
-        let is_unknown = looked.is_some_and(|looked| matches!(looked.store, Store::Unknown));
-        if !is_unknown && (!is_checked || over.has_looked_at(&plugin.marketplace)) {
+        // come before any check, and a plugin that is on is not in the batch when its user asked for
+        // the same job.
+        let is_known = match looked {
+            Some(looked) => !matches!(looked.store, Store::Unknown),
+            None => !plugin.is_on,
+        };
+        if is_known && (!is_checked || over.has_looked_at(&plugin.marketplace)) {
             plugin.kept = Kept::default();
         }
     }
