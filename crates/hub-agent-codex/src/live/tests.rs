@@ -3451,7 +3451,6 @@ fn variables() -> Variables {
     Variables(all.map(|(name, value)| (name.into(), value.into())).into())
 }
 
-/// Whether the process had every one of [`variables`].
 fn assert_given(env: &BTreeMap<String, String>) {
     for (name, value) in variables().0 {
         assert_eq!(env.get(&name), Some(&value), "{name}");

@@ -859,7 +859,8 @@ pub(super) async fn start(
     // and keeps a `CLAUDECODE` it is given. Here what the Hub sets and removes comes last: the
     // Hub decides the account's folder and the entrypoint, so that no variable moves the
     // conversation to another account, and with `CLAUDECODE` the CLI would take itself to run
-    // inside another Claude Code.
+    // inside another Claude Code. `CLAUDE_CODE_SDK_READS_SESSION_STATE` follows the same order,
+    // where the SDK keeps the one it is given.
     spec.variables.give_to(&mut cmd);
     for key in &env.remove {
         cmd.env_remove(key);

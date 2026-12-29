@@ -171,7 +171,6 @@ struct Place {
     is_header: bool,
 }
 
-/// Whether the table has a header of its own.
 fn has_header(table: &Table) -> bool {
     !table.is_implicit() && !table.is_dotted()
 }
