@@ -150,6 +150,9 @@ pub struct TestCore {
     /// `restart()`.
     #[cfg(feature = "test-hooks")]
     pub carry_on_hold: Option<Arc<tokio::sync::Notify>>,
+    /// `hub_services::Hooks::services`: `None` is what the Hub offers. Takes effect on `restart()`.
+    #[cfg(feature = "test-hooks")]
+    pub services: Option<Vec<hub_services::Service>>,
     /// `ServerConfig::updater`; the same one serves again on `restart()`.
     pub updater: Arc<updater::FakeUpdater>,
 }
@@ -222,6 +225,8 @@ impl TestCore {
             add_hold: None,
             #[cfg(feature = "test-hooks")]
             carry_on_hold: None,
+            #[cfg(feature = "test-hooks")]
+            services: None,
             updater: Arc::default(),
         };
         core.serve();
@@ -296,6 +301,7 @@ impl TestCore {
         hooks.machines.ssh_programs = self.ssh_programs.clone();
         hooks.machines.add_hold = self.add_hold.clone();
         hooks.machines.carry_on_hold = self.carry_on_hold.clone();
+        hooks.services.services = self.services.clone();
         hooks.transfers.transfer_item_delay = self.transfer_item_delay;
         hooks
     }
