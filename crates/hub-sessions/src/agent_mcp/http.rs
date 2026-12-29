@@ -172,6 +172,7 @@ impl AgentMcp {
             session: &ctx.session,
             tool,
             args,
+            tool_wait: launch.tool_wait,
         };
         call.run().await
     }

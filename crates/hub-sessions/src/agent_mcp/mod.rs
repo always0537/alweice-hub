@@ -52,7 +52,6 @@ struct Launch {
     /// The tools of the [`ToolSource`] it got, listed after those.
     given: Arc<Vec<ToolDef>>,
     /// How long its agent waits for a call; `None` for as long as it takes.
-    #[expect(dead_code, reason = "read once a question can be kept")]
     tool_wait: Option<Duration>,
 }
 

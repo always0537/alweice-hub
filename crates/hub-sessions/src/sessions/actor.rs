@@ -39,7 +39,7 @@ use crate::agent_mcp::LaunchTicket;
 
 pub(super) mod questions;
 
-use questions::{Answered, Question, ToolCommand};
+use questions::{Answered, Question, ToolCommand, Unused};
 
 /// What a running session is asked to do.
 pub(super) enum Command {
@@ -270,6 +270,8 @@ pub(super) struct Actor {
     open: Vec<Open>,
     /// The number of the Hub's last question.
     questions: u64,
+    /// The answers to its questions that no call has used yet.
+    unused: Vec<Unused>,
     /// The ids of the requests closed in this generation, without its prefix.
     closed: HashSet<String>,
     /// The prompts handed to the agent that it has not read yet, oldest first.
@@ -348,6 +350,7 @@ impl Actor {
             folder: Folder::new(),
             open: Vec::new(),
             questions: 0,
+            unused: Vec::new(),
             closed: HashSet::new(),
             unread: Vec::new(),
             deferred: Vec::new(),
@@ -860,6 +863,7 @@ impl Actor {
             handle.owner = new_owner(caller);
             handle.owner.launch()
         };
+        self.forget_allowed();
         self.sessions.publish_updated(&mut view);
         Ok((view, launch))
     }

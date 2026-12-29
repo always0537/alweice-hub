@@ -1133,7 +1133,8 @@ impl Sessions {
     /// The launch ticket of session `id`, whose agent is of `kind`, working in `cwd` (PRD-24 I6): a new key, which revokes
     /// the session's last one, and the guide written. `None` without the agent MCP endpoint.
     fn prepare_launch(&self, id: &str, cwd: &Path, kind: &str) -> Option<LaunchTicket> {
-        let tool_wait = self.kinds.find(kind).and_then(|kind| kind.tool_wait());
+        let of_kind = || self.kinds.find(kind)?.tool_wait();
+        let tool_wait = self.tool_wait.or_else(of_kind);
         self.agent_mcp
             .as_ref()
             .map(|agent_mcp| agent_mcp.prepare_launch(id, cwd, tool_wait))
