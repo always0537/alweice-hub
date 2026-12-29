@@ -9,12 +9,12 @@ mod common;
 use std::fs;
 use std::time::Duration;
 
-use common::hub::{HOUR, Hub, KINDS, MCP};
+use common::hub::{HOUR, Hub, MCP};
 use common::live::wait_until;
 use common::machines::eventually;
-use common::plugins::{INSTALLED, SKILL, own, store};
+use common::plugins::{INSTALLED, SKILL, own};
 use common::sign_in;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 #[test]
 fn a_newer_one_is_taken_by_itself() {
@@ -284,6 +284,10 @@ fn tries_again_with_every_marketplace_off() {
 #[cfg(windows)]
 #[test]
 fn one_in_use_is_tried_again() {
+    use common::hub::KINDS;
+    use common::plugins::store;
+    use serde_json::json;
+
     let mut hub = Hub::looking();
     let open = fs::File::open(store(&hub.c).join("plugins/jira/skills/a/SKILL.md")).unwrap();
     hub.commit("2", &[]);
