@@ -32,7 +32,6 @@ pub enum Setting {
     Allow,
 }
 
-/// A tool allowed for a whole session.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Allowed {
     /// The id of the machine the session runs on; `local` is this one.
@@ -64,11 +63,9 @@ impl Known {
     }
 }
 
-/// Why no setting was changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotSet {
     NoService,
-    /// The service has no tool of this name.
     NoTool(String),
     /// Why the database did not do what it was asked; only for the log.
     Database(String),

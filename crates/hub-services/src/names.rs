@@ -26,7 +26,6 @@ pub(crate) enum Unusable {
     SameName,
 }
 
-/// One tool of a service's list.
 pub(crate) struct Tool<'a> {
     described: &'a Value,
     /// What the service calls it.
@@ -47,7 +46,6 @@ fn is_valid(name: &str) -> bool {
     AGENT_PREFIX.len() + name.len() <= NAME_CHARS && name.chars().all(allowed)
 }
 
-/// The tools in `list`, the list of the service `id`.
 pub(crate) fn named<'a>(id: &str, list: &'a [Value]) -> Vec<Tool<'a>> {
     let mut tools: Vec<Tool> = list
         .iter()

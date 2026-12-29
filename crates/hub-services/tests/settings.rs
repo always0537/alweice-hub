@@ -15,7 +15,6 @@ const NOT_CONNECTED: &str =
 const SIGN_IN_AGAIN: &str =
     "Alweice Hub has to be signed in to Jira again. Ask the user to do it in Settings, Services.";
 
-/// Signed in, with these tools.
 fn with_tools(tools: &[Value]) -> (TestCore, String, FakeService) {
     let (core, cookie, fake) = start_with_jira();
     fake.set_tools(tools.to_vec());
@@ -396,14 +395,12 @@ fn only_what_is_there_can_be_set() {
 
 const SERVICES: &str = "/api/services";
 
-/// The services as the page gets them.
 fn services(core: &TestCore, cookie: &str) -> Value {
     let r = browser(core, cookie, "GET", SERVICES, None);
     assert_eq!(r.status, 200, "{}", r.body);
     r.json()
 }
 
-/// `PUT` of `body` for `service`.
 fn put(core: &TestCore, cookie: &str, service: &str, body: &Value) -> Resp {
     let path = format!("{SERVICES}/{service}/tools");
     browser(core, cookie, "PUT", &path, Some(&body.to_string()))
@@ -417,14 +414,12 @@ fn change(core: &TestCore, cookie: &str, set: Value) -> Value {
     r.json()
 }
 
-/// The setting of each tool in `service`, by its name.
 fn shown(service: &Value) -> Value {
     let tools = service["tools"].as_array().unwrap().iter();
     let pairs = tools.map(|tool| (tool["name"].as_str().unwrap(), tool["setting"].clone()));
     pairs.collect()
 }
 
-/// The rows of `service_tools`.
 fn rows(core: &TestCore) -> Vec<(String, String)> {
     let db = core.db();
     let sql = "SELECT tool, setting FROM service_tools ORDER BY tool";
@@ -433,7 +428,6 @@ fn rows(core: &TestCore) -> Vec<(String, String)> {
     rows.map(Result::unwrap).collect()
 }
 
-/// How many requests came to the service.
 fn requests(fake: &FakeService) -> usize {
     let steps = [
         Step::Probe,

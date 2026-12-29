@@ -127,7 +127,6 @@ impl Hub {
         launch["key"].as_str().unwrap().to_string()
     }
 
-    /// The names of the tools the session's agent has.
     pub fn tools(&self, session: &Value) -> Vec<String> {
         let result = self.mcp(session, "tools/list", json!({}));
         let tools = result["tools"].as_array().unwrap().iter();
@@ -136,7 +135,6 @@ impl Hub {
             .collect()
     }
 
-    /// The result of a request to `/mcp` as the session's agent.
     fn mcp(&self, session: &Value, method: &str, params: Value) -> Value {
         let auth = format!("Bearer {}", self.key(session));
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});

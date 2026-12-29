@@ -13,7 +13,6 @@ use crate::service::Lookup;
 use crate::services::{Services, Slot, lock};
 use crate::store::SignIn;
 
-/// The most characters of a tool's name in the log.
 const LOGGED_CHARS: usize = 100;
 
 #[derive(Debug, Clone, PartialEq)]
