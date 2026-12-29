@@ -10,6 +10,7 @@
 
 use std::path::Path;
 
+use hub_agent_base::quota::MESSAGE_CHARS;
 use hub_agent_base::registry::Record;
 use hub_base::auth::sha256_hex;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -28,6 +29,10 @@ use super::settings::{self, Setting};
 
 /// Seconds something has to fail for before the user is told, when it may be over by itself.
 const PATIENCE: i64 = 24 * 60 * 60;
+
+/// How many characters of a reason that was cut are compared. Digits before the cut move it, and so
+/// change what is left at the end.
+const COMPARED: usize = 120;
 
 /// The kind of a problem with an update; the other one is `check`.
 const UPDATE: &str = "update";
@@ -412,7 +417,8 @@ fn id_of(code: &str, text: &Value, content: Option<&str>) -> String {
 }
 
 /// `text` without what is another one every time: the paths in the folder `work`, each up to the next
-/// space or quote, and digits, as in how long git waited.
+/// space or quote, and digits, as in how long git waited. `text` is masked: of one that was cut then,
+/// only the first [`COMPARED`] characters are left.
 fn without_what_changes(text: &str, work: &Path) -> String {
     // Git writes them with slashes on Windows too. The length stays the same.
     let slashed = |text: &str| text.replace('\\', "/");
@@ -427,7 +433,12 @@ fn without_what_changes(text: &str, work: &Path) -> String {
     }
     kept.push_str(rest);
     kept.retain(|c| !c.is_ascii_digit());
-    kept
+    // One cut at a space is a character shorter.
+    let is_cut = text.ends_with('…') || text.chars().count() >= MESSAGE_CHARS;
+    match is_cut {
+        true => kept.chars().take(COMPARED).collect(),
+        false => kept,
+    }
 }
 
 #[cfg(test)]

@@ -159,6 +159,41 @@ fn the_same_problem() {
         "at : no"
     );
 
+    // Git's own words, which are cut at another place for each number of digits.
+    let official = "https://github.com/anthropics/claude-plugins-official/";
+    let after = |ms: &str| {
+        format!(
+            "fatal: unable to access '{official}': Failed to connect to github.com port 443 after \
+             {ms} ms: Could not connect to server"
+        )
+    };
+    let no_host =
+        format!("fatal: unable to access '{official}': Could not resolve host: github.com");
+    let masked = |text: &str| Failure::new("X", text).message;
+    let in_agent = |text: &str| id(looked(Store::Same, &[("a", &masked(text))]));
+    let in_check = |text: &str| {
+        let over = Over {
+            now: NOW,
+            work: Path::new(WORK),
+            found: &Found::default(),
+            looked: &[],
+        };
+        not_checked(&over, "qa", &Failure::new("DOWNLOAD_FAILED", text)).id
+    };
+    for digits in 1..=6 {
+        let (first, this) = (after("7"), after(&"2".repeat(digits)));
+        assert!(masked(&this).ends_with('…'));
+        assert_eq!(failed(&this), failed(&first), "{digits}");
+        assert_eq!(in_agent(&this), in_agent(&first), "{digits}");
+        assert_eq!(in_check(&this), in_check(&first), "{digits}");
+    }
+    assert_ne!(failed(&no_host), failed(&after("7")));
+    assert_ne!(in_agent(&no_host), in_agent(&after("7")));
+    assert_ne!(in_check(&no_host), in_check(&after("7")));
+    // One that was not cut counts to its end.
+    let long = "x".repeat(MESSAGE_CHARS / 8 * 7).replace("xxxx", "xxx ");
+    assert_ne!(failed(&format!("{long}a")), failed(&format!("{long}b")));
+
     assert_ne!(id(not_replaced("IN_USE", git, "c2")), failed(git));
     assert_ne!(id(not_replaced("DOWNLOAD_FAILED", git, "c3")), failed(git));
 
