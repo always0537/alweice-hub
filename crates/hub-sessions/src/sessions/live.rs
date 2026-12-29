@@ -799,6 +799,22 @@ impl Sessions {
         .await
     }
 
+    /// Answers a request of the agent with a message, as typed: the agent gets it as a prompt, then
+    /// the request is refused.
+    pub async fn reply(&self, id: &str, request_id: &str, text: &str) -> Result<(), SessionError> {
+        if text.trim().is_empty() {
+            return Err(SessionError::EmptyPrompt);
+        }
+        self.refuse_paused_session(id)?;
+        let (request_id, text) = (request_id.to_string(), text.to_string());
+        self.ask(id, |reply| Command::Reply {
+            request_id,
+            text,
+            reply,
+        })
+        .await
+    }
+
     /// Switches the model; answers it once the agent did, within 8 seconds (K104).
     pub async fn set_model(&self, id: &str, model: &str) -> Result<String, SessionError> {
         let model = model.to_string();

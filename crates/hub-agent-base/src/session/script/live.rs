@@ -15,8 +15,8 @@ use super::{
 };
 use crate::session::command::text_of;
 use crate::session::{
-    Answer, DriverError, ExistingSession, HubCommand, ListReply, LiveSession, Prompt, Reply,
-    Request, RequestOutcome, SessionEvent, Trigger, TurnEnd,
+    Answer, DriverError, ExistingSession, HubCommand, ListReply, LiveSession, Prompt, REPLIED,
+    Reply, Request, RequestOutcome, SessionEvent, Trigger, TurnEnd,
 };
 
 type ReplySender = oneshot::Sender<Result<(), DriverError>>;
@@ -352,6 +352,27 @@ impl ScriptLive {
         closed
     }
 
+    /// The open request `request_id`, unless a `send_now` is closing it already.
+    fn waiting_request(&self, request_id: &str) -> Result<&Request, DriverError> {
+        let closing = self.steps.iter().any(
+            |step| matches!(step, Step::CloseRequest { request_id: id, .. } if id == request_id),
+        );
+        self.open_requests
+            .iter()
+            .find(|open| open.request_id == request_id && !closing)
+            .ok_or_else(|| DriverError::Protocol(format!("no request {request_id}")))
+    }
+
+    fn close_answered(&mut self, request_id: &str, label: String) {
+        self.closing.push(request_id.to_string());
+        self.steps
+            .push_back(Step::Event(SessionEvent::RequestClosed {
+                request_id: request_id.to_string(),
+                outcome: RequestOutcome::Answered,
+                label: Some(label),
+            }));
+    }
+
     fn put_front(&mut self, steps: Vec<Step>) {
         for step in steps.into_iter().rev() {
             self.steps.push_front(step);
@@ -540,7 +561,8 @@ fn without_turn_end(mut steps: Vec<Step>) -> Vec<Step> {
 }
 
 /// The label of an answer: the option's label; for questions, the labels picked for each
-/// question (in the request's order) joined with `", "`, the questions joined with `"; "`.
+/// question (in the request's order), then the person's own words, joined with `", "`, the
+/// questions joined with `"; "`.
 /// An id the request does not offer stands for itself (answers are not checked here, K21).
 fn answer_label(request: &Request, answer: &Answer) -> String {
     let label_of = |options: &[crate::session::RequestOption], id: &str| {
@@ -551,18 +573,18 @@ fn answer_label(request: &Request, answer: &Answer) -> String {
     };
     match answer {
         Answer::Option { option_id } => label_of(&request.options, option_id),
-        Answer::Answers { answers } => request
+        Answer::Answers { answers, own } => request
             .questions
             .iter()
-            .filter_map(|question| {
-                let picked = answers.get(&question.id)?;
-                Some(
-                    picked
-                        .iter()
-                        .map(|id| label_of(&question.options, id))
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                )
+            .map(|question| {
+                answers
+                    .get(&question.id)
+                    .into_iter()
+                    .flatten()
+                    .map(|id| label_of(&question.options, id))
+                    .chain(own.get(&question.id).cloned())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             })
             .collect::<Vec<_>>()
             .join("; "),
@@ -913,31 +935,26 @@ impl LiveSession for ScriptLive {
             request_id: request_id.to_string(),
             answer: answer.clone(),
         })?;
-        let Some(request) = self
-            .open_requests
-            .iter()
-            .find(|open| open.request_id == request_id)
-            .filter(|_| {
-                // A `send_now` is closing it already.
-                !self.steps.iter().any(|step| {
-                    matches!(step, Step::CloseRequest { request_id: id, .. } if id == request_id)
-                })
-            })
-        else {
-            return Err(DriverError::Protocol(format!("no request {request_id}")));
-        };
-        let label = answer_label(request, &answer);
-        self.closing.push(request_id.to_string());
-        self.steps
-            .push_back(Step::Event(SessionEvent::RequestClosed {
-                request_id: request_id.to_string(),
-                outcome: RequestOutcome::Answered,
-                label: Some(label),
-            }));
+        let label = answer_label(self.waiting_request(request_id)?, &answer);
+        self.close_answered(request_id, label);
         let text = serde_json::to_string(&answer).unwrap_or_default();
         if let Some(steps) = first_match(script.answers, &text) {
             self.push_steps(steps);
         }
+        Ok(())
+    }
+
+    async fn refuse(&mut self, request_id: &str, words: &str) -> Result<(), DriverError> {
+        if self.ended {
+            return Err(DriverError::Exited);
+        }
+        self.command(ScriptCall::Refuse {
+            agent_session_id: self.id(),
+            request_id: request_id.to_string(),
+            words: words.to_string(),
+        })?;
+        self.waiting_request(request_id)?;
+        self.close_answered(request_id, REPLIED.to_string());
         Ok(())
     }
 

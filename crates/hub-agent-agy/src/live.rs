@@ -13,8 +13,8 @@ use hub_agent_base::adapters::jsonrpc::{
 use hub_agent_base::agent_mcp::SERVER_NAME;
 use hub_agent_base::session::{
     AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, HubCommand, ListReply, LiveSession,
-    Prompt, Reply, Request, RequestKind, RequestOption, RequestOutcome, SessionEvent, StartSpec,
-    Trigger, TurnEnd, command, title_as_written, valid_session_id,
+    Prompt, REPLIED, Reply, Request, RequestKind, RequestOption, RequestOutcome, SessionEvent,
+    StartSpec, Trigger, TurnEnd, command, title_as_written, valid_session_id,
 };
 use hub_agent_base::{AgentEnv, AgentKind};
 use serde_json::{Value, json};
@@ -137,6 +137,8 @@ struct Asked {
     rpc_id: Value,
     /// Its options, as handed out.
     options: Vec<RequestOption>,
+    /// The option that only rejects, by its `kind`: `reject_once`, else `reject_always`.
+    reject: Option<String>,
 }
 
 /// The JSON-RPC result that answers a permission request with `outcome`.
@@ -577,6 +579,35 @@ impl AgyLive {
         }
     }
 
+    /// Where the waiting request `request_id` is in `requests`.
+    fn asked_at(&self, request_id: &str) -> Result<usize, DriverError> {
+        self.requests
+            .iter()
+            .position(|asked| asked.request_id == request_id)
+            .ok_or_else(|| DriverError::Protocol(format!("no pending request {request_id}")))
+    }
+
+    /// Answers the waiting request at `at` with `outcome` and closes it as answered.
+    async fn respond(
+        &mut self,
+        at: usize,
+        outcome: Value,
+        label: String,
+    ) -> Result<(), DriverError> {
+        let rpc_id = self.requests[at].rpc_id.clone();
+        self.flush().await;
+        self.client
+            .respond(&rpc_id, permission_outcome(outcome))
+            .await?;
+        let asked = self.requests.remove(at);
+        self.queue.push_back(SessionEvent::RequestClosed {
+            request_id: asked.request_id,
+            outcome: RequestOutcome::Answered,
+            label: Some(label),
+        });
+        Ok(())
+    }
+
     /// Hands out a `session/request_permission` as a permission request `q<n>` (K19): its
     /// title is the tool call's, its options agy's own, in agy's order (DESIGN-05 I1).
     fn ask(&mut self, rpc_id: Value, params: &Value) {
@@ -602,12 +633,19 @@ impl AgyLive {
                     .collect()
             })
             .unwrap_or_default();
+        let of_kind = |kind: &str| {
+            let offered = params.get("options")?.as_array()?;
+            let option = offered.iter().find(|o| o["kind"] == kind)?;
+            option.get("optionId")?.as_str().map(str::to_string)
+        };
+        let reject = of_kind("reject_once").or_else(|| of_kind("reject_always"));
         self.asked += 1;
         let request_id = format!("q{}", self.asked);
         self.requests.push(Asked {
             request_id: request_id.clone(),
             rpc_id,
             options: options.clone(),
+            reject,
         });
         self.queue.push_back(SessionEvent::Request(Request {
             request_id,
@@ -1051,15 +1089,7 @@ impl LiveSession for AgyLive {
     /// Answers a permission request with the option picked. Only an option the request
     /// offered is sent: anything else would be an answer agy never gave.
     async fn answer(&mut self, request_id: &str, answer: Answer) -> Result<(), DriverError> {
-        let Some(at) = self
-            .requests
-            .iter()
-            .position(|asked| asked.request_id == request_id)
-        else {
-            return Err(DriverError::Protocol(format!(
-                "no pending request {request_id}"
-            )));
-        };
+        let at = self.asked_at(request_id)?;
         let Answer::Option { option_id } = answer else {
             return Err(DriverError::Protocol(
                 "agy requests take one option".to_string(),
@@ -1072,17 +1102,17 @@ impl LiveSession for AgyLive {
             )));
         };
         let label = option.label.clone();
-        let rpc_id = asked.rpc_id.clone();
-        self.flush().await;
-        let outcome = permission_outcome(json!({"outcome": "selected", "optionId": option_id}));
-        self.client.respond(&rpc_id, outcome).await?;
-        self.requests.remove(at);
-        self.queue.push_back(SessionEvent::RequestClosed {
-            request_id: request_id.to_string(),
-            outcome: RequestOutcome::Answered,
-            label: Some(label),
-        });
-        Ok(())
+        let outcome = json!({"outcome": "selected", "optionId": option_id});
+        self.respond(at, outcome, label).await
+    }
+
+    async fn refuse(&mut self, request_id: &str, _words: &str) -> Result<(), DriverError> {
+        let at = self.asked_at(request_id)?;
+        let outcome = match &self.requests[at].reject {
+            Some(id) => json!({"outcome": "selected", "optionId": id}),
+            None => json!({"outcome": "cancelled"}),
+        };
+        self.respond(at, outcome, REPLIED.to_string()).await
     }
 
     /// Sends `session/set_model` (agy 1.5.27 takes it); refused without sending when agy

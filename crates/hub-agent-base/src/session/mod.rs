@@ -31,8 +31,8 @@ pub use prompt::{
     starts_with_picture, with_pictures,
 };
 pub use request::{
-    Answer, BadAnswer, Choice, Question, Request, RequestKind, RequestOption, RequestOutcome,
-    TurnEnd,
+    Answer, BadAnswer, Choice, Question, REPLIED, Request, RequestKind, RequestOption,
+    RequestOutcome, TurnEnd,
 };
 pub use tool::{
     Cutter, MAX_INPUT_BYTES, MAX_NEW_TEXT_BYTES, MAX_OLD_TEXT_BYTES, MAX_OUTPUT_BYTES, PictureCall,

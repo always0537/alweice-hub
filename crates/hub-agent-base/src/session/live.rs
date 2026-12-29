@@ -223,6 +223,18 @@ pub trait LiveSession: Send {
     /// [`super::Request::check`] before; the adapter only checks that the request exists.
     async fn answer(&mut self, request_id: &str, answer: Answer) -> Result<(), DriverError>;
 
+    /// Refuses a request still waiting, because the person answered it with a message instead:
+    /// `words`, which the agent was already given as a prompt, so the adapter passes them on only
+    /// where that prompt does not reach. The turn goes on. Reported as `request_closed`
+    /// (answered, with the label [`super::REPLIED`]). The default:
+    /// `Err(DriverError::Rejected("this agent cannot take a reply to a request"))`.
+    async fn refuse(&mut self, request_id: &str, words: &str) -> Result<(), DriverError> {
+        let _ = (request_id, words);
+        Err(DriverError::Rejected(
+            "this agent cannot take a reply to a request".into(),
+        ))
+    }
+
     /// Asks the agent to switch models. Only sends the request and notes it as waiting for an
     /// answer, then returns a [`Reply`] at once; `next_event` hands back the agent's answer when
     /// it reads it, with a `model_changed` event when it took effect. It never waits inside

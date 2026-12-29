@@ -187,8 +187,7 @@ fn questions(params: &Value) -> Vec<Question> {
             text: str_field(question, "question")
                 .unwrap_or_default()
                 .to_string(),
-            // A label is both the option's id and what Codex wants back. Codex's free-text
-            // `isOther` answer is not offered: the Hub has no place to type one.
+            // A label is both the option's id and what Codex wants back.
             options: question
                 .get("options")
                 .and_then(Value::as_array)
@@ -201,6 +200,10 @@ fn questions(params: &Value) -> Vec<Question> {
                 })
                 .unwrap_or_default(),
             multi: false,
+            own: question
+                .get("isOther")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         })
         .collect()
 }
@@ -334,6 +337,20 @@ fn denied(kind: Kind) -> Option<Value> {
     }
 }
 
+/// The result for questions: what each is answered with, by its id.
+fn answered(answers: impl IntoIterator<Item = (String, Vec<String>)>) -> Value {
+    let answers: serde_json::Map<String, Value> = answers
+        .into_iter()
+        .map(|(id, picked)| (id, json!({ "answers": picked })))
+        .collect();
+    json!({ "answers": answers })
+}
+
+/// The result for questions left without an answer: Codex goes on with an empty one for each.
+pub(super) fn unanswered(questions: &[Question]) -> Value {
+    answered(questions.iter().map(|q| (q.id.clone(), Vec::new())))
+}
+
 /// The result to send Codex for `answer`. The caller has checked `answer` against the request
 /// (`Request::check`); an answer that does still not fit is sent as a denial rather than
 /// guessed at.
@@ -371,12 +388,12 @@ pub(super) fn to_result(method: &str, params: &Value, answer: &Answer) -> Value 
                 fallback()
             }
         }
-        (Kind::UserInput, Answer::Answers { answers }) => {
-            let answers: serde_json::Map<String, Value> = answers
-                .iter()
-                .map(|(id, picked)| (id.clone(), json!({ "answers": picked })))
-                .collect();
-            json!({ "answers": answers })
+        (Kind::UserInput, Answer::Answers { answers, own }) => {
+            let mut all = answers.clone();
+            for (id, text) in own {
+                all.entry(id.clone()).or_default().push(text.clone());
+            }
+            answered(all)
         }
         _ => fallback(),
     }

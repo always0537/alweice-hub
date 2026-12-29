@@ -293,6 +293,7 @@ fn user_input_question() {
                     ("PowerShell", "PowerShell"),
                 ]),
                 multi: false,
+                own: true,
             }],
         }
     );
@@ -388,6 +389,7 @@ fn pick(option_id: &str) -> Answer {
 
 fn answers(pairs: &[(&str, &[&str])]) -> Answer {
     Answer::Answers {
+        own: Default::default(),
         answers: pairs
             .iter()
             .map(|(id, picked)| (id.to_string(), strings(picked)))
@@ -445,6 +447,31 @@ fn user_input_results() {
         ),
         json!({"answers": {"language": {"answers": ["Python (Recommended)"]}}})
     );
+    for picked in [answers(&[]), answers(&[("language", &[])])] {
+        let Answer::Answers { answers, .. } = picked else {
+            unreachable!()
+        };
+        let typed = Answer::Answers {
+            answers,
+            own: [("language".to_string(), " Rust ".to_string())].into(),
+        };
+        assert_eq!(
+            to_result(&method, &params, &typed),
+            json!({"answers": {"language": {"answers": [" Rust "]}}})
+        );
+    }
+}
+
+#[test]
+fn a_question_takes_own_words_when_codex_says_so() {
+    let (method, mut params) = fixture("user_input.json");
+    params["questions"][0]["isOther"] = json!(false);
+    assert!(!request(&method, &params).questions[0].own);
+    params["questions"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("isOther");
+    assert!(!request(&method, &params).questions[0].own);
 }
 
 #[test]
@@ -678,7 +705,10 @@ fn every_option_round_trips() {
                 picked.insert(id.clone(), vec![choice.clone()]);
                 wanted.insert(id, json!({"answers": [choice]}));
             }
-            let answer = Answer::Answers { answers: picked };
+            let answer = Answer::Answers {
+                answers: picked,
+                own: Default::default(),
+            };
             assert_eq!(request.check(&answer), Ok(()), "{label}");
             assert_eq!(
                 to_result(&method, &params, &answer),

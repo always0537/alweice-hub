@@ -1016,6 +1016,62 @@ async fn live_answers_permission_requests() {
 }
 
 #[tokio::test]
+async fn live_refuses_with_the_option_that_rejects() {
+    let of_kinds = |kinds: &[&str]| -> Vec<Value> {
+        kinds
+            .iter()
+            .map(|kind| json!({"optionId": format!("id-{kind}"), "name": "x", "kind": kind}))
+            .collect()
+    };
+    let selected = |id: &str| json!({"outcome": "selected", "optionId": id});
+    for (options, outcome) in [
+        (
+            of_kinds(&["allow_once", "reject_always", "reject_once"]),
+            selected("id-reject_once"),
+        ),
+        (
+            of_kinds(&["allow_once", "reject_always"]),
+            selected("id-reject_always"),
+        ),
+        (
+            of_kinds(&["allow_once", "allow_always"]),
+            json!({"outcome": "cancelled"}),
+        ),
+    ] {
+        let fake = Fake::new();
+        let mut request = fake.json("request_permission.json");
+        request["params"]["options"] = json!(options);
+        let cli = fake.agy(vec![on("session/prompt", vec![request.to_string()])]);
+        let mut live = started(&fake).await;
+        live.prompt(&Prompt::from("hi")).await.unwrap();
+        assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+        assert!(matches!(
+            live.next_event().await,
+            Some(SessionEvent::Request(_))
+        ));
+
+        live.refuse("q1", "Why?").await.unwrap();
+        let answer = json!({"jsonrpc": "2.0", "id": 0, "result": {"outcome": outcome}});
+        wait_sent(&cli, |line| *line == answer).await;
+        assert_eq!(
+            live.next_event().await,
+            Some(SessionEvent::RequestClosed {
+                request_id: "q1".to_string(),
+                outcome: RequestOutcome::Answered,
+                label: Some("Replied".to_string()),
+            })
+        );
+        assert!(matches!(
+            live.refuse("q1", "Why?").await,
+            Err(DriverError::Protocol(_))
+        ));
+        let sent = closed(&mut live, &cli).await;
+        let answers: Vec<&Value> = sent.iter().filter(|l| l.get("result").is_some()).collect();
+        assert_eq!(answers, vec![&answer]);
+    }
+}
+
+#[tokio::test]
 async fn live_answers_take_an_offered_option() {
     let fake = Fake::new();
     let cli = fake.agy(vec![on(
@@ -1029,6 +1085,7 @@ async fn live_answers_take_an_offered_option() {
 
     let answers = Answer::Answers {
         answers: [("0".to_string(), vec!["0".to_string()])].into(),
+        own: Default::default(),
     };
     assert_eq!(
         live.answer("q1", answers).await,

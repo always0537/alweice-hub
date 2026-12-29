@@ -79,6 +79,12 @@ pub(super) enum Command {
         answer: Answer,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
+    /// Refuses a request, by the id the API shows, and gives the agent `text` as a prompt.
+    Reply {
+        request_id: String,
+        text: String,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
     /// Switches the model; answers it once the agent did (K104).
     SetModel {
         model: String,
@@ -788,6 +794,13 @@ impl Actor {
             } => {
                 let _ = reply.send(self.answer(&request_id, answer).await);
             }
+            Command::Reply {
+                request_id,
+                text,
+                reply,
+            } => {
+                let _ = reply.send(self.reply(&request_id, text).await);
+            }
             Command::SetModel { model, reply } => self.set_model(model, reply).await,
             Command::SetMode { mode, reply } => self.set_mode(mode, reply).await,
             Command::Rename { title, reply } => self.rename(title, reply).await,
@@ -1127,9 +1140,9 @@ impl Actor {
         }
     }
 
-    /// Answers a request (K21, K105): the id must be of this generation and open; the answer
-    /// is checked against the request the agent sent before the agent gets it.
-    async fn answer(&mut self, request_id: &str, answer: Answer) -> Result<(), SessionError> {
+    /// Where the request `request_id` is in `open`: it must be of this generation, open and not
+    /// answered (K105).
+    fn open_request(&self, request_id: &str) -> Result<usize, SessionError> {
         let (generation, agent_id) =
             parse_request_id(request_id).ok_or(SessionError::RequestNotFound)?;
         if generation != self.generation {
@@ -1149,13 +1162,37 @@ impl Actor {
         if self.open[index].answered {
             return Err(SessionError::AlreadyAnswered);
         }
-        self.open[index]
-            .request
+        Ok(index)
+    }
+
+    /// Answers a request (K21): the answer is checked against the request the agent sent before
+    /// the agent gets it.
+    async fn answer(&mut self, request_id: &str, answer: Answer) -> Result<(), SessionError> {
+        let index = self.open_request(request_id)?;
+        let open = &mut self.open[index];
+        open.request
             .check(&answer)
             .map_err(|_| SessionError::BadAnswer)?;
-        match self.live.answer(agent_id, answer).await {
+        match self.live.answer(&open.request.request_id, answer).await {
             Ok(()) => {
-                self.open[index].answered = true;
+                open.answered = true;
+                Ok(())
+            }
+            Err(e) => Err(self.command_error(e)),
+        }
+    }
+
+    /// Answers a request with a message. The message goes first: an agent told no before it has
+    /// the message goes on without reading it.
+    async fn reply(&mut self, request_id: &str, text: String) -> Result<(), SessionError> {
+        let index = self.open_request(request_id)?;
+        let prompt = Prompt::from(text.as_str());
+        self.prompt(text.clone(), Vec::new(), None, prompt).await?;
+        // No event is taken in between, so the request is still at `index`.
+        let open = &mut self.open[index];
+        match self.live.refuse(&open.request.request_id, &text).await {
+            Ok(()) => {
+                open.answered = true;
                 Ok(())
             }
             Err(e) => Err(self.command_error(e)),

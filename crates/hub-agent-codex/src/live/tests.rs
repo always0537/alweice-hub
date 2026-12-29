@@ -1292,6 +1292,7 @@ async fn live_elicitation_and_question() {
         "c0",
         Answer::Answers {
             answers: answers.into_iter().collect(),
+            own: Default::default(),
         },
     )
     .await
@@ -1307,6 +1308,114 @@ async fn live_elicitation_and_question() {
         closed("c0", RequestOutcome::Answered, Some("Python (Recommended)"))
     );
     assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+}
+
+/// A request of `method` with Codex's JSON-RPC id `id` and `params`, of this thread.
+fn asks(id: i64, method: &str, mut params: Value) -> String {
+    params["threadId"] = json!(ID);
+    params["turnId"] = json!("t1");
+    params["itemId"] = json!(format!("item-{id}"));
+    json!({"method": method, "id": id, "params": params}).to_string()
+}
+
+#[tokio::test]
+async fn live_own_words_answer_a_question() {
+    let fake = Fake::new();
+    let rules = vec![
+        on("turn/start", fake.jsonl("requests_question_turn.jsonl")),
+        (
+            r#""answers""#.to_string(),
+            fake.jsonl("requests_question_answered.jsonl"),
+        ),
+    ];
+    let (mut live, cli) = started(&fake, rules).await;
+    live.prompt(&Prompt::from("x")).await.unwrap();
+    let (_, request) = until_request(&mut live).await;
+    assert!(request.questions[0].own);
+    let typed = Answer::Answers {
+        answers: [("language".to_string(), Vec::new())].into(),
+        own: [("language".to_string(), "Rust, please".to_string())].into(),
+    };
+    live.answer("c0", typed).await.unwrap();
+    assert_eq!(
+        answer_to(&cli, 0).await,
+        recorded_answer(json!({"answers": {"language": {"answers": ["Rust, please"]}}}))
+    );
+    assert_eq!(
+        turn(&mut live).await[0],
+        closed("c0", RequestOutcome::Answered, Some("Rust, please"))
+    );
+}
+
+#[tokio::test]
+async fn live_refuses_requests() {
+    let fake = Fake::new();
+    let question = |id: &str| json!({"id": id, "question": "Which?", "options": [{"label": "A"}]});
+    let kinds = [
+        (
+            "item/commandExecution/requestApproval",
+            // `decline` is not in the list, and Codex takes it all the same.
+            json!({"command": "ls", "availableDecisions": ["accept", "cancel"]}),
+            json!({"decision": "decline"}),
+        ),
+        (
+            "item/fileChange/requestApproval",
+            json!({}),
+            json!({"decision": "decline"}),
+        ),
+        (
+            "execCommandApproval",
+            json!({"command": ["ls"]}),
+            json!({"decision": "denied"}),
+        ),
+        (
+            "applyPatchApproval",
+            json!({"fileChanges": {"a.rs": {}}}),
+            json!({"decision": "denied"}),
+        ),
+        (
+            "item/permissions/requestApproval",
+            json!({"permissions": {"network": {"enabled": true}}}),
+            json!({"permissions": {}, "scope": "turn"}),
+        ),
+        (
+            "mcpServer/elicitation/request",
+            json!({"mode": "form", "message": "Go on?", "requestedSchema": {"properties": {}}}),
+            json!({"action": "decline", "content": null, "_meta": null}),
+        ),
+        (
+            "item/tool/requestUserInput",
+            json!({"questions": [question("a"), question("b")]}),
+            json!({"answers": {"a": {"answers": []}, "b": {"answers": []}}}),
+        ),
+    ];
+    let mut lines = turn_begins("t1");
+    for (id, (method, params, _)) in (0i64..).zip(&kinds) {
+        lines.push(asks(id, method, params.clone()));
+    }
+    let (mut live, cli) = started(&fake, vec![on("turn/start", lines)]).await;
+    live.prompt(&Prompt::from("x")).await.unwrap();
+    for _ in &kinds {
+        until_request(&mut live).await;
+    }
+    for (id, (method, _, result)) in (0i64..).zip(&kinds) {
+        let request_id = format!("c{id}");
+        live.refuse(&request_id, "Why?").await.unwrap();
+        assert_eq!(answer_to(&cli, id).await["result"], *result, "{method}");
+        assert_eq!(
+            live.next_event().await,
+            Some(closed(
+                &request_id,
+                RequestOutcome::Answered,
+                Some("Replied")
+            )),
+            "{method}"
+        );
+        assert!(matches!(
+            live.refuse(&request_id, "Why?").await,
+            Err(DriverError::Protocol(_))
+        ));
+    }
 }
 
 #[tokio::test]
