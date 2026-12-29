@@ -110,11 +110,11 @@ impl Alone {
         self.settled().await;
     }
 
-    /// The text at the end of the plugin's skill in the store.
+    /// The text at the end of the plugin's skill in the store; empty while it is replaced.
     pub fn in_store(&self, plugin: &str) -> String {
         let skill = format!("plugins/{plugin}/skills/a/SKILL.md");
-        let text = fs::read_to_string(self.inner().store().join(skill)).unwrap();
-        text.strip_prefix(SKILL).unwrap().to_string()
+        let text = fs::read_to_string(self.inner().store().join(skill)).unwrap_or_default();
+        text.strip_prefix(SKILL).unwrap_or_default().to_string()
     }
 
     pub async fn until(&self, what: &str, is_so: impl Fn() -> bool) {

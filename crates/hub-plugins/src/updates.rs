@@ -31,7 +31,7 @@ const IN_USE: &str =
     "Some of its files are in use. End the conversations that use it, then try again.";
 
 /// What the marketplace has in place of an installed plugin.
-enum Newer {
+pub(super) enum Newer {
     Nothing,
     /// It is kept elsewhere, and nobody has looked since the marketplace was downloaded.
     Unchecked(Row, Entry),
@@ -113,12 +113,12 @@ impl Plugins {
     }
 }
 
-fn is_far(entry: &Entry) -> bool {
+pub(super) fn is_far(entry: &Entry) -> bool {
     matches!(entry.source, Source::Git { .. })
 }
 
 /// Blocks, with the shelf held.
-fn newer(inner: &Inner, own: &Installed) -> Result<Newer, String> {
+pub(super) fn newer(inner: &Inner, own: &Installed) -> Result<Newer, String> {
     let Marker {
         marketplace,
         plugin,

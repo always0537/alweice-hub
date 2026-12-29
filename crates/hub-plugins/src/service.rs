@@ -500,7 +500,8 @@ pub(super) struct Held {
     pub checks: checks::State,
     pub fill: fill::State,
     pub auto: auto::State,
-    /// The tasks of the running job and the round of checks, and those not seen ending yet.
+    /// The tasks of the running job, the round of checks and the looks, and those not seen ending
+    /// yet.
     pub tasks: JoinSet<()>,
     /// The ids of the marketplaces being removed: no job of theirs starts.
     removing: HashSet<String>,
@@ -537,6 +538,12 @@ impl Held {
             last.task.becomes_the_users();
         }
         Some(last.id.clone())
+    }
+
+    /// Whether the job `id` is one the Hub asked for itself.
+    pub fn is_auto(&self, id: &str) -> bool {
+        let mut jobs = self.jobs.iter();
+        jobs.any(|job| job.id == id && job.task.is_auto())
     }
 
     /// Whether a job waits. Then [`Task::Fill`], which runs, goes on after those that do, with
@@ -716,51 +723,17 @@ impl Plugins {
             .map_err(|e| Refused::Internal(e.to_string()))?
     }
 
-    /// The id of the unfinished job that is about to do the same as `task`.
+    /// The id of the unfinished job that is about to do the same as `task`, a user's.
     pub(super) fn unfinished(&self, task: &Task) -> Option<String> {
-        self.0.lock().unfinished(task)
+        self.0.unfinished(&mut self.0.lock(), task)
     }
 
     /// The id of the new job, or of the one that is about to do the same.
     pub(super) fn enqueue(&self, task: Task) -> Result<String, Refused> {
-        let inner = &self.0;
-        let id = {
-            let mut held = inner.lock();
-            if held.stopping {
-                return Err(Refused::Stopping);
-            }
-            if let Task::Refresh(id)
-            | Task::Install {
-                marketplace: id, ..
-            }
-            | Task::Update {
-                marketplace: id, ..
-            }
-            | Task::Move {
-                marketplace: id, ..
-            } = &task
-                && held.removing.contains(id)
-            {
-                return Err(Refused::NotFound);
-            }
-            if let Some(id) = held.unfinished(&task) {
-                let is_running =
-                    |job: &Job| job.id == id && matches!(job.state, State::Running { .. });
-                held.fill.after_job |=
-                    matches!(task, Task::Fill(_)) && held.jobs.iter().any(is_running);
-                return Ok(id);
-            }
-            held.forget_failures(&task);
-            let id = ulid::Ulid::new().to_string();
-            held.jobs.push(Job {
-                id: id.clone(),
-                task,
-                state: State::Waiting,
-            });
-            inner.start_next(&mut held);
-            id
-        };
-        inner.publish(false);
+        let (id, is_new) = self.0.put_in_line(&mut self.0.lock(), task)?;
+        if is_new {
+            self.0.publish(false);
+        }
         Ok(id)
     }
 
@@ -834,6 +807,55 @@ impl Inner {
         Backups {
             root: self.root().join("backup"),
         }
+    }
+
+    /// [`Held::unfinished`]; what a user has taken over is not for [`auto`] to tell of any more.
+    fn unfinished(self: &Arc<Self>, held: &mut Held, task: &Task) -> Option<String> {
+        let id = held.unfinished(task)?;
+        if !held.is_auto(&id) {
+            auto::leave_out(self, held, &id);
+        }
+        Some(id)
+    }
+
+    /// The id of the new job, or of the one that is about to do the same, and whether it is new.
+    pub fn put_in_line(
+        self: &Arc<Self>,
+        held: &mut Held,
+        task: Task,
+    ) -> Result<(String, bool), Refused> {
+        if held.stopping {
+            return Err(Refused::Stopping);
+        }
+        if let Task::Refresh(id)
+        | Task::Install {
+            marketplace: id, ..
+        }
+        | Task::Update {
+            marketplace: id, ..
+        }
+        | Task::Move {
+            marketplace: id, ..
+        } = &task
+            && held.removing.contains(id)
+        {
+            return Err(Refused::NotFound);
+        }
+        if let Some(id) = self.unfinished(held, &task) {
+            let is_running = |job: &Job| job.id == id && matches!(job.state, State::Running { .. });
+            held.fill.after_job |=
+                matches!(task, Task::Fill(_)) && held.jobs.iter().any(is_running);
+            return Ok((id, false));
+        }
+        held.forget_failures(&task);
+        let id = ulid::Ulid::new().to_string();
+        held.jobs.push(Job {
+            id: id.clone(),
+            task,
+            state: State::Waiting,
+        });
+        self.start_next(held);
+        Ok((id, true))
     }
 
     /// Whether a job started. Only one runs at a time.
@@ -1006,6 +1028,7 @@ impl Drop for Turn {
                 return;
             };
             held.fill.job_ended();
+            auto::job_ended(&self.inner, &mut held, &self.id);
             let log = &self.inner.settings.log;
             let what = format!("plugin job {} {}", self.id, held.jobs[at].task.kind());
             if matches!(held.jobs[at].task, Task::Fill(_))
@@ -1102,6 +1125,7 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
         match auto::is_wanted(&inner, &task).await {
             Ok(true) => {}
             Ok(false) => {
+                auto::leave_out(&inner, &mut inner.lock(), &turn.id);
                 turn.result = Ok(());
                 return;
             }

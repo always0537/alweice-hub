@@ -120,15 +120,17 @@ impl Alone {
         fs::rename(&repo, repo.with_extension("away")).unwrap();
     }
 
-    /// Waits until no job and no round goes on. Until then nobody is told of a round that runs.
+    /// Waits until no job, no round and no look goes on. Until then nobody is told of a round that
+    /// runs.
     async fn settled(&self) {
         let ended = tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 {
                     let held = self.inner().lock();
                     let is_running = held.checks.running;
-                    assert!(!is_running || !held.auto.is_asked);
-                    if !is_running && held.unfinished_tasks().is_empty() {
+                    assert!(!is_running || held.auto.last.is_none());
+                    let is_over = held.auto.is_idle() && held.unfinished_tasks().is_empty();
+                    if !is_running && is_over {
                         return;
                     }
                 }
@@ -140,9 +142,7 @@ impl Alone {
 
     /// What was told since the last time; `None` when nothing was.
     fn told(&self) -> Option<Found> {
-        let mut held = self.inner().lock();
-        let auto = std::mem::take(&mut held.auto);
-        auto.is_asked.then_some(auto.found)
+        self.inner().lock().auto.last.take()
     }
 
     async fn refresh(&self, id: &str) {
@@ -263,6 +263,7 @@ async fn what_a_refresh_tells() {
     for on in [false, true] {
         let set = alone.plugins.set_plugin_auto("far".to_string(), on);
         set.await.unwrap();
+        alone.settled().await;
         assert_eq!(alone.told(), on.then(Found::default));
     }
     alone.plugins.shutdown().await;

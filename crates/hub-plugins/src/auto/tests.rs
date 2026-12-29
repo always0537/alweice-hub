@@ -56,3 +56,75 @@ async fn the_users_takes_the_place_of_a_waiting_one() {
     }
     plugins.shutdown().await;
 }
+
+/// What a round of checks found that failed in the marketplace `id`.
+fn found(id: &str) -> Found {
+    let mut found = Found::default();
+    found.fail(NotChecked {
+        marketplace: id.to_string(),
+        plugin: None,
+        why: Failure::new("DOWNLOAD_FAILED", "x"),
+    });
+    found
+}
+
+/// The marketplaces that failed before the last batch that is over.
+fn told(alone: &Alone) -> Option<Vec<String>> {
+    let held = alone.inner().lock();
+    let failed = held.auto.last.as_ref()?.failed.iter();
+    Some(failed.map(|not| not.marketplace.clone()).collect())
+}
+
+#[tokio::test]
+async fn asked_again_while_it_goes_on() {
+    let alone = Alone::start(&["codex"]).await;
+    alone.offer("c1", &[("jira", "1")]).await;
+    alone.install("jira").await;
+    let ask = |id| look(alone.inner(), &mut alone.inner().lock(), found(id));
+    let held = alone.fake.hold("codex", "install_copy");
+    let begun = || alone.fake.has_waited("codex", "install_copy");
+
+    alone.offer("c2", &[("jira", "2")]).await;
+    ask("one");
+    alone.until("the first update", begun).await;
+    assert_eq!(alone.in_store("jira"), "2");
+    alone.offer("c3", &[("jira", "3")]).await;
+    ask("two");
+    ask("three");
+    assert_eq!(told(&alone), None);
+
+    held.add_permits(1);
+    alone
+        .until("the second update", || alone.in_store("jira") == "3")
+        .await;
+    assert_eq!(told(&alone).unwrap(), ["one"]);
+    held.add_permits(1);
+    let is_idle = || alone.inner().lock().auto.is_idle();
+    alone.until("the last look", is_idle).await;
+    assert_eq!(told(&alone).unwrap(), ["two", "three"]);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_look_that_fails_loses_nothing() {
+    let alone = Alone::start(&["claude"]).await;
+    alone.offer("c1", &[("jira", "1")]).await;
+    alone.install("jira").await;
+    let ask = |id| look(alone.inner(), &mut alone.inner().lock(), found(id));
+    let is_idle = || alone.inner().lock().auto.is_idle();
+    let rename = |sql: &'static str| alone.inner().settings.db.call(move |c| c.execute(sql, []));
+
+    rename("ALTER TABLE plugin_auto RENAME TO away")
+        .await
+        .unwrap();
+    ask("one");
+    alone.until("the look", is_idle).await;
+    assert_eq!(told(&alone), None);
+    rename("ALTER TABLE away RENAME TO plugin_auto")
+        .await
+        .unwrap();
+    ask("two");
+    alone.until("the look", is_idle).await;
+    assert_eq!(told(&alone).unwrap(), ["one", "two"]);
+    alone.plugins.shutdown().await;
+}
