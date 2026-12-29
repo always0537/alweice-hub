@@ -131,6 +131,8 @@ struct InBatch {
     update: Option<String>,
     /// How that ended.
     ended: Option<Ended>,
+    /// What tries again what failed in the agents, for when the update does not get as far as them.
+    again: Vec<Task>,
 }
 
 struct Ended {
@@ -213,6 +215,8 @@ struct Seen {
     marker: Marker,
     newer: Known,
     tasks: Vec<Task>,
+    /// See [`InBatch::again`].
+    again: Vec<Task>,
 }
 
 impl State {
@@ -334,31 +338,33 @@ fn see(inner: &Inner) -> Result<Vec<Seen>, String> {
             continue;
         }
         let marketplace = &own.marker.marketplace;
-        let again = || {
-            let left = left.iter().filter(|row| same_name(&row.plugin, name));
-            let again = left.map(|row| Task::Settle {
-                marketplace: marketplace.clone(),
-                plugin: name.clone(),
-                agent: row.agent.clone(),
-                is_auto: true,
-            });
-            again.collect()
-        };
+        let left = left.iter().filter(|row| same_name(&row.plugin, name));
+        let again = left.map(|row| Task::Settle {
+            marketplace: marketplace.clone(),
+            plugin: name.clone(),
+            agent: row.agent.clone(),
+            is_auto: true,
+        });
+        let again: Vec<Task> = again.collect();
         let newer = newer(inner, &own)?;
-        let tasks = match &newer {
-            // This also does what is left to do in the agents.
-            Newer::There(there) => vec![Task::Update {
-                marketplace: marketplace.clone(),
-                plugin: name.clone(),
-                is_far: is_far(&there.entry),
-                is_auto: true,
-            }],
-            Newer::Nothing | Newer::Unchecked(..) | Newer::CantInstall(_) => again(),
+        let (tasks, again) = match &newer {
+            // This also does what is left to do in the agents, once the store has the new one.
+            Newer::There(there) => {
+                let update = Task::Update {
+                    marketplace: marketplace.clone(),
+                    plugin: name.clone(),
+                    is_far: is_far(&there.entry),
+                    is_auto: true,
+                };
+                (vec![update], again)
+            }
+            Newer::Nothing | Newer::Unchecked(..) | Newer::CantInstall(_) => (again, Vec::new()),
         };
         all.push(Seen {
             marker: own.marker.clone(),
             newer: newer.into(),
             tasks,
+            again,
         });
     }
     Ok(all)
@@ -377,6 +383,7 @@ fn ask_for(inner: &Arc<Inner>, held: &mut Held, seen: Vec<Seen>) {
         marker,
         newer,
         tasks,
+        again,
     } in seen
     {
         let mut jobs = Vec::new();
@@ -404,6 +411,7 @@ fn ask_for(inner: &Arc<Inner>, held: &mut Held, seen: Vec<Seen>) {
                 jobs,
                 update,
                 ended: None,
+                again,
             });
         }
     }
@@ -415,7 +423,9 @@ fn ask_for(inner: &Arc<Inner>, held: &mut Held, seen: Vec<Seen>) {
 }
 
 /// The job `id` is over, and failed for the reason `why` if there is one. `changed` is
-/// [`super::service::Run::changed`].
+/// [`super::service::Run::changed`]. After an update that left the store as it was, what failed in the
+/// agents is tried again: they can still get what the store has. Call it while the job still counts
+/// as running: the new ones wait for it.
 pub(super) fn job_ended(
     inner: &Arc<Inner>,
     held: &mut Held,
@@ -423,10 +433,23 @@ pub(super) fn job_ended(
     why: Option<&Failure>,
     changed: bool,
 ) {
+    // Before the job leaves the batch, which would be over without the new ones.
+    let is_its = |plugin: &&mut InBatch| plugin.update.as_deref() == Some(id);
+    let batch = held.auto.batch.as_mut();
+    let of_it = batch.and_then(|batch| batch.plugins.iter_mut().find(is_its));
+    let again = of_it.map(|plugin| std::mem::take(&mut plugin.again));
+    let mut jobs = Vec::new();
+    for task in again.unwrap_or_default().into_iter().filter(|_| !changed) {
+        // Refused only when the core stops. One that a user has asked for is waited for too.
+        if let Ok((job, _)) = inner.put_in_line(held, task) {
+            jobs.push(job);
+        }
+    }
     if let Some(batch) = &mut held.auto.batch {
         for plugin in &mut batch.plugins {
             plugin.jobs.retain(|job| job != id);
             if plugin.update.as_deref() == Some(id) {
+                plugin.jobs.append(&mut jobs);
                 plugin.ended = Some(Ended {
                     has_replaced: changed,
                     why: why.cloned(),
@@ -438,10 +461,12 @@ pub(super) fn job_ended(
 }
 
 /// The plugin of the job `id` is not in the batch any more: it is a user's job now, or was not to be
-/// done when its turn came.
+/// done when its turn came. But for a job that comes after the plugin's update: how that ended is
+/// still to be told, and the job is waited for whoever's it is.
 pub(super) fn leave_out(inner: &Arc<Inner>, held: &mut Held, id: &str) {
     if let Some(batch) = &mut held.auto.batch {
-        let has_it = |plugin: &InBatch| plugin.jobs.iter().any(|job| job == id);
+        let has_it =
+            |plugin: &InBatch| plugin.ended.is_none() && plugin.jobs.iter().any(|job| job == id);
         batch.plugins.retain(|plugin| !has_it(plugin));
     }
     end_batch(inner, held);

@@ -350,3 +350,59 @@ fn says_why_it_was_not_replaced() {
     assert_eq!(hub.row("far")["installed"], false);
     assert_eq!(error(&hub), Value::Null);
 }
+
+#[test]
+fn an_agent_is_tried_again_while_the_newer_one_fails() {
+    let mut hub = Hub::new();
+    let (_, far) = hub.add_far();
+    let commit = |version: &str| {
+        far.commit(&[("skills/a/SKILL.md", &format!("{SKILL}{version}"))]);
+    };
+    // Those of filling and of going on are called the same.
+    let settled = |hub: &Hub| {
+        let log = fs::read_to_string(hub.c.data_dir().join("logs/core.log")).unwrap();
+        log.matches(" settle done").count()
+    };
+    hub.fake.fail("codex", "install_copy", "no");
+    commit("2");
+    hub.refresh();
+    hub.has("far", "2");
+    hub.has_left(&["1 far 1 - no"]);
+
+    // The newer one gets there, and to the agent with it.
+    hub.fake.mend("codex", "install_copy");
+    let before = settled(&hub);
+    commit("3");
+    hub.refresh();
+    hub.has("far", "3");
+    hub.has_left(&[]);
+    assert_eq!(hub.copy("codex", "far"), Some((true, true)));
+    assert_eq!(settled(&hub), before);
+
+    // It does not: the agent gets what the store has.
+    hub.fake.fail("codex", "install_copy", "no");
+    commit("4");
+    hub.refresh();
+    hub.has("far", "4");
+    hub.has_left(&["1 far 1 - no"]);
+    hub.fake
+        .put("claude", own("far", Some("more"), "0.5.0", true));
+    let to_move = "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
+                   VALUES (?1, 'far', 1, 'more', 1, 'busy')";
+    hub.c.db().execute(to_move, [&hub.ids[0]]).unwrap();
+    hub.set_plugin("far", false);
+    commit("5");
+    hub.refresh();
+    eventually(Duration::from_secs(30), "the check", || {
+        hub.is_quiet() && !hub.row("far")["update"].is_null()
+    });
+    fs::rename(&far.dir, far.dir.with_extension("away")).unwrap();
+    hub.fake.mend("codex", "install_copy");
+    hub.set_plugin("far", true);
+    hub.has_left(&["0 far 1 more busy"]);
+    wait_until("the reason", || !hub.row("far")["autoError"].is_null());
+    assert_eq!(hub.row("far")["autoError"]["code"], "DOWNLOAD_FAILED");
+    assert_eq!(hub.in_store("far"), "4");
+    assert_eq!(hub.copy("codex", "far"), Some((true, true)));
+    assert_eq!(settled(&hub), before + 1);
+}

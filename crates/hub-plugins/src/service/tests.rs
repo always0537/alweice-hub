@@ -1,8 +1,9 @@
 use hub_base::clock::ManualClock;
 
 use super::*;
-use crate::alone::{Alone, update};
+use crate::alone::{Alone, MARKET, update};
 use crate::store;
+use crate::testing::own;
 
 #[tokio::test]
 async fn no_update_or_move_while_its_marketplace_is_removed() {
@@ -82,4 +83,81 @@ async fn turned_off_while_it_waits() {
     alone.settled().await;
     assert_eq!(alone.in_store("jira"), "2");
     alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_hubs_own_job_keeps_why_a_move_failed() {
+    let alone = Alone::start(&["claude", "codex"]).await;
+    alone.offer("c1", &[("jira", "1")]).await;
+    alone.install("jira").await;
+    let (plugins, fake) = (&alone.plugins, &alone.fake);
+    let to_move = || Task::Move {
+        marketplace: MARKET.into(),
+        plugin: "jira".into(),
+        agents: vec!["codex".into()],
+        project: None,
+        is_far: false,
+    };
+    let settle = |is_auto| Task::Settle {
+        marketplace: MARKET.into(),
+        plugin: "jira".into(),
+        agent: "codex".into(),
+        is_auto,
+    };
+    let failed = || -> Vec<String> {
+        let jobs = json!(plugins.progress().jobs);
+        let failed = jobs.as_array().unwrap().iter();
+        let failed = failed.filter(|job| job["state"] == "failed");
+        failed
+            .map(|job| job["kind"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let run = async |task| {
+        plugins.enqueue(task).unwrap();
+        alone.settled().await;
+    };
+    let fail_to_move = async || {
+        if fake.plugins("codex").iter().all(|plugin| plugin.ours) {
+            fake.put("codex", own("jira", Some("qa"), "0.5.0", true));
+        }
+        fake.fail("codex", "remove_own", "no");
+        run(to_move()).await;
+        assert_eq!(failed(), ["move"]);
+        fake.mend("codex", "remove_own");
+    };
+    for task in [update("jira", true), settle(true)] {
+        fail_to_move().await;
+        run(task).await;
+        assert_eq!(failed(), ["move"]);
+    }
+    for task in [update("jira", false), settle(false)] {
+        fail_to_move().await;
+        run(task).await;
+        assert!(failed().is_empty());
+    }
+
+    // What else failed goes.
+    fail_to_move().await;
+    let off = Task::Switch {
+        marketplace: MARKET.into(),
+        plugin: "jira".into(),
+        agent: "claude".into(),
+        on: false,
+    };
+    fake.fail("claude", "turn_off", "no");
+    run(off).await;
+    assert_eq!(failed(), ["move", "turn_off"]);
+    run(update("jira", true)).await;
+    assert_eq!(failed(), ["move"]);
+
+    // One of the Hub's own that waits is the user's from when they ask for the same.
+    let busy = alone.busy("jira").await;
+    let id = plugins.enqueue(update("jira", true)).unwrap();
+    assert_eq!(failed(), ["move"]);
+    assert_eq!(plugins.enqueue(update("jira", false)).unwrap(), id);
+    assert!(failed().is_empty());
+    fake.mend("claude", "turn_off");
+    busy.add_permits(9);
+    alone.settled().await;
+    plugins.shutdown().await;
 }
