@@ -30,6 +30,7 @@ use hub_folders::Folders;
 pub(super) use hub_platform::patiently;
 use serde::Serialize;
 use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -127,6 +128,9 @@ pub(crate) struct Settings {
     /// [`AUTO_UPDATES`] but in tests.
     pub auto: bool,
     pub publish: Publish,
+    /// See [`super::Deps::notices`].
+    #[expect(dead_code, reason = "nothing is told yet")]
+    pub notices: UnboundedSender<Value>,
 }
 
 /// Why a request was turned away; no job was made.

@@ -22,6 +22,7 @@ async fn no_update_or_move_while_its_marketplace_is_removed() {
         keep: KEEP,
         auto: false,
         publish: Arc::new(|_, _| {}),
+        notices: tokio::sync::mpsc::unbounded_channel().0,
     });
     let plugins = plugins.await.unwrap();
     let update = || update("jira", false);

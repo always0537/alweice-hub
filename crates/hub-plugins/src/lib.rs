@@ -25,6 +25,7 @@ mod list;
 pub mod market;
 mod marketplaces;
 mod moves;
+mod notices;
 mod outside;
 mod own_copies;
 pub mod package;
@@ -56,6 +57,8 @@ use hub_base::paths::{Forward, PathRule};
 use hub_base::store::Migration;
 use hub_base::{Part, PartEnv};
 use hub_folders::Folders;
+use serde_json::Value;
+use tokio::sync::mpsc::UnboundedSender;
 
 use projects::ProjectPlugins;
 use service::{Plugins, Settings};
@@ -117,6 +120,8 @@ pub struct Deps {
     /// The working folders of the sessions in the list.
     pub folders: Arc<Folders>,
     pub places: Arc<dyn SessionPlaces>,
+    /// Gets what the user is to be told of the plugins that update themselves; see `notices.rs`.
+    pub notices: UnboundedSender<Value>,
 }
 
 /// What the routes keep.
@@ -150,11 +155,12 @@ pub async fn assemble(
         sync: hooks.sync(),
         keep: hooks.job_keep(),
         auto: hooks.auto_updates(),
-        publish: Arc::new(move |kind: &str, data: serde_json::Value| {
+        publish: Arc::new(move |kind: &str, data: Value| {
             if let Some(bus) = bus.upgrade() {
                 bus.publish(kind, None, data);
             }
         }),
+        notices: deps.notices,
     })
     .await?;
     let project_plugins = ProjectPlugins::new(&plugins, deps.folders);

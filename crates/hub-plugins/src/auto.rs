@@ -20,6 +20,7 @@ use super::folder::same_name;
 use super::installed::installed_from;
 use super::list::{Install, in_store};
 use super::marketplaces;
+use super::notices;
 use super::package;
 use super::pending::{self, Pending};
 use super::removals;
@@ -496,15 +497,10 @@ async fn finish(inner: Arc<Inner>, plugins: Vec<InBatch>) {
     }
     let mut held = inner.lock();
     if let Some(batch) = held.auto.batch.take() {
-        hand_over(&mut held, batch.found, looked);
+        notices::hand_over(&mut held, batch.found, looked);
     }
     working.is_done = true;
     start(&inner, &mut held);
-}
-
-/// A batch is over: what the checks had `found` before it, and what became of its plugins.
-fn hand_over(held: &mut Held, found: Found, looked: Vec<Looked>) {
-    held.auto.last = Some((found, looked));
 }
 
 /// What became of each plugin of a batch. Not of one that is not there any more, or is being removed,

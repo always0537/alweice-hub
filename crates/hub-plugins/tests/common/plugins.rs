@@ -14,6 +14,7 @@ use hub_plugins::package;
 use hub_plugins::service::PluginDrivers;
 pub use hub_plugins::testing::*;
 use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::live::PASSWORD;
 use super::{Socket, TestCore, next, sign_in};
@@ -238,7 +239,10 @@ pub fn core() -> (TestCore, String) {
 }
 
 pub fn core_with(configure: impl FnOnce(&mut TestCore)) -> (TestCore, String) {
-    let mut c = super::start();
+    signed_in(super::start(), configure)
+}
+
+fn signed_in(mut c: TestCore, configure: impl FnOnce(&mut TestCore)) -> (TestCore, String) {
     c.set_password(PASSWORD);
     configure(&mut c);
     c.restart();
@@ -327,8 +331,28 @@ pub fn core_with_agents_and(
     kinds: &[&str],
     configure: impl FnOnce(&mut TestCore),
 ) -> (TestCore, String, FakePlugins, Vec<String>) {
+    with_agents(super::start(), kinds, configure)
+}
+
+/// [`core_with_agents_and`], and what the core has to tell of the plugins.
+pub fn core_with_agents_and_notices(
+    kinds: &[&str],
+    configure: impl FnOnce(&mut TestCore),
+) -> (
+    (TestCore, String, FakePlugins, Vec<String>),
+    UnboundedReceiver<Value>,
+) {
+    let (c, told) = super::start_with_notices();
+    (with_agents(c, kinds, configure), told)
+}
+
+fn with_agents(
+    c: TestCore,
+    kinds: &[&str],
+    configure: impl FnOnce(&mut TestCore),
+) -> (TestCore, String, FakePlugins, Vec<String>) {
     let fake = FakePlugins::default();
-    let (c, cookie) = core_with(|c| {
+    let (c, cookie) = signed_in(c, |c| {
         c.hooks_mut().drivers = Some(fake.drivers());
         configure(c);
     });
