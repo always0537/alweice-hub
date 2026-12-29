@@ -5,8 +5,8 @@
 #![allow(dead_code, unused_imports)]
 
 pub use hub_base::testing::*;
-pub use hub_services::testing::{FakeService, Held, Part, Reply, Seen, Step, state_of};
-pub use hub_services::{Hooks, Service, Services};
+pub use hub_services::testing::{Call, FakeService, Held, Part, Reply, Seen, Step, state_of, tool};
+pub use hub_services::{Hooks, McpResult, Service, ServiceError, Services};
 
 use hub_base::paths::PathRules;
 use hub_services::{Deps, ServicesState};
@@ -119,4 +119,12 @@ pub fn settings(c: &TestCore) -> (Vec<String>, i64) {
 
 pub fn core_log(c: &TestCore) -> String {
     std::fs::read_to_string(c.data_dir().join("logs/core.log")).unwrap_or_default()
+}
+
+pub fn call(c: &TestCore, tool: &str, args: Value) -> Result<McpResult, ServiceError> {
+    c.rt.block_on(c.state().services.call("jira", tool, args))
+}
+
+pub fn read_tools(c: &TestCore) -> Result<Vec<Value>, ServiceError> {
+    c.rt.block_on(c.state().services.read_tools("jira"))
 }

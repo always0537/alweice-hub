@@ -33,3 +33,32 @@ fn the_browser_is_told() {
         );
     }
 }
+
+#[test]
+fn the_agent_is_told() {
+    for (error, message) in [
+        (
+            ServiceError::NotConnected,
+            "Jira is not connected. Ask the user to connect it in Alweice Hub, Settings, Services.",
+        ),
+        (
+            ServiceError::SignInAgain,
+            "Alweice Hub has to be signed in to Jira again. Ask the user to do it in Settings, \
+             Services.",
+        ),
+        (
+            ServiceError::Unreachable(Reason::Status(503)),
+            "Could not reach Jira: It answered with error 503.",
+        ),
+        (
+            ServiceError::Refused("No such tool".to_string()),
+            "Jira refused: No such tool.",
+        ),
+        (
+            ServiceError::Unknown,
+            "It is not known whether this was done. Check before trying again.",
+        ),
+    ] {
+        assert_eq!(error.message("Jira"), message);
+    }
+}

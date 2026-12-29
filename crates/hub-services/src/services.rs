@@ -6,10 +6,11 @@ use hub_base::clock::Clock;
 use hub_base::error::{ApiError, internal};
 use hub_base::log::Log;
 use hub_base::{Db, PartEnv};
-use rusqlite::Connection;
+use rusqlite::Connection as Database;
 use serde_json::json;
 use tokio::runtime::Handle;
 
+use crate::client::Connection;
 use crate::hooks::{Hooks, Limits};
 use crate::oauth::Metadata;
 use crate::service::Service;
@@ -40,12 +41,13 @@ pub(crate) struct Slot {
     pub(crate) turn: Arc<tokio::sync::Mutex<()>>,
     /// The same as in the database; only [`Services::change`] changes either.
     sign_in: Mutex<Option<SignIn>>,
-    /// Gives each sign-in its number.
-    pub(crate) numbers: AtomicU64,
+    /// The last number given; see [`Slot::next_number`].
+    numbers: AtomicU64,
     /// How many requests to sign out are under way: nothing new is done with the sign-in then.
     pub(crate) leaving: AtomicUsize,
     /// What the service last said of signing in.
     pub(crate) metadata: Mutex<Option<Metadata>>,
+    pub(crate) connection: tokio::sync::Mutex<Option<Connection>>,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -59,10 +61,17 @@ impl Slot {
             attempt: Mutex::default(),
             turn: Arc::default(),
             sign_in: Mutex::new(sign_in),
-            numbers: AtomicU64::new(1),
+            numbers: AtomicU64::new(0),
             leaving: AtomicUsize::new(0),
             metadata: Mutex::default(),
+            connection: tokio::sync::Mutex::default(),
         }
+    }
+
+    /// Another each time in this run of the Hub: for sign-ins, connections and requests. The one kept
+    /// from an earlier run has 0.
+    pub(crate) fn next_number(&self) -> u64 {
+        self.numbers.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     pub(crate) fn sign_in(&self) -> Option<SignIn> {
@@ -101,7 +110,7 @@ impl Services {
     pub(crate) async fn change(
         &self,
         slot: &Arc<Slot>,
-        change: impl FnOnce(&Connection, Option<SignIn>) -> rusqlite::Result<Option<SignIn>>
+        change: impl FnOnce(&Database, Option<SignIn>) -> rusqlite::Result<Option<SignIn>>
         + Send
         + 'static,
     ) -> Result<(), String> {

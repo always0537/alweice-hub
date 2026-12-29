@@ -54,6 +54,7 @@ fn an_error_explains_itself_as_well_as_it_can() {
         explanation(&Answer {
             status: 403,
             challenges: Vec::new(),
+            session: None,
             body: body.as_bytes().to_vec(),
             too_large: false,
         })

@@ -2,7 +2,6 @@
 //! code.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use hub_base::auth::same_secret;
 use hub_base::random_secret;
@@ -235,7 +234,7 @@ impl Services {
         client_id: String,
         tokens: Tokens,
     ) -> Result<(), SignInError> {
-        let number = slot.numbers.fetch_add(1, Ordering::SeqCst);
+        let number = slot.next_number();
         let (now, service) = (self.0.clock.now(), slot.service.id.clone());
         let kept = self.change(slot, move |c, old| {
             store::clear_allowed(c, &service)?;

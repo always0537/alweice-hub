@@ -2,6 +2,12 @@ use std::time::Duration;
 
 use crate::service::{Service, offered};
 
+/// How long one call of a tool may take, with all that has to be done for it: shorter than another
+/// Hub waits for its answer.
+const CALL_LIMIT: Duration = Duration::from_secs(60);
+
+const LIST_LIMIT: Duration = Duration::from_secs(30);
+
 /// How long signing in may take, the user's own part left out: each of finding the sign-in page and
 /// getting tokens.
 const SIGN_IN_LIMIT: Duration = Duration::from_secs(30);
@@ -18,6 +24,12 @@ pub struct Hooks {
     /// `None` is what the Hub offers.
     #[cfg(feature = "test-hooks")]
     pub services: Option<Vec<Service>>,
+    /// `None` is [`CALL_LIMIT`].
+    #[cfg(feature = "test-hooks")]
+    pub call_limit: Option<Duration>,
+    /// `None` is [`LIST_LIMIT`].
+    #[cfg(feature = "test-hooks")]
+    pub list_limit: Option<Duration>,
     /// `None` is [`SIGN_IN_LIMIT`].
     #[cfg(feature = "test-hooks")]
     pub sign_in_limit: Option<Duration>,
@@ -32,6 +44,8 @@ pub struct Hooks {
 /// How long things may take.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limits {
+    pub(crate) call: Duration,
+    pub(crate) list: Duration,
     pub(crate) sign_in: Duration,
     pub(crate) callback: Duration,
     pub(crate) revoke: Duration,
@@ -50,12 +64,16 @@ impl Hooks {
     pub(crate) fn limits(&self) -> Limits {
         #[cfg_attr(not(feature = "test-hooks"), allow(unused_mut))]
         let mut limits = Limits {
+            call: CALL_LIMIT,
+            list: LIST_LIMIT,
             sign_in: SIGN_IN_LIMIT,
             callback: CALLBACK_LIMIT,
             revoke: REVOKE_LIMIT,
         };
         #[cfg(feature = "test-hooks")]
         for (limit, hook) in [
+            (&mut limits.call, self.call_limit),
+            (&mut limits.list, self.list_limit),
             (&mut limits.sign_in, self.sign_in_limit),
             (&mut limits.callback, self.callback_limit),
             (&mut limits.revoke, self.revoke_limit),

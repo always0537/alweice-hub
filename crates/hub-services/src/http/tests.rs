@@ -42,6 +42,9 @@ fn a_connection_that_fails_behind_a_proxy_is_the_proxys() {
 
 #[test]
 fn no_more_than_the_limit_is_read() {
-    assert_eq!(read_all(&b"abc"[..], 3).unwrap().unwrap(), b"abc");
-    assert_eq!(read_all(io::repeat(b'a'), 3).unwrap(), None);
+    assert!(matches!(read_all(&b"abc"[..], 3).unwrap(), Found::Answer(body) if body == b"abc"));
+    assert!(matches!(
+        read_all(io::repeat(b'a'), 3).unwrap(),
+        Found::TooLarge
+    ));
 }

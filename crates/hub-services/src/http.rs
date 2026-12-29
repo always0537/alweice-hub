@@ -1,4 +1,4 @@
-//! One HTTP request to a service or its sign-in server.
+//! Onread(response.map_err(|e| failure(e, proxied))?, self.id) HTTP request to a service or its sign-in server.
 //!
 //! Each runs on a thread of its own, not on the runtime's blocking ones: those are waited for when
 //! the runtime ends, so a service that does not answer would keep the Hub from stopping.
@@ -14,6 +14,7 @@ use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout_at};
 
 use crate::errors::Reason;
+use crate::events::{Found, answer_in};
 
 /// The longest connecting may take.
 const CONNECT: Duration = Duration::from_secs(10);
@@ -27,12 +28,16 @@ pub(crate) struct Request {
     headers: Vec<(&'static str, String)>,
     /// `None` is a `GET`.
     body: Option<Vec<u8>>,
+    /// The JSON-RPC request an event stream may have the answer to.
+    id: Option<u64>,
 }
 
 pub(crate) struct Answer {
     pub(crate) status: u16,
     /// Every `WWW-Authenticate`.
     pub(crate) challenges: Vec<String>,
+    /// `Mcp-Session-Id`.
+    pub(crate) session: Option<String>,
     /// Empty for a redirect, and when that of an error could not be read.
     pub(crate) body: Vec<u8>,
     /// There was more than is read of any answer.
@@ -65,6 +70,7 @@ impl Request {
             url: url.to_string(),
             headers: vec![("Accept", "application/json".to_string())],
             body: None,
+            id: None,
         }
     }
 
@@ -77,7 +83,19 @@ impl Request {
                 ("Content-Type", content_type.to_string()),
             ],
             body: Some(body),
+            id: None,
         }
+    }
+
+    pub(crate) fn header(mut self, name: &'static str, value: String) -> Request {
+        self.headers.push((name, value));
+        self
+    }
+
+    /// The answer may come in an event stream, as the message that answers `id`.
+    pub(crate) fn answers(mut self, id: u64) -> Request {
+        self.id = Some(id);
+        self
     }
 
     /// Sends it and waits until `deadline`. Dropping the future only ends the waiting. No redirect
@@ -111,7 +129,7 @@ impl Request {
             None => self.prepare(agent.get(&self.url), connect).call(),
             Some(body) => self.prepare(agent.post(&self.url), connect).send(&body[..]),
         };
-        read(response.map_err(|e| failure(e, proxied))?)
+        read(response.map_err(|e| failure(e, proxied))?, self.id)
     }
 
     fn prepare<B>(&self, mut request: RequestBuilder<B>, connect: Duration) -> RequestBuilder<B> {
@@ -154,13 +172,22 @@ fn failure(error: ureq::Error, proxied: bool) -> Failure {
     }
 }
 
-fn read(mut response: Response<Body>) -> Result<Answer, Failure> {
+fn read(mut response: Response<Body>, id: Option<u64>) -> Result<Answer, Failure> {
     let status = response.status();
     let challenges = response.headers().get_all(header::WWW_AUTHENTICATE);
     let challenges = challenges.iter().filter_map(|v| v.to_str().ok());
+    let header = |name: &str| {
+        let value = response.headers().get(name)?;
+        value.to_str().ok().map(str::to_string)
+    };
+    let content_type = header("content-type").unwrap_or_default();
+    let stream = content_type
+        .to_ascii_lowercase()
+        .starts_with("text/event-stream");
     let mut answer = Answer {
         status: status.as_u16(),
         challenges: challenges.map(str::to_string).collect(),
+        session: header("mcp-session-id"),
         body: Vec::new(),
         too_large: false,
     };
@@ -168,9 +195,14 @@ fn read(mut response: Response<Body>) -> Result<Answer, Failure> {
         return Ok(answer);
     }
     let mut reader = response.body_mut().as_reader();
-    match read_all(&mut reader, ANSWER_LIMIT) {
-        Ok(Some(body)) => answer.body = body,
-        Ok(None) => answer.too_large = true,
+    let found = match id.filter(|_| stream) {
+        Some(id) => answer_in(&mut reader, id, ANSWER_LIMIT),
+        None => read_all(&mut reader, ANSWER_LIMIT),
+    };
+    match found {
+        Ok(Found::Answer(body)) => answer.body = body,
+        Ok(Found::TooLarge) => answer.too_large = true,
+        Ok(Found::End) => return Err(Failure::after(Reason::Failed)),
         Err(e) if status.is_success() => {
             return Err(Failure::after(failure(ureq::Error::from(e), false).reason));
         }
@@ -179,11 +211,15 @@ fn read(mut response: Response<Body>) -> Result<Answer, Failure> {
     Ok(answer)
 }
 
-/// `None` when there are more than `limit` bytes.
-fn read_all(reader: impl Read, limit: usize) -> io::Result<Option<Vec<u8>>> {
+/// Everything there is.
+fn read_all(reader: impl Read, limit: usize) -> io::Result<Found> {
     let mut body = Vec::new();
     reader.take(limit as u64 + 1).read_to_end(&mut body)?;
-    Ok((body.len() <= limit).then_some(body))
+    Ok(if body.len() <= limit {
+        Found::Answer(body)
+    } else {
+        Found::TooLarge
+    })
 }
 
 #[cfg(test)]

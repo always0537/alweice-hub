@@ -3,7 +3,9 @@
 //! the agents never see a sign-in. [`assemble`] makes the part.
 
 mod api;
+mod client;
 mod errors;
+mod events;
 mod hooks;
 mod http;
 mod mcp;
@@ -21,7 +23,9 @@ use hub_base::paths::{Forward, PathRule};
 use hub_base::store::Migration;
 use hub_base::{Part, PartEnv};
 
+pub use errors::{Reason, ServiceError};
 pub use hooks::Hooks;
+pub use mcp::McpResult;
 pub use service::{Lookup, Service};
 pub use services::Services;
 

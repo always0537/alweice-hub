@@ -19,6 +19,8 @@ pub enum Reason {
     /// It answered with this `5xx`.
     Status(u16),
     Redirect,
+    /// It speaks no version of MCP the Hub does.
+    Version,
     /// Its answer makes no sense.
     Garbled,
 }
@@ -33,6 +35,9 @@ impl fmt::Display for Reason {
             Reason::Timeout => "It did not answer in time.",
             Reason::Status(status) => return write!(f, "It answered with error {status}."),
             Reason::Redirect => "It sent the Hub to another address.",
+            Reason::Version => {
+                "It uses a version this Hub does not know. Check for a newer Alweice Hub."
+            }
             Reason::Garbled => "Its answer could not be read.",
         })
     }
@@ -56,6 +61,41 @@ pub(crate) fn said<'a>(texts: impl IntoIterator<Item = Option<&'a str>>) -> Opti
 pub(crate) fn sentence(text: &str) -> String {
     let end = if text.ends_with('.') { "" } else { "." };
     format!("{text}{end}")
+}
+
+/// Why a tool could not be called, or may not have been.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceError {
+    NotConnected,
+    /// The sign-in no longer works; only the user can get another.
+    SignInAgain,
+    /// Nothing was done.
+    Unreachable(Reason),
+    /// The service said no, and this.
+    Refused(String),
+    /// It was asked, but nobody knows whether it did it.
+    Unknown,
+}
+
+impl ServiceError {
+    /// What the agent is told; `name` is the service's.
+    pub fn message(&self, name: &str) -> String {
+        match self {
+            ServiceError::NotConnected => format!(
+                "{name} is not connected. Ask the user to connect it in Alweice Hub, Settings, \
+                 Services."
+            ),
+            ServiceError::SignInAgain => format!(
+                "Alweice Hub has to be signed in to {name} again. Ask the user to do it in \
+                 Settings, Services."
+            ),
+            ServiceError::Unreachable(reason) => format!("Could not reach {name}: {reason}"),
+            ServiceError::Refused(why) => format!("{name} refused: {}", sentence(why)),
+            ServiceError::Unknown => {
+                "It is not known whether this was done. Check before trying again.".to_string()
+            }
+        }
+    }
 }
 
 pub(crate) fn over() -> ApiError {

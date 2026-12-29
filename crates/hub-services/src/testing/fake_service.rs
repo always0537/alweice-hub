@@ -15,6 +15,7 @@ use hub_base::testing::{Client, browser};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use super::fake_mcp::{Call, Mcp, message, step_of, token_of};
 use crate::service::{Service, jira};
 
 /// How long a test waits for a request, and a connection for the other end.
@@ -33,6 +34,14 @@ pub enum Step {
     /// A refresh token for tokens.
     Renew,
     Revoke,
+    Initialize,
+    /// The notification after it.
+    Initialized,
+    List,
+    /// A call of the tools the Hub itself uses, for whose account it is and where.
+    Account,
+    /// Any other call.
+    Call,
 }
 
 /// How to answer instead of as usual.
@@ -146,6 +155,7 @@ pub(super) struct State {
     lasts: Option<i64>,
     secrets: Vec<String>,
     elsewhere: usize,
+    pub(super) mcp: Mcp,
 }
 
 pub(super) struct Shared {
@@ -166,6 +176,10 @@ pub(super) enum Out {
     Json(u16, Value),
     Text(u16, &'static str),
     Challenge(Option<String>),
+    /// A JSON-RPC message.
+    Message(Value),
+    /// The same, with the id of a new connection.
+    Session(String, Value),
     Redirect(u16),
     Drop,
 }
@@ -255,6 +269,37 @@ impl FakeService {
         let state = self.state();
         let of_step = state.seen.iter().filter(|(s, _)| *s == step);
         of_step.map(|(_, seen)| seen.clone()).collect()
+    }
+
+    /// What the agents called so far: `seen(Step::Call)` in short.
+    pub fn calls(&self) -> Vec<Call> {
+        let call = |seen: Seen| Call {
+            tool: seen.body["params"]["name"].as_str().unwrap().to_string(),
+            args: seen.body["params"]["arguments"].clone(),
+            token: token_of(&seen).unwrap().to_string(),
+        };
+        self.seen(Step::Call).into_iter().map(call).collect()
+    }
+
+    pub fn set_tools(&self, tools: Vec<Value>) {
+        self.state().mcp.tools = tools;
+    }
+
+    /// How many tools one page of the list has.
+    pub fn page_size(&self, tools: usize) {
+        self.state().mcp.page_size = tools;
+    }
+
+    /// Whether the MCP answers come in event streams, which are left open after them.
+    pub fn sse(&self, on: bool) {
+        self.state().mcp.sse = on;
+    }
+
+    /// Whose account it is from now on, and the address of its site.
+    pub fn set_account(&self, name: &str, site: &str) {
+        let mut state = self.state();
+        state.mcp.account = name.to_string();
+        state.mcp.site = site.to_string();
     }
 
     /// Holds the next request for `step`.
@@ -392,12 +437,23 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
     let Some((method, path, seen)) = read(&mut reader) else {
         return;
     };
+    let sse = lock(&shared.state).mcp.sse;
     let out = shared.answer(&method, &path, seen);
+    if sse && let Out::Message(message) = &out {
+        stream_events(&mut stream, message);
+        let _ = reader.read_to_end(&mut Vec::new());
+        return;
+    }
     let base = &shared.other;
     let (status, header, body) = match out {
         Out::Drop => return,
         Out::Json(status, body) => (status, String::new(), body.to_string()),
         Out::Text(status, body) => (status, String::new(), body.to_string()),
+        Out::Message(message) => (200, String::new(), message.to_string()),
+        Out::Session(id, message) => {
+            let header = format!("Mcp-Session-Id: {id}\r\n");
+            (200, header, message.to_string())
+        }
         Out::Challenge(metadata) => {
             let metadata = metadata.map(|url| format!(", resource_metadata=\"{url}\""));
             let metadata = metadata.unwrap_or_default();
@@ -418,6 +474,21 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
     let _ = reader.read_to_end(&mut Vec::new());
 }
 
+/// `message` in an event of several lines, after another message; the stream stays open.
+fn stream_events(stream: &mut TcpStream, message: &Value) {
+    let other = json!({ "jsonrpc": "2.0", "method": "notifications/message", "params": {} });
+    let lines = serde_json::to_string_pretty(message).unwrap();
+    let lines = lines.replace('\n', "\ndata: ");
+    let events = format!(": hello\n\ndata: {other}\n\nevent: message\ndata: {lines}\n\n");
+    let _ = write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\
+         \r\n{:x}\r\n{events}\r\n",
+        events.len()
+    );
+    let _ = stream.set_read_timeout(Some(WAIT));
+}
+
 impl Shared {
     fn resource(&self) -> Value {
         let base = &self.base;
@@ -429,7 +500,11 @@ impl Shared {
 
     fn answer(&self, method: &str, path: &str, seen: Seen) -> Out {
         let step = match (method, path) {
-            ("POST", "/mcp") => Step::Probe,
+            ("POST", "/mcp") if token_of(&seen).is_none() => Step::Probe,
+            ("POST", "/mcp") => match step_of(&seen.body) {
+                Some(step) => step,
+                None => return Out::Text(400, ""),
+            },
             ("GET", path) if path.starts_with("/.well-known/") => Step::Metadata,
             ("POST", "/register") => Step::Register,
             ("POST", "/token") if seen.body["grant_type"] == "refresh_token" => Step::Renew,
@@ -454,11 +529,14 @@ impl Shared {
         }
         match reply {
             None => self.usual(step, path, &seen),
+            Some(Reply::Result(value)) if step.is_mcp() => {
+                Out::Message(message(&seen, "result", value))
+            }
             Some(Reply::Result(value)) => Out::Json(200, value),
-            Some(Reply::RpcError(message)) => Out::Json(
-                200,
-                json!({ "error": { "code": -32000, "message": message } }),
-            ),
+            Some(Reply::RpcError(text)) => {
+                let error = json!({ "code": -32000, "message": text });
+                Out::Message(message(&seen, "error", error))
+            }
             Some(Reply::OAuthError(code, description)) => Out::Json(
                 400,
                 json!({ "error": code, "error_description": description }),
@@ -504,6 +582,7 @@ impl Shared {
                 state.refresh.remove(token);
                 Out::Json(200, json!({}))
             }
+            _ => state.mcp_answer(step, seen),
         }
     }
 }
@@ -536,7 +615,20 @@ fn no_grant() -> Out {
     Out::Json(400, error)
 }
 
+impl Step {
+    fn is_mcp(self) -> bool {
+        matches!(
+            self,
+            Step::Initialize | Step::Initialized | Step::List | Step::Account | Step::Call
+        )
+    }
+}
+
 impl State {
+    pub(super) fn is_valid(&self, access: &str) -> bool {
+        self.access.contains(access)
+    }
+
     fn exchange(&mut self, form: &Value, resource: &str) -> Out {
         let code = form["code"].as_str().unwrap_or_default();
         let verifier = form["code_verifier"].as_str().unwrap_or_default();
