@@ -3,6 +3,10 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::sync::watch;
+
 /// The versions of MCP the Hub speaks, newest first, to its agents and to services.
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
@@ -54,6 +58,70 @@ pub struct ToolPrep {
 pub enum ToolOutcome {
     Ok(String),
     Err(String),
+    /// What the tool of an outside service answered, passed on as it is.
+    Mcp {
+        content: Vec<Value>,
+        is_error: bool,
+    },
+}
+
+/// Tools another part gives the agents besides the Hub's own, and what it decides about each call.
+#[async_trait::async_trait]
+pub trait ToolSource: Send + Sync {
+    /// The tools session `session` gets as its agent starts. `from`: the number of the list the Hub
+    /// that owns the session sent along, for one of another Hub.
+    fn tools(&self, session: &str, from: Option<&str>) -> Vec<ToolDef>;
+    /// Does one call, or says that the user has to be asked first; `approved` is what they said.
+    async fn call(
+        &self,
+        session: &str,
+        tool: &str,
+        args: Value,
+        approved: Option<Approved>,
+    ) -> Called;
+    /// What [`ToolSource::call`] would do now without an approval. Does nothing.
+    async fn decide(&self, session: &str, tool: &str) -> Decision;
+    /// Goes up by one when the settings, a sign-in or what is allowed changes.
+    fn changed(&self) -> watch::Receiver<u64>;
+}
+
+/// A tool of a [`ToolSource`], as the agents get it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolDef {
+    /// What the service is called; for the user, not for the agent.
+    pub service: String,
+    /// The name the agent calls the tool by.
+    pub name: String,
+    pub title: Option<String>,
+    pub description: String,
+    pub input_schema: Value,
+    pub annotations: Option<Value>,
+}
+
+/// What the user said when asked about a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Approved {
+    Once,
+    /// This tool, for the rest of the session.
+    Session,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Called {
+    Done(ToolOutcome),
+    /// Nothing was done: the user has to be asked.
+    Ask,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    Go,
+    Ask,
+    /// With what the agent is told.
+    Refused(String),
+    /// Whoever decides could not be asked.
+    Unreachable,
 }
 
 /// Why `prepare` failed; logged with the tool's name.

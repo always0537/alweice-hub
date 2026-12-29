@@ -11,10 +11,10 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::AgentMcp;
+use super::{AgentMcp, Launch};
 use crate::SessionsState;
 use hub_base::auth;
-use hub_base::tool::PROTOCOL_VERSIONS;
+use hub_base::tool::{Called, PROTOCOL_VERSIONS, ToolDef, ToolOutcome};
 
 pub const MCP_PATH: &str = "/mcp";
 
@@ -49,11 +49,34 @@ fn text_result(text: String, is_error: bool) -> Value {
     r
 }
 
+fn outcome_result(outcome: ToolOutcome) -> Value {
+    match outcome {
+        ToolOutcome::Ok(text) => text_result(text, false),
+        ToolOutcome::Err(text) => text_result(text, true),
+        ToolOutcome::Mcp { content, is_error } => json!({"content": content, "isError": is_error}),
+    }
+}
+
+fn listed(tool: &ToolDef) -> Value {
+    let mut listed = json!({
+        "name": tool.name,
+        "description": tool.description,
+        "inputSchema": tool.input_schema,
+    });
+    if let Some(title) = &tool.title {
+        listed["title"] = json!(title);
+    }
+    if let Some(annotations) = &tool.annotations {
+        listed["annotations"] = annotations.clone();
+    }
+    listed
+}
+
 impl AgentMcp {
     /// Answers one request: the HTTP status and the JSON body (`None`: no body). `key` is the
     /// Bearer token of the request, if it had one. The key is checked before the body is read.
     pub(crate) async fn answer(&self, key: Option<&str>, body: &[u8]) -> (u16, Option<Value>) {
-        let Some((ctx, tools)) = key.and_then(|k| self.launch_of(k)) else {
+        let Some(launch) = key.and_then(|k| self.launch_of(k)) else {
             return error(
                 401,
                 Value::Null,
@@ -102,8 +125,8 @@ impl AgentMcp {
             }
             "ping" => result(id, json!({})),
             "tools/list" => {
-                let list: Vec<Value> = tools
-                    .iter()
+                let own = launch.tools.iter();
+                let list: Vec<Value> = own
                     .map(|t| {
                         json!({
                             "name": t.name(),
@@ -111,6 +134,7 @@ impl AgentMcp {
                             "inputSchema": t.input_schema(),
                         })
                     })
+                    .chain(launch.given.iter().map(listed))
                     .collect();
                 result(id, json!({"tools": list}))
             }
@@ -118,20 +142,31 @@ impl AgentMcp {
                 let Some(name) = params.and_then(|p| p.get("name")).and_then(Value::as_str) else {
                     return error(200, id, INVALID_PARAMS, "Invalid params");
                 };
-                let Some(tool) = tools.iter().find(|t| t.name() == name) else {
-                    return result(id, text_result(format!("Unknown tool: {name}"), true));
-                };
                 let args = params
                     .and_then(|p| p.get("arguments"))
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                let outcome = match tool.call(&ctx, args).await {
-                    super::ToolOutcome::Ok(text) => text_result(text, false),
-                    super::ToolOutcome::Err(text) => text_result(text, true),
-                };
-                result(id, outcome)
+                let outcome = self.call(&launch, name, args).await;
+                result(id, outcome_result(outcome))
             }
             _ => error(200, id, METHOD_NOT_FOUND, "Method not found"),
+        }
+    }
+
+    /// Calls a tool the agent was given at its start; it can use no other.
+    async fn call(&self, launch: &Launch, name: &str, args: Value) -> ToolOutcome {
+        let ctx = &launch.ctx;
+        if let Some(tool) = launch.tools.iter().find(|t| t.name() == name) {
+            return tool.call(ctx, args).await;
+        }
+        let given = launch.given.iter().any(|tool| tool.name == name);
+        let Some(source) = self.source.get().filter(|_| given) else {
+            return ToolOutcome::Err(format!("Unknown tool: {name}"));
+        };
+        match source.call(&ctx.session, name, args, None).await {
+            Called::Done(outcome) => outcome,
+            // PRD72-S3 asks the user here.
+            Called::Ask => ToolOutcome::Err("This tool needs the user's approval.".to_string()),
         }
     }
 }

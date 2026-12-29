@@ -2,8 +2,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use super::*;
+use hub_base::tool::{Approved, Called, Decision};
 
 /// A tool for the tests: what `prepare` and `call` answer is set, and what they got is kept.
 struct FakeTool {
@@ -382,4 +384,153 @@ fn tools_are_listed_and_called() {
     assert_eq!(block_on(m.answer(Some(&second.key), &ping)).0, 200);
     drop(ticket);
     assert_eq!(block_on(m.answer(Some(&second.key), &ping)).0, 200);
+}
+
+/// Gives two tools; each call is answered with what is set, and kept.
+struct FakeSource {
+    answer: Mutex<ToolOutcome>,
+    calls: Mutex<Vec<(String, String, Value)>>,
+}
+
+fn given_tools() -> Vec<ToolDef> {
+    let schema = json!({"type": "object", "properties": {"b": {"enum": [1, null]}}, "x-more": []});
+    let plain = ToolDef {
+        service: "Jira".to_string(),
+        name: "jira_plain".to_string(),
+        title: None,
+        description: "Plain.".to_string(),
+        input_schema: schema,
+        annotations: None,
+    };
+    let full = ToolDef {
+        name: "jira_full".to_string(),
+        title: Some("Full".to_string()),
+        annotations: Some(json!({"readOnlyHint": true})),
+        ..plain.clone()
+    };
+    vec![plain, full]
+}
+
+#[async_trait::async_trait]
+impl ToolSource for FakeSource {
+    fn tools(&self, session: &str, from: Option<&str>) -> Vec<ToolDef> {
+        assert_eq!((session, from), ("S1", None));
+        given_tools()
+    }
+
+    async fn call(
+        &self,
+        session: &str,
+        tool: &str,
+        args: Value,
+        approved: Option<Approved>,
+    ) -> Called {
+        assert_eq!(approved, None);
+        let call = (session.to_string(), tool.to_string(), args);
+        self.calls.lock().unwrap().push(call);
+        Called::Done(self.answer.lock().unwrap().clone())
+    }
+
+    async fn decide(&self, _session: &str, _tool: &str) -> Decision {
+        unreachable!("nothing here asks")
+    }
+
+    fn changed(&self) -> watch::Receiver<u64> {
+        unreachable!("nothing here waits")
+    }
+}
+
+/// An endpoint with `tools` and those of a [`FakeSource`].
+fn with_source(s: &Setup, tools: Vec<Arc<dyn AgentTool>>) -> (AgentMcp, Arc<FakeSource>) {
+    let source = Arc::new(FakeSource {
+        answer: Mutex::new(ToolOutcome::Ok("done".to_string())),
+        calls: Mutex::default(),
+    });
+    let m = mcp(s, tools);
+    m.set_source(source.clone());
+    (m, source)
+}
+
+#[test]
+fn the_tools_of_a_source_are_listed_last() {
+    let s = setup();
+    let mut asks = FakeTool::new("fake_tool");
+    asks.auto_allow = false;
+    let (m, _) = with_source(&s, vec![Arc::new(asks)]);
+    let ticket = m.prepare_launch("S1", &s.cwd);
+    assert_eq!(ticket.tools, ["fake_tool", "jira_plain", "jira_full"]);
+    assert_eq!(ticket.auto_allow, ["jira_plain", "jira_full"]);
+
+    let list = request("tools/list", json!({}));
+    let (_, body) = block_on(m.answer(Some(&ticket.key), &list));
+    let schema = given_tools()[0].input_schema.clone();
+    assert_eq!(
+        body.unwrap()["result"]["tools"],
+        json!([
+            {
+                "name": "fake_tool",
+                "description": "A tool for the tests.",
+                "inputSchema": {"type": "object", "properties": {"a": {"type": "number"}}},
+            },
+            {"name": "jira_plain", "description": "Plain.", "inputSchema": schema},
+            {
+                "name": "jira_full",
+                "title": "Full",
+                "description": "Plain.",
+                "inputSchema": schema,
+                "annotations": {"readOnlyHint": true},
+            },
+        ])
+    );
+}
+
+#[test]
+fn the_tools_of_a_source_are_called() {
+    let s = setup();
+    let (m, source) = with_source(&s, vec![Arc::new(FakeTool::new("fake_tool"))]);
+    let ticket = m.prepare_launch("S1", &s.cwd);
+    let call = |name: &str| {
+        let body = request("tools/call", json!({"name": name, "arguments": {"a": [1]}}));
+        let (status, body) = block_on(m.answer(Some(&ticket.key), &body));
+        assert_eq!(status, 200);
+        body.unwrap()["result"].clone()
+    };
+    let content =
+        json!([{"type": "image", "data": "x"}, {"type": "text", "text": "y", "_meta": {}}]);
+    for is_error in [true, false] {
+        *source.answer.lock().unwrap() = ToolOutcome::Mcp {
+            content: content.as_array().unwrap().clone(),
+            is_error,
+        };
+        let expected = json!({"content": content, "isError": is_error});
+        assert_eq!(call("jira_full"), expected);
+    }
+    *source.answer.lock().unwrap() = ToolOutcome::Err("No.".to_string());
+    let error = |text: &str| json!({"content": [{"type": "text", "text": text}], "isError": true});
+    assert_eq!(call("jira_plain"), error("No."));
+
+    let made = source.calls.lock().unwrap().len();
+    assert_eq!(call("jira_other"), error("Unknown tool: jira_other"));
+    call("fake_tool");
+    let calls = source.calls.lock().unwrap();
+    assert_eq!(calls.len(), made);
+    let first = ("S1".to_string(), "jira_full".to_string(), json!({"a": [1]}));
+    assert_eq!(calls[0], first);
+}
+
+#[test]
+fn the_tools_of_a_source_need_no_other() {
+    let s = setup();
+    let (m, _) = with_source(&s, Vec::new());
+    let ticket = m.prepare_launch("S1", &s.cwd);
+    assert_eq!(ticket.tools, ["jira_plain", "jira_full"]);
+    assert_eq!(ticket.guide_text, format!("{GUIDE_HEADER}\n"));
+    assert!(ticket.guide_file.is_file());
+    drop(ticket);
+
+    // A guide that cannot be written leaves them out too.
+    std::fs::remove_dir_all(s.data.join(GUIDES_DIR)).unwrap();
+    std::fs::write(s.data.join(GUIDES_DIR), "in the way").unwrap();
+    let ticket = m.prepare_launch("S1", &s.cwd);
+    assert!(ticket.tools.is_empty() && ticket.auto_allow.is_empty());
 }

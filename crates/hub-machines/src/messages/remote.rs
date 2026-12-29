@@ -156,6 +156,8 @@ impl Messages {
         let (ok, text) = match done {
             Some(ToolOutcome::Ok(text)) => (true, text),
             Some(ToolOutcome::Err(text)) => (false, text),
+            // No tool of the messages answers so.
+            Some(ToolOutcome::Mcp { .. }) => (false, UNKNOWN.to_string()),
             None => return,
         };
         let body = Some(json!({"ok": ok, "text": text}));

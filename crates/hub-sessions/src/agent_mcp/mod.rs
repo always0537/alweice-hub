@@ -13,12 +13,13 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 pub use http::MCP_PATH;
 pub(crate) use http::handle;
 pub use hub_base::tool::{
-    AgentTool, PROTOCOL_VERSIONS, ToolContext, ToolError, ToolOutcome, ToolPrep,
+    AgentTool, PROTOCOL_VERSIONS, ToolContext, ToolDef, ToolError, ToolOutcome, ToolPrep,
+    ToolSource,
 };
 
 use hub_base::auth::{same_secret, sha256_hex};
@@ -37,12 +38,15 @@ alweice-hub MCP server gives you tools; how to use each one is in its descriptio
 them without being asked is below.";
 
 /// The running launch of a conversation, as `/mcp` needs it.
+#[derive(Clone)]
 struct Launch {
     /// The SHA-256 of its key.
     hash: String,
     ctx: ToolContext,
     /// The tools mounted for this launch, in the order of the tool list.
     tools: Vec<Arc<dyn AgentTool>>,
+    /// The tools of the [`ToolSource`] it got, listed after those.
+    given: Arc<Vec<ToolDef>>,
 }
 
 /// The running launch of each conversation, by session.
@@ -60,6 +64,9 @@ pub struct AgentMcp {
     version: String,
     log: Log,
     tools: Vec<Arc<dyn AgentTool>>,
+    /// Set once at the start of the core: it is made after the sessions, as it asks them whose a
+    /// session is. Until then there are no other tools.
+    source: OnceLock<Arc<dyn ToolSource>>,
     registry: Arc<Registry>,
 }
 
@@ -112,8 +119,13 @@ impl AgentMcp {
             version,
             log,
             tools,
+            source: OnceLock::new(),
             registry: Arc::default(),
         }
+    }
+
+    pub(crate) fn set_source(&self, source: Arc<dyn ToolSource>) {
+        let _ = self.source.set(source);
     }
 
     /// A new key and guide for a launch of the agent of `session` in `cwd`. The previous key of
@@ -147,11 +159,13 @@ impl AgentMcp {
             }
         }
         guide.push('\n');
+        let source = self.source.get();
+        let mut given = source.map_or_else(Vec::new, |source| source.tools(session, None));
         let guide_file = self.guide_file(session);
         // Held while the guide is written: an older launch of this conversation that ends now
         // must not delete the new guide (see `LaunchTicket`'s `drop`).
         let mut keys = lock(&self.registry);
-        if mounted.is_empty() {
+        if mounted.is_empty() && given.is_empty() {
             let _ = fs::remove_file(&guide_file);
         } else if let Err(e) = write_guide(&guide_file, &guide) {
             self.log.error(&format!(
@@ -160,17 +174,26 @@ impl AgentMcp {
             ));
             let _ = fs::remove_file(&guide_file);
             mounted.clear();
+            given.clear();
         }
-        if mounted.is_empty() {
+        if mounted.is_empty() && given.is_empty() {
             guide.clear();
             extra_dirs.clear();
         }
+        let own = mounted
+            .iter()
+            .map(|t| (t.name().to_string(), t.auto_allow()));
+        // Whether the user is asked about one of the others is up to its source, for each call: an
+        // agent that asked too would ask twice.
+        let others = given.iter().map(|tool| (tool.name.clone(), true));
+        let tools: Vec<(String, bool)> = own.chain(others).collect();
         keys.insert(
             session.to_string(),
             Launch {
                 hash: hash.clone(),
                 ctx,
-                tools: mounted.clone(),
+                tools: mounted,
+                given: Arc::new(given),
             },
         );
         drop(keys);
@@ -180,12 +203,12 @@ impl AgentMcp {
             guide_text: guide,
             guide_file,
             extra_dirs,
-            auto_allow: mounted
+            auto_allow: tools
                 .iter()
-                .filter(|t| t.auto_allow())
-                .map(|t| t.name().to_string())
+                .filter(|(_, auto_allow)| *auto_allow)
+                .map(|(name, _)| name.clone())
                 .collect(),
-            tools: mounted.iter().map(|t| t.name().to_string()).collect(),
+            tools: tools.into_iter().map(|(name, _)| name).collect(),
             registry: Arc::downgrade(&self.registry),
             hash,
             session: session.to_string(),
@@ -197,14 +220,14 @@ impl AgentMcp {
         lock(&self.registry).keys().cloned().collect()
     }
 
-    /// The conversation and mounted tools of the running launch whose key is `key`. Compares
+    /// The running launch whose key is `key`. Compares
     /// with every key in constant time, without stopping at a match (ADR-24-6).
-    fn launch_of(&self, key: &str) -> Option<(ToolContext, Vec<Arc<dyn AgentTool>>)> {
+    fn launch_of(&self, key: &str) -> Option<Launch> {
         let hash = sha256_hex(key);
         let mut found = None;
         for launch in lock(&self.registry).values() {
             if same_secret(&launch.hash, &hash) {
-                found = Some((launch.ctx.clone(), launch.tools.clone()));
+                found = Some(launch.clone());
             }
         }
         found

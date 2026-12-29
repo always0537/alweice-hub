@@ -7,6 +7,7 @@ use hub_agent_base::{AgentEnv, AgentError, ErrorClass, Kinds};
 use hub_base::clock::Clock;
 use hub_base::error::{self, ApiError};
 use hub_base::log::Log;
+use hub_base::tool::ToolSource;
 use hub_base::{AuthState, CoreConfig, Db};
 use hub_files::FilesState;
 
@@ -39,6 +40,11 @@ pub struct SessionsState {
 }
 
 impl SessionsState {
+    /// Gives the agents the tools of `source` too. Call it once, before any session starts.
+    pub fn set_tool_source(&self, source: Arc<dyn ToolSource>) {
+        self.agent_mcp.set_source(source);
+    }
+
     /// Logs what went wrong and returns the 500 to send. `context` and `err` must not hold
     /// secrets.
     pub(crate) fn internal(&self, context: &str, err: impl std::fmt::Display) -> ApiError {
