@@ -41,6 +41,7 @@ use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
 use crate::MachinesState;
+use crate::errors;
 use crate::machines::{MachineId, MachineState, MachineView, UpdateRefused, update_data};
 use crate::self_update::{ALREADY_UPDATING, Begin, UpdateResult};
 
@@ -405,7 +406,7 @@ async fn update(
         Err(e) => return e.into_response(),
     };
     if !wanted.local && wanted.machines.is_empty() {
-        return ApiError::nothing_to_update().into_response();
+        return errors::nothing_to_update().into_response();
     }
     let _gate = state.updates.gate.lock().await;
     for id in &wanted.machines {
@@ -434,7 +435,7 @@ async fn update(
                 .iter()
                 .any(|m| state.machines.is_updating(&m.id)))
     {
-        return ApiError::update_running(ALREADY_UPDATING).into_response();
+        return errors::update_running(ALREADY_UPDATING).into_response();
     }
     let batch = Batch {
         id: ulid::Ulid::new().to_string(),
@@ -475,9 +476,9 @@ async fn start_local(state: &MachinesState, batch: Batch) -> Response {
             let answer = json!({ "local": true, "machines": batch.machines });
             return (StatusCode::ACCEPTED, Json(answer)).into_response();
         }
-        Begin::Running => ApiError::update_running(ALREADY_UPDATING),
-        Begin::Busy(message) => ApiError::update_running(message),
-        Begin::Other(message) => ApiError::update_start_failed(message),
+        Begin::Running => errors::update_running(ALREADY_UPDATING),
+        Begin::Busy(message) => errors::update_running(message),
+        Begin::Other(message) => errors::update_start_failed(message),
     };
     // The plan written over was that of a batch still waiting, if any.
     let waiting = state

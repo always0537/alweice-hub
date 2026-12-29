@@ -48,6 +48,7 @@ use super::probes::Probed;
 use super::remote::RemoteKind;
 use super::{MachineId, MachineRow, MachineState, OpenError, Opened, Reason};
 use crate::MachinesState;
+use crate::errors;
 
 #[cfg(test)]
 mod tests;
@@ -83,7 +84,7 @@ async fn probe(
         Err(e) => return e.into_response(),
     };
     let Some(target) = raw.as_deref().and_then(|raw| parse_target(raw).ok()) else {
-        return ApiError::invalid_target().into_response();
+        return errors::invalid_target().into_response();
     };
     let shown = raw.unwrap_or_default();
     let ssh = state.machines.ssh();
@@ -160,19 +161,19 @@ fn kind_of(os: &RemoteOs) -> RemoteKind {
 /// (`Io`) shows as `UNREACHABLE` too; the log has the cause.
 pub(crate) fn job_error(e: &SshError) -> ApiError {
     match e {
-        SshError::AuthFailed => ApiError::auth_failed(),
-        SshError::HostKeyChanged => ApiError::host_key_mismatch(),
-        SshError::HostKeyUnknown => ApiError::host_key_unknown(),
-        SshError::Timeout => ApiError::timeout(),
-        SshError::SshMissing => ApiError::ssh_missing(),
-        _ => ApiError::unreachable(),
+        SshError::AuthFailed => errors::auth_failed(),
+        SshError::HostKeyChanged => errors::host_key_mismatch(),
+        SshError::HostKeyUnknown => errors::host_key_unknown(),
+        SshError::Timeout => errors::timeout(),
+        SshError::SshMissing => errors::ssh_missing(),
+        _ => errors::unreachable(),
     }
 }
 
 /// `detect_os` answers another system (macOS) or shell with `Remote`.
 pub(crate) fn detect_error(e: &SshError) -> ApiError {
     match e {
-        SshError::Remote { .. } => ApiError::unsupported_os(),
+        SshError::Remote { .. } => errors::unsupported_os(),
         e => job_error(e),
     }
 }
@@ -221,7 +222,7 @@ fn install_error(e: SshError) -> Stop {
         e => return job_error(&e).into(),
     };
     Stop::Failed {
-        error: ApiError::install_failed(install_log_path(&output).as_deref()),
+        error: errors::install_failed(install_log_path(&output).as_deref()),
         log: Some(tail(&output, INSTALL_LOG_MAX).to_string()),
     }
 }
@@ -285,7 +286,7 @@ fn add_body(body: Result<Bytes, BytesRejection>) -> Result<AddBody, ApiError> {
     let raw = body
         .get("name")
         .and_then(Value::as_str)
-        .ok_or_else(ApiError::invalid_name)?;
+        .ok_or_else(errors::invalid_name)?;
     let name = super::api::machine_name(raw)?;
     let password = match body.remove("password") {
         None => None,
@@ -318,7 +319,7 @@ pub(crate) async fn add(
         Err(e) => return e.into_response(),
     };
     let Some(probed) = state.probes.take(&body.probe) else {
-        return ApiError::probe_expired().into_response();
+        return errors::probe_expired().into_response();
     };
     let Some(key) = probed
         .resolved
@@ -328,11 +329,11 @@ pub(crate) async fn add(
     else {
         // A host key check of a machine on the list: still good for that.
         state.probes.put_back(body.probe, probed);
-        return ApiError::probe_expired().into_response();
+        return errors::probe_expired().into_response();
     };
     let Some((id, cancelled)) = state.add_jobs.start(key.clone()) else {
         state.probes.put_back(body.probe, probed);
-        return ApiError::duplicate_job().into_response();
+        return errors::duplicate_job().into_response();
     };
     let job = Job::new(id.clone(), state, cancelled);
     let add = Add {
@@ -379,7 +380,7 @@ async fn redeploy(
         return resp;
     }
     let Some((job_id, cancelled)) = state.add_jobs.start(format!("machine {id}")) else {
-        return ApiError::duplicate_job().into_response();
+        return errors::duplicate_job().into_response();
     };
     let job = Job::new(job_id.clone(), state, cancelled);
     tokio::spawn(job.redeploy(row));
@@ -414,11 +415,11 @@ impl From<ApiError> for Stop {
 
 impl Stop {
     fn cancelled() -> Stop {
-        ApiError::cancelled().into()
+        errors::cancelled().into()
     }
 
     fn is_cancelled(&self) -> bool {
-        matches!(self, Stop::Failed { error, .. } if error.code == ApiError::cancelled().code)
+        matches!(self, Stop::Failed { error, .. } if error.code == errors::cancelled().code)
     }
 }
 
@@ -474,14 +475,14 @@ fn os_name(kind: RemoteKind) -> &'static str {
 /// What a job ends with when its machine could not be connected for `reason`.
 fn reason_error(reason: Reason) -> ApiError {
     match reason {
-        Reason::Timeout => ApiError::timeout(),
-        Reason::AuthFailed => ApiError::auth_failed(),
-        Reason::HostKeyChanged => ApiError::host_key_mismatch(),
-        Reason::HostKeyUnknown => ApiError::host_key_unknown(),
-        Reason::SshMissing => ApiError::ssh_missing(),
-        Reason::Unofficial => ApiError::unofficial_hub(),
+        Reason::Timeout => errors::timeout(),
+        Reason::AuthFailed => errors::auth_failed(),
+        Reason::HostKeyChanged => errors::host_key_mismatch(),
+        Reason::HostKeyUnknown => errors::host_key_unknown(),
+        Reason::SshMissing => errors::ssh_missing(),
+        Reason::Unofficial => errors::unofficial_hub(),
         Reason::Unreachable | Reason::HubMissing | Reason::StartFailed | Reason::Disconnected => {
-            ApiError::unreachable()
+            errors::unreachable()
         }
     }
 }
@@ -492,8 +493,8 @@ fn open_error(e: OpenError) -> ApiError {
         OpenError::Offline { reason, .. } | OpenError::NotChecked { reason, .. } => {
             reason_error(reason)
         }
-        OpenError::Unofficial { .. } => ApiError::unofficial_hub(),
-        OpenError::Abandoned => ApiError::unreachable(),
+        OpenError::Unofficial { .. } => errors::unofficial_hub(),
+        OpenError::Abandoned => errors::unreachable(),
     }
 }
 
@@ -707,7 +708,7 @@ impl Job {
                 })?;
             // Nothing is left on a machine the hub cannot run on.
             if !supported(&found) {
-                return Err(ApiError::unsupported_os().into());
+                return Err(errors::unsupported_os().into());
             }
             self.or_cancel(ssh.install_key(&pinned, password, &found))
                 .await?
@@ -722,7 +723,7 @@ impl Job {
         let hub_id = self.hub(&pinned, system.kind).await?;
         let key = dedupe_key(hub_id.as_deref(), &add.key);
         if let Some(name) = listed_as(&self.state, &key).await? {
-            return Err(ApiError::duplicate(&name).into());
+            return Err(errors::duplicate(&name).into());
         }
         self.connect_hub(add, &pinned, system.kind, hub_id, key)
             .await
@@ -734,7 +735,7 @@ impl Job {
         self.step(Step::Connect)?;
         let target = parse_target(&row.target).map_err(|e| {
             self.log_failure("reading the target", &e);
-            ApiError::unreachable()
+            errors::unreachable()
         })?;
         let pinned = Pinned {
             target,
@@ -796,7 +797,7 @@ impl Job {
             })?,
         };
         if !supported(&os) {
-            return Err(ApiError::unsupported_os().into());
+            return Err(errors::unsupported_os().into());
         }
         let kind = kind_of(&os);
         self.kind = Some(kind);
@@ -809,7 +810,7 @@ impl Job {
                     job_error(&e)
                 })?;
             if uid.stdout.trim() == "0" {
-                return Err(ApiError::root_user().into());
+                return Err(errors::root_user().into());
             }
         }
         let has_hub = self
@@ -858,7 +859,7 @@ impl Job {
         let base = self.state.hooks.install_base().to_string();
         let cmd = system.kind.install(&base).map_err(|e| {
             self.log_failure(&format!("the install address {base}"), &e);
-            ApiError::install_failed(None)
+            errors::install_failed(None)
         })?;
         let ssh = self.state.machines.ssh().clone();
         let install = ssh.exec(p, &cmd, INSTALL_TIMEOUT);
@@ -935,7 +936,7 @@ impl Job {
             .await
             .map_err(|e| self.state.internal("read this hub's id", e))?;
         if is_self(hub_id.as_deref(), local.as_deref()) {
-            return Err(ApiError::self_hub().into());
+            return Err(errors::self_hub().into());
         }
         Ok(hub_id)
     }
@@ -987,7 +988,7 @@ impl Job {
         if let Err(e) = written {
             // Most likely another job added the same hub meanwhile (dedupe_key is UNIQUE).
             return Err(match listed_as(&self.state, &row.dedupe_key).await? {
-                Some(name) => ApiError::duplicate(&name),
+                Some(name) => errors::duplicate(&name),
                 None => self.state.internal("store a machine", e),
             }
             .into());

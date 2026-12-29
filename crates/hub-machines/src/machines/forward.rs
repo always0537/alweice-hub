@@ -48,6 +48,7 @@ use serde_json::{Value, json};
 
 use super::{HttpClient, MachineId, Machines, Reason, Route};
 use crate::MachinesState;
+use crate::errors;
 
 #[cfg(test)]
 mod tests;
@@ -220,7 +221,7 @@ async fn pass_on(state: &MachinesState, id: MachineId, rest: String, req: Reques
     // Both: the remote routes on the path as sent, and a decoded one must not slip through.
     let rules = &state.rules;
     if !is_forwarded(rules, &rest) || !is_forwarded(rules, &raw) {
-        return ApiError::not_forwarded().into_response();
+        return errors::not_forwarded().into_response();
     }
     let mut extra = HeaderMap::new();
     if is_browser_only(rules, &rest) || is_browser_only(rules, &raw) {
@@ -314,7 +315,7 @@ pub async fn forward_get(
 ) -> Response {
     let bare = rest.split_once('?').map_or(rest, |(path, _)| path);
     if !is_forwarded(rules, bare) {
-        return ApiError::not_forwarded().into_response();
+        return errors::not_forwarded().into_response();
     }
     if machines.get(id).is_none() {
         return ApiError::machine_not_found().into_response();
@@ -363,7 +364,7 @@ impl NotSent {
     fn into_response(self) -> Response {
         match self {
             NotSent::NotConnected(_) | NotSent::Unreachable(_) | NotSent::TokenRenewed => {
-                ApiError::machine_unreachable()
+                errors::machine_unreachable()
             }
             NotSent::Invalid => ApiError::not_found(),
             NotSent::Gone(Route::Incompatible) => ApiError::machine_incompatible(),

@@ -24,6 +24,7 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::{Value, json};
 
 use crate::MachinesState;
+use crate::errors;
 
 pub const DEVICES_PATH: &str = "/api/devices";
 pub const DEVICE_PATH: &str = "/api/devices/{id}";
@@ -186,7 +187,7 @@ async fn rename(
             Ok(notifying) => Json(state.device_json(&device, &this, &notifying)).into_response(),
             Err(e) => state.internal("rename a device", e).into_response(),
         },
-        Ok(None) => ApiError::device_gone().into_response(),
+        Ok(None) => errors::device_gone().into_response(),
         Err(e) => state.internal("rename a device", e).into_response(),
     }
 }
@@ -225,7 +226,7 @@ async fn remove(
         .await;
     let id_hash = match removed {
         Ok(Some(id_hash)) => id_hash,
-        Ok(None) => return ApiError::device_gone().into_response(),
+        Ok(None) => return errors::device_gone().into_response(),
         Err(e) => return state.internal("remove a device", e).into_response(),
     };
     state.auth.locks.remove(&id_hash);

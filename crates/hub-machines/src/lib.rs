@@ -5,6 +5,7 @@
 //! this Hub says of itself ([`hub`]) and the browsers signed in to it ([`devices`]).
 
 pub mod devices;
+mod errors;
 pub mod events;
 mod hooks;
 pub mod hub;

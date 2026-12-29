@@ -94,44 +94,6 @@ impl ApiError {
         )
     }
 
-    /// A device of the device list (PRD-27) that is no longer signed in.
-    pub fn device_gone() -> ApiError {
-        Self::new(
-            StatusCode::NOT_FOUND,
-            "DEVICE_GONE",
-            "That device is already signed out.",
-        )
-    }
-
-    /// A push subscription (PRD-25) whose endpoint is not on one of the push services the
-    /// core sends to.
-    pub fn push_service_unknown() -> ApiError {
-        Self::new(
-            StatusCode::BAD_REQUEST,
-            "PUSH_SERVICE_UNKNOWN",
-            "This browser's push service isn't supported.",
-        )
-    }
-
-    /// The push service said a subscription is gone (404 or 410), now or before.
-    pub fn push_subscription_gone() -> ApiError {
-        Self::new(
-            StatusCode::BAD_REQUEST,
-            "PUSH_SUBSCRIPTION_GONE",
-            "The browser's subscription is no longer valid.",
-        )
-    }
-
-    /// The test notification did not get through: no connection, a timeout, or an error other
-    /// than 404 and 410. The subscription is saved.
-    pub fn push_send_failed() -> ApiError {
-        Self::new(
-            StatusCode::FAILED_DEPENDENCY,
-            "PUSH_SEND_FAILED",
-            "Couldn't reach the push service.",
-        )
-    }
-
     /// A passkey cannot be used at the address of the request; `message` says why.
     pub fn passkey_unavailable(message: impl Into<String>) -> ApiError {
         Self::new(StatusCode::CONFLICT, "PASSKEY_UNAVAILABLE", message)
@@ -199,39 +161,6 @@ impl ApiError {
         )
     }
 
-    /// A route only the CLI's token may use, called with a sign-in cookie.
-    pub fn token_required() -> ApiError {
-        Self::new(
-            StatusCode::FORBIDDEN,
-            "TOKEN_REQUIRED",
-            "This action is only available from the command line.",
-        )
-    }
-
-    /// This machine's update (PRD-35) is already running: `message` is the core's own line, or
-    /// the line `update` printed when another install holds the install lock.
-    pub fn update_running(message: impl Into<String>) -> ApiError {
-        Self::new(StatusCode::CONFLICT, "UPDATE_RUNNING", message)
-    }
-
-    /// `update --background` did not start; `message` says why.
-    pub fn update_start_failed(message: impl Into<String>) -> ApiError {
-        Self::new(
-            StatusCode::FAILED_DEPENDENCY,
-            "UPDATE_START_FAILED",
-            message,
-        )
-    }
-
-    /// `POST /api/update` with neither this machine nor any other to update (PRD-35).
-    pub fn nothing_to_update() -> ApiError {
-        Self::new(
-            StatusCode::BAD_REQUEST,
-            "NOTHING_TO_UPDATE",
-            "Nothing to update.",
-        )
-    }
-
     pub fn bad_host() -> ApiError {
         Self::new(StatusCode::MISDIRECTED_REQUEST, "BAD_HOST", "Unknown host.")
     }
@@ -278,24 +207,6 @@ impl ApiError {
             StatusCode::CONFLICT,
             "MACHINE_INCOMPATIBLE",
             "This machine runs a version of Alweice Hub that does not work with this one.",
-        )
-    }
-
-    pub fn machine_unreachable() -> ApiError {
-        Self::new(
-            StatusCode::FAILED_DEPENDENCY,
-            "MACHINE_UNREACHABLE",
-            "Lost the connection to this machine.",
-        )
-    }
-
-    /// A route of this Hub's own that the forwarding does not pass on (the events, stopping,
-    /// signing in and the browser's devices).
-    pub fn not_forwarded() -> ApiError {
-        Self::new(
-            StatusCode::NOT_FOUND,
-            "NOT_FORWARDED",
-            "This is not available on another machine.",
         )
     }
 
@@ -350,163 +261,8 @@ impl ApiError {
     // the remote side is 424 with this body, never 502 or 504, whose body a proxy replaces, nor
     // another 5xx: the web app takes those for the whole Hub being unreachable.
 
-    /// A machine name that is not 1 to 40 characters once trimmed.
-    pub fn invalid_name() -> ApiError {
-        Self::new(
-            StatusCode::BAD_REQUEST,
-            "INVALID_NAME",
-            "A machine name is 1 to 40 characters.",
-        )
-    }
-
-    /// A host key check (probe) that is not there: never made, expired, used, or another
-    /// machine's.
-    pub fn probe_expired() -> ApiError {
-        Self::new(
-            StatusCode::NOT_FOUND,
-            "PROBE_EXPIRED",
-            "That host key check has expired. Check the host key again.",
-        )
-    }
-
-    pub fn unreachable() -> ApiError {
-        Self::new(
-            StatusCode::FAILED_DEPENDENCY,
-            "UNREACHABLE",
-            "Can't reach this machine.",
-        )
-    }
-
-    pub fn timeout() -> ApiError {
-        Self::new(
-            StatusCode::FAILED_DEPENDENCY,
-            "TIMEOUT",
-            "This machine didn't answer in time.",
-        )
-    }
-
-    /// No usable OpenSSH client on this computer.
-    pub fn ssh_missing() -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "SSH_MISSING",
-            "This computer has no ssh. Install the OpenSSH client.",
-        )
-    }
-
-    /// A target to add that is neither a `Host` of the ssh config nor `user@host[:port]`.
-    pub fn invalid_target() -> ApiError {
-        Self::new(
-            StatusCode::BAD_REQUEST,
-            "INVALID_TARGET",
-            "Enter an SSH host from your config or user@host[:port].",
-        )
-    }
-
-    /// ssh could not check a host key it needs before the machine's own: a jump host's.
-    pub fn host_key_unknown() -> ApiError {
-        Self::new(
-            StatusCode::FAILED_DEPENDENCY,
-            "HOST_KEY_UNKNOWN",
-            "The jump host's key is not trusted yet. Connect to it once with ssh in a terminal first.",
-        )
-    }
-
-    /// The machine's host key is not the one the user checked.
-    pub fn host_key_mismatch() -> ApiError {
-        Self::new(
-            StatusCode::FAILED_DEPENDENCY,
-            "HOST_KEY_MISMATCH",
-            "The host key changed since you checked it. Check it again.",
-        )
-    }
-
-    /// The machine refused the hub's keys and the password.
-    pub fn auth_failed() -> ApiError {
-        Self::new(
-            StatusCode::FAILED_DEPENDENCY,
-            "AUTH_FAILED",
-            "Wrong password, or this account doesn't accept it.",
-        )
-    }
-
-    /// The same machine (`user@host:port` as the ssh config resolves it) is being added already.
-    pub fn duplicate_job() -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "DUPLICATE",
-            "This machine is already being added.",
-        )
-    }
-
     // The ones below only end a job of adding a machine (`machine.add` `failed`); their status
     // is never sent.
-
-    pub fn root_user() -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "ROOT_USER",
-            "Alweice Hub doesn't run as root. Use another account.",
-        )
-    }
-
-    pub fn unsupported_os() -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "UNSUPPORTED_OS",
-            "This system isn't supported. Supported: Windows 11 24H2+ x64, Linux x86_64, Linux aarch64.",
-        )
-    }
-
-    /// The hub being added is on the list already, as `name`.
-    pub fn duplicate(name: &str) -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "DUPLICATE",
-            format!("This Hub is already on the list as \"{name}\"."),
-        )
-    }
-
-    /// The program a remote machine's hub runs is not the official release it says it is.
-    pub fn unofficial_hub() -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "UNOFFICIAL_HUB",
-            "Alweice Hub on this machine isn't an official release.",
-        )
-    }
-
-    /// Another program than the one the user was asked about runs on the machine by now.
-    pub fn build_changed() -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "BUILD_CHANGED",
-            "The program on this machine changed. Reconnect to check it again.",
-        )
-    }
-
-    /// The hub being added is the one answering.
-    pub fn self_hub() -> ApiError {
-        Self::new(
-            StatusCode::CONFLICT,
-            "SELF",
-            "This is the Hub you're using now.",
-        )
-    }
-
-    /// The user cancelled the job.
-    pub fn cancelled() -> ApiError {
-        Self::new(StatusCode::CONFLICT, "CANCELLED", "Cancelled.")
-    }
-
-    /// `log` is the install's log on the machine, when its output named one.
-    pub fn install_failed(log: Option<&str>) -> ApiError {
-        let message = match log {
-            Some(log) => format!("Install failed on the machine. Log: {log}"),
-            None => "Install failed on the machine.".to_string(),
-        };
-        Self::new(StatusCode::FAILED_DEPENDENCY, "INSTALL_FAILED", message)
-    }
 
     /// Not in the API's list of common codes; `OPTIONS` (no CORS) and wrong methods get it.
     pub fn method_not_allowed() -> ApiError {

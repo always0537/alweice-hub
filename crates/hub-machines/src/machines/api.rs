@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use super::probes::Probed;
 use super::{MachineId, Reason};
 use crate::MachinesState;
+use crate::errors;
 use crate::self_update::ALREADY_UPDATING;
 
 #[cfg(test)]
@@ -59,7 +60,7 @@ pub(super) fn updating(state: &MachinesState, id: &MachineId) -> Option<Response
     state
         .machines
         .is_updating(id)
-        .then(|| ApiError::update_running(ALREADY_UPDATING).into_response())
+        .then(|| errors::update_running(ALREADY_UPDATING).into_response())
 }
 
 /// A machine name as given (renaming, adding), without the spaces around it, or
@@ -69,7 +70,7 @@ pub(crate) fn machine_name(raw: &str) -> Result<String, ApiError> {
     if (1..=NAME_MAX_CHARS).contains(&name.chars().count()) {
         Ok(name.to_string())
     } else {
-        Err(ApiError::invalid_name())
+        Err(errors::invalid_name())
     }
 }
 
@@ -92,7 +93,7 @@ fn new_name(body: Result<Bytes, BytesRejection>) -> Result<String, ApiError> {
     let raw = body
         .get("name")
         .and_then(Value::as_str)
-        .ok_or_else(ApiError::invalid_name)?;
+        .ok_or_else(errors::invalid_name)?;
     machine_name(raw)
 }
 
@@ -236,11 +237,11 @@ pub(super) fn probe_failed(state: &MachinesState, what: &str, e: SshError) -> Ap
     }
     state.log.info(&format!("Couldn't {what}: {e}"));
     match e {
-        SshError::Timeout => ApiError::timeout(),
-        SshError::SshMissing => ApiError::ssh_missing(),
+        SshError::Timeout => errors::timeout(),
+        SshError::SshMissing => errors::ssh_missing(),
         // A jump host's key, which the user's own known_hosts must hold.
-        SshError::HostKeyUnknown => ApiError::host_key_unknown(),
-        _ => ApiError::unreachable(),
+        SshError::HostKeyUnknown => errors::host_key_unknown(),
+        _ => errors::unreachable(),
     }
 }
 
@@ -293,12 +294,12 @@ async fn accept_host_key(
         Err(e) => return e.into_response(),
     };
     let Some(probed) = state.probes.take(&probe_id) else {
-        return ApiError::probe_expired().into_response();
+        return errors::probe_expired().into_response();
     };
     if probed.machine.as_deref() != Some(id.as_str()) {
         // Still good for the machine it was made for.
         state.probes.put_back(probe_id, probed);
-        return ApiError::probe_expired().into_response();
+        return errors::probe_expired().into_response();
     }
     let ssh = state.machines.ssh();
     if let Err(e) = ssh.forget_host_key(&row.host_key_alias).await {
@@ -354,7 +355,7 @@ async fn trust_build(
         return ApiError::machine_not_found().into_response();
     };
     if view.held_build.as_deref() != Some(build.as_str()) {
-        return ApiError::build_changed().into_response();
+        return errors::build_changed().into_response();
     }
     let (row_id, stored) = (id.clone(), build.clone());
     let written = state

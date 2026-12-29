@@ -14,6 +14,7 @@ use ulid::Ulid;
 
 use super::{InboxError, MAX_TEXT, Mail};
 use crate::MachinesState;
+use crate::errors;
 
 const MAIL_PATH: &str = "/api/sessions/{id}/mail";
 
@@ -54,7 +55,7 @@ async fn mail(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if matches!(caller, Caller::Here) {
-        return ApiError::token_required().into_response();
+        return errors::token_required().into_response();
     }
     let (mail_id, mail) = match object(body).and_then(|body| mail_of(&body)) {
         Ok(mail) => mail,

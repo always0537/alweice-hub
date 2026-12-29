@@ -23,6 +23,7 @@ use ulid::Ulid;
 
 use super::InboxError;
 use crate::MachinesState;
+use crate::errors;
 use crate::relays::Relays;
 
 /// How long an agent waits for the owner's answer: longer than the owner waits for the Hub a
@@ -177,7 +178,7 @@ async fn fetch(
     Path(id): Path<String>,
 ) -> Response {
     if matches!(caller, Caller::Here) {
-        return ApiError::token_required().into_response();
+        return errors::token_required().into_response();
     }
     let id = match open_for(&state, &id, &caller) {
         Ok(id) => id,
@@ -198,7 +199,7 @@ async fn answer(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if matches!(caller, Caller::Here) {
-        return ApiError::token_required().into_response();
+        return errors::token_required().into_response();
     }
     let outcome = object(body).and_then(|body| {
         let text = string_field(&body, "text")?.to_string();

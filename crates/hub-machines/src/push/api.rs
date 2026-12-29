@@ -19,6 +19,7 @@ use serde_json::{Map, Value, json};
 
 use super::{NewSubscription, SaveError, SendError, payload};
 use crate::MachinesState;
+use crate::errors;
 
 pub const PUSH_KEY_PATH: &str = "/api/push/key";
 pub const PUSH_SUBSCRIPTION_PATH: &str = "/api/push/subscription";
@@ -111,8 +112,8 @@ async fn subscribe(
     match state.push.save(&id_hash, sub).await {
         Ok(()) => {}
         Err(SaveError::Invalid) => return not_a_subscription().into_response(),
-        Err(SaveError::UnknownService) => return ApiError::push_service_unknown().into_response(),
-        Err(SaveError::Gone) => return ApiError::push_subscription_gone().into_response(),
+        Err(SaveError::UnknownService) => return errors::push_service_unknown().into_response(),
+        Err(SaveError::Gone) => return errors::push_subscription_gone().into_response(),
         Err(SaveError::Store(e)) => {
             return state
                 .internal("save a push subscription", e)
@@ -140,8 +141,8 @@ async fn subscribe(
     };
     match state.push.send(&sub, &payload::test(), None).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(SendError::Gone) => ApiError::push_subscription_gone().into_response(),
-        Err(SendError::Failed(_)) => ApiError::push_send_failed().into_response(),
+        Err(SendError::Gone) => errors::push_subscription_gone().into_response(),
+        Err(SendError::Failed(_)) => errors::push_send_failed().into_response(),
     }
 }
 

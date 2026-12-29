@@ -15,10 +15,10 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use hub_base::API_VERSION;
 use hub_base::auth::Auth;
-use hub_base::error::ApiError;
 use serde_json::json;
 
 use crate::MachinesState;
+use crate::errors;
 use crate::self_update::{ALREADY_UPDATING, Begin, UpdateResult};
 
 pub const HUB_PATH: &str = "/api/hub";
@@ -79,7 +79,7 @@ fn with_token(req: &Request) -> bool {
 /// again.
 async fn stop(State(state): State<MachinesState>, req: Request) -> Response {
     if !with_token(&req) {
-        return ApiError::token_required().into_response();
+        return errors::token_required().into_response();
     }
     // Read the body (`{}`) before answering. The core closes this connection as it stops, and
     // on Windows closing a socket that still holds unread bytes sends a reset, which can make
@@ -94,15 +94,15 @@ async fn stop(State(state): State<MachinesState>, req: Request) -> Response {
 /// update has said it runs.
 async fn update(State(state): State<MachinesState>, req: Request) -> Response {
     if !with_token(&req) {
-        return ApiError::token_required().into_response();
+        return errors::token_required().into_response();
     }
     // The update restarts this core: read the body first, for the reason `stop` gives.
     let _ = axum::body::to_bytes(req.into_body(), 64 * 1024).await;
     match state.self_update.begin().await {
         Begin::Started => (StatusCode::ACCEPTED, Json(UpdateResult::Running)).into_response(),
-        Begin::Running => ApiError::update_running(ALREADY_UPDATING).into_response(),
-        Begin::Busy(message) => ApiError::update_running(message).into_response(),
-        Begin::Other(message) => ApiError::update_start_failed(message).into_response(),
+        Begin::Running => errors::update_running(ALREADY_UPDATING).into_response(),
+        Begin::Busy(message) => errors::update_running(message).into_response(),
+        Begin::Other(message) => errors::update_start_failed(message).into_response(),
     }
 }
 
@@ -112,7 +112,7 @@ async fn update(State(state): State<MachinesState>, req: Request) -> Response {
 /// this core the result is only in the file.
 async fn update_state(State(state): State<MachinesState>, req: Request) -> Response {
     if !with_token(&req) {
-        return ApiError::token_required().into_response();
+        return errors::token_required().into_response();
     }
     state.self_update.taken_over().await;
     Json(state.self_update.current()).into_response()
