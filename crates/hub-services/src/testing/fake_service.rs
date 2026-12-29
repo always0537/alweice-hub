@@ -55,6 +55,12 @@ pub enum Reply {
     OAuthError(String, String),
     /// An error without a body.
     Status(u16),
+    /// This status with an event stream that has other messages but no answer.
+    EventStream {
+        status: u16,
+        /// Whether the stream stays open.
+        open: bool,
+    },
     /// To the other address ([`FakeService::elsewhere`]).
     Redirect(u16),
     /// The connection closes.
@@ -178,6 +184,8 @@ pub(super) enum Out {
     Challenge(Option<String>),
     /// A JSON-RPC message.
     Message(Value),
+    /// [`Reply::EventStream`].
+    Stream(u16, bool),
     /// The same, with the id of a new connection.
     Session(String, Value),
     Redirect(u16),
@@ -439,14 +447,19 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
     };
     let sse = lock(&shared.state).mcp.sse;
     let out = shared.answer(&method, &path, seen);
-    if sse && let Out::Message(message) = &out {
-        stream_events(&mut stream, message);
+    let events = match &out {
+        Out::Message(message) if sse => Some((200, Some(message), true)),
+        Out::Stream(status, open) => Some((*status, None, *open)),
+        _ => None,
+    };
+    if let Some((status, message, open)) = events {
+        stream_events(&mut stream, status, message, open);
         let _ = reader.read_to_end(&mut Vec::new());
         return;
     }
     let base = &shared.other;
     let (status, header, body) = match out {
-        Out::Drop => return,
+        Out::Drop | Out::Stream(..) => return,
         Out::Json(status, body) => (status, String::new(), body.to_string()),
         Out::Text(status, body) => (status, String::new(), body.to_string()),
         Out::Message(message) => (200, String::new(), message.to_string()),
@@ -474,16 +487,22 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
     let _ = reader.read_to_end(&mut Vec::new());
 }
 
-/// `message` in an event of several lines, after another message; the stream stays open.
-fn stream_events(stream: &mut TcpStream, message: &Value) {
+/// An event stream with `message` in an event of several lines, after another message.
+fn stream_events(stream: &mut TcpStream, status: u16, message: Option<&Value>, open: bool) {
     let other = json!({ "jsonrpc": "2.0", "method": "notifications/message", "params": {} });
-    let lines = serde_json::to_string_pretty(message).unwrap();
-    let lines = lines.replace('\n', "\ndata: ");
-    let events = format!(": hello\n\ndata: {other}\n\nevent: message\ndata: {lines}\n\n");
+    let mut events = format!(": hello\n\ndata: {other}\n\n");
+    if let Some(message) = message {
+        let lines = serde_json::to_string_pretty(message).unwrap();
+        events += &format!(
+            "event: message\ndata: {}\n\n",
+            lines.replace('\n', "\ndata: ")
+        );
+    }
+    let end = if open { "" } else { "0\r\n\r\n" };
     let _ = write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\
-         \r\n{:x}\r\n{events}\r\n",
+        "HTTP/1.1 {status} X\r\nContent-Type: text/event-stream\r\n\
+         Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{events}\r\n{end}",
         events.len()
     );
     let _ = stream.set_read_timeout(Some(WAIT));
@@ -542,6 +561,7 @@ impl Shared {
                 json!({ "error": code, "error_description": description }),
             ),
             Some(Reply::Status(status)) => Out::Text(status, ""),
+            Some(Reply::EventStream { status, open }) => Out::Stream(status, open),
             Some(Reply::Redirect(status)) => Out::Redirect(status),
             Some(Reply::Drop) => Out::Drop,
             Some(Reply::Garbled) => Out::Text(200, "<html>"),

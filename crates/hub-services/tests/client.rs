@@ -290,3 +290,32 @@ fn one_limit_for_everything() {
     });
     assert_eq!(fake.calls().len(), calls + 1);
 }
+
+/// What an error is does not depend on how its body comes, nor on whether that ever ends.
+#[test]
+fn an_error_in_an_event_stream_goes_by_its_status() {
+    let (core, fake) = signed_in(Hooks::default());
+    let stream = |status, open| Reply::EventStream { status, open };
+    for open in [false, true] {
+        let connections = fake.seen(Step::Initialize).len();
+        let calls = fake.calls().len();
+        fake.answer_next(Step::Call, stream(404, open));
+        assert_eq!(call(&core, "x", json!({})).unwrap(), done(), "open {open}");
+        assert_eq!(fake.seen(Step::Initialize).len(), connections + 1);
+        assert_eq!(fake.calls().len(), calls + 2);
+
+        fake.answer_next(Step::Call, stream(403, open));
+        let refused = ServiceError::Refused("error 403".to_string());
+        assert_eq!(call(&core, "x", json!({})), Err(refused), "open {open}");
+        fake.answer_next(Step::Call, stream(503, open));
+        let answer = call(&core, "x", json!({}));
+        assert_eq!(answer, Err(ServiceError::Unknown), "open {open}");
+        fake.answer_next(Step::List, stream(503, open));
+        assert_eq!(
+            read_tools(&core),
+            unreachable(Reason::Status(503)),
+            "open {open}"
+        );
+        assert_eq!(fake.calls().len(), calls + 4);
+    }
+}

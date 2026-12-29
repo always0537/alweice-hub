@@ -5,11 +5,12 @@
 
 use std::io::{self, Read};
 use std::net::ToSocketAddrs;
+use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{self, Duration};
 
 use hub_http::ureq::config::Config;
-use hub_http::ureq::http::{Response, Uri, header};
+use hub_http::ureq::http::{Response, StatusCode, Uri, header};
 use hub_http::ureq::{self, Body, RequestBuilder, SendBody, Timeout};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout_at};
@@ -22,6 +23,9 @@ const CONNECT: Duration = Duration::from_secs(10);
 
 /// The most bytes read of one answer.
 const ANSWER_LIMIT: usize = 8 * 1024 * 1024;
+
+/// How long the explanation of an error is waited for: its status came already and is what counts.
+const EXPLANATION_WAIT: Duration = Duration::from_secs(2);
 
 /// It has no `Debug`: the headers and the body hold secrets.
 pub(crate) struct Request {
@@ -39,7 +43,7 @@ pub(crate) struct Answer {
     pub(crate) challenges: Vec<String>,
     /// `Mcp-Session-Id`.
     pub(crate) session: Option<String>,
-    /// Empty for a redirect, and when that of an error could not be read.
+    /// Of an error only what may explain it, when that came soon.
     pub(crate) body: Vec<u8>,
     /// There was more than is read of any answer.
     pub(crate) too_large: bool,
@@ -122,6 +126,7 @@ impl Request {
     }
 
     fn run(self, left: Duration) -> Result<Answer, Failure> {
+        let started = time::Instant::now();
         let connect = left.min(CONNECT);
         let agent = hub_http::agent(&self.url, connect, left)
             .map_err(|_| Failure::before(Reason::Proxy))?;
@@ -147,7 +152,7 @@ impl Request {
             let found = || address.is_some_and(|a| a.to_socket_addrs().is_ok());
             not_sent(e, proxy.is_some(), found)
         });
-        read(response?, self.id)
+        read(response?, self.id, started + left)
     }
 
     fn prepare<B>(&self, mut request: RequestBuilder<B>, connect: Duration) -> RequestBuilder<B> {
@@ -217,7 +222,12 @@ fn lost(error: &ureq::Error) -> Reason {
     }
 }
 
-fn read(mut response: Response<Body>, id: Option<u64>) -> Result<Answer, Failure> {
+/// `until` is when the whole request has to be over.
+fn read(
+    response: Response<Body>,
+    id: Option<u64>,
+    until: time::Instant,
+) -> Result<Answer, Failure> {
     let status = response.status();
     let challenges = response.headers().get_all(header::WWW_AUTHENTICATE);
     let challenges = challenges.iter().filter_map(|v| v.to_str().ok());
@@ -229,6 +239,7 @@ fn read(mut response: Response<Body>, id: Option<u64>) -> Result<Answer, Failure
     let stream = content_type
         .to_ascii_lowercase()
         .starts_with("text/event-stream");
+    let asks_mcp = id.is_some();
     let mut answer = Answer {
         status: status.as_u16(),
         challenges: challenges.map(str::to_string).collect(),
@@ -236,24 +247,47 @@ fn read(mut response: Response<Body>, id: Option<u64>) -> Result<Answer, Failure
         body: Vec::new(),
         too_large: false,
     };
-    if status.is_redirection() {
+    let id = id.filter(|_| stream);
+    if !status.is_success() {
+        if status.is_client_error() && !(status == StatusCode::UNAUTHORIZED && asks_mcp) {
+            // Whoever waits needs the status before their own time is over.
+            let wait = until.saturating_duration_since(time::Instant::now()) / 2;
+            answer.body = explanation(response.into_body(), id, wait.min(EXPLANATION_WAIT));
+        }
         return Ok(answer);
     }
-    let mut reader = response.body_mut().as_reader();
-    let found = match id.filter(|_| stream) {
-        Some(id) => answer_in(&mut reader, id, ANSWER_LIMIT),
-        None => read_all(&mut reader, ANSWER_LIMIT),
-    };
-    match found {
+    match find(response.into_body().into_reader(), id) {
         Ok(Found::Answer(body)) => answer.body = body,
         Ok(Found::TooLarge) => answer.too_large = true,
         Ok(Found::End) => return Err(Failure::after(Reason::Failed)),
-        Err(e) if status.is_success() => {
-            return Err(Failure::after(lost(&ureq::Error::from(e))));
-        }
-        Err(_) => {}
+        Err(e) => return Err(Failure::after(lost(&ureq::Error::from(e)))),
     }
     Ok(answer)
+}
+
+/// The body, or with `id` the answer to that request out of an event stream.
+fn find(reader: impl Read, id: Option<u64>) -> io::Result<Found> {
+    match id {
+        Some(id) => answer_in(reader, id, ANSWER_LIMIT),
+        None => read_all(reader, ANSWER_LIMIT),
+    }
+}
+
+/// What comes of the body of an error within `wait`; nothing when it does not end by then, as an
+/// event stream may never do.
+fn explanation(body: Body, id: Option<u64>, wait: Duration) -> Vec<u8> {
+    let (done, found) = mpsc::channel();
+    let read = move || {
+        let _ = done.send(find(body.into_reader(), id));
+    };
+    let thread = thread::Builder::new().name("service error".to_string());
+    if thread.spawn(read).is_err() {
+        return Vec::new();
+    }
+    match found.recv_timeout(wait) {
+        Ok(Ok(Found::Answer(body))) => body,
+        _ => Vec::new(),
+    }
 }
 
 fn read_all(reader: impl Read, limit: usize) -> io::Result<Found> {

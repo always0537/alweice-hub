@@ -270,3 +270,16 @@ fn stopping_does_not_wait_for_ever() {
     // Waiting for either request would take 30 seconds or more.
     assert!(started.elapsed() < Duration::from_secs(25));
 }
+
+/// Its body says nothing of the request, and may never end.
+#[test]
+fn a_refused_sign_in_in_an_event_stream_is_renewed() {
+    let (core, _, fake) = signed_in(Hooks::default());
+    for (at, open) in [false, true].into_iter().enumerate() {
+        let calls = fake.calls().len();
+        fake.answer_next(Step::Call, Reply::EventStream { status: 401, open });
+        call(&core, "x", json!({})).unwrap();
+        assert_eq!(renewals(&fake), at + 1, "open {open}");
+        assert_eq!(fake.calls().len(), calls + 2, "open {open}");
+    }
+}
