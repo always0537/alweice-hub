@@ -133,7 +133,7 @@ pub async fn assemble(
     };
     messages.set_machines((*machines).clone());
     // The relays give the notifier the notices of this Hub's sessions on the remote machines
-    // (DESIGN-34 I3).
+    // (DESIGN-34 I3), and of those machines' plugins (DESIGN-67 I4).
     let (remote_tx, remote_notices) = unbounded_channel();
     // Before the machines connect: it follows their states from the bus.
     let relay = Relay::start(

@@ -17,7 +17,7 @@ use crate::machines::datalink::DataLinks;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
 use crate::messages::{Messages, Received, SessionInbox};
-use crate::push::notifier::{self, RemoteNotice};
+use crate::push::notifier::{self, FromRemote};
 use crate::push::{Notice, Push, SessionNotes};
 use crate::relays::Relays;
 use crate::self_update::SelfUpdate;
@@ -55,9 +55,9 @@ pub struct MachinesState {
     pub(crate) relays: Relays,
     /// Web Push (PRD-25): the subscriptions, the VAPID key, sending.
     pub push: Arc<Push>,
-    /// The notices of this Hub's sessions on the remote machines, until [`MachinesState::set_notes`]
-    /// takes them.
-    pub(crate) remote_notices: Arc<Mutex<Option<UnboundedReceiver<RemoteNotice>>>>,
+    /// The notices of this Hub's sessions on the remote machines, and of those machines' plugins,
+    /// until [`MachinesState::set_notes`] takes them.
+    pub(crate) remote_notices: Arc<Mutex<Option<UnboundedReceiver<FromRemote>>>>,
     /// The remote machines (PRD-33) and their connections.
     pub machines: Arc<Machines>,
     /// The file transfers' way to the machines (PRD-39).
@@ -90,8 +90,8 @@ impl MachinesState {
     }
 
     /// Starts pushing the `notices` of the sessions `notes` knows, which it holds weakly, those of
-    /// this Hub's sessions on the machines, and what `plugins` has to tell of this Hub's plugins
-    /// (DESIGN-67 I3); only the first call counts.
+    /// this Hub's sessions on the machines, and what `plugins` (DESIGN-67 I3) and the machines have
+    /// to tell of their plugins; only the first call counts.
     pub fn set_notes(
         &self,
         notes: &Arc<dyn SessionNotes>,

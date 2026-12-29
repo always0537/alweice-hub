@@ -1,17 +1,19 @@
 //! What the Hub tells of the plugins that update themselves (PRD-67): the `plugins.notice` event,
-//! and the pushes to the devices. What there is to tell, and when, is tested in hub-plugins.
+//! and the pushes to the devices, also of another Hub connected to it. What there is to tell, and
+//! when, is tested in hub-plugins.
 
 #![cfg(feature = "test-hooks")]
 
 mod common;
 
-use common::TestCore;
-use common::machines::browser;
+use common::live::{self, wait_until};
+use common::machines::{browser, connect_to};
 use common::plugins::{
     INSTALLED, Repo, SKILL, add, core_with_agents_and, ended, events, refresh, sent, started,
 };
 use common::push::{PushService, topic, turned_on};
 use common::quota::until;
+use common::{TestCore, try_connect};
 use serde_json::{Value, json};
 
 /// A core whose plugins update themselves, with `jira` 1 of the marketplace `qa` installed in its
@@ -115,4 +117,56 @@ fn an_update_is_an_event() {
     for event in told {
         assert!(!event["data"].to_string().contains("jira"), "{event}");
     }
+}
+
+/// `hub` as the machine `m1` of `a`, and the relay open: until it is, `a` gets none of its notices.
+fn relayed(a: &TestCore, hub: &Hub) {
+    let before = hub.c.relays();
+    connect_to(a, "m1", &hub.c);
+    wait_until("the relay on the remote", || hub.c.relays() == before + 1);
+}
+
+#[test]
+fn a_machines_update_is_pushed_here() {
+    let a = live::core();
+    let b = Hub::new();
+    let service = PushService::start();
+    let (_, device) = turned_on(&a, &service, "a");
+    // `m`: the events of its machines too.
+    let mut socket = try_connect(&a, "since=0&m=", &[("Authorization", &a.bearer())]).unwrap();
+    relayed(&a, &b);
+    b.offer(2);
+    let said = service.next().payload(&device);
+    let name = a.machines().list()[0].name.clone();
+    assert!(!name.is_empty());
+    assert_eq!(
+        said,
+        json!({ "v": 1, "kind": "plugins", "id": said["id"], "event": "updated",
+                "plugins": updated_to(2), "more": 0, "machine": { "id": "m1", "name": name } })
+    );
+    let mut told = until(&mut socket, is_notice);
+    told.extend(sent(&a, &mut socket));
+    told.retain(is_notice);
+    let from: Vec<&Value> = told.iter().map(|event| &event["machine"]).collect();
+    assert_eq!(from, ["m1"]);
+
+    // The first was pushed once.
+    b.offer(3);
+    let said = service.next().payload(&device);
+    assert_eq!(said["plugins"], updated_to(3));
+}
+
+#[test]
+fn what_came_before_is_not_pushed() {
+    let a = live::core();
+    let b = Hub::new();
+    let service = PushService::start();
+    let (_, device) = turned_on(&a, &service, "a");
+    let mut socket = events(&b.c);
+    b.offer(2);
+    until(&mut socket, is_notice);
+    relayed(&a, &b);
+    b.offer(3);
+    let said = service.next().payload(&device);
+    assert_eq!(said["plugins"], updated_to(3));
 }
