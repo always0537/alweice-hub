@@ -513,6 +513,11 @@ fn routes() -> Vec<(&'static str, &'static str, Value)> {
     vec![
         ("GET", VARIABLES, Value::Null),
         ("POST", VALUE, json!({"name": "X", "agent": null})),
+        (
+            "PUT",
+            VARIABLES,
+            json!({"set": [{"name": "Y", "agent": null, "value": "y"}]}),
+        ),
     ]
 }
 
@@ -540,7 +545,9 @@ fn every_route_takes_a_signed_in_browser() {
     for r in send(&[("Cookie", &cookie)]) {
         assert_error(&r, 423, "LOCKED");
     }
-    // Nothing was changed; another machine's Hub asks for its browser.
+    let stored = get(&c, &sign_in(&c))["variables"].clone();
+    assert_eq!(stored, json!([{"name": "X", "shared": true, "own": []}]));
+    // As another machine's Hub asks for its browser.
     for r in send(&[bearer, ("X-Alweice-Via", "browser")]) {
         assert_eq!(r.status, 200, "{}", r.body);
     }
@@ -562,4 +569,164 @@ fn a_bad_request_for_a_value() {
     }
     let r = browser(&c, &cookie, "POST", VALUE, Some("not json"));
     assert_error(&r, 400, "BAD_REQUEST");
+}
+
+fn put(c: &TestCore, cookie: &str, set: &Value) -> Resp {
+    let body = json!({ "set": set }).to_string();
+    browser(c, cookie, "PUT", VARIABLES, Some(&body))
+}
+
+/// Sets one value, which must work.
+fn set(c: &TestCore, cookie: &str, name: &str, agent: Option<&str>, value: &str) -> Value {
+    let set = json!([{"name": name, "agent": agent, "value": value}]);
+    let r = put(c, cookie, &set);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.all("cache-control"), ["no-store"]);
+    r.json()
+}
+
+/// A core whose next sync by itself is a minute away.
+fn quiet_core() -> (TestCore, String) {
+    let c = common::start();
+    c.set_password(common::live::PASSWORD);
+    let cookie = sign_in(&c);
+    (c, cookie)
+}
+
+#[test]
+fn values_are_set_and_are_in_the_files_at_once() {
+    let (c, cookie) = quiet_core();
+    let (claude, settings) = agent(&c, &cookie, "claude", "claude");
+    let (codex, config) = agent(&c, &cookie, "codex", "codex");
+    set(&c, &cookie, "OLD", None, "before");
+    let values = json!([
+        {"name": "OLD", "agent": null, "value": "after"},
+        {"name": "OWN", "agent": codex, "value": "mine"},
+        {"name": "BOTH", "agent": null, "value": "shared"},
+        {"name": "BOTH", "agent": claude, "value": "first"},
+        {"name": "BOTH", "agent": claude, "value": "last"},
+    ]);
+    // The same request again gives the same.
+    for _ in 0..2 {
+        let r = put(&c, &cookie, &values);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.json(), get(&c, &cookie));
+        assert_eq!(
+            r.json()["variables"],
+            json!([
+                {"name": "BOTH", "shared": true, "own": [claude]},
+                {"name": "OLD", "shared": true, "own": []},
+                {"name": "OWN", "shared": false, "own": [codex]},
+            ])
+        );
+        assert!(has(&settings, &[("BOTH", "last"), ("OLD", "after")]));
+        let want = [("BOTH", "shared"), ("OLD", "after"), ("OWN", "mine")];
+        assert!(has(&config, &want));
+    }
+}
+
+#[test]
+fn one_bad_value_and_none_is_set() {
+    let (c, cookie) = quiet_core();
+    let (_, path) = agent(&c, &cookie, "claude", "work");
+    c.db()
+        .execute(
+            "INSERT INTO agents (id, kind, dir, dir_key, name, name_key)
+             VALUES ('gone1', 'gone', NULL, '', 'old', 'old')",
+            [],
+        )
+        .unwrap();
+    let mut socket = events(&c);
+    let name = "a name can't be empty or have \"=\" or a line break in it";
+    let value = "a name and its value can be 32,000 characters at most, without NUL";
+    let fine = json!({"name": "FINE", "agent": null, "value": "fine"});
+    let crabs = "🦀".repeat(15_999);
+    let nobody = "Agent not found.";
+    for (bad, status, code, message) in [
+        (json!(["", null, "secret"]), 400, "BAD_NAME", name),
+        (json!(["A=B", null, "secret"]), 400, "BAD_NAME", name),
+        (json!(["A\nB", null, "secret"]), 400, "BAD_NAME", name),
+        (json!(["A\rB", null, "secret"]), 400, "BAD_NAME", name),
+        (json!(["A\0B", null, "secret"]), 400, "BAD_NAME", name),
+        (json!(["A", null, "secret\0"]), 400, "BAD_VALUE", value),
+        (json!(["XXX", null, crabs]), 400, "BAD_VALUE", value),
+        (json!(["A", "nobody", "secret"]), 404, "NOT_FOUND", nobody),
+        (json!(["A", "gone1", "secret"]), 404, "NOT_FOUND", nobody),
+    ] {
+        let bad = json!({"name": bad[0], "agent": bad[1], "value": bad[2]});
+        let r = put(&c, &cookie, &json!([fine, bad]));
+        assert_error(&r, status, code);
+        assert_eq!(r.json()["error"]["message"], message);
+        assert_eq!(get(&c, &cookie)["variables"], json!([]));
+    }
+    assert!(!path.exists());
+
+    set(&c, &cookie, "XX", None, &crabs);
+    assert!(has(&path, &[("XX", &crabs)]));
+    told(&mut socket);
+}
+
+#[test]
+fn a_bad_request_to_set() {
+    let (c, cookie) = quiet_core();
+    for set in [
+        json!([{"name": "X", "value": "x"}]),
+        json!([{"name": "X", "agent": 1, "value": "x"}]),
+        json!([{"name": "X", "agent": null}]),
+        json!([{"name": "X", "agent": null, "value": 1}]),
+        json!([{"agent": null, "value": "x"}]),
+        json!([null]),
+        json!({"name": "X", "agent": null, "value": "x"}),
+        json!(null),
+    ] {
+        assert_error(&put(&c, &cookie, &set), 400, "BAD_REQUEST");
+    }
+    for body in ["{}", "[]", "not json"] {
+        let r = browser(&c, &cookie, "PUT", VARIABLES, Some(body));
+        assert_error(&r, 400, "BAD_REQUEST");
+    }
+    // None of the body is sent: the core turns it away before reading.
+    let len = (64 * 1024 + 1).to_string();
+    let headers = [("Cookie", &*cookie), JSON, ("Content-Length", &*len)];
+    let r = c.req("PUT", VARIABLES, &headers, None);
+    assert_error(&r, 413, "PAYLOAD_TOO_LARGE");
+    assert_eq!(get(&c, &cookie)["variables"], json!([]));
+}
+
+#[test]
+fn every_change_is_told_and_none_when_nothing_is_set() {
+    let (c, cookie) = quiet_core();
+    let (id, path) = agent(&c, &cookie, "claude", "work");
+    set(&c, &cookie, "X", None, "x");
+    let mut socket = events(&c);
+    told(&mut socket);
+    let seq = c.state().sessions.seq();
+    let r = put(&c, &cookie, &json!([]));
+    assert_eq!((r.status, r.json()), (200, get(&c, &cookie)));
+    assert_eq!(c.state().sessions.seq(), seq);
+    // The list is the same, but a window that shows the old value must hide it.
+    set(&c, &cookie, "X", None, "y");
+    told(&mut socket);
+
+    fs::write(&path, "{").unwrap();
+    let answer = set(&c, &cookie, "X", None, "z");
+    let why = "settings.json could not be read as JSON";
+    assert_eq!(answer["agents"][0]["error"], why);
+    assert_eq!(value(&c, &cookie, "X", None).json()["value"], "z");
+    assert_eq!(fs::read(&path).unwrap(), b"{");
+    told(&mut socket);
+    // Once for each request, also when an error came with it.
+    assert_eq!(c.state().sessions.seq(), seq + 2);
+    fs::remove_file(&path).unwrap();
+    let answer = set(&c, &cookie, "X", None, "z");
+    assert_eq!(answer["agents"][0]["error"], Value::Null);
+    assert_eq!(error(&c, &cookie, &id), None);
+}
+
+#[test]
+fn a_new_agent_gets_the_shared_values() {
+    let (c, cookie) = core();
+    set(&c, &cookie, "X", None, "x");
+    let (_, path) = agent(&c, &cookie, "claude", "new");
+    wait_for(&path, &[("X", "x")]);
 }

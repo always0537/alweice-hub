@@ -14,6 +14,8 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
+use super::api::check;
+use super::db::NewValue;
 use super::file::{Change, Place};
 use super::*;
 use crate::{Deps, Hooks, SessionsState};
@@ -186,4 +188,23 @@ async fn an_agent_whose_disk_hangs_keeps_nobody_waiting() {
     let got = sync(vec![("a", work()), ("b", work())]).await;
     assert_eq!(got, (Duration::ZERO, None, None));
     assert_eq!(begun.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn how_long_a_name_and_its_value_can_be() {
+    let code = |name: &str, value: String| {
+        let new = NewValue {
+            name: name.into(),
+            agent: None,
+            value,
+        };
+        check(&new).err().map(|e| e.code)
+    };
+    // One UTF-16 unit each, and three bytes.
+    assert_eq!(code("X", "中".repeat(31_999)), None);
+    assert_eq!(code("X", "中".repeat(32_000)), Some("BAD_VALUE"));
+    // Two units each.
+    assert_eq!(code("XX", "🦀".repeat(15_999)), None);
+    assert_eq!(code("XXX", "🦀".repeat(15_999)), Some("BAD_VALUE"));
+    assert_eq!(code(&"X".repeat(32_000), String::new()), None);
 }

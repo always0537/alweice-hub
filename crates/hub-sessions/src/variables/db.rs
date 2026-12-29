@@ -1,7 +1,11 @@
+//! The table `agent_variables`.
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use hub_agent_base::registry;
 use hub_agent_base::session::Variables;
-use rusqlite::{Connection, OptionalExtension};
+use hub_agent_base::{AgentError, Kinds};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 /// Every value there is.
 #[derive(Default)]
@@ -63,4 +67,37 @@ pub(super) fn value(
         |row| row.get(0),
     )
     .optional()
+}
+
+/// A value to be set: the shared one, or an agent's own.
+pub(super) struct NewValue {
+    pub name: String,
+    pub agent: Option<String>,
+    pub value: String,
+}
+
+/// Sets all of `new` in their order, or none when one is of an agent that is not there or whose
+/// kind this version does not know.
+pub(super) fn set(
+    conn: &mut Connection,
+    kinds: &Kinds,
+    new: &[NewValue],
+) -> Result<(), AgentError> {
+    let failed = |e: rusqlite::Error| AgentError::Db(e.to_string());
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(failed)?;
+    for NewValue { name, agent, value } in new {
+        if let Some(id) = agent {
+            let record = registry::record(&tx, id)?;
+            kinds.find(&record.kind).ok_or(AgentError::NotFound)?;
+        }
+        tx.execute(
+            "INSERT INTO agent_variables (name, agent_id, value) VALUES (?1, ?2, ?3)
+             ON CONFLICT (name, ifnull(agent_id, '')) DO UPDATE SET value = excluded.value",
+            (name, agent, value),
+        )
+        .map_err(failed)?;
+    }
+    tx.commit().map_err(failed)
 }

@@ -1,4 +1,5 @@
-//! `/api/variables`: the list of the variables without their values, and one value at a time.
+//! `/api/variables`: the list of the variables without their values, one value at a time, and
+//! setting them.
 //!
 //! Only for a browser ([`hub_base::auth::allow_browser`]). A name can have a `/` in it, so it is
 //! always in the body.
@@ -13,10 +14,11 @@ use axum::{Extension, Json, Router};
 use hub_base::auth::{Auth, allow_browser};
 use hub_base::body::{object, string_field};
 use hub_base::error::ApiError;
-use serde_json::json;
+use serde_json::{Value, json};
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use super::db;
+use super::db::{self, NewValue};
+use super::sync::{Listing, Turn};
 use crate::SessionsState;
 use crate::prompts::text_or_null;
 
@@ -25,10 +27,14 @@ pub(crate) const VALUE_PATH: &str = "/api/variables/value";
 pub(crate) const REMOVE_PATH: &str = "/api/variables/remove";
 
 const READING: &str = "read the agents' variables";
+const SAVING: &str = "save the agents' variables";
+
+/// The most UTF-16 units of a name and its value: Windows takes 32,767 for one variable.
+const MAX_UNITS: usize = 32_000;
 
 pub(crate) fn routes() -> Router<SessionsState> {
     Router::new()
-        .route(LIST_PATH, get(list))
+        .route(LIST_PATH, get(list).put(set))
         .route(VALUE_PATH, post(value))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
@@ -52,7 +58,7 @@ impl Which {
     }
 }
 
-/// `GET /api/variables`: the [`Listing`](super::sync::Listing).
+/// `GET /api/variables`: the [`Listing`].
 async fn list(
     State(state): State<SessionsState>,
     auth: Option<Extension<Auth>>,
@@ -94,4 +100,80 @@ async fn value(
         .into_response(),
         Err(e) => state.internal(READING, e).into_response(),
     }
+}
+
+/// The values a `PUT` sets, in its order.
+fn parse_set(body: Result<Bytes, BytesRejection>) -> Result<Vec<NewValue>, ApiError> {
+    let Some(Value::Array(set)) = object(body)?.remove("set") else {
+        return Err(ApiError::bad_request("\"set\" must be a list."));
+    };
+    let parsed = set.into_iter().map(|item| {
+        let Value::Object(mut item) = item else {
+            return Err(ApiError::bad_request("\"set\" must hold objects."));
+        };
+        Ok(NewValue {
+            name: string_field(&item, "name")?.to_string(),
+            value: string_field(&item, "value")?.to_string(),
+            agent: text_or_null(&mut item, "agent")?,
+        })
+    });
+    let set = parsed.collect::<Result<Vec<_>, _>>()?;
+    set.iter().try_for_each(check)?;
+    Ok(set)
+}
+
+/// Whether the environment of a program takes it, on every system.
+pub(super) fn check(new: &NewValue) -> Result<(), ApiError> {
+    let bad = |code, message| Err(ApiError::new(StatusCode::BAD_REQUEST, code, message));
+    let NewValue { name, value, .. } = new;
+    if name.is_empty() || name.contains(['=', '\n', '\r', '\0']) {
+        let why = "a name can't be empty or have \"=\" or a line break in it";
+        return bad("BAD_NAME", why);
+    }
+    let units = name.encode_utf16().count() + value.encode_utf16().count();
+    if value.contains('\0') || units > MAX_UNITS {
+        let why = "a name and its value can be 32,000 characters at most, without NUL";
+        return bad("BAD_VALUE", why);
+    }
+    Ok(())
+}
+
+/// `PUT /api/variables` with `{"set": [{"name": "...", "agent": "<id>" | null, "value": "..."}]}`:
+/// sets all of them or, when one is refused, none, and answers as [`list`]. A settings file that
+/// could not be changed is told there and fails nothing.
+async fn set(
+    State(state): State<SessionsState>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let new = allow_browser(auth.as_deref(), &headers).and_then(|()| parse_set(body));
+    let new = match new {
+        Ok(new) => new,
+        Err(e) => return e.into_response(),
+    };
+    if new.is_empty() {
+        return list(State(state), auth, headers).await;
+    }
+    // A task of its own: when the browser goes away this handler is dropped, and the files must
+    // still get what the database has.
+    let state_there = state.clone();
+    match tokio::spawn(async move { set_in_turn(&state_there, new).await }).await {
+        Ok(Ok(listing)) => Json(listing).into_response(),
+        Ok(Err(refused)) => refused,
+        Err(_) => state.internal(SAVING, "it panicked").into_response(),
+    }
+}
+
+async fn set_in_turn(state: &SessionsState, new: Vec<NewValue>) -> Result<Listing, Response> {
+    let internal = |e: String| state.internal(SAVING, e).into_response();
+    let turn = Turn::take(state).await.map_err(internal)?;
+    let kinds = state.kinds.clone();
+    state
+        .with_db(SAVING, move |c| db::set(c, &kinds, &new))
+        .await?;
+    // Saved either way: the web app is told also when the files could not be looked at.
+    let synced = turn.sync().await;
+    let listing = turn.tell(true).await;
+    synced.and(listing).map_err(internal)
 }

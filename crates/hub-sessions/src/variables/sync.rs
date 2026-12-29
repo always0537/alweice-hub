@@ -237,16 +237,21 @@ impl<'a> Turn<'a> {
         Ok(())
     }
 
-    /// Tells the web app when the list is not as it was last told of.
-    pub(super) async fn tell(&self) -> Result<(), String> {
-        let listing = self.state.variables.list(self.state).await?;
-        let told = self.state.variables.held().told.replace(listing.clone());
-        if told != Some(listing) {
+    /// Tells the web app when values were `changed`, or the list is not as it was last told of; the
+    /// list.
+    pub(super) async fn tell(&self, changed: bool) -> Result<Listing, String> {
+        let keeper = &self.state.variables;
+        let listing = keeper.list(self.state).await;
+        let is_new = match &listing {
+            Ok(listing) => keeper.held().told.replace(listing.clone()).as_ref() != Some(listing),
+            Err(_) => false,
+        };
+        if changed || is_new {
             let sessions = &self.state.sessions;
             // Neither names nor values: every signed-in window gets it, a locked one too.
             sessions.publish("variables.changed", None, json!({}));
         }
-        Ok(())
+        listing
     }
 }
 
@@ -294,5 +299,5 @@ async fn sync_every(state: SessionsState, every: Duration) {
 async fn sync_once(state: &SessionsState) -> Result<(), String> {
     let turn = Turn::take(state).await?;
     turn.sync().await?;
-    turn.tell().await
+    turn.tell(false).await.map(|_| ())
 }
