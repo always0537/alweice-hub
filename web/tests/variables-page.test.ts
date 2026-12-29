@@ -367,6 +367,19 @@ describe('Add variable', () => {
     expect(textsOf('variable-owners', row('NEW'))).toEqual(['Own: codex'])
   })
 
+  it.each<[string, string, string]>([
+    ['keeps the lines of a value', '-----BEGIN KEY-----\r\nab\n\ncd\n', '-----BEGIN KEY-----\nab\n\ncd\n'],
+    ['drops the line break after a value of one line', 'token \r\n', 'token '],
+  ])('%s', async (_, typed, saved) => {
+    const core = await start()
+    await add()
+    await type('name', 'KEY')
+    await type('value', typed)
+    await submit()
+    expect(core.sent('set')).toEqual([{ set: [{ name: 'KEY', agent: null, value: saved }] }])
+    expect(has('variable-form')).toBe(false)
+  })
+
   it('says what it replaces, and needs a name (V17)', async () => {
     await start()
     await add()
@@ -507,7 +520,7 @@ describe('a form', () => {
     await type('name', 'NEW')
     await type('value', 'typed secret')
     for (const test of ['name', 'value']) {
-      expect(field(test).element.type).toBe('text')
+      expect(field(test).element.type).toBe(test === 'name' ? 'text' : 'textarea')
       expect(field(test).attributes()).toMatchObject({
         autocomplete: 'off',
         autocapitalize: 'off',

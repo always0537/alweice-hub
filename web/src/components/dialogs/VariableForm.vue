@@ -21,10 +21,12 @@ const ALL = ''
 const id = useId()
 const typedName = ref('')
 const pickedAgent = ref(ALL)
-const value = ref('')
+const typedValue = ref('')
 const error = ref<string | null>(null)
 
 const name = computed(() => of?.name ?? typedName.value.trim())
+// A token copied with the line break after it is still only the token.
+const value = computed(() => typedValue.value.replace(/^([^\n]*)\n+$/, '$1'))
 const agent = computed(() => (of ? of.agent : pickedAgent.value === ALL ? null : pickedAgent.value))
 const agentName = computed(
   () => context.page.agents.find((one) => one.id === agent.value)?.name ?? null,
@@ -56,7 +58,7 @@ const canSave = computed(
 
 const formEl = useTemplateRef<HTMLFormElement>('form')
 const firstEl = useTemplateRef<HTMLInputElement>('first')
-const valueEl = useTemplateRef<HTMLInputElement>('value')
+const valueEl = useTemplateRef<HTMLTextAreaElement>('value')
 function focus() {
   formEl.value?.scrollIntoView({ block: 'nearest' })
   ;(firstEl.value ?? valueEl.value)?.focus()
@@ -106,12 +108,12 @@ async function save() {
       <label :for="`${id}-value`" class="text-xs text-muted" data-test="variable-form-label">
         {{ label }}
       </label>
-      <input
+      <textarea
         :id="`${id}-value`"
         ref="value"
-        v-model="value"
-        type="text"
-        class="h-8 w-full min-w-0 rounded-lg border border-line bg-bg px-2.5 font-mono text-[13px] text-fg focus:border-accent focus:outline-none"
+        v-model="typedValue"
+        rows="3"
+        class="scroll-thin w-full min-w-0 resize-y rounded-lg border border-line bg-bg px-2.5 py-1.5 font-mono text-[13px] text-fg focus:border-accent focus:outline-none"
         autocomplete="off"
         autocapitalize="off"
         spellcheck="false"
