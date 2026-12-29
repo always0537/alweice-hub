@@ -8,6 +8,7 @@ mod errors;
 mod events;
 mod hooks;
 mod http;
+mod lists;
 mod mcp;
 mod oauth;
 mod renewal;
@@ -27,6 +28,7 @@ use hub_base::{Part, PartEnv};
 
 pub use errors::{Reason, ServiceError};
 pub use hooks::Hooks;
+pub use lists::ServiceTools;
 pub use mcp::McpResult;
 pub use service::{Lookup, Service};
 pub use services::Services;

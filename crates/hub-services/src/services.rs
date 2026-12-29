@@ -13,6 +13,7 @@ use tokio::sync::watch;
 
 use crate::client::Connection;
 use crate::hooks::{Hooks, Limits};
+use crate::lists::Reading;
 use crate::oauth::Metadata;
 use crate::renewal::{Exchanges, Renewals};
 use crate::service::Service;
@@ -52,6 +53,7 @@ pub(crate) struct Slot {
     pub(crate) metadata: Mutex<Option<Metadata>>,
     pub(crate) connection: tokio::sync::Mutex<Option<Connection>>,
     pub(crate) renewals: Mutex<Renewals>,
+    pub(crate) reading: Mutex<Reading>,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -70,6 +72,7 @@ impl Slot {
             metadata: Mutex::default(),
             connection: tokio::sync::Mutex::default(),
             renewals: Mutex::default(),
+            reading: Mutex::default(),
         }
     }
 

@@ -63,6 +63,10 @@ impl Services {
         started.then(|| Exchange(&self.0.exchanges))
     }
 
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.0.exchanges.borrow().stopping
+    }
+
     /// Asks for no more tokens and waits until those asked for are kept, but not for long. Calls of
     /// tools are not waited for.
     pub async fn stop(&self) {

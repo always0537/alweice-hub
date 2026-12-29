@@ -17,6 +17,9 @@ use crate::service::Service;
 const JSON: &str = "application/json";
 const FORM: &str = "application/x-www-form-urlencoded";
 
+/// The step that asks the service without a sign-in.
+const FIRST: &str = "first request";
+
 /// What a service and its sign-in server say of signing in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Metadata {
@@ -57,7 +60,7 @@ impl OAuth<'_> {
     /// Asks the service without a sign-in, then reads what its refusal points at.
     pub(crate) async fn find(&self, deadline: Instant) -> Result<Metadata, SignInError> {
         let first = Request::post(&self.service.url, JSON, crate::mcp::initialize(0));
-        let refusal = self.ask("first request", first, deadline).await?;
+        let refusal = self.ask(FIRST, first, deadline).await?;
         match refusal.status {
             401 => {}
             200..=299 => return Err(SignInError::Unsupported),
@@ -143,7 +146,8 @@ impl OAuth<'_> {
     ) -> Result<Answer, SignInError> {
         let reason = match request.send(deadline).await {
             Ok(answer) => {
-                if answer.status >= 400 {
+                // A refusal without a sign-in is how the first request is to end.
+                if answer.status >= 400 && !(step == FIRST && answer.status == 401) {
                     self.note(step, &format!("status {}", answer.status));
                 }
                 match answer.status {

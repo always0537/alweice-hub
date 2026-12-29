@@ -259,7 +259,9 @@ impl Services {
                 list_problem: None,
             }))
         });
-        kept.await.map_err(SignInError::Database)
+        kept.await.map_err(SignInError::Database)?;
+        self.read_again(slot);
+        Ok(())
     }
 
     /// Signs out of a service. Goes on when this is dropped: the user wanted it.

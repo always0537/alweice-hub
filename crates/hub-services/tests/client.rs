@@ -18,6 +18,7 @@ fn signed_in(hooks: Hooks) -> (TestCore, FakeService) {
         ..hooks
     });
     fake.sign_in(&core, &cookie);
+    wait_until_listed(&core);
     (core, fake)
 }
 
@@ -155,7 +156,8 @@ fn what_a_service_refuses() {
 
 #[test]
 fn what_was_surely_not_done() {
-    let (core, fake) = signed_in(quick());
+    let (mut core, fake) = signed_in(quick());
+    core.restart();
     fake.answer_next(Step::Initialize, Reply::Status(500));
     assert_eq!(
         call(&core, "x", json!({})),
@@ -233,15 +235,20 @@ fn not_connected() {
 
 #[test]
 fn a_call_follows_no_redirect() {
-    let (core, fake) = signed_in(Hooks::default());
+    let (mut core, fake) = signed_in(Hooks::default());
+    let (connections, lists) = (
+        fake.seen(Step::Initialize).len(),
+        fake.seen(Step::List).len(),
+    );
+    core.restart();
     fake.answer_next(Step::Initialize, Reply::Redirect(307));
     assert_eq!(call(&core, "x", json!({})), unreachable(Reason::Redirect));
-    assert_eq!(fake.seen(Step::Initialize).len(), 1);
+    assert_eq!(fake.seen(Step::Initialize).len(), connections + 1);
     assert!(fake.calls().is_empty());
 
     fake.answer_next(Step::List, Reply::Redirect(307));
     assert_eq!(read_tools(&core), unreachable(Reason::Redirect));
-    assert_eq!(fake.seen(Step::List).len(), 1);
+    assert_eq!(fake.seen(Step::List).len(), lists + 1);
 
     for (at, status) in [307, 308].into_iter().enumerate() {
         fake.answer_next(Step::Call, Reply::Redirect(status));
@@ -258,11 +265,15 @@ fn one_limit_for_everything() {
     let fake = FakeService::start();
     // Too short to be used without renewing.
     fake.tokens_last(60);
-    let (core, cookie) = start(Hooks {
+    let (mut core, cookie) = start(Hooks {
         call_limit: Some(limit),
         ..with(&[fake.service()])
     });
     fake.sign_in(&core, &cookie);
+    wait_until_listed(&core);
+    // It forgets the connection.
+    core.restart();
+    let calls = fake.calls().len();
     let _never = fake.hold(Step::Call);
     std::thread::scope(|scope| {
         for step in [Step::Renew, Step::Initialize] {
@@ -277,5 +288,5 @@ fn one_limit_for_everything() {
         // With a limit of its own the call would end after 5.4 seconds.
         assert!(started.elapsed() < Duration::from_millis(4500));
     });
-    assert_eq!(fake.calls().len(), 1);
+    assert_eq!(fake.calls().len(), calls + 1);
 }

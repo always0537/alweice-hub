@@ -136,3 +136,6 @@ pub(crate) fn clear_allowed(c: &Connection, service: &str) -> rusqlite::Result<(
     c.execute("DELETE FROM service_allowed WHERE service = ?1", [service])?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

@@ -142,3 +142,20 @@ pub fn call_apart(c: &TestCore) -> JoinHandle<Result<McpResult, ServiceError>> {
     let services = c.state().services.clone();
     c.rt.spawn(async move { services.call("jira", "x", json!({})).await })
 }
+
+/// Waits until everything about `jira` was read with this sign-in.
+pub fn wait_until_listed(c: &TestCore) {
+    wait_until("the tools and the account", || {
+        let now = status(c);
+        now.listed_at.is_some() && now.account.is_some()
+    });
+}
+
+/// The names of the tools the Hub has of `jira`; `None` when it is not there.
+pub fn tools(c: &TestCore) -> Option<Vec<String>> {
+    let catalog = c.state().services.catalog();
+    let name = |tool: &Value| tool["name"].as_str().unwrap().to_string();
+    let jira = catalog.first()?;
+    assert_eq!((jira.id.as_str(), jira.name.as_str()), ("jira", "Jira"));
+    Some(jira.tools.iter().map(name).collect())
+}
