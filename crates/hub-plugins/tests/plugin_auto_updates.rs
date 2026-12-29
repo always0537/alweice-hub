@@ -144,8 +144,11 @@ fn one_that_is_going_is_left_alone() {
 }
 
 #[test]
-fn it_is_off_for_now() {
-    let mut hub = Hub::with(|hooks| hooks.sync = Some(Duration::from_millis(200)));
+fn nothing_goes_on_by_itself_when_off() {
+    let mut hub = Hub::with(|hooks| {
+        hooks.auto_updates = Some(false);
+        hooks.sync = Some(Duration::from_millis(200));
+    });
     hub.commit("2", &[]);
     hub.refresh();
     hub.later(HOUR);

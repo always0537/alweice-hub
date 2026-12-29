@@ -623,8 +623,8 @@ fn turning_one_on_checks_what_is_due() {
 }
 
 #[test]
-fn it_is_off_for_now() {
-    let mut hub = Hub::with(|_| {});
+fn nothing_goes_on_by_itself_when_off() {
+    let mut hub = Hub::with(|hooks| hooks.auto_updates = Some(false));
     let id = hub.add(&hub.market("qa", &["jira"]));
     hub.install(&id, "jira");
     hub.later(HOUR);
