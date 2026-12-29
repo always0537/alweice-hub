@@ -539,7 +539,7 @@ fn the_core_itself_picks_all_its_tests() {
         assert_eq!(
             selected_in_parts(&[path]).rust,
             rust(&[
-                ("hub-cli", only(&["real_os", "serve"])),
+                ("hub-cli", unit_and(&["real_os", "serve"])),
                 ("hub-core", Pick::All),
                 ("hub-machines", only(&["machines"])),
                 ("hub-ssh", only(&["install_key", "sshd"])),
@@ -594,12 +594,14 @@ fn basic_runs_for_every_product_change() {
 #[test]
 fn the_executable_tests_run_by_their_roll_call() {
     let of_cli = |path| pick_of(path, "hub-cli");
-    let starts_it = Some(only(&["real_os", "serve"]));
+    let starts_it = Some(unit_and(&["real_os", "serve"]));
     assert_eq!(of_cli("crates/hub-client/src/x.rs"), starts_it);
     assert_eq!(of_cli("crates/hub-platform/src/x.rs"), starts_it);
     assert_eq!(of_cli("crates/hub-core/src/x.rs"), starts_it);
     assert_eq!(of_cli("crates/hub-cli/src/x.rs"), Some(Pick::All));
     assert_eq!(of_cli("crates/hub-machines/src/x.rs"), None);
+    // It depends on hub-ssh, but no test file of it is tagged with that here.
+    assert_eq!(of_cli("crates/hub-ssh/src/x.rs"), Some(unit_and(&[])));
 
     for path in ["crates/hub-core/src/x.rs", "crates/hub-cli/src/x.rs"] {
         assert_eq!(pick_of(path, "hub-machines"), Some(only(&["machines"])));

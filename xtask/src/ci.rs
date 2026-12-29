@@ -132,8 +132,8 @@ fn filterset(crates: &BTreeMap<String, Pick>) -> String {
             Pick::All => vec![format!("package({name})")],
             Pick::Binaries(binaries) => ids(name, binaries),
             Pick::UnitTestsAnd(binaries) => {
-                // The id of a library's own test binary is the name of the package.
-                [vec![format!("binary_id({name})")], ids(name, binaries)].concat()
+                let unit_tests = format!("(package({name}) - kind(test))");
+                [vec![unit_tests], ids(name, binaries)].concat()
             }
         })
         .collect();
@@ -384,8 +384,10 @@ impl RustTests {
         part.run
             .iter()
             .all(|(name, pick)| match pick {
-                Pick::All | Pick::UnitTestsAnd(_) => false,
-                Pick::Binaries(tests) => tests
+                Pick::All => false,
+                // Unit tests are not `#[ignore]`.
+                Pick::UnitTestsAnd(_) if !self.real_os => false,
+                Pick::Binaries(tests) | Pick::UnitTestsAnd(tests) => tests
                     .iter()
                     .all(|test| without.contains(&format!("{name}::{test}"))),
             })

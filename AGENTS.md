@@ -39,7 +39,8 @@ only where the changes since the merge-base with `origin/master` (uncommitted on
 `cargo xtask changes` prints what runs and why; a part's change runs that part, the parts that use
 it, the tests of the core tagged with them, its unit tests and `basic`. The tags are in
 `tests/tags.toml` of `hub-core` and `hub-cli`; a change to one of these two crates itself runs all of
-its tests, a change to one test file only that file.
+its tests, a change to one test file only that file. The unit tests of `hub-cli` also run when a
+crate it depends on directly changes.
 When only some crates are selected, only those are built, tested and checked by clippy; when none
 is, neither runs (except clippy on the release build of `hub-client`).
 `crates/hub-core/tests/basic.rs` starts the whole server and runs for every change to the product, so

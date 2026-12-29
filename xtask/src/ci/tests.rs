@@ -378,11 +378,22 @@ fn ignored_tests_alone_are_left_to_the_real_os_step() {
     for crates in [
         &[("hub-cli", binaries(&["cli", "real_os"]))][..],
         &[("hub-cli", Pick::All)],
-        &[("hub-core", Pick::UnitTestsAnd(Vec::new()))],
     ] {
         assert_eq!(nothing_to_run(RustTests::workspace(), crates), None);
         assert_eq!(nothing_to_run(RustTests::real_os(), crates), None);
     }
+    let unit_tests = |test: &str| [("hub-cli", Pick::UnitTestsAnd(vec![test.to_string()]))];
+    for test in ["cli", "real_os"] {
+        assert_eq!(
+            nothing_to_run(RustTests::workspace(), &unit_tests(test)),
+            None
+        );
+    }
+    assert_eq!(nothing_to_run(RustTests::real_os(), &unit_tests("cli")), no);
+    assert_eq!(
+        nothing_to_run(RustTests::real_os(), &unit_tests("real_os")),
+        None
+    );
 }
 
 #[test]
@@ -390,7 +401,7 @@ fn unit_tests_run_with_the_binaries() {
     let crates = picks(&[("hub-core", Pick::UnitTestsAnd(vec!["basic".to_string()]))]);
     assert_eq!(
         filterset(&crates),
-        "binary_id(hub-core) | binary_id(hub-core::basic)"
+        "(package(hub-core) - kind(test)) | binary_id(hub-core::basic)"
     );
     assert_eq!(
         super::selected_build_args(&crates, &workspace()).join(" "),

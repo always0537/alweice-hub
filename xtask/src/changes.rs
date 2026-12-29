@@ -50,7 +50,7 @@ pub enum Pick {
     All,
     /// Only these integration tests (`tests/<name>.rs`), sorted; never empty.
     Binaries(Vec<String>),
-    /// The unit tests of its library, and these integration tests, sorted.
+    /// Its unit tests, and these integration tests, sorted.
     UnitTestsAnd(Vec<String>),
 }
 
@@ -86,6 +86,7 @@ struct Package {
     /// The names of its integration tests, sorted.
     tests: Vec<String>,
     has_lib: bool,
+    has_bin: bool,
     features: BTreeSet<String>,
     /// Empty until [`Workspace::with_tags`].
     tags: Tags,
@@ -132,6 +133,7 @@ impl Workspace {
                     uses,
                     tests,
                     has_lib: !target_names(package, "lib").is_empty(),
+                    has_bin: !target_names(package, "bin").is_empty(),
                     features: package["features"]
                         .as_object()
                         .map(|features| features.keys().cloned().collect())
@@ -542,7 +544,12 @@ pub fn select(
         if for_product && workspace.tests_of(name).iter().any(|t| t == BASIC) {
             tests.insert(BASIC.to_string());
         }
-        if for_product && workspace.has_lib(name) {
+        // The CLI's use what it depends on directly.
+        let unit_tests = workspace.package(name).is_some_and(|p| {
+            (p.has_lib || p.has_bin)
+                && (for_product || (name == "hub-cli" && !p.uses.is_disjoint(&affected)))
+        });
+        if unit_tests {
             crates.insert(name.to_string(), Pick::UnitTestsAnd(Vec::from_iter(tests)));
         } else if !tests.is_empty() {
             crates.insert(name.to_string(), Pick::Binaries(Vec::from_iter(tests)));
