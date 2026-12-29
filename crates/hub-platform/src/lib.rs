@@ -211,6 +211,18 @@ pub fn set_unix_mode(path: &Path, mode: u32) -> io::Result<()> {
     os::set_unix_mode(path, mode)
 }
 
+/// Makes the file at `path`, which must not be there, open for writing. On Linux it has the permission
+/// bits `mode` (less the umask) from its first moment: with [`set_unix_mode`] after it was made,
+/// someone could open it in between and read what is written later. Windows has none and ignores
+/// `mode`.
+///
+/// A plain function rather than a [`Platform`] method, and without a fake, like
+/// [`rename_no_replace`]: it only makes a real file at a path the caller chose, and tests make it in
+/// a temporary folder, so there is no OS state to fake.
+pub fn create_new_with_mode(path: &Path, mode: u32) -> io::Result<std::fs::File> {
+    os::create_new_with_mode(path, mode)
+}
+
 /// Sets the modification time of the file or folder at `path` (following a link) to `ms`
 /// milliseconds since 1970 (earlier when negative). Windows opens it for its attributes only,
 /// which a folder needs as well.

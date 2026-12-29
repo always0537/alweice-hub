@@ -386,7 +386,7 @@ impl Change {
             write::remove(ctx, target, &base).map_err(not_as_seen)?;
             return Ok(Contents::default());
         };
-        let saved = write::write(ctx, target, self.base.as_deref(), |_| {
+        let saved = write::write(ctx, target, self.base.as_deref(), None, |_| {
             Ok(content.clone().into_bytes())
         })
         .map_err(not_as_seen)?;

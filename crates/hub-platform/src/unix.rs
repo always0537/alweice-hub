@@ -88,6 +88,16 @@ pub(crate) fn set_unix_mode(path: &Path, mode: u32) -> io::Result<()> {
     fs::set_permissions(path, Permissions::from_mode(mode))
 }
 
+/// See `crate::create_new_with_mode`.
+pub(crate) fn create_new_with_mode(path: &Path, mode: u32) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::File::options()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)
+}
+
 /// See `crate::set_modified`. Opened for reading, which a folder allows: the owner may set the
 /// times through any descriptor.
 pub(crate) fn set_modified(path: &Path, time: std::time::SystemTime) -> io::Result<()> {

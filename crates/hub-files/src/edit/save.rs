@@ -218,7 +218,7 @@ async fn save_in_turn(state: &FilesState, body: axum::body::Bytes) -> Result<Sav
         limit: MAX_EDITED,
     };
     blocking(state, move || {
-        write(&ctx, &target, request.base.as_deref(), |old| {
+        write(&ctx, &target, request.base.as_deref(), None, |old| {
             request.new_content(old, &ctx.log)
         })
     })

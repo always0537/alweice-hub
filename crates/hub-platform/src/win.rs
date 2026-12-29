@@ -105,6 +105,11 @@ pub(crate) fn set_unix_mode(_path: &Path, _mode: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// Windows has no permission bits: the file is made as any other.
+pub(crate) fn create_new_with_mode(path: &Path, _mode: u32) -> io::Result<fs::File> {
+    fs::File::create_new(path)
+}
+
 /// See `crate::set_modified`. `std::fs::File`'s own ways to open ask for no
 /// `FILE_WRITE_ATTRIBUTES`, and a folder opens only with `FILE_FLAG_BACKUP_SEMANTICS`.
 pub(crate) fn set_modified(path: &Path, time: std::time::SystemTime) -> io::Result<()> {
