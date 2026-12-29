@@ -154,7 +154,10 @@ describe('restarts the conversation', () => {
     expect(said()).toBeNull()
   })
 
-  it('of another machine, through it', async () => {
+  it.each([
+    ['', LISTED],
+    [', also when its Hub is too old to list it', ok({ commands: [COMPACT, RESUME, PLUGINS] })],
+  ])('of another machine, through it%s', async (_, commands) => {
     const api = '/api/machines/a/api'
     const own = { ...S1, owner: LAUNCH }
     seq = 0
@@ -164,7 +167,7 @@ describe('restarts the conversation', () => {
     answer(`GET ${api}/sessions`, ok({ sessions: [own], seq: 0, run: 'Ra' }))
     answer(`GET ${api}/agents`, ok({ agents: [] }))
     answer(`GET ${api}/quotas`, ok({ seq: 0, quotas: [] }))
-    answer(`GET ${api}/commands`, LISTED)
+    answer(`GET ${api}/commands`, commands)
     answer(`GET ${api}/sessions/S1/items`, viewOf(own))
     await open('/m/a/sessions/S1')
     lastSocket().serverOpen()
@@ -177,6 +180,8 @@ describe('restarts the conversation', () => {
     await send('/reload')
     await now({ state: 'ended' }, own, 'a')
     expect(sent()).toEqual([`POST ${api}/sessions/S1/end`, `POST ${api}/sessions/S1/resume`])
+    expect(typed()).toBe('')
+    expect(said()).toBeNull()
   })
 })
 

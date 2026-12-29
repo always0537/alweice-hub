@@ -3,9 +3,9 @@
 // and who carries it out are the list's. Those the agent runs are sent to the core; for those the
 // web app runs (`runs: 'web'`), what they do is written here in the web app: the list of earlier
 // conversations (`useEarlier.ts`), the plugins of the project (`ProjectPlugins.vue`, PRD-54) and
-// restarting the conversation (`restart.ts`, PRD-74). The plugins are known here by name too: the
-// Hub of another machine can be too old to list them, and `/plugins` must not go to the agent as a
-// message then.
+// restarting the conversation (`restart.ts`, PRD-74). The last two are known here by name too: the
+// Hub of another machine can be too old to list them, and they must not go to the agent as a message
+// then.
 //
 // Text typed into the conversation's field is a command when it starts with `/` and the name of a
 // command on the list, in the same case and with nothing before the `/`, and the name is followed
@@ -114,14 +114,14 @@ export const RELOAD = 'reload'
 
 /**
  * The command `text` is, by the list: its name, and its arguments when there are any. `null` for
- * anything that is not a command on the list, but for `/plugins`, which always is one.
+ * anything that is not a command on the list, but for `/plugins` and `/reload`, which always are.
  */
 export function parseCommand(
   text: string,
   list: readonly CommandSpec[] | null,
 ): { name: string; args?: string } | null {
   if (!text.startsWith('/') || !list) return null
-  for (const name of new Set([...list.map((spec) => spec.name), PLUGINS])) {
+  for (const name of new Set([...list.map((spec) => spec.name), PLUGINS, RELOAD])) {
     const head = `/${name}`
     if (!text.startsWith(head)) continue
     const next = text.charAt(head.length)
