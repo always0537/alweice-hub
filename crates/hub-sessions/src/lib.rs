@@ -1,6 +1,7 @@
 //! The sessions and what goes with them: the session list and its agents' CLIs ([`sessions`]),
 //! the agents' quotas, their MCP endpoint (`/mcp`), the pictures they show and are sent, their
-//! prompts, and signing in to their accounts. [`assemble`] makes the part.
+//! prompts, the variables they are given, and signing in to their accounts. [`assemble`] makes the
+//! part.
 
 pub mod agent_mcp;
 pub mod attachments;
@@ -19,6 +20,7 @@ mod state;
 mod store;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+mod variables;
 
 use std::collections::HashSet;
 use std::sync::Arc;

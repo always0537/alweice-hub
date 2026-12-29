@@ -359,6 +359,10 @@ fn driver_reasons() {
             DriverError::Plugins("x".into()),
             "Couldn't apply this project's plugins: x".to_string(),
         ),
+        (
+            DriverError::Variables("x".into()),
+            "Couldn't read this agent's variables: x".to_string(),
+        ),
     ];
     for (err, reason) in cases {
         assert_eq!(driver_reason(&err), reason, "{err:?}");

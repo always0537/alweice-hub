@@ -5437,3 +5437,108 @@ async fn pictures_stay_with_a_prompt_the_agent_has_not_read() {
         ]
     );
 }
+
+/// Notes what each start was asked for, then starts on the script.
+struct Noting {
+    script: Arc<hub_agent_base::session::script::ScriptDriver>,
+    starts: Mutex<Vec<StartSpec>>,
+}
+
+#[async_trait::async_trait]
+impl SessionDriver for Noting {
+    async fn history(
+        &self,
+        ctx: AgentCtx<'_>,
+        agent_session_id: &str,
+        cwd: &std::path::Path,
+    ) -> Result<Transcript, DriverError> {
+        self.script.history(ctx, agent_session_id, cwd).await
+    }
+
+    async fn list_existing(
+        &self,
+        ctx: AgentCtx<'_>,
+        cwd: &std::path::Path,
+    ) -> Result<Vec<ExistingSession>, DriverError> {
+        self.script.list_existing(ctx, cwd).await
+    }
+
+    async fn start(
+        &self,
+        ctx: AgentCtx<'_>,
+        spec: StartSpec,
+    ) -> Result<Box<dyn LiveSession>, DriverError> {
+        self.starts.lock().unwrap().push(spec.clone());
+        self.script.start(ctx, spec).await
+    }
+}
+
+fn noting(fx: &Fixture) -> (Sessions, Arc<Noting>) {
+    let driver = Arc::new(Noting {
+        script: fx.driver.clone(),
+        starts: Mutex::default(),
+    });
+    (fx.open_with(Some(fx.env()), driver.clone()), driver)
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_agent_starts_with_its_variables_of_that_moment() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "a", START);
+    fx.write_script(resumable(0, &[S1]));
+    let (sessions, driver) = noting(&fx);
+    let put = |name: &str, agent: Option<&str>, value: &str| {
+        fx.conn()
+            .execute(
+                "INSERT INTO agent_variables (name, agent_id, value) VALUES (?1, ?2, ?3)",
+                (name, agent, value),
+            )
+            .unwrap();
+    };
+    fx.create(&sessions, "").await;
+    put("X", None, "shared");
+    put("X", Some(&fx.off.id), "of another");
+    fx.create(&sessions, "").await;
+    put("X", Some(&fx.ok.id), "own");
+    put("Y", None, "y");
+    sessions.resume("01A", None).await.unwrap();
+
+    let starts = driver.starts.lock().unwrap();
+    let given: Vec<Vec<(&str, &str)>> = starts
+        .iter()
+        .map(|spec| {
+            let all = spec.variables.0.iter();
+            all.map(|(n, v)| (n.as_str(), v.as_str())).collect()
+        })
+        .collect();
+    assert_eq!(
+        given,
+        [
+            vec![],
+            vec![("X", "shared")],
+            vec![("X", "own"), ("Y", "y")]
+        ]
+    );
+    assert_eq!(starts[2].resume.as_deref(), Some(S1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_agent_whose_variables_cannot_be_read_does_not_start() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "a", START);
+    fx.write_script(resumable(0, &[S1]));
+    let (sessions, driver) = noting(&fx);
+    fx.conn().execute("DROP TABLE agent_variables", []).unwrap();
+    let why = "Couldn't read this agent's variables: no such table: agent_variables";
+    for result in [
+        sessions.create(&fx.ok.id, &fx.work_str(), "hi").await,
+        sessions.resume("01A", None).await,
+    ] {
+        let Err(SessionError::AgentStartFailed(reason)) = result else {
+            panic!("{result:?}");
+        };
+        assert!(reason.starts_with(why), "{reason}");
+    }
+    assert!(driver.starts.lock().unwrap().is_empty());
+    assert_eq!(fx.rows().len(), 1);
+}

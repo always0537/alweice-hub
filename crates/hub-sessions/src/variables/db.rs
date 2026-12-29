@@ -1,0 +1,38 @@
+use std::collections::{BTreeMap, HashMap};
+
+use hub_agent_base::session::Variables;
+use rusqlite::Connection;
+
+/// Every value there is.
+#[derive(Default)]
+pub(crate) struct Values {
+    shared: BTreeMap<String, String>,
+    /// By the agent's id.
+    own: HashMap<String, BTreeMap<String, String>>,
+}
+
+impl Values {
+    pub(crate) fn read(conn: &Connection) -> rusqlite::Result<Values> {
+        let mut stmt = conn.prepare("SELECT name, agent_id, value FROM agent_variables")?;
+        let mut rows = stmt.query([])?;
+        let mut values = Values::default();
+        while let Some(row) = rows.next()? {
+            let of = match row.get(1)? {
+                Some(agent) => values.own.entry(agent).or_default(),
+                None => &mut values.shared,
+            };
+            of.insert(row.get(0)?, row.get(2)?);
+        }
+        Ok(values)
+    }
+
+    /// What the agent is to have: its own value of a name, else the shared one. The only place that
+    /// says so.
+    pub(crate) fn of(&self, agent_id: &str) -> Variables {
+        let mut all = self.shared.clone();
+        if let Some(own) = self.own.get(agent_id) {
+            all.extend(own.clone());
+        }
+        Variables(all)
+    }
+}

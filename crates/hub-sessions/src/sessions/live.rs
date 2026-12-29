@@ -26,6 +26,7 @@ use super::{
 };
 use crate::agent_mcp::LaunchTicket;
 use crate::attachments;
+use crate::variables::Values;
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -325,9 +326,9 @@ impl Sessions {
         }))
     }
 
-    /// Starts the agent's CLI with the plugins of the project it starts in, which are put in
-    /// `spec` here. Given up after [`DRIVER_TIMEOUT`] or when the core stops (the future is
-    /// dropped, and with it the CLI, K112).
+    /// Starts the agent's CLI with the plugins of the project it starts in and the agent's
+    /// variables, which are put in `spec` here. Given up after [`DRIVER_TIMEOUT`] or when the core
+    /// stops (the future is dropped, and with it the CLI, K112).
     pub(super) async fn start_live(
         &self,
         env: &AgentEnv,
@@ -346,7 +347,13 @@ impl Sessions {
         let start = async {
             let plugins = self.plugins_for(agent_id, &spec.cwd).await?;
             let switches = plugins.as_ref().map(|plugins| plugins.switches.clone());
-            let live = driver.start(ctx, StartSpec { plugins, ..spec }).await?;
+            let variables = self.variables_for(agent_id).await?;
+            let spec = StartSpec {
+                plugins,
+                variables,
+                ..spec
+            };
+            let live = driver.start(ctx, spec).await?;
             Ok::<_, DriverError>(Started {
                 live,
                 at,
@@ -377,6 +384,12 @@ impl Sessions {
                 .map_err(DriverError::Plugins),
             None => Ok(None),
         }
+    }
+
+    /// The agent's variables as they are now: a change is there at the next start.
+    async fn variables_for(&self, agent_id: &str) -> Result<Variables, DriverError> {
+        let values = self.db.call(|conn| Values::read(conn)).await;
+        Ok(values.map_err(DriverError::Variables)?.of(agent_id))
     }
 
     /// The project's plugins the running session `id` was started with; `None` when it does not
