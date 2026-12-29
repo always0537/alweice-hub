@@ -27,12 +27,14 @@ pub(super) struct Row {
     pub commit: String,
     /// Unix seconds.
     pub refreshed_at: i64,
+    /// Whether it is checked, and its plugins updated, without being asked.
+    pub auto_update: bool,
 }
 
 /// Every marketplace, in the order they were added.
 pub(super) fn rows(c: &Connection) -> rusqlite::Result<Vec<Row>> {
     c.prepare(
-        "SELECT id, name, url, commit_id, refreshed_at FROM plugin_marketplaces
+        "SELECT id, name, url, commit_id, refreshed_at, auto_update FROM plugin_marketplaces
          ORDER BY added_at, rowid",
     )?
     .query_map([], |r| {
@@ -42,9 +44,19 @@ pub(super) fn rows(c: &Connection) -> rusqlite::Result<Vec<Row>> {
             url: r.get(2)?,
             commit: r.get(3)?,
             refreshed_at: r.get(4)?,
+            auto_update: r.get(5)?,
         })
     })?
     .collect()
+}
+
+/// Sets whether the marketplace `id` updates itself; whether that changed anything.
+pub(super) fn set_auto_update(c: &Connection, id: &str, on: bool) -> rusqlite::Result<bool> {
+    let changed = c.execute(
+        "UPDATE plugin_marketplaces SET auto_update = ?2 WHERE id = ?1 AND auto_update <> ?2",
+        params![id, on],
+    )?;
+    Ok(changed > 0)
 }
 
 /// What was found in the plugins kept outside their marketplace's repository, by the id of the

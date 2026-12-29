@@ -8,6 +8,7 @@
 pub mod address;
 mod agents;
 mod api;
+mod auto;
 mod backups;
 mod checks;
 mod errors;
@@ -89,6 +90,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         number: 29,
         sql: include_str!("../migrations/0029_project_files.sql"),
+    },
+    Migration {
+        number: 30,
+        sql: include_str!("../migrations/0030_plugin_auto.sql"),
     },
 ];
 
