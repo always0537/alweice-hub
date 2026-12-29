@@ -436,7 +436,7 @@ impl ToolSource for FakeSource {
     }
 
     fn changed(&self) -> watch::Receiver<u64> {
-        unreachable!("nothing here waits")
+        watch::channel(0).1
     }
 }
 

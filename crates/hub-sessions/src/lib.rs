@@ -146,6 +146,7 @@ pub async fn assemble(
         sessions = sessions.with_notices(notices);
     }
     let sessions = Arc::new(sessions);
+    agent_mcp.set_sessions(&sessions);
     sessions.start_quotas(QuotaSettings {
         probe_dir: data_dir.join("quota-probe"),
         reader_override: hooks.quota_reader(),

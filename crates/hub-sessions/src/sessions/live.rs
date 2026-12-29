@@ -29,7 +29,7 @@ use crate::attachments;
 use crate::variables::Values;
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;
 
 /// How many characters of the first line make a new session's title (DESIGN-04 K42).
 const TITLE_CHARS: usize = 80;

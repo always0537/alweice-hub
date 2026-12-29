@@ -6,6 +6,7 @@
 //! launch of the same conversation replaces it, and it stops working as soon as the
 //! [`LaunchTicket`] is dropped.
 
+mod asking;
 mod http;
 
 use std::collections::{HashMap, HashSet};
@@ -24,6 +25,8 @@ pub use hub_base::tool::{
 
 use hub_base::auth::{same_secret, sha256_hex};
 use hub_base::log::Log;
+
+use crate::sessions::Sessions;
 
 /// The folder under the data folder that holds one guide per running launch. No agent can
 /// write to it; the core empties it when it starts.
@@ -67,6 +70,8 @@ pub struct AgentMcp {
     /// Set once at the start of the core: it is made after the sessions, as it asks them whose a
     /// session is. Until then there are no other tools.
     source: OnceLock<Arc<dyn ToolSource>>,
+    /// Where the user is asked. Weak: the sessions hold this.
+    sessions: OnceLock<Weak<Sessions>>,
     registry: Arc<Registry>,
 }
 
@@ -120,12 +125,17 @@ impl AgentMcp {
             log,
             tools,
             source: OnceLock::new(),
+            sessions: OnceLock::new(),
             registry: Arc::default(),
         }
     }
 
     pub(crate) fn set_source(&self, source: Arc<dyn ToolSource>) {
         let _ = self.source.set(source);
+    }
+
+    pub(crate) fn set_sessions(&self, sessions: &Arc<Sessions>) {
+        let _ = self.sessions.set(Arc::downgrade(sessions));
     }
 
     /// A new key and guide for a launch of the agent of `session` in `cwd`. The previous key of

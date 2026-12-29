@@ -592,13 +592,13 @@ fn titles() {
     assert_eq!(title_of("[File: /w"), "[File: /w");
 }
 
-fn allow(option: &str) -> hub_agent_base::session::Answer {
+pub(crate) fn allow(option: &str) -> hub_agent_base::session::Answer {
     hub_agent_base::session::Answer::Option {
         option_id: option.into(),
     }
 }
 
-fn prompts_sent(fx: &Fixture) -> Vec<String> {
+pub(crate) fn prompts_sent(fx: &Fixture) -> Vec<String> {
     fx.driver
         .calls()
         .into_iter()
@@ -3948,7 +3948,7 @@ async fn a_session_named_or_pinned_while_ending_stays() {
 // Prompts sent while the agent works (PRD-49).
 
 /// The prompts the driver got with `add_prompt`: id and text.
-fn prompts_added(fx: &Fixture) -> Vec<(String, String)> {
+pub(crate) fn prompts_added(fx: &Fixture) -> Vec<(String, String)> {
     fx.driver
         .calls()
         .into_iter()
@@ -4007,7 +4007,7 @@ fn user(text: &str, sent: bool, mid_turn: bool) -> (String, bool, bool) {
 }
 
 /// The turn that says no turn runs any more, and what came with it.
-async fn until_idle(sub: &mut Subscription) -> Vec<Value> {
+pub(crate) async fn until_idle(sub: &mut Subscription) -> Vec<Value> {
     until_kind(sub, "session.updated").await
 }
 
@@ -5611,14 +5611,14 @@ fn ask(sessions: &Sessions, id: &str, tool: &str) -> JoinHandle<Answered> {
 }
 
 /// Waits for the next request; its id.
-async fn asked(sub: &mut Subscription) -> String {
+pub(crate) async fn asked(sub: &mut Subscription) -> String {
     let events = until_kind(sub, "session.request").await;
     let id = &events.last().unwrap()["data"]["requestId"];
     id.as_str().unwrap().to_string()
 }
 
 /// Waits until the request is closed; how.
-async fn closed(sub: &mut Subscription, request_id: &str) -> Value {
+pub(crate) async fn closed(sub: &mut Subscription, request_id: &str) -> Value {
     let events = until(sub, "session.request_closed", |e| {
         e["data"]["requestId"] == request_id
     })
@@ -5627,7 +5627,7 @@ async fn closed(sub: &mut Subscription, request_id: &str) -> Value {
     json!([data["outcome"], data["label"]])
 }
 
-async fn pending(sessions: &Sessions, id: &str) -> Vec<String> {
+pub(crate) async fn pending(sessions: &Sessions, id: &str) -> Vec<String> {
     let view = sessions.items(id).await.unwrap();
     view.pending.into_iter().map(|r| r.request_id).collect()
 }

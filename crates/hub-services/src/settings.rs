@@ -77,6 +77,8 @@ enum Verdict {
         slot: Arc<Slot>,
         /// The tool's name at the service.
         tool: String,
+        /// The [`SignIn::number`] it was decided with.
+        sign_in: u64,
     },
     Ask,
     /// With what the agent is told.
@@ -111,25 +113,29 @@ impl Services {
         args: Value,
         approved: Option<Approved>,
     ) -> Called {
-        let judge = || self.judge(machine, session, tool, approved.is_some());
-        let mut verdict = judge();
+        let judge = |approved| self.judge(machine, session, tool, approved);
+        let mut verdict = judge(approved.is_some());
         if approved == Some(Approved::Session)
-            && let Verdict::Go { slot, tool } = &verdict
+            && let Verdict::Go {
+                slot,
+                tool,
+                sign_in,
+            } = &verdict
         {
             let allowed = Allowed {
                 machine: machine.to_string(),
                 session: session.to_string(),
                 tool: tool.clone(),
             };
-            if let Err(e) = self.allow(slot, allowed).await {
+            if let Err(e) = self.allow(slot, *sign_in, allowed).await {
                 self.internal(e);
                 return Called::Done(ToolOutcome::Err(NOT_KEPT.to_string()));
             }
-            // The user may have turned it off meanwhile.
-            verdict = judge();
+            // The user may have turned it off meanwhile. What they said counts only if it was kept.
+            verdict = judge(false);
         }
         let (slot, tool) = match verdict {
-            Verdict::Go { slot, tool } => (slot, tool),
+            Verdict::Go { slot, tool, .. } => (slot, tool),
             Verdict::Ask => return Called::Ask,
             Verdict::Refused(why) => return Called::Done(ToolOutcome::Err(why)),
         };
@@ -175,6 +181,7 @@ impl Services {
         if sign_in.access_token.is_none() {
             return refused(ServiceError::SignInAgain);
         }
+        let number = sign_in.number;
         let mut tools = named(&slot.service.id, known.list()).into_iter();
         let Some(tool) = tools.find(|tool| tool.name == name && tool.unusable.is_none()) else {
             return unknown();
@@ -195,14 +202,21 @@ impl Services {
         Verdict::Go {
             slot: slot.clone(),
             tool,
+            sign_in: number,
         }
     }
 
-    async fn allow(&self, slot: &Arc<Slot>, allowed: Allowed) -> Result<(), String> {
+    /// Keeps what the user allowed, unless the service is no longer signed in to as it was then
+    /// (`sign_in`): it was for that account.
+    async fn allow(&self, slot: &Arc<Slot>, sign_in: u64, allowed: Allowed) -> Result<(), String> {
         let (services, slot) = (self.clone(), slot.clone());
         let kept = self.0.db.call(move |c| {
-            if lock(&slot.known).allowed.contains(&allowed) {
-                return Ok(());
+            {
+                let known = lock(&slot.known);
+                let now = known.sign_in.as_ref().map(|sign_in| sign_in.number);
+                if now != Some(sign_in) || known.allowed.contains(&allowed) {
+                    return Ok(());
+                }
             }
             store::allow(c, &slot.service.id, &allowed)?;
             lock(&slot.known).allowed.insert(allowed);
@@ -258,3 +272,6 @@ impl Services {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

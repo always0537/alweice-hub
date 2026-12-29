@@ -52,7 +52,9 @@ pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
 
 #[cfg(test)]
-mod tests;
+pub(crate) use live::tests as live_tests;
+#[cfg(test)]
+pub(crate) mod tests;
 
 #[cfg(test)]
 #[path = "quotas_tests/tests.rs"]
