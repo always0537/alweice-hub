@@ -9,10 +9,12 @@ use hub_base::{Db, PartEnv};
 use rusqlite::Connection as Database;
 use serde_json::json;
 use tokio::runtime::Handle;
+use tokio::sync::watch;
 
 use crate::client::Connection;
 use crate::hooks::{Hooks, Limits};
 use crate::oauth::Metadata;
+use crate::renewal::{Exchanges, Renewals};
 use crate::service::Service;
 use crate::sign_in::Attempt;
 use crate::store::{self, SignIn};
@@ -30,6 +32,7 @@ pub(crate) struct Inner {
     /// Weak: the bus must not outlive the server for this.
     bus: Weak<Bus>,
     pub(crate) runtime: Handle,
+    pub(crate) exchanges: watch::Sender<Exchanges>,
 }
 
 /// One service and what the Hub knows of it.
@@ -48,6 +51,7 @@ pub(crate) struct Slot {
     /// What the service last said of signing in.
     pub(crate) metadata: Mutex<Option<Metadata>>,
     pub(crate) connection: tokio::sync::Mutex<Option<Connection>>,
+    pub(crate) renewals: Mutex<Renewals>,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -65,6 +69,7 @@ impl Slot {
             leaving: AtomicUsize::new(0),
             metadata: Mutex::default(),
             connection: tokio::sync::Mutex::default(),
+            renewals: Mutex::default(),
         }
     }
 
@@ -98,6 +103,7 @@ impl Services {
             limits: hooks.limits(),
             bus: Arc::downgrade(&env.bus),
             runtime: Handle::current(),
+            exchanges: watch::Sender::default(),
         })))
     }
 

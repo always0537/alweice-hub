@@ -28,6 +28,7 @@ pub(crate) struct Connection {
 struct Permit {
     sign_in: u64,
     access: Secret,
+    ends_soon: bool,
 }
 
 /// What came of one request.
@@ -175,12 +176,21 @@ impl Services {
         effect: Effect,
         deadline: Instant,
     ) -> Result<Option<Value>, ServiceError> {
-        let mut reconnected = false;
+        let (mut renewed, mut reconnected) = (false, false);
         loop {
             let permit = self.permit(slot)?;
+            if permit.ends_soon && !renewed {
+                renewed = true;
+                self.renew(slot, &permit.access, deadline).await?;
+                continue;
+            }
             let connection = match self.connection(slot, &permit, deadline).await? {
                 Some(connection) => connection,
-                None => return Err(ServiceError::SignInAgain),
+                None => {
+                    self.refused_sign_in(slot, &permit.access, &mut renewed, deadline)
+                        .await?;
+                    continue;
+                }
             };
             // The user may have signed out while the Hub connected.
             self.permit(slot)?;
@@ -190,7 +200,10 @@ impl Services {
             match effect.outcome(request.send(deadline).await, Some(id)) {
                 Outcome::Result(result) => return Ok(Some(result)),
                 Outcome::TooLarge => return Ok(None),
-                Outcome::SignIn => return Err(ServiceError::SignInAgain),
+                Outcome::SignIn => {
+                    self.refused_sign_in(slot, &permit.access, &mut renewed, deadline)
+                        .await?;
+                }
                 Outcome::Expired(_) if !reconnected => {
                     reconnected = true;
                     self.disconnected(slot, &connection, deadline).await?;
@@ -223,6 +236,7 @@ impl Services {
         let sign_in = slot.sign_in().ok_or(ServiceError::NotConnected)?;
         Ok(Permit {
             sign_in: sign_in.number,
+            ends_soon: sign_in.ends_soon(self.0.clock.now()),
             access: sign_in.access_token.ok_or(ServiceError::SignInAgain)?,
         })
     }

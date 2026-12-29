@@ -18,6 +18,12 @@ const CALLBACK_LIMIT: Duration = Duration::from_secs(35);
 
 const REVOKE_LIMIT: Duration = Duration::from_secs(10);
 
+/// How long a stop waits for tokens that were asked for: the whole Hub has 4 seconds.
+const STOP_WAIT: Duration = Duration::from_secs(3);
+
+/// How often it is looked whether a sign-in is to be renewed.
+const TICK: Duration = Duration::from_secs(60);
+
 /// Switches for tests; without the `test-hooks` feature this is empty and changes nothing.
 #[derive(Debug, Clone, Default)]
 pub struct Hooks {
@@ -39,6 +45,12 @@ pub struct Hooks {
     /// `None` is [`REVOKE_LIMIT`].
     #[cfg(feature = "test-hooks")]
     pub revoke_limit: Option<Duration>,
+    /// `None` is [`STOP_WAIT`].
+    #[cfg(feature = "test-hooks")]
+    pub stop_wait: Option<Duration>,
+    /// `None` is [`TICK`].
+    #[cfg(feature = "test-hooks")]
+    pub tick: Option<Duration>,
 }
 
 /// How long things may take.
@@ -49,6 +61,8 @@ pub(crate) struct Limits {
     pub(crate) sign_in: Duration,
     pub(crate) callback: Duration,
     pub(crate) revoke: Duration,
+    pub(crate) stop_wait: Duration,
+    pub(crate) tick: Duration,
 }
 
 impl Hooks {
@@ -69,6 +83,8 @@ impl Hooks {
             sign_in: SIGN_IN_LIMIT,
             callback: CALLBACK_LIMIT,
             revoke: REVOKE_LIMIT,
+            stop_wait: STOP_WAIT,
+            tick: TICK,
         };
         #[cfg(feature = "test-hooks")]
         for (limit, hook) in [
@@ -77,6 +93,8 @@ impl Hooks {
             (&mut limits.sign_in, self.sign_in_limit),
             (&mut limits.callback, self.callback_limit),
             (&mut limits.revoke, self.revoke_limit),
+            (&mut limits.stop_wait, self.stop_wait),
+            (&mut limits.tick, self.tick),
         ] {
             *limit = hook.unwrap_or(*limit);
         }

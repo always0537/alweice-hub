@@ -6,11 +6,14 @@
 
 pub use hub_base::testing::*;
 pub use hub_services::testing::{Call, FakeService, Held, Part, Reply, Seen, Step, state_of, tool};
-pub use hub_services::{Hooks, McpResult, Service, ServiceError, Services};
+pub use hub_services::{
+    Hooks, McpResult, Service, ServiceError, ServiceState, ServiceStatus, Services,
+};
 
 use hub_base::paths::PathRules;
 use hub_services::{Deps, ServicesState};
 use serde_json::{Value, json};
+use tokio::task::JoinHandle;
 
 pub type TestCore = PartCore<ServicesState, Hooks>;
 
@@ -127,4 +130,15 @@ pub fn call(c: &TestCore, tool: &str, args: Value) -> Result<McpResult, ServiceE
 
 pub fn read_tools(c: &TestCore) -> Result<Vec<Value>, ServiceError> {
     c.rt.block_on(c.state().services.read_tools("jira"))
+}
+
+/// How `jira` is now.
+pub fn status(c: &TestCore) -> ServiceStatus {
+    c.state().services.status().remove(0)
+}
+
+/// `call`, with an agent that can go away.
+pub fn call_apart(c: &TestCore) -> JoinHandle<Result<McpResult, ServiceError>> {
+    let services = c.state().services.clone();
+    c.rt.spawn(async move { services.call("jira", "x", json!({})).await })
 }

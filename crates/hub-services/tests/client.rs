@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::*;
 use hub_services::Reason;
@@ -249,4 +249,33 @@ fn a_call_follows_no_redirect() {
         assert_eq!(fake.calls().len(), at + 1);
     }
     assert_eq!(fake.elsewhere(), 0);
+}
+
+/// Renewing, connecting and calling each take a while.
+#[test]
+fn one_limit_for_everything() {
+    let limit = Duration::from_secs(3);
+    let fake = FakeService::start();
+    // Too short to be used without renewing.
+    fake.tokens_last(60);
+    let (core, cookie) = start(Hooks {
+        call_limit: Some(limit),
+        ..with(&[fake.service()])
+    });
+    fake.sign_in(&core, &cookie);
+    let _never = fake.hold(Step::Call);
+    std::thread::scope(|scope| {
+        for step in [Step::Renew, Step::Initialize] {
+            let held = fake.hold(step);
+            scope.spawn(move || {
+                held.reached();
+                std::thread::sleep(limit * 2 / 5);
+            });
+        }
+        let started = Instant::now();
+        assert_eq!(call(&core, "x", json!({})), Err(ServiceError::Unknown));
+        // With a limit of its own the call would end after 5.4 seconds.
+        assert!(started.elapsed() < Duration::from_millis(4500));
+    });
+    assert_eq!(fake.calls().len(), 1);
 }

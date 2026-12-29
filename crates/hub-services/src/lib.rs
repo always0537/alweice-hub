@@ -10,10 +10,12 @@ mod hooks;
 mod http;
 mod mcp;
 mod oauth;
+mod renewal;
 mod secret;
 mod service;
 mod services;
 mod sign_in;
+mod status;
 mod store;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -28,6 +30,7 @@ pub use hooks::Hooks;
 pub use mcp::McpResult;
 pub use service::{Lookup, Service};
 pub use services::Services;
+pub use status::{ServiceState, ServiceStatus};
 
 /// See `migrations/README.md`.
 pub const MIGRATIONS: &[Migration] = &[Migration {
@@ -63,10 +66,12 @@ pub async fn assemble(
     let state = ServicesState {
         services: Services::start(env, &hooks).await?,
     };
+    let services = state.services.clone();
+    tokio::spawn(services.clone().renew_daily());
     Ok(Part {
         router: api::routes().with_state(state.clone()),
         state,
-        stop: Box::new(|| Box::pin(async {})),
+        stop: Box::new(move || Box::pin(async move { services.stop().await })),
     })
 }
 

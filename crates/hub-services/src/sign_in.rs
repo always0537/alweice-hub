@@ -7,7 +7,7 @@ use hub_base::auth::same_secret;
 use hub_base::random_secret;
 use tokio::time::{Instant, timeout};
 
-use crate::errors::{SignInError, said};
+use crate::errors::{Reason, SignInError, said};
 use crate::oauth::{Metadata, NoTokens, OAuth, Tokens, sign_in_page};
 use crate::secret::Secret;
 use crate::services::{Leaving, Services, Slot, lock};
@@ -186,6 +186,9 @@ impl Services {
         code: Secret,
     ) -> Result<(), SignInError> {
         let _turn = slot.turn.lock().await;
+        let _exchange = self
+            .exchange_starts()
+            .ok_or(SignInError::Unreachable(Reason::Failed))?;
         let deadline = Instant::now() + self.0.limits.sign_in;
         let Pending {
             client_id,
