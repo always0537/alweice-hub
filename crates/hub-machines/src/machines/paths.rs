@@ -1,4 +1,4 @@
-use hub_base::paths::PathMatch::{Exact, Prefix, PrefixSuffix, SegmentsThenAny};
+use hub_base::paths::PathMatch::{Exact, Prefix, SegmentsThenAny};
 use hub_base::paths::{Forward, Limit, MESSAGE_BODY_LIMIT, PathRule};
 
 use crate::messages::requests::REQUESTS_PATH;
@@ -10,7 +10,7 @@ pub fn rules() -> Vec<PathRule> {
     rules
 }
 
-fn limits() -> [PathRule; 2] {
+fn limits() -> [PathRule; 1] {
     let limit = |path| PathRule {
         limit: Some(Limit {
             bytes: MESSAGE_BODY_LIMIT,
