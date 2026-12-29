@@ -30,6 +30,7 @@ use hub_folders::Folders;
 pub(super) use hub_platform::patiently;
 use serde::Serialize;
 use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -127,6 +128,8 @@ pub(crate) struct Settings {
     /// [`AUTO_UPDATES`] but in tests.
     pub auto: bool,
     pub publish: Publish,
+    /// See [`super::Deps::notices`].
+    pub notices: UnboundedSender<Value>,
 }
 
 /// Why a request was turned away; no job was made.
@@ -534,17 +537,22 @@ impl Held {
 
     /// The id of the unfinished job that is about to do the same as `task`. Only the last one
     /// about the same counts: on, off and on again are three jobs. One of the Hub's own that waits
-    /// becomes the user's when `task` is; one that runs has begun as the Hub's.
+    /// becomes the user's when `task` is; one that runs has begun as the Hub's. Either way the user
+    /// has asked now, and what failed before is forgotten as for a new job.
     fn unfinished(&mut self, task: &Task) -> Option<String> {
         let is_same = |job: &&mut Job| job.task.has_target_of(task) && !job.is_over();
         let last = self.jobs.iter_mut().rfind(is_same)?;
         if last.task.kind() != task.kind() {
             return None;
         }
-        if !task.is_auto() && matches!(last.state, State::Waiting) {
-            last.task.becomes_the_users();
+        let id = last.id.clone();
+        if last.task.is_auto() && !task.is_auto() {
+            if matches!(last.state, State::Waiting) {
+                last.task.becomes_the_users();
+            }
+            self.forget_failures(task);
         }
-        Some(last.id.clone())
+        Some(id)
     }
 
     /// Whether the job `id` is one the Hub asked for itself.
@@ -577,6 +585,8 @@ impl Held {
 
     /// Drops what failed before `task`, which is about the same or about the same plugin. A switch
     /// is about one agent: why others failed stays, as they can be pressed one right after another.
+    /// A job of the Hub's own leaves why a move failed: it does not try that again, and its user may
+    /// not have seen it yet.
     pub fn forget_failures(&mut self, task: &Task) {
         if let Task::Switch { agent, .. } = task {
             self.jobs
@@ -584,7 +594,9 @@ impl Held {
             return;
         }
         self.jobs.retain(|job| {
-            !(job.is_over() && (job.task.has_target_of(task) || job.task.has_plugin_of(task)))
+            let is_kept = task.is_auto() && matches!(job.task, Task::Move { .. });
+            let is_about_it = job.task.has_target_of(task) || job.task.has_plugin_of(task);
+            is_kept || !job.is_over() || !is_about_it
         });
     }
 }
@@ -1033,13 +1045,18 @@ impl Drop for Turn {
             if held.stopping {
                 return;
             }
-            let Some(at) = held.jobs.iter().position(|job| job.id == self.id) else {
+            let place = |held: &Held| held.jobs.iter().position(|job| job.id == self.id);
+            if place(&held).is_none() {
                 return;
-            };
+            }
             held.fill.job_ended();
             let (why, changed) = (self.result.as_ref().err(), &self.changed);
             let changed = changed.load(Ordering::SeqCst);
             auto::job_ended(&self.inner, &mut held, &self.id, why, changed);
+            // Not before: that can have dropped jobs that failed.
+            let Some(at) = place(&held) else {
+                return;
+            };
             let log = &self.inner.settings.log;
             let what = format!("plugin job {} {}", self.id, held.jobs[at].task.kind());
             if matches!(held.jobs[at].task, Task::Fill(_))

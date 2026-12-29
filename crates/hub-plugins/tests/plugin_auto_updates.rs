@@ -9,231 +9,12 @@ mod common;
 use std::fs;
 use std::time::Duration;
 
+use common::hub::{HOUR, Hub, MCP};
 use common::live::wait_until;
-use common::machines::{browser, eventually};
-use common::plugins::{
-    FakePlugins, INSTALLED, JOBS, MARKETPLACES, Repo, SKILL, add, core_with_agents_and, ended,
-    jobs, list, own, refresh, row, started, states, store,
-};
-use common::{Resp, TestCore, sign_in};
-use hub_agent::plugins::Marker;
-use hub_plugins::Hooks;
-use serde_json::{Value, json};
-
-const HOUR: i64 = 60 * 60;
-const MCP: &str = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
-const KINDS: [&str; 3] = ["claude", "codex", "agy"];
-
-/// Three agents, `A` to `C`: one that keeps no copy, one where a copy that is installed is on,
-/// and one with folders and without off. `jira` 1 and `wiki` 1 are installed in all of them.
-struct Hub {
-    c: TestCore,
-    cookie: String,
-    fake: FakePlugins,
-    ids: Vec<String>,
-    repo: Repo,
-    market: String,
-}
-
-impl Hub {
-    /// One that looks for what is due only when it is asked to.
-    fn new() -> Hub {
-        Hub::with(|hooks| hooks.auto_updates = Some(true))
-    }
-
-    /// One that looks for what is due several times a second.
-    fn looking() -> Hub {
-        Hub::with(|hooks| {
-            hooks.auto_updates = Some(true);
-            hooks.sync = Some(Duration::from_millis(200));
-        })
-    }
-
-    fn with(configure: impl FnOnce(&mut Hooks)) -> Hub {
-        let (c, cookie, fake, ids) = core_with_agents_and(&KINDS, |c| configure(c.hooks_mut()));
-        fake.turn_on_copies("codex");
-        fake.have_one_per_name("agy");
-        let plugin = |name: &str| json!({ "name": name, "source": format!("./{name}") });
-        let offered = json!({ "name": "qa", "plugins": [plugin("jira"), plugin("wiki")] });
-        let repo = Repo::market(&c, "qa", &offered, &[]);
-        let mut hub = Hub {
-            c,
-            cookie,
-            fake,
-            ids,
-            repo,
-            market: String::new(),
-        };
-        hub.commit("1", &[]);
-        hub.market = add(&hub.c, &hub.cookie, &hub.repo.url());
-        for name in ["jira", "wiki"] {
-            let body = json!({ "marketplace": hub.market, "plugin": name });
-            assert_eq!(hub.run("POST", INSTALLED, Some(body)), None, "{name}");
-        }
-        hub
-    }
-
-    /// Both plugins are of this version in the marketplace's repository, which has these files too.
-    fn commit(&self, version: &str, more: &[(&str, &str)]) {
-        let manifest = json!({ "version": format!("{version}.0.0") }).to_string();
-        let skill = format!("{SKILL}{version}");
-        let mut files = Vec::new();
-        for name in ["jira", "wiki"] {
-            files.push((format!("{name}/.claude-plugin/plugin.json"), &*manifest));
-            files.push((format!("{name}/skills/a/SKILL.md"), &*skill));
-        }
-        let files = files.iter().map(|(path, text)| (&**path, *text));
-        self.repo
-            .commit(&files.chain(more.iter().copied()).collect::<Vec<_>>());
-    }
-
-    fn send(&self, method: &str, path: &str, body: Option<Value>) -> Resp {
-        let body = body.map(|body| body.to_string());
-        browser(&self.c, &self.cookie, method, path, body.as_deref())
-    }
-
-    /// How the job failed that this request starts, or `None` when it worked.
-    fn run(&self, method: &str, path: &str, body: Option<Value>) -> Option<Value> {
-        let job = started(&self.send(method, path, body));
-        ended(&self.c, &self.cookie, &job)
-    }
-
-    /// Downloads the marketplace again.
-    fn refresh(&self) {
-        let job = started(&refresh(&self.c, &self.cookie, &self.market));
-        assert_eq!(ended(&self.c, &self.cookie, &job), None);
-    }
-
-    /// Presses `Update`; how that failed.
-    fn update(&self, name: &str) -> Option<Value> {
-        self.run(
-            "POST",
-            &format!("{INSTALLED}/{name}/update"),
-            Some(json!({})),
-        )
-    }
-
-    fn set_auto(&self, path: &str, on: bool) {
-        let path = format!("{path}/auto-update");
-        let r = self.send("PUT", &path, Some(json!({ "on": on })));
-        assert_eq!((r.status, r.body.as_str()), (204, ""));
-    }
-
-    fn set_plugin(&self, name: &str, on: bool) {
-        self.set_auto(&format!("{INSTALLED}/{name}"), on);
-    }
-
-    fn set_marketplace(&self, on: bool) {
-        self.set_auto(&format!("{MARKETPLACES}/{}", self.market), on);
-    }
-
-    fn switch(&self, name: &str, agent: usize, on: bool) -> Option<Value> {
-        let path = format!("{INSTALLED}/{name}/agents/{}", self.ids[agent]);
-        self.run("PUT", &path, Some(json!({ "on": on })))
-    }
-
-    /// Presses `Try again`; how that failed.
-    fn settle(&self, name: &str, agent: usize) -> Option<Value> {
-        let path = format!("{INSTALLED}/{name}/agents/{}/settle", self.ids[agent]);
-        self.run("POST", &path, Some(json!({})))
-    }
-
-    /// Moves the clock, and signs in again, as the browser is locked then.
-    fn later(&mut self, secs: i64) {
-        self.c.clock.advance(secs);
-        self.cookie = sign_in(&self.c);
-    }
-
-    fn list(&self) -> Value {
-        list(&self.c, &self.cookie)
-    }
-
-    fn row(&self, name: &str) -> Value {
-        row(&self.list(), name)
-    }
-
-    fn states(&self, name: &str) -> Vec<String> {
-        states(&self.list(), name)
-    }
-
-    /// The version of the skill in the store.
-    fn in_store(&self, name: &str) -> String {
-        let skill = store(&self.c).join(format!("plugins/{name}/skills/a/SKILL.md"));
-        // Not there while it is replaced.
-        let text = fs::read_to_string(skill).unwrap_or_default();
-        text.strip_prefix(SKILL).unwrap_or_default().to_string()
-    }
-
-    /// Whether the copy of `kind` is what the store holds, and whether it is on; `None` without
-    /// one.
-    fn copy(&self, kind: &str, name: &str) -> Option<(bool, bool)> {
-        let packed = Marker::read(&store(&self.c).join("plugins").join(name));
-        let plugins = self.fake.plugins(kind);
-        let own = plugins.iter().find(|p| p.name == name && p.ours)?;
-        Some((own.packed == packed, own.enabled))
-    }
-
-    /// Waits until the store has this version of the plugin, and no job and no check goes on.
-    fn has(&self, name: &str, version: &str) {
-        eventually(Duration::from_secs(30), "the update", || {
-            self.in_store(name) == version && self.is_quiet()
-        });
-    }
-
-    fn is_quiet(&self) -> bool {
-        let r = self.send("GET", JOBS, None);
-        assert_eq!(r.status, 200, "{}", r.body);
-        let now = r.json();
-        let mut jobs = now["jobs"].as_array().unwrap().iter();
-        let mut checks = now["checks"].as_array().unwrap().iter();
-        jobs.all(|job| job["state"] == "failed") && checks.all(|check| check["checking"] == false)
-    }
-
-    /// Has the core look at the agents, and for what is due, at least twice more.
-    fn let_it_look(&self) {
-        let looks = || {
-            let calls = self.fake.calls();
-            calls.iter().filter(|call| *call == "claude list").count()
-        };
-        let before = looks();
-        wait_until("some looks", || looks() >= before + 3);
-    }
-
-    /// How often `call` was made.
-    fn count(&self, call: &str) -> usize {
-        let calls = self.fake.calls();
-        calls.iter().filter(|there| *there == call).count()
-    }
-
-    /// What is still to be done: the agent's number, the plugin, whether it is to be on, the
-    /// marketplace of the user's own copy that is to go, and why it failed.
-    fn left(&self) -> Vec<String> {
-        let db = self.c.db();
-        let sql = "SELECT agent_id, plugin || ' ' || is_on || ' ' || ifnull(own, '-') || ' ' ||
-                       ifnull(error, '-')
-                   FROM plugin_pending ORDER BY plugin, rowid";
-        let mut rows = db.prepare(sql).unwrap();
-        let read = |r: &rusqlite::Row| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?));
-        let rows = rows.query_map([], read).unwrap().map(Result::unwrap);
-        let at = |id: String| self.ids.iter().position(|there| *there == id).unwrap();
-        rows.map(|(id, rest)| format!("{} {rest}", at(id)))
-            .collect()
-    }
-
-    /// Waits until this is all that is left to do, and no job goes on.
-    fn has_left(&self, expected: &[&str]) {
-        eventually(Duration::from_secs(30), "the agents", || {
-            self.left() == expected && self.is_quiet()
-        });
-    }
-
-    /// Every job that is there by kind and plugin.
-    fn jobs(&self) -> Vec<String> {
-        let jobs = jobs(&self.c, &self.cookie).into_iter();
-        let text = |job: Value| format!("{} {}", job["kind"], job["plugin"]).replace('"', "");
-        jobs.map(text).collect()
-    }
-}
+use common::machines::eventually;
+use common::plugins::{INSTALLED, SKILL, own};
+use common::sign_in;
+use serde_json::Value;
 
 #[test]
 fn a_newer_one_is_taken_by_itself() {
@@ -503,6 +284,10 @@ fn tries_again_with_every_marketplace_off() {
 #[cfg(windows)]
 #[test]
 fn one_in_use_is_tried_again() {
+    use common::hub::KINDS;
+    use common::plugins::store;
+    use serde_json::json;
+
     let mut hub = Hub::looking();
     let open = fs::File::open(store(&hub.c).join("plugins/jira/skills/a/SKILL.md")).unwrap();
     hub.commit("2", &[]);
@@ -530,13 +315,7 @@ fn one_in_use_is_tried_again() {
 fn says_why_it_was_not_replaced() {
     let mut hub = Hub::new();
     let skill = |version: &str| format!("{SKILL}{version}");
-    let far = Repo::new(&hub.c, "far", &[("skills/a/SKILL.md", &skill("1"))]);
-    let source = json!({ "source": "url", "url": far.url() });
-    let offered = json!({ "name": "more", "plugins": [{ "name": "far", "source": source }] });
-    let repo = Repo::market(&hub.c, "more", &offered, &[]);
-    hub.market = add(&hub.c, &hub.cookie, &repo.url());
-    let install = json!({ "marketplace": hub.market, "plugin": "far" });
-    assert_eq!(hub.run("POST", INSTALLED, Some(install)), None);
+    let (_, far) = hub.add_far();
     let away = far.dir.with_extension("away");
     let error = |hub: &Hub| hub.row("far")["autoError"].clone();
 
@@ -574,4 +353,60 @@ fn says_why_it_was_not_replaced() {
     assert_eq!(hub.run("DELETE", &format!("{INSTALLED}/far"), None), None);
     assert_eq!(hub.row("far")["installed"], false);
     assert_eq!(error(&hub), Value::Null);
+}
+
+#[test]
+fn an_agent_is_tried_again_while_the_newer_one_fails() {
+    let mut hub = Hub::new();
+    let (_, far) = hub.add_far();
+    let commit = |version: &str| {
+        far.commit(&[("skills/a/SKILL.md", &format!("{SKILL}{version}"))]);
+    };
+    // Those of filling and of going on are called the same.
+    let settled = |hub: &Hub| {
+        let log = fs::read_to_string(hub.c.data_dir().join("logs/core.log")).unwrap();
+        log.matches(" settle done").count()
+    };
+    hub.fake.fail("codex", "install_copy", "no");
+    commit("2");
+    hub.refresh();
+    hub.has("far", "2");
+    hub.has_left(&["1 far 1 - no"]);
+
+    // The newer one gets there, and to the agent with it.
+    hub.fake.mend("codex", "install_copy");
+    let before = settled(&hub);
+    commit("3");
+    hub.refresh();
+    hub.has("far", "3");
+    hub.has_left(&[]);
+    assert_eq!(hub.copy("codex", "far"), Some((true, true)));
+    assert_eq!(settled(&hub), before);
+
+    // It does not: the agent gets what the store has.
+    hub.fake.fail("codex", "install_copy", "no");
+    commit("4");
+    hub.refresh();
+    hub.has("far", "4");
+    hub.has_left(&["1 far 1 - no"]);
+    hub.fake
+        .put("claude", own("far", Some("more"), "0.5.0", true));
+    let to_move = "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
+                   VALUES (?1, 'far', 1, 'more', 1, 'busy')";
+    hub.c.db().execute(to_move, [&hub.ids[0]]).unwrap();
+    hub.set_plugin("far", false);
+    commit("5");
+    hub.refresh();
+    eventually(Duration::from_secs(30), "the check", || {
+        hub.is_quiet() && !hub.row("far")["update"].is_null()
+    });
+    fs::rename(&far.dir, far.dir.with_extension("away")).unwrap();
+    hub.fake.mend("codex", "install_copy");
+    hub.set_plugin("far", true);
+    hub.has_left(&["0 far 1 more busy"]);
+    wait_until("the reason", || !hub.row("far")["autoError"].is_null());
+    assert_eq!(hub.row("far")["autoError"]["code"], "DOWNLOAD_FAILED");
+    assert_eq!(hub.in_store("far"), "4");
+    assert_eq!(hub.copy("codex", "far"), Some((true, true)));
+    assert_eq!(settled(&hub), before + 1);
 }

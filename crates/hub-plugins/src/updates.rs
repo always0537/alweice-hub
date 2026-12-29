@@ -21,6 +21,7 @@ use super::installed::{
 use super::list::{self, Checked, Content, Install, content_of};
 use super::market::{Entry, Source};
 use super::marketplaces::Row;
+use super::notices::{self, Owed};
 use super::package::{self, Installed, NotReplaced};
 use super::pending::{self, Pending};
 use super::removals::refuse_marked;
@@ -389,18 +390,19 @@ fn replace(
     // commit, which can be another one by now.
     let check = is_far(entry).then(|| Checked::new(dir, entry, plugin, found, commit.clone()));
     let content = Ok(Content::from(&**found));
-    match list::update(inner, row, entry, check.as_ref(), &content, &own) {
+    let new = match list::update(inner, row, entry, check.as_ref(), &content, &own) {
         None => return Ok(true),
         Some(update) if update.blocked.is_some() => {
             return Err(errors::cant_install_plugin().into());
         }
-        Some(_) => {}
-    }
+        Some(update) => update.content,
+    };
 
     let db = &inner.settings.db;
     let written = db.call_blocking(|c| {
         let tx = c.transaction()?;
         let before = pending::of_plugin(&tx, plugin)?;
+        let owed_before = notices::owed(&tx, plugin)?;
         let set = settings::all(&tx)?;
         for new in to_write(plugin, found, asked, &set) {
             pending::add(&tx, &new)?;
@@ -423,14 +425,32 @@ fn replace(
             }
         }
         let now = pending::of_plugin(&tx, plugin)?;
+        // A user's own update is not told, nor what was not told before it.
+        let owed = new.filter(|_| is_auto).map(|content| {
+            let untold = owed_before.clone();
+            let untold = untold.filter(|owed| own.marker.content.as_ref() == Some(&owed.content));
+            let mut off = untold.map(|owed| owed.off).unwrap_or_default();
+            for agent in turned_off(plugin, found, asked, &set, &before, &now) {
+                if !off.contains(&agent) {
+                    off.push(agent);
+                }
+            }
+            Owed { content, off }
+        });
+        notices::owe(&tx, plugin, owed.as_ref())?;
         tx.commit()?;
-        Ok((before, now))
+        Ok((before, owed_before, now))
     });
-    let (before, now) = written.map_err(|e| inner.internal(e))?;
+    let (before, owed_before, now) = written.map_err(|e| inner.internal(e))?;
     let origin = origin(inner, &ready, plugin);
     let (store, market) = (inner.store(), &inner.market);
     if let Err(why) = package::replace(dir, entry, found, &store, market, &origin) {
-        let restored = db.call_blocking(|c| pending::restore(c, plugin, &before));
+        let restored = db.call_blocking(|c| {
+            let tx = c.transaction()?;
+            pending::restore(&tx, plugin, &before)?;
+            notices::owe(&tx, plugin, owed_before.as_ref())?;
+            tx.commit()
+        });
         if let Err(e) = restored {
             inner.internal(e);
         }
@@ -505,6 +525,34 @@ fn unreadable(plugin: &str, found: &Found, asked: &[Asked], set: &[Setting]) -> 
         })
     });
     rows.collect()
+}
+
+/// The ids of the agents where the new one turns the plugin off, as they do not load one of its MCP
+/// servers. `before` and `now` are the rows there were, and are.
+fn turned_off(
+    plugin: &str,
+    found: &Found,
+    asked: &[Asked],
+    set: &[Setting],
+    before: &[Pending],
+    now: &[Pending],
+) -> Vec<String> {
+    let is_turned_off = |agent: &&Asked| {
+        let id = &agent.view.id;
+        let driver = agent.driver.as_ref();
+        let is_changed = now.iter().any(|row| row.agent == *id && row.own.is_none());
+        if !is_changed || driver.is_none_or(|driver| driver.get().usable(&found.mcp)) {
+            return false;
+        }
+        // What an earlier update was still to do there says more than what is set.
+        let left = before.iter().find(|row| row.agent == *id);
+        let was_on = left.map(|row| row.is_on);
+        was_on
+            .or_else(|| settings::is_on(set, id, plugin))
+            .unwrap_or_else(|| agent.plugin(plugin, true).is_some_and(|own| own.enabled))
+    };
+    let off = asked.iter().filter(is_turned_off);
+    off.map(|agent| agent.view.id.clone()).collect()
 }
 
 /// Whether the user's own copy is still to go in the agent with the id `agent`.

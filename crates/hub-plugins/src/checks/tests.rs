@@ -63,6 +63,7 @@ impl Alone {
             keep: KEEP,
             auto,
             publish: Arc::new(|_, _| {}),
+            notices: tokio::sync::mpsc::unbounded_channel().0,
         });
         Alone {
             plugins: plugins.await.unwrap(),

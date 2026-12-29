@@ -154,7 +154,8 @@ pub(super) async fn see_to(
 
 /// What is not as it is set in the agents, but for what is written down for them already: one that
 /// failed is not for this to try again. Its user can, the next start does, and where the plugin
-/// updates itself, so does the look of every hour ([`super::auto`]).
+/// updates itself, so does the look of every hour ([`super::auto`]), also while a newer one does not
+/// get into the store.
 async fn unlike(inner: &Arc<Inner>, look_at: Look) -> Result<Vec<Unlike>, String> {
     // Before anything is read: what a job changes meanwhile is not in the stamps.
     let jobs = inner.lock().fill.seen.jobs;

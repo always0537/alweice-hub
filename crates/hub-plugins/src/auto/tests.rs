@@ -316,12 +316,6 @@ async fn look_at_one(alone: &Alone) -> Looked {
     all.remove(0)
 }
 
-fn content_in_store(alone: &Alone, name: &str) -> String {
-    let installed = package::installed(&alone.inner().store());
-    let own = in_store(&installed, name).unwrap();
-    own.marker.content.clone().unwrap()
-}
-
 /// The far plugin is a repository now, with an extra that has this text.
 fn make_far(alone: &Alone, text: &str) {
     let far = alone.far();
@@ -363,8 +357,7 @@ async fn what_a_batch_tells() {
     };
     let one = look_at_one(&alone).await;
     assert_eq!(alone.in_store("jira"), "2");
-    let content = content_in_store(&alone, "jira");
-    assert_eq!(one, looked_at(Store::Replaced { content }, behind()));
+    assert_eq!(one, looked_at(Store::Replaced, behind()));
     let untried = "UPDATE plugin_pending SET error = NULL WHERE agent_id = 'claude'";
     db.call(move |c| c.execute(untried, [])).await.unwrap();
     assert_eq!(look_at_one(&alone).await, looked_at(Store::Same, behind()));
@@ -491,4 +484,79 @@ async fn one_that_cannot_be_installed_is_told_apart() {
     alone.offer_far("c9", "jira", Some(old)).await;
     assert_eq!(id(&alone).await.1, ["agents"]);
     alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn tries_the_agents_when_the_store_stays() {
+    let alone = Alone::start(&["claude", "codex"]).await;
+    alone.offer("c1", &[("jira", "1"), ("wiki", "1")]).await;
+    alone.install("jira").await;
+    alone.install("wiki").await;
+    let (plugins, fake) = (&alone.plugins, &alone.fake);
+    fake.fail("codex", "install_copy", "no");
+    alone.offer("c2", &[("jira", "2"), ("wiki", "1")]).await;
+    ask(&alone);
+    looked(&alone).await;
+    let is_behind = || {
+        let packed = Marker::read(&alone.inner().store().join("plugins/jira"));
+        let copies = fake.plugins("codex");
+        copies
+            .iter()
+            .any(|p| p.name == "jira" && p.packed != packed)
+    };
+    assert!(alone.in_store("jira") == "2" && is_behind());
+    // What is told of `jira`, whose newer one cannot be downloaded.
+    let of_jira = |looked: Vec<Looked>| -> Vec<String> {
+        let mut all = looked.into_iter();
+        let jira = all.find(|looked| looked.plugin == "jira").unwrap();
+        let Store::NotReplaced { why, .. } = jira.store else {
+            panic!("{:?}", jira.store);
+        };
+        assert_eq!(why.code, "DOWNLOAD_FAILED");
+        jira.behind.into_iter().map(|behind| behind.why).collect()
+    };
+    alone.offer_far("c3", "jira", Some(checked("other"))).await;
+    fake.fail("codex", "install_copy", "still no");
+    ask(&alone);
+    assert_eq!(of_jira(looked(&alone).await), ["still no"]);
+    // Why the update failed is there too.
+    let jobs = json!(plugins.progress());
+    let kinds = jobs["jobs"].as_array().unwrap().iter();
+    let kinds: Vec<&Value> = kinds.map(|job| &job["kind"]).collect();
+    assert_eq!(kinds, ["update", "settle"]);
+
+    // The user asks for the same while it waits: how the update ended is told all the same, once the
+    // agent was tried.
+    fake.mend("codex", "install_copy");
+    let busy = alone.busy("wiki").await;
+    ask(&alone);
+    let is_waiting = |of: fn(&Task) -> bool| {
+        let tasks = alone.inner().lock().unfinished_tasks();
+        tasks.iter().any(of)
+    };
+    let update = || is_waiting(|task| matches!(task, Task::Update { .. }));
+    alone.until("the update", update).await;
+    let held = fake.hold("codex", "turn_off");
+    let off = Task::Switch {
+        marketplace: MARKET.into(),
+        plugin: "wiki".into(),
+        agent: "codex".into(),
+        on: false,
+    };
+    plugins.enqueue(off).unwrap();
+    busy.add_permits(9);
+    let settle = || is_waiting(|task| matches!(task, Task::Settle { .. }));
+    alone.until("the agent's turn", settle).await;
+    let the_users = Task::Settle {
+        marketplace: MARKET.into(),
+        plugin: "jira".into(),
+        agent: "codex".into(),
+        is_auto: false,
+    };
+    plugins.enqueue(the_users).unwrap();
+    assert!(is_behind());
+    held.add_permits(9);
+    assert_eq!(of_jira(looked(&alone).await), [""; 0]);
+    assert!(!is_behind());
+    plugins.shutdown().await;
 }

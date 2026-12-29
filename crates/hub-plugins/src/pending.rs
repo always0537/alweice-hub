@@ -148,18 +148,13 @@ pub(super) fn forget_but_moves(c: &Connection, plugin: &str) -> rusqlite::Result
     Ok(())
 }
 
-/// Leaves the rows of `plugin` as they were when `before` was read.
-pub(super) fn restore(
-    c: &mut Connection,
-    plugin: &str,
-    before: &[Pending],
-) -> rusqlite::Result<()> {
-    let tx = c.transaction()?;
-    forget(&tx, plugin)?;
+/// Leaves the rows of `plugin` as they were when `before` was read. Call it in a transaction.
+pub(super) fn restore(c: &Connection, plugin: &str, before: &[Pending]) -> rusqlite::Result<()> {
+    forget(c, plugin)?;
     for row in before {
-        add(&tx, row)?;
+        add(c, row)?;
     }
-    tx.commit()
+    Ok(())
 }
 
 #[cfg(test)]

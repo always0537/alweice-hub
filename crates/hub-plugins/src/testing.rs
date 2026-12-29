@@ -12,6 +12,7 @@ use hub_agent_base::{AgentEnv, Kinds};
 use hub_base::PartEnv;
 use hub_base::store::Migration;
 use hub_folders::Folders;
+use tokio::sync::mpsc;
 
 use crate::{Deps, Hooks, PlaceError, PluginsState, SessionPlaces};
 
@@ -31,7 +32,7 @@ pub fn migrations() -> Vec<Migration> {
 
 impl Deps {
     /// With no kind of agent (the crates of the adapters are not this one's to use) and no
-    /// session: the folders follow none.
+    /// session: the folders follow none. Nobody listens to the notices.
     pub fn for_test(env: &PartEnv) -> Deps {
         let config = &env.config;
         let bus = env.bus.clone();
@@ -55,6 +56,7 @@ impl Deps {
             }),
             folders,
             places: Arc::new(NoSessions),
+            notices: mpsc::unbounded_channel().0,
         }
     }
 }

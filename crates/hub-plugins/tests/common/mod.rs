@@ -5,6 +5,7 @@
 // No test file uses all of it.
 #![allow(dead_code, unused_imports)]
 
+pub mod hub;
 pub mod plugins;
 
 pub use hub_base::testing::*;
@@ -18,6 +19,8 @@ use hub_agents::{AgentChanges, ChangeError};
 use hub_base::Part;
 use hub_base::paths::PathRules;
 use hub_plugins::{Hooks, PluginsState};
+use serde_json::Value;
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 /// These two modules have the names they have in `tests/common` of hub-core, so a test moved from
 /// there keeps its `use` lines.
@@ -49,6 +52,16 @@ impl AgentChanges for PluginsChanges {
 
 /// No password is set.
 pub fn start() -> TestCore {
+    start_telling(mpsc::unbounded_channel().0)
+}
+
+/// [`start`], and what the core has to tell of the plugins: the same end after every restart.
+pub fn start_with_notices() -> (TestCore, UnboundedReceiver<Value>) {
+    let (notices, told) = mpsc::unbounded_channel();
+    (start_telling(notices), told)
+}
+
+fn start_telling(notices: UnboundedSender<Value>) -> TestCore {
     let migrations = [
         hub_plugins::testing::migrations(),
         hub_agents::MIGRATIONS.to_vec(),
@@ -57,13 +70,14 @@ pub fn start() -> TestCore {
         PathRules::new([hub_plugins::rules(), hub_agents::rules()].concat()),
         migrations.concat(),
         Hooks::default(),
-        |env, hooks| {
-            let env = env.clone();
+        move |env, hooks| {
+            let (env, notices) = (env.clone(), notices.clone());
             Box::pin(async move {
                 // As in the `TestCore` of hub-core: no test is asked for more than it expects.
                 let sync = hooks.sync.or(Some(Duration::from_secs(60 * 60)));
                 let deps = hub_plugins::Deps {
                     kinds: Kinds::new(adapters::ALL),
+                    notices,
                     ..hub_plugins::Deps::for_test(&env)
                 };
                 let plugins = hub_plugins::assemble(&env, deps, Hooks { sync, ..hooks }).await?;

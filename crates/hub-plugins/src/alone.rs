@@ -13,6 +13,7 @@ use hub_base::clock::ManualClock;
 use hub_base::log::Log;
 use hub_platform::testing::write_fake_cli;
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 
 use crate::Hooks;
 use crate::service::{Inner, KEEP, LIMIT, Plugins, SETTLE_LIMIT, SYNC, Settings, Task};
@@ -71,6 +72,10 @@ impl Alone {
         self.plugins.shutdown().await;
         let db = self.inner().settings.db.clone();
         self.plugins = serve(self.dir.path(), db, &self.fake, &self.events).await;
+    }
+
+    pub fn log(&self) -> String {
+        fs::read_to_string(self.dir.path().join("logs/core.log")).unwrap_or_default()
     }
 
     pub fn inner(&self) -> &Arc<Inner> {
@@ -211,6 +216,7 @@ async fn serve(dir: &Path, db: Db, fake: &FakePlugins, events: &Arc<Mutex<Vec<Va
         keep: KEEP,
         auto: true,
         publish: Arc::new(move |_, data| events.lock().unwrap().push(data)),
+        notices: mpsc::unbounded_channel().0,
     });
     plugins.await.unwrap()
 }

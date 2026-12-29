@@ -53,6 +53,7 @@ async fn start(dir: &Path, asked: &Arc<AtomicUsize>) -> Plugins {
         keep: KEEP,
         auto: false,
         publish: Arc::new(|_, _| {}),
+        notices: tokio::sync::mpsc::unbounded_channel().0,
     });
     plugins.await.unwrap()
 }
