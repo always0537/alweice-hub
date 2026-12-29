@@ -15,9 +15,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
+pub use http::MCP_PATH;
 pub(crate) use http::handle;
-pub use http::{MCP_PATH, PROTOCOL_VERSIONS};
-pub use hub_base::tool::{AgentTool, ToolContext, ToolError, ToolOutcome, ToolPrep};
+pub use hub_base::tool::{
+    AgentTool, PROTOCOL_VERSIONS, ToolContext, ToolError, ToolOutcome, ToolPrep,
+};
 
 use hub_base::auth::{same_secret, sha256_hex};
 use hub_base::log::Log;

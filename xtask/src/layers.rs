@@ -80,6 +80,7 @@ const TABLE: &[Row] = &[
         &["hub-base", "hub-agent-base", "hub-files", "hub-folders"],
         &["hub-agents", "hub-agent"],
     ),
+    row("hub-services", &["hub-base"], &[]),
     row("hub-machines", &["hub-base"], &[]),
     row(
         "hub-transfers",

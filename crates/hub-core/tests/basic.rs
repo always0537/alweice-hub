@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use common::live::{PASSWORD, assert_error};
 use common::{JSON, TestCore, next, origin, sign_in, try_connect};
-use hub_base::testing::{browser, with_token};
+use hub_base::testing::{browser, wait_until, with_token};
 use hub_platform::dir_key;
 use serde_json::json;
 
@@ -50,6 +50,18 @@ fn every_part_needs_sign_in() {
         assert_eq!(r.status, 401, "{part}: GET {path}: {}", r.body);
         assert_error(&r, 401, "UNAUTHORIZED", "Sign in first.");
     }
+}
+
+/// No service is offered yet. A path of no part is a 404 with the token too.
+#[test]
+fn the_services_part_is_wired() {
+    let (c, cookie) = core();
+    let path = "/api/services/jira/sign-in";
+    let r = with_token(&c, "DELETE", path, None);
+    let message = "This is only for a signed-in browser.";
+    assert_error(&r, 403, "BROWSER_ONLY", message);
+    let r = browser(&c, &cookie, "DELETE", path, None);
+    assert_error(&r, 404, "NOT_FOUND", "Not found.");
 }
 
 #[test]
@@ -295,7 +307,8 @@ fn the_sessions_part_starts_its_work() {
     let cookie = sign_in(&c);
     let headers = [("Cookie", cookie.as_str()), ("Origin", &origin(&c))];
     let mut socket = try_connect(&c, "since=0", &headers).unwrap_or_else(|e| panic!("{e:?}"));
-    std::fs::remove_dir(&dir).unwrap();
+    // Windows keeps a folder while a process works in it, as the git the core runs there does.
+    wait_until("the folder to go", || std::fs::remove_dir(&dir).is_ok());
     // Pings keep the socket's own read timeout from running out.
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {

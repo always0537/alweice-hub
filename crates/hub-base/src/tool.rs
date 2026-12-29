@@ -3,6 +3,9 @@
 use std::fmt;
 use std::path::PathBuf;
 
+/// The versions of MCP the Hub speaks, newest first, to its agents and to services.
+pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
+
 /// One tool of the agent MCP endpoint, for example the picture tool.
 #[async_trait::async_trait]
 pub trait AgentTool: Send + Sync {

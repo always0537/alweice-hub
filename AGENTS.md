@@ -13,6 +13,7 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 | `crates/hub-agents` | The agent routes (`/api/agents`, `/api/agent-kinds`): adding, renaming, removing agents, the default agent, the account e-mail; what removing or adding an agent means to the other parts, the core hands in (`AgentChanges`) |
 | `crates/hub-plugins` | The plugins: marketplaces, installing, switching, moving into the Hub, the plugins of projects, packing plugins into the store; what it asks of the sessions, the core hands in (`SessionPlaces`) |
 | `crates/hub-sessions` | The sessions and what goes with them: the session list and its agents' CLIs, quotas, the agents' MCP endpoint (`/mcp`), attachments, pictures, prompts, sign-ins to the agents' accounts; which project plugins a launch gets, the core hands in (`LaunchPlugins`) |
+| `crates/hub-services` | The outside services whose tools the Hub gives its agents (`/api/services`): signing in and out, keeping and renewing the sign-ins, the MCP client that reads the tools and calls them; its `testing` feature has `FakeService`, a service to test with |
 | `crates/hub-machines` | The other machines and what talks to them: adding and connecting machines over SSH, forwarding requests, the event sockets and relays, launches, the messages between Hubs and their mail endpoint, Web Push, updates of this Hub and the others, the device list; its `testing` feature has the sshd rig |
 | `crates/hub-transfers` | The file transfers between machines (`/api/transfers`): the queue, the engine, both ends, their pushes |
 | `crates/hub-platform` | Everything that differs between operating systems |
@@ -23,7 +24,7 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 | `crates/hub-agent-agy` | The Antigravity CLI adapter |
 | `crates/hub-mask` | Masking e-mail addresses, tokens and the like in text that is shown or logged |
 | `crates/hub-client` | The CLI's way to the core: `core.json`, the token, the API, connection messages; version numbers, the latest version (`latest.json`), release downloads, `SHA256SUMS` and its signature, the web app archive, the install lock |
-| `crates/hub-http` | HTTPS requests to the outside: the TLS setup and the proxy rule, for `hub-client` and `hub-agent-claude` |
+| `crates/hub-http` | HTTPS requests to the outside: the TLS setup and the proxy rule, for `hub-client`, `hub-machines`, `hub-services` and `hub-agent-claude` |
 | `crates/hub-ssh` | SSH to other machines through the system OpenSSH client, run as child processes: targets, host keys, fixed remote commands, the hub's own key, port forwarding; the sshd container the tests use |
 | `crates/hub-cli` | The `alweice-hub` executable |
 | `crates/workspace-hack` | No code: its `Cargo.toml`, which `cargo hakari` writes, makes any subset of the crates resolve the same third-party features, so they share one build cache |
@@ -95,7 +96,7 @@ the ones that part may use, goes in that part instead.
 2. **OS-specific code lives only in `crates/hub-platform`.** Each difference has three
    implementations: Windows, Linux and a fake for tests. (`xtask` is a build tool, not part of
    the product, and may check the OS itself.) `cargo xtask check-platform` (part of
-   `cargo xtask ci`) scans `hub-core`, `hub-base`, `hub-files`, `hub-folders`, `hub-agents`, `hub-plugins`, `hub-sessions`, `hub-machines`, `hub-transfers`, `hub-agent`, `hub-agent-base`, `hub-agent-claude`,
+   `cargo xtask ci`) scans `hub-core`, `hub-base`, `hub-files`, `hub-folders`, `hub-agents`, `hub-plugins`, `hub-sessions`, `hub-services`, `hub-machines`, `hub-transfers`, `hub-agent`, `hub-agent-base`, `hub-agent-claude`,
    `hub-agent-codex`, `hub-agent-agy`, `hub-mask`, `hub-client`, `hub-http`, `hub-ssh` and `hub-cli` for `cfg(windows)`, `std::os::...`, OS crates and the like, and fails on any match. What does
    not ship is skipped: unit test files named `tests.rs`, integration tests in
    `crates/<crate>/tests/` (put tests that differ per OS there) and `build.rs` (which reads the

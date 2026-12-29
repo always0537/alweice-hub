@@ -17,6 +17,7 @@ members = [
     "crates/hub-machines",
     "crates/hub-mask",
     "crates/hub-plugins",
+    "crates/hub-services",
     "crates/hub-sessions",
     "crates/hub-ssh",
     "crates/hub-transfers",
@@ -47,6 +48,7 @@ hub-machines = { path = "crates/hub-machines" }
 hub-mask = { path = "crates/hub-mask" }
 hub-platform = { path = "crates/hub-platform" }
 hub-plugins = { path = "crates/hub-plugins" }
+hub-services = { path = "crates/hub-services" }
 hub-sessions = { path = "crates/hub-sessions" }
 hub-ssh = { path = "crates/hub-ssh" }
 hub-transfers = { path = "crates/hub-transfers" }
