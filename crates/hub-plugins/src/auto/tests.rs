@@ -316,12 +316,6 @@ async fn look_at_one(alone: &Alone) -> Looked {
     all.remove(0)
 }
 
-fn content_in_store(alone: &Alone, name: &str) -> String {
-    let installed = package::installed(&alone.inner().store());
-    let own = in_store(&installed, name).unwrap();
-    own.marker.content.clone().unwrap()
-}
-
 /// The far plugin is a repository now, with an extra that has this text.
 fn make_far(alone: &Alone, text: &str) {
     let far = alone.far();
@@ -363,8 +357,7 @@ async fn what_a_batch_tells() {
     };
     let one = look_at_one(&alone).await;
     assert_eq!(alone.in_store("jira"), "2");
-    let content = content_in_store(&alone, "jira");
-    assert_eq!(one, looked_at(Store::Replaced { content }, behind()));
+    assert_eq!(one, looked_at(Store::Replaced, behind()));
     let untried = "UPDATE plugin_pending SET error = NULL WHERE agent_id = 'claude'";
     db.call(move |c| c.execute(untried, [])).await.unwrap();
     assert_eq!(look_at_one(&alone).await, looked_at(Store::Same, behind()));

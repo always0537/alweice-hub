@@ -212,6 +212,33 @@ impl Hub {
         self.c.db().execute(sql, [name, &owed]).unwrap();
     }
 
+    /// Since when the plugin fails.
+    pub fn plugin_fails(&self, name: &str) -> Option<i64> {
+        let sql = "SELECT max(failing_since) FROM plugin_auto WHERE plugin = ?1";
+        self.c.db().query_row(sql, [name], |r| r.get(0)).unwrap()
+    }
+
+    /// Since when the marketplace [`Hub::market`] fails.
+    pub fn marketplace_fails(&self) -> Option<i64> {
+        let sql = "SELECT failing_since FROM plugin_marketplaces WHERE id = ?1";
+        let row = |r: &rusqlite::Row| r.get(0);
+        self.c.db().query_row(sql, [&self.market], row).unwrap()
+    }
+
+    /// Adds a marketplace called `more` in the place of [`Hub::market`], and installs the plugin
+    /// `far` of it, which is in the repository that is returned.
+    pub fn add_far(&mut self) -> (Repo, Repo) {
+        let skill = format!("{SKILL}1");
+        let far = Repo::new(&self.c, "far", &[("skills/a/SKILL.md", &skill)]);
+        let source = json!({ "source": "url", "url": far.url() });
+        let offered = json!({ "name": "more", "plugins": [{ "name": "far", "source": source }] });
+        let more = Repo::market(&self.c, "more", &offered, &[]);
+        self.market = add(&self.c, &self.cookie, &more.url());
+        let install = json!({ "marketplace": self.market, "plugin": "far" });
+        assert_eq!(self.run("POST", INSTALLED, Some(install)), None);
+        (more, far)
+    }
+
     /// Nothing was told that no test has read.
     pub fn has_told_all(&mut self) {
         assert_eq!(self.notices.try_recv().ok(), None);

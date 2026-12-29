@@ -1,6 +1,6 @@
 use super::*;
 use crate::alone::Alone;
-use crate::auto;
+use crate::auto::Behind;
 
 /// Has the plugins looked at, and waits until everything that comes of it is over.
 async fn look(alone: &Alone) {
@@ -31,4 +31,204 @@ async fn nobody_listens() {
     assert!(log.contains("INFO"), "{log}");
     assert!(!log.contains("ERROR"), "{log}");
     alone.plugins.shutdown().await;
+}
+
+const NOW: i64 = 1_800_000_000;
+const WORK: &str = "C:\\Users\\a b\\plugins\\work";
+
+fn plugin(name: &str) -> Plugin {
+    Plugin {
+        name: name.into(),
+        marketplace: "01M".into(),
+        content: Some("c1".into()),
+        is_on: true,
+        kept: Kept::default(),
+    }
+}
+
+fn marketplace() -> Marketplace {
+    Marketplace {
+        id: "01M".into(),
+        name: "qa".into(),
+        is_on: true,
+        kept: Kept::default(),
+    }
+}
+
+fn looked(store: Store, behind: &[(&str, &str)]) -> Looked {
+    let behind = behind.iter().map(|(agent, why)| Behind {
+        agent: agent.to_string(),
+        name: agent.to_uppercase(),
+        why: why.to_string(),
+    });
+    Looked {
+        plugin: "jira".into(),
+        store,
+        behind: behind.collect(),
+    }
+}
+
+fn not_replaced(code: &'static str, message: &str, content: &str) -> Looked {
+    let store = Store::NotReplaced {
+        why: Failure::new(code, message),
+        content: Some(content.into()),
+    };
+    looked(store, &[])
+}
+
+fn cant_install(blocked: Install, id: &str) -> Looked {
+    let store = Store::CantInstall {
+        blocked,
+        extras: vec!["hooks".into()],
+        id: id.into(),
+    };
+    looked(store, &[])
+}
+
+/// What the checks found: that this marketplace works, and what failed in it.
+fn found(succeeded: bool, failed: &[(Option<&str>, &str)]) -> Found {
+    let failed = failed.iter().map(|(plugin, message)| NotChecked {
+        marketplace: "01M".into(),
+        plugin: plugin.map(str::to_string),
+        why: Failure::new("DOWNLOAD_FAILED", message),
+    });
+    Found {
+        succeeded: succeeded.then(|| "01M".to_string()).into_iter().collect(),
+        failed: failed.collect(),
+    }
+}
+
+/// The codes of what is told at `now` of the plugin `jira`, which became `looked`, and of its
+/// marketplace.
+fn tell(
+    now: i64,
+    found: &Found,
+    looked: Option<Looked>,
+    plugin: &mut Plugin,
+    marketplace: &mut Marketplace,
+) -> Vec<String> {
+    let over = Over {
+        now,
+        work: Path::new(WORK),
+        found,
+        looked: looked.as_slice(),
+    };
+    let told = work_out(
+        &over,
+        std::slice::from_mut(plugin),
+        std::slice::from_mut(marketplace),
+    );
+    let code = |problem: Problem| format!("{} {}", problem.kind, problem.why["code"]);
+    told.into_iter().map(|p| code(p).replace('"', "")).collect()
+}
+
+/// The id of the only problem.
+fn id(looked: Looked) -> String {
+    let over = Over {
+        now: NOW,
+        work: Path::new(WORK),
+        found: &Found::default(),
+        looked: &[],
+    };
+    let mut problems = of_update(&over, &plugin("jira"), &looked);
+    assert_eq!(problems.len(), 1);
+    problems.remove(0).id
+}
+
+#[test]
+fn the_same_problem() {
+    let failed = |message: &str| id(not_replaced("DOWNLOAD_FAILED", message, "c2"));
+    let git = "Failed to connect to a.b port 443 after 21034 ms: no";
+    assert_eq!(failed(git), failed(&git.replace("21034", "9")));
+    assert_ne!(failed(git), failed(&git.replace("connect", "speak")));
+    // Git has slashes there, and the Hub what the system has.
+    let there = failed(&format!("cannot open '{WORK}\\01KA\\new': no"));
+    let slashed = WORK.replace('\\', "/");
+    assert_eq!(
+        failed(&format!("cannot open '{slashed}/01KBX/new/a.txt': no")),
+        there
+    );
+    assert_ne!(failed("cannot open 'C:/else/new': no"), there);
+    assert_ne!(failed(&format!("cannot open '{WORK}\\01KA': yes")), there);
+    let twice = |a: &str, b: &str| failed(&format!("{WORK}\\{a} {slashed}/{b}"));
+    assert_eq!(twice("x", "y"), twice("z", "w/v"));
+    assert_eq!(
+        without_what_changes("at 12: no", Path::new(WORK)),
+        "at : no"
+    );
+
+    assert_ne!(id(not_replaced("IN_USE", git, "c2")), failed(git));
+    assert_ne!(id(not_replaced("DOWNLOAD_FAILED", git, "c3")), failed(git));
+
+    let blocked = |blocked, content: &str| id(cant_install(blocked, content));
+    assert_eq!(blocked(Install::Extras, "x"), blocked(Install::Extras, "x"));
+    assert_ne!(blocked(Install::Extras, "x"), blocked(Install::Extras, "y"));
+    assert_ne!(blocked(Install::Extras, "x"), blocked(Install::Empty, "x"));
+
+    let behind = |behind: &[(&str, &str)]| id(looked(Store::Same, behind));
+    let both = behind(&[("a1", "no 5"), ("b", "busy")]);
+    assert_eq!(behind(&[("b", "busy"), ("a1", "no 17")]), both);
+    assert_ne!(behind(&[("a2", "no 5"), ("b", "busy")]), both);
+    assert_ne!(behind(&[("a1", "busy"), ("b", "no 5")]), both);
+    assert_ne!(behind(&[("a1", "no 5")]), both);
+}
+
+#[test]
+fn a_day_has_to_pass() {
+    const DAY: i64 = 24 * 60 * 60;
+    let (mut jira, mut qa) = (plugin("jira"), marketplace());
+    let failing = || Some(not_replaced("IN_USE", "x", "c2"));
+    let nothing = Found::default();
+    let mut at = |now, looked| tell(now, &nothing, looked, &mut jira, &mut qa);
+    assert!(at(NOW, failing()).is_empty());
+    assert!(at(NOW + DAY - 1, failing()).is_empty());
+    assert_eq!(at(NOW + DAY, failing()), ["update IN_USE"]);
+    assert!(at(NOW + 2 * DAY, failing()).is_empty());
+    assert_eq!(jira.kept.failing_since, Some(NOW));
+
+    // The clock was put back.
+    jira.kept = Kept::default();
+    let mut at = |now, looked| tell(now, &nothing, looked, &mut jira, &mut qa);
+    assert!(at(NOW, failing()).is_empty());
+    assert!(at(NOW - DAY, failing()).is_empty());
+    assert!(at(NOW - 1, failing()).is_empty());
+    assert_eq!(at(NOW, failing()), ["update IN_USE"]);
+}
+
+#[test]
+fn one_at_a_time() {
+    const DAY: i64 = 24 * 60 * 60;
+    let (mut jira, mut qa) = (plugin("jira"), marketplace());
+    let far = found(true, &[(Some("JIRA"), "gone")]);
+    let all = || {
+        let mut all = cant_install(Install::Extras, "x");
+        all.behind = looked(Store::Same, &[("a", "no")]).behind;
+        Some(all)
+    };
+    let mut at = |now, looked| tell(now, &far, looked, &mut jira, &mut qa);
+    assert_eq!(at(NOW, all()), ["update CANT_INSTALL"]);
+    assert!(at(NOW + 1, all()).is_empty());
+    assert_eq!(at(NOW + DAY, all()), ["update AGENTS_FAILED"]);
+    assert_eq!(at(NOW + DAY, all()), ["check DOWNLOAD_FAILED"]);
+    assert!(at(NOW + 9 * DAY, all()).is_empty());
+    assert_eq!(jira.kept.told.len(), 3);
+    // Only what cannot be over by itself is left: what comes after it has a day again.
+    let nothing = Found::default();
+    let only = Some(cant_install(Install::Extras, "x"));
+    assert!(tell(NOW + 9 * DAY, &nothing, only, &mut jira, &mut qa).is_empty());
+    assert_eq!((jira.kept.failing_since, jira.kept.told.len()), (None, 3));
+
+    // One that is off only goes with its marketplace.
+    let mut jira = Plugin {
+        is_on: false,
+        ..plugin("jira")
+    };
+    assert!(tell(NOW, &far, all(), &mut jira, &mut qa).is_empty());
+    let told = tell(NOW + DAY, &far, all(), &mut jira, &mut qa);
+    assert_eq!(told, ["check DOWNLOAD_FAILED"]);
+    qa.is_on = false;
+    jira.kept = Kept::default();
+    let far = found(false, &[(Some("jira"), "gone"), (None, "gone")]);
+    assert!(tell(NOW, &far, all(), &mut jira, &mut qa).is_empty());
+    assert_eq!((&jira.kept, &qa.kept), (&Kept::default(), &Kept::default()));
 }

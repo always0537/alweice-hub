@@ -6,9 +6,14 @@
 
 mod common;
 
+use std::fs;
+use std::path::PathBuf;
+
 use common::hub::{HOUR, Hub, KINDS, MCP};
 use common::live::wait_until;
+use common::plugins::Repo;
 use common::sign_in;
+use hub_base::clock::Clock;
 use serde_json::{Value, json};
 
 /// The notice of these updates: the plugin, its version and the agents it was turned off in.
@@ -16,6 +21,76 @@ fn updated(plugins: &[(&str, &str, &[&str])]) -> Value {
     let plugin = |(name, version, off): &(&str, &str, &[&str])| json!({ "name": name, "version": version, "off": off });
     let plugins: Vec<Value> = plugins.iter().map(plugin).collect();
     json!({ "event": "updated", "plugins": plugins })
+}
+
+fn failed(problems: &[Value]) -> Value {
+    json!({ "event": "failed", "problems": problems })
+}
+
+/// Of a plugin whose newer one cannot be installed.
+fn cant_install(name: &str, blocked: &str, extras: &[&str]) -> Value {
+    let why = json!({
+        "code": "CANT_INSTALL",
+        "message": "This plugin can't be installed.",
+        "blocked": blocked,
+        "extras": extras,
+    });
+    json!({ "kind": "update", "name": name, "why": why })
+}
+
+/// Of a plugin that Codex does not take.
+fn codex_failed(name: &str, message: &str) -> Value {
+    let why = json!({
+        "code": "AGENTS_FAILED",
+        "message": "Couldn't change B",
+        "failures": [{ "agent": "B", "message": message }],
+    });
+    json!({ "kind": "update", "name": name, "why": why })
+}
+
+/// Reads a notice that only this could not be checked, after `before`.
+fn assert_not_checked(told: &Value, before: &[Value], name: &str) {
+    let problems = told["problems"].as_array().unwrap();
+    let (last, rest) = problems.split_last().unwrap();
+    assert_eq!((&told["event"], rest), (&json!("failed"), before));
+    assert_eq!(
+        (&last["kind"], &last["name"]),
+        (&json!("check"), &json!(name))
+    );
+    assert_eq!(last["why"]["code"], "DOWNLOAD_FAILED");
+    assert!(last["why"]["message"].is_string());
+    assert_eq!(last["why"].as_object().unwrap().len(), 2);
+}
+
+/// A repository that cannot be downloaded until it is put back.
+struct Away {
+    dir: PathBuf,
+    away: PathBuf,
+}
+
+impl Away {
+    fn new(repo: &Repo) -> Away {
+        let away = Away {
+            dir: repo.dir.clone(),
+            away: repo.dir.with_extension("away"),
+        };
+        fs::rename(&away.dir, &away.away).unwrap();
+        away
+    }
+
+    fn put_back(self) {
+        fs::rename(self.away, self.dir).unwrap();
+    }
+}
+
+/// Goes on for `secs`, in which nothing is told but an update of `wiki` that was owed. What was told
+/// with it, or after it, is what the next notice shows.
+fn only_wiki_is_told(hub: &mut Hub, secs: i64) {
+    let version = hub.row("wiki")["version"].clone();
+    hub.owe("wiki", &hub.content("wiki"), &[]);
+    hub.later(secs);
+    let expected = updated(&[("wiki", version.as_str().unwrap(), &[])]);
+    assert_eq!(hub.told(), expected);
 }
 
 /// Every agent keeps copies, and has those of both plugins.
@@ -169,7 +244,7 @@ fn one_that_was_not_replaced_is_not_told() {
     all_keep_copies(&hub);
     let skill = common::plugins::store(&hub.c).join("plugins/jira/skills/a/SKILL.md");
     let in_use = |hub: &Hub| hub.row("jira")["autoError"]["code"] == "IN_USE";
-    let open = std::fs::File::open(&skill).unwrap();
+    let open = fs::File::open(&skill).unwrap();
     hub.commit("2", &[]);
     hub.refresh();
     assert_eq!(hub.told(), updated(&[("wiki", "2.0.0", &[])]));
@@ -184,11 +259,144 @@ fn one_that_was_not_replaced_is_not_told() {
     hub.has_left(&ALL_LEFT[..3]);
     let owed = hub.owed("jira");
     assert!(owed.is_some());
-    let open = std::fs::File::open(&skill).unwrap();
+    let open = fs::File::open(&skill).unwrap();
     hub.commit("3", &[]);
     hub.refresh();
     hub.has("wiki", "3");
     wait_until("the reason", || in_use(&hub));
     assert_eq!(hub.owed("jira"), owed);
     drop(open);
+}
+
+#[test]
+fn a_failure_is_told_after_a_day() {
+    let mut hub = Hub::looking();
+    let away = Away::new(&hub.repo);
+    hub.later(HOUR);
+    let has_failed = |hub: &Hub| hub.marketplace_fails() == Some(hub.c.clock.now());
+    wait_until("the first failure", || has_failed(&hub));
+    only_wiki_is_told(&mut hub, 23 * HOUR);
+    hub.later(HOUR);
+    assert_not_checked(&hub.told(), &[], "qa");
+    only_wiki_is_told(&mut hub, HOUR);
+
+    away.put_back();
+    hub.commit("2", &[]);
+    hub.later(HOUR);
+    let expected = updated(&[("jira", "2.0.0", &[]), ("wiki", "2.0.0", &[])]);
+    assert_eq!(hub.told(), expected);
+    wait_until("the end", || hub.marketplace_fails().is_none());
+    let _away = Away::new(&hub.repo);
+    hub.later(HOUR);
+    wait_until("the next failure", || has_failed(&hub));
+    only_wiki_is_told(&mut hub, 23 * HOUR);
+    hub.later(HOUR);
+    assert_not_checked(&hub.told(), &[], "qa");
+    hub.has_told_all();
+}
+
+#[test]
+fn one_that_cannot_be_installed_is_told_at_once() {
+    let mut hub = Hub::looking();
+    hub.commit("2", &[("jira/hooks/hooks.json", "{}")]);
+    hub.refresh();
+    assert_eq!(hub.told(), updated(&[("wiki", "2.0.0", &[])]));
+    let hooks = failed(&[cant_install("jira", "extras", &["hooks"])]);
+    assert_eq!(hub.told(), hooks);
+    assert_eq!(hub.plugin_fails("jira"), None);
+    only_wiki_is_told(&mut hub, 25 * HOUR);
+    hub.commit("3", &[]);
+    hub.refresh();
+    assert_eq!(hub.told(), updated(&[("wiki", "3.0.0", &[])]));
+    assert_eq!(hub.told(), hooks);
+
+    // That can be so only for now.
+    hub.commit("4", &[("jira/.claude-plugin/plugin.json", "{")]);
+    hub.refresh();
+    assert_eq!(hub.told(), updated(&[("wiki", "4.0.0", &[])]));
+    wait_until("the failure", || hub.plugin_fails("jira").is_some());
+    only_wiki_is_told(&mut hub, 23 * HOUR);
+    hub.later(HOUR);
+    assert_eq!(
+        hub.told(),
+        failed(&[cant_install("jira", "unreadable", &[])])
+    );
+    hub.has_told_all();
+}
+
+#[test]
+fn an_agent_that_stays_behind_is_told() {
+    let mut hub = Hub::looking();
+    hub.fake.fail("codex", "install_copy", "no");
+    hub.commit("2", &[]);
+    hub.refresh();
+    let expected = updated(&[("jira", "2.0.0", &[]), ("wiki", "2.0.0", &[])]);
+    assert_eq!(hub.told(), expected);
+    let both = |why| failed(&[codex_failed("jira", why), codex_failed("wiki", why)]);
+    only_wiki_is_told(&mut hub, 23 * HOUR);
+    hub.later(HOUR);
+    assert_eq!(hub.told(), both("no"));
+    hub.fake.fail("codex", "install_copy", "no room");
+    hub.later(HOUR);
+    assert_eq!(hub.told(), both("no room"));
+    hub.fake.fail("codex", "install_copy", "no");
+    only_wiki_is_told(&mut hub, HOUR);
+    only_wiki_is_told(&mut hub, HOUR);
+    hub.has_told_all();
+}
+
+#[test]
+fn one_kept_elsewhere_is_told_too() {
+    let mut hub = Hub::looking();
+    let (_, far) = hub.add_far();
+    let _away = Away::new(&far);
+    hub.later(HOUR);
+    wait_until("the failure", || hub.plugin_fails("far").is_some());
+    only_wiki_is_told(&mut hub, 23 * HOUR);
+    hub.later(HOUR);
+    assert_not_checked(&hub.told(), &[], "far");
+    assert_eq!(hub.marketplace_fails(), None);
+    only_wiki_is_told(&mut hub, HOUR);
+    only_wiki_is_told(&mut hub, HOUR);
+    hub.has_told_all();
+}
+
+#[test]
+fn at_most_two() {
+    let mut hub = Hub::looking();
+    let (more, _) = hub.add_far();
+    let _away = Away::new(&more);
+    hub.later(HOUR);
+    wait_until("the failure", || hub.marketplace_fails().is_some());
+    hub.commit("2", &[("jira/hooks/hooks.json", "{}")]);
+    hub.later(24 * HOUR);
+    assert_eq!(hub.told(), updated(&[("wiki", "2.0.0", &[])]));
+    let jira = cant_install("jira", "extras", &["hooks"]);
+    assert_not_checked(&hub.told(), &[jira], "more");
+    only_wiki_is_told(&mut hub, HOUR);
+    hub.has_told_all();
+}
+
+#[test]
+fn a_restart_does_not_tell_it_again() {
+    let mut hub = Hub::looking();
+    hub.fake.fail("codex", "install_copy", "no");
+    hub.commit("2", &[("jira/hooks/hooks.json", "{}")]);
+    hub.refresh();
+    assert_eq!(hub.told(), updated(&[("wiki", "2.0.0", &[])]));
+    let hooks = failed(&[cant_install("jira", "extras", &["hooks"])]);
+    assert_eq!(hub.told(), hooks);
+    let _away = Away::new(&hub.repo);
+    hub.later(HOUR);
+    wait_until("the failure", || hub.marketplace_fails().is_some());
+    hub.later(24 * HOUR);
+    assert_not_checked(&hub.told(), &[codex_failed("wiki", "no")], "qa");
+    for _ in 0..2 {
+        hub.owe("wiki", &hub.content("wiki"), &[]);
+        hub.c.restart();
+        hub.cookie = sign_in(&hub.c);
+        assert_eq!(hub.told(), updated(&[("wiki", "2.0.0", &[])]));
+        only_wiki_is_told(&mut hub, HOUR);
+    }
+    hub.has_told_all();
 }

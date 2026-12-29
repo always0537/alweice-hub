@@ -31,7 +31,7 @@ use super::updates::{Blocked, Newer, is_far, newer};
 const CANT_INSTALL: &str = "CANT_INSTALL";
 
 /// What one round of checks found.
-#[derive(Default)]
+#[derive(Default, Clone)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) struct Found {
     /// The ids of the marketplaces that were checked, or refreshed.
@@ -39,13 +39,13 @@ pub(super) struct Found {
     pub failed: Vec<NotChecked>,
 }
 
+#[derive(Clone)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) struct NotChecked {
     /// Its id.
     pub marketplace: String,
     /// The name of one kept elsewhere; `None`: the marketplace itself.
     pub plugin: Option<String>,
-    #[cfg_attr(not(test), expect(dead_code, reason = "PRD67-S6 reads it"))]
     pub why: Failure,
 }
 
@@ -105,7 +105,8 @@ pub(super) struct State {
     /// Unix seconds of the last look; `None` when there was none since the start.
     looked_at: Option<i64>,
     batch: Option<Batch>,
-    /// What was handed over last.
+    /// What the last batch that is over was told from.
+    #[cfg(test)]
     pub last: Option<(Found, Vec<Looked>)>,
 }
 
@@ -146,20 +147,15 @@ pub(super) struct Looked {
     pub store: Store,
     /// The agents that are still to be brought to what the store has, or to what is set, but for the
     /// moves.
-    #[cfg_attr(not(test), expect(dead_code, reason = "PRD67-S6 reads it"))]
     pub behind: Vec<Behind>,
 }
 
 /// What became of a plugin in the store.
 #[cfg_attr(test, derive(Debug, PartialEq))]
-#[cfg_attr(not(test), expect(dead_code, reason = "PRD67-S6 reads it"))]
 pub(super) enum Store {
     /// There is no newer one.
     Same,
-    Replaced {
-        /// The id of the content the store has now.
-        content: String,
-    },
+    Replaced,
     NotReplaced {
         why: Failure,
         /// The id of the newer one's.
@@ -177,7 +173,6 @@ pub(super) enum Store {
 
 /// An agent in which a plugin is still to become something.
 #[cfg_attr(test, derive(Debug, PartialEq))]
-#[cfg_attr(not(test), expect(dead_code, reason = "PRD67-S6 reads it"))]
 pub(super) struct Behind {
     /// The agent's id.
     pub agent: String,
@@ -475,6 +470,11 @@ async fn finish(inner: Arc<Inner>, plugins: Vec<InBatch>) {
         inner: inner.clone(),
         is_done: false,
     };
+    let found = {
+        let held = inner.lock();
+        let batch = held.auto.batch.as_ref();
+        batch.map(|batch| batch.found.clone()).unwrap_or_default()
+    };
     let kept = with_shelf(&inner, move |inner| {
         let db = &inner.settings.db;
         let installed = package::installed(&inner.store());
@@ -487,15 +487,28 @@ async fn finish(inner: Arc<Inner>, plugins: Vec<InBatch>) {
             for Looked { plugin, store, .. } in &all {
                 has_changed |= keep_error(&tx, plugin, store)?;
             }
-            let told = notices::updated(&tx, &installed, &records)?;
+            let over = notices::Over {
+                now: inner.settings.clock.now(),
+                work: &inner.work(),
+                found: &found,
+                looked: &all,
+            };
+            let told = [
+                notices::updated(&tx, &installed, &records)?,
+                notices::failed(&tx, &installed, &over)?,
+            ];
             tx.commit()?;
             Ok((has_changed, told))
         })?;
         // After it is written: a core that stops in between tells it once less, and never twice.
         notices::send(inner, told);
-        Ok((all, has_changed))
+        #[cfg(test)]
+        {
+            inner.lock().auto.last = Some((found, all));
+        }
+        Ok(has_changed)
     });
-    let Some((looked, has_changed)) = kept.await else {
+    let Some(has_changed) = kept.await else {
         return;
     };
     // The pages were told when the jobs ended, before this was written.
@@ -503,9 +516,7 @@ async fn finish(inner: Arc<Inner>, plugins: Vec<InBatch>) {
         inner.publish(true);
     }
     let mut held = inner.lock();
-    if let Some(batch) = held.auto.batch.take() {
-        notices::hand_over(&mut held, batch.found, looked);
-    }
+    held.auto.batch = None;
     working.is_done = true;
     start(&inner, &mut held);
 }
@@ -548,10 +559,7 @@ fn what_became(
         };
         let (known, why) = match plugin.ended {
             None => (plugin.newer, None),
-            Some(ended) if ended.has_replaced => {
-                let content = own.marker.content.clone().unwrap_or_default();
-                (Known::Settled(Store::Replaced { content }), None)
-            }
+            Some(ended) if ended.has_replaced => (Known::Settled(Store::Replaced), None),
             Some(_) if own.marker != plugin.marker => continue,
             Some(Ended { why: Some(why), .. }) if why.code != CANT_INSTALL => {
                 (plugin.newer, Some(why))
@@ -579,7 +587,7 @@ fn what_became(
 fn keep_error(c: &Connection, plugin: &str, store: &Store) -> rusqlite::Result<bool> {
     let why = match store {
         Store::NotReplaced { why, .. } => why,
-        Store::Same | Store::Replaced { .. } | Store::CantInstall { .. } => {
+        Store::Same | Store::Replaced | Store::CantInstall { .. } => {
             return forget_error(c, plugin);
         }
         Store::Unknown => return Ok(false),

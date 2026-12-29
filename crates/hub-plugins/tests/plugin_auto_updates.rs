@@ -12,7 +12,7 @@ use std::time::Duration;
 use common::hub::{HOUR, Hub, KINDS, MCP};
 use common::live::wait_until;
 use common::machines::eventually;
-use common::plugins::{INSTALLED, Repo, SKILL, add, own, store};
+use common::plugins::{INSTALLED, SKILL, own, store};
 use common::sign_in;
 use serde_json::{Value, json};
 
@@ -311,13 +311,7 @@ fn one_in_use_is_tried_again() {
 fn says_why_it_was_not_replaced() {
     let mut hub = Hub::new();
     let skill = |version: &str| format!("{SKILL}{version}");
-    let far = Repo::new(&hub.c, "far", &[("skills/a/SKILL.md", &skill("1"))]);
-    let source = json!({ "source": "url", "url": far.url() });
-    let offered = json!({ "name": "more", "plugins": [{ "name": "far", "source": source }] });
-    let repo = Repo::market(&hub.c, "more", &offered, &[]);
-    hub.market = add(&hub.c, &hub.cookie, &repo.url());
-    let install = json!({ "marketplace": hub.market, "plugin": "far" });
-    assert_eq!(hub.run("POST", INSTALLED, Some(install)), None);
+    let (_, far) = hub.add_far();
     let away = far.dir.with_extension("away");
     let error = |hub: &Hub| hub.row("far")["autoError"].clone();
 
