@@ -24,8 +24,9 @@
 // above as the reader scrolls near the top (PRD-14). While a compaction runs the
 // Working line says "Compacting conversation…" (PRD-21). Text sent that starts with `/` and names one of
 // the Hub's commands (by the core's list, `commands.ts`) goes to the core as that command, unless the
-// web app runs it itself (`/resume`, which offers the earlier conversations, PRD-48, and `/plugins`,
-// which opens the plugins of the project, PRD-54), anything else as a message; a queued command
+// web app runs it itself (`/resume`, which offers the earlier conversations, PRD-48, `/plugins`,
+// which opens the plugins of the project, PRD-54, and `/reload`, which restarts the agent so that it
+// reads its settings again, PRD-74), anything else as a message; a queued command
 // shows as the list says, with a button that cancels it.
 // A message sent while the agent works shows as queued until the agent reads it, then stays in the
 // turn running (PRD-49); Send now on any of them makes the agent read them all at once, where the
@@ -73,7 +74,7 @@ import {
   type MachineId,
   type QueuedPrompt,
 } from '../../api'
-import { parseCommand, parseWebCommand, PLUGINS, useCommands } from '../../commands'
+import { parseCommand, parseWebCommand, PLUGINS, RELOAD, useCommands } from '../../commands'
 import {
   markShown,
   openConversation,
@@ -103,7 +104,7 @@ import {
   retryPicture,
   takesPictures,
 } from '../../pendingPictures'
-import { restartState, takeNoteBelow } from '../../restart'
+import { restartBlock, restartSession, restartState, takeNoteBelow } from '../../restart'
 import { resumeState, startResume } from '../../resume'
 import { isRunning } from '../../update'
 import { session } from '../../session'
@@ -416,11 +417,38 @@ function showRefusal(conversation: string, reason: string | undefined) {
  * open already while `/resume` is typed, and picking one there is what carries that out.
  */
 function runHere(command: { name: string; args?: string }) {
+  if (command.name === RELOAD) return void reload(command.args)
   if (command.name !== PLUGINS) return
+  emptyField()
+  openProjectPlugins(machine.value, id.value, command.args)
+}
+
+function emptyField() {
   sendError.value = ''
   clearDraft(shownKey.value)
   text.value = ''
-  openProjectPlugins(machine.value, id.value, command.args)
+}
+
+/** Restarts the conversation's agent (PRD-74), or says why not and leaves what is typed. */
+async function reload(args: string | undefined) {
+  const m = machine.value
+  const sessionId = id.value
+  const at = shownKey.value
+  if (args !== undefined) {
+    sendError.value = texts.removeTextAfterReload
+    return
+  }
+  const restart = restartState(m, sessionId)
+  if (restart.restarting) return
+  const block = restartBlock(m, sessionId)
+  if (block !== null) {
+    sendError.value = block === 'loading' ? texts.cantReloadNow : texts.restartBlock[block]
+    return
+  }
+  emptyField()
+  await restartSession(m, sessionId)
+  // Once it has ended, the ended bar says why it could not be resumed.
+  if (restart.error !== '' && at === shownKey.value && live.value) sendError.value = restart.error
 }
 
 async function send() {

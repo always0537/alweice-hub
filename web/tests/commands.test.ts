@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import { Unreachable, type CommandSpec } from '../src/api'
 import { parseCommand, parseWebCommand, resetCommands, useCommands } from '../src/commands'
-import { answer, calls, COMPACT, later, open, PLUGINS, RESUME, state, useFakeCore, wrapper } from './harness'
+import { answer, calls, COMPACT, later, open, PLUGINS, RELOAD, RESUME, state, useFakeCore, wrapper } from './harness'
 
 useFakeCore()
 
@@ -127,6 +127,22 @@ describe('/plugins', () => {
       expect(parse(' /plugins', list)).toBeNull()
       // Not before the list is read: whether it is the web app's is not asked then.
       expect(parse('/plugins', null)).toBeNull()
+    }
+  })
+})
+
+describe('/reload', () => {
+  it.each([
+    ['listed', [COMPACT, RESUME, PLUGINS, RELOAD]],
+    ['not listed', [COMPACT, RESUME, PLUGINS]],
+  ])('is always the web app\'s: %s', (_, list) => {
+    for (const parse of [parseCommand, parseWebCommand]) {
+      expect(parse('/reload', list)).toEqual({ name: 'reload' })
+      expect(parse('/reload now', list)).toEqual({ name: 'reload', args: 'now' })
+      for (const text of ['/reloadx', '/reload-plugins', ' /reload']) {
+        expect(parse(text, list), text).toBeNull()
+      }
+      expect(parse('/reload', null)).toBeNull()
     }
   })
 })

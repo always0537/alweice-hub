@@ -2,9 +2,10 @@
 // it is defined once, in the core): what a command is called, its arguments, the words that show it
 // and who carries it out are the list's. Those the agent runs are sent to the core; for those the
 // web app runs (`runs: 'web'`), what they do is written here in the web app: the list of earlier
-// conversations (`useEarlier.ts`) and the plugins of the project (`ProjectPlugins.vue`, PRD-54).
-// The latter is known here by name too: the Hub of another machine can be too old to list it, and
-// it must not go to the agent as a message then.
+// conversations (`useEarlier.ts`), the plugins of the project (`ProjectPlugins.vue`, PRD-54) and
+// restarting the conversation (`restart.ts`, PRD-74). The last two are known here by name too: the
+// Hub of another machine can be too old to list them, and they must not go to the agent as a message
+// then.
 //
 // Text typed into the conversation's field is a command when it starts with `/` and the name of a
 // command on the list, in the same case and with nothing before the `/`, and the name is followed
@@ -108,17 +109,19 @@ export function resetCommands(): void {
 
 /** Opens the plugins of the conversation's project. */
 export const PLUGINS = 'plugins'
+/** Restarts the conversation's agent. */
+export const RELOAD = 'reload'
 
 /**
  * The command `text` is, by the list: its name, and its arguments when there are any. `null` for
- * anything that is not a command on the list, but for `/plugins`, which always is one.
+ * anything that is not a command on the list, but for `/plugins` and `/reload`, which always are.
  */
 export function parseCommand(
   text: string,
   list: readonly CommandSpec[] | null,
 ): { name: string; args?: string } | null {
   if (!text.startsWith('/') || !list) return null
-  for (const name of new Set([...list.map((spec) => spec.name), PLUGINS])) {
+  for (const name of new Set([...list.map((spec) => spec.name), PLUGINS, RELOAD])) {
     const head = `/${name}`
     if (!text.startsWith(head)) continue
     const next = text.charAt(head.length)

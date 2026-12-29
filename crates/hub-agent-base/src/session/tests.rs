@@ -1671,6 +1671,22 @@ fn commands_list_plugins_for_the_web_app() {
 }
 
 #[test]
+fn commands_list_reload_for_the_web_app() {
+    let spec = command::find("reload").unwrap();
+    assert_eq!(spec.args, "");
+    assert_eq!(
+        spec.description,
+        "Restart the agent so it uses changed settings"
+    );
+    assert_eq!(spec.label, "Reload");
+    assert_eq!(spec.noun, "reload");
+    assert!(!spec.cancellable);
+    assert!(!spec.exclusive);
+    assert!(matches!(spec.runs, Runs::Web));
+    assert_eq!(command::COMMANDS.last().unwrap().name, "reload");
+}
+
+#[test]
 fn every_hub_command_has_a_spec() {
     // One example of each variant; a new variant must be added here.
     let examples = [

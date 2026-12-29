@@ -919,6 +919,15 @@ fn commands_are_listed() {
                 "cancellable": false,
                 "runs": "web",
             },
+            {
+                "name": "reload",
+                "args": "",
+                "description": "Restart the agent so it uses changed settings",
+                "label": "Reload",
+                "noun": "reload",
+                "cancellable": false,
+                "runs": "web",
+            },
         ]})
     );
     let r = c.get("/api/commands");

@@ -205,7 +205,7 @@ describe('typing and saving (V24)', () => {
     await arrive()
     expect(core.saves()).toHaveLength(1)
     expect(core.contentOf('A1')).toBe('New # Rules\n\nBe brief.\n')
-    expect(status()).toBe('Saved. New conversations use it.')
+    expect(status()).toBe('Saved. New conversations use it. In an open one, type /reload.')
     expect(unsaved()).toEqual([])
     expect(isOff('prompt-save')).toBe(true)
 
@@ -371,7 +371,7 @@ describe('what there is to say about a file (V26)', () => {
     await press('prompt-keep-mine')
     expect(core.contentOf('A1')).toBe('mine theirs')
     expect(has('prompt-changed')).toBe(false)
-    expect(status()).toBe('Saved. New conversations use it.')
+    expect(status()).toBe('Saved. New conversations use it. In an open one, type /reload.')
   })
 
   it('changed as it is saved: only that is said, not that saving failed', async () => {
@@ -396,7 +396,7 @@ describe('what there is to say about a file (V26)', () => {
     expect(await key({ key: 's', ctrlKey: true })).toBe(true)
     await edit('home', 'x')
     await press('prompt-save')
-    expect(status()).toBe('Saved. New conversations use it.')
+    expect(status()).toBe('Saved. New conversations use it. In an open one, type /reload.')
     expect(unsaved()).toEqual(['work'])
   })
 
@@ -741,7 +741,7 @@ describe('copying to other agents', () => {
       expect(isOff('prompt-copy-to')).toBe(true)
       open()
       await arrive()
-      expect(status()).toBe('Copied to home, codex. New conversations use it.')
+      expect(status()).toBe('Copied to home, codex. New conversations use it. In an open one, type /reload.')
       expect(document.activeElement).toBe(byTest('prompt-copy-to').element)
       expect([core.contentOf('A2'), core.contentOf('A3')]).toEqual(['rules', 'rules'])
 
@@ -775,7 +775,7 @@ describe('copying to other agents', () => {
         ['A3', 'xrules'],
       ])
       expect(unsaved()).toEqual([])
-      expect(status()).toBe('Copied to home, codex. New conversations use it.')
+      expect(status()).toBe('Copied to home, codex. New conversations use it. In an open one, type /reload.')
     })
 
     it('what cannot be saved is not copied', async () => {

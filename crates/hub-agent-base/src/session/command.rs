@@ -49,7 +49,7 @@ pub enum Runs {
 pub struct CommandSpec {
     /// `compact`: what follows the `/`.
     pub name: &'static str,
-    /// The arguments as the hint shows them: `[instructions]`.
+    /// The arguments as the hint shows them: `[instructions]`; empty for a command without any.
     pub args: &'static str,
     /// What the command does, for the hint.
     pub description: &'static str,
@@ -97,6 +97,16 @@ pub const COMMANDS: &[CommandSpec] = &[
         description: "Choose this project's plugins",
         label: "Plugins",
         noun: "plugins",
+        cancellable: false,
+        exclusive: false,
+        runs: Runs::Web,
+    },
+    CommandSpec {
+        name: "reload",
+        args: "",
+        description: "Restart the agent so it uses changed settings",
+        label: "Reload",
+        noun: "reload",
         cancellable: false,
         exclusive: false,
         runs: Runs::Web,

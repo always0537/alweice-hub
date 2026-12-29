@@ -152,6 +152,8 @@ describe('texts', () => {
       background: 'Stop the background tasks first.',
       unsaid: 'Send a message first.',
     })
+    expect(texts.cantReloadNow).toBe("This conversation can't be reloaded now.")
+    expect(texts.removeTextAfterReload).toBe('Remove the text after /reload.')
     expect(texts.projectPluginExcluded).toBe("This project's .agents/plugins.json turns it off.")
     expect(texts.projectPluginUnreadable).toBe(
       "Couldn't read this plugin. Remove it in Plugins and install it again.",
