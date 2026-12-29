@@ -19,6 +19,7 @@ export type SettingsSection =
   | 'agents'
   | 'systemPrompt'
   | 'plugins'
+  | 'services'
   | 'variables'
   | 'machines'
   | 'devices'

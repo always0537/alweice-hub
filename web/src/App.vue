@@ -43,6 +43,7 @@ import { localUpdateState } from './localUpdate'
 import { lockState } from './lock'
 import { connectAgain, resetNotifications } from './notifications'
 import { resetRestarts } from './restart'
+import { resetServices } from './services'
 import { session } from './session'
 import { watchSignIn } from './sessions'
 import { resetSignIns } from './signIns'
@@ -158,7 +159,7 @@ watch(
 )
 // Signing out (also from the lock screen) closes the dialog, which would be open again after signing
 // in (PRD-62), and forgets what this page knew about notifications, the sign-ins to the agents'
-// accounts and the conversations being restarted, which locking must keep.
+// accounts, the services and the conversations being restarted, which locking must keep.
 watch(
   () => session.signedIn,
   (signedIn) => {
@@ -166,6 +167,7 @@ watch(
     closeDialog()
     resetNotifications()
     resetSignIns()
+    resetServices()
     resetRestarts()
   },
 )
