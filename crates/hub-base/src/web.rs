@@ -41,7 +41,6 @@ pub fn layers(
     router
         .fallback(move |req: Request| not_routed(fallback, req))
         .method_not_allowed_fallback(method_not_allowed)
-        .layer(from_fn_with_state(auth.clone(), auth::gate))
         .layer(from_fn_with_state(rules.clone(), body_limit))
         .layer(from_fn_with_state((auth, rules), guard::middleware))
         .layer(map_response(json_413))
