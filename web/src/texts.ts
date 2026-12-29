@@ -90,6 +90,8 @@ export const texts = {
   disconnectService: 'Disconnect',
   signInAgain: 'Sign in again',
   toolGroup: { read: 'Read', write: 'Write' },
+  allTools: { read: 'All read tools', write: 'All write tools' },
+  toolSetting: { off: 'Off', ask: 'Ask first', allow: 'Allow' },
   /** `since`: how long ago the tools shown were read; `null` when there are none. */
   couldntUpdateTools: (why: string, since: string | null) =>
     `Couldn't update the tools: ${why}${since === null ? '' : ` These are from ${since}.`}`,

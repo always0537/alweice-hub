@@ -3,7 +3,7 @@
 // service wrote is shown as text only.
 import { computed } from 'vue'
 import { useNow } from '../../now'
-import type { Service } from '../../services'
+import { type Service, servicesState } from '../../services'
 import { texts } from '../../texts'
 import { ago } from '../../time'
 import Btn from '../ui/Btn.vue'
@@ -17,6 +17,7 @@ const button = computed(() => {
   if (isConnected.value) return texts.disconnectService
   return service.state === 'off' ? texts.connectService : texts.signInAgain
 })
+const error = computed(() => servicesState.problems.get(service.id) ?? null)
 const listProblem = computed(() => {
   const { listProblem: why, listedAt } = service
   if (why === null) return null
@@ -58,6 +59,14 @@ const groups = computed(() => [
       {{ service.problem }}
     </p>
     <p
+      v-if="error !== null"
+      class="text-[13px] wrap-anywhere text-error"
+      role="alert"
+      data-test="service-error"
+    >
+      {{ error }}
+    </p>
+    <p
       v-if="listProblem !== null"
       class="text-[13px] wrap-anywhere text-error"
       data-test="service-list-problem"
@@ -65,7 +74,7 @@ const groups = computed(() => [
       {{ listProblem }}
     </p>
     <template v-for="{ id, tools } in groups" :key="id">
-      <ServiceTools v-if="tools.length > 0" :group="id" :tools="tools" />
+      <ServiceTools v-if="tools.length > 0" :service="service.id" :group="id" :tools="tools" />
     </template>
   </section>
 </template>

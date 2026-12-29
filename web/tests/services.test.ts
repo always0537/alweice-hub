@@ -284,3 +284,154 @@ describe('the page', () => {
     ])
   })
 })
+
+describe('what agents may do with a tool', () => {
+  const TOOLS = '/api/services/jira/tools'
+  const PUT = `PUT ${TOOLS}`
+  const sets = () => sent('PUT', TOOLS).map((c) => JSON.parse(c.body!))
+  /** Its three buttons, by the name they are given. */
+  const group = (name: string) => card().get(`[role=group][aria-label="${name}"]`)
+  const pressed = (name: string) =>
+    group(name)
+      .findAll('button[aria-pressed=true]')
+      .map((b) => b.text())
+  async function choose(name: string, setting: string) {
+    await group(name)
+      .findAll('button')
+      .find((b) => b.text() === setting)!
+      .trigger('click')
+    await settle()
+  }
+  /** Connected, with these settings instead of `allow`. */
+  const withSettings = (settings: Record<string, ServiceTool['setting']>) => {
+    const service = connected()
+    for (const t of service.tools) t.setting = settings[t.name] ?? 'allow'
+    return service
+  }
+
+  it('changing one tool', async () => {
+    await show(list(connected()))
+    expect(group('search').findAll('button').map((b) => b.text())).toEqual([
+      'Off',
+      'Ask first',
+      'Allow',
+    ])
+    const saving = later()
+    answer(PUT, saving.reply)
+    await choose('Add a comment', 'Ask first')
+    expect(pressed('Add a comment')).toEqual(['Ask first'])
+    expect(sets()).toEqual([{ set: { addComment: 'ask' } }])
+
+    saving.give(ok({ ...withSettings({ addComment: 'ask' }), account: 'you@example.com' }))
+    await settle()
+    expect(pressed('Add a comment')).toEqual(['Ask first'])
+    expect(byTest('service-account').text()).toBe('Signed in as you@example.com')
+    expect(reads()).toBe(1)
+
+    await choose('Add a comment', 'Ask first')
+    expect(sets()).toHaveLength(1)
+  })
+
+  it('changing a whole group', async () => {
+    await show(list(withSettings({ search: 'off' })))
+    expect(pressed('All read tools')).toEqual([])
+    expect(pressed('All write tools')).toEqual(['Allow'])
+    answer(PUT, ok(withSettings({ search: 'ask', getIssue: 'ask' })))
+    await choose('All read tools', 'Ask first')
+    expect(sets()).toEqual([{ set: { getIssue: 'ask', search: 'ask' } }])
+    expect(pressed('All read tools')).toEqual(['Ask first'])
+    expect([pressed('Get an issue'), pressed('search')]).toEqual([['Ask first'], ['Ask first']])
+    expect(pressed('All write tools')).toEqual(['Allow'])
+  })
+
+  it('a change that fails', async () => {
+    await show(list(connected()))
+    answer(PUT, error(400, 'BAD_REQUEST', 'Jira has no tool "search".'))
+    await choose('search', 'Off')
+    expect(pressed('search')).toEqual(['Allow'])
+    expect(byTest('service-error').text()).toBe('Jira has no tool "search".')
+
+    answer(PUT, 'pending')
+    vi.useFakeTimers()
+    try {
+      await group('search').get('[data-test=tool-off]').trigger('click')
+      expect(pressed('search')).toEqual(['Off'])
+      expect(has('service-error')).toBe(false)
+      await vi.advanceTimersByTimeAsync(10_000)
+    } finally {
+      vi.useRealTimers()
+    }
+    await settle()
+    expect(pressed('search')).toEqual(['Allow'])
+    expect(byTest('service-error').text()).toBe(CANT_REACH)
+    expect(has('unreachable')).toBe(false)
+
+    answer(PUT, error(500, 'INTERNAL', 'The Hub could not save it.'))
+    await choose('search', 'Off')
+    expect(byTest('service-error').text()).toBe('The Hub could not save it.')
+    expect(has('unreachable')).toBe(false)
+  })
+
+  it('a change under way is not undone', async () => {
+    await show(list(connected()))
+    const [first, second] = [later(), later()]
+    answer(PUT, first.reply, second.reply)
+    await choose('search', 'Off')
+    await send('services.changed')
+    expect(reads()).toBe(2)
+    expect(pressed('search')).toEqual(['Off'])
+
+    // One after another, so that the core ends with the last.
+    await choose('search', 'Ask first')
+    expect(sets()).toEqual([{ set: { search: 'off' } }])
+    first.give(ok(withSettings({ search: 'off' })))
+    await settle()
+    expect(pressed('search')).toEqual(['Ask first'])
+    expect(sets()).toEqual([{ set: { search: 'off' } }, { set: { search: 'ask' } }])
+    second.give(ok(withSettings({ search: 'ask' })))
+    await settle()
+    expect(pressed('search')).toEqual(['Ask first'])
+  })
+
+  it('an old reading does not undo a change, nor its answer a newer reading', async () => {
+    await show(list(connected()))
+    const [reading, saving] = [later(), later()]
+    answer('GET /api/services', reading.reply)
+    await send('services.changed')
+    answer(PUT, saving.reply)
+    await choose('search', 'Off')
+    saving.give(ok(withSettings({ search: 'off' })))
+    await settle()
+    reading.give(list(connected()))
+    await settle()
+    expect(pressed('search')).toEqual(['Off'])
+
+    const late = later()
+    answer(PUT, late.reply)
+    await choose('search', 'Ask first')
+    const newer = withSettings({ search: 'ask' })
+    newer.tools.push(tool('brandNew'))
+    answer('GET /api/services', list(newer))
+    await send('services.changed')
+    late.give(ok(withSettings({ search: 'ask' })))
+    await settle()
+    expect(pressed('search')).toEqual(['Ask first'])
+    expect(toolNames('write')).toContain('brandNew')
+  })
+
+  it('an update leaves the rows alone', async () => {
+    await show(list(connected()))
+    const rows = () => card().findAll('[data-test=service-tool]').map((r) => r.element)
+    const before = rows()
+    const button = group('search').get('[data-test=tool-ask]').element as HTMLElement
+    button.focus()
+    const more = connected()
+    more.tools.unshift(tool('aFirst', { readOnly: true }))
+    answer('GET /api/services', list(more))
+    await send('services.changed')
+    expect(toolNames('read')).toEqual(['aFirst', 'Get an issue', 'search'])
+    expect(rows().filter((r) => !before.includes(r))).toHaveLength(1)
+    expect(rows()).toEqual(expect.arrayContaining(before))
+    expect(document.activeElement).toBe(button)
+  })
+})
