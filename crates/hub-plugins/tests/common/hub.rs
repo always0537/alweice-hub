@@ -212,7 +212,6 @@ impl Hub {
         self.c.db().execute(sql, [name, &owed]).unwrap();
     }
 
-    /// Since when the plugin fails.
     pub fn plugin_fails(&self, name: &str) -> Option<i64> {
         let sql = "SELECT max(failing_since) FROM plugin_auto WHERE plugin = ?1";
         self.c.db().query_row(sql, [name], |r| r.get(0)).unwrap()
