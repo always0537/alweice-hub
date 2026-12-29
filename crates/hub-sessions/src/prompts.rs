@@ -406,7 +406,10 @@ impl Change {
 }
 
 /// The key must be there: leaving it out is not the same as `null`.
-fn text_or_null(body: &mut Map<String, Value>, key: &str) -> Result<Option<String>, ApiError> {
+pub(crate) fn text_or_null(
+    body: &mut Map<String, Value>,
+    key: &str,
+) -> Result<Option<String>, ApiError> {
     match body.remove(key) {
         Some(Value::Null) => Ok(None),
         Some(Value::String(text)) => Ok(Some(text)),

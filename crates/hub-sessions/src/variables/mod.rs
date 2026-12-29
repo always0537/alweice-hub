@@ -6,6 +6,7 @@
 //! The values can be secrets: none is ever logged or in an event, and nothing that holds them has a
 //! `Debug` that shows them.
 
+pub(crate) mod api;
 mod db;
 mod file;
 mod sync;

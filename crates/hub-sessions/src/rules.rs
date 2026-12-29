@@ -2,7 +2,7 @@ use hub_base::paths::PathMatch::{Exact, Segments};
 use hub_base::paths::{Forward, Limit, MESSAGE_BODY_LIMIT, PathRule, Upload};
 
 use crate::agent_mcp::MCP_PATH;
-use crate::{attachments, pictures};
+use crate::{attachments, pictures, variables};
 
 /// The rules of this part's paths.
 pub fn rules() -> Vec<PathRule> {
@@ -38,6 +38,9 @@ pub fn rules() -> Vec<PathRule> {
             Segments(&["api", "agents", "*", "sign-in"]),
             Segments(&["api", "agents", "*", "prompt"]),
             Segments(&["api", "agents", "*", "sign-in", "code"]),
+            Exact(variables::api::LIST_PATH),
+            Exact(variables::api::VALUE_PATH),
+            Exact(variables::api::REMOVE_PATH),
             Segments(&["api", "quotas", "*", "allow-extra"]),
         ]
         .map(|path| PathRule {

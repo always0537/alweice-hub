@@ -211,5 +211,6 @@ fn routes() -> Router<SessionsState> {
         .merge(pictures::api::routes())
         .merge(attachments::api::routes())
         .merge(prompts::routes())
+        .merge(variables::api::routes())
         .merge(sign_ins::api::routes())
 }

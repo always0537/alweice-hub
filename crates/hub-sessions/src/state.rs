@@ -39,12 +39,6 @@ pub struct SessionsState {
 }
 
 impl SessionsState {
-    /// Why the agent's settings file could not be brought in step at the last sync.
-    #[cfg(feature = "testing")]
-    pub fn variables_error(&self, agent_id: &str) -> Option<String> {
-        self.variables.error_of(agent_id)
-    }
-
     /// Logs what went wrong and returns the 500 to send. `context` and `err` must not hold
     /// secrets.
     pub(crate) fn internal(&self, context: &str, err: impl std::fmt::Display) -> ApiError {

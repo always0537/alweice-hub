@@ -140,6 +140,25 @@ fn prompt_paths() {
 }
 
 #[test]
+fn variable_paths() {
+    // Decoded, as sent: either being one is enough.
+    for (rest, raw) in [
+        ("variables", "variables"),
+        ("variables/value", "variables/value"),
+        ("variables/remove", "variables/remove"),
+        ("variables", "%76ariables"),
+        ("variables/value", "variables%2Fvalue"),
+        ("variables/remove", "variables/%72emove"),
+    ] {
+        assert!(is_browser_only(rest) || is_browser_only(raw), "{raw}");
+        assert!(is_forwarded(rest) && is_forwarded(raw), "{raw}");
+    }
+    for rest in ["variablesx", "variables/x"] {
+        assert!(!is_browser_only(rest), "{rest}");
+    }
+}
+
+#[test]
 fn plugin_paths() {
     // Decoded, as sent: either being one is enough.
     for (rest, raw) in [

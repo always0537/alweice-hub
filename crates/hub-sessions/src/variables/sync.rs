@@ -9,6 +9,7 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use hub_agent_base::registry::{self, Record};
 use hub_agent_base::{AgentError, Kinds};
+use serde::Serialize;
 use serde_json::json;
 use tokio::task::JoinHandle;
 use tokio::time::{MissedTickBehavior, timeout};
@@ -45,13 +46,13 @@ struct Held {
 }
 
 /// The variables without their values, and the agents.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct Listing {
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub(super) struct Listing {
     variables: Vec<Listed>,
     agents: Vec<ListedAgent>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 struct Listed {
     name: String,
     shared: bool,
@@ -59,7 +60,7 @@ struct Listed {
     own: Vec<String>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 struct ListedAgent {
     id: String,
     name: String,
@@ -133,9 +134,14 @@ impl Keeper {
         }
     }
 
-    #[cfg(feature = "testing")]
-    pub(crate) fn error_of(&self, agent_id: &str) -> Option<String> {
+    #[cfg(test)]
+    pub(super) fn error_of(&self, agent_id: &str) -> Option<String> {
         self.held().errors.get(agent_id).cloned()
+    }
+
+    pub(super) async fn list(&self, state: &SessionsState) -> Result<Listing, String> {
+        let stored = Stored::read(state).await?;
+        Ok(self.listing(&stored, &state.kinds))
     }
 
     fn listing(&self, stored: &Stored, kinds: &Kinds) -> Listing {
@@ -195,15 +201,10 @@ impl<'a> Turn<'a> {
         };
         if keeper.held().told.is_none() {
             // A window that has read the list before the first sync sees this.
-            let listing = turn.listing().await?;
+            let listing = keeper.list(state).await?;
             keeper.held().told = Some(listing);
         }
         Ok(turn)
-    }
-
-    async fn listing(&self) -> Result<Listing, String> {
-        let stored = Stored::read(self.state).await?;
-        Ok(self.state.variables.listing(&stored, &self.state.kinds))
     }
 
     /// Sets in every agent's file what it is to have.
@@ -238,7 +239,7 @@ impl<'a> Turn<'a> {
 
     /// Tells the web app when the list is not as it was last told of.
     pub(super) async fn tell(&self) -> Result<(), String> {
-        let listing = self.listing().await?;
+        let listing = self.state.variables.list(self.state).await?;
         let told = self.state.variables.held().told.replace(listing.clone());
         if told != Some(listing) {
             let sessions = &self.state.sessions;

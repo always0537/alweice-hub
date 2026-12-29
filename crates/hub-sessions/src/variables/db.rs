@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use hub_agent_base::session::Variables;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 /// Every value there is.
 #[derive(Default)]
@@ -49,4 +49,18 @@ impl Values {
         }
         Variables(all)
     }
+}
+
+/// The shared value (`None`) or the agent's own.
+pub(super) fn value(
+    conn: &Connection,
+    name: &str,
+    agent_id: Option<&str>,
+) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT value FROM agent_variables WHERE name = ?1 AND agent_id IS ?2",
+        (name, agent_id),
+        |row| row.get(0),
+    )
+    .optional()
 }

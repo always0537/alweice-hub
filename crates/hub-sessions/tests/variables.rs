@@ -1,4 +1,5 @@
-//! The agents' variables (PRD-68): that their settings files are kept in step with the database.
+//! The agents' variables (PRD-68): that their settings files are kept in step with the database, and
+//! `/api/variables*` over real HTTP.
 //! Every agent here has its folder in the core's temporary home. What is told of another machine is
 //! tested in hub-core.
 
@@ -12,9 +13,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::machines::browser;
-use common::{Socket, TestCore, next, sign_in, try_connect, wait_until};
+use common::{JSON, Resp, Socket, TestCore, next, sign_in, try_connect, wait_until};
 use serde_json::{Value, json};
 
+const VARIABLES: &str = "/api/variables";
+const VALUE: &str = "/api/variables/value";
 const MISSING: &str = "its folder is missing";
 
 /// A core that syncs all the time, with a password, and the cookie of a browser signed in to it.
@@ -105,8 +108,29 @@ fn wait_for(path: &Path, want: &[(&str, &str)]) {
     wait_until(&what, || has(path, want));
 }
 
-fn error(c: &TestCore, id: &str) -> Option<String> {
-    c.state().variables_error(id)
+fn get(c: &TestCore, cookie: &str) -> Value {
+    let r = browser(c, cookie, "GET", VARIABLES, None);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.all("cache-control"), ["no-store"]);
+    r.json()
+}
+
+/// Why the agent's file could not be brought in step, as the web app is told.
+fn error(c: &TestCore, cookie: &str, id: &str) -> Option<String> {
+    let agents = get(c, cookie)["agents"].as_array().unwrap().clone();
+    let agent = agents.iter().find(|agent| agent["id"] == id).unwrap();
+    agent["error"].as_str().map(str::to_string)
+}
+
+/// Asks for one value.
+fn value(c: &TestCore, cookie: &str, name: &str, agent: Option<&str>) -> Resp {
+    let body = json!({"name": name, "agent": agent}).to_string();
+    browser(c, cookie, "POST", VALUE, Some(&body))
+}
+
+fn assert_error(r: &Resp, status: u16, code: &str) {
+    assert_eq!(r.status, status, "{}", r.body);
+    assert_eq!(r.code(), code, "{}", r.body);
 }
 
 fn events(c: &TestCore) -> Socket {
@@ -254,7 +278,7 @@ fn each_agent_gets_its_own_values() {
     wait_for(&config, &[("X", "changed")]);
     assert!(has(&second_path, &[("X", "own")]));
     assert_eq!(common::files_under(&agy), Vec::<PathBuf>::new());
-    assert_eq!(error(&c, &agy_id), None);
+    assert_eq!(error(&c, &cookie, &agy_id), None);
 }
 
 #[test]
@@ -264,9 +288,9 @@ fn a_folder_that_is_not_there_is_not_made() {
     let (picked, picked_path) = agent(&c, &cookie, "claude", "picked");
     fs::remove_dir(picked_path.parent().unwrap()).unwrap();
     store(&c, "X", None, "x");
-    wait_until("the error", || error(&c, &picked).is_some());
-    assert_eq!(error(&c, &picked).unwrap(), MISSING);
-    assert_eq!(error(&c, &default), None);
+    wait_until("the error", || error(&c, &cookie, &picked).is_some());
+    assert_eq!(error(&c, &cookie, &picked).unwrap(), MISSING);
+    assert_eq!(error(&c, &cookie, &default), None);
     let dir = c.home().join(".codex");
     assert!(!dir.exists() && !picked_path.parent().unwrap().exists());
 
@@ -274,7 +298,7 @@ fn a_folder_that_is_not_there_is_not_made() {
     wait_for(&dir.join("config.toml"), &[("X", "x")]);
     fs::create_dir(picked_path.parent().unwrap()).unwrap();
     wait_for(&picked_path, &[("X", "x")]);
-    wait_until("no error", || error(&c, &picked).is_none());
+    wait_until("no error", || error(&c, &cookie, &picked).is_none());
 }
 
 #[test]
@@ -335,11 +359,11 @@ fn what_cannot_be_changed_is_said_of_it_alone() {
     store(&c, "X", None, "x");
     wait_for(&good_path, &[("X", "x")]);
     for (id, path, bytes, why) in &broken {
-        wait_until(why, || error(&c, id).is_some());
-        assert_eq!(error(&c, id).as_deref(), Some(*why));
+        wait_until(why, || error(&c, &cookie, id).is_some());
+        assert_eq!(error(&c, &cookie, id).as_deref(), Some(*why));
         assert_eq!(&fs::read(path).ok(), bytes, "{why}");
     }
-    assert_eq!(error(&c, &good), None);
+    assert_eq!(error(&c, &cookie, &good), None);
 
     if let Some(path) = read_only {
         set_read_only(&path, false);
@@ -353,7 +377,7 @@ fn what_cannot_be_changed_is_said_of_it_alone() {
     }
     for (id, path, _, why) in &broken {
         wait_for(path, &[("X", "x")]);
-        wait_until(why, || error(&c, id).is_none());
+        wait_until(why, || error(&c, &cookie, id).is_none());
     }
     assert_eq!(fs::read(&kept).unwrap(), b"{}");
 }
@@ -413,12 +437,129 @@ fn a_sync_tells_of_what_it_changed_only() {
     let seq = c.state().sessions.seq();
     swap(&path, "{");
     told(&mut socket);
-    assert!(error(&c, &id).is_some());
+    assert!(error(&c, &cookie, &id).is_some());
     swap(&path, "{}");
     told(&mut socket);
-    assert_eq!(error(&c, &id), None);
+    assert_eq!(error(&c, &cookie, &id), None);
     // Nothing was told in between.
     assert_eq!(c.state().sessions.seq(), seq + 2);
-    let r = browser(&c, &cookie, "GET", "/api/agents", None);
-    assert_eq!(r.status, 200, "{}", r.body);
+}
+
+#[test]
+fn the_list_has_every_variable_and_no_value() {
+    let (c, cookie) = core();
+    assert_eq!(get(&c, &cookie), json!({"variables": [], "agents": []}));
+    let zeta = add(&c, &cookie, "codex", None, "zeta");
+    let beta = add(&c, &cookie, "agy", None, "Beta");
+    let alpha = add(&c, &cookie, "claude", None, "alpha");
+    c.db()
+        .execute(
+            "INSERT INTO agents (id, kind, dir, dir_key, name, name_key)
+             VALUES ('gone1', 'gone', NULL, '', 'middle', 'middle')",
+            [],
+        )
+        .unwrap();
+    store(&c, "b/c", None, "secret-1");
+    store(&c, "B", Some(&zeta), "secret-2");
+    store(&c, "B", Some(&alpha), "secret-3");
+    store(&c, "a", None, "secret-4");
+    store(&c, "a", Some(&beta), "secret-5");
+    let listed = get(&c, &cookie);
+    assert_eq!(
+        listed,
+        json!({
+            "variables": [
+                {"name": "B", "shared": false, "own": [alpha, zeta]},
+                {"name": "a", "shared": true, "own": [beta]},
+                {"name": "b/c", "shared": true, "own": []},
+            ],
+            "agents": [
+                {"id": alpha, "name": "alpha", "terminal": true, "error": null},
+                {"id": beta, "name": "Beta", "terminal": false, "error": null},
+                {"id": zeta, "name": "zeta", "terminal": true, "error": null},
+            ],
+        })
+    );
+    assert!(!listed.to_string().contains("secret"));
+}
+
+#[test]
+fn a_value_is_given_as_it_is() {
+    let (c, cookie) = core();
+    let id = add(&c, &cookie, "claude", None, "work");
+    let odd = " \"a\"\\\r\n\t中文 🦀 ";
+    store(&c, "a/b", None, odd);
+    store(&c, "a/b", Some(&id), "");
+    store(&c, "SHARED", None, "x");
+    for (agent, want) in [(None, odd), (Some(&*id), "")] {
+        let r = value(&c, &cookie, "a/b", agent);
+        assert_eq!((r.status, r.json()), (200, json!({ "value": want })));
+        assert_eq!(r.all("cache-control"), ["no-store"]);
+    }
+    for (name, agent) in [
+        ("A/B", None),
+        ("SHARED", Some(&*id)),
+        ("SHARED", Some("nobody")),
+    ] {
+        let r = value(&c, &cookie, name, agent);
+        assert_error(&r, 404, "NOT_FOUND");
+        let message = &r.json()["error"]["message"];
+        assert_eq!(message, "This variable has no such value.");
+    }
+}
+
+/// Every route, with a request that is fine.
+fn routes() -> Vec<(&'static str, &'static str, Value)> {
+    vec![
+        ("GET", VARIABLES, Value::Null),
+        ("POST", VALUE, json!({"name": "X", "agent": null})),
+    ]
+}
+
+#[test]
+fn every_route_takes_a_signed_in_browser() {
+    let (c, cookie) = core();
+    store(&c, "X", None, "x");
+    let send = |headers: &[(&str, &str)]| -> Vec<Resp> {
+        let ask = |(method, path, body): (&str, &str, Value)| {
+            let body = body.to_string();
+            let body = (method != "GET").then_some(&*body);
+            c.req(method, path, &[headers, &[JSON]].concat(), body)
+        };
+        routes().into_iter().map(ask).collect()
+    };
+    for r in send(&[]) {
+        assert_eq!(r.status, 401);
+    }
+    let bearer = ("Authorization", &*c.bearer());
+    for r in send(&[bearer]) {
+        assert_error(&r, 403, "BROWSER_ONLY");
+    }
+    let r = c.req("POST", "/api/lock", &[("Cookie", &cookie), JSON], None);
+    assert_eq!(r.status, 204, "{}", r.body);
+    for r in send(&[("Cookie", &cookie)]) {
+        assert_error(&r, 423, "LOCKED");
+    }
+    // Nothing was changed; another machine's Hub asks for its browser.
+    for r in send(&[bearer, ("X-Alweice-Via", "browser")]) {
+        assert_eq!(r.status, 200, "{}", r.body);
+    }
+}
+
+#[test]
+fn a_bad_request_for_a_value() {
+    let (c, cookie) = core();
+    store(&c, "X", None, "x");
+    for body in [
+        json!({"name": "X"}),
+        json!({"name": "X", "agent": 1}),
+        json!({"agent": null}),
+        json!({"name": null, "agent": null}),
+        json!(["X"]),
+    ] {
+        let r = browser(&c, &cookie, "POST", VALUE, Some(&body.to_string()));
+        assert_error(&r, 400, "BAD_REQUEST");
+    }
+    let r = browser(&c, &cookie, "POST", VALUE, Some("not json"));
+    assert_error(&r, 400, "BAD_REQUEST");
 }
