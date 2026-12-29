@@ -18,7 +18,6 @@ fn signed_in(hooks: Hooks) -> (TestCore, FakeService) {
         ..hooks
     });
     fake.sign_in(&core, &cookie);
-    wait_until_listed(&core);
     (core, fake)
 }
 
@@ -270,7 +269,6 @@ fn one_limit_for_everything() {
         ..with(&[fake.service()])
     });
     fake.sign_in(&core, &cookie);
-    wait_until_listed(&core);
     // It forgets the connection.
     core.restart();
     let calls = fake.calls().len();

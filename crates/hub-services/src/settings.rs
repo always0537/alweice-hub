@@ -1,0 +1,260 @@
+//! What the user lets the agents do: a setting for each tool, and what they allowed for a whole
+//! session. Every call is decided here, by how things are at that moment.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use hub_base::tool::{Approved, Called, Decision, ToolDef, ToolOutcome};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::watch;
+
+use crate::errors::ServiceError;
+use crate::mcp::McpResult;
+use crate::names::{is_of, named};
+use crate::services::{Services, Slot, lock};
+use crate::store::{self, SignIn};
+
+const TURNED_OFF: &str = "The user turned this tool off in Alweice Hub.";
+
+const NOT_KEPT: &str =
+    "Nothing was done: Alweice Hub could not save that the user allowed this. Try again.";
+
+/// What becomes of a call of a tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Setting {
+    /// No agent gets it.
+    Off,
+    /// The user is asked each time.
+    Ask,
+    Allow,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Allowed {
+    /// The id of the machine the session runs on; `local` is this one.
+    pub(crate) machine: String,
+    pub(crate) session: String,
+    /// The tool's name at the service.
+    pub(crate) tool: String,
+}
+
+/// What is known of a service, the same as in the database: whoever changes it holds the database
+/// and writes there first.
+#[derive(Default)]
+pub(crate) struct Known {
+    pub(crate) sign_in: Option<SignIn>,
+    /// By the tool's name at the service, also for tools it does not have now; the others are
+    /// allowed.
+    pub(crate) settings: HashMap<String, Setting>,
+    pub(crate) allowed: HashSet<Allowed>,
+}
+
+impl Known {
+    pub(crate) fn setting(&self, tool: &str) -> Setting {
+        self.settings.get(tool).copied().unwrap_or(Setting::Allow)
+    }
+
+    pub(crate) fn list(&self) -> &[Value] {
+        let tools = self.sign_in.as_ref().and_then(|s| s.tools.as_ref());
+        tools.map_or(&[], |tools| tools.as_slice())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotSet {
+    NoService,
+    NoTool(String),
+    /// Why the database did not do what it was asked; only for the log.
+    Database(String),
+}
+
+/// What comes of a call as things are now.
+enum Verdict {
+    Go {
+        slot: Arc<Slot>,
+        /// The tool's name at the service.
+        tool: String,
+    },
+    Ask,
+    /// With what the agent is told.
+    Refused(String),
+}
+
+impl Services {
+    /// The tools an agent that starts now gets, those of a sign-in that no longer works too: once
+    /// the user signed in again they work without another start. Has the lists read again for the
+    /// next start.
+    pub fn tools(&self) -> Vec<ToolDef> {
+        self.refresh();
+        let tools = |slot: &Arc<Slot>| {
+            let known = lock(&slot.known);
+            let tools = named(&slot.service.id, known.list()).into_iter();
+            tools
+                .filter(|tool| tool.unusable.is_none())
+                .filter(|tool| known.setting(tool.own_name) != Setting::Off)
+                .map(|tool| tool.def(&slot.service))
+                .collect::<Vec<_>>()
+        };
+        self.0.slots.iter().flat_map(tools).collect()
+    }
+
+    /// Does one call for an agent in `session` on `machine`, which knows the tool as `tool`, or says
+    /// that the user has to be asked first.
+    pub async fn call_as(
+        &self,
+        machine: &str,
+        session: &str,
+        tool: &str,
+        args: Value,
+        approved: Option<Approved>,
+    ) -> Called {
+        let judge = || self.judge(machine, session, tool, approved.is_some());
+        let mut verdict = judge();
+        if approved == Some(Approved::Session)
+            && let Verdict::Go { slot, tool } = &verdict
+        {
+            let allowed = Allowed {
+                machine: machine.to_string(),
+                session: session.to_string(),
+                tool: tool.clone(),
+            };
+            if let Err(e) = self.allow(slot, allowed).await {
+                self.internal(e);
+                return Called::Done(ToolOutcome::Err(NOT_KEPT.to_string()));
+            }
+            // The user may have turned it off meanwhile.
+            verdict = judge();
+        }
+        let (slot, tool) = match verdict {
+            Verdict::Go { slot, tool } => (slot, tool),
+            Verdict::Ask => return Called::Ask,
+            Verdict::Refused(why) => return Called::Done(ToolOutcome::Err(why)),
+        };
+        let service = &slot.service;
+        Called::Done(match self.call(&service.id, &tool, args).await {
+            Ok(McpResult { content, is_error }) => ToolOutcome::Mcp { content, is_error },
+            Err(e) => ToolOutcome::Err(e.message(&service.name)),
+        })
+    }
+
+    /// What [`Services::call_as`] would do without an approval. Asks no service.
+    pub fn decide(&self, machine: &str, session: &str, tool: &str) -> Decision {
+        match self.judge(machine, session, tool, false) {
+            Verdict::Go { .. } => Decision::Go,
+            Verdict::Ask => Decision::Ask,
+            Verdict::Refused(why) => Decision::Refused(why),
+        }
+    }
+
+    /// Goes up by one when a setting, a sign-in or what is allowed for a session changes.
+    pub fn changed(&self) -> watch::Receiver<u64> {
+        self.0.changes.subscribe()
+    }
+
+    pub(crate) fn note_change(&self) {
+        self.0.changes.send_modify(|changes| *changes += 1);
+    }
+
+    /// The sign-in comes before the setting: a user asked about a call that cannot be made would be
+    /// asked again after signing in.
+    fn judge(&self, machine: &str, session: &str, name: &str, approved: bool) -> Verdict {
+        let unknown = || Verdict::Refused(format!("Unknown tool: {name}"));
+        let mut slots = self.0.slots.iter();
+        let Some(slot) = slots.find(|slot| is_of(&slot.service.id, name)) else {
+            return unknown();
+        };
+        let refused = |e: ServiceError| Verdict::Refused(e.message(&slot.service.name));
+        let known = lock(&slot.known);
+        let leaving = slot.leaving.load(Ordering::SeqCst) > 0;
+        let Some(sign_in) = known.sign_in.as_ref().filter(|_| !leaving) else {
+            return refused(ServiceError::NotConnected);
+        };
+        if sign_in.access_token.is_none() {
+            return refused(ServiceError::SignInAgain);
+        }
+        let mut tools = named(&slot.service.id, known.list()).into_iter();
+        let Some(tool) = tools.find(|tool| tool.name == name && tool.unusable.is_none()) else {
+            return unknown();
+        };
+        let tool = tool.own_name.to_string();
+        let is_allowed = || {
+            known.allowed.contains(&Allowed {
+                machine: machine.to_string(),
+                session: session.to_string(),
+                tool: tool.clone(),
+            })
+        };
+        match known.setting(&tool) {
+            Setting::Off => return Verdict::Refused(TURNED_OFF.to_string()),
+            Setting::Ask if !approved && !is_allowed() => return Verdict::Ask,
+            Setting::Ask | Setting::Allow => {}
+        }
+        Verdict::Go {
+            slot: slot.clone(),
+            tool,
+        }
+    }
+
+    async fn allow(&self, slot: &Arc<Slot>, allowed: Allowed) -> Result<(), String> {
+        let (services, slot) = (self.clone(), slot.clone());
+        let kept = self.0.db.call(move |c| {
+            if lock(&slot.known).allowed.contains(&allowed) {
+                return Ok(());
+            }
+            store::allow(c, &slot.service.id, &allowed)?;
+            lock(&slot.known).allowed.insert(allowed);
+            services.note_change();
+            Ok(())
+        });
+        kept.await
+    }
+
+    /// Changes the settings of some tools of `service`, by their names there: all or none. What was
+    /// allowed for a session of a tool that gets another setting is over.
+    pub async fn set_tools(
+        &self,
+        service: &str,
+        mut set: BTreeMap<String, Setting>,
+    ) -> Result<(), NotSet> {
+        let slot = self.slot(service).ok_or(NotSet::NoService)?;
+        let services = self.clone();
+        let done = self.0.db.call(move |c| {
+            {
+                let known = lock(&slot.known);
+                let has = |name: &String| known.list().iter().any(|tool| tool["name"] == **name);
+                if let Some(name) = set.keys().find(|name| !has(name)) {
+                    return Ok(Err(NotSet::NoTool(name.clone())));
+                }
+                set.retain(|tool, setting| known.setting(tool) != *setting);
+            }
+            if set.is_empty() {
+                return Ok(Ok(()));
+            }
+            let tx = c.transaction()?;
+            for (tool, setting) in &set {
+                store::save_setting(&tx, &slot.service.id, tool, *setting)?;
+                store::clear_allowed_tool(&tx, &slot.service.id, tool)?;
+            }
+            tx.commit()?;
+            {
+                let mut known = lock(&slot.known);
+                known.allowed.retain(|a| !set.contains_key(&a.tool));
+                known.settings.extend(set);
+            }
+            services.note_change();
+            services.tell();
+            Ok(Ok(()))
+        });
+        done.await.unwrap_or_else(|e| Err(NotSet::Database(e)))
+    }
+
+    /// Tells the browsers to read the services again.
+    pub(crate) fn tell(&self) {
+        if let Some(bus) = self.0.bus.upgrade() {
+            bus.publish("services.changed", None, json!({}));
+        }
+    }
+}

@@ -1216,5 +1216,6 @@ fn agent_mcp_spec(launch: Option<&LaunchTicket>) -> Option<AgentMcpSpec> {
         guide_file: ticket.guide_file.clone(),
         extra_dirs: ticket.extra_dirs.clone(),
         auto_allow: ticket.auto_allow.clone(),
+        allow_all: ticket.auto_allow.len() == ticket.tools.len(),
     })
 }

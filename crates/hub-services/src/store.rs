@@ -6,6 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::Value;
 
 use crate::secret::Secret;
+use crate::settings::{Allowed, Known, Setting};
 
 /// The sign-in to one service, and what was read with it; the columns say what each is.
 #[derive(Debug, Clone, PartialEq)]
@@ -66,7 +67,33 @@ pub(crate) fn forget_client(
     Ok(())
 }
 
-pub(crate) fn sign_in(c: &Connection, service: &str) -> rusqlite::Result<Option<SignIn>> {
+pub(crate) fn known(c: &Connection, service: &str) -> rusqlite::Result<Known> {
+    let mut settings = c.prepare("SELECT tool, setting FROM service_tools WHERE service = ?1")?;
+    let settings = settings.query_map([service], |r| {
+        let setting = match r.get::<_, String>(1)?.as_str() {
+            "ask" => Setting::Ask,
+            // The strictest for one only a newer Hub knows.
+            _ => Setting::Off,
+        };
+        Ok((r.get(0)?, setting))
+    })?;
+    let mut allowed =
+        c.prepare("SELECT machine, session, tool FROM service_allowed WHERE service = ?1")?;
+    let allowed = allowed.query_map([service], |r| {
+        Ok(Allowed {
+            machine: r.get(0)?,
+            session: r.get(1)?,
+            tool: r.get(2)?,
+        })
+    })?;
+    Ok(Known {
+        sign_in: sign_in(c, service)?,
+        settings: settings.collect::<rusqlite::Result<_>>()?,
+        allowed: allowed.collect::<rusqlite::Result<_>>()?,
+    })
+}
+
+fn sign_in(c: &Connection, service: &str) -> rusqlite::Result<Option<SignIn>> {
     c.query_row(
         "SELECT client_id, access_token, expires_at, refresh_token, renewed_at, problem, account,
                 sites, tools, listed_at, list_problem
@@ -131,7 +158,52 @@ pub(crate) fn remove_sign_in(c: &Connection, service: &str) -> rusqlite::Result<
     Ok(())
 }
 
-/// What the user allowed for whole sessions was for the account signed in then.
+/// `tool` is its name at the service.
+pub(crate) fn save_setting(
+    c: &Connection,
+    service: &str,
+    tool: &str,
+    setting: Setting,
+) -> rusqlite::Result<()> {
+    let setting = match setting {
+        Setting::Off => "off",
+        Setting::Ask => "ask",
+        Setting::Allow => {
+            c.execute(
+                "DELETE FROM service_tools WHERE service = ?1 AND tool = ?2",
+                [service, tool],
+            )?;
+            return Ok(());
+        }
+    };
+    c.execute(
+        "INSERT OR REPLACE INTO service_tools (service, tool, setting) VALUES (?1, ?2, ?3)",
+        [service, tool, setting],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn allow(c: &Connection, service: &str, allowed: &Allowed) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT OR IGNORE INTO service_allowed (machine, session, service, tool)
+         VALUES (?1, ?2, ?3, ?4)",
+        [&allowed.machine, &allowed.session, service, &allowed.tool],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn clear_allowed_tool(
+    c: &Connection,
+    service: &str,
+    tool: &str,
+) -> rusqlite::Result<()> {
+    c.execute(
+        "DELETE FROM service_allowed WHERE service = ?1 AND tool = ?2",
+        [service, tool],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn clear_allowed(c: &Connection, service: &str) -> rusqlite::Result<()> {
     c.execute("DELETE FROM service_allowed WHERE service = ?1", [service])?;
     Ok(())

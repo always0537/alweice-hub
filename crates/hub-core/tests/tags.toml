@@ -146,6 +146,9 @@ uses = ["hub-agents", "hub-machines", "hub-sessions"]
 uses = ["hub-cli", "hub-machines", "hub-sessions"]
 runs_the_executable = "the container runs the built alweice-hub"
 
+[services_cross]
+uses = ["hub-machines", "hub-services", "hub-sessions"]
+
 [session_messages]
 uses = ["hub-agents", "hub-machines", "hub-sessions"]
 

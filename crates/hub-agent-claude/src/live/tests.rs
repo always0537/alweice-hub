@@ -4180,6 +4180,7 @@ fn agent_mcp(root: &Path) -> AgentMcpSpec {
         guide_file: root.join("agent-guides").join("S1.md"),
         extra_dirs: vec![root.join("drafts").join("S1")],
         auto_allow: vec!["render_html".into()],
+        allow_all: true,
     }
 }
 
@@ -4217,7 +4218,7 @@ fn new_args_with(id: &str, mcp: &AgentMcpSpec) -> Vec<String> {
         "stream-json".into(),
         "--verbose".into(),
         format!("--append-system-prompt-file={}", mcp.guide_file.display()),
-        "--allowedTools=mcp__alweice-hub__render_html".into(),
+        "--allowedTools=mcp__alweice-hub".into(),
         "--permission-prompt-tool=stdio".into(),
         "--permission-mode=auto".into(),
         format!("--session-id={id}"),
@@ -4258,9 +4259,10 @@ async fn live_start_args_with_agent_mcp() {
     assert_eq!(rest, expected);
     assert_eq!(config, expected_mcp_config(&mcp));
 
-    // Two tools: one argument, joined with commas. Two folders: one argument each, in order.
+    // Two tools among others that ask: one argument, joined with commas. Two folders: one argument each, in order.
     let two = AgentMcpSpec {
         auto_allow: vec!["a".into(), "b".into()],
+        allow_all: false,
         extra_dirs: vec![root.join("d1"), root.join("d2")],
         ..mcp.clone()
     };
@@ -4281,6 +4283,7 @@ async fn live_start_args_with_agent_mcp() {
     // None to allow, no folders: no `--allowedTools`, no `--add-dir`.
     let none = AgentMcpSpec {
         auto_allow: Vec::new(),
+        allow_all: false,
         extra_dirs: Vec::new(),
         ..mcp.clone()
     };

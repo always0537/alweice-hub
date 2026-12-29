@@ -11,7 +11,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hub_base::random_secret;
-use hub_base::testing::{Client, browser};
+use hub_base::testing::{Client, browser, wait_until};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -260,8 +260,8 @@ impl FakeService {
         code
     }
 
-    /// Signs in to the service as the user would with this Hub cookie. The list of tools comes
-    /// later.
+    /// Signs in to the service as the user would with this Hub cookie, and waits until the Hub has
+    /// the list of tools and the account.
     pub fn sign_in(&self, core: &Client, cookie: &str) {
         let path = format!("/api/services/{}/connect", self.service().id);
         let r = browser(core, cookie, "POST", &path, Some("{}"));
@@ -270,6 +270,14 @@ impl FakeService {
         let body = json!({ "state": state_of(&url), "code": self.authorize(&url) }).to_string();
         let r = browser(core, cookie, "POST", "/api/services/callback", Some(&body));
         assert_eq!(r.status, 200, "{}", r.body);
+        wait_until("the tools and the account", || {
+            let r = browser(core, cookie, "GET", "/api/services", None);
+            assert_eq!(r.status, 200, "{}", r.body);
+            let all = r.json();
+            let mut services = all["services"].as_array().unwrap().iter();
+            let now = services.find(|s| s["id"] == self.service().id).unwrap();
+            now["listedAt"].is_i64() && now["account"].is_string()
+        });
     }
 
     /// Every request for `step` so far.

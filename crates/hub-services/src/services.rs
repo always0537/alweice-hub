@@ -7,7 +7,6 @@ use hub_base::error::{ApiError, internal};
 use hub_base::log::Log;
 use hub_base::{Db, PartEnv};
 use rusqlite::Connection as Database;
-use serde_json::json;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
@@ -17,6 +16,7 @@ use crate::lists::Reading;
 use crate::oauth::Metadata;
 use crate::renewal::{Exchanges, Renewals};
 use crate::service::Service;
+use crate::settings::Known;
 use crate::sign_in::Attempt;
 use crate::store::{self, SignIn};
 
@@ -31,9 +31,11 @@ pub(crate) struct Inner {
     pub(crate) log: Log,
     pub(crate) limits: Limits,
     /// Weak: the bus must not outlive the server for this.
-    bus: Weak<Bus>,
+    pub(crate) bus: Weak<Bus>,
     pub(crate) runtime: Handle,
     pub(crate) exchanges: watch::Sender<Exchanges>,
+    /// See [`Services::changed`].
+    pub(crate) changes: watch::Sender<u64>,
 }
 
 /// One service and what the Hub knows of it.
@@ -43,8 +45,8 @@ pub(crate) struct Slot {
     pub(crate) attempt: Mutex<Attempt>,
     /// Held while tokens are asked for and kept, and while they are given up: one at a time.
     pub(crate) turn: Arc<tokio::sync::Mutex<()>>,
-    /// The same as in the database; only [`Services::change`] changes either.
-    sign_in: Mutex<Option<SignIn>>,
+    /// Its sign-in is changed only by [`Services::change`].
+    pub(crate) known: Mutex<Known>,
     /// The last number given; see [`Slot::next_number`].
     numbers: AtomicU64,
     /// How many requests to sign out are under way: nothing new is done with the sign-in then.
@@ -61,12 +63,12 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Slot {
-    fn new(service: Service, sign_in: Option<SignIn>) -> Slot {
+    fn new(service: Service, known: Known) -> Slot {
         Slot {
             service,
             attempt: Mutex::default(),
             turn: Arc::default(),
-            sign_in: Mutex::new(sign_in),
+            known: Mutex::new(known),
             numbers: AtomicU64::new(0),
             leaving: AtomicUsize::new(0),
             metadata: Mutex::default(),
@@ -83,7 +85,7 @@ impl Slot {
     }
 
     pub(crate) fn sign_in(&self) -> Option<SignIn> {
-        lock(&self.sign_in).clone()
+        lock(&self.known).sign_in.clone()
     }
 }
 
@@ -92,8 +94,8 @@ impl Services {
         let services = hooks.services();
         let read = env.db.call(move |c| {
             let slot = |service: Service| {
-                let sign_in = store::sign_in(c, &service.id)?;
-                Ok(Arc::new(Slot::new(service, sign_in)))
+                let known = store::known(c, &service.id)?;
+                Ok(Arc::new(Slot::new(service, known)))
             };
             services.into_iter().map(slot).collect()
         });
@@ -106,6 +108,7 @@ impl Services {
             bus: Arc::downgrade(&env.bus),
             runtime: Handle::current(),
             exchanges: watch::Sender::default(),
+            changes: watch::Sender::default(),
         })))
     }
 
@@ -114,7 +117,9 @@ impl Services {
     }
 
     /// Changes the sign-in to a service to what `change` makes of it, in the database first; it may
-    /// change other tables too. Tells the browsers when something they show is another.
+    /// change other tables too. What the user allowed for whole sessions was for the account signed
+    /// in then: with another sign-in, or none, that is over. Tells the browsers when something they
+    /// show is another.
     pub(crate) async fn change(
         &self,
         slot: &Arc<Slot>,
@@ -122,7 +127,7 @@ impl Services {
         + Send
         + 'static,
     ) -> Result<(), String> {
-        let (slot, bus) = (slot.clone(), self.0.bus.clone());
+        let (services, slot) = (self.clone(), slot.clone());
         let changed = self.0.db.call(move |c| {
             let id = &slot.service.id;
             let before = slot.sign_in();
@@ -133,11 +138,31 @@ impl Services {
                 Some(sign_in) => store::save_sign_in(&tx, id, sign_in)?,
                 None => store::remove_sign_in(&tx, id)?,
             }
+            let number = |sign_in: &Option<SignIn>| sign_in.as_ref().map(|s| s.number);
+            let is_another = after.is_none() || number(&after) != number(&before);
+            if is_another {
+                store::clear_allowed(&tx, id)?;
+            }
             tx.commit()?;
+            let works = |sign_in: &Option<SignIn>| {
+                let sign_in = sign_in.as_ref();
+                sign_in.map(|s| (s.number, s.access_token.is_some()))
+            };
+            let counts = works(&before) != works(&after);
             let told = before.map(shown) != after.clone().map(shown);
-            *lock(&slot.sign_in) = after;
-            if told && let Some(bus) = bus.upgrade() {
-                bus.publish("services.changed", None, json!({}));
+            {
+                let mut known = lock(&slot.known);
+                known.sign_in = after;
+                if is_another {
+                    known.allowed.clear();
+                }
+                // Under the lock: whoever sees the change finds it counted.
+                if counts {
+                    services.note_change();
+                }
+            }
+            if told {
+                services.tell();
             }
             Ok(())
         });

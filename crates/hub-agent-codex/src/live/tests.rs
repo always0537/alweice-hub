@@ -20,7 +20,7 @@ use tempfile::TempDir;
 
 use super::super::tests::saved_conversation;
 use super::super::{Codex, items};
-use super::COMPACTION;
+use super::{COMPACTION, thread_params};
 
 /// The main conversation's thread id in every fixture.
 const ID: &str = "01a27250-adad-7470-b315-78e2f547426a";
@@ -182,6 +182,7 @@ impl Fake {
             guide_file: self.root.join("guide.md"),
             extra_dirs: vec![self.drafts()],
             auto_allow: vec!["render_html".to_string()],
+            allow_all: true,
         }
     }
 
@@ -341,8 +342,7 @@ async fn live_start_mounts_the_hub() {
         "alweice-hub": {
             "url": "http://127.0.0.1:7801/mcp",
             "http_headers": {"Authorization": "Bearer k1"},
-            "default_tools_approval_mode": "prompt",
-            "tools": {"render_html": {"approval_mode": "approve"}},
+            "default_tools_approval_mode": "approve",
         }
     });
     expected["config"]["sandbox_workspace_write"] =
@@ -352,6 +352,27 @@ async fn live_start_mounts_the_hub() {
     assert_eq!(request(&sent, "thread/start")["params"], expected);
     // The key goes only through stdin.
     assert_eq!(recording.args, vec!["app-server"]);
+}
+
+#[test]
+fn only_some_tools_need_no_question() {
+    let fake = Fake::new();
+    let mcp = AgentMcpSpec {
+        auto_allow: vec!["a".to_string(), "b".to_string()],
+        allow_all: false,
+        ..fake.agent_mcp()
+    };
+    let params = thread_params(&fake.work, Some(&mcp), None);
+    let approve = json!({"approval_mode": "approve"});
+    assert_eq!(
+        params["config"]["mcp_servers"]["alweice-hub"],
+        json!({
+            "url": "http://127.0.0.1:7801/mcp",
+            "http_headers": {"Authorization": "Bearer k1"},
+            "default_tools_approval_mode": "prompt",
+            "tools": {"a": approve, "b": approve},
+        })
+    );
 }
 
 #[tokio::test]

@@ -2002,6 +2002,7 @@ async fn script_logs_the_agent_mcp() {
         guide_file: guide_file.clone(),
         extra_dirs: vec![draft.clone()],
         auto_allow: vec!["render_html".into()],
+        allow_all: true,
     };
     let with = StartSpec {
         agent_mcp: Some(mcp.clone()),
@@ -2023,6 +2024,7 @@ async fn script_logs_the_agent_mcp() {
                 "guideFile": guide_file,
                 "extraDirs": [draft],
                 "autoAllow": ["render_html"],
+                "allowAll": true,
             }}),
             // Without one, the line is as it always was.
             json!({"call": "start", "cwd": cwd, "resume": null, "dir": null}),
@@ -2100,6 +2102,7 @@ fn agent_mcp_spec_debug_hides_the_key() {
         guide_file: PathBuf::from("g.md"),
         extra_dirs: Vec::new(),
         auto_allow: Vec::new(),
+        allow_all: false,
     };
     let shown = format!(
         "{:?}",

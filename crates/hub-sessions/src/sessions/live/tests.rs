@@ -3363,8 +3363,8 @@ async fn stop_task_reports_agent_errors() {
 }
 
 /// A tool of the agent MCP endpoint that only prepares: a draft folder under the data folder,
-/// its part of the guide, allowed without asking.
-struct DraftTool;
+/// its part of the guide, and whether it is allowed without asking.
+struct DraftTool(bool);
 
 #[async_trait::async_trait]
 impl crate::agent_mcp::AgentTool for DraftTool {
@@ -3381,7 +3381,7 @@ impl crate::agent_mcp::AgentTool for DraftTool {
     }
 
     fn auto_allow(&self) -> bool {
-        true
+        self.0
     }
 
     fn prepare(
@@ -3442,7 +3442,8 @@ fn guide_files(fx: &Fixture) -> Vec<std::path::PathBuf> {
 async fn create_gives_the_agent_a_launch_key() {
     let fx = Fixture::new();
     fx.write_script(live(json!({}), json!({})));
-    let (sessions, agent_mcp) = open_with_agent_mcp(&fx, vec![std::sync::Arc::new(DraftTool)]);
+    let (sessions, agent_mcp) =
+        open_with_agent_mcp(&fx, vec![std::sync::Arc::new(DraftTool(true))]);
     let id = fx.create(&sessions, "").await;
 
     let mcps = start_mcps(&fx);
@@ -3457,7 +3458,23 @@ async fn create_gives_the_agent_a_launch_key() {
     assert!(mcp.guide_file.is_file());
     assert_eq!(mcp.extra_dirs, [fx.data.join("drafts").join(&id)]);
     assert_eq!(mcp.auto_allow, ["fake_draw"]);
+    assert!(mcp.allow_all);
     assert!(agent_mcp.active_sessions().contains(&id));
+}
+
+#[tokio::test]
+async fn one_tool_that_asks_is_not_all() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({}), json!({})));
+    let tools: Vec<std::sync::Arc<dyn crate::agent_mcp::AgentTool>> = vec![
+        std::sync::Arc::new(DraftTool(true)),
+        std::sync::Arc::new(DraftTool(false)),
+    ];
+    let (sessions, _agent_mcp) = open_with_agent_mcp(&fx, tools);
+    fx.create(&sessions, "").await;
+    let mcp = start_mcps(&fx).remove(0).expect("no agent_mcp");
+    assert_eq!(mcp.auto_allow, ["fake_draw"]);
+    assert!(!mcp.allow_all);
 }
 
 #[tokio::test]
@@ -3467,7 +3484,8 @@ async fn the_launch_key_ends_with_the_agent() {
         json!({"agentSessionId": null}),
         on_prompt(json!([exited(Value::Null)])),
     ));
-    let (sessions, agent_mcp) = open_with_agent_mcp(&fx, vec![std::sync::Arc::new(DraftTool)]);
+    let (sessions, agent_mcp) =
+        open_with_agent_mcp(&fx, vec![std::sync::Arc::new(DraftTool(true))]);
     let mut sub = subscribe(&sessions).await;
 
     // Ended by the user: when the end is told, the key and the guide are gone.
@@ -3494,7 +3512,8 @@ async fn resume_gives_a_new_launch_key() {
     let mut script = live(json!({}), json!({}));
     script["history"] = json!({ AS: {"items": []} });
     fx.write_script(script);
-    let (sessions, agent_mcp) = open_with_agent_mcp(&fx, vec![std::sync::Arc::new(DraftTool)]);
+    let (sessions, agent_mcp) =
+        open_with_agent_mcp(&fx, vec![std::sync::Arc::new(DraftTool(true))]);
     let mut sub = subscribe(&sessions).await;
     let id = fx.create(&sessions, "").await;
     sessions.end(&id).await.unwrap();
@@ -3519,7 +3538,8 @@ async fn a_failed_start_drops_the_launch_key() {
         json!({"error": {"kind": "spawn", "message": "x"}}),
         json!({}),
     ));
-    let (sessions, agent_mcp) = open_with_agent_mcp(&fx, vec![std::sync::Arc::new(DraftTool)]);
+    let (sessions, agent_mcp) =
+        open_with_agent_mcp(&fx, vec![std::sync::Arc::new(DraftTool(true))]);
     assert!(
         sessions
             .create(&fx.ok.id, &fx.work_str(), "")

@@ -238,9 +238,8 @@ impl Services {
         tokens: Tokens,
     ) -> Result<(), SignInError> {
         let number = slot.next_number();
-        let (now, service) = (self.0.clock.now(), slot.service.id.clone());
-        let kept = self.change(slot, move |c, old| {
-            store::clear_allowed(c, &service)?;
+        let now = self.0.clock.now();
+        let kept = self.change(slot, move |_, old| {
             let (tools, listed_at) = old
                 .map(|old| (old.tools, old.listed_at))
                 .unwrap_or_default();
@@ -272,12 +271,7 @@ impl Services {
             let _leaving = leaving;
             let _turn = slot.turn.lock().await;
             let old = slot.sign_in();
-            let service = slot.service.id.clone();
-            let removed = services.change(&slot, move |c, _| {
-                store::clear_allowed(c, &service)?;
-                Ok(None)
-            });
-            removed.await?;
+            services.change(&slot, |_, _| Ok(None)).await?;
             if let Some(old) = old {
                 let revoke = services.clone();
                 let slot = slot.clone();

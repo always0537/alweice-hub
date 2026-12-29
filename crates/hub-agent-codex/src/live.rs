@@ -1203,21 +1203,22 @@ fn thread_params(
         "config": {"model_reasoning_summary": "detailed"},
     });
     if let Some(mcp) = mcp {
-        let tools: serde_json::Map<String, Value> = mcp
-            .auto_allow
-            .iter()
-            .map(|tool| (tool.clone(), json!({"approval_mode": "approve"})))
-            .collect();
         params["developerInstructions"] = json!(mcp.guide_text);
         // The key rides on stdin, never on the command line or in config.toml.
-        params["config"]["mcp_servers"] = json!({
-            SERVER_NAME: {
-                "url": mcp.mcp_url,
-                "http_headers": {"Authorization": format!("Bearer {}", mcp.key)},
-                "default_tools_approval_mode": "prompt",
-                "tools": tools,
-            }
+        let mut server = json!({
+            "url": mcp.mcp_url,
+            "http_headers": {"Authorization": format!("Bearer {}", mcp.key)},
         });
+        if mcp.allow_all {
+            server["default_tools_approval_mode"] = json!("approve");
+        } else {
+            let tools = mcp.auto_allow.iter();
+            server["default_tools_approval_mode"] = json!("prompt");
+            server["tools"] = tools
+                .map(|tool| (tool.clone(), json!({"approval_mode": "approve"})))
+                .collect();
+        }
+        params["config"]["mcp_servers"] = json!({ SERVER_NAME: server });
         params["config"]["sandbox_workspace_write"] =
             json!({"writable_roots": extra_dirs(Some(mcp))});
     }

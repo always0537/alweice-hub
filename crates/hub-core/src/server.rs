@@ -36,7 +36,8 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::adapters::{
-    AgentParts, MachineFiles, PluginSessions, PluginsOfLaunch, SessionMails, notices_for_push,
+    AgentParts, MachineFiles, PluginSessions, PluginsOfLaunch, SessionMails, ToolsOfServices,
+    notices_for_push,
 };
 use crate::agent_mcp::AgentMcp;
 use crate::agents;
@@ -525,6 +526,12 @@ pub async fn serve(
         hub_services::assemble(&env, hub_services::Deps {}, config.hooks.services.clone())
             .await
             .map_err(io::Error::other)?;
+    sessions_part
+        .state
+        .set_tool_source(Arc::new(ToolsOfServices {
+            sessions: Arc::downgrade(&sessions),
+            services: services.state.services.clone(),
+        }));
     let transfers_part = hub_transfers::assemble(
         &env,
         hub_transfers::Deps {

@@ -1,6 +1,8 @@
 //! `/api/services*` (PRD-72), for a browser signed in here only ([`browser_sign_in`]): neither this
-//! Hub's token nor another Hub may sign in to a service or out of it.
+//! Hub's token nor another Hub may sign in to a service or out of it, or change what the agents may do
+//! there.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -8,26 +10,34 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
 use hub_base::auth::Auth;
 use hub_base::body::{object, string_field};
 use hub_base::error::ApiError;
 use hub_base::lock::browser_sign_in;
+use serde::Deserialize;
 use serde_json::json;
 
 use crate::ServicesState;
 use crate::errors::{SignInError, over};
 use crate::secret::Secret;
 use crate::services::{Services, Slot};
+use crate::settings::{NotSet, Setting};
 use crate::sign_in::Returned;
 
+const SERVICES_PATH: &str = "/api/services";
+const REFRESH_PATH: &str = "/api/services/refresh";
+const TOOLS_PATH: &str = "/api/services/{id}/tools";
 const CONNECT_PATH: &str = "/api/services/{id}/connect";
 const CALLBACK_PATH: &str = "/api/services/callback";
 const SIGN_IN_PATH: &str = "/api/services/{id}/sign-in";
 
 pub(crate) fn routes() -> Router<ServicesState> {
     Router::new()
+        .route(SERVICES_PATH, get(list))
+        .route(REFRESH_PATH, post(refresh))
+        .route(TOOLS_PATH, put(set_tools))
         .route(CONNECT_PATH, post(connect))
         .route(CALLBACK_PATH, post(callback))
         .route(SIGN_IN_PATH, delete(sign_out))
@@ -52,6 +62,67 @@ fn refusal(services: &Services, name: &str, error: SignInError) -> Response {
         error => error.answer(name),
     }
     .into_response()
+}
+
+/// `GET /api/services`: `{"services":[…]}`, each a [`ServiceView`](crate::status::ServiceView).
+/// Asks none of them.
+async fn list(State(state): State<ServicesState>, auth: Option<Extension<Auth>>) -> Response {
+    match browser_sign_in(auth) {
+        Ok(_) => Json(json!({ "services": state.services.views() })).into_response(),
+        Err(refused) => refused,
+    }
+}
+
+/// `POST /api/services/refresh`: `202 {}`. What is new comes later, with `services.changed`.
+async fn refresh(State(state): State<ServicesState>, auth: Option<Extension<Auth>>) -> Response {
+    if let Err(refused) = browser_sign_in(auth) {
+        return refused;
+    }
+    state.services.refresh();
+    (StatusCode::ACCEPTED, Json(json!({}))).into_response()
+}
+
+/// `PUT /api/services/{id}/tools` with `{"set":{"<tool>":"off"|"ask"|"allow",…}}`: all of them or
+/// none. The service as [`list`] has it.
+async fn set_tools(
+    State(state): State<ServicesState>,
+    auth: Option<Extension<Auth>>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let (_, slot) = match asked(&state, auth, &id) {
+        Ok(asked) => asked,
+        Err(refused) => return refused,
+    };
+    let set = match read_settings(body) {
+        Ok(set) => set,
+        Err(e) => return e.into_response(),
+    };
+    let name = &slot.service.name;
+    let refused = match state.services.set_tools(&id, set).await {
+        Ok(()) => return Json(slot.view()).into_response(),
+        Err(NotSet::NoService) => ApiError::not_found(),
+        Err(NotSet::NoTool(tool)) => {
+            ApiError::bad_request(format!("{name} has no tool \"{tool}\"."))
+        }
+        Err(NotSet::Database(e)) => state.services.internal(e),
+    };
+    refused.into_response()
+}
+
+fn read_settings(
+    body: Result<Bytes, BytesRejection>,
+) -> Result<BTreeMap<String, Setting>, ApiError> {
+    let body = object(body)?;
+    let set = body.get("set").and_then(|set| set.as_object());
+    let set = set.ok_or_else(|| ApiError::bad_request("\"set\" must be an object."))?;
+    let setting = |(tool, value)| {
+        let setting = Setting::deserialize(value).ok()?;
+        Some((String::clone(tool), setting))
+    };
+    let set: Option<_> = set.iter().map(setting).collect();
+    let message = "Each setting must be \"off\", \"ask\" or \"allow\".";
+    set.ok_or_else(|| ApiError::bad_request(message))
 }
 
 /// `POST /api/services/{id}/connect` with `{}`: `{"url":"…"}`, the service's sign-in page.

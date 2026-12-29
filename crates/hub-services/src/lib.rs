@@ -1,6 +1,6 @@
 //! The outside services the Hub signs in to for its agents (PRD-72): signing in and out, keeping
-//! the sign-ins, reading what tools each service has, and calling one. The Hub is the MCP client;
-//! the agents never see a sign-in. [`assemble`] makes the part.
+//! the sign-ins, reading what tools each service has, and calling one when the user's settings let
+//! an agent. The Hub is the MCP client; the agents never see a sign-in. [`assemble`] makes the part.
 
 mod api;
 mod client;
@@ -10,11 +10,13 @@ mod hooks;
 mod http;
 mod lists;
 mod mcp;
+mod names;
 mod oauth;
 mod renewal;
 mod secret;
 mod service;
 mod services;
+mod settings;
 mod sign_in;
 mod status;
 mod store;
@@ -32,6 +34,7 @@ pub use lists::ServiceTools;
 pub use mcp::McpResult;
 pub use service::{Lookup, Service};
 pub use services::Services;
+pub use settings::{NotSet, Setting};
 pub use status::{ServiceState, ServiceStatus};
 
 /// See `migrations/README.md`.

@@ -2794,6 +2794,7 @@ fn agent_mcp(root: &Path) -> AgentMcpSpec {
         guide_file: root.join("agent-guides").join("S1.md"),
         extra_dirs: vec![root.join("drafts").join("S1")],
         auto_allow: vec!["render_html".into()],
+        allow_all: true,
     }
 }
 

@@ -78,8 +78,8 @@ pub(super) enum Launch<'a> {
 /// separate). The options the Hub uses, as SDK options:
 /// - `system_prompt={"type": "preset", "preset": "claude_code"}`: no `--system-prompt`; with
 ///   `agent_mcp`, `"append"` is the Hub's guide (written as a file, see below);
-/// - `allowed_tools=["mcp__alweice-hub__<tool>", …]`: the Hub's tools in `auto_allow`, only
-///   with `agent_mcp`;
+/// - `allowed_tools=["mcp__alweice-hub"]`, every tool of the Hub's MCP server, with `allow_all`;
+///   otherwise `["mcp__alweice-hub__<tool>", …]`, those in `auto_allow`; only with `agent_mcp`;
 /// - `permission_prompt_tool_name="stdio"` (what the SDK sets when `can_use_tool` is given);
 /// - `resume` or `session_id`;
 /// - `settings='{"showThinkingSummaries":true}'`: the thinking streams as summaries instead of
@@ -130,7 +130,9 @@ pub(super) fn args(
             "--append-system-prompt-file={}",
             mcp.guide_file.display()
         ));
-        if !mcp.auto_allow.is_empty() {
+        if mcp.allow_all {
+            out.push(format!("--allowedTools=mcp__{SERVER_NAME}"));
+        } else if !mcp.auto_allow.is_empty() {
             let tools: Vec<String> = mcp
                 .auto_allow
                 .iter()

@@ -127,24 +127,34 @@ impl Hub {
         launch["key"].as_str().unwrap().to_string()
     }
 
-    /// Calls a tool as the session's agent; its text, and whether it is an error.
-    pub fn tool(&self, session: &Value, name: &str, args: Value) -> Result<String, String> {
+    pub fn tools(&self, session: &Value) -> Vec<String> {
+        let result = self.mcp(session, "tools/list", json!({}));
+        let tools = result["tools"].as_array().unwrap().iter();
+        tools
+            .map(|tool| tool["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn mcp(&self, session: &Value, method: &str, params: Value) -> Value {
         let auth = format!("Bearer {}", self.key(session));
-        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": name, "arguments": args}});
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
         let headers = [("Authorization", auth.as_str()), JSON];
         let r = self
             .c
             .req("POST", "/mcp", &headers, Some(&body.to_string()));
         assert_eq!(r.status, 200, "{}", r.body);
-        let result = &r.json()["result"];
+        r.json()["result"].take()
+    }
+
+    /// Calls a tool as the session's agent; its text, and whether it is an error.
+    pub fn tool(&self, session: &Value, name: &str, args: Value) -> Result<String, String> {
+        let params = json!({"name": name, "arguments": args});
+        let result = self.mcp(session, "tools/call", params);
         let text = result["content"][0]["text"].as_str().unwrap().to_string();
-        match result.get("isError") {
-            Some(is_error) => {
-                assert_eq!(is_error, true);
-                Err(text)
-            }
-            None => Ok(text),
+        if result["isError"] == true {
+            Err(text)
+        } else {
+            Ok(text)
         }
     }
 

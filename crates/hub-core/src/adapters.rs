@@ -8,7 +8,10 @@ use async_trait::async_trait;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use hub_agent::session::{self, PluginSwitches};
+use hub_base::tool::{Approved, Called, Decision, ToolDef, ToolOutcome, ToolSource};
+use hub_services::Services;
 use hub_sessions::LaunchPlugins;
+use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::watch;
 
@@ -143,6 +146,63 @@ pub(crate) struct PluginsOfLaunch(pub ProjectPlugins);
 impl LaunchPlugins for PluginsOfLaunch {
     async fn for_launch(&self, agent: &str, cwd: &Path) -> Result<Option<PluginSwitches>, String> {
         self.0.for_launch(agent, cwd).await
+    }
+}
+
+/// The tools of the services for the sessions of this Hub's own. Those of another Hub's get none:
+/// its user decides about them, not this one's.
+pub(crate) struct ToolsOfServices {
+    /// Weak: the sessions hold this.
+    pub sessions: Weak<Sessions>,
+    pub services: Services,
+}
+
+/// What this machine is called where the services keep what the user allowed.
+const HERE: &str = "local";
+
+const OWNER_AWAY: &str = "The Hub that started this session is not connected.";
+
+impl ToolsOfServices {
+    fn is_own(&self, session: &str) -> bool {
+        let sessions = self.sessions.upgrade();
+        sessions.is_some_and(|sessions| sessions.is_owner(session, &Caller::Here))
+    }
+}
+
+#[async_trait]
+impl ToolSource for ToolsOfServices {
+    fn tools(&self, session: &str, _from: Option<&str>) -> Vec<ToolDef> {
+        if self.is_own(session) {
+            self.services.tools()
+        } else {
+            Vec::new()
+        }
+    }
+
+    async fn call(
+        &self,
+        session: &str,
+        tool: &str,
+        args: Value,
+        approved: Option<Approved>,
+    ) -> Called {
+        if !self.is_own(session) {
+            return Called::Done(ToolOutcome::Err(OWNER_AWAY.to_string()));
+        }
+        let services = &self.services;
+        services.call_as(HERE, session, tool, args, approved).await
+    }
+
+    async fn decide(&self, session: &str, tool: &str) -> Decision {
+        if self.is_own(session) {
+            self.services.decide(HERE, session, tool)
+        } else {
+            Decision::Unreachable
+        }
+    }
+
+    fn changed(&self) -> watch::Receiver<u64> {
+        self.services.changed()
     }
 }
 
