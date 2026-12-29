@@ -300,6 +300,14 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   ) {
     reply = { status: 200, body: { prompts: [] } }
   }
+  // The page of variables (PRD-68): none, and no agent, unless a test says.
+  if (
+    reply === undefined &&
+    method === 'GET' &&
+    /^(\/api\/machines\/[^/]+)?\/api\/variables$/.test(path)
+  ) {
+    reply = { status: 200, body: { variables: [], agents: [] } }
+  }
   // The machines dialog has the core look for a new release (PRD-61): done, unless a test says.
   if (reply === undefined && method === 'POST' && path === '/api/update/check') {
     reply = { status: 204 }

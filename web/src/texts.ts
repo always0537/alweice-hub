@@ -1232,4 +1232,9 @@ export const texts = {
   noVariableName: 'there is no name',
   badVariableCharacter: "it has a character that can't be used",
   variableTooLong: 'it is longer than 32,000 characters',
+  variableNotSaved: (why: string) => `Couldn't save: ${why}`,
+  variablesTooBig: 'This is too much to save at once.',
+  variableNotDeleted: (why: string) => `Couldn't delete it: ${why}`,
+  variableNotDeletedFrom: (agent: string, why: string) =>
+    `Couldn't delete it from ${agent}: ${why}`,
 } as const
