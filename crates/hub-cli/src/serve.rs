@@ -165,6 +165,12 @@ fn hooks() -> TestHooks {
         std::env::var_os("HUB_TEST_PICTURE_SAVE_FAIL").is_some_and(|v| v == "1");
     hooks.sessions.git = git.clone();
     hooks.plugins.git = git;
+    hooks.services.services = std::env::var_os("HUB_TEST_SERVICES")
+        .filter(|v| !v.is_empty())
+        .map(|path| {
+            let json = std::fs::read(path).expect("HUB_TEST_SERVICES is a file");
+            serde_json::from_slice(&json).expect("HUB_TEST_SERVICES holds services")
+        });
     hooks.machines.install_base = std::env::var("HUB_TEST_INSTALL_BASE")
         .ok()
         .filter(|v| !v.is_empty());

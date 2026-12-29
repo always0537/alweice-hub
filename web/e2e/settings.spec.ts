@@ -8,6 +8,7 @@ const SECTIONS = [
   'agents',
   'systemPrompt',
   'plugins',
+  'services',
   'variables',
   'machines',
   'devices',
