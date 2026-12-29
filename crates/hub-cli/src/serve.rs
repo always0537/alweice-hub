@@ -133,67 +133,47 @@ fn release_of(sums: Result<Sha256Sums, ReleaseError>) -> Release {
 /// The `HUB_TEST_*` switches the core reads (test builds only).
 #[cfg(feature = "test-hooks")]
 fn hooks() -> TestHooks {
-    TestHooks {
-        hang: std::env::var_os("HUB_TEST_HANG").is_some_and(|v| !v.is_empty()),
-        version: crate::version::reported(),
-        session_script: std::env::var_os("HUB_TEST_SESSION_SCRIPT")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from),
-        events_capacity: None,
-        events_ping: std::env::var("HUB_TEST_EVENTS_PING_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|ms| *ms > 0)
-            .map(std::time::Duration::from_millis),
-        git: std::env::var_os("HUB_TEST_GIT").map(PathBuf::from),
-        folders_poll: None,
-        watch_sweep: None,
-        upload_idle: None,
-        upload_throttle: std::env::var("HUB_TEST_UPLOAD_THROTTLE")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|rate| *rate > 0),
-        job_item_delay: std::env::var("HUB_TEST_JOB_ITEM_DELAY_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|ms| *ms > 0)
-            .map(std::time::Duration::from_millis),
-        transfer_item_delay: std::env::var("HUB_TEST_TRANSFER_ITEM_DELAY_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|ms| *ms > 0)
-            .map(std::time::Duration::from_millis),
-        quota_idle: None,
-        sign_in_limit: None,
-        sign_in_keep: None,
-        plugin_drivers: None,
-        plugin_job_limit: None,
-        plugin_settle_limit: None,
-        plugin_sync: None,
-        plugin_job_keep: None,
-        quota_starts: None,
-        quota_script: std::env::var_os("HUB_TEST_QUOTA_SCRIPT")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from),
-        picture_save_fail: std::env::var_os("HUB_TEST_PICTURE_SAVE_FAIL").is_some_and(|v| v == "1"),
-        lock_idle_secs: std::env::var("HUB_TEST_LOCK_IDLE_SECS")
-            .ok()
-            .and_then(|v| v.parse::<i64>().ok())
-            .filter(|secs| *secs > 0),
-        ssh_config: None,
-        ssh_programs: None,
-        remote_start_wait: None,
-        install_base: std::env::var("HUB_TEST_INSTALL_BASE")
-            .ok()
-            .filter(|v| !v.is_empty()),
-        add_hub_id: None,
-        add_hold: None,
-        relay_grace: None,
-        relay_pong_timeout: None,
-        mail_wait: None,
-        request_wait: None,
-        carry_on_hold: None,
-    }
+    let mut hooks = TestHooks::default();
+    let git = std::env::var_os("HUB_TEST_GIT").map(PathBuf::from);
+    hooks.base.hang = std::env::var_os("HUB_TEST_HANG").is_some_and(|v| !v.is_empty());
+    hooks.base.version = crate::version::reported();
+    hooks.base.events_ping = std::env::var("HUB_TEST_EVENTS_PING_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .map(std::time::Duration::from_millis);
+    hooks.base.lock_idle_secs = std::env::var("HUB_TEST_LOCK_IDLE_SECS")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|secs| *secs > 0);
+    hooks.files.upload_throttle = std::env::var("HUB_TEST_UPLOAD_THROTTLE")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|rate| *rate > 0);
+    hooks.files.job_item_delay = std::env::var("HUB_TEST_JOB_ITEM_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .map(std::time::Duration::from_millis);
+    hooks.sessions.session_script = std::env::var_os("HUB_TEST_SESSION_SCRIPT")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    hooks.sessions.quota_script = std::env::var_os("HUB_TEST_QUOTA_SCRIPT")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    hooks.sessions.picture_save_fail =
+        std::env::var_os("HUB_TEST_PICTURE_SAVE_FAIL").is_some_and(|v| v == "1");
+    hooks.sessions.git = git.clone();
+    hooks.plugins.git = git;
+    hooks.machines.install_base = std::env::var("HUB_TEST_INSTALL_BASE")
+        .ok()
+        .filter(|v| !v.is_empty());
+    hooks.transfers.transfer_item_delay = std::env::var("HUB_TEST_TRANSFER_ITEM_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .map(std::time::Duration::from_millis);
+    hooks
 }
 
 #[cfg(not(feature = "test-hooks"))]

@@ -472,7 +472,7 @@ async fn stop_ends_live_sessions_within_four_seconds() {
     let mut options = opts(dir.path());
     options.home = Some(home);
     options.search_path = Some(bin.into_os_string());
-    options.hooks.session_script = Some(script);
+    options.hooks.sessions.session_script = Some(script);
     let platform = FakePlatform::new(dir.path());
     let running = start(options, &platform, Arc::new(SystemClock))
         .await

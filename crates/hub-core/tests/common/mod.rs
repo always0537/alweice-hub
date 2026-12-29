@@ -45,106 +45,105 @@ pub struct TestCore {
     /// `HUB_TEST_SESSION_SCRIPT`: read every agent's sessions through the script driver on
     /// this file (with the `test-hooks` feature only). Takes effect on `restart()`.
     pub session_script: Option<PathBuf>,
-    /// `TestHooks::events_capacity` (with the `test-hooks` feature only). Takes effect on
+    /// `BaseHooks::events_capacity` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub events_capacity: Option<usize>,
-    /// `TestHooks::events_ping` (with the `test-hooks` feature only). Takes effect on
-    /// `restart()`.
+    /// `BaseHooks::events_ping` (with the `test-hooks` feature only). Takes effect on `restart()`.
     pub events_ping: Option<Duration>,
     /// `ServerConfig::proxy_origins`. Takes effect on `restart()`.
     pub proxy_origins: Vec<hub_core::config::ProxyOrigin>,
-    /// `TestHooks::git` (with the `test-hooks` feature only): `Some("")` is as if there were no
-    /// git. Takes effect on `restart()`.
+    /// `git` of `hub_sessions::Hooks` and `hub_plugins::Hooks` (with the `test-hooks` feature
+    /// only): `Some("")` is as if there were no git. Takes effect on `restart()`.
     pub git: Option<PathBuf>,
-    /// `TestHooks::folders_poll` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_sessions::Hooks::folders_poll` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub folders_poll: Option<Duration>,
-    /// `TestHooks::watch_sweep` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_files::Hooks::watch_sweep` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub watch_sweep: Option<Duration>,
-    /// `TestHooks::upload_idle` (with the `test-hooks` feature only). Takes effect on
-    /// `restart()`.
+    /// `BaseHooks::upload_idle` (with the `test-hooks` feature only). Takes effect on `restart()`.
     pub upload_idle: Option<Duration>,
-    /// `TestHooks::upload_throttle` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_files::Hooks::upload_throttle` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub upload_throttle: Option<u64>,
-    /// `TestHooks::job_item_delay` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_files::Hooks::job_item_delay` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub job_item_delay: Option<Duration>,
-    /// `TestHooks::transfer_item_delay` (with the `test-hooks` feature only). Takes effect on
-    /// `restart()`.
+    /// `hub_transfers::Hooks::transfer_item_delay` (with the `test-hooks` feature only). Takes
+    /// effect on `restart()`.
     pub transfer_item_delay: Option<Duration>,
-    /// `TestHooks::quota_idle` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_sessions::Hooks::quota_idle` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub quota_idle: Option<Duration>,
-    /// `TestHooks::quota_script` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_sessions::Hooks::quota_script` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub quota_script: Option<PathBuf>,
-    /// `TestHooks::quota_starts` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_sessions::Hooks::quota_starts` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     #[cfg(feature = "test-hooks")]
     pub quota_starts: Option<hub_core::server::ReadStarts>,
-    /// `TestHooks::sign_in_limit` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_sessions::Hooks::sign_in_limit` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub sign_in_limit: Option<Duration>,
-    /// `TestHooks::sign_in_keep` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_sessions::Hooks::sign_in_keep` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub sign_in_keep: Option<Duration>,
-    /// `TestHooks::plugin_drivers`. Takes effect on `restart()`.
+    /// `hub_plugins::Hooks::drivers`. Takes effect on `restart()`.
     #[cfg(feature = "test-hooks")]
     pub plugin_drivers: Option<hub_core::server::PluginDrivers>,
-    /// `TestHooks::plugin_job_limit` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_plugins::Hooks::job_limit` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub plugin_job_limit: Option<Duration>,
-    /// `TestHooks::plugin_settle_limit` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_plugins::Hooks::settle_limit` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub plugin_settle_limit: Option<Duration>,
-    /// `TestHooks::plugin_sync` (with the `test-hooks` feature only); `None` is an hour, so that
+    /// `hub_plugins::Hooks::sync` (with the `test-hooks` feature only); `None` is an hour, so that
     /// no test is asked for more than it expects. Takes effect on `restart()`.
     pub plugin_sync: Option<Duration>,
-    /// `TestHooks::plugin_job_keep` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_plugins::Hooks::job_keep` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub plugin_job_keep: Option<Duration>,
-    /// `TestHooks::picture_save_fail` (with the `test-hooks` feature only). Takes effect on
-    /// `restart()`.
+    /// `hub_sessions::Hooks::picture_save_fail` (with the `test-hooks` feature only). Takes effect
+    /// on `restart()`.
     pub picture_save_fail: bool,
-    /// `TestHooks::lock_idle_secs` (with the `test-hooks` feature only). Takes effect on
+    /// `BaseHooks::lock_idle_secs` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub lock_idle_secs: Option<i64>,
-    /// `TestHooks::ssh_config` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_machines::Hooks::ssh_config` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub ssh_config: Option<PathBuf>,
-    /// `TestHooks::remote_start_wait` (with the `test-hooks` feature only). Takes effect on
-    /// `restart()`.
+    /// `hub_machines::Hooks::remote_start_wait` (with the `test-hooks` feature only). Takes effect
+    /// on `restart()`.
     pub remote_start_wait: Option<Duration>,
-    /// `TestHooks::relay_grace` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_machines::Hooks::relay_grace` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub relay_grace: Option<Duration>,
-    /// `TestHooks::relay_pong_timeout` (with the `test-hooks` feature only). Takes effect on
-    /// `restart()`.
+    /// `hub_machines::Hooks::relay_pong_timeout` (with the `test-hooks` feature only). Takes effect
+    /// on `restart()`.
     pub relay_pong_timeout: Option<Duration>,
-    /// `TestHooks::mail_wait` (with the `test-hooks` feature only). Takes effect on `restart()`.
+    /// `hub_machines::Hooks::mail_wait` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
     pub mail_wait: Option<Duration>,
-    /// `TestHooks::request_wait` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_machines::Hooks::request_wait` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub request_wait: Option<Duration>,
-    /// `TestHooks::version` (with the `test-hooks` feature only): the version `GET /api/hub`
+    /// `BaseHooks::version` (with the `test-hooks` feature only): the version `GET /api/hub`
     /// reports. Takes effect on `restart()`.
     pub version: Option<String>,
-    /// `TestHooks::install_base` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_machines::Hooks::install_base` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub install_base: Option<String>,
-    /// `TestHooks::add_hub_id` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_machines::Hooks::add_hub_id` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub add_hub_id: Option<String>,
-    /// `TestHooks::ssh_programs` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_machines::Hooks::ssh_programs` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub ssh_programs: Option<(PathBuf, PathBuf)>,
-    /// `TestHooks::add_hold` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_machines::Hooks::add_hold` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     #[cfg(feature = "test-hooks")]
     pub add_hold: Option<Arc<tokio::sync::Semaphore>>,
-    /// `TestHooks::carry_on_hold` (with the `test-hooks` feature only). Takes effect on
+    /// `hub_machines::Hooks::carry_on_hold` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     #[cfg(feature = "test-hooks")]
     pub carry_on_hold: Option<Arc<tokio::sync::Notify>>,
@@ -257,43 +256,43 @@ impl TestCore {
 
     #[cfg(feature = "test-hooks")]
     fn hooks(&self) -> TestHooks {
-        TestHooks {
-            session_script: self.session_script.clone(),
-            events_capacity: self.events_capacity,
-            events_ping: self.events_ping,
-            git: self.git.clone(),
-            folders_poll: self.folders_poll,
-            watch_sweep: self.watch_sweep,
-            upload_idle: self.upload_idle,
-            upload_throttle: self.upload_throttle,
-            job_item_delay: self.job_item_delay,
-            transfer_item_delay: self.transfer_item_delay,
-            quota_idle: self.quota_idle,
-            quota_script: self.quota_script.clone(),
-            quota_starts: self.quota_starts.clone(),
-            sign_in_limit: self.sign_in_limit,
-            sign_in_keep: self.sign_in_keep,
-            plugin_drivers: self.plugin_drivers.clone(),
-            plugin_job_limit: self.plugin_job_limit,
-            plugin_settle_limit: self.plugin_settle_limit,
-            plugin_sync: self.plugin_sync.or(Some(Duration::from_secs(60 * 60))),
-            plugin_job_keep: self.plugin_job_keep,
-            picture_save_fail: self.picture_save_fail,
-            lock_idle_secs: self.lock_idle_secs,
-            ssh_config: self.ssh_config.clone(),
-            remote_start_wait: self.remote_start_wait,
-            relay_grace: self.relay_grace,
-            relay_pong_timeout: self.relay_pong_timeout,
-            mail_wait: self.mail_wait,
-            request_wait: self.request_wait,
-            version: self.version.clone(),
-            install_base: self.install_base.clone(),
-            add_hub_id: self.add_hub_id.clone(),
-            ssh_programs: self.ssh_programs.clone(),
-            add_hold: self.add_hold.clone(),
-            carry_on_hold: self.carry_on_hold.clone(),
-            ..TestHooks::default()
-        }
+        let mut hooks = TestHooks::default();
+        hooks.base.events_capacity = self.events_capacity;
+        hooks.base.events_ping = self.events_ping;
+        hooks.base.upload_idle = self.upload_idle;
+        hooks.base.lock_idle_secs = self.lock_idle_secs;
+        hooks.base.version = self.version.clone();
+        hooks.files.watch_sweep = self.watch_sweep;
+        hooks.files.upload_throttle = self.upload_throttle;
+        hooks.files.job_item_delay = self.job_item_delay;
+        hooks.sessions.session_script = self.session_script.clone();
+        hooks.sessions.folders_poll = self.folders_poll;
+        hooks.sessions.quota_idle = self.quota_idle;
+        hooks.sessions.quota_script = self.quota_script.clone();
+        hooks.sessions.quota_starts = self.quota_starts.clone();
+        hooks.sessions.sign_in_limit = self.sign_in_limit;
+        hooks.sessions.sign_in_keep = self.sign_in_keep;
+        hooks.sessions.picture_save_fail = self.picture_save_fail;
+        hooks.sessions.git = self.git.clone();
+        hooks.plugins.drivers = self.plugin_drivers.clone();
+        hooks.plugins.job_limit = self.plugin_job_limit;
+        hooks.plugins.settle_limit = self.plugin_settle_limit;
+        hooks.plugins.sync = self.plugin_sync.or(Some(Duration::from_secs(60 * 60)));
+        hooks.plugins.job_keep = self.plugin_job_keep;
+        hooks.plugins.git = self.git.clone();
+        hooks.machines.ssh_config = self.ssh_config.clone();
+        hooks.machines.remote_start_wait = self.remote_start_wait;
+        hooks.machines.relay_grace = self.relay_grace;
+        hooks.machines.relay_pong_timeout = self.relay_pong_timeout;
+        hooks.machines.mail_wait = self.mail_wait;
+        hooks.machines.request_wait = self.request_wait;
+        hooks.machines.install_base = self.install_base.clone();
+        hooks.machines.add_hub_id = self.add_hub_id.clone();
+        hooks.machines.ssh_programs = self.ssh_programs.clone();
+        hooks.machines.add_hold = self.add_hold.clone();
+        hooks.machines.carry_on_hold = self.carry_on_hold.clone();
+        hooks.transfers.transfer_item_delay = self.transfer_item_delay;
+        hooks
     }
 
     #[cfg(not(feature = "test-hooks"))]
