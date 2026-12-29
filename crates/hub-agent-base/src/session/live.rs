@@ -1,7 +1,10 @@
 //! A live session: an agent's CLI kept running, given prompts between turns and while one runs.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::PathBuf;
+
+use tokio::process::Command;
 
 use super::{Answer, DriverError, ExistingSession, HubCommand, Prompt, SessionEvent};
 
@@ -17,6 +20,27 @@ pub struct StartSpec {
     /// The plugins turned on and off for this project; `None`, like no switches, starts the
     /// agent with the plugins its account has on.
     pub plugins: Option<PluginSwitches>,
+    /// What the agent finds in its environment besides what the Hub's own has.
+    pub variables: Variables,
+}
+
+/// Environment variables and their values, which can be secrets: `{:?}` shows neither. No name is
+/// empty or has a `=` or a NUL, no value has a NUL: the caller sees to that.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Variables(pub BTreeMap<String, String>);
+
+impl Variables {
+    /// Gives them to `cmd`, in place of the ones of the same names it would inherit. What an
+    /// adapter sets or removes itself comes after this, so that it wins.
+    pub fn give_to(&self, cmd: &mut Command) {
+        cmd.envs(&self.0);
+    }
+}
+
+impl fmt::Debug for Variables {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<hidden>")
+    }
 }
 
 /// The Hub's plugins turned on and off for the project an agent starts in. Only for this
@@ -65,8 +89,8 @@ pub struct AgentMcpSpec {
 }
 
 /// The key is a secret: `{:?}` shows `"<redacted>"` in its place.
-impl std::fmt::Debug for AgentMcpSpec {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for AgentMcpSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AgentMcpSpec")
             .field("mcp_url", &self.mcp_url)
             .field("key", &"<redacted>")

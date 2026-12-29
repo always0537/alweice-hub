@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use serde_json::Value;
 
-use super::{Edited, eol_of, splice};
+use super::{Edited, changed_unsafely, eol_of, splice};
 use crate::plugins::ProjectProblem;
 
 /// Where a value is in the text.
@@ -142,14 +142,25 @@ impl Scanner<'_> {
     }
 }
 
+/// Why a text cannot be changed.
+enum Unfit {
+    NotAnObject,
+    SameKeyTwice,
+}
+
 /// The value and the places of what `text` holds, which has to be an object.
-fn parse(text: &str) -> Result<(Value, Node), ProjectProblem> {
-    let value: Value = serde_json::from_str(text).map_err(|_| ProjectProblem::Unreadable)?;
-    let node = Scanner { text, at: 0 }.node();
-    match node {
-        Some(node) if value.is_object() => Ok((value, node)),
-        _ => Err(ProjectProblem::Unreadable),
+fn read(text: &str) -> Result<(Value, Node), Unfit> {
+    let value: Value = serde_json::from_str(text).map_err(|_| Unfit::NotAnObject)?;
+    if !value.is_object() {
+        return Err(Unfit::NotAnObject);
     }
+    let node = Scanner { text, at: 0 }.node();
+    Ok((value, node.ok_or(Unfit::SameKeyTwice)?))
+}
+
+/// [`read`] for what does not say why.
+fn parse(text: &str) -> Result<(Value, Node), ProjectProblem> {
+    read(text).map_err(|_| ProjectProblem::Unreadable)
 }
 
 /// Leaves in the object `field` of the file's object, of the members whose key ends in `ending`,
@@ -182,10 +193,7 @@ pub fn set_members(
     let extra = before.get(field).and_then(Value::as_object);
     let extra = extra.into_iter().flat_map(|members| members.keys());
     for key in extra.filter(|key| key.ends_with(ending) && !wanted.contains_key(*key)) {
-        now = remove(&now, field, |node| {
-            let mut members = node.members().iter();
-            members.position(|member| member.key == *key)
-        })?;
+        now = remove_member(&now, field, key)?;
         has_removed = true;
     }
 
@@ -196,6 +204,82 @@ pub fn set_members(
         file
     };
     finish(text, now, field, has_removed, without)
+}
+
+/// Sets the strings `set` in the object `field` of the file's object, and takes the members `unset`
+/// out of it. What goes wrong is said with `file`, the name of the file, and with nothing that is
+/// in it. Never [`Edited::Gone`].
+pub fn set_strings(
+    text: Option<&str>,
+    file: &str,
+    field: &str,
+    set: &BTreeMap<String, String>,
+    unset: &BTreeSet<String>,
+) -> Result<Edited, ProjectProblem> {
+    if set.is_empty() && unset.is_empty() {
+        return Ok(Edited::Same);
+    }
+    let Some(text) = text else {
+        let members = set.iter();
+        let members = members.map(|(key, value)| (key.clone(), Value::from(value.as_str())));
+        return Ok(new_file(
+            field,
+            Value::Object(members.collect()),
+            set.is_empty(),
+        ));
+    };
+    let (before, _) = read(text).map_err(|unfit| {
+        ProjectProblem::failed(&match unfit {
+            Unfit::NotAnObject => format!("{file} could not be read as JSON"),
+            Unfit::SameKeyTwice => format!("{file} has the same key twice"),
+        })
+    })?;
+    let there = before.get(field);
+    if there.is_some_and(|there| !there.is_object()) {
+        let why = format!("{field} in {file} is not an object");
+        return Err(ProjectProblem::failed(&why));
+    }
+
+    let is_set = |all: Option<&Value>, key: &str, value: &str| {
+        all.and_then(|all| all.get(key)).and_then(Value::as_str) == Some(value)
+    };
+    let edit = || {
+        let mut now = text.to_string();
+        // The text of one that is right already may still differ: it can be escaped otherwise.
+        for (key, value) in set.iter().filter(|(key, value)| !is_set(there, key, value)) {
+            now = set_member(&now, field, key, &Value::from(value.as_str()).to_string())?;
+        }
+        // After that, so that the object does not go only to come back somewhere else.
+        for key in unset {
+            now = remove_member(&now, field, key)?;
+        }
+        Ok::<_, ProjectProblem>(now)
+    };
+    let now = edit().map_err(|_| changed_unsafely(file))?;
+    if now == text {
+        return Ok(Edited::Same);
+    }
+
+    let (after, _) = parse(&now).map_err(|_| changed_unsafely(file))?;
+    let there = after.get(field);
+    let has = |key: &String| there.is_some_and(|all| all.get(key).is_some());
+    let is_right =
+        set.iter().all(|(key, value)| is_set(there, key, value)) && !unset.iter().any(has);
+    let rest = |mut file: Value| {
+        let members = file.get_mut(field).and_then(Value::as_object_mut);
+        let is_empty = members.is_some_and(|members| {
+            members.retain(|key, _| !set.contains_key(key) && !unset.contains(key));
+            members.is_empty()
+        });
+        if let Some(file) = file.as_object_mut().filter(|_| is_empty) {
+            file.remove(field);
+        }
+        file
+    };
+    if !is_right || rest(after) != rest(before) {
+        return Err(changed_unsafely(file));
+    }
+    Ok(Edited::To(now))
 }
 
 /// Adds the strings `add` to the array `field` of the file's object, and takes each of `take` out
@@ -398,6 +482,14 @@ fn remove(
     Ok(match from.ranges().len() {
         1 => cut(text, &file, at),
         _ => cut(text, from, item),
+    })
+}
+
+/// [`remove`] for the member `key` of the object `field`.
+fn remove_member(text: &str, field: &str, key: &str) -> Result<String, ProjectProblem> {
+    remove(text, field, |node| {
+        let mut members = node.members().iter();
+        members.position(|member| member.key == key)
     })
 }
 

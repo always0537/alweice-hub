@@ -347,7 +347,7 @@ async fn broken_script_is_a_protocol_error() {
 
 use crate::session::{
     LiveSession, Question, Reply, Request, RequestKind, RequestOption, RequestOutcome, StartSpec,
-    TurnEnd, valid_session_id,
+    TurnEnd, Variables, valid_session_id,
 };
 
 /// How long a test waits for an event that must come.
@@ -361,6 +361,7 @@ fn spec(cwd: &Path, resume: Option<&str>) -> StartSpec {
         resume: resume.map(str::to_string),
         agent_mcp: None,
         plugins: None,
+        variables: Variables::default(),
     }
 }
 
@@ -2107,6 +2108,7 @@ fn agent_mcp_spec_debug_hides_the_key() {
             resume: None,
             agent_mcp: Some(mcp),
             plugins: None,
+            variables: Variables::default(),
         }
     );
     assert!(!shown.contains("secret-key-9f2c"), "{shown}");

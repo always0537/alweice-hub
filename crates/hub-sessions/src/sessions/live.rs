@@ -12,7 +12,7 @@ use std::time::Duration;
 use hub_agent_base::AgentEnv;
 use hub_agent_base::session::{
     AgentCtx, AgentMcpSpec, Answer, BackgroundItem, DriverError, ExistingSession, HubCommand,
-    LiveSession, MAX_PICTURES, Mail, PluginSwitches, Prompt, StartSpec, UNSUPPORTED,
+    LiveSession, MAX_PICTURES, Mail, PluginSwitches, Prompt, StartSpec, UNSUPPORTED, Variables,
     picture_media_type, with_pictures,
 };
 use tokio::sync::{mpsc, oneshot, watch};
@@ -503,6 +503,7 @@ impl Sessions {
             resume: None,
             agent_mcp: agent_mcp_spec(launch.as_ref()),
             plugins: None,
+            variables: Variables::default(),
         };
         let mut started = self
             .start_live(env, &agent.id, &agent.kind, agent.dir.as_deref(), spec)
@@ -1066,6 +1067,7 @@ impl Sessions {
                 resume: Some(row.agent_session_id.clone()),
                 agent_mcp: agent_mcp_spec(launch.as_ref()),
                 plugins: None,
+                variables: Variables::default(),
             };
             let mut started = self
                 .start_live(env, &row.agent_id, &row.kind, row.dir.as_deref(), spec)

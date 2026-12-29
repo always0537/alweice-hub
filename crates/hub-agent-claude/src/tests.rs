@@ -3,9 +3,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use hub_agent_base::adapters::project_files::Edited;
 use hub_agent_base::adapters::testing::{
     AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, mail_prompt, picture_id, picture_line, user_items,
 };
+use hub_agent_base::plugins::ProjectProblem;
 use hub_agent_base::session::{
     AgentCtx, DriverError, ExistingSession, Item, MAX_INPUT_BYTES, MAX_NEW_TEXT_BYTES,
     MAX_OUTPUT_BYTES, PictureCall, PictureShown, Renamed, SessionDriver, SessionEvent, TodoEntry,
@@ -14,6 +16,7 @@ use hub_agent_base::session::{
 use hub_agent_base::{AgentEnv, AgentKind};
 use serde_json::json;
 
+use super::Claude;
 use super::paths::{
     canonicalize_path, find_project_dir, read_session_file, sanitize_path, simple_hash,
 };
@@ -2919,4 +2922,27 @@ fn a_title_is_of_the_mails_own_text() {
     assert_eq!(title_of(&recorded, "").as_deref(), Some(""));
     let cut = recorded.lines().find(|line| line.contains("last-prompt"));
     assert_eq!(title_of("", cut.unwrap()).as_deref(), Some(""));
+}
+
+#[test]
+fn variables_in_the_settings() {
+    let edit = Claude.variables_file().unwrap().edit;
+    // None is special, not even one that says where the account is.
+    let names = [
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "HOME",
+        "PATH",
+        "USERPROFILE",
+    ];
+    let set = names.map(|name| (name.to_string(), "x".to_string())).into();
+    let unset = ["OLD".to_string()].into();
+    let before = r#"{"env": { "OLD": "1" }, "model": "x"}"#;
+    let with = r#"{"env": { "ANTHROPIC_API_KEY": "x", "CLAUDE_CONFIG_DIR": "x", "CODEX_HOME": "x", "HOME": "x", "PATH": "x", "USERPROFILE": "x" }, "model": "x"}"#;
+    let edited = edit(Some(before), &set, &unset);
+    assert_eq!(edited, Ok(Edited::To(with.to_string())));
+    let edited = edit(Some(r#"{"env": []}"#), &set, &unset);
+    let why = "env in settings.json is not an object";
+    assert_eq!(edited, Err(ProjectProblem::Failed(why.to_string())));
 }

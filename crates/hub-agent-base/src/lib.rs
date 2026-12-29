@@ -6,11 +6,14 @@
 //! name, executable, default folder, whether another folder can be used, sign-in check, hints)
 //! comes through [`AgentKind`].
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use adapters::project_files::Edited;
+use plugins::ProjectProblem;
 use quota::BoxFuture;
 use session::AgentCtx;
 use sign_in::{SignInError, SignInIo};
@@ -46,6 +49,9 @@ pub trait AgentKind: Send + Sync {
     fn default_dir(&self, home: &Path) -> PathBuf;
     /// The file this kind reads its standing instructions from at the start of every conversation.
     fn prompt_file(&self) -> PromptFile;
+    /// Where this kind's settings take environment variables; `None` when they take none: only a
+    /// launch gives them.
+    fn variables_file(&self) -> Option<VariablesFile>;
     /// Folders that look like this kind's; only folders that exist.
     fn candidate_dirs(&self, home: &Path) -> Vec<PathBuf>;
     /// Whether the account in `dir` (`None`: the default folder) is signed in: whether files or
@@ -96,6 +102,23 @@ pub struct PromptFile {
     pub instead: Option<&'static str>,
     /// The CLI reads no more of the file than this.
     pub max_bytes: Option<u64>,
+}
+
+/// The settings file of a kind that takes environment variables, and how they are changed in it.
+#[derive(Debug, Clone, Copy)]
+pub struct VariablesFile {
+    /// In the agent's folder.
+    pub name: &'static str,
+    /// Sets the variables of the first, takes out those of the second; the rest stays as written.
+    /// No name is in both. The text (`None`: there is no file) comes without a byte order mark.
+    /// Never [`Edited::Gone`]; what goes wrong is [`ProjectProblem::Failed`], which says nothing
+    /// of what is in the file.
+    #[allow(clippy::type_complexity)]
+    pub edit: fn(
+        Option<&str>,
+        &BTreeMap<String, String>,
+        &BTreeSet<String>,
+    ) -> Result<Edited, ProjectProblem>,
 }
 
 /// An agent's state, checked each time agents are listed, in this order.

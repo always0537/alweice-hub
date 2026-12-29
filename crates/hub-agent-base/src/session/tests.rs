@@ -865,6 +865,7 @@ async fn unsupported_driver_cannot_start() {
         resume: None,
         agent_mcp: None,
         plugins: None,
+        variables: Variables::default(),
     };
     let driver: &dyn SessionDriver = &UNSUPPORTED;
     let Err(err) = driver.start(ctx, spec).await else {
@@ -2277,4 +2278,33 @@ async fn mid_turn_methods_are_refused_by_default() {
     assert!(!live.can_send_now());
     let next = tokio::time::timeout(std::time::Duration::from_millis(20), live.next_event()).await;
     assert!(next.is_err(), "an event came: {next:?}");
+}
+
+#[test]
+fn variables_are_not_shown() {
+    let variables = Variables([("FAKE_NAME".into(), "fake-secret".into())].into());
+    let spec = StartSpec {
+        cwd: "w".into(),
+        resume: None,
+        agent_mcp: None,
+        plugins: None,
+        variables: variables.clone(),
+    };
+    for shown in [format!("{variables:?}"), format!("{spec:?} {spec:#?}")] {
+        assert!(shown.contains("<hidden>"), "{shown}");
+        assert!(!shown.contains("FAKE_NAME"), "{shown}");
+        assert!(!shown.contains("fake-secret"), "{shown}");
+    }
+}
+
+#[test]
+fn variables_win_over_inherited_ones() {
+    let mut cmd = tokio::process::Command::new("agent");
+    Variables::default().give_to(&mut cmd);
+    assert_eq!(cmd.as_std().get_envs().count(), 0);
+    // Every process has this one, with another value.
+    let variables = Variables([("PATH".into(), "fake".into())].into());
+    variables.give_to(&mut cmd);
+    let envs: Vec<_> = cmd.as_std().get_envs().collect();
+    assert_eq!(envs, [("PATH".as_ref(), Some("fake".as_ref()))]);
 }

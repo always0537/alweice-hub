@@ -4,6 +4,8 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use hub_agent_base::adapters::project_files::Edited;
+use hub_agent_base::plugins::ProjectProblem;
 use hub_agent_base::session::{AgentCtx, Item, Trigger, not_supported};
 use hub_agent_base::{AgentEnv, AgentKind, Status};
 use serde_json::Value;
@@ -200,4 +202,36 @@ pub(super) fn early_exit_codex(bin: &Path) {
     stdin.write_all(text.as_bytes()).unwrap();
     drop(stdin);
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn variables_in_the_settings() {
+    let edit = Codex.variables_file().unwrap().edit;
+    // None is special, not even one that says where the account is.
+    let names = [
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "HOME",
+        "PATH",
+        "USERPROFILE",
+    ];
+    let set = names.map(|name| (name.to_string(), "x".to_string())).into();
+    let unset = ["OLD".to_string()].into();
+    let before = "[shell_environment_policy.set]\nOLD = \"1\"\n\n[z]\n";
+    let with = concat!(
+        "[shell_environment_policy.set]\n",
+        "ANTHROPIC_API_KEY = \"x\"\n",
+        "CLAUDE_CONFIG_DIR = \"x\"\n",
+        "CODEX_HOME = \"x\"\n",
+        "HOME = \"x\"\n",
+        "PATH = \"x\"\n",
+        "USERPROFILE = \"x\"\n",
+        "\n[z]\n"
+    );
+    let edited = edit(Some(before), &set, &unset);
+    assert_eq!(edited, Ok(Edited::To(with.to_string())));
+    let edited = edit(Some("shell_environment_policy = 1"), &set, &unset);
+    let why = "shell_environment_policy in config.toml is not a table";
+    assert_eq!(edited, Err(ProjectProblem::Failed(why.to_string())));
 }

@@ -1,13 +1,14 @@
-//! Changing a single plugin in the text of a TOML file with `[plugins."<id>"]` tables. The parser
-//! only says where things are: the text is changed in place, so what belongs to the user, comments
-//! and line ends too, stays as it is written.
+//! Changing a single setting in the text of a TOML file: a plugin in the `[plugins."<id>"]` tables,
+//! or a string in a table of strings. The parser only says where things are: the text is changed in
+//! place, so what belongs to the user, comments and line ends too, stays as it is written.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::iter::once;
 use std::ops::Range;
 
 use toml_edit::{Document, InlineTable, Item, Table, TableLike, Value};
 
-use super::{Edited, eol_of, splice};
+use super::{Edited, changed_unsafely, eol_of, splice};
 use crate::plugins::ProjectProblem;
 
 const PLUGINS: &str = "plugins";
@@ -102,6 +103,12 @@ fn add(text: &str, id: &str, on: bool) -> Result<String, ProjectProblem> {
             None => splice(text, place, &format!("{{ {new} }}")),
         });
     }
+    let header = format!("{PLUGINS}.{key}");
+    Ok(add_table(text, &header, &format!("{ENABLED} = {on}")))
+}
+
+/// Adds the table `header` with one `line` in it at the end of the file.
+fn add_table(text: &str, header: &str, line: &str) -> String {
     let eol = eol_of(text);
     let mut now = text.to_string();
     let ends_line = text.is_empty() || text.ends_with('\n');
@@ -111,11 +118,11 @@ fn add(text: &str, id: &str, on: bool) -> Result<String, ProjectProblem> {
     if !text.is_empty() {
         now += eol;
     }
-    now += &format!("[{PLUGINS}.{key}]{eol}{ENABLED} = {on}");
+    now += &format!("[{header}]{eol}{line}");
     if ends_line {
         now += eol;
     }
-    Ok(now)
+    now
 }
 
 /// Where the last value in the table ends.
@@ -149,8 +156,7 @@ fn remove(text: &str, id: &str) -> Result<String, ProjectProblem> {
     };
     let mut places = Vec::new();
     find_values(all, id, &mut places)?;
-    let is_written = !all.is_implicit() && !all.is_dotted();
-    if all.len() == 1 && is_written {
+    if all.len() == 1 && has_header(all) {
         places.push(Place {
             range: all.span().ok_or(ProjectProblem::Unreadable)?,
             is_header: true,
@@ -165,22 +171,29 @@ struct Place {
     is_header: bool,
 }
 
+fn has_header(table: &Table) -> bool {
+    !table.is_implicit() && !table.is_dotted()
+}
+
+/// Adds where the header of `table` is, and everything in it.
+fn find_table(table: &Table, places: &mut Vec<Place>) -> Result<(), ProjectProblem> {
+    if has_header(table) {
+        places.push(Place {
+            range: table.span().ok_or(ProjectProblem::Unreadable)?,
+            is_header: true,
+        });
+    }
+    for (key, _) in table {
+        find_values(table, key, places)?;
+    }
+    Ok(())
+}
+
 /// Adds where everything is that says something about `key` of `table`.
 fn find_values(table: &Table, key: &str, places: &mut Vec<Place>) -> Result<(), ProjectProblem> {
     let (key, item) = table.get_key_value(key).ok_or(ProjectProblem::Unreadable)?;
     match item {
-        Item::Table(inner) => {
-            if !inner.is_implicit() && !inner.is_dotted() {
-                places.push(Place {
-                    range: inner.span().ok_or(ProjectProblem::Unreadable)?,
-                    is_header: true,
-                });
-            }
-            for (key, _) in inner {
-                find_values(inner, key, places)?;
-            }
-            Ok(())
-        }
+        Item::Table(inner) => find_table(inner, places),
         Item::Value(value) => {
             let (key, value) = (key.span(), value.span());
             let (key, value) = key.zip(value).ok_or(ProjectProblem::Unreadable)?;
@@ -265,9 +278,414 @@ fn cut_member(text: &str, all: &InlineTable, id: &str) -> Result<String, Project
         (Some((_, before)), None) => before.end..place.end,
         (None, None) => place,
     };
-    let between = &text[gone.clone()];
-    if between.contains('#') {
+    // The parts of a dotted key can be on both sides of another one, which leaves no such range.
+    let between = text.get(gone.clone());
+    if between.is_none_or(|between| between.contains('#')) {
         return Err(ProjectProblem::Unreadable);
     }
     Ok(splice(text, gone, ""))
+}
+
+/// Sets the strings `set` in the table `path`, the second in the first, and takes `unset` out of
+/// it, however it is written. What goes wrong is said with `file`, the name of the file, and with
+/// nothing that is in it. Never [`Edited::Gone`].
+pub fn set_table_strings(
+    text: Option<&str>,
+    file: &str,
+    path: [&str; 2],
+    set: &BTreeMap<String, String>,
+    unset: &BTreeSet<String>,
+) -> Result<Edited, ProjectProblem> {
+    if set.is_empty() && unset.is_empty() {
+        return Ok(Edited::Same);
+    }
+    let text = text.unwrap_or_default();
+    let [outer, table] = path;
+    let before: toml::Table = toml::from_str(text)
+        .map_err(|_| ProjectProblem::failed(&format!("{file} could not be read as TOML")))?;
+    let not_a_table = |what: &str| {
+        let why = format!("{what} in {file} is not a table");
+        Err(ProjectProblem::failed(&why))
+    };
+    let all = before.get(outer);
+    if all.is_some_and(|all| !all.is_table()) {
+        return not_a_table(outer);
+    }
+    let there = all.and_then(|all| all.get(table));
+    if there.is_some_and(|there| !there.is_table()) {
+        return not_a_table(&format!("{outer}.{table}"));
+    }
+
+    let is_set = |all: Option<&toml::Value>, key: &str, value: &str| {
+        all.and_then(|all| all.get(key)).and_then(|v| v.as_str()) == Some(value)
+    };
+    let edit = || {
+        let mut now = text.to_string();
+        for (key, value) in set.iter().filter(|(key, value)| !is_set(there, key, value)) {
+            now = set_string(&now, path, key, value)?;
+        }
+        // After that, so that the table does not go only to come back somewhere else.
+        for key in unset {
+            now = take_string(&now, path, key, false)?;
+        }
+        Ok::<_, ProjectProblem>(now)
+    };
+    let now = edit().map_err(|_| changed_unsafely(file))?;
+    if now == text {
+        return Ok(Edited::Same);
+    }
+
+    let after: toml::Table = toml::from_str(&now).map_err(|_| changed_unsafely(file))?;
+    let there = after.get(outer).and_then(|all| all.get(table));
+    let has = |key: &String| there.is_some_and(|all| all.get(key).is_some());
+    let is_right =
+        set.iter().all(|(key, value)| is_set(there, key, value)) && !unset.iter().any(has);
+    let rest = |mut file: toml::Table| {
+        if let Some(all) = file.get_mut(outer).and_then(toml::Value::as_table_mut) {
+            if let Some(strings) = all.get_mut(table).and_then(toml::Value::as_table_mut) {
+                strings.retain(|key, _| !set.contains_key(key) && !unset.contains(key));
+                if strings.is_empty() {
+                    all.remove(table);
+                }
+            }
+            if all.is_empty() {
+                file.remove(outer);
+            }
+        }
+        file
+    };
+    if !is_right || rest(after) != rest(before) {
+        return Err(changed_unsafely(file));
+    }
+    Ok(Edited::To(now))
+}
+
+fn locate(text: &str) -> Result<Parsed<'_>, ProjectProblem> {
+    Document::parse(text).map_err(|_| ProjectProblem::Unreadable)
+}
+
+fn set_string(
+    text: &str,
+    path: [&str; 2],
+    key: &str,
+    value: &str,
+) -> Result<String, ProjectProblem> {
+    let file = locate(text)?;
+    let all = file.get(path[0]).and_then(Item::as_table_like);
+    let strings = all.and_then(|all| all.get(path[1])?.as_table_like());
+    let Some(there) = strings.and_then(|strings| strings.get(key)) else {
+        return add_string(text, path, key, value);
+    };
+    let is_dotted = |value: &&Value| value.as_inline_table().is_some_and(InlineTable::is_dotted);
+    match there.as_value().filter(|value| !is_dotted(value)) {
+        Some(there) => {
+            let place = there.span().ok_or(ProjectProblem::Unreadable)?;
+            Ok(splice(text, place, &quoted(value)))
+        }
+        // It has lines or keys of its own.
+        None => add_string(&take_string(text, path, key, true)?, path, key, value),
+    }
+}
+
+fn add_string(
+    text: &str,
+    path: [&str; 2],
+    key: &str,
+    value: &str,
+) -> Result<String, ProjectProblem> {
+    let file = locate(text)?;
+    let new = format!("{} = {}", key_text(key), quoted(value));
+    let [outer, table] = path.map(key_text);
+    if let Some(inline) = Inline::find(&file, &path) {
+        let strings = inline.table.get(path[1]).and_then(Value::as_inline_table);
+        let (end, new) = match (inline.lead, strings) {
+            ([], _) => (last_end(inline.table), new),
+            (_, Some(dotted)) => (last_end(dotted), format!("{table}.{new}")),
+            (_, None) => (last_end(inline.table), format!("{table} = {{ {new} }}")),
+        };
+        if let Some(end) = end {
+            return Ok(splice(text, end..end, &format!(", {new}")));
+        }
+        let place = inline.table.span().ok_or(ProjectProblem::Unreadable)?;
+        let inside = place.start + 1..place.end - 1;
+        return Ok(match text[inside.clone()].trim().is_empty() {
+            true => splice(text, inside, &format!(" {new} ")),
+            // A comment, which ends with its line.
+            false => splice(text, inside.end..inside.end, &format!("{new} ")),
+        });
+    }
+
+    let all = file.get(path[0]).and_then(Item::as_table);
+    let strings = all.and_then(|all| all.get(path[1])?.as_table());
+    let Some(strings) = strings.filter(|strings| !strings.is_implicit() || strings.is_dotted())
+    else {
+        return Ok(add_table(text, &format!("{outer}.{table}"), &new));
+    };
+    // After its last value, with what is before the key there: the indentation, and the rest of a
+    // dotted key.
+    let keys = strings
+        .iter()
+        .filter(|(_, item)| end_of_lines(item).is_some());
+    let keys = keys.filter_map(|(key, _)| strings.get_key_value(key)?.0.span());
+    let (start, end) = match (keys.map(|key| key.start).max(), end_of_table(strings)) {
+        (Some(start), Some(end)) => (start, end),
+        _ => {
+            let header = strings.span().ok_or(ProjectProblem::Unreadable)?;
+            (header.start, header.end)
+        }
+    };
+    let before = &text[text[..start].rfind('\n').map_or(0, |at| at + 1)..start];
+    let eol = eol_of(text);
+    Ok(match text[end..].find('\n') {
+        Some(at) => {
+            let next = end + at + 1;
+            splice(text, next..next, &format!("{before}{new}{eol}"))
+        }
+        None => format!("{text}{eol}{before}{new}"),
+    })
+}
+
+/// Where the last value ends that is written without a header below that of `table`.
+fn end_of_table(table: &Table) -> Option<usize> {
+    table
+        .iter()
+        .filter_map(|(_, item)| end_of_lines(item))
+        .max()
+}
+
+fn end_of_lines(item: &Item) -> Option<usize> {
+    match item {
+        Item::Value(value) => end_of(value),
+        Item::Table(table) if table.is_dotted() => end_of_table(table),
+        _ => None,
+    }
+}
+
+/// Takes the string out, and the table of strings when nothing is left in it, unless it `stays`.
+fn take_string(
+    text: &str,
+    path: [&str; 2],
+    key: &str,
+    stays: bool,
+) -> Result<String, ProjectProblem> {
+    let file = locate(text)?;
+    if let Some(inline) = Inline::find(&file, &path) {
+        let lead = [inline.lead, &[key]].concat();
+        let members = members(text, inline.table)?;
+        let mut strings = members.iter().filter(|m| m.path.starts_with(inline.lead));
+        if !members.iter().any(|m| m.path.starts_with(&lead)) {
+            return Ok(text.to_string());
+        }
+        return match !stays && strings.all(|m| m.path.starts_with(&lead)) {
+            true => take_inline(text, &file, path),
+            false => cut_members(text, &members, &lead),
+        };
+    }
+
+    let all = file.get(path[0]).and_then(Item::as_table);
+    let strings = all.and_then(|all| all.get(path[1])?.as_table());
+    let Some((strings, there)) = strings.and_then(|all| Some((all, all.get(key)?))) else {
+        return Ok(text.to_string());
+    };
+    let mut places = Vec::new();
+    match there {
+        Item::ArrayOfTables(tables) => {
+            for table in tables {
+                find_table(table, &mut places)?;
+            }
+        }
+        _ => find_values(strings, key, &mut places)?,
+    }
+    if !stays && strings.len() == 1 && has_header(strings) {
+        places.push(Place {
+            range: strings.span().ok_or(ProjectProblem::Unreadable)?,
+            is_header: true,
+        });
+    }
+    Ok(cut_all(text, places))
+}
+
+/// Takes out the table of strings, which is an inline one or in one, and that one too when nothing
+/// else is in it.
+fn take_inline(text: &str, file: &Parsed<'_>, path: [&str; 2]) -> Result<String, ProjectProblem> {
+    let all = file.get(path[0]).ok_or(ProjectProblem::Unreadable)?;
+    let mut going = Vec::new();
+    let strings = all.as_table_like().and_then(|all| all.get(path[1]));
+    going.extend(strings.and_then(Item::as_inline_table));
+    let mut places = Vec::new();
+    match (all.as_inline_table(), all.as_table()) {
+        (Some(all), _) => {
+            let members = members(text, all)?;
+            if !members.iter().all(|m| m.path[0] == path[1]) {
+                check_no_comment(text, &going)?;
+                return cut_members(text, &members, &path[1..]);
+            }
+            going.push(all);
+            find_values(file.as_table(), path[0], &mut places)?;
+        }
+        (None, Some(all)) => find_values(all, path[1], &mut places)?,
+        (None, None) => return Err(ProjectProblem::Unreadable),
+    }
+    check_no_comment(text, &going)?;
+    Ok(cut_all(text, places))
+}
+
+/// Comments are the user's: a table with one between its members is not taken out as a whole.
+fn check_no_comment(text: &str, tables: &[&InlineTable]) -> Result<(), ProjectProblem> {
+    for table in tables.iter().filter(|table| !table.is_dotted()) {
+        let place = table.span().ok_or(ProjectProblem::Unreadable)?;
+        let mut at = place.start;
+        for member in members(text, table)? {
+            if text[at..member.range.start].contains('#') {
+                return Err(ProjectProblem::Unreadable);
+            }
+            at = member.range.end;
+        }
+        if text[at..place.end].contains('#') {
+            return Err(ProjectProblem::Unreadable);
+        }
+    }
+    Ok(())
+}
+
+/// The inline table that the strings are in, or are to be in.
+struct Inline<'a> {
+    table: &'a InlineTable,
+    /// The keys that lead to the strings in it: none when all in it are strings.
+    lead: &'a [&'a str],
+}
+
+impl<'a> Inline<'a> {
+    /// `None` when the strings have lines of their own, or are to have.
+    fn find(file: &'a Parsed<'_>, path: &'a [&'a str; 2]) -> Option<Inline<'a>> {
+        let all = file.get(path[0])?;
+        let strings = all.as_table_like().and_then(|all| all.get(path[1]));
+        let strings = strings.and_then(Item::as_inline_table);
+        match strings.filter(|strings| !strings.is_dotted()) {
+            Some(table) => Some(Inline { table, lead: &[] }),
+            None => all.as_inline_table().map(|table| Inline {
+                table,
+                lead: &path[1..],
+            }),
+        }
+    }
+}
+
+/// One `key = value` of an inline table.
+struct InlineMember<'a> {
+    /// The parts of the key.
+    path: Vec<&'a str>,
+    range: Range<usize>,
+}
+
+/// What is written in the table, in that order. Each value under dotted keys is one of its own.
+fn members<'a>(
+    text: &str,
+    table: &'a InlineTable,
+) -> Result<Vec<InlineMember<'a>>, ProjectProblem> {
+    let mut all = Vec::new();
+    find_members(table, &[], &mut all)?;
+    all.sort_by_key(|member| member.range.start);
+    let mut at = table.span().ok_or(ProjectProblem::Unreadable)?.start + 1;
+    for (n, member) in all.iter_mut().enumerate() {
+        if member.path.len() > 1 {
+            // Its place starts with the last part of the key. The first part comes after a comma,
+            // and after a comment, which can have commas too but ends with its line.
+            let mut gap = &text[at..member.range.start];
+            if n > 0 {
+                gap = gap.split_once(',').ok_or(ProjectProblem::Unreadable)?.1;
+            }
+            let line = gap.rsplit_once('\n').map_or(gap, |(_, line)| line);
+            let line = line.trim_start();
+            let key = line.strip_prefix(',').unwrap_or(line);
+            member.range.start -= key.trim_start().len();
+        }
+        at = member.range.end;
+    }
+    Ok(all)
+}
+
+fn find_members<'a>(
+    table: &'a InlineTable,
+    lead: &[&'a str],
+    all: &mut Vec<InlineMember<'a>>,
+) -> Result<(), ProjectProblem> {
+    for (name, value) in table {
+        let path = [lead, &[name]].concat();
+        if let Some(dotted) = value.as_inline_table().filter(|table| table.is_dotted()) {
+            find_members(dotted, &path, all)?;
+            continue;
+        }
+        let key = table.get_key_value(name).and_then(|(key, _)| key.span());
+        let place = key.zip(value.span()).ok_or(ProjectProblem::Unreadable)?;
+        all.push(InlineMember {
+            path,
+            range: place.0.start..place.1.end,
+        });
+    }
+    Ok(())
+}
+
+/// Cuts the members whose keys start with `lead`. A comment beside one is not cut, nor kept where
+/// it no longer says what it is about.
+fn cut_members(
+    text: &str,
+    members: &[InlineMember<'_>],
+    lead: &[&str],
+) -> Result<String, ProjectProblem> {
+    let mut now = text.to_string();
+    let mut end = members.len();
+    while let Some(last) = members[..end]
+        .iter()
+        .rposition(|m| m.path.starts_with(lead))
+    {
+        let stays = members[..last]
+            .iter()
+            .rposition(|m| !m.path.starts_with(lead));
+        let first = stays.map_or(0, |at| at + 1);
+        let run = &members[first..=last];
+        // Up to the next one, or from the one before.
+        let (from, to) = match (stays, members.get(last + 1)) {
+            (_, Some(next)) => (run[0].range.start, next.range.start),
+            (Some(before), None) => (members[before].range.end, run[run.len() - 1].range.end),
+            (None, None) => (run[0].range.start, run[run.len() - 1].range.end),
+        };
+        let mut at = from;
+        let ranges = run.iter().map(|m| m.range.clone());
+        for range in ranges.chain(once(to..to)) {
+            if text[at..range.start].contains('#') {
+                return Err(ProjectProblem::Unreadable);
+            }
+            at = range.end;
+        }
+        now = splice(&now, from..to, "");
+        end = first;
+    }
+    Ok(now)
+}
+
+fn key_text(key: &str) -> String {
+    let is_plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
+    match !key.is_empty() && key.bytes().all(is_plain) {
+        true => key.to_string(),
+        false => quoted(key),
+    }
+}
+
+/// `text` as a string on one line. JSON's way to write one leaves U+007F as it is, which TOML does
+/// not take.
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out += "\\\"",
+            '\\' => out += "\\\\",
+            '\n' => out += "\\n",
+            '\r' => out += "\\r",
+            '\t' => out += "\\t",
+            c if c.is_ascii_control() => out += &format!("\\u{:04X}", u32::from(c)),
+            c => out.push(c),
+        }
+    }
+    out + "\""
 }

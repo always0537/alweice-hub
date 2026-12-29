@@ -30,7 +30,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::process::Command;
 
-use super::{Claude, set_account};
+use super::{Claude, SETTINGS_FILE, set_account};
 
 #[cfg(test)]
 mod tests;
@@ -180,7 +180,7 @@ impl PluginCli for ClaudePlugins {
     fn stamp(&self, ctx: AgentCtx<'_>) -> Option<Stamp> {
         let dir = dir_path(&Claude, &ctx.env.home, ctx.dir);
         let files = [
-            "settings.json",
+            SETTINGS_FILE,
             "plugins/installed_plugins.json",
             "plugins/known_marketplaces.json",
         ];

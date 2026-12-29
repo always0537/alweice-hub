@@ -14,7 +14,7 @@ use hub_agent_base::quota::BoxFuture;
 use hub_agent_base::session::{AgentCtx, SessionDriver};
 use hub_agent_base::sign_in::{SignInError, SignInIo};
 use hub_agent_base::{
-    AgentEnv, AgentKind, PromptFile, Status, cli_not_found_hint, dir_missing_hint,
+    AgentEnv, AgentKind, PromptFile, Status, VariablesFile, cli_not_found_hint, dir_missing_hint,
     not_signed_in_hint,
 };
 
@@ -71,6 +71,10 @@ impl AgentKind for Agy {
             // Measured with agy 1.6.4: what comes after is cut off.
             max_bytes: Some(24_000),
         }
+    }
+
+    fn variables_file(&self) -> Option<VariablesFile> {
+        None
     }
 
     fn candidate_dirs(&self, home: &Path) -> Vec<PathBuf> {

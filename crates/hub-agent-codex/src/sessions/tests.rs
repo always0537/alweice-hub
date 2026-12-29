@@ -5,7 +5,7 @@ use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 use hub_agent_base::adapters::testing::mail_prompt;
 use hub_agent_base::session::{
-    AgentCtx, DriverError, ExistingSession, SessionDriver, StartSpec, Transcript,
+    AgentCtx, DriverError, ExistingSession, SessionDriver, StartSpec, Transcript, Variables,
 };
 use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
@@ -429,6 +429,7 @@ async fn sessions_driver_is_codex_sessions() {
         resume: None,
         agent_mcp: None,
         plugins: None,
+        variables: Variables::default(),
     };
     // Starting is supported now: without codex on PATH it fails as any start would.
     assert_eq!(
