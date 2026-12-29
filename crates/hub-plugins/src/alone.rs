@@ -2,6 +2,7 @@
 //! marketplace that is only a folder and a row.
 
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -23,6 +24,8 @@ pub const MARKET: &str = "01M";
 
 pub struct Alone {
     dir: tempfile::TempDir,
+    /// The first of its agents.
+    first: String,
     pub plugins: Plugins,
     pub fake: FakePlugins,
     /// The data of every event so far.
@@ -30,17 +33,17 @@ pub struct Alone {
 }
 
 impl Alone {
-    /// With an agent of each of `kinds`, whose id is its kind. Codex keeps copies.
+    /// With an agent of each of `kinds`, whose id is its kind. All but the first keep copies.
     pub async fn start(kinds: &[&str]) -> Alone {
         let dir = tempfile::tempdir().unwrap();
         let [data, home, bin] = ["data", "home", "bin"].map(|name| dir.path().join(name));
         for folder in [&data, &home, &bin] {
             fs::create_dir(folder).unwrap();
         }
-        let events: Arc<Mutex<Vec<Value>>> = Arc::default();
-        let sent = events.clone();
         let fake = FakePlugins::default();
-        fake.turn_on_copies("codex");
+        for kind in &kinds[1..] {
+            fake.turn_on_copies(kind);
+        }
         let db = Db::new(store::open(&data).unwrap());
         for kind in kinds {
             write_fake_cli(&bin, kind, "1.0.0").unwrap();
@@ -54,31 +57,20 @@ impl Alone {
             });
             added.await.unwrap();
         }
-        let plugins = Plugins::start(Settings {
-            data_dir: data,
-            agent_env: Some(AgentEnv {
-                home,
-                search_path: Some(bin.into_os_string()),
-            }),
-            kinds: Kinds::new(adapters::ALL),
-            drivers: Some(fake.drivers(Kinds::new(adapters::ALL))),
-            db,
-            clock: Arc::new(ManualClock::new(1_800_000_000)),
-            log: Log::new(dir.path()),
-            git: Hooks::default().git(),
-            limit: LIMIT,
-            settle_limit: SETTLE_LIMIT,
-            sync: SYNC,
-            keep: KEEP,
-            auto: true,
-            publish: Arc::new(move |_, data| sent.lock().unwrap().push(data)),
-        });
+        let events = Arc::default();
         Alone {
-            plugins: plugins.await.unwrap(),
+            plugins: serve(dir.path(), db, &fake, &events).await,
             dir,
+            first: kinds[0].to_string(),
             fake,
             events,
         }
+    }
+
+    pub async fn restart(&mut self) {
+        self.plugins.shutdown().await;
+        let db = self.inner().settings.db.clone();
+        self.plugins = serve(self.dir.path(), db, &self.fake, &self.events).await;
     }
 
     pub fn inner(&self) -> &Arc<Inner> {
@@ -105,10 +97,15 @@ impl Alone {
         write(&self.inner().marketplaces().join(MARKET), rel, text);
     }
 
-    /// The marketplace is at the commit `commit` now and has only `plugin`, in a repository that
-    /// is not there. `found` is what was found in it, `None` when nobody has looked yet.
+    /// Where the plugin of [`Alone::offer_far`] is downloaded from. There is no repository.
+    pub fn far(&self) -> PathBuf {
+        self.dir.path().join("far")
+    }
+
+    /// The marketplace is at the commit `commit` now and has only `plugin`, in the repository
+    /// [`Alone::far`]. `found` is what was found in it, `None` when nobody has looked yet.
     pub async fn offer_far(&self, commit: &str, plugin: &str, found: Option<Value>) {
-        let url = file_url(&self.dir.path().join("gone"));
+        let url = file_url(&self.far());
         let source = json!({ "source": "url", "url": url });
         let entry = json!({ "name": plugin, "source": source });
         self.offer_entries(commit, vec![entry]).await;
@@ -167,19 +164,19 @@ impl Alone {
         self.until("no job", is_idle).await;
     }
 
-    /// Has a job run, on the agent `claude` and the installed `plugin`, until the permits have one;
+    /// Has a job run, on the first agent and the installed `plugin`, until the permits have one;
     /// those asked for after it wait.
     pub async fn busy(&self, plugin: &str) -> Arc<tokio::sync::Semaphore> {
-        let permits = self.fake.hold("claude", "turn_off");
+        let permits = self.fake.hold(&self.first, "turn_off");
         let task = Task::Switch {
             marketplace: MARKET.into(),
             plugin: plugin.into(),
-            agent: "claude".into(),
+            agent: self.first.clone(),
             on: false,
         };
         self.plugins.enqueue(task).unwrap();
-        self.until("the switch", || self.fake.has_waited("claude", "turn_off"))
-            .await;
+        let has_begun = || self.fake.has_waited(&self.first, "turn_off");
+        self.until("the switch", has_begun).await;
         permits
     }
 }
@@ -192,4 +189,28 @@ pub fn update(plugin: &str, is_auto: bool) -> Task {
         is_far: false,
         is_auto,
     }
+}
+
+async fn serve(dir: &Path, db: Db, fake: &FakePlugins, events: &Arc<Mutex<Vec<Value>>>) -> Plugins {
+    let events = events.clone();
+    let plugins = Plugins::start(Settings {
+        data_dir: dir.join("data"),
+        agent_env: Some(AgentEnv {
+            home: dir.join("home"),
+            search_path: Some(dir.join("bin").into_os_string()),
+        }),
+        kinds: Kinds::new(adapters::ALL),
+        drivers: Some(fake.drivers(Kinds::new(adapters::ALL))),
+        db,
+        clock: Arc::new(ManualClock::new(1_800_000_000)),
+        log: Log::new(dir),
+        git: Hooks::default().git(),
+        limit: LIMIT,
+        settle_limit: SETTLE_LIMIT,
+        sync: SYNC,
+        keep: KEEP,
+        auto: true,
+        publish: Arc::new(move |_, data| events.lock().unwrap().push(data)),
+    });
+    plugins.await.unwrap()
 }

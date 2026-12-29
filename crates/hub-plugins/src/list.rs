@@ -72,18 +72,15 @@ pub(super) struct Shown {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Update {
-    version: Option<String>,
+    pub version: Option<String>,
     /// Why it cannot be installed.
-    blocked: Option<Install>,
-    extras: Vec<String>,
+    pub blocked: Option<Install>,
+    pub extras: Vec<String>,
     /// How many MCP servers it has that the installed one does not.
     adds_mcp_servers: usize,
-}
-
-impl Update {
-    pub fn can_install(&self) -> bool {
-        self.blocked.is_none()
-    }
+    /// Its [`package::content_id`]; `None` when it cannot be installed: see [`blocked_id`].
+    #[serde(skip)]
+    pub content: Option<String>,
 }
 
 /// Whose a plugin is that is not one the store holds.
@@ -357,7 +354,7 @@ pub(super) fn update(
     }
     // One that cannot be installed is always another one: what stops it can be something that is
     // not packed, and so not in the id.
-    let blocked = match installable(content, false) {
+    let (blocked, id) = match installable(content, false) {
         Install::Yes => {
             let id = match &entry.source {
                 Source::Path(path) => {
@@ -368,11 +365,11 @@ pub(super) fn update(
             };
             match id {
                 Some(id) if installed_id(inner, own).is_none_or(|own| own == id) => return None,
-                Some(_) => None,
-                None => Some(Install::Unreadable),
+                Some(id) => (None, Some(id)),
+                None => (Some(Install::Unreadable), None),
             }
         }
-        why => Some(why),
+        why => (Some(why), None),
     };
     let content = content.as_ref().ok();
     let is_new = |server: &&String| !own.mcp.contains_key(*server);
@@ -381,32 +378,57 @@ pub(super) fn update(
         blocked,
         extras: content.map_or(Vec::new(), |content| content.extras.clone()),
         adds_mcp_servers: content.map_or(0, |content| content.mcp.keys().filter(is_new).count()),
+        content: id,
     })
 }
 
-/// The id of the plugin in `dir`, installed under `name`: made once for each commit. `None` when
-/// it cannot be packed.
+/// The id of what the marketplace `row` has in place of the plugin installed under `name`, when that
+/// cannot be installed: only to tell one such from another. `None` when it cannot be made. Blocks.
+pub(super) fn blocked_id(
+    inner: &Inner,
+    row: &Row,
+    entry: &Entry,
+    check: Option<&Checked>,
+    name: &str,
+) -> Option<String> {
+    match &entry.source {
+        Source::Path(path) => {
+            let dir = folder_of(&inner.marketplaces().join(&row.id), path);
+            // Not logged: the list says why it cannot be installed.
+            make_id(inner, row, &dir, entry, name).ok()
+        }
+        Source::Git { .. } => check.and_then(|check| check.blocked_content.clone()),
+        Source::Unsupported => None,
+    }
+}
+
+/// The id of the plugin in `dir`, installed under `name`. `None` when it cannot be packed.
 fn offered_id(inner: &Inner, row: &Row, dir: &Path, entry: &Entry, name: &str) -> Option<String> {
+    let made = make_id(inner, row, dir, entry, name);
+    made.inspect_err(|why| log_unreadable(inner, name, &row.name, why))
+        .ok()
+}
+
+/// [`package::content_id`], made once for each commit.
+fn make_id(
+    inner: &Inner,
+    row: &Row,
+    dir: &Path,
+    entry: &Entry,
+    name: &str,
+) -> Result<String, String> {
     let known = |inspected: &Inspected| inspected.commit == row.commit;
     if let Some(inspected) = inner.inspected().get(&row.id).filter(|i| known(i))
         && let Some(id) = inspected.ids.get(name)
     {
-        return Some(id.clone());
+        return Ok(id.clone());
     }
-    let made = look(inner, row, dir, entry)
-        .and_then(|found| package::content_id(dir, entry, name, &found));
-    match made {
-        Ok(id) => {
-            if let Some(inspected) = inner.inspected().get_mut(&row.id).filter(|i| known(i)) {
-                inspected.ids.insert(name.to_string(), id.clone());
-            }
-            Some(id)
-        }
-        Err(why) => {
-            log_unreadable(inner, name, &row.name, &why);
-            None
-        }
+    let found = look(inner, row, dir, entry)?;
+    let id = package::content_id(dir, entry, name, &found)?;
+    if let Some(inspected) = inner.inspected().get_mut(&row.id).filter(|i| known(i)) {
+        inspected.ids.insert(name.to_string(), id.clone());
     }
+    Ok(id)
 }
 
 /// The id of what the store holds; `None` when its marker has none and its files cannot be read.
@@ -485,7 +507,7 @@ impl From<&inspect::Found> for Content {
     }
 }
 
-/// `plugin_checks.result`. The last three are missing in what an older Hub wrote.
+/// `plugin_checks.result`. The last four are missing in what an older Hub wrote.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Checked {
@@ -494,8 +516,10 @@ pub(super) struct Checked {
     skills: usize,
     mcp: BTreeMap<String, Value>,
     claude_only_text: bool,
-    /// Its [`package::content_id`]; `None` when it cannot be packed.
+    /// Its [`package::content_id`]; `None` when it cannot be packed, or cannot be installed.
     content: Option<String>,
+    /// The same of one that cannot be installed.
+    blocked_content: Option<String>,
     /// The commit of the plugin's own repository.
     commit: Option<String>,
     /// The [`Entry::id`] it was found by.
@@ -513,11 +537,14 @@ impl Checked {
         commit: String,
     ) -> Checked {
         let content = Content::from(found);
-        let id = found
-            .can_install()
-            .then(|| package::content_id(dir, entry, name, found));
+        let id = package::content_id(dir, entry, name, found).ok();
+        let (id, blocked_id) = match found.can_install() {
+            true => (id, None),
+            false => (None, id),
+        };
         Checked {
-            content: id.and_then(Result::ok),
+            content: id,
+            blocked_content: blocked_id,
             commit: Some(commit),
             entry: Some(entry.id()),
             extras: content.extras,

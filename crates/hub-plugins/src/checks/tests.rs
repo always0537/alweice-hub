@@ -142,7 +142,8 @@ impl Alone {
 
     /// What was told since the last time; `None` when nothing was.
     fn told(&self) -> Option<Found> {
-        self.inner().lock().auto.last.take()
+        let told = self.inner().lock().auto.last.take();
+        told.map(|(found, _)| found)
     }
 
     async fn refresh(&self, id: &str) {

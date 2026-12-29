@@ -18,7 +18,7 @@ use super::installed::{
     Ready, Wanted, as_it_is_now, because, check_of, download, failure, find_entry, installed_from,
     installed_here, origin, rebuild_index, wanted,
 };
-use super::list::{self, Checked, Content, content_of};
+use super::list::{self, Checked, Content, Install, content_of};
 use super::market::{Entry, Source};
 use super::marketplaces::Row;
 use super::package::{self, Installed, NotReplaced};
@@ -36,8 +36,25 @@ pub(super) enum Newer {
     Nothing,
     /// It is kept elsewhere, and nobody has looked since the marketplace was downloaded.
     Unchecked(Row, Entry),
-    CantInstall,
-    There(Row, Entry),
+    CantInstall(Blocked),
+    There(There),
+}
+
+/// One that can be installed.
+pub(super) struct There {
+    row: Row,
+    pub entry: Entry,
+    /// Its [`package::content_id`].
+    pub content: Option<String>,
+}
+
+/// A newer one that cannot be installed.
+pub(super) struct Blocked {
+    pub why: Install,
+    pub extras: Vec<String>,
+    pub version: Option<String>,
+    /// See [`list::blocked_id`].
+    pub content: Option<String>,
 }
 
 impl Plugins {
@@ -62,7 +79,7 @@ impl Plugins {
         let task = Task::Update {
             marketplace,
             plugin,
-            is_far: matches!(&newer, Newer::There(_, entry) if is_far(entry)),
+            is_far: matches!(&newer, Newer::There(there) if is_far(&there.entry)),
             is_auto: false,
         };
         // Once the store has the new one there is no newer one, but the job goes on.
@@ -71,7 +88,7 @@ impl Plugins {
         }
         match newer {
             Newer::Nothing | Newer::Unchecked(..) => Err(Refused::NoUpdate),
-            Newer::CantInstall => Err(Refused::CantInstall),
+            Newer::CantInstall(_) => Err(Refused::CantInstall),
             Newer::There(..) => self.enqueue(task),
         }
     }
@@ -135,10 +152,21 @@ pub(super) fn newer(inner: &Inner, own: &Installed) -> Result<Newer, String> {
     }
     let content = content_of(inner, &row, &entry, check.as_ref());
     let update = list::update(inner, &row, &entry, check.as_ref(), &content, own);
-    Ok(match update {
-        None => Newer::Nothing,
-        Some(update) if !update.can_install() => Newer::CantInstall,
-        Some(_) => Newer::There(row, entry),
+    let Some(update) = update else {
+        return Ok(Newer::Nothing);
+    };
+    Ok(match update.blocked {
+        Some(why) => Newer::CantInstall(Blocked {
+            why,
+            extras: update.extras,
+            version: update.version,
+            content: list::blocked_id(inner, &row, &entry, check.as_ref(), plugin),
+        }),
+        None => Newer::There(There {
+            row,
+            entry,
+            content: update.content,
+        }),
     })
 }
 
@@ -306,8 +334,8 @@ async fn pack_newer(
             let own = installed_here(&reader, &from, &name)?;
             match newer(&reader, &own).map_err(|e| reader.internal(e))? {
                 Newer::Nothing => Ok(None),
-                Newer::CantInstall => Err(errors::cant_install_plugin().into()),
-                Newer::Unchecked(row, entry) | Newer::There(row, entry) => {
+                Newer::CantInstall(_) => Err(errors::cant_install_plugin().into()),
+                Newer::Unchecked(row, entry) | Newer::There(There { row, entry, .. }) => {
                     wanted(&reader, row, entry).map(Some)
                 }
             }
@@ -363,7 +391,7 @@ fn replace(
     let content = Ok(Content::from(&**found));
     match list::update(inner, row, entry, check.as_ref(), &content, &own) {
         None => return Ok(true),
-        Some(update) if !update.can_install() => {
+        Some(update) if update.blocked.is_some() => {
             return Err(errors::cant_install_plugin().into());
         }
         Some(_) => {}
