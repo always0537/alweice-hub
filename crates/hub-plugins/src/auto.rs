@@ -10,11 +10,12 @@ use rusqlite::{Connection, params};
 
 use super::checks;
 use super::folder::same_name;
+use super::installed::installed_from;
 use super::list::in_store;
 use super::marketplaces;
 use super::package;
 use super::removals;
-use super::service::{Failure, Held, Inner, Plugins, Refused};
+use super::service::{Failure, Held, Inner, Plugins, Refused, Task};
 
 /// What one round of checks found.
 #[derive(Default)]
@@ -95,6 +96,23 @@ pub(super) struct State {
 pub(super) fn look(_inner: &Arc<Inner>, held: &mut Held, found: Found) {
     held.auto.found.add(found);
     held.auto.is_asked = true;
+}
+
+/// Whether `task`, which the Hub asked for itself, is still to be done now that its turn has come:
+/// the plugin can have been turned off since, or its user can have removed it.
+pub(super) async fn is_wanted(inner: &Inner, task: &Task) -> Result<bool, Failure> {
+    let (Some(marketplace), Some(plugin)) = (task.marketplace(), task.plugin()) else {
+        return Ok(false);
+    };
+    if installed_from(inner, marketplace, plugin).await?.is_none() {
+        return Ok(false);
+    }
+    let name = plugin.to_string();
+    let read = inner
+        .settings
+        .db
+        .call(move |c| Ok(is_on(&all_off(c)?, &name) && !removals::is_marked(c, &name)?));
+    read.await.map_err(|e| inner.internal(e))
 }
 
 /// The names of the plugins that do not update themselves.
@@ -198,3 +216,6 @@ impl Plugins {
         done.await.map_err(|e| Refused::Internal(e.to_string()))?
     }
 }
+
+#[cfg(test)]
+mod tests;

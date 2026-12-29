@@ -62,6 +62,7 @@ impl Plugins {
             marketplace,
             plugin,
             is_far: matches!(&newer, Newer::There(_, entry) if is_far(entry)),
+            is_auto: false,
         };
         // Once the store has the new one there is no newer one, but the job goes on.
         if let Some(job) = self.unfinished(&task) {

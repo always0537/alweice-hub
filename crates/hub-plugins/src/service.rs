@@ -237,6 +237,8 @@ pub(super) enum Task {
         marketplace: String,
         plugin: String,
         is_far: bool,
+        /// Whether the Hub asked for it itself (PRD-67), and no user since.
+        is_auto: bool,
     },
     /// Puts the Hub's plugin in the place of the user's own in some agents.
     Move {
@@ -336,7 +338,7 @@ impl Task {
         }
     }
 
-    fn plugin(&self) -> Option<&str> {
+    pub fn plugin(&self) -> Option<&str> {
         match self {
             Task::Add(_) | Task::Refresh(_) | Task::GoOn | Task::Fill(_) => None,
             Task::Install { plugin, .. }
@@ -361,6 +363,17 @@ impl Task {
             | Task::GoOn
             | Task::Fill(_)
             | Task::Remove { .. } => None,
+        }
+    }
+
+    fn is_auto(&self) -> bool {
+        matches!(self, Task::Update { is_auto: true, .. })
+    }
+
+    /// A user asked for the same: it is done whatever is set for the plugin by then.
+    fn becomes_the_users(&mut self) {
+        if let Task::Update { is_auto, .. } = self {
+            *is_auto = false;
         }
     }
 
@@ -512,11 +525,18 @@ impl Held {
     }
 
     /// The id of the unfinished job that is about to do the same as `task`. Only the last one
-    /// about the same counts: on, off and on again are three jobs.
-    fn unfinished(&self, task: &Task) -> Option<String> {
-        let is_same = |job: &&Job| job.task.has_target_of(task) && !job.is_over();
-        let last = self.jobs.iter().rfind(is_same)?;
-        (last.task.kind() == task.kind()).then(|| last.id.clone())
+    /// about the same counts: on, off and on again are three jobs. One of the Hub's own that waits
+    /// becomes the user's when `task` is; one that runs has begun as the Hub's.
+    fn unfinished(&mut self, task: &Task) -> Option<String> {
+        let is_same = |job: &&mut Job| job.task.has_target_of(task) && !job.is_over();
+        let last = self.jobs.iter_mut().rfind(is_same)?;
+        if last.task.kind() != task.kind() {
+            return None;
+        }
+        if !task.is_auto() && matches!(last.state, State::Waiting) {
+            last.task.becomes_the_users();
+        }
+        Some(last.id.clone())
     }
 
     /// Whether a job waits. Then [`Task::Fill`], which runs, goes on after those that do, with
@@ -1078,6 +1098,19 @@ async fn run_one(inner: Arc<Inner>, id: String, task: Task) {
         work: work.clone(),
         changed: Arc::default(),
     };
+    if task.is_auto() {
+        match auto::is_wanted(&inner, &task).await {
+            Ok(true) => {}
+            Ok(false) => {
+                turn.result = Ok(());
+                return;
+            }
+            Err(why) => {
+                turn.result = Err(why);
+                return;
+            }
+        }
+    }
     if let Some(plugin) = task.needs()
         && let Err(refused) = removals::refuse_marked(&inner, plugin).await
     {

@@ -7,6 +7,8 @@
 
 pub mod address;
 mod agents;
+#[cfg(test)]
+mod alone;
 mod api;
 mod auto;
 mod backups;
