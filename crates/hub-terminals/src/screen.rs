@@ -1,8 +1,3 @@
-//! What a terminal shows: the screen, its recent history, and the answers to what programs ask the
-//! terminal.
-//!
-//! Only the Hub answers the programs. A browser that answered too would type into the command line.
-
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -20,12 +15,11 @@ mod tests;
 
 use draw::Drawing;
 
-/// The colors of the Hub's dark theme, until [`Screen::set_colors`].
-const FOREGROUND: Rgb = rgb(0xf8f8f2);
-const BACKGROUND: Rgb = rgb(0x1b1c18);
+const DARK_THEME_FOREGROUND: Rgb = rgb(0xf8f8f2);
+const DARK_THEME_BACKGROUND: Rgb = rgb(0x1b1c18);
 
-/// The first 16 colors of xterm.js 6.0.0, which draws the terminal in the browser.
-const ANSI: [Rgb; 16] = [
+// The defaults of xterm.js 6.0.0.
+const ANSI_COLORS: [Rgb; 16] = [
     rgb(0x2e3436),
     rgb(0xcc0000),
     rgb(0x4e9a06),
@@ -44,62 +38,57 @@ const ANSI: [Rgb; 16] = [
     rgb(0xeeeeec),
 ];
 
-/// The cursor as long as no program chose a shape. No program can choose this one, so
-/// [`Screen::snapshot`] can leave the cursor the user prefers in the browser alone.
-const NO_SHAPE: CursorStyle = CursorStyle {
+const CURSOR_NO_PROGRAM_CAN_CHOOSE: CursorStyle = CursorStyle {
     shape: CursorShape::HollowBlock,
     blinking: false,
 };
 
-/// The most that is kept of a character or control sequence whose end has not come.
-const UNFINISHED_BYTES: usize = 1024 * 1024;
+const ESC: u8 = 0x1b;
+const CAN: u8 = 0x18;
+const SUB: u8 = 0x1a;
+
+const MAX_UNFINISHED_BYTES: usize = 1024 * 1024;
 
 const fn rgb(hex: u32) -> Rgb {
     let [_, r, g, b] = hex.to_be_bytes();
     Rgb { r, g, b }
 }
 
-/// A terminal's screen and history, kept up to date by [`feed`](Self::feed).
 pub struct Screen {
-    term: Term<Questions>,
+    term: Term<QuestionSender>,
     processor: Processor<NeverHold>,
-    watch: Watch,
+    watch: SequenceWatch,
     questions: Receiver<Event>,
     foreground: Rgb,
     background: Rgb,
 }
 
 impl Screen {
-    /// An empty terminal that keeps up to `history` lines above the screen. The smallest one has
-    /// two columns, the width of a wide character, and one row.
     pub fn new(cols: u16, rows: u16, history: usize) -> Screen {
         let (sender, questions) = channel();
         let config = Config {
             scrolling_history: history,
-            default_cursor_style: NO_SHAPE,
+            default_cursor_style: CURSOR_NO_PROGRAM_CAN_CHOOSE,
             osc52: Osc52::Disabled,
             kitty_keyboard: false,
             ..Config::default()
         };
         let size = Size::new(cols, rows);
         Screen {
-            term: Term::new(config, &size, Questions(sender)),
+            term: Term::new(config, &size, QuestionSender(sender)),
             processor: Processor::new(),
-            watch: Watch::new(size.rows),
+            watch: SequenceWatch::new(size.rows),
             questions,
-            foreground: FOREGROUND,
-            background: BACKGROUND,
+            foreground: DARK_THEME_FOREGROUND,
+            background: DARK_THEME_BACKGROUND,
         }
     }
 
-    /// Takes in what the programs wrote. Returns the answers to what they asked, to be written back
-    /// to them.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
         let mut answers = Vec::new();
         let mut start = 0;
         for (i, byte) in bytes.iter().enumerate() {
-            // A question about a color is answered before a later sequence changes that color.
-            if self.watch.advance(*byte) {
+            if self.watch.ends_osc(*byte) {
                 self.processor.advance(&mut self.term, &bytes[start..=i]);
                 self.answer(&mut answers);
                 start = i + 1;
@@ -110,7 +99,6 @@ impl Screen {
         answers
     }
 
-    /// Changes the size; lines that no longer fit wrap, and wrapped ones that now fit are joined.
     pub fn resize(&mut self, cols: u16, rows: u16) {
         let size = Size::new(cols, rows);
         if (size.cols, size.rows) == (self.term.columns(), self.term.screen_lines()) {
@@ -119,8 +107,7 @@ impl Screen {
         self.watch.seen.resize(size.rows);
         self.term.resize(size);
 
-        // The second screen does not wrap its lines anew, which leaves a cursor that waited behind
-        // the last column in the middle of a wider row. There is room for the next character now.
+        // `Term` does not reflow the second screen: a cursor waiting to wrap ends up inside a wider row.
         let last_column = self.term.last_column();
         let cursor = &mut self.term.grid_mut().cursor;
         if cursor.input_needs_wrap && cursor.point.column < last_column {
@@ -129,26 +116,19 @@ impl Screen {
         }
     }
 
-    /// The colors the browser draws with, for the programs that ask.
     pub fn set_colors(&mut self, fg: Rgb, bg: Rgb) {
         self.foreground = fg;
         self.background = bg;
     }
 
-    /// The output that makes an empty terminal of the same size show the same, history included, and
-    /// go on the same with the output that comes next.
-    ///
-    /// Not in it: the saved cursor (`ESC 7`), tab stops, character sets, the title, links (OSC 8)
-    /// and the character that `CSI b` repeats.
     pub fn snapshot(&mut self) -> Vec<u8> {
         let mut drawing = Drawing::new();
         drawing.colors(self.term.colors());
         if self.term.mode().contains(TermMode::ALT_SCREEN) {
-            // `Term` shows only the screen in use, and empties the second one on the way back to it.
+            // `Term` gives access only to the screen in use, and `swap_alt` empties the second one.
             let second = self.term.grid().clone();
             self.term.swap_alt();
             drawing.rows(self.term.grid());
-            // Where it is again when the program leaves the second screen.
             drawing.cursor(self.term.grid(), 0);
             self.term.swap_alt();
             *self.term.grid_mut() = second;
@@ -156,14 +136,14 @@ impl Screen {
         }
         drawing.rows(self.term.grid());
         let mode = *self.term.mode();
-        drawing.scroll_region(self.watch.seen.region);
+        drawing.scroll_region(self.watch.seen.scroll_region);
         drawing.modes(mode);
         drawing.cursor_style(self.term.cursor_style());
-        let first_row = match self.watch.seen.region {
+        let origin_row = match self.watch.seen.scroll_region {
             Some((top, _)) if mode.contains(TermMode::ORIGIN) => usize::from(top) - 1,
             _ => 0,
         };
-        drawing.cursor(self.term.grid(), first_row);
+        drawing.cursor(self.term.grid(), origin_row);
         let mut output = drawing.finish();
         output.extend(&self.watch.unfinished);
         output
@@ -186,20 +166,18 @@ impl Screen {
             return changed;
         }
         if let Ok(index) = u8::try_from(index) {
-            return palette(index);
+            return unchanged_color(index);
         }
         if index == NamedColor::Background as usize {
             return self.background;
         }
-        // The cursor has the color of the text.
         self.foreground
     }
 }
 
-/// The color of `index` as long as no program changed it.
-fn palette(index: u8) -> Rgb {
+fn unchanged_color(index: u8) -> Rgb {
     match index {
-        0..16 => ANSI[usize::from(index)],
+        0..16 => ANSI_COLORS[usize::from(index)],
         16..232 => {
             let level = |step: u8| if step == 0 { 0 } else { 55 + 40 * step };
             let cube = index - 16;
@@ -220,21 +198,16 @@ fn palette(index: u8) -> Rgb {
     }
 }
 
-/// Passes on the events that are questions of a program. The others (title, bell, clipboard, the
-/// size in pixels) get no answer.
-struct Questions(Sender<Event>);
+struct QuestionSender(Sender<Event>);
 
-impl EventListener for Questions {
+impl EventListener for QuestionSender {
     fn send_event(&self, event: Event) {
         if matches!(event, Event::PtyWrite(_) | Event::ColorRequest(..)) {
-            // Fails only while the `Screen` that has the other end is dropped.
             let _ = self.0.send(event);
         }
     }
 }
 
-/// Never holds back a synchronized update (`CSI ? 2026 h`): the screen must have all the output that
-/// came in.
 #[derive(Default)]
 struct NeverHold;
 
@@ -248,104 +221,97 @@ impl Timeout for NeverHold {
     }
 }
 
-/// Reads the output a second time, for what `Term` does not tell.
-struct Watch {
+struct SequenceWatch {
     parser: Parser,
-    seen: Seen,
-    /// The start of a character or control sequence whose end has not come.
+    seen: ByteEffects,
     unfinished: Vec<u8>,
 }
 
-impl Watch {
-    fn new(rows: usize) -> Watch {
-        Watch {
+impl SequenceWatch {
+    fn new(rows: usize) -> SequenceWatch {
+        SequenceWatch {
             parser: Parser::new(),
-            seen: Seen {
+            seen: ByteEffects {
                 rows,
-                region: None,
-                did: Did::Nothing,
+                scroll_region: None,
+                last: Effect::Nothing,
             },
             unfinished: Vec::new(),
         }
     }
 
-    /// Whether `byte` ended an OSC.
-    fn advance(&mut self, byte: u8) -> bool {
-        self.seen.did = Did::Nothing;
+    fn ends_osc(&mut self, byte: u8) -> bool {
+        self.seen.last = Effect::Nothing;
         self.parser.advance(&mut self.seen, &[byte]);
-        match (byte, self.seen.did) {
-            // It cuts off what came before, or is the first half of the end (`ESC \`) of what
-            // already took effect.
-            (0x1b, _) => {
+        match (byte, self.seen.last) {
+            (ESC, _) => {
                 self.unfinished.clear();
                 self.unfinished.push(byte);
             }
-            (0x18 | 0x1a, _) => self.unfinished.clear(),
-            (_, Did::Finished | Did::Osc) => {
+            (CAN | SUB, _) => self.unfinished.clear(),
+            (_, Effect::EndOfSequence | Effect::EndOfOsc) => {
                 self.unfinished.clear();
-                // It cut off an unfinished character and starts the next one.
-                if matches!(byte, 0xc2..=0xf4) {
+                if starts_utf8_character(byte) {
                     self.unfinished.push(byte);
                 }
             }
-            // A line feed or the like in the middle of a sequence works at once and does not end
-            // the sequence. Kept, it would work twice.
-            (_, Did::Executed) => {}
-            (_, Did::Nothing) => {
-                if self.unfinished.len() < UNFINISHED_BYTES {
+            (_, Effect::ControlCharacter) => {}
+            (_, Effect::Nothing) => {
+                if self.unfinished.len() < MAX_UNFINISHED_BYTES {
                     self.unfinished.push(byte);
                 }
             }
         }
-        self.seen.did == Did::Osc
+        self.seen.last == Effect::EndOfOsc
     }
 }
 
-struct Seen {
+fn starts_utf8_character(byte: u8) -> bool {
+    matches!(byte, 0xc2..=0xf4)
+}
+
+struct ByteEffects {
     rows: usize,
-    /// The first and last row of the scroll region, counted from 1; `None` for the whole screen.
-    region: Option<(u16, u16)>,
-    did: Did,
+    scroll_region: Option<(u16, u16)>,
+    last: Effect,
 }
 
-/// What the last byte did.
 #[derive(Clone, Copy, PartialEq)]
-enum Did {
+enum Effect {
     Nothing,
-    Executed,
-    Finished,
-    Osc,
+    ControlCharacter,
+    EndOfSequence,
+    EndOfOsc,
 }
 
-impl Seen {
+impl ByteEffects {
     fn resize(&mut self, rows: usize) {
         self.rows = rows;
-        self.region = None;
+        self.scroll_region = None;
     }
 }
 
-impl Perform for Seen {
+impl Perform for ByteEffects {
     fn print(&mut self, _: char) {
-        self.did = Did::Finished;
+        self.last = Effect::EndOfSequence;
     }
 
     fn execute(&mut self, _: u8) {
-        // A line feed right after an unfinished character is executed too, but it ends that one.
-        if self.did == Did::Nothing {
-            self.did = Did::Executed;
+        if self.last == Effect::Nothing {
+            self.last = Effect::ControlCharacter;
         }
     }
 
     fn unhook(&mut self) {
-        self.did = Did::Finished;
+        self.last = Effect::EndOfSequence;
     }
 
     fn osc_dispatch(&mut self, _: &[&[u8]], _: bool) {
-        self.did = Did::Osc;
+        self.last = Effect::EndOfOsc;
     }
 
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
-        self.did = Did::Finished;
+        self.last = Effect::EndOfSequence;
         if ignore {
             return;
         }
@@ -358,19 +324,19 @@ impl Perform for Seen {
                     Some(bottom) => bottom,
                 };
                 if top < bottom {
-                    self.region = Some((top, bottom));
+                    self.scroll_region = Some((top, bottom));
                 }
             }
-            // Changing between 80 and 132 columns: `Term` keeps its size, but resets the region.
-            ('h' | 'l', [b'?']) if params.any(|mode| mode == 3) => self.region = None,
+            // `Term` resets the scroll region on DECCOLM (80 or 132 columns).
+            ('h' | 'l', [b'?']) if params.any(|mode| mode == 3) => self.scroll_region = None,
             _ => {}
         }
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], _: bool, byte: u8) {
-        self.did = Did::Finished;
+        self.last = Effect::EndOfSequence;
         if (byte, intermediates) == (b'c', &[]) {
-            self.region = None;
+            self.scroll_region = None;
         }
     }
 }
@@ -381,7 +347,7 @@ struct Size {
 }
 
 impl Size {
-    /// `Term` panics or never ends below these sizes.
+    // `Term` panics or never ends below these sizes.
     fn new(cols: u16, rows: u16) -> Size {
         Size {
             cols: usize::from(cols).max(MIN_COLUMNS),

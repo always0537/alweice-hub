@@ -22,7 +22,6 @@ fn text(screen: &Screen, line: i32) -> String {
     text.trim_end().to_owned()
 }
 
-/// The same size, cells (history included), cursor, modes, colors and scroll region.
 fn assert_same(got: &Screen, want: &Screen, when: &str) {
     let (got_grid, want_grid) = (got.term.grid(), want.term.grid());
     let size = |screen: &Screen| {
@@ -34,8 +33,8 @@ fn assert_same(got: &Screen, want: &Screen, when: &str) {
         for col in 0..want_grid.columns() {
             let at = Point::new(Line(line), Column(col));
             assert_eq!(
-                shown(&got_grid[at]),
-                shown(&want_grid[at]),
+                visible_parts(&got_grid[at]),
+                visible_parts(&want_grid[at]),
                 "row {line} column {col} {when}"
             );
         }
@@ -43,7 +42,11 @@ fn assert_same(got: &Screen, want: &Screen, when: &str) {
     let cursor = |screen: &Screen| {
         let cursor = &screen.term.grid().cursor;
         let point = (cursor.point.line.0, cursor.point.column.0);
-        (point, cursor.input_needs_wrap, shown(&cursor.template))
+        (
+            point,
+            cursor.input_needs_wrap,
+            visible_parts(&cursor.template),
+        )
     };
     assert_eq!(cursor(got), cursor(want), "cursor {when}");
     assert_eq!(got.term.mode(), want.term.mode(), "modes {when}");
@@ -60,20 +63,18 @@ fn assert_same(got: &Screen, want: &Screen, when: &str) {
         );
     }
     assert_eq!(
-        got.watch.seen.region, want.watch.seen.region,
+        got.watch.seen.scroll_region, want.watch.seen.scroll_region,
         "scroll region {when}"
     );
 }
 
-/// What there is to see of a cell: not its link, and a tab is a space.
-fn shown(cell: &Cell) -> impl PartialEq + std::fmt::Debug + use<> {
+fn visible_parts(cell: &Cell) -> impl PartialEq + std::fmt::Debug + use<> {
     let c = if cell.c == '\t' { ' ' } else { cell.c };
     let marks = cell.zerowidth().unwrap_or_default().to_vec();
     let colors = (cell.fg, cell.bg, cell.underline_color());
     (c, marks, colors, cell.flags)
 }
 
-/// A new terminal of the same size that got the snapshot of `screen`.
 fn copy(screen: &mut Screen) -> Screen {
     let term = &screen.term;
     let mut copy = Screen::new(term.columns() as u16, term.screen_lines() as u16, 1000);
@@ -133,7 +134,6 @@ fn colors_are_the_ones_given() {
         "\x1b]4;1;rgb:cccc/0000/0000\x07\x1b]4;110;rgb:8787/afaf/d7d7\x07\x1b]4;255;rgb:eeee/eeee/eeee\x07"
     );
 
-    // Each answer is the color at that point of the output.
     assert_eq!(
         answers(
             &mut screen,
@@ -183,7 +183,6 @@ fn a_snapshot_draws_the_same_screen() {
     assert!(screen.term.history_size() > 40);
     assert_copies(&mut screen, "");
 
-    // An unused terminal, and one that showed something else before.
     assert_copies(&mut Screen::new(80, 24, 1000), "unused");
     let mut used = self::screen(
         80,
@@ -225,7 +224,6 @@ fn wrapped_lines_stay_wrapped() {
         assert_copies(&mut screen, when);
     }
 
-    // The comparison above sees the wrap.
     let screen = screen(20, 8, &long);
     let last = screen.term.grid()[Line(0)][Column(19)].flags;
     assert!(last.contains(Flags::WRAPLINE));
@@ -279,9 +277,6 @@ fn the_scroll_region_goes_along() {
     }
 
     let mut screen = screen(20, 8, "\x1b[3;6r");
-    // The same size is no change.
-    screen.resize(20, 8);
-    assert_eq!(screen.watch.seen.region, Some((3, 6)));
     screen.resize(20, 9);
     let mut copy = assert_copies(&mut screen, "resized");
     for screen in [&mut screen, &mut copy] {
@@ -289,6 +284,13 @@ fn the_scroll_region_goes_along() {
     }
     assert_eq!(screen.term.history_size(), 2);
     assert_same(&copy, &screen, "resized");
+}
+
+#[test]
+fn resizing_to_the_same_size_keeps_the_scroll_region() {
+    let mut screen = screen(20, 8, "\x1b[3;6r");
+    screen.resize(20, 8);
+    assert_eq!(screen.watch.seen.scroll_region, Some((3, 6)));
 }
 
 #[test]
@@ -367,8 +369,10 @@ fn a_snapshot_can_be_taken_anywhere() {
         "\x1b(B\x1b[?2026hsynchronized\x1b[?2026l\x1b[?1049hsecond\x1b[?1049lfirst\x1b[?25l",
     );
     let mut bytes = output.as_bytes().to_vec();
-    // Two of the three bytes of a character, then another character; and a line feed instead.
-    bytes.extend(b"\xe4\xb8\xe6\x96\x87 \xe4\xb8\n.");
+    let cut_off_by_a_character = b"\xe4\xb8\xe6\x96\x87 ";
+    let cut_off_by_a_line_feed = b"\xe4\xb8\n.";
+    bytes.extend(cut_off_by_a_character);
+    bytes.extend(cut_off_by_a_line_feed);
 
     let mut whole = Screen::new(20, 8, 1000);
     whole.feed(&bytes);
@@ -388,8 +392,8 @@ fn a_snapshot_can_be_taken_anywhere() {
 #[test]
 fn an_endless_sequence_is_not_kept_whole() {
     let mut screen = screen(20, 8, "text\x1b]0;");
-    screen.feed(&vec![b'x'; 2 * super::UNFINISHED_BYTES]);
-    assert_eq!(screen.watch.unfinished.len(), super::UNFINISHED_BYTES);
+    screen.feed(&vec![b'x'; 2 * super::MAX_UNFINISHED_BYTES]);
+    assert_eq!(screen.watch.unfinished.len(), super::MAX_UNFINISHED_BYTES);
     let mut copy = copy(&mut screen);
     for screen in [&mut screen, &mut copy] {
         screen.feed(b"xxx\x07 more");
@@ -408,9 +412,11 @@ fn resizing_reflows() {
         assert!((0..24).contains(&cursor.line.0) && cursor.column.0 < usize::from(cols));
         assert_copies(&mut screen, &format!("{cols} columns"));
     }
+}
 
-    // A program on the second screen, with the cursor about to wrap.
-    screen.feed(b"\x1b[?1049h\x1b[H");
+#[test]
+fn a_cursor_about_to_wrap_on_the_second_screen_can_be_resized() {
+    let mut screen = screen(120, 24, "\x1b[?1049h\x1b[H");
     screen.feed("x".repeat(120).as_bytes());
     screen.resize(130, 20);
     assert_copies(&mut screen, "the second screen");
