@@ -171,6 +171,13 @@ libsqlite3-sys default
 libsqlite3-sys min_sqlite_version_3_45_3
 libsqlite3-sys pkg-config
 libsqlite3-sys vcpkg
+linux-raw-sys auxvec  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
+linux-raw-sys elf  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
+linux-raw-sys errno  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
+linux-raw-sys general  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
+linux-raw-sys ioctl  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
+linux-raw-sys no_std  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
+linux-raw-sys prctl  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
 matchit default
 memchr alloc
 memchr default
@@ -254,6 +261,17 @@ rusqlite hashlink
 rusqlite modern_sqlite
 rustc-hash default
 rustc-hash std
+rustix alloc  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
+rustix default  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
+rustix event  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
+rustix fs  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
+rustix pipe  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
+rustix process  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
+rustix pty  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
+rustix std  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
+rustix stdio  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
+rustix termios  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
+rustix time  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
 rustls log
 rustls logging
 rustls ring
@@ -448,6 +466,7 @@ windows-sys Win32_Security_Authorization
 windows-sys Win32_Storage
 windows-sys Win32_Storage_FileSystem
 windows-sys Win32_System
+windows-sys Win32_System_Com  # adds declarations for hub-terminals, which nothing in alweice-hub uses yet
 windows-sys Win32_System_Console
 windows-sys Win32_System_Diagnostics
 windows-sys Win32_System_Diagnostics_Debug
@@ -458,6 +477,8 @@ windows-sys Win32_System_SystemInformation
 windows-sys Win32_System_SystemServices
 windows-sys Win32_System_Threading
 windows-sys Win32_System_WindowsProgramming
+windows-sys Win32_UI  # adds declarations for hub-terminals, which nothing in alweice-hub uses yet
+windows-sys Win32_UI_Shell  # adds declarations for hub-terminals, which nothing in alweice-hub uses yet
 windows-sys default
 windows-time std
 winnow alloc
