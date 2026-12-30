@@ -8,7 +8,6 @@
 //!
 //! What a test looks for never stands in the line it types, as the terminal shows that line too.
 //! Every program started here ends by itself after two minutes at most.
-#![cfg(windows)]
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -131,6 +130,72 @@ mod os {
             CloseHandle(snapshot).unwrap();
         }
         children
+    }
+}
+
+#[cfg(unix)]
+mod os {
+    use super::*;
+
+    pub const SHELL: &str = "shell";
+    pub const PROGRAM: &str = "sleep";
+    /// What [`foreground`] and [`BACKGROUND_THAT_PRINTS`] print.
+    pub const PRINTS: &str = "running";
+
+    /// A program that runs for two minutes.
+    pub fn foreground(_shell: &str) -> String {
+        "echo run''ning; sleep 120".to_string()
+    }
+
+    pub fn background(_shell: &str) -> String {
+        "sleep 119 &".to_string()
+    }
+
+    pub const BACKGROUND_THAT_PRINTS: &str = "(echo run''ning; exec sleep 119) &";
+
+    /// Prints `text` (letters only).
+    pub fn print(_shell: &str, text: &str) -> String {
+        let (a, b) = text.split_at(1);
+        format!("echo {a}''{b}")
+    }
+
+    /// Prints the current folder and `$HUB_PTY_VALUE`, each in brackets.
+    pub fn print_place(_shell: &str) -> &'static str {
+        "echo \"[$PWD][$HUB_PTY_VALUE]\""
+    }
+
+    /// Prints the size of the terminal as [`size`] writes it, and the shell that can.
+    pub const SIZE_SHELL: &str = SHELL;
+    pub const PRINT_SIZE: &str = "echo \"[$(stty size)]\"";
+
+    pub fn size(cols: u16, rows: u16) -> String {
+        format!("[{rows} {cols}]")
+    }
+
+    /// The line that runs `exe`.
+    pub fn run(_shell: &str, exe: &Path, args: &[&str]) -> String {
+        format!("'{}' {}", exe.display(), args.join(" "))
+    }
+
+    pub const SHELLS_TO_UPDATE_IN: &[&str] = &[SHELL];
+
+    /// A program that runs for two minutes, for `spawn_beside`.
+    pub fn sleeper() -> (PathBuf, Vec<OsString>) {
+        (PathBuf::from("sleep"), vec![OsString::from("118")])
+    }
+
+    pub fn children_of(parent: u32) -> Vec<u32> {
+        let parent = parent.to_string();
+        let is_child = |pid: &u32| {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            let after_name = stat.rsplit(')').next().unwrap_or_default();
+            after_name.split_whitespace().nth(1) == Some(&parent)
+        };
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|entry| entry.unwrap().file_name().to_str()?.parse().ok())
+            .filter(is_child)
+            .collect()
     }
 }
 
@@ -392,6 +457,18 @@ fn shells_are_the_ones_of_this_machine() {
             want.push(named("git-bash", "Git Bash"));
         }
         assert_eq!(shells, want);
+    }
+    #[cfg(unix)]
+    {
+        let me = Command::new("id").arg("-u").output().unwrap().stdout;
+        let me = String::from_utf8(me).unwrap();
+        let users = std::fs::read_to_string("/etc/passwd").unwrap();
+        let shell = users
+            .lines()
+            .map(|user| user.split(':').collect::<Vec<_>>())
+            .find(|user| user[2] == me.trim())
+            .map(|user| user[6].rsplit('/').next().unwrap().to_string());
+        assert_eq!(shells, [("shell", shell.unwrap())]);
     }
 }
 
@@ -812,4 +889,74 @@ fn a_shell_inside_the_shell_counts() {
     assert_eq!(after.unwrap(), inner);
     ended.unwrap();
     wait_gone(&window, SOON);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_that_ignores_hangups_is_killed() {
+    let dir = folder();
+    let term = Term::open(os::SHELL, &dir.path, &[]);
+    term.takes_commands("ready");
+    term.enter("(trap '' HUP; exec sleep 119)");
+    let pids = term.pids_when(1);
+    let start = Instant::now();
+    term.pty.end().unwrap();
+    let took = start.elapsed();
+    assert!(!is_alive(pids[0]));
+    assert!(took >= Duration::from_millis(500), "{took:?}");
+    assert!(took < Duration::from_secs(3), "{took:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_of_another_user_ends_with_the_terminal() {
+    let may = Command::new("sudo")
+        .args(["-n", "true"])
+        .stderr(Stdio::null())
+        .status();
+    if !may.as_ref().is_ok_and(|status| status.success()) {
+        // Where it must run, so that a pass there means it did.
+        assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "{may:?}");
+        println!("skipped: no sudo without a password here ({may:?})");
+        return;
+    }
+    let dir = folder();
+    let term = Term::open(os::SHELL, &dir.path, &[]);
+    term.takes_commands("ready");
+    term.enter("sudo -n sleep 119");
+    let sudo = term.programs_when("sudo runs", |p| p.iter().any(|p| p.name == "sudo"))[0].pid;
+    // sudo may start the program through another sudo, in a terminal of its own.
+    let mut all = vec![sudo];
+    until("sudo starts the program", SOON, || {
+        all.truncate(1);
+        let mut next = 0;
+        while next < all.len() {
+            all.extend(os::children_of(all[next]));
+            next += 1;
+        }
+        let last = std::fs::read_to_string(format!("/proc/{}/comm", all[all.len() - 1]));
+        last.is_ok_and(|name| name.trim() == "sleep").then_some(())
+    });
+    let start = Instant::now();
+    term.pty.end().unwrap();
+    wait_gone(&all, Duration::from_secs(3).saturating_sub(start.elapsed()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_that_left_the_session_stays() {
+    let dir = folder();
+    let term = Term::open(os::SHELL, &dir.path, &[]);
+    term.takes_commands("ready");
+    term.enter("setsid sh -c 'echo $$ >part; mv part pid; exec sleep 119' &");
+    let left = pids(&reported(&dir.path.join("pid")))[0];
+    term.pids_when(0);
+    let ended = term.pty.end();
+    // Also while that program still holds its end of the terminal.
+    let reader_ended = term.has_ended();
+    let stayed = is_alive(left);
+    hub_platform::native().terminate(left).unwrap();
+    ended.unwrap();
+    assert!(stayed);
+    assert!(reader_ended);
 }
