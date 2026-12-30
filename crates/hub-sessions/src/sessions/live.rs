@@ -21,7 +21,7 @@ use tokio::time::Instant;
 use super::actor::asks::{Ask, HandedBy};
 use super::actor::lead_answers::LeadAnswer;
 use super::actor::{self, Command, Message, Sender, Snapshot, said_by_user};
-use super::returns::{Parked, Returning, Settings};
+use super::returns::{Parked, ReturnNote, Returning, Settings};
 use super::stopping::{Names, Stopping};
 use super::team_mail::Followed;
 use super::teams::TeamMember;
@@ -86,6 +86,7 @@ pub(super) struct Handle {
     pub has_unread: bool,
     pub unread: Vec<Queued>,
     pub settings: Settings,
+    pub return_notes: Vec<ReturnNote>,
     pub names: Names,
     pub stopping: Stopping,
     pub ending: bool,
@@ -211,6 +212,7 @@ impl Sessions {
                 state: handle.state,
                 turn_running: handle.turn_running,
                 background: handle.background.clone(),
+                return_notes: handle.return_notes.clone(),
                 ..Now::started_by(&handle.owner)
             },
             Some(Entry::Starting { owner, .. }) => Now::started_by(owner),
@@ -441,6 +443,7 @@ impl Sessions {
                     has_unread: false,
                     unread: Vec::new(),
                     settings: Settings::default(),
+                    return_notes: Vec::new(),
                     names: Names {
                         title: view.title.clone(),
                         agent: view.agent_name.clone(),
@@ -669,6 +672,7 @@ impl Sessions {
             && let Some(Entry::Running(handle)) = live.entries.get_mut(&view.id)
         {
             view.owner = Some(handle.owner.label());
+            view.return_notes.clone_from(&handle.return_notes);
             view.asks.clone_from(&handle.asks);
             handle.names = Names {
                 title: view.title.clone(),

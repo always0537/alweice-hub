@@ -9,6 +9,7 @@ use hub_live::caller::Owner;
 use hub_folders::{FolderView, Folders};
 
 use super::db::{self, Row};
+use super::returns::ReturnNote;
 use super::{Attention, Resumable, SessionError, SessionState, SessionView, Sessions, off_db};
 
 pub(super) struct Now {
@@ -18,6 +19,7 @@ pub(super) struct Now {
     pub exit_reason: Option<String>,
     pub owner: Option<String>,
     pub returning: bool,
+    pub return_notes: Vec<ReturnNote>,
 }
 
 impl Now {
@@ -29,6 +31,7 @@ impl Now {
             exit_reason: None,
             owner: Some(owner.label()),
             returning: false,
+            return_notes: Vec::new(),
         }
     }
 
@@ -40,6 +43,7 @@ impl Now {
             exit_reason,
             owner: None,
             returning: false,
+            return_notes: Vec::new(),
         }
     }
 }
@@ -201,6 +205,7 @@ impl Row {
             last_sent_at: self.last_sent_at,
             owner: now.owner,
             returning: now.returning,
+            return_notes: now.return_notes,
             folder: facts.folder.clone(),
             lead: self.lead.clone(),
             team: self.team.clone(),

@@ -51,7 +51,7 @@ pub use owner::{Caller, LAUNCH_HEADER, Launch};
 pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
 pub use reports::ReportView;
-pub use returns::{Installing, NO_RETURN_FILE};
+pub use returns::{Installing, NO_RETURN_FILE, ReturnNote, ReturnNoteKind};
 pub use team_mail::{KeptWhy, MailEnd, MailState, MailStatus, TeamDelivered, TeamMail};
 pub use teams::{NewWorker, Reports, Team, TeamMember};
 
@@ -94,6 +94,7 @@ pub struct SessionView {
     /// `self` for this Hub's own, else the SHA-256 of the launch: the launch itself is a secret.
     pub owner: Option<String>,
     pub returning: bool,
+    pub return_notes: Vec<ReturnNote>,
     pub folder: FolderView,
     pub lead: Option<TeamMember>,
     pub team: Option<Team>,

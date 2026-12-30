@@ -6,6 +6,7 @@ use std::time::Duration;
 use hub_agent_base::session::BackgroundKind;
 use hub_base::stop::StopReason;
 use hub_live::caller::Owner;
+use serde::Serialize;
 use serde_json::json;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
@@ -32,6 +33,32 @@ pub(super) struct Settings {
     pub mode: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReturnNoteKind {
+    Mode,
+    Model,
+    Effort,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReturnNote {
+    pub kind: ReturnNoteKind,
+    pub name: String,
+    pub why: String,
+}
+
+impl ReturnNote {
+    pub(super) fn why(error: &SessionError) -> String {
+        match error {
+            SessionError::UnknownMode
+            | SessionError::UnknownModel
+            | SessionError::UnknownEffort => "Not offered now".to_string(),
+            other => other.to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

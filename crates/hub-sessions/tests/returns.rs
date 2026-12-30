@@ -694,3 +694,142 @@ fn stopped_again_on_the_way() {
     assert_eq!(view(&c, &id)["state"], "ended");
     assert_eq!(rows(&c), Vec::<Value>::new());
 }
+
+fn with_start(mut script: Value, start: Value) -> Value {
+    for (key, value) in start.as_object().unwrap() {
+        script["live"]["start"][key] = value.clone();
+    }
+    script
+}
+
+fn three_modes() -> Value {
+    json!([
+        {"id": "default", "name": "Ask"},
+        {"id": "plan", "name": "Plan"},
+        {"id": "auto", "name": "Auto"},
+    ])
+}
+
+fn planning(c: &TestCore, agent: &str) -> String {
+    let id = own(c, agent, "#question");
+    wait_asking(c, &id);
+    let all = sessions(c);
+    c.rt.block_on(async {
+        all.set_mode(&id, "plan").await.unwrap();
+        all.set_model(&id, "fast").await.unwrap();
+        all.set_effort(&id, "high").await.unwrap();
+    });
+    wait_until("the effort", || items(c, &id)["effort"] == "high");
+    say(c, &id, "read this");
+    id
+}
+
+fn restart_with(c: &mut TestCore, script: Value) {
+    shut_down(c, UPDATE);
+    remember(c, script, &[]);
+    c.restart();
+}
+
+fn calls_after_the_return(c: &TestCore) -> Vec<Value> {
+    let calls = calls(c);
+    let back = calls.iter().rposition(|call| call["resume"].is_string());
+    calls[back.unwrap() + 1..].to_vec()
+}
+
+fn wait_read(c: &TestCore, id: &str, text: &str) {
+    wait_until("the message to be read", || {
+        user_texts(&items(c, id)).contains(&(text.to_string(), true))
+    });
+}
+
+#[test]
+fn the_settings_come_first() {
+    let (mut c, agent) = core_running(different_work());
+    let id = planning(&c, &agent);
+    fs::write(install_file(&c), "").unwrap();
+    let start = json!({"modes": three_modes(), "mode": "auto"});
+    restart_with(
+        &mut c,
+        with_start(each_with_its_own_id(different_work()), start),
+    );
+    say(&c, &id, "sent on the way");
+    let_them_come(&c);
+    wait_back(&c, &id);
+    wait_read(&c, &id, "sent on the way");
+
+    let calls = calls_after_the_return(&c);
+    let what: Vec<&str> = calls
+        .iter()
+        .map(|call| call["call"].as_str().unwrap())
+        .collect();
+    assert_eq!(what[..3], ["set_mode", "set_model", "set_effort"]);
+    assert!(what.contains(&"prompt"), "{what:?}");
+    assert_eq!(calls[0]["mode"], "plan");
+    assert_eq!(calls[1]["model"], "fast");
+    assert_eq!(calls[2]["effort"], "high");
+    assert_eq!(view(&c, &id)["returnNotes"], json!([]));
+    let opened = items(&c, &id);
+    assert_eq!(opened["mode"], "plan");
+    assert_eq!(opened["model"], "fast");
+    assert_eq!(opened["effort"], "high");
+}
+
+#[test]
+fn without_its_mode_it_is_not_told_to_go_on() {
+    let not_offered = json!([{"id": "default", "name": "Ask"}]);
+    let refuses = json!({"setMode": {"reply": "reject", "message": "not now"}});
+    for (start, rest, name, why) in [
+        (
+            json!({"modes": not_offered}),
+            json!({}),
+            "plan",
+            "Not offered now",
+        ),
+        (json!({}), refuses, "Plan", "not now"),
+    ] {
+        let (mut c, agent) = core_running(different_work());
+        let id = planning(&c, &agent);
+        let mut script = with_start(each_with_its_own_id(different_work()), start);
+        for (key, value) in rest.as_object().unwrap() {
+            script["live"][key] = value.clone();
+        }
+        restart_with(&mut c, script);
+        wait_back(&c, &id);
+        let notes = json!([{"kind": "mode", "name": name, "why": why}]);
+        assert_eq!(view(&c, &id)["returnNotes"], notes);
+    }
+}
+
+#[test]
+fn without_its_model_it_goes_on() {
+    let (mut c, agent) = core_running(different_work());
+    let id = planning(&c, &agent);
+    let mut script = with_start(
+        each_with_its_own_id(different_work()),
+        json!({"models": [{"id": "default", "name": "Default"}]}),
+    );
+    script["live"]["setEffort"] = json!({"reply": "reject", "message": "not now"});
+    restart_with(&mut c, script);
+    wait_back(&c, &id);
+    let notes = json!([
+        {"kind": "model", "name": "fast", "why": "Not offered now"},
+        {"kind": "effort", "name": "High", "why": "not now"},
+    ]);
+    assert_eq!(view(&c, &id)["returnNotes"], notes);
+
+    let mut socket = connect(&c);
+    say(&c, &id, "go on then");
+    assert_eq!(view(&c, &id)["returnNotes"], json!([]));
+    until(&mut socket, |event| {
+        event["type"] == "session.updated" && event["data"]["returnNotes"] == json!([])
+    });
+
+    let mut script = each_with_its_own_id(different_work());
+    script["live"]["setMode"] = json!({"reply": "reject", "message": "not now"});
+    restart_with(&mut c, script);
+    wait_back(&c, &id);
+    assert_eq!(view(&c, &id)["returnNotes"][0]["kind"], "mode");
+    c.rt.block_on(sessions(&c).end(&id)).unwrap();
+    wait_until("its end", || view(&c, &id)["state"] == "ended");
+    assert_eq!(view(&c, &id)["returnNotes"], json!([]));
+}

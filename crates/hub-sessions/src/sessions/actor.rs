@@ -4,6 +4,7 @@ use std::pin::Pin;
 use std::task::Poll;
 use std::time::Duration;
 
+use futures_util::FutureExt;
 use hub_agent_base::session::command::{spec_of, text_of};
 use hub_agent_base::session::{
     Answer, BackgroundItem, Choice, DriverError, ExistingSession, Folder, HubCommand, Item,
@@ -12,12 +13,13 @@ use hub_agent_base::session::{
 };
 use hub_live::caller::new_owner;
 use serde_json::{Value, json};
+use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::live::{Counters, END_GRACE, EndedBy, EndedInfo, Entry, Live};
 use super::reports::{FOR_QUOTA, StoppedAs, count_of};
-use super::returns::Settings;
+use super::returns::{ReturnNote, ReturnNoteKind, Settings};
 use super::team_mail::{KeptWhy, MailEnd};
 use super::teams::{Now, TeamMember};
 use super::{
@@ -269,6 +271,8 @@ enum Asker {
     Hub(Question),
 }
 
+struct Exited(Option<String>);
+
 pub(super) struct Actor {
     sessions: Sessions,
     id: String,
@@ -322,6 +326,8 @@ pub(super) struct Actor {
     kill_at: Option<Instant>,
     stopped_at: Option<Instant>,
     ready: bool,
+    coming_back: bool,
+    later: Vec<Command>,
     launch: Option<LaunchTicket>,
 }
 
@@ -392,6 +398,8 @@ impl Actor {
             kill_at: None,
             stopped_at: None,
             ready: false,
+            coming_back: false,
+            later: Vec::new(),
             launch,
         }
     }
@@ -417,43 +425,135 @@ impl Actor {
                 Some(event) => self.on_event(event).await,
             }
         }
-        if self.sessions.live().is_returning(&self.id) {
-            self.come_back().await;
+        if self.sessions.live().is_returning(&self.id)
+            && let Err(Exited(reason)) = self.come_back().await
+        {
+            return self.finish(reason).await;
         }
         loop {
-            self.show_work();
-            let send_now_due = self.send_now_due();
-            tokio::select! {
-                event = self.live.next_event() => match event {
-                    None => return self.finish(None).await,
-                    Some(SessionEvent::Exited { reason }) => return self.finish(reason).await,
-                    Some(event) => self.on_event(event).await,
-                },
-                Some(command) = self.commands.recv() => self.on_command(command).await,
-                over = wait_any(&mut self.waits), if !self.waits.is_empty() => match over {
-                    Over::Reply(then, result) => self.on_reply(then, result),
-                    Over::List(reply, result) => {
-                        let _ = reply.send(self.listed(result));
-                    }
-                },
-                () = tokio::time::sleep_until(self.kill_at.unwrap_or_else(Instant::now)),
-                    if self.kill_at.is_some() =>
-                {
-                    self.kill_at = None;
-                    self.live.kill();
-                }
-                () = tokio::time::sleep_until(send_now_due.unwrap_or_else(Instant::now)),
-                    if send_now_due.is_some() => self.on_send_now_due().await,
-                () = tokio::time::sleep_until(self.stopped_at.unwrap_or_else(Instant::now)),
-                    if self.stopped_at.is_some() =>
-                {
-                    self.sessions.live().wait_no_longer_for(&self.id);
-                }
+            if let Err(Exited(reason)) = self.step().await {
+                return self.finish(reason).await;
             }
         }
     }
 
-    async fn come_back(&mut self) {
+    async fn take_event(&mut self, event: Option<SessionEvent>) -> Result<(), Exited> {
+        match event {
+            None => return Err(Exited(None)),
+            Some(SessionEvent::Exited { reason }) => return Err(Exited(reason)),
+            Some(event) => self.on_event(event).await,
+        }
+        Ok(())
+    }
+
+    async fn step(&mut self) -> Result<(), Exited> {
+        self.show_work();
+        let send_now_due = self.send_now_due();
+        tokio::select! {
+            event = self.live.next_event() => self.take_event(event).await?,
+            Some(command) = self.commands.recv() => {
+                if self.coming_back
+                    && !matches!(command, Command::End { .. } | Command::StopForQuota { .. })
+                {
+                    self.later.push(command);
+                } else {
+                    self.on_command(command).await;
+                }
+            }
+            over = wait_any(&mut self.waits), if !self.waits.is_empty() => match over {
+                Over::Reply(then, result) => self.on_reply(then, result),
+                Over::List(reply, result) => {
+                    let _ = reply.send(self.listed(result));
+                }
+            },
+            () = tokio::time::sleep_until(self.kill_at.unwrap_or_else(Instant::now)),
+                if self.kill_at.is_some() =>
+            {
+                self.kill_at = None;
+                self.live.kill();
+            }
+            () = tokio::time::sleep_until(send_now_due.unwrap_or_else(Instant::now)),
+                if send_now_due.is_some() => self.on_send_now_due().await,
+            () = tokio::time::sleep_until(self.stopped_at.unwrap_or_else(Instant::now)),
+                if self.stopped_at.is_some() =>
+            {
+                self.sessions.live().wait_no_longer_for(&self.id);
+            }
+        }
+        Ok(())
+    }
+
+    async fn come_back(&mut self) -> Result<(), Exited> {
+        let wanted = {
+            let live = self.sessions.live();
+            let returning = live.returning.get(&self.id);
+            returning.map_or_else(Settings::default, |one| one.settings.clone())
+        };
+        self.coming_back = true;
+        let notes = self.set_back(wanted).await?;
+        self.coming_back = false;
+        if !self.ending {
+            self.go_on_from_there(notes).await;
+        }
+        for command in std::mem::take(&mut self.later) {
+            self.on_command(command).await;
+        }
+        Ok(())
+    }
+
+    async fn set_back(&mut self, wanted: Settings) -> Result<Vec<ReturnNote>, Exited> {
+        let mut notes = Vec::new();
+        for (kind, id) in [
+            (ReturnNoteKind::Mode, wanted.mode),
+            (ReturnNoteKind::Model, wanted.model),
+            (ReturnNoteKind::Effort, wanted.effort),
+        ] {
+            let (now, choices) = match kind {
+                ReturnNoteKind::Mode => (&self.mode, &self.modes),
+                ReturnNoteKind::Model => (&self.model, &self.models),
+                ReturnNoteKind::Effort => (&self.effort, &self.efforts),
+            };
+            let Some(id) = id.filter(|id| now.as_ref() != Some(id)) else {
+                continue;
+            };
+            let choice = choices.iter().find(|choice| choice.id == id);
+            let name = choice.map_or_else(|| id.clone(), |choice| choice.name.clone());
+            let (reply, answer) = oneshot::channel();
+            match kind {
+                ReturnNoteKind::Mode => self.set_mode(id, reply).await,
+                ReturnNoteKind::Model => self.set_model(id, reply).await,
+                ReturnNoteKind::Effort => self.set_effort(id, reply).await,
+            }
+            if let Err(e) = self.answer_to(answer).await? {
+                let why = ReturnNote::why(&e);
+                notes.push(ReturnNote { kind, name, why });
+            }
+            self.take_ready_events().await?;
+            if self.ending {
+                break;
+            }
+        }
+        Ok(notes)
+    }
+
+    async fn answer_to<T>(&mut self, mut answer: oneshot::Receiver<T>) -> Result<T, Exited> {
+        loop {
+            match answer.try_recv() {
+                Ok(answer) => return Ok(answer),
+                Err(TryRecvError::Closed) => return Err(Exited(None)),
+                Err(TryRecvError::Empty) => self.step().await?,
+            }
+        }
+    }
+
+    async fn take_ready_events(&mut self) -> Result<(), Exited> {
+        while let Some(event) = self.live.next_event().now_or_never() {
+            self.take_event(event).await?;
+        }
+        Ok(())
+    }
+
+    async fn go_on_from_there(&mut self, notes: Vec<ReturnNote>) {
         {
             let mut live = self.sessions.live();
             if live.shutting_down {
@@ -466,6 +566,9 @@ impl Actor {
                 self.prompts = counters.prompts;
             }
             self.to_give.extend(returning.sent_since);
+            if let Some(Entry::Running(handle)) = live.entries.get_mut(&self.id) {
+                handle.return_notes = notes;
+            }
             self.show_messages(&mut live);
         }
         self.publish_as_it_is().await;
@@ -515,6 +618,16 @@ impl Actor {
             self.keep_notes(&queued.note_ids, KeptWhy::Later, false);
         }
         given
+    }
+
+    async fn forget_return_notes(&mut self) {
+        let had_some = match self.sessions.live().entries.get_mut(&self.id) {
+            Some(Entry::Running(handle)) => !std::mem::take(&mut handle.return_notes).is_empty(),
+            _ => false,
+        };
+        if had_some {
+            self.publish_as_it_is().await;
+        }
     }
 
     async fn publish_as_it_is(&mut self) {
@@ -965,9 +1078,13 @@ impl Actor {
             }
             Command::Prompt { message, reply } => {
                 let is_hub_news = message.is_hub_news();
+                let from_user = matches!(message.sender, Sender::User);
                 let sent = self.prompt(message).await;
                 if sent.is_ok() && !is_hub_news {
                     self.sessions.live().user_or_session_wrote(&self.id);
+                }
+                if sent.is_ok() && from_user {
+                    self.forget_return_notes().await;
                 }
                 self.show_work();
                 let _ = reply.send(sent);
@@ -1003,6 +1120,7 @@ impl Actor {
                 let sent = self.reply(&request_id, text).await;
                 if sent.is_ok() {
                     self.sessions.live().user_or_session_wrote(&self.id);
+                    self.forget_return_notes().await;
                 }
                 self.show_work();
                 let _ = reply.send(sent);
@@ -1891,6 +2009,7 @@ impl Actor {
         }
         self.set_asks(Vec::new());
         self.waits.clear();
+        self.later.clear();
         self.commands.close();
         let exit_reason = match self.ended_by {
             EndedBy::Agent => self.stopped_for_quota.map(str::to_string).or(reason),
