@@ -45,14 +45,9 @@ use questions::{Answered, Question, ToolCommand, Unused};
 
 /// What a running session is asked to do.
 pub(super) enum Command {
-    /// Hands a prompt to the agent; answers its queue id. `text` as typed and the ids of its
-    /// `pictures` (or the `mail` it is, whose text `text` is too) are what the user sees,
-    /// `prompt` is what the agent gets.
+    /// Hands a prompt to the agent; answers its queue id.
     Prompt {
-        text: String,
-        pictures: Vec<String>,
-        mail: Option<Box<Mail>>,
-        prompt: Prompt,
+        message: Message,
         reply: oneshot::Sender<Result<String, SessionError>>,
     },
     /// Queues a Hub command (PRD-21); answers its queue id.
@@ -149,6 +144,42 @@ pub(super) enum Command {
     Items {
         reply: oneshot::Sender<Snapshot>,
     },
+}
+
+pub(super) struct Message {
+    pub text: String,
+    pub pictures: Vec<String>,
+    pub sender: Sender,
+    pub given: Prompt,
+}
+
+pub(super) enum Sender {
+    User,
+    Hub,
+    Session(Box<Mail>),
+}
+
+impl Message {
+    pub fn mail(mail: Mail) -> Message {
+        Message {
+            text: mail.text.clone(),
+            pictures: Vec::new(),
+            given: Prompt::from(mail.to_prompt().as_str()),
+            sender: Sender::Session(Box::new(mail)),
+        }
+    }
+
+    fn is_hub_news(&self) -> bool {
+        matches!(&self.sender, Sender::Session(mail) if mail.hub.is_some())
+    }
+
+    fn said_by_user(&self) -> Option<String> {
+        match self.sender {
+            Sender::User if self.text.is_empty() => Some(PICTURE_TITLE.to_string()),
+            Sender::User => Some(self.text.clone()),
+            Sender::Hub | Sender::Session(_) => None,
+        }
+    }
 }
 
 /// What a listing asked of the agent is answered through: `None` when the agent gave no list,
@@ -866,18 +897,10 @@ impl Actor {
                 }
                 let _ = reply.send(empty);
             }
-            Command::Prompt {
-                text,
-                pictures,
-                mail,
-                prompt,
-                reply,
-            } => {
-                let from_hub = mail.as_ref().is_some_and(|mail| mail.hub.is_some());
-                let sent = self
-                    .prompt(text, pictures, mail.map(|mail| *mail), prompt)
-                    .await;
-                if sent.is_ok() && !from_hub {
+            Command::Prompt { message, reply } => {
+                let is_hub_news = message.is_hub_news();
+                let sent = self.prompt(message).await;
+                if sent.is_ok() && !is_hub_news {
                     self.sessions.live().user_or_session_wrote(&self.id);
                 }
                 self.show_work();
@@ -1388,8 +1411,13 @@ impl Actor {
     /// the message goes on without reading it.
     async fn reply(&mut self, request_id: &str, text: String) -> Result<(), SessionError> {
         let index = self.open_request(request_id)?;
-        let prompt = Prompt::from(text.as_str());
-        self.prompt(text.clone(), Vec::new(), None, prompt).await?;
+        let message = Message {
+            text: text.clone(),
+            pictures: Vec::new(),
+            sender: Sender::User,
+            given: Prompt::from(text.as_str()),
+        };
+        self.prompt(message).await?;
         // No event is taken in between, so the request is still at `index`.
         let open = &mut self.open[index];
         if let Asker::Hub(_) = open.asker {
@@ -1480,13 +1508,26 @@ impl Actor {
 
     /// Hands a prompt to the agent: as a new turn, or while a turn runs or another prompt is
     /// unread, with `add_prompt`, so the agent reads them in the order they were sent.
-    async fn prompt(
-        &mut self,
-        text: String,
-        pictures: Vec<String>,
-        mail: Option<Mail>,
-        prompt: Prompt,
-    ) -> Result<String, SessionError> {
+    async fn prompt(&mut self, message: Message) -> Result<String, SessionError> {
+        let said = message.said_by_user().filter(|_| self.is_worker);
+        let queue_id = self.hand_over(message).await?;
+        if let Some(said) = said {
+            self.sessions.user_said(&self.id, said).await;
+        }
+        Ok(queue_id)
+    }
+
+    async fn hand_over(&mut self, message: Message) -> Result<String, SessionError> {
+        let Message {
+            text,
+            pictures,
+            sender,
+            given: prompt,
+        } = message;
+        let mail = match sender {
+            Sender::User | Sender::Hub => None,
+            Sender::Session(mail) => Some(*mail),
+        };
         self.prompts += 1;
         let queue_id = format!("p{}", self.prompts);
         let queued = Queued {

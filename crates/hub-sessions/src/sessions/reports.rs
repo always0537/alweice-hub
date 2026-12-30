@@ -1,13 +1,17 @@
 use std::time::Duration;
 
 use hub_agent_base::session::{BackgroundItem, Item, end_of_reply};
+use hub_base::paths::MAX_TEXT;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::db::{Row, internal};
 use super::teams::Now;
 use super::{SessionError, Sessions, db};
+
+#[cfg(test)]
+mod tests;
 
 const READ_REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -51,6 +55,12 @@ pub struct ReportView {
     pub user_said: Vec<String>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct Said {
+    after: i64,
+    text: String,
+}
+
 fn count(conn: &Connection, id: &str, stopped: &StoppedAs, now: Now) -> Result<(), SessionError> {
     conn.execute(
         "UPDATE workers SET no = no + 1, state = ?2, reason = ?3, background = ?4, running = ?5
@@ -69,10 +79,12 @@ fn count(conn: &Connection, id: &str, stopped: &StoppedAs, now: Now) -> Result<(
 
 fn find(conn: &Connection, id: &str) -> Result<Option<ReportView>, SessionError> {
     conn.query_row(
-        "SELECT no, read, state, reason, background FROM workers WHERE session = ?1",
+        "SELECT no, read, state, reason, background, user_said FROM workers WHERE session = ?1",
         [id],
         |r| {
+            let said: String = r.get(5)?;
             Ok(ReportView {
+                user_said: texts(parse_said(&said)),
                 no: r.get(0)?,
                 read: r.get(1)?,
                 state: r.get(2)?,
@@ -86,6 +98,56 @@ fn find(conn: &Connection, id: &str) -> Result<Option<ReportView>, SessionError>
     .map_err(internal)
 }
 
+fn parse_said(json: &str) -> Vec<Said> {
+    serde_json::from_str(json).unwrap_or_default()
+}
+
+fn texts(said: Vec<Said>) -> Vec<String> {
+    said.into_iter().map(|said| said.text).collect()
+}
+
+fn change_said(
+    conn: &Connection,
+    id: &str,
+    change: impl FnOnce(i64, &mut Vec<Said>),
+) -> Result<(), SessionError> {
+    let found: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT no, user_said FROM workers WHERE session = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(internal)?;
+    let Some((no, said)) = found else {
+        return Ok(());
+    };
+    let mut said = parse_said(&said);
+    change(no, &mut said);
+    let said = serde_json::to_string(&said).map_err(internal)?;
+    conn.execute(
+        "UPDATE workers SET user_said = ?2 WHERE session = ?1",
+        params![id, said],
+    )
+    .map_err(internal)?;
+    Ok(())
+}
+
+fn keep_newest(said: &mut Vec<Said>, limit: usize) {
+    let mut size: usize = said.iter().map(|said| said.text.len()).sum();
+    let dropped = said
+        .iter()
+        .take_while(|said| {
+            let over = size > limit;
+            if over {
+                size -= said.text.len();
+            }
+            over
+        })
+        .count();
+    said.drain(..dropped);
+}
+
 fn mark_read(conn: &Connection, id: &str, no: i64) -> Result<(), SessionError> {
     let last = find(conn, id)?.map_or(0, |report| report.no);
     if no > last {
@@ -96,7 +158,7 @@ fn mark_read(conn: &Connection, id: &str, no: i64) -> Result<(), SessionError> {
         params![id, no],
     )
     .map_err(internal)?;
-    Ok(())
+    change_said(conn, id, |_, said| said.retain(|said| said.after >= no))
 }
 
 pub(super) fn count_of(background: &[BackgroundItem]) -> u32 {
@@ -150,6 +212,24 @@ impl Sessions {
         if let Err(e) = self.write_report(id, write).await {
             self.log
                 .error(&format!("Couldn't count a stop of worker {id}: {e}"));
+        }
+    }
+
+    pub(super) async fn user_said(&self, id: &str, mut text: String) {
+        text.truncate(text.floor_char_boundary(MAX_TEXT));
+        let key = id.to_string();
+        let written = self
+            .with_db(move |conn| {
+                change_said(conn, &key, |after, said| {
+                    said.push(Said { after, text });
+                    keep_newest(said, MAX_TEXT);
+                })
+            })
+            .await;
+        if let Err(e) = written {
+            self.log.error(&format!(
+                "Couldn't keep what the user told worker {id}: {e}"
+            ));
         }
     }
 

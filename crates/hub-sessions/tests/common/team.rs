@@ -1,3 +1,4 @@
+use hub_sessions::sessions::{Caller, Launch};
 use serde_json::{Value, json};
 
 use super::live::*;
@@ -119,6 +120,34 @@ pub fn end(c: &TestCore, id: &str) {
     let r = post(c, id, "end", &json!({}));
     assert_eq!(r.status, 202, "{}", r.body);
     wait_ended(c, id);
+}
+
+pub fn requests(c: &TestCore, id: &str) -> Vec<String> {
+    let pending = items(c, id)["pending"].as_array().unwrap().clone();
+    let ids = pending.iter().map(|request| &request["requestId"]);
+    ids.map(|id| id.as_str().unwrap().to_string()).collect()
+}
+
+pub fn wait_request(c: &TestCore, id: &str) -> String {
+    wait_until("the request", || !requests(c, id).is_empty());
+    requests(c, id).remove(0)
+}
+
+pub fn answer(c: &TestCore, id: &str, request: &str, body: &Value) {
+    let r = post(c, id, &format!("requests/{request}"), body);
+    assert_eq!(r.status, 204, "{}", r.body);
+}
+
+pub fn peer(session: &str, title: &str) -> Value {
+    json!({"session": session, "title": title, "agent": "Boss", "machine": "OFFICE-PC"})
+}
+
+pub fn launch_of(r: &Resp) -> Caller {
+    let launch = r.header(LAUNCH).unwrap().split_once(':').unwrap().1;
+    Caller::Elsewhere {
+        launch: Some(Launch::from_header(launch)),
+        tools: None,
+    }
 }
 
 pub fn wait_ended(c: &TestCore, id: &str) {

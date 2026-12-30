@@ -22,7 +22,7 @@ use hub_folders::Follower;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use super::actor::{self, Command, Snapshot};
+use super::actor::{self, Command, Message, Sender, Snapshot};
 use super::stopping::{Names, Stopping};
 use super::teams::TeamMember;
 use super::{
@@ -628,13 +628,13 @@ impl Sessions {
         }
         // The first prompt goes through the actor as any other; its result is the actor's.
         let (reply, answer) = oneshot::channel();
-        let prompt = Command::Prompt {
+        let message = Message {
             text: text.to_string(),
             pictures: Vec::new(),
-            mail: None,
-            prompt: Prompt::from(text),
-            reply,
+            sender: Sender::User,
+            given: Prompt::from(text),
         };
+        let prompt = Command::Prompt { message, reply };
         // A refused prompt is dropped by the actor (`session.prompt_dropped`); the session itself
         // was created all the same.
         if commands.send(prompt).is_ok()
@@ -742,6 +742,16 @@ impl Sessions {
         text: &str,
         pictures: &[String],
     ) -> Result<String, SessionError> {
+        self.prompt_from(Sender::User, id, text, pictures).await
+    }
+
+    pub(super) async fn prompt_from(
+        &self,
+        sender: Sender,
+        id: &str,
+        text: &str,
+        pictures: &[String],
+    ) -> Result<String, SessionError> {
         let is_blank = text.trim().is_empty();
         if is_blank && pictures.is_empty() {
             return Err(SessionError::EmptyPrompt);
@@ -749,30 +759,23 @@ impl Sessions {
         self.refuse_paused_session(id)?;
         // Blank text beside pictures would show as an empty message.
         let text = if is_blank { "" } else { text }.to_string();
-        let prompt = self.with_attachments(&text, pictures).await?;
-        let pictures = pictures.to_vec();
-        self.ask(id, |reply| Command::Prompt {
+        let message = Message {
+            given: self.with_attachments(&text, pictures).await?,
             text,
-            pictures,
-            mail: None,
-            prompt,
-            reply,
-        })
-        .await
+            pictures: pictures.to_vec(),
+            sender,
+        };
+        self.ask(id, |reply| Command::Prompt { message, reply })
+            .await
     }
 
     /// Hands a mail to a running session's agent.
     pub(super) async fn prompt_mail(&self, id: &str, mail: Mail) -> Result<(), SessionError> {
         self.refuse_paused_session(id)?;
-        self.ask(id, |reply| Command::Prompt {
-            text: mail.text.clone(),
-            pictures: Vec::new(),
-            prompt: Prompt::from(mail.to_prompt().as_str()),
-            mail: Some(Box::new(mail)),
-            reply,
-        })
-        .await
-        .map(|_| ())
+        let message = Message::mail(mail);
+        self.ask(id, |reply| Command::Prompt { message, reply })
+            .await
+            .map(|_| ())
     }
 
     /// `text` as the agent gets it, with the `pictures` of these ids.

@@ -2,9 +2,11 @@
 
 mod common;
 
+use common::asking::{asking_core, last_started_calls_tool};
 use common::live::*;
 use common::team::*;
 use common::{START, TestCore, connect, until};
+use hub_agent_base::session::Mail;
 use serde_json::{Value, json};
 
 fn exited(reason: &str) -> Value {
@@ -189,4 +191,99 @@ fn reading_a_report() {
         assert_error(&read(bad), 400, "BAD_REQUEST", "\"no\" must be a number.");
     }
     assert_eq!(shown(), json!({"no": 2, "read": 2}));
+}
+
+#[test]
+fn what_the_user_said_is_kept_until_read() {
+    let (c, agent) = team_core();
+    let asks = json!([request("q1")]);
+    let rules = [("ask", asks), ("", json!([turn_done()]))];
+    write_script(&c, new_script(prompt_rules(&rules)));
+    let body = create_body(&agent, &work_text(&c), "");
+    let created = send(&c, "POST", "/api/sessions", Some(&body));
+    let id = created.json()["id"].as_str().unwrap().to_string();
+    tell(&c, &id, "Before it was a worker");
+    ok(&put_lead(&c, &id, &member("01LEADA", "Ship v1")));
+    let said = || report(&c, &id)["userSaid"].clone();
+
+    tell(&c, &id, "ask me first");
+    let request = wait_request(&c, &id);
+    answer(&c, &id, &request, &json!({"reply": "Skip the slow ones"}));
+    let from = serde_json::from_value(peer("01OTHER", "Plan")).unwrap();
+    let mail = Mail::new(from, "From another session");
+    let sessions = &c.state().sessions;
+    let (sent, _) =
+        c.rt.block_on(sessions.deliver_as(&id, mail, launch_of(&created)));
+    sent.unwrap();
+    assert_eq!(said(), json!(["ask me first", "Skip the slow ones"]));
+
+    assert_eq!(post(&c, &id, "interrupt", &json!({})).status, 202);
+    let no = wait_report(&c, &id, 1)["no"].clone();
+    tell(&c, &id, "Now the slow ones");
+    ok(&post(&c, &id, "team/read", &json!({ "no": no })));
+    assert_eq!(said(), json!(["Now the slow ones"]));
+
+    let c = asking_core(new_script(on_prompt(json!([turn_done()]))));
+    let agent = add_agent(&c, None, "Work");
+    let id = worker(&c, &agent);
+    last_started_calls_tool(&c);
+    let request = wait_request(&c, &id);
+    answer(&c, &id, &request, &json!({"optionId": "allow"}));
+    wait_until("the message of the Hub", || {
+        let told = calls_named(&c, "prompt");
+        told.iter().any(|call| {
+            let text = call["text"].as_str().unwrap();
+            text.starts_with("[Alweice Hub] The user answered: allowed.")
+        })
+    });
+    tell(&c, &id, "Go on");
+    assert_eq!(report(&c, &id)["userSaid"], json!(["Go on"]));
+}
+
+#[test]
+fn a_number_is_never_used_again() {
+    let (c, agent) = team_core();
+    let id = worker(&c, &agent);
+    let mut used = vec![0];
+    for no in [1, 2] {
+        tell(&c, &id, "Go");
+        used.push(wait_report(&c, &id, no)["no"].as_i64().unwrap());
+    }
+    let place = |lead: &Value| {
+        ok(&put_lead(&c, &id, lead));
+        report(&c, &id)
+    };
+    let fresh = |no: i64| {
+        json!({
+            "no": no, "read": no, "state": null, "reason": null, "background": 0,
+            "reply": null, "userSaid": [],
+        })
+    };
+    let (one, two) = (member("01LEADA", "Ship v1"), member("01LEADB", "Ship v2"));
+    let moved = place(&two);
+    assert_eq!(moved, fresh(3));
+    used.push(3);
+    assert_eq!(place(&member("01LEADB", "Ship v2, renamed")), moved);
+    assert_eq!(place(&Value::Null)["no"], 0);
+    let back = place(&two);
+    assert_eq!(back, fresh(4));
+    used.push(4);
+
+    tell(&c, &id, "Go");
+    let stopped = wait_report(&c, &id, 5);
+    assert_eq!(
+        (&stopped["read"], &stopped["state"]),
+        (&json!(4), &json!("done"))
+    );
+    used.push(5);
+    end(&c, &id);
+    used.push(wait_report(&c, &id, 6)["no"].as_i64().unwrap());
+    let place = |lead: &Value| {
+        ok(&put_lead(&c, &id, lead));
+        listed(&c, &id)["report"]["no"].as_i64()
+    };
+    used.extend(place(&one));
+    assert_eq!(place(&Value::Null), None);
+    used.extend(place(&one));
+    assert_eq!(used, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
 }
