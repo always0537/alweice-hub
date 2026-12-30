@@ -81,6 +81,10 @@ pub const MIGRATIONS: &[Migration] = &[
         number: 32,
         sql: include_str!("../migrations/0032_agent_variables.sql"),
     },
+    Migration {
+        number: 34,
+        sql: include_str!("../migrations/0034_teams.sql"),
+    },
 ];
 
 /// What this part needs of others.
