@@ -442,6 +442,45 @@ fn disconnecting() {
 }
 
 #[test]
+fn revoking_where_the_service_says() {
+    let start_with = |own_url: bool| {
+        let fake = FakeService::start();
+        let service = Service {
+            revoke_url: own_url.then(|| fake.own_revoke_url()),
+            ..fake.service()
+        };
+        let (core, cookie) = start(with(&[service]));
+        (core, cookie, fake)
+    };
+    let revoked = |core: &TestCore, cookie: &str, fake: &FakeService| {
+        assert_eq!(disconnect(core, cookie).status, 204);
+        wait_until("the revocation", || !fake.seen(Step::Revoke).is_empty());
+        let seen = fake.seen(Step::Revoke).remove(0);
+        (seen.path, seen.body)
+    };
+
+    let (core, cookie, fake) = start_with(true);
+    fake.without(Part::Revocation);
+    fake.sign_in(&core, &cookie);
+    let body = json!({ "token": fake.newest_access_token() });
+    let expected = ("/own-revoke".to_string(), body);
+    assert_eq!(revoked(&core, &cookie, &fake), expected);
+
+    let (core, cookie, fake) = start_with(true);
+    fake.sign_in(&core, &cookie);
+    let (path, body) = revoked(&core, &cookie, &fake);
+    assert_eq!(path, "/revoke");
+    assert_eq!(body["token"], fake.newest_refresh_token());
+
+    let (core, cookie, fake) = start_with(false);
+    fake.without(Part::Revocation);
+    fake.sign_in(&core, &cookie);
+    assert_eq!(disconnect(&core, &cookie).status, 204);
+    fake.sign_in(&core, &cookie);
+    assert!(fake.seen(Step::Revoke).is_empty());
+}
+
+#[test]
 fn a_sign_in_follows_no_redirect() {
     let (core, cookie, fake) = start_with_jira();
     let message = unreachable("It sent the Hub to another address.");

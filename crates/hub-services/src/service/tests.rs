@@ -53,7 +53,10 @@ fn a_service_may_lack_most_fields() {
         "id": "x", "name": "X", "about": "Y", "url": "https://x.example/mcp", "appHint": "There."
     }))
     .unwrap();
-    assert_eq!(read.app_hint.as_deref(), Some("There."));
+    assert_eq!(
+        (read.app_hint.as_deref(), read.revoke_url),
+        (Some("There."), None)
+    );
     assert!(read.scopes.is_empty() && read.sites.is_none() && read.account.is_none());
     assert!(read.tool_prefix.is_none() && read.sign_in_hint.is_none());
 }

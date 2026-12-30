@@ -626,6 +626,17 @@ fn the_whole_answer() {
 }
 
 #[test]
+fn an_account_is_one_line() {
+    let (core, cookie, fake) = start_with_jira();
+    fake.set_account("Mei Lin\nme@example.com\nLead", "https://a.example");
+    fake.sign_in(&core, &cookie);
+    assert_eq!(
+        services(&core, &cookie)["services"][0]["account"],
+        "Mei Lin"
+    );
+}
+
+#[test]
 fn refreshing() {
     let (core, cookie, fake) = start_with_jira();
     let refresh = || {

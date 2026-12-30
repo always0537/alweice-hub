@@ -18,6 +18,7 @@ pub struct Service {
     pub tool_prefix: Option<String>,
     pub sign_in_hint: Option<String>,
     pub app_hint: Option<String>,
+    pub revoke_url: Option<String>,
     #[serde(default)]
     pub scopes: Vec<String>,
     /// How to read the addresses the sign-in reaches.
@@ -61,6 +62,7 @@ pub(crate) fn jira() -> Service {
         tool_prefix: None,
         sign_in_hint: None,
         app_hint: None,
+        revoke_url: None,
         scopes: [
             "offline_access",
             "read:me",
@@ -102,6 +104,7 @@ pub(crate) fn bitbucket() -> Service {
                 .to_string(),
         ),
         app_hint: None,
+        revoke_url: None,
         scopes: [
             "offline_access",
             "read:me",

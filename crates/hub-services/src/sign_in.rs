@@ -292,15 +292,12 @@ impl Services {
 
     /// Tells the service that a sign-in is over, as far as that works.
     async fn revoke(&self, slot: &Slot, old: SignIn) {
-        let Some(token) = old.refresh_token.or(old.access_token) else {
+        if old.refresh_token.is_none() && old.access_token.is_none() {
             return;
-        };
+        }
         let deadline = Instant::now() + self.0.limits.revoke;
         if let Ok(metadata) = self.metadata(slot, deadline).await {
-            let oauth = self.oauth(slot);
-            oauth
-                .revoke(&metadata, &old.client_id, &token, deadline)
-                .await;
+            self.oauth(slot).revoke(&metadata, &old, deadline).await;
         }
     }
 

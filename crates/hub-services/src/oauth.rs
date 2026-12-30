@@ -13,6 +13,7 @@ use crate::errors::{Reason, SignInError, said};
 use crate::http::{Answer, Request};
 use crate::secret::Secret;
 use crate::service::Service;
+use crate::store::SignIn;
 
 const JSON: &str = "application/json";
 const FORM: &str = "application/x-www-form-urlencoded";
@@ -116,20 +117,23 @@ impl OAuth<'_> {
         tokens(&answer.map_err(NoTokens::Other)?)
     }
 
-    /// Tells the service that `token` is not used any more, when it wants to know.
-    pub(crate) async fn revoke(
-        &self,
-        metadata: &Metadata,
-        client_id: &str,
-        token: &Secret,
-        deadline: Instant,
-    ) {
-        if let Some(endpoint) = &metadata.revocation_endpoint {
-            let fields = form(&[("client_id", client_id), ("token", &token.0)]);
-            let request = Request::post(endpoint, FORM, fields.into_bytes());
+    pub(crate) async fn revoke(&self, metadata: &Metadata, old: &SignIn, deadline: Instant) {
+        if let Some((url, fields)) = self.revocation(metadata, old) {
+            let request = Request::post(url, FORM, fields.into_bytes());
             // What fails is in the log.
             let _ = self.ask("revoke", request, deadline).await;
         }
+    }
+
+    fn revocation<'a>(&'a self, metadata: &'a Metadata, old: &SignIn) -> Option<(&'a str, String)> {
+        let access = old.access_token.as_ref();
+        if let Some(endpoint) = &metadata.revocation_endpoint {
+            let token = old.refresh_token.as_ref().or(access)?;
+            let fields = form(&[("client_id", &old.client_id), ("token", &token.0)]);
+            return Some((endpoint, fields));
+        }
+        let url = self.service.revoke_url.as_deref()?;
+        Some((url, form(&[("token", &access?.0)])))
     }
 
     async fn read(&self, step: &str, url: &str, by: Instant) -> Result<Answer, SignInError> {
@@ -197,7 +201,9 @@ fn tokens(answer: &Answer) -> Result<Tokens, NoTokens> {
         });
     }
     match body["error"].as_str() {
-        Some("invalid_grant") => Err(NoTokens::Grant(explanation(answer))),
+        Some("invalid_grant" | "invalid_refresh_token") => {
+            Err(NoTokens::Grant(explanation(answer)))
+        }
         Some("invalid_client") => Err(NoTokens::Client),
         None if answer.status < 400 => Err(NoTokens::Other(GARBLED)),
         _ => Err(NoTokens::Other(refused(answer))),

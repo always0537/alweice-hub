@@ -81,6 +81,7 @@ pub enum Part {
 /// One request as it came.
 #[derive(Debug, Clone)]
 pub struct Seen {
+    pub path: String,
     headers: Vec<(String, String)>,
     /// The JSON, or the fields of the form.
     pub body: Value,
@@ -157,6 +158,7 @@ pub(super) struct State {
     codes: HashMap<String, Grant>,
     access: HashSet<String>,
     refresh: HashSet<String>,
+    newest_access: String,
     newest_refresh: String,
     lasts: Option<i64>,
     secrets: Vec<String>,
@@ -223,6 +225,10 @@ impl FakeService {
             url: format!("{}/mcp", self.shared.base),
             ..jira()
         }
+    }
+
+    pub fn own_revoke_url(&self) -> String {
+        format!("{}/own-revoke", self.shared.base)
     }
 
     /// Nobody answers there any more; what was seen stays.
@@ -354,6 +360,10 @@ impl FakeService {
         self.state().elsewhere
     }
 
+    pub fn newest_access_token(&self) -> String {
+        self.state().newest_access.clone()
+    }
+
     pub fn newest_refresh_token(&self) -> String {
         self.state().newest_refresh.clone()
     }
@@ -437,6 +447,7 @@ fn read(reader: &mut impl BufRead) -> Option<(String, String, Seen)> {
         headers.push((name.to_string(), value.trim().to_string()));
     }
     let mut seen = Seen {
+        path: path.clone(),
         headers,
         body: Value::Null,
     };
@@ -540,7 +551,7 @@ impl Shared {
             ("POST", "/register") => Step::Register,
             ("POST", "/token") if seen.body["grant_type"] == "refresh_token" => Step::Renew,
             ("POST", "/token") => Step::Exchange,
-            ("POST", "/revoke") => Step::Revoke,
+            ("POST", "/revoke" | "/own-revoke") => Step::Revoke,
             _ => return Out::Json(404, json!({})),
         };
         let (reply, gate) = {
@@ -612,6 +623,7 @@ impl Shared {
             Step::Revoke => {
                 let token = seen.body["token"].as_str().unwrap_or_default();
                 state.refresh.remove(token);
+                state.access.remove(token);
                 Out::Json(200, json!({}))
             }
             _ => state.mcp_answer(step, seen),
@@ -679,6 +691,7 @@ impl State {
         self.secrets.extend([access.clone(), refresh.clone()]);
         self.access.insert(access.clone());
         self.refresh.insert(refresh.clone());
+        self.newest_access = access.clone();
         self.newest_refresh = refresh.clone();
         Out::Json(
             200,
