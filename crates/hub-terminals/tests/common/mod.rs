@@ -109,7 +109,15 @@ impl TestCore {
     pub fn create(&self, cwd: &Path) -> Value {
         let r = self.ask("POST", TERMINALS, new(cwd));
         assert_eq!(r.status, 201, "{}", r.body);
-        r.json()
+        let created = r.json();
+        self.wait_for_folder(id(&created));
+        self.find(id(&created))
+    }
+
+    pub fn wait_for_folder(&self, id: &str) {
+        wait_until("the folder", || {
+            self.find(id)["folder"]["kind"] != "unknown"
+        });
     }
 
     pub fn shell(&self, n: usize) -> FakePty {
