@@ -1,6 +1,3 @@
-//! When agy is asked whether it is signed in, how, and what is kept of its answer. The clock
-//! and the asking are the tests' own; no agy is run.
-
 use std::cell::Cell;
 use std::ffi::OsStr;
 use std::fs;
@@ -49,7 +46,6 @@ fn the_answer_is_kept_for_30_seconds() {
         clock.set(clock.get() + Duration::from_millis(1));
     }
 
-    // Each home folder has its own.
     assert!(!answers.signed_in(one.path(), now, || false));
     assert!(answers.signed_in(two.path(), now, || true));
     assert!(!answers.signed_in(one.path(), now, never));
@@ -90,8 +86,6 @@ fn a_change_forgets_the_answer() {
     assert!(answers.signed_in(home.path(), Instant::now, || true));
     answers.forget(home.path());
 
-    // Forgotten while agy runs. The running one gives up waiting by itself, so a `forget` that
-    // waits for it fails the test instead of hanging it.
     let (started, has_started) = mpsc::channel();
     let (finish, may_finish) = mpsc::channel::<()>();
     let finished = AtomicBool::new(false);

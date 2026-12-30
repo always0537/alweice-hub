@@ -1,14 +1,5 @@
-//! Claude Code. Another account lives in another folder, picked with `CLAUDE_CONFIG_DIR`.
-//!
-//! Signed in when the folder has `.credentials.json`, or `.claude.json` has the key
-//! `oauthAccount`. The default account's `.claude.json` is in the home folder
-//! (`~/.claude.json`), not in `~/.claude/`; another folder has its own inside it.
-//!
-//! The account's e-mail is `oauthAccount.emailAddress` in that same `.claude.json` (the field
-//! as of Claude Code 2.1.346); nothing else in the file is kept.
-//!
-//! The account's quota is read from Anthropic's usage endpoint with the folder's access token
-//! (see `quota.rs`).
+//! The default account's `.claude.json` is in the home folder, not in `~/.claude/`; another account
+//! folder has its own inside it. `oauthAccount.emailAddress` is as of Claude Code 2.1.346.
 
 use std::fmt;
 use std::fs;
@@ -44,7 +35,6 @@ mod tests;
 
 pub struct Claude;
 
-/// The account's settings, in its folder.
 const SETTINGS_FILE: &str = "settings.json";
 
 const DIR_NAME: &str = ".claude";
@@ -53,7 +43,6 @@ const CREDENTIALS_FILE: &str = ".credentials.json";
 const STATE_FILE: &str = ".claude.json";
 const ACCOUNT_KEY: &str = "oauthAccount";
 
-/// Visits a JSON object's keys and skips every value without keeping it.
 struct HasKey(&'static str);
 
 impl<'de> Visitor<'de> for HasKey {
@@ -73,8 +62,6 @@ impl<'de> Visitor<'de> for HasKey {
     }
 }
 
-/// Whether `file` is a JSON object with the key `oauthAccount`. Unreadable, refused or broken
-/// files count as without it; nothing from the file is kept or reported.
 fn has_account_key(file: &Path) -> bool {
     let Ok(bytes) = fs::read(file) else {
         return false;
@@ -90,7 +77,7 @@ fn state_file(home: &Path, dir: Option<&Path>) -> PathBuf {
     }
 }
 
-/// Only the e-mail is declared, so the rest of the file (tokens included) is skipped, not kept.
+/// Only the e-mail is declared, so the rest of the file (tokens included) is never kept.
 #[derive(Deserialize)]
 struct State {
     #[serde(rename = "oauthAccount")]
@@ -109,9 +96,8 @@ fn email_in(file: &Path) -> Option<String> {
     clean_email(&state.account?.email?)
 }
 
-/// Points a `claude` command that is not a conversation at the account in `dir`.
 fn set_account(cmd: &mut Command, dir: Option<&Path>) {
-    // So the CLI does not take itself to run inside another Claude Code.
+    // With it the CLI takes itself to run inside another Claude Code.
     cmd.env_remove("CLAUDECODE");
     match dir {
         Some(dir) => cmd.env("CLAUDE_CONFIG_DIR", dir),

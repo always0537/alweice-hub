@@ -1,10 +1,5 @@
-//! Codex CLI (`codex`). Another account lives in another folder, picked with `CODEX_HOME`.
-//!
-//! Signed in when the folder has `auth.json` (written for a ChatGPT or API key sign-in while
-//! credentials are kept in files), or when the folder's `config.toml` sets
-//! `cli_auth_credentials_store` to `keyring` or `auto`: then the credentials may be in the
-//! system keyring and no `auth.json` is written. The keyring itself is never looked at; an
-//! account that is not really signed in shows up when its quota is read.
+//! With `cli_auth_credentials_store` set to `keyring` or `auto` in `config.toml`, the
+//! credentials may be in the system keyring and no `auth.json` is written.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,12 +36,9 @@ const DIR_NAME: &str = ".codex";
 const DIR_PREFIX: &str = ".codex-";
 const AUTH_FILE: &str = "auth.json";
 const CONFIG_FILE: &str = "config.toml";
-/// The table in it with the variables Codex gives the commands it runs.
 const VARIABLES_TABLE: [&str; 2] = ["shell_environment_policy", "set"];
 const STORE_KEY: &str = "cli_auth_credentials_store";
 
-/// Whether `config.toml` in `folder` keeps credentials where `auth.json` may not exist.
-/// An unreadable or broken file counts as not saying so.
 fn keyring_store(folder: &Path) -> bool {
     let Ok(text) = fs::read_to_string(folder.join(CONFIG_FILE)) else {
         return false;

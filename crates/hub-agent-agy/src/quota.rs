@@ -1,13 +1,5 @@
-//! agy's quota, read by running `agy -p /usage --output-format json` and sorting out what it
-//! printed.
-//!
-//! It runs in an empty folder of its own: agy treats the folder it starts in as a workspace,
-//! and the quota must not depend on (or read) whatever folder the core happens to be in.
-//! agy leaves helper processes behind, so the whole process group is killed once the run is
-//! over, however it ended (also when the future is dropped half way).
-//!
-//! The order of the checks in [`judge_run`] is a product rule: a usage line beats any error
-//! text, and a structured error beats the signed-out phrases.
+//! agy treats the folder it starts in as a workspace, so it runs in an empty one. It leaves
+//! helper processes behind, so the whole process group is killed.
 
 use std::path::Path;
 use std::time::Duration;
@@ -36,10 +28,8 @@ const USAGE_ARGS: [&str; 6] = [
     "20s",
 ];
 
-/// The whole run, including agy's own `--print-timeout`.
 const RUN_LIMIT: Duration = Duration::from_secs(30);
 
-/// Bytes kept of stdout and of stderr each.
 const KEEP_BYTES: usize = 512 * 1024;
 
 /// Reset times before this (1971-01-01) are agy's way of saying there is none.
@@ -102,9 +92,7 @@ fn fail(text: &str) -> QuotaError {
     QuotaError::unavailable(mask(text))
 }
 
-/// Runs `agy -p /usage` once in `probe`, giving up after `limit`.
 async fn run_probe(env: &AgentEnv, probe: &Path, limit: Duration) -> Result<Quota, QuotaError> {
-    // Looked up before the folder is made: no agy, nothing left on disk.
     let Some(agy) = env.find_cli(&Agy) else {
         return Err(fail(&cli_not_found_hint(Agy.executable())));
     };
@@ -127,7 +115,7 @@ async fn run_probe(env: &AgentEnv, probe: &Path, limit: Duration) -> Result<Quot
     )
 }
 
-/// The objects among stdout's lines; any other line is noise agy or its updater printed.
+/// agy and its updater print other lines too.
 fn json_lines(stdout: &str) -> Vec<Map<String, Value>> {
     stdout
         .lines()
@@ -140,7 +128,6 @@ fn json_lines(stdout: &str) -> Vec<Map<String, Value>> {
         .collect()
 }
 
-/// What a finished (or timed out) run of `agy -p /usage` means.
 fn judge_run(
     stdout: &str,
     stderr: &str,
@@ -149,7 +136,6 @@ fn judge_run(
 ) -> Result<Quota, QuotaError> {
     let lines = json_lines(stdout);
 
-    // `/usage` should never reach the model; if it did, its output is not a quota.
     if lines.iter().any(ran_a_turn) {
         return Err(fail("usage ran a model turn"));
     }
@@ -224,7 +210,6 @@ fn says_signed_out(text: &str) -> bool {
         .any(|phrase| lower.contains(phrase))
 }
 
-/// The first `AGY_ERROR:{...}` in stdout then stderr that maps to a known error.
 fn first_known_agy_error(stdout: &str, stderr: &str) -> Option<QuotaError> {
     stdout
         .lines()
@@ -233,8 +218,6 @@ fn first_known_agy_error(stdout: &str, stderr: &str) -> Option<QuotaError> {
         .find_map(|object| known_agy_error(&object))
 }
 
-/// The JSON object after `AGY_ERROR:` on `line`. Only the first JSON value is read, so text
-/// after the object does not spoil it.
 fn agy_error_object(line: &str) -> Option<Map<String, Value>> {
     let (_, rest) = line.split_once(ERROR_MARK)?;
     let rest = rest.trim_start();
@@ -250,11 +233,8 @@ fn agy_error_object(line: &str) -> Option<Map<String, Value>> {
     }
 }
 
-/// Status and code are checked group by group in this order, so when they disagree the
-/// earlier group wins.
 fn known_agy_error(object: &Map<String, Value>) -> Option<QuotaError> {
     let status = object.get("status").and_then(Value::as_str);
-    // Only a JSON number counts: `"401"` is not a code.
     let code = object.get("error_code").and_then(Value::as_f64);
     let is = |name: &str, number: f64| {
         status.is_some_and(|s| s.eq_ignore_ascii_case(name)) || code == Some(number)
@@ -272,7 +252,6 @@ fn known_agy_error(object: &Map<String, Value>) -> Option<QuotaError> {
     }
 }
 
-/// The quota of the first usage line in `stdout`, with none of the other checks.
 #[cfg(test)]
 fn parse_usage(stdout: &str) -> Result<Quota, QuotaError> {
     json_lines(stdout)
@@ -281,8 +260,6 @@ fn parse_usage(stdout: &str) -> Result<Quota, QuotaError> {
         .map_or_else(|| Err(fail("agy reported no usage")), usage_to_quota)
 }
 
-/// The quota a usage line holds. Only `command.data` not being an object or `groups` not being
-/// an array make it unreadable; anything wrong further in drops just that group or bucket.
 fn usage_to_quota(usage: &Map<String, Value>) -> Result<Quota, QuotaError> {
     let groups = usage
         .get("command")
@@ -322,7 +299,6 @@ fn to_group(group: &Map<String, Value>) -> Option<QuotaGroup> {
         .rsplit_once('-')
         .map_or(*first_id, |(head, _)| head)
         .to_string();
-    // agy prints weekly before 5h; the toolbar always shows the short window first.
     windows.sort_by_key(|(_, window)| window.id != "5h");
     let label = match id.as_str() {
         "gemini" => "Gemini".to_string(),
@@ -346,7 +322,6 @@ fn to_group(group: &Map<String, Value>) -> Option<QuotaGroup> {
     })
 }
 
-/// A bucket as a window, with the bucket's id; `None` for a bucket that is to be left out.
 fn to_window(bucket: &Map<String, Value>) -> Option<(&str, QuotaWindow)> {
     if bucket.get("disabled").and_then(Value::as_bool) == Some(true) {
         return None;

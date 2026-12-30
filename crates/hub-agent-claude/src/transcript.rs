@@ -1,8 +1,4 @@
-//! A Claude session file turned into the items of a conversation. The record format has no
-//! documentation; this follows the official Claude Agent SDK (Python), which reads the same
-//! files. Where the Hub shows more or less than the SDK is said at [`transcript_items`] and
-//! [`build_conversation_chain`]: the conversation before a compaction, `/compact` itself, and
-//! what the user sent while a turn ran.
+//! The record format has no documentation; this follows the official Claude Agent SDK (Python).
 
 use std::collections::{HashMap, HashSet};
 
@@ -14,19 +10,15 @@ use serde_json::Value;
 
 use super::tool_details::{tool_call_event, tool_result_event};
 
-/// Whether `c` is whitespace to Python's `str.strip()` and `\s`: Unicode `White_Space` plus the
-/// four separators `\x1c`..`\x1f`, which Python counts and Rust does not.
+/// Python's `str.strip()` and `\s` also count the separators `\x1c`..`\x1f`, which Rust does not.
 pub(super) fn is_py_space(c: char) -> bool {
     c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
 }
 
-/// `s.strip()` as Python does it.
 pub(super) fn py_strip(s: &str) -> &str {
     s.trim_matches(is_py_space)
 }
 
-/// Python truthiness of an optional JSON value: missing, `null`, `false`, `0`, `""`, `[]` and
-/// `{}` are false.
 pub(super) fn truthy(value: Option<&Value>) -> bool {
     match value {
         None | Some(Value::Null) => false,
@@ -38,7 +30,6 @@ pub(super) fn truthy(value: Option<&Value>) -> bool {
     }
 }
 
-/// A non-empty string field (the SDK's `if parent:` on a string).
 fn non_empty_str<'a>(entry: &'a Value, key: &str) -> Option<&'a str> {
     entry
         .get(key)
@@ -46,8 +37,7 @@ fn non_empty_str<'a>(entry: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-/// What the first group of `<command-name>(.*?)</command-name>` matches (`.` does not match
-/// `\n`), searching like `re.search`.
+/// `.` does not match `\n`.
 ///
 /// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _COMMAND_NAME_RE
 pub(super) fn command_name(text: &str) -> Option<&str> {
@@ -67,10 +57,6 @@ pub(super) fn command_name(text: &str) -> Option<&str> {
     None
 }
 
-/// What is between the first `<command-args>` and the first `</command-args>` after it (across
-/// lines too), stripped as Python does it; `None` when there is none or it is blank.
-///
-/// The Hub's own rule (PRD-21): the SDK reads no command's arguments.
 fn command_args(text: &str) -> Option<&str> {
     const OPEN: &str = "<command-args>";
     const CLOSE: &str = "</command-args>";
@@ -80,13 +66,6 @@ fn command_args(text: &str) -> Option<&str> {
     (!args.is_empty()).then_some(args)
 }
 
-/// The user's bubble of a `/compact` record (a user entry whose text, `content` as a string or
-/// its `text` blocks joined with `\n`, names the command `/compact`, compared like
-/// [`is_skipped_user_text`] does): `/compact`, or `/compact <args>`. `None` for any other
-/// entry.
-///
-/// The Hub's own rule (PRD-21): Claude Code writes the command the user ran as such a record;
-/// the Hub shows its own `/compact` as the user's message, as it was sent.
 fn compact_command_text(entry: &Value) -> Option<String> {
     if type_of(entry) != Some("user") {
         return None;
@@ -110,8 +89,6 @@ fn compact_command_text(entry: &Value) -> Option<String> {
     })
 }
 
-/// The trigger a `compact_boundary` names in `compactMetadata.trigger`: `Some(Manual)` for
-/// `manual`, `Some(Auto)` for `auto` or a value not known, `None` when there is none.
 fn boundary_trigger(entry: &Value) -> Option<Trigger> {
     match entry.get("compactMetadata")?.get("trigger")? {
         Value::Null => None,
@@ -120,16 +97,13 @@ fn boundary_trigger(entry: &Value) -> Option<Trigger> {
     }
 }
 
-/// Adds a compaction that succeeded: `CompactStarted`, then `CompactEnded` ok, so the
-/// [`Folder`] makes the item as it does live.
 fn push_compaction(folder: &mut Folder, trigger: Trigger) {
     folder.push_event(&SessionEvent::CompactStarted { trigger });
     folder.push_event(&SessionEvent::CompactEnded { ok: true });
 }
 
-/// Whether `text` is one of the records Claude Code writes in the user's place, which are not
-/// the user's words. `re.match` semantics: anchored at the start only; only the two IDE
-/// alternatives are anchored at the end.
+/// Claude Code writes these records in the user's place. As with `re.match`, anchored at the start
+/// only; only the two IDE alternatives are anchored at the end.
 ///
 /// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _SKIP_FIRST_PROMPT_PATTERN
 pub(super) fn is_skipped_prompt(text: &str) -> bool {
@@ -142,13 +116,11 @@ pub(super) fn is_skipped_prompt(text: &str) -> bool {
     if PREFIXES.iter().any(|p| text.starts_with(p)) {
         return true;
     }
-    // \[Request interrupted by user[^\]]*\]
     if let Some(rest) = text.strip_prefix("[Request interrupted by user")
         && rest.contains(']')
     {
         return true;
     }
-    // \s*<tag>[\s\S]*</tag>\s*$
     let wrapped = |tag: &str| {
         let open = format!("<{tag}>");
         let close = format!("</{tag}>");
@@ -161,30 +133,22 @@ pub(super) fn is_skipped_prompt(text: &str) -> bool {
     wrapped("ide_opened_file") || wrapped("ide_selection")
 }
 
-/// Whether one user text block is left out of the conversation: blank, a slash or local
-/// command (`<command-name>`), or a record matching [`is_skipped_prompt`]. Compared like
-/// `_extract_first_prompt_from_head` does, with `\n` made a space and the ends stripped.
+/// Compared as `_extract_first_prompt_from_head` does.
 ///
-/// Difference from the SDK, on purpose: the SDK skips these only when it picks a session's
-/// first prompt, and returns them as messages; they are not what the user said, so the Hub's
-/// conversation leaves them out too.
+/// Difference from the SDK, on purpose: it skips these only when it picks a session's first prompt,
+/// and returns them as messages; they are not what the user said, so the Hub leaves them out.
 fn is_skipped_user_text(text: &str) -> bool {
     let flat = text.replace('\n', " ");
     let flat = py_strip(&flat);
     flat.is_empty() || command_name(flat).is_some() || is_skipped_prompt(flat)
 }
 
-/// Record types that carry `uuid` and `parentUuid` links.
-///
 /// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _TRANSCRIPT_ENTRY_TYPES
 const TRANSCRIPT_ENTRY_TYPES: &[&str] = &["user", "assistant", "progress", "system", "attachment"];
 
-/// The lines of a session file that are conversation records with a `uuid`; lines that are
-/// blank, not JSON or not an object are skipped.
-///
-/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _parse_transcript_entries
-/// (Python's `json.loads` also accepts `NaN` and `Infinity`, which `serde_json` refuses; Claude
-/// Code writes JSON with JavaScript's `JSON.stringify`, which never writes them)
+/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _parse_transcript_entries (Python's
+/// `json.loads` also accepts `NaN` and `Infinity`, which `serde_json` refuses; Claude Code never
+/// writes them)
 fn parse_transcript_entries(content: &str) -> Vec<Value> {
     content
         .split('\n')
@@ -210,8 +174,7 @@ fn type_of(entry: &Value) -> Option<&str> {
     entry.get("type").and_then(Value::as_str)
 }
 
-/// The entries by uuid as a Python dict holds them: the last entry with a uuid wins, in the
-/// order each uuid was first seen.
+/// As a Python dict: the last entry with a uuid wins, in the order each uuid was first seen.
 struct ByUuid {
     order: Vec<String>,
     index: HashMap<String, usize>,
@@ -234,7 +197,6 @@ impl ByUuid {
         self.index.get(uuid).copied()
     }
 
-    /// The entries, one per uuid, in dict order (`by_uuid.values()`).
     fn values(&self) -> impl Iterator<Item = usize> + '_ {
         self.order.iter().map(|u| self.index[u])
     }
@@ -245,27 +207,18 @@ fn is_compact_boundary(entry: &Value) -> bool {
         && entry.get("subtype").and_then(Value::as_str) == Some("compact_boundary")
 }
 
-/// The entries of the conversation, oldest first: the latest leaf on the main chain, walked
-/// back to the root through `parentUuid`, with the parallel tool calls and results the walk
-/// missed put back. Returns indexes into `entries`.
-///
 /// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _build_conversation_chain
 ///
-/// Difference, on purpose: at a `compact_boundary` (which has no `parentUuid`) the walk goes on
-/// through its `logicalParentUuid`, back into the conversation before the compaction. The SDK
-/// stops there and keeps only the compaction summary; the Hub shows the whole conversation,
-/// from the first prompt to the last (and leaves the summary out, see [`transcript_items`]).
-///
-/// Another one: the leaf is a `user` or `assistant` entry, and the messages the user sent
-/// mid-turn that hang below it ([`mid_turn_text`]) are added after it. The SDK leaves out what
-/// follows the leaf, and every such message with it; without this one the agent read and never
-/// got to answer would be lost.
+/// Differences, on purpose:
+/// - At a `compact_boundary` (which has no `parentUuid`) the walk goes on through its
+///   `logicalParentUuid`. The SDK stops there; the Hub shows the whole conversation.
+/// - The messages the user sent mid-turn below the leaf are added after it. The SDK leaves them
+///   out; one the agent read and never got to answer would be lost.
 fn build_conversation_chain(entries: &[Value]) -> Vec<usize> {
     if entries.is_empty() {
         return Vec::new();
     }
     let by_uuid = ByUuid::new(entries);
-    // The SDK's `entry_index` is also last-wins, which is what `by_uuid` holds.
     let position = |uuid: &str| by_uuid.get(uuid).map_or(-1, |i| i as i64);
 
     let parent_uuids: HashSet<&str> = entries
@@ -345,8 +298,6 @@ fn build_conversation_chain(entries: &[Value]) -> Vec<usize> {
     chain
 }
 
-/// The user's mid-turn messages between `leaf` and the last entry of the file that descends from
-/// it with no other `user` or `assistant` entry between, oldest first.
 fn mid_turn_messages_below(entries: &[Value], by_uuid: &ByUuid, leaf: usize) -> Vec<usize> {
     for last in (0..entries.len()).rev() {
         let mut below = Vec::new();
@@ -371,14 +322,12 @@ fn mid_turn_messages_below(entries: &[Value], by_uuid: &ByUuid, leaf: usize) -> 
     Vec::new()
 }
 
-/// The text of a message the user sent while a turn ran, which Claude Code writes as an
-/// `attachment` entry of type `queued_command` where the agent read it. `None` for any other
-/// entry, and for what else comes that way: a sub-agent's report (`isMeta`, its `origin` a
-/// `peer`), a notice of background work (`commandMode` `task-notification`), and text that is
-/// not the user's words ([`is_skipped_user_text`]).
+/// Claude Code (2.1.356) writes a message sent while a turn ran as an `attachment` entry of type
+/// `queued_command`; a sub-agent's report (`isMeta`) and a notice of background work (`commandMode`
+/// `task-notification`) come that way too.
 ///
-/// The Hub's own rule (PRD-49): the SDK (0.2.205) shows no `attachment` entries. The fields are
-/// those of Claude Code 2.1.356's files.
+/// Difference, on purpose: the SDK (0.2.205) shows no `attachment` entries; these are the user's
+/// own words.
 fn mid_turn_text(entry: &Value) -> Option<String> {
     let attachment = entry.get("attachment")?;
     let field = |key: &str| attachment.get(key).and_then(Value::as_str);
@@ -413,8 +362,6 @@ fn mid_turn_text(entry: &Value) -> Option<String> {
     (!kept.is_empty()).then(|| kept.join("\n"))
 }
 
-/// The API `message.id` of an assistant entry.
-///
 /// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _assistant_message_id
 fn assistant_message_id(entry: &Value) -> Option<&str> {
     if type_of(entry) != Some("assistant") {
@@ -441,8 +388,6 @@ fn block_type(block: &Value) -> Option<&str> {
     block.get("type").and_then(Value::as_str)
 }
 
-/// `id_field` of each `block_type` block of an entry.
-///
 /// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _content_block_ids
 fn content_block_ids<'a>(entry: &'a Value, kind: &str, id_field: &str) -> Vec<&'a str> {
     content_blocks(entry)
@@ -452,8 +397,6 @@ fn content_block_ids<'a>(entry: &'a Value, kind: &str, id_field: &str) -> Vec<&'
         .collect()
 }
 
-/// A user entry with a parent that carries a `tool_result`.
-///
 /// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _is_tool_result_entry
 fn is_tool_result_entry(entry: &Value) -> bool {
     type_of(entry) == Some("user")
@@ -463,8 +406,7 @@ fn is_tool_result_entry(entry: &Value) -> bool {
             .any(|b| block_type(b) == Some("tool_result"))
 }
 
-/// Whether two entries were written by the same (sub)agent. A missing `agentId` and `null`
-/// are the same, as `dict.get` sees them.
+/// A missing `agentId` and `null` are the same, as `dict.get` sees them.
 ///
 /// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _same_writer
 fn same_writer(a: &Value, b: &Value) -> bool {
@@ -480,10 +422,8 @@ fn timestamp_sort_key(entry: &Value) -> &str {
         .unwrap_or_default()
 }
 
-/// Puts back the tool calls and results that a turn running its tools in parallel left off
-/// the chain: Claude Code writes one assistant entry per content block, and each result's
-/// parent is its own call, so the walk keeps only the branch the next turn continued from.
-/// The missed entries of each response go right after its last entry on the chain.
+/// Claude Code writes one assistant entry per content block, and each result's parent is its own
+/// call, so the walk keeps only the branch the next turn continued from.
 ///
 /// ported from claude-agent-sdk 0.2.190 _internal/sessions.py
 /// _recover_orphaned_parallel_tool_results
@@ -564,7 +504,6 @@ fn recover_orphaned_parallel_tool_results(
         }
     }
 
-    // Built on first use, from the chain as the walk left it.
     let mut answered_on_chain: Option<HashSet<&str>> = None;
     let file_position: HashMap<&str, usize> = by_uuid
         .order
@@ -673,8 +612,6 @@ fn recover_orphaned_parallel_tool_results(
     result_chain
 }
 
-/// Whether an entry is one of the conversation's messages.
-///
 /// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _is_visible_message
 fn is_visible_message(entry: &Value) -> bool {
     matches!(type_of(entry), Some("user" | "assistant"))
@@ -683,12 +620,6 @@ fn is_visible_message(entry: &Value) -> bool {
         && !truthy(entry.get("teamName"))
 }
 
-/// Adds the items of one user entry: each `tool_result` sets the result of its tool card
-/// (`is_error` true: failed), with its tool's name from `names` (the calls seen so far) and the
-/// entry's structured result (`toolUseResult`) when it is the only `tool_result` (with more,
-/// whose it is cannot be told: ADR-11-1); the text blocks that are the user's words are one
-/// user item, joined with `\n` (but see [`push_user_texts`]). Images are shown only when the text names them ([`Folder`]);
-/// other blocks are not shown.
 fn push_user_entry(
     folder: &mut Folder,
     names: &HashMap<String, String>,
@@ -741,11 +672,8 @@ fn push_user_entry(
     push_user_texts(folder, &kept);
 }
 
-/// Adds the user's words of one entry. Claude Code writes the messages still unread when a turn
-/// ends as one entry, a text block for each, all but the last with a `\n` added (only strings
-/// become one string: [`split_merged`]). When one [`stands_alone`] they are the messages they were
-/// again, as live. Without, they stay one item, joined with `\n`. The SDK knows neither; both are
-/// the Hub's own.
+/// Claude Code writes the messages still unread when a turn ends as one entry, a text block for
+/// each, all but the last with a `\n` added; only strings become one string.
 fn push_user_texts(folder: &mut Folder, texts: &[&str]) {
     let messages: Vec<&str> = match texts {
         [text] => vec![text],
@@ -761,19 +689,14 @@ fn push_user_texts(folder: &mut Folder, texts: &[&str]) {
     }
 }
 
-/// Whether a message has files or pictures, is a mail or has notes before it. They are only known
-/// by where it ends or starts, so it is not joined with another.
 fn stands_alone(text: &str) -> bool {
     ends_with_file(text) || !split_pictures(text).1.is_empty() || is_from_hub(text)
 }
 
-/// Whether a message that [`stands_alone`] may be in a `text` of several: a cheap look before a
-/// dear one. One with pictures never is, as it is sent in blocks.
 fn may_stand_alone(text: &str) -> bool {
     may_hold_mail(text) || may_hold_file(text)
 }
 
-/// Adds messages the agent read together: the first starts the turn, the others were read in it.
 fn push_messages(folder: &mut Folder, messages: &[&str]) {
     for (n, message) in messages.iter().enumerate() {
         if n == 0 {
@@ -784,14 +707,8 @@ fn push_messages(folder: &mut Folder, messages: &[&str]) {
     }
 }
 
-/// The messages of a `text` that holds a mail or names files and was several messages when they
-/// were sent; `None` for any other text, and when they cannot be told apart for certain.
-///
-/// The Hub's own rule (PRD-57, PRD-70), for a record the SDK does not split either: Claude Code
-/// 2.1.358 joins messages that are strings with `\n` into one string, with nothing in it to tell a
-/// mail from what the user typed after it, or the line of a file at the end of a message from one
-/// typed further up. The entry says how many it joined (`mergedSendUuids`: all but one), and `sent`
-/// has the text of each ([`sent_texts`]).
+/// Claude Code 2.1.358 joins messages that are strings with `\n` into one string, with nothing in
+/// it to tell them apart; `mergedSendUuids` names all of them but one. The SDK does not split them.
 fn split_merged<'a>(text: &str, entry: &Value, sent: &'a [String]) -> Option<Vec<&'a str>> {
     if !may_stand_alone(text) {
         return None;
@@ -825,7 +742,6 @@ fn split_merged<'a>(text: &str, entry: &Value, sent: &'a [String]) -> Option<Vec
         .then_some(messages)
 }
 
-/// The text of every message as it was handed to Claude Code, in order: the `enqueue` records.
 fn sent_texts(content: &str) -> Vec<String> {
     content
         .lines()
@@ -839,11 +755,7 @@ fn sent_texts(content: &str) -> Vec<String> {
         .collect()
 }
 
-/// Adds the items of one assistant entry: text joins the assistant item of the same
-/// `message.id`; each `tool_use` is a tool card with no result yet. Thinking is not shown.
 fn push_assistant_entry(folder: &mut Folder, names: &mut HashMap<String, String>, entry: &Value) {
-    // Every assistant record Claude Code writes has `message.id`; without one, the entry's own
-    // uuid keeps its text from joining another message's.
     let message_id = assistant_message_id(entry).unwrap_or_else(|| uuid_of(entry));
     let text = |delta: &str| SessionEvent::Text {
         message_id: message_id.to_string(),
@@ -879,26 +791,11 @@ fn push_assistant_entry(folder: &mut Folder, names: &mut HashMap<String, String>
     }
 }
 
-/// The items of a session file's conversation: the chain the SDK picks
-/// ([`build_conversation_chain`]), its visible messages ([`is_visible_message`]), each turned
-/// into items through a [`Folder`].
+/// Difference from the SDK, on purpose: compaction summaries (`isCompactSummary`) are left out. The
+/// SDK keeps them because it drops what came before a compaction; the Hub shows that part itself.
 ///
-/// Difference from the SDK, on purpose: compaction summaries (`isCompactSummary`) are left out.
-/// The SDK keeps them because it drops what came before a compaction; the Hub shows that part
-/// itself (see [`build_conversation_chain`]), so the summary would repeat it.
-///
-/// Also the Hub's own (PRD-21): a `/compact` record is a user item, `/compact` or
-/// `/compact <args>` ([`compact_command_text`]; other commands stay left out), and each
-/// `compact_boundary` a compaction item that succeeded (failed and cancelled ones write no
-/// boundary). A manual compaction writes its boundary, the summary and the caveat before its
-/// `/compact` record, so a boundary whose trigger is `manual` or missing waits: when the next
-/// visible entry is a `/compact` record, the item follows its bubble, as manual; else it goes
-/// where the boundary is, before that entry (or at the end), as its trigger says (missing:
-/// automatic). An automatic one (`auto`, or a trigger not known) goes where its boundary is:
-/// after the user's message and before the answer, as live.
-///
-/// And (PRD-49): what the user sent while a turn ran ([`mid_turn_text`]) is a user item with
-/// `mid_turn`, where the agent read it.
+/// Claude Code writes a manual compaction's boundary, summary and caveat before its `/compact`
+/// record. Failed and cancelled compactions write no boundary.
 pub(super) fn transcript_items(content: &str) -> Vec<Item> {
     let entries = parse_transcript_entries(content);
     let sent = if may_stand_alone(content) {
@@ -907,9 +804,7 @@ pub(super) fn transcript_items(content: &str) -> Vec<Item> {
         Vec::new()
     };
     let mut folder = Folder::new();
-    // The tool of each call seen so far, by its id: a result is read by its tool (ADR-11-1).
     let mut names = HashMap::new();
-    // A boundary waiting for its `/compact` record: the trigger it gets without one.
     let mut waiting: Option<Trigger> = None;
     for i in build_conversation_chain(&entries) {
         let entry = &entries[i];

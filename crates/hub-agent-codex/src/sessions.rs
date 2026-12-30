@@ -1,7 +1,3 @@
-//! Codex's existing conversations, through short-lived `codex app-server`s (ADR-31-3): the list
-//! comes from `thread/list`, a conversation's title from `thread/read` and its content from the
-//! items Codex saved of it (ADR-50-1, see [`history`](super::history)).
-
 use std::path::Path;
 
 use hub_agent_base::session::{
@@ -13,21 +9,16 @@ use serde_json::{Value, json};
 use super::server::ShortLived;
 use super::{history, live, rename};
 
-/// The sources of the conversations listed: everything but subagents' (`subAgent…`), which
-/// Codex leaves out itself when they are not asked for (PRD decision 3).
+/// Codex leaves out subagents' conversations (`subAgent…`) when they are not asked for.
 const SOURCE_KINDS: [&str; 5] = ["cli", "vscode", "exec", "appServer", "unknown"];
-/// How many conversations one `thread/list` asks for.
 const PAGE_SIZE: u64 = 100;
 
-/// What a folder is compared by: its normalized spelling's key. `None` when it is not an
-/// absolute path.
 fn dir_key_of(raw: &str, home: &Path) -> Option<String> {
     hub_platform::normalize_dir(raw, home)
         .ok()
         .map(|normalized| hub_platform::dir_key(&normalized))
 }
 
-/// Every page of `thread/list` for `cwd`.
 async fn list_threads(codex: &mut ShortLived, cwd: &str) -> Result<Vec<Value>, DriverError> {
     let mut threads = Vec::new();
     let mut cursor: Option<String> = None;
@@ -49,7 +40,6 @@ async fn list_threads(codex: &mut ShortLived, cwd: &str) -> Result<Vec<Value>, D
         };
         threads.extend(page);
         let next = result.get("nextCursor").and_then(Value::as_str);
-        // A cursor that does not move would ask for the same page for ever.
         match next {
             Some(next) if cursor.as_deref() != Some(next) => cursor = Some(next.to_string()),
             _ => return Ok(threads),
@@ -57,9 +47,7 @@ async fn list_threads(codex: &mut ShortLived, cwd: &str) -> Result<Vec<Value>, D
     }
 }
 
-/// A conversation's title and whether the user gave it: Codex never names a conversation
-/// itself, so a `name` is the user's (typed in a terminal or given in the Hub); without one, the
-/// `preview` (its first message, [`title_as_written`]). `None` when it has neither.
+/// Codex never names a conversation itself: a `name` is the user's.
 fn title_of(thread: &Value) -> Option<(String, bool)> {
     let text = |key: &str| {
         thread
@@ -73,14 +61,10 @@ fn title_of(thread: &Value) -> Option<(String, bool)> {
         .or_else(|| text("preview").map(|preview| (title_as_written(&preview), false)))
 }
 
-/// A conversation's last change in unix seconds; `None` when it is not an integer.
 fn updated_at_of(thread: &Value) -> Option<i64> {
     thread.get("updatedAt").and_then(Value::as_i64)
 }
 
-/// The conversations Codex lists for exactly `cwd`, in the order Codex gives them. Codex
-/// already filters by folder (case and separators aside); each is compared again here the way
-/// every folder in the Hub is.
 async fn list_existing(ctx: AgentCtx<'_>, cwd: &Path) -> Result<Vec<ExistingSession>, DriverError> {
     let mut codex = ShortLived::start(ctx).await?;
     let listed = list_threads(&mut codex, &cwd.to_string_lossy()).await;
@@ -108,7 +92,6 @@ async fn list_existing(ctx: AgentCtx<'_>, cwd: &Path) -> Result<Vec<ExistingSess
         .collect())
 }
 
-/// `thread/read` for the conversation `id`, then its content.
 async fn read_thread(
     codex: &mut ShortLived,
     id: &str,
@@ -134,7 +117,6 @@ async fn read_thread(
     Ok((thread, items))
 }
 
-/// A conversation's content, title and last change.
 async fn transcript(ctx: AgentCtx<'_>, id: &str, cwd: &Path) -> Result<Transcript, DriverError> {
     if !valid_session_id(id) {
         return Err(DriverError::HistoryMissing);
@@ -152,7 +134,6 @@ async fn transcript(ctx: AgentCtx<'_>, id: &str, cwd: &Path) -> Result<Transcrip
     })
 }
 
-/// Codex's session driver.
 pub(super) struct CodexSessions;
 
 pub(super) static CODEX_SESSIONS: CodexSessions = CodexSessions;

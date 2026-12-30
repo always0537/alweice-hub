@@ -1,8 +1,3 @@
-//! Codex's items (`item/started`, `item/completed`) as tool cards. Messages, reasoning, plans
-//! and compaction are not cards; the conversation readers show them their own way. Neither is
-//! the end of a subagent. A kind of item this does not know is still a card, named by its type,
-//! with the item as its input.
-
 use std::path::Path;
 
 use hub_agent_base::adapters::relative::relative_to;
@@ -13,7 +8,6 @@ use hub_agent_base::session::{
 };
 use serde_json::Value;
 
-/// Item types that are not tool cards.
 const NOT_CARDS: &[&str] = &[
     "userMessage",
     "agentMessage",
@@ -27,23 +21,19 @@ fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
-/// The item's type, when it is a card.
 fn card_type(item: &Value) -> Option<&str> {
     str_field(item, "type").filter(|t| !NOT_CARDS.contains(t) && !is_subagent_end(item, t))
 }
 
-/// Whether the item says that a subagent has ended. It has an id of its own, so it would be a
-/// second card beside the one that started the subagent.
+/// Codex gives the end of a subagent an item id of its own.
 fn is_subagent_end(item: &Value, item_type: &str) -> bool {
     item_type == "subAgentActivity" && str_field(item, "kind") == Some("completed")
 }
 
-/// `path` relative to `cwd`; the path as it is when it is not inside `cwd`.
 fn shown_path(path: &str, cwd: &str) -> String {
     relative_to(path, cwd).unwrap_or_else(|| path.to_string())
 }
 
-/// What a card's call says before details are cut.
 struct Card {
     kind: ToolKind,
     title: String,
@@ -51,7 +41,6 @@ struct Card {
     input: Option<String>,
     diff: Option<ToolDiff>,
     picture: Option<PictureCall>,
-    /// Whether making the card already cut its input.
     truncated: bool,
 }
 
@@ -69,8 +58,6 @@ impl Card {
     }
 }
 
-/// The Hub's own tool the `mcpToolCall` is of. Codex reports the server and tool by the names Hub
-/// registered them under.
 fn hub_tool(item: &Value) -> Option<&str> {
     str_field(item, "tool").filter(|_| str_field(item, "server") == Some(SERVER_NAME))
 }
@@ -89,8 +76,7 @@ fn team_tool_card(item: &Value) -> Option<Card> {
     Some(card)
 }
 
-/// The command a `commandExecution` ran as the model wrote it: `command` is the whole line
-/// Codex ran, wrapped in a shell call.
+/// `command` is the whole line Codex ran, wrapped in a shell call.
 fn command_of(item: &Value) -> &str {
     item.get("commandActions")
         .and_then(|actions| actions.get(0))
@@ -99,7 +85,6 @@ fn command_of(item: &Value) -> &str {
         .unwrap_or_default()
 }
 
-/// One entry of a `fileChange`'s `changes`.
 struct Change<'a> {
     path: &'a str,
     kind: &'a str,
@@ -124,7 +109,7 @@ fn changes_of(item: &Value) -> Vec<Change<'_>> {
         .collect()
 }
 
-/// The two sides of an update's unified diff. Codex gives hunks without file headers.
+/// Codex gives hunks without file headers.
 fn split_hunks(diff: &str) -> (String, String) {
     let mut old = String::new();
     let mut new = String::new();
@@ -158,9 +143,8 @@ fn split_hunks(diff: &str) -> (String, String) {
     (old, new)
 }
 
-/// The diff of one change. For an added file Codex's `diff` is the whole content, for a
-/// deleted one the content it had; a move without a content change has no hunk, only a
-/// `Moved to:` note.
+/// For an added or deleted file Codex's `diff` is the whole content; a move without a change has
+/// only a `Moved to:` note.
 fn diff_of(change: &Change) -> Option<ToolDiff> {
     let (old_text, new_text) = match change.kind {
         "add" => (None, change.diff.to_string()),
@@ -211,8 +195,6 @@ fn file_change_card(item: &Value, cwd: &str) -> Card {
     card
 }
 
-/// The card of an item of a type this does not know (or a known type in a shape it does not
-/// know): named by its type, the whole item but its id as the input.
 fn other_card(item: &Value, item_type: &str) -> Card {
     let mut rest = item.clone();
     if let Some(obj) = rest.as_object_mut() {
@@ -280,8 +262,6 @@ fn card_of(item: &Value, item_type: &str, cwd: &str) -> Card {
     }
 }
 
-/// The card a Codex item starts; `None` for an item that is not a card. The card's id is the
-/// item's; paths are shown relative to `cwd` when they are inside it.
 pub(super) fn tool_call(item: &Value, cwd: &Path) -> Option<SessionEvent> {
     let item_type = card_type(item)?;
     let id = str_field(item, "id").unwrap_or_default();
@@ -300,7 +280,6 @@ pub(super) fn tool_call(item: &Value, cwd: &Path) -> Option<SessionEvent> {
     })
 }
 
-/// The output of a finished item, before it is cut.
 fn output_of(item: &Value, item_type: &str) -> Option<String> {
     match item_type {
         "commandExecution" => str_field(item, "aggregatedOutput").map(str::to_string),
@@ -326,9 +305,7 @@ fn output_of(item: &Value, item_type: &str) -> Option<String> {
     }
 }
 
-/// The result of the card a finished Codex item ends; `None` for an item that is not a card.
-/// Only the outcome, output and picture: the call already carried the rest. A web search is the
-/// exception: Codex gives its `query` only once it ends, so the result names the card.
+/// Codex gives a web search's `query` only once it ends.
 pub(super) fn tool_result(item: &Value, _cwd: &Path) -> Option<SessionEvent> {
     let item_type = card_type(item)?;
     let id = str_field(item, "id").unwrap_or_default();
@@ -337,7 +314,7 @@ pub(super) fn tool_result(item: &Value, _cwd: &Path) -> Option<SessionEvent> {
         "commandExecution" => {
             status == Some("completed") && item.get("exitCode").and_then(Value::as_i64) == Some(0)
         }
-        // An item without a status (a web search, a subagent starting) is done once it ends.
+        // A web search and a subagent starting have no status.
         _ => item.get("status").is_none() || status == Some("completed"),
     };
     let output = output_of(item, item_type);
@@ -368,8 +345,6 @@ pub(super) fn tool_result(item: &Value, _cwd: &Path) -> Option<SessionEvent> {
     })
 }
 
-/// A whole to-do list (each step and its status) as a to-do card's content. Both spellings of
-/// "in progress" are taken; a status not known is left out.
 pub(super) fn todos(steps: &[(String, String)]) -> ToolTodos {
     ToolTodos {
         op: TodoOp::Replace,

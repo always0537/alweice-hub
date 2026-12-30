@@ -1,5 +1,4 @@
-//! The live agy session against a fake `agy` (`write_recording_cli`), its answers taken from
-//! what agy 1.5.27 printed (`tests/fixtures/agy/live/`).
+//! The fake's answers are what agy 1.5.27 printed (`tests/fixtures/agy/live/`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -29,10 +28,8 @@ use super::super::tests::{
 };
 use super::super::tools::relative_to;
 
-/// The session id the fixtures use.
 const ID: &str = "5d0f3c2a-8b1e-4f6a-9c7d-2e4b6a8c0f13";
 
-/// A temporary home folder, an empty `bin/` that is the whole PATH, and a working folder.
 struct Fake {
     _dir: TempDir,
     home: PathBuf,
@@ -64,14 +61,10 @@ impl Fake {
         }
     }
 
-    /// The working folder as the JSON parameters carry it.
     fn cwd(&self) -> String {
         self.work.to_string_lossy().into_owned()
     }
 
-    /// Puts a fake `agy` in `bin/` that answers `initialize` as agy does, `session/new` and
-    /// `session/load` with the fixtures (already in auto mode, so the start sends no
-    /// `session/set_mode`), then by `rules`.
     fn agy(&self, rules: Vec<(String, Vec<String>)>) -> PathBuf {
         self.agy_with(CliScript {
             replies: self.rules(rules),
@@ -79,7 +72,6 @@ impl Fake {
         })
     }
 
-    /// `rules` after the ones answering `initialize`, `session/new` and `session/load`.
     fn rules(&self, rules: Vec<(String, Vec<String>)>) -> Vec<(String, Vec<String>)> {
         let mut all = rules;
         all.push(init_rule(INIT_RESULT));
@@ -101,7 +93,6 @@ impl Fake {
         self.start_with(resume, None).await
     }
 
-    /// `start` given the Hub's MCP endpoint `agent_mcp`.
     async fn start_with(
         &self,
         resume: Option<&str>,
@@ -135,7 +126,6 @@ impl Fake {
         driver().start(ctx, spec).await
     }
 
-    /// A fixture of `tests/fixtures/agy/live/`, with `__CWD__` made the working folder.
     fn fixture(&self, name: &str) -> String {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/agy/live")
@@ -149,13 +139,11 @@ impl Fake {
         serde_json::from_str(&self.fixture(name)).unwrap()
     }
 
-    /// The lines of a `.jsonl` fixture.
     fn jsonl(&self, name: &str) -> Vec<String> {
         self.fixture(name).lines().map(str::to_string).collect()
     }
 }
 
-/// A `session/new` or `session/load` result with auto mode current.
 fn in_auto(mut result: Value) -> Value {
     result["modes"]["currentModeId"] = json!("auto");
     result
@@ -165,24 +153,20 @@ fn driver() -> &'static dyn SessionDriver {
     Agy.sessions()
 }
 
-/// A rule answering lines that hold `"<method>"`.
 fn on(method: &str, out: Vec<String>) -> (String, Vec<String>) {
     (format!("\"{method}\""), out)
 }
 
-/// A response to the line read, with `result`.
 fn result_of(result: &Value) -> String {
     format!(r#"{{"jsonrpc":"2.0","id":{{{{id}}}},"result":{result}}}"#)
 }
 
-/// A response to the line read, with an error.
 fn error_of(message: &str) -> String {
     format!(
         r#"{{"jsonrpc":"2.0","id":{{{{id}}}},"error":{{"code":-32603,"message":"{message}"}}}}"#
     )
 }
 
-/// Waits (up to 5 seconds) until the fake has read a line that `found` accepts; returns it.
 async fn wait_sent(cli: &Path, found: impl Fn(&Value) -> bool) -> Value {
     let started = Instant::now();
     loop {
@@ -198,19 +182,16 @@ async fn wait_sent(cli: &Path, found: impl Fn(&Value) -> bool) -> Value {
     }
 }
 
-/// The request with `method` the fake read.
 fn request<'a>(sent: &'a [Value], method: &str) -> &'a Value {
     sent.iter()
         .find(|line| line["method"] == method)
         .unwrap_or_else(|| panic!("no {method} in {sent:?}"))
 }
 
-/// The refusal of the request `id`.
 fn refusal(id: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found"}})
 }
 
-/// A request from agy that the Hub does not take.
 fn read_file_request(id: &str) -> String {
     json!({
         "jsonrpc": "2.0",
@@ -228,7 +209,6 @@ fn choice(id: &str, name: &str) -> Choice {
     }
 }
 
-/// The `Ready` of the fixtures.
 fn fixture_ready() -> SessionEvent {
     SessionEvent::Ready {
         agent_session_id: ID.to_string(),
@@ -255,7 +235,6 @@ fn fixture_ready() -> SessionEvent {
     }
 }
 
-/// The efforts of the fixtures, by agy's own names.
 fn fixture_efforts() -> Vec<Choice> {
     vec![
         choice("low", "Low"),
@@ -317,7 +296,6 @@ async fn live_start_without_lists() {
     );
 }
 
-/// The mode of the first event, a `Ready`.
 async fn ready_mode(live: &mut Box<dyn LiveSession>) -> Option<String> {
     match live.next_event().await {
         Some(SessionEvent::Ready { mode, .. }) => mode,
@@ -327,7 +305,6 @@ async fn ready_mode(live: &mut Box<dyn LiveSession>) -> Option<String> {
 
 #[tokio::test]
 async fn live_start_switches_to_auto_mode() {
-    // Started in another mode (as recorded): switched before `Ready`.
     let fake = Fake::new();
     let cli = fake.agy(vec![
         on(
@@ -344,7 +321,6 @@ async fn live_start_switches_to_auto_mode() {
         json!({"sessionId": ID, "modeId": "auto"})
     );
 
-    // agy refusing the switch keeps its own mode.
     let fake = Fake::new();
     fake.agy(vec![
         on(
@@ -356,7 +332,6 @@ async fn live_start_switches_to_auto_mode() {
     let mut live = fake.start(None).await.unwrap();
     assert_eq!(ready_mode(&mut live).await.as_deref(), Some("default"));
 
-    // Already in auto mode, or no auto mode offered: nothing is sent.
     for modes in [
         json!({"currentModeId": "auto", "availableModes": [{"id": "auto", "name": "Auto"}]}),
         json!({"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}]}),
@@ -456,11 +431,9 @@ async fn live_resume_keeps_only_this_sessions_replay() {
 
 #[tokio::test]
 async fn live_start_errors() {
-    // No CLI.
     let fake = Fake::new();
     assert_eq!(fake.start(None).await.err(), Some(DriverError::CliNotFound));
 
-    // `session/new` refused.
     let fake = Fake::new();
     fake.agy(vec![on("session/new", vec![error_of("no new")])]);
     assert_eq!(
@@ -468,7 +441,6 @@ async fn live_start_errors() {
         Some(DriverError::Protocol("no new".to_string()))
     );
 
-    // `session/new` without a `sessionId`.
     let fake = Fake::new();
     fake.agy(vec![on(
         "session/new",
@@ -481,7 +453,6 @@ async fn live_start_errors() {
         ))
     );
 
-    // `session/load` refused.
     let fake = Fake::new();
     fake.agy(vec![on(
         "session/load",
@@ -492,7 +463,6 @@ async fn live_start_errors() {
         Some(DriverError::Protocol("Session not found".to_string()))
     );
 
-    // An id that is not a UUID: agy is not run.
     let fake = Fake::new();
     let cli = fake.agy(vec![]);
     assert_eq!(
@@ -501,7 +471,6 @@ async fn live_start_errors() {
     );
     assert!(read_recording(&cli).is_err());
 
-    // agy ends before it answers.
     let fake = Fake::new();
     early_exit_agy(&fake.bin, true, 2);
     assert_eq!(
@@ -524,18 +493,15 @@ async fn live_unknown_requests_get_method_not_found() {
     wait_sent(&cli, |line| *line == refusal(json!("r1"))).await;
 }
 
-/// A `session/update` of the session `session` with `update`, as one line.
 fn update_of(session: &str, update: Value) -> String {
     json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": update}})
         .to_string()
 }
 
-/// A `session/update` of the fixtures' session.
 fn update(update: Value) -> String {
     update_of(ID, update)
 }
 
-/// An agent message chunk with `text`, and `messageId` when given.
 fn chunk(text: &str, message_id: Option<&str>) -> Value {
     let mut chunk =
         json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}});
@@ -545,19 +511,16 @@ fn chunk(text: &str, message_id: Option<&str>) -> Value {
     chunk
 }
 
-/// The response to the first prompt (whose id is 3: `initialize` 1, `session/new` 2).
 fn prompt_response(result: Value) -> String {
     json!({"jsonrpc": "2.0", "id": 3, "result": result}).to_string()
 }
 
-/// A session started from the fixtures, its `Ready` read.
 async fn started(fake: &Fake) -> Box<dyn LiveSession> {
     let mut live = fake.start(None).await.unwrap();
     assert_eq!(live.next_event().await, Some(fixture_ready()));
     live
 }
 
-/// The same of an agy without config options, whose `Ready` is another one.
 async fn started_without_options(
     fake: &Fake,
     mut rules: Vec<(String, Vec<String>)>,
@@ -572,7 +535,6 @@ async fn started_without_options(
     (live, cli)
 }
 
-/// The events up to and with the next `TurnEnded`.
 async fn turn(live: &mut Box<dyn LiveSession>) -> Vec<SessionEvent> {
     let mut events = Vec::new();
     loop {
@@ -603,7 +565,6 @@ fn thinking(message_id: &str, delta: &str) -> SessionEvent {
     }
 }
 
-/// An agent thought chunk with `text`.
 fn thought(text: &str) -> Value {
     json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": text}})
 }
@@ -671,7 +632,6 @@ async fn live_updates_map_to_events() {
     let mut turn_lines = vec![update(
         json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "hi"}}),
     )];
-    // What agy 1.5.27 printed for a turn that wrote a file and ran a command, but its response.
     let mut recorded_turn = fake.jsonl("turn_edit.jsonl");
     let response = recorded_turn.pop().unwrap();
     turn_lines.extend(recorded_turn);
@@ -745,7 +705,6 @@ async fn live_thoughts_map_to_thinking() {
             json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run x", "status": "pending"}),
         ),
         update(thought("f")),
-        // A thought without text sends nothing.
         update(
             json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "image", "data": "AAAA", "mimeType": "image/png"}}),
         ),
@@ -775,7 +734,6 @@ async fn live_thoughts_map_to_thinking() {
 #[tokio::test]
 async fn live_resume_goes_on_counting() {
     let fake = Fake::new();
-    // The replay uses `m1` and `m2`; its thoughts make nothing and take no id.
     let mut replay: Vec<String> = [
         json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "hi"}}),
         thought("replayed"),
@@ -887,7 +845,6 @@ async fn live_exit_is_the_last_event() {
         let events = turn(&mut live).await;
         assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
 
-        // agy does not answer `session/close`; it ends at the end of stdin.
         live.close().await;
         assert_eq!(
             live.next_event().await,
@@ -938,8 +895,7 @@ async fn live_next_event_survives_being_cancelled() {
     assert_eq!(texts, pieces);
 }
 
-/// The fixture's `session/request_permission` (hand-written: agy 1.5.27 asked for none), with
-/// agy's JSON-RPC id `id`, as one line.
+/// Hand-written: agy 1.5.27 asked for no permission.
 fn permission_request(fake: &Fake, id: Value) -> String {
     let mut request = fake.json("request_permission.json");
     request["id"] = id;
@@ -954,7 +910,6 @@ fn option(id: &str, label: &str, role: Option<OptionRole>) -> RequestOption {
     }
 }
 
-/// The request the fixture's `session/request_permission` becomes.
 fn fixture_request(request_id: &str) -> SessionEvent {
     SessionEvent::Request(Request {
         request_id: request_id.to_string(),
@@ -970,7 +925,6 @@ fn fixture_request(request_id: &str) -> SessionEvent {
     })
 }
 
-/// Closes the session, reads its events to the end and returns the lines the fake read.
 async fn closed(live: &mut Box<dyn LiveSession>, cli: &Path) -> Vec<Value> {
     live.close().await;
     while live.next_event().await.is_some() {}
@@ -1048,7 +1002,6 @@ async fn live_answers_permission_requests() {
         })
     );
 
-    // Answered already, or never asked: nothing is written.
     assert!(matches!(
         live.answer("q1", allow.clone()).await,
         Err(DriverError::Protocol(_))
@@ -1199,7 +1152,6 @@ async fn live_interrupt_cancels_requests() {
     );
 }
 
-/// Waits for the reply while `next_event` runs; any event meanwhile fails the test.
 async fn reply_without_events<T>(
     live: &mut Box<dyn LiveSession>,
     mut reply: tokio::sync::oneshot::Receiver<T>,
@@ -1211,14 +1163,12 @@ async fn reply_without_events<T>(
     }
 }
 
-/// A rule answering `session/new` as an agy without config options does.
 fn without_options(fake: &Fake) -> (String, Vec<String>) {
     let mut result = in_auto(fake.json("session_new.json"));
     result.as_object_mut().unwrap().remove("configOptions");
     on("session/new", vec![result_of(&result)])
 }
 
-/// The fixture's `configOptions` with `model` current, and `effort` unless the model has none.
 fn options(fake: &Fake, model: &str, effort: Option<&str>) -> Value {
     let mut options = fake.json("session_new.json")["configOptions"].take();
     let list = options.as_array_mut().unwrap();
@@ -1284,7 +1234,6 @@ async fn live_without_config_options() {
 
 #[tokio::test]
 async fn live_switches_follow_the_answer() {
-    // What is asked for, what agy has after it, and the events.
     let cases = [
         (
             ("thought_level", "low"),
@@ -1296,7 +1245,6 @@ async fn live_switches_follow_the_answer() {
             ("gemini-4-carbon", Some("high")),
             vec![model_changed("gemini-4-carbon")],
         ),
-        // agy picked another effort for the model by itself.
         (
             ("model", "gemini-4-carbon"),
             ("gemini-4-carbon", Some("medium")),
@@ -1342,7 +1290,6 @@ async fn live_refused_options_change_nothing() {
     let kept = result_of(&options(&fake, "gemini-4-neon", Some("high")));
     let cases = [
         (error_of("nope"), "nope"),
-        // Answered, but not switched; and an answer that does not tell.
         (kept, "Antigravity CLI didn't switch to low"),
         (
             result_of(&json!({})),
@@ -1369,7 +1316,6 @@ async fn live_late_option_updates_change_nothing() {
         content["sessionUpdate"] = json!("config_option_update");
         update(content)
     };
-    // Out of order: the newer one first.
     let updates = vec![
         result_of(&options(&fake, "gemini-4-neon", Some("low"))),
         late("gemini-4-neon", "low"),
@@ -1413,7 +1359,6 @@ async fn live_switches_reply_through_next_event() {
             }
         };
 
-        // Taken.
         let fake = Fake::new();
         let rules = vec![on(method, vec![result_of(&json!({}))])];
         let (mut live, cli) = started_without_options(&fake, rules).await;
@@ -1423,7 +1368,6 @@ async fn live_switches_reply_through_next_event() {
         assert_eq!(live.next_event().await, Some(changed.clone()));
         assert_eq!(reply.try_recv(), Ok(Ok(())));
 
-        // Refused: no event.
         let fake = Fake::new();
         let rules = vec![on(method, vec![error_of("nope")])];
         let (mut live, _) = started_without_options(&fake, rules).await;
@@ -1433,7 +1377,6 @@ async fn live_switches_reply_through_next_event() {
             Ok(Err(DriverError::Rejected("nope".to_string())))
         );
 
-        // agy ends first: the sender is dropped.
         let fake = Fake::new();
         let (mut live, _) = started_without_options(&fake, vec![]).await;
         let reply = switch(&mut live).await.unwrap();
@@ -1446,7 +1389,6 @@ async fn live_switches_reply_through_next_event() {
     }
 }
 
-/// The sessions of `list_in_folder.json`.
 fn fixture_sessions() -> Vec<ExistingSession> {
     let session = |id: &str, title: &str, updated_at| ExistingSession {
         agent_session_id: id.to_string(),
@@ -1523,8 +1465,6 @@ async fn live_lists_during_a_turn() {
     )]);
     let mut live = started(&fake).await;
 
-    // The recording holds the answer to the listing (id 4), so it is asked before any event is
-    // read.
     live.prompt(&Prompt::from("hi")).await.unwrap();
     let mut reply = live.list_existing().await.unwrap().expect("a reply");
     assert_eq!(
@@ -1640,7 +1580,6 @@ async fn live_set_model_without_models() {
 #[tokio::test]
 async fn live_agent_mode_and_title_updates() {
     let fake = Fake::new();
-    // What agy 1.5.27 printed for a first turn (its title among it), but its response.
     let mut turn_lines = fake.jsonl("turn_list.jsonl");
     let response = turn_lines.pop().unwrap();
     let mode =
@@ -1719,8 +1658,6 @@ async fn live_close_and_kill() {
     assert_eq!(live.next_event().await, None);
 }
 
-/// `events` with every tool event's details left out (a tool result keeps only `ok`), for the
-/// tests of what events the updates make; the details have tests of their own.
 fn plain_events(events: Vec<SessionEvent>) -> Vec<SessionEvent> {
     events
         .into_iter()
@@ -1738,8 +1675,6 @@ fn plain_events(events: Vec<SessionEvent>) -> Vec<SessionEvent> {
         .collect()
 }
 
-/// The tool events of a recorded turn (`fixture` without its response, then a response),
-/// played in a live session.
 async fn tool_events_of(fake: &Fake, fixture: &str) -> Vec<SessionEvent> {
     fake.agy(vec![on("session/prompt", fake.jsonl(fixture))]);
     let mut live = started(fake).await;
@@ -1758,7 +1693,6 @@ async fn tool_events_of(fake: &Fake, fixture: &str) -> Vec<SessionEvent> {
 
 #[tokio::test]
 async fn live_tool_details() {
-    // What agy 1.5.27 printed for a command.
     let fake = Fake::new();
     let raw: Value = serde_json::from_str(&fake.jsonl("turn_list.jsonl")[4]).unwrap();
     let raw_input = &raw["params"]["update"]["rawInput"];
@@ -1793,8 +1727,6 @@ async fn live_tool_details() {
         ]
     );
 
-    // A new file: the diff (no text before) comes with the final update; the path in the
-    // target is relative, the diff's is as agy gives it.
     let fake = Fake::new();
     let raw: Value = serde_json::from_str(&fake.jsonl("turn_edit.jsonl")[2]).unwrap();
     let raw_input = &raw["params"]["update"]["rawInput"];
@@ -1836,7 +1768,7 @@ async fn live_tool_details() {
 
 #[tokio::test]
 async fn live_edit_existing_has_old_text() {
-    // Handwritten from `turn_edit.jsonl` (no real sample): a change to a file that was there.
+    // Hand-written from `turn_edit.jsonl`: there is no real sample.
     let fake = Fake::new();
     let events = tool_events_of(&fake, "turn_edit_existing.jsonl").await;
     let SessionEvent::ToolResult {
@@ -1906,7 +1838,6 @@ fn updates_hold_until_final() {
         }]
     );
 
-    // No update before the end: the result still carries the call's title, kind and target.
     let call = json!({"sessionUpdate": "tool_call", "toolCallId": "c2", "status": "pending",
         "title": "Run ls", "kind": "execute", "rawInput": {"command": "ls"}});
     assert_eq!(u.events(&call).len(), 1);
@@ -1927,13 +1858,11 @@ fn updates_hold_until_final() {
             truncated: false,
         }]
     );
-    // The call is forgotten once it ended: a late update makes nothing of it.
     assert_eq!(
         u.events(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "c2", "status": "in_progress"})),
         []
     );
 
-    // A kind not in the set, and no kind at all, are `other`.
     for (id, call) in [
         (
             "c3",
@@ -1951,7 +1880,6 @@ fn updates_hold_until_final() {
         );
     }
 
-    // A diff that comes with the call is not sent again with the result.
     let call = json!({"sessionUpdate": "tool_call", "toolCallId": "c5", "kind": "edit", "title": "E",
         "rawInput": {"path": "x"},
         "content": [{"type": "diff", "path": "/w/proj/x", "oldText": "a", "newText": "b"}]});
@@ -1994,7 +1922,6 @@ fn agy_target_order() {
         call
     };
     let input = json!({"CommandLine": "a", "command": "b", "Path": "c", "path": "d"});
-    // Locations first; under the working folder (either separator) it is relative.
     assert_eq!(
         target_of(with(
             json!({"locations": [{"path": "/w/proj\\src/m.rs"}], "rawInput": input})
@@ -2007,7 +1934,6 @@ fn agy_target_order() {
         )),
         Some("src/m.rs".into())
     );
-    // Not under it (a folder whose name only starts the same, another folder): as it is.
     assert_eq!(
         target_of(with(json!({"locations": [{"path": "/w/project/m.rs"}]}))),
         Some("/w/project/m.rs".into())
@@ -2016,7 +1942,6 @@ fn agy_target_order() {
         target_of(with(json!({"locations": [{"path": "/other/m.rs"}]}))),
         Some("/other/m.rs".into())
     );
-    // Then rawInput's CommandLine, command, Path, path; then the title.
     assert_eq!(
         target_of(with(json!({"rawInput": input}))),
         Some("a".into())
@@ -2040,7 +1965,6 @@ fn agy_target_order() {
         Some("The title".into())
     );
     assert_eq!(target_of(base.clone()), Some("The title".into()));
-    // The first line, at most 200 characters.
     assert_eq!(
         target_of(with(
             json!({"rawInput": {"command": format!("{}\nmore", "x".repeat(300))}})
@@ -2048,7 +1972,6 @@ fn agy_target_order() {
         Some("x".repeat(200))
     );
 
-    // A Windows working folder, the drive in another case.
     assert_eq!(
         relative_to("c:/Users/u/proj/a.txt", "C:\\Users\\u\\proj"),
         Some("a.txt".into())
@@ -2069,7 +1992,6 @@ async fn live_usage_updates() {
     let mut lines = vec![
         update(chunk("a", None)),
         report(json!(12102), size()),
-        // The update ends the text before it: the next chunk gets a new id.
         update(chunk("b", None)),
         report(json!(0), size()),
         update(json!({"sessionUpdate": "usage_update", "size": 1048576})),
@@ -2097,7 +2019,6 @@ async fn live_usage_updates() {
         ]
     );
 
-    // In a replay it makes no item, and no event after the history.
     let fake = Fake::new();
     let mut replay = fake.jsonl("load_replay.jsonl");
     replay.insert(1, report(json!(12102), size()));
@@ -2119,8 +2040,6 @@ async fn live_usage_updates() {
 
 #[tokio::test]
 async fn live_update_steps_become_todos() {
-    // What agy 1.5.27 printed when asked to make three files one by one (`turn_steps.jsonl`):
-    // an `update_steps` before each file and one after the last.
     use hub_agent_base::session::{TodoEntry, TodoOp, TodoStatus, ToolTodos};
     let fake = Fake::new();
     let events = tool_events_of(&fake, "turn_steps.jsonl").await;
@@ -2172,7 +2091,6 @@ async fn live_update_steps_become_todos() {
         assert_eq!(call_id, result_id);
         assert!(ok, "{pair:?}");
         assert_eq!(result_todos, &None);
-        // Steps, then a file, then steps, …; the last steps after the last file.
         if n % 2 == 0 {
             assert_eq!(call_kind, &Some(ToolKind::Todos), "{pair:?}");
             assert_eq!(call_todos.as_ref(), Some(&lists[n / 2]));
@@ -2188,13 +2106,11 @@ async fn live_update_steps_become_todos() {
     }
 }
 
-/// Asserts no event comes within a second.
 async fn no_event(live: &mut Box<dyn LiveSession>) {
     let got = tokio::time::timeout(Duration::from_secs(1), live.next_event()).await;
     assert!(got.is_err(), "{got:?}");
 }
 
-/// The events up to and with the `n`th `Usage`.
 async fn until_usages(live: &mut Box<dyn LiveSession>, n: usize) -> Vec<SessionEvent> {
     let mut events = Vec::new();
     let mut seen = 0;
@@ -2208,7 +2124,6 @@ async fn until_usages(live: &mut Box<dyn LiveSession>, n: usize) -> Vec<SessionE
     events
 }
 
-/// Now, in Unix milliseconds.
 fn now_ms() -> i64 {
     i64::try_from(
         std::time::SystemTime::now()
@@ -2219,9 +2134,6 @@ fn now_ms() -> i64 {
     .unwrap()
 }
 
-/// The turn markers of `events`, in order: `start`, `end <how>`, `reply`, `text <delta>` and
-/// `bg [<id> <kind>, ...]`. Asserts each background item's `startedAt` is within
-/// `from..=to`, and returns the descriptions of the items, by id.
 fn marks(events: &[SessionEvent], from: i64, to: i64) -> (Vec<String>, Vec<(String, String)>) {
     let mut marks = Vec::new();
     let mut descriptions = Vec::new();
@@ -2250,7 +2162,6 @@ fn marks(events: &[SessionEvent], from: i64, to: i64) -> (Vec<String>, Vec<(Stri
     (marks, descriptions)
 }
 
-/// Only the `bg` markers of `marks`.
 fn bg_marks(marks: &[String]) -> Vec<&str> {
     marks
         .iter()
@@ -2261,8 +2172,6 @@ fn bg_marks(marks: &[String]) -> Vec<&str> {
 
 #[tokio::test]
 async fn live_daemon_command_is_background() {
-    // What agy 1.5.27 printed for a daemon command (`agy5.jsonl`): the turn ends while the
-    // command runs; it completes later and agy replies by itself.
     let fake = Fake::new();
     fake.agy(vec![on("session/prompt", fake.jsonl("turn_daemon.jsonl"))]);
     let mut live = started(&fake).await;
@@ -2293,8 +2202,6 @@ async fn live_daemon_command_is_background() {
 
 #[tokio::test]
 async fn live_schedule_is_background_until_deleted() {
-    // What agy 1.5.27 printed for a recurring schedule, its two ticks, and its deletion
-    // (`agy3.jsonl`).
     let fake = Fake::new();
     fake.agy(vec![
         (
@@ -2319,7 +2226,6 @@ async fn live_schedule_is_background_until_deleted() {
         descriptions,
         vec![(schedule.to_string(), "reply with the word tick".to_string())]
     );
-    // The two ticks, up to the recording's last `usage_update`.
     let ticks = until_usages(&mut live, 2).await;
     assert_eq!(
         bg_marks(&marks(&ticks, from, now_ms()).0),
@@ -2335,8 +2241,6 @@ async fn live_schedule_is_background_until_deleted() {
 
 #[tokio::test]
 async fn live_timer_counts_within_the_turn() {
-    // What agy 1.5.27 printed for a one-shot timer (`agy2.jsonl`): agy holds the turn until
-    // it goes off.
     let fake = Fake::new();
     fake.agy(vec![on("session/prompt", fake.jsonl("turn_timer.jsonl"))]);
     let mut live = started(&fake).await;
@@ -2360,7 +2264,6 @@ async fn live_timer_counts_within_the_turn() {
 
 #[tokio::test]
 async fn live_timer_leaves_on_stop() {
-    // What agy 1.5.27 printed when stopped during a one-shot timer (`agy7.jsonl`).
     let fake = Fake::new();
     fake.agy(vec![
         on("session/cancel", fake.jsonl("turn_timer_cancelled.jsonl")),
@@ -2399,8 +2302,6 @@ async fn live_timer_leaves_on_stop() {
 
 #[tokio::test]
 async fn live_plain_commands_and_subagents_are_not_background() {
-    // What agy 1.5.27 printed for a background command and a subagent (`agy1.jsonl`), and for
-    // a command it was told not to wait for (`agy9.jsonl`): agy holds the turn for both.
     for fixture in [
         "turn_background_command.jsonl",
         "turn_background_no_wait.jsonl",
@@ -2421,7 +2322,6 @@ async fn live_plain_commands_and_subagents_are_not_background() {
 
 #[tokio::test]
 async fn live_replayed_calls_are_not_background() {
-    // A resumed session replays a schedule still in progress: the old process's, ended with it.
     let fake = Fake::new();
     let replayed = update(json!({
         "sessionUpdate": "tool_call",
@@ -2459,7 +2359,6 @@ async fn live_replayed_calls_are_not_background() {
     );
 }
 
-/// The next event, which must come within 5 seconds.
 async fn next_soon(live: &mut Box<dyn LiveSession>) -> SessionEvent {
     tokio::time::timeout(Duration::from_secs(5), live.next_event())
         .await
@@ -2467,7 +2366,6 @@ async fn next_soon(live: &mut Box<dyn LiveSession>) -> SessionEvent {
         .unwrap()
 }
 
-/// Only the `start`, `end`, `reply` and `text` markers of `events`.
 fn reply_marks(events: &[SessionEvent]) -> Vec<String> {
     marks(events, i64::MIN, i64::MAX)
         .0
@@ -2498,7 +2396,6 @@ async fn live_reply_after_a_daemon_command() {
     );
     assert_eq!(marks.iter().filter(|m| *m == "start").count(), 1);
     assert_eq!(marks.iter().filter(|m| *m == "reply").count(), 1);
-    // After the `Usage` of agy's last update.
     assert_eq!(events.last(), Some(&SessionEvent::ReplyArrived {}));
     assert!(matches!(
         events[events.len() - 2],
@@ -2558,7 +2455,6 @@ async fn live_reply_within_a_turn_is_not_flagged() {
 
 #[tokio::test]
 async fn live_reply_racing_a_prompt_is_not_flagged() {
-    // Reply text comes after the turn ended, and its `usage_update` after the next prompt.
     let fake = Fake::new();
     fake.agy(vec![
         (
@@ -2603,11 +2499,8 @@ async fn live_reply_racing_a_prompt_is_not_flagged() {
 async fn live_reply_needs_text_and_usage() {
     let usage_update = || update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 100}));
     let cases = [
-        // Only a `usage_update`.
         vec![usage_update()],
-        // An empty chunk, then a `usage_update`.
         vec![update(chunk("", None)), usage_update()],
-        // Text, and no `usage_update`.
         vec![update(chunk("late", None))],
     ];
     for after in cases {
@@ -2636,7 +2529,6 @@ async fn live_reply_needs_text_and_usage() {
     }
 }
 
-/// `/compact`, with `instruction` when given.
 fn compact(instruction: Option<&str>) -> HubCommand {
     HubCommand::Compact {
         instruction: instruction.map(str::to_string),
@@ -2653,7 +2545,6 @@ fn compact_ended(ok: bool) -> SessionEvent {
     SessionEvent::CompactEnded { ok }
 }
 
-/// Whether `events` has a `CompactStarted` or a `CompactEnded`.
 fn has_compaction(events: &[SessionEvent]) -> bool {
     events.iter().any(|event| {
         matches!(
@@ -2683,7 +2574,6 @@ async fn live_compact_sends_session_prompt() {
         assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
         assert_eq!(live.next_event().await, Some(compact_started()));
 
-        // Once agy has ended, the command is not sent and puts nothing.
         live.kill();
         assert!(matches!(
             live.next_event().await,
@@ -2699,8 +2589,6 @@ async fn live_compact_sends_session_prompt() {
 
 #[tokio::test]
 async fn live_compaction_ends_with_the_turn() {
-    // probe/agy-manual.jsonl lines 13-17 (agy 1.5.27): `/compact keep the greeting`; session
-    // id replaced, the response's id made 3.
     let fake = Fake::new();
     fake.agy(vec![on("session/prompt", fake.jsonl("compact_turn.jsonl"))]);
     let mut live = started(&fake).await;
@@ -2727,7 +2615,6 @@ async fn live_compaction_ends_with_the_turn() {
         ]
     );
 
-    // Interrupted: agy ends the turn `cancelled` (probe/agy-cancel.jsonl line 14).
     let fake = Fake::new();
     fake.agy(vec![
         on("session/prompt", vec![]),
@@ -2750,7 +2637,6 @@ async fn live_compaction_ends_with_the_turn() {
         ]
     );
 
-    // Any other end fails the compaction; the turn ends as any turn does.
     let cases = [
         (
             result_of(&json!({"stopReason": "max_tokens"})),
@@ -2787,9 +2673,8 @@ async fn live_compaction_ends_with_the_turn() {
         );
     }
 
-    // The first message of a new conversation: agy hands `/compact` to the model, which ends
-    // the turn `end_turn`, so it counts as done (a misjudgment DESIGN-21 accepts).
-    // probe/agy-first-compact.jsonl lines 8-16 (agy 1.5.27), session id replaced.
+    // As the first message of a conversation agy hands `/compact` to the model, which ends the
+    // turn `end_turn` (agy 1.5.27).
     let fake = Fake::new();
     fake.agy(vec![on(
         "session/prompt",
@@ -2810,8 +2695,6 @@ async fn live_compaction_ends_with_the_turn() {
         [compact_ended(true), SessionEvent::TurnEnded(TurnEnd::Done)]
     );
 
-    // A prompt's turn has no compaction, also after one and also when its text is `/compact`
-    // (only `run_command` runs the Hub's command, ADR-21-1).
     let fake = Fake::new();
     fake.agy(vec![
         ("/compact".to_string(), fake.jsonl("compact_turn.jsonl")),
@@ -2853,7 +2736,6 @@ async fn live_compaction_ends_with_the_turn() {
     assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
 }
 
-/// The picture call `id` as agy 1.5.27 printed it (`turn_picture.jsonl`), its call and result.
 fn picture_events(id: &str, ok: bool, output: String, shown: Option<&str>) -> [SessionEvent; 2] {
     let input = json!({
         "Arguments": {"path": PICTURE_PATH, "title": PICTURE_TITLE},
@@ -2917,9 +2799,6 @@ fn picture_card_events(events: &[SessionEvent], id: &str) -> Vec<SessionEvent> {
 
 #[tokio::test]
 async fn live_picture_calls() {
-    // probe/agy-probe9.jsonl lines 7-51 (agy 1.5.27), session id replaced: the picture tool
-    // refused the first call and showed the picture on the second; the turn also writes and
-    // reads files.
     let fake = Fake::new();
     fake.agy(vec![on("session/prompt", fake.jsonl("turn_picture.jsonl"))]);
     let mut live = started(&fake).await;
@@ -2943,7 +2822,6 @@ async fn live_picture_calls() {
             Some(PICTURE_ID)
         )
     );
-    // Every other event is as before: no picture, and other tools are not picture cards.
     let others: Vec<&SessionEvent> = events
         .iter()
         .filter(|event| {
@@ -2974,7 +2852,6 @@ async fn live_picture_calls() {
         );
     }
 
-    // Folded, the same items as the history's replay of the same session.
     let pictures: Vec<Item> = hub_agent_base::session::fold(&events)
         .into_iter()
         .filter(|item| {
@@ -2992,7 +2869,6 @@ async fn live_picture_calls() {
 
 #[tokio::test]
 async fn live_other_mcp_tool_is_plain() {
-    // The picture call of `turn_picture.jsonl` (line 22), but for another server or tool.
     let fake = Fake::new();
     let lines = fake.jsonl("turn_picture.jsonl");
     let mut call: Value = serde_json::from_str(&lines[21]).unwrap();
@@ -3068,7 +2944,6 @@ async fn live_other_mcp_tool_is_plain() {
     }
 }
 
-/// The `AgentMcpSpec` of the PRD-24 tests, its guide file and draft folder under `root`.
 fn agent_mcp(root: &Path) -> AgentMcpSpec {
     AgentMcpSpec {
         mcp_url: "http://127.0.0.1:7801/mcp".into(),
@@ -3081,13 +2956,10 @@ fn agent_mcp(root: &Path) -> AgentMcpSpec {
     }
 }
 
-/// The `initialize` result agy really sends, every capability declared.
 fn capable_init(fake: &Fake) -> Value {
-    // probe/agy-probe1.jsonl line 2 (agy 1.5.27): the initialize result agy really sends
     fake.json("initialize_capable.json")
 }
 
-/// The `mcpServers` of `mcp`.
 fn mcp_servers(mcp: &AgentMcpSpec) -> Value {
     json!([{
         "type": "http",
@@ -3097,9 +2969,6 @@ fn mcp_servers(mcp: &AgentMcpSpec) -> Value {
     }])
 }
 
-/// A fake `agy` answering `initialize` with `init`; started with `agent_mcp` (going on with
-/// [`ID`] when `resume`); its `Ready` (after the history) taken. The params of the
-/// `session/new` or `session/load` it was sent.
 async fn mount_params(init: &Value, agent_mcp: Option<AgentMcpSpec>, resume: bool) -> Value {
     let fake = Fake::new();
     let cli = fake.agy(vec![init_rule(&init.to_string())]);
@@ -3122,8 +2991,7 @@ async fn mount_params(init: &Value, agent_mcp: Option<AgentMcpSpec>, resume: boo
     wait_sent(&cli, |l| l["method"] == method).await["params"].clone()
 }
 
-/// What the agent gets of the Hub's MCP server is not for its environment, which every program it
-/// runs can read.
+/// Every program the agent runs can read its environment: no secret may be there.
 #[tokio::test]
 async fn live_start_env_has_no_agent_mcp() {
     let fake = Fake::new();
@@ -3171,7 +3039,6 @@ async fn live_load_session_mounts_the_agent_mcp() {
     ));
     assert_eq!(live.next_event().await, Some(fixture_ready()));
     let sent = wait_sent(&cli, |l| l["method"] == "session/load").await;
-    // No guide: agy keeps it with the session.
     assert_eq!(
         sent["params"],
         json!({
@@ -3194,7 +3061,6 @@ async fn live_agent_mcp_follows_the_capabilities() {
         keys
     };
 
-    // MCP over HTTP only: only `mcpServers`.
     let mut http_only = capable.clone();
     let caps = &mut http_only["agentCapabilities"];
     caps["sessionCapabilities"]
@@ -3206,7 +3072,6 @@ async fn live_agent_mcp_follows_the_capabilities() {
     assert_eq!(keys(&params), ["cwd", "mcpServers"]);
     assert_eq!(params["mcpServers"], mcp_servers(&mcp));
 
-    // MCP over HTTP and the guide, no folders: `mcpServers` and `_meta`.
     let mut with_guide = capable.clone();
     with_guide["agentCapabilities"]["sessionCapabilities"]
         .as_object_mut()
@@ -3219,7 +3084,6 @@ async fn live_agent_mcp_follows_the_capabilities() {
         json!({"antigravity": {"systemPrompt": {"append": mcp.guide_text}}})
     );
 
-    // No MCP over HTTP (`false`, or not declared as in INIT_RESULT): nothing, as before.
     let mut http_false = capable.clone();
     http_false["agentCapabilities"]["mcpCapabilities"]["http"] = json!(false);
     let init_result: Value = serde_json::from_str(INIT_RESULT).unwrap();
@@ -3229,7 +3093,6 @@ async fn live_agent_mcp_follows_the_capabilities() {
         assert_eq!(keys(&params), ["cwd", "mcpServers"]);
     }
 
-    // No `agent_mcp`, every capability declared: new and load as before.
     let params = mount_params(&capable, None, false).await;
     assert_eq!(keys(&params), ["cwd", "mcpServers"]);
     assert_eq!(params["mcpServers"], json!([]));
@@ -3238,21 +3101,18 @@ async fn live_agent_mcp_follows_the_capabilities() {
     assert_eq!(params["mcpServers"], json!([]));
 }
 
-// Prompts given while a turn runs. The `add_*.jsonl` and `compact_answer.jsonl` fixtures are what
-// agy 1.6.3 and 1.6.4 printed, cut down: session id and thoughts replaced, ids as the client
-// counts them.
+// The `add_*.jsonl` and `compact_answer.jsonl` fixtures are what agy 1.6.3 and 1.6.4 printed,
+// cut down.
 
 const GO: &str = "Run this one shell command";
 const A: &str = "New message A";
 const B: &str = "New message B";
 const C: &str = "New message C";
 
-/// A rule answering the lines that hold `text`.
 fn at(text: &str, out: Vec<String>) -> (String, Vec<String>) {
     (text.to_string(), out)
 }
 
-/// The response with `stopReason` `stop` to the request `id`.
 fn stopped(id: u64, stop: &str) -> String {
     json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": stop}}).to_string()
 }
@@ -3281,7 +3141,6 @@ fn turn_error(message: &str) -> SessionEvent {
     })
 }
 
-/// Reads on, with no event to come, until the fake has read `text`.
 async fn quiet_until_sent(live: &mut Box<dyn LiveSession>, cli: &Path, text: &str) {
     let started = Instant::now();
     while !recorded(cli).iter().any(|l| l.to_string().contains(text)) {
@@ -3294,7 +3153,6 @@ async fn quiet_until_sent(live: &mut Box<dyn LiveSession>, cli: &Path, text: &st
     }
 }
 
-/// What the fake read after the start: the text of each prompt, else the mode or the method.
 fn sent_texts(cli: &Path) -> Vec<String> {
     recorded(cli)
         .iter()
@@ -3316,7 +3174,6 @@ fn sent_texts(cli: &Path) -> Vec<String> {
 
 #[tokio::test]
 async fn live_add_prompts_go_out_one_by_one() {
-    // The switches of mode only make the fake print the next lines.
     let fake = Fake::new();
     let cli = fake.agy(vec![
         at(GO, fake.jsonl("add_running.jsonl")),
@@ -3350,7 +3207,6 @@ async fn live_add_prompts_go_out_one_by_one() {
     assert_eq!(sent_texts(&cli), [GO, A, "first", B, "second", C]);
 }
 
-/// The rules of the recording where three prompts are given while a command runs.
 fn three_while_running(fake: &Fake) -> Vec<(String, Vec<String>)> {
     let mut rest = vec![stopped(5, "end_turn")];
     rest.extend(fake.jsonl("add_running_read.jsonl"));
@@ -3416,7 +3272,6 @@ async fn live_add_prompt_after_the_turn() {
     live.add_prompt("a", &Prompt::from(A)).await.unwrap();
     assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
     assert_eq!(live.next_event().await, Some(taken("a", true)));
-    // The turn has ended, but its `TurnEnded` is still to be handed out.
     live.add_prompt("b", &Prompt::from(B)).await.unwrap();
     assert_eq!(
         turn(&mut live).await,
@@ -3436,12 +3291,10 @@ async fn live_add_prompt_after_the_turn() {
 #[tokio::test]
 async fn live_refused_add_prompt() {
     let cases = [
-        // The prompt before it is not answered yet: that one ends the turn again.
         (
             vec![refused(4, "busy"), stopped(3, "end_turn")],
             SessionEvent::TurnEnded(TurnEnd::Done),
         ),
-        // It is, and no other prompt waits.
         (
             vec![stopped(3, "end_turn"), refused(4, "busy")],
             turn_error("busy"),
@@ -3529,7 +3382,6 @@ async fn live_add_prompt_while_compacting() {
     no_event(&mut live).await;
     assert_eq!(sent_texts(&cli), ["/compact"]);
 
-    // The switch of mode (id 4) makes the fake answer `/compact`, so the prompts are 5 and 6.
     let _first = live.set_mode("first").await.unwrap();
     assert_eq!(
         turn(&mut live).await,
@@ -3571,7 +3423,6 @@ async fn live_add_prompt_while_compacting() {
 
 #[tokio::test]
 async fn live_add_prompt_after_an_interrupt() {
-    // agy has not ended the turn yet: the prompt starts the next one.
     let fake = Fake::new();
     let cli = fake.agy(vec![
         on("session/cancel", vec![stopped(3, "cancelled")]),
@@ -3613,7 +3464,6 @@ async fn live_send_now_is_not_supported() {
     }
 }
 
-/// A `usage_update` that ends a step.
 fn step_end(used: u64) -> String {
     update(json!({
         "sessionUpdate": "usage_update", "used": used, "size": 100,
@@ -3632,7 +3482,6 @@ fn call_end(id: &str, status: &str) -> String {
     update(json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": status}))
 }
 
-/// Text, usage, tool calls and prompts read, one short mark each, in order.
 fn step_marks(events: &[SessionEvent]) -> Vec<String> {
     let mut marks: Vec<String> = Vec::new();
     for event in events {
@@ -3651,7 +3500,6 @@ fn step_marks(events: &[SessionEvent]) -> Vec<String> {
             SessionEvent::TurnEnded(TurnEnd::Done) => "end".to_string(),
             other => format!("{other:?}"),
         };
-        // The chunks of one message are one mark.
         if marks.last() != Some(&mark) {
             marks.push(mark);
         }
@@ -3659,7 +3507,6 @@ fn step_marks(events: &[SessionEvent]) -> Vec<String> {
     marks
 }
 
-/// Reads events up to the first tool call.
 async fn until_call(live: &mut Box<dyn LiveSession>) {
     while !matches!(next_soon(live).await, SessionEvent::ToolCall { .. }) {}
 }
@@ -3692,8 +3539,6 @@ async fn live_read_after_a_running_tool() {
 
 #[tokio::test]
 async fn live_read_after_the_step_being_written() {
-    // While agy writes text. The recorded step runs no tool, so one is put after its usage: it
-    // belongs to that step.
     let fake = Fake::new();
     let mut rest = fake.jsonl("add_writing_read.jsonl");
     let usage_at = rest
@@ -3726,7 +3571,6 @@ async fn live_read_after_the_step_being_written() {
         ]
     );
 
-    // Before agy has put out anything.
     let fake = Fake::new();
     fake.agy(vec![
         at(GO, fake.jsonl("add_early.jsonl")),
@@ -3777,8 +3621,6 @@ async fn live_read_by_a_step_without_text() {
     );
 }
 
-/// What agy puts out after the prompt A when two steps follow, without the answer that ends the
-/// turn.
 fn two_steps(first_id: u64) -> Vec<String> {
     vec![
         stopped(first_id, "end_turn"),
@@ -3806,7 +3648,6 @@ async fn live_read_when_it_is_unclear() {
         ),
         // agy never waits for a timer.
         call_line("c1", "schedule", "in_progress", json!({"Prompt": "tick"})),
-        // A subagent's.
         call_line(&format!("{ID}:c1"), "list_dir", "in_progress", json!({})),
     ];
     for call in calls {
@@ -3820,7 +3661,6 @@ async fn live_read_when_it_is_unclear() {
         assert_eq!(step_marks(&turn(&mut live).await), READ_LATE);
     }
 
-    // The call was left open by the turn before.
     let fake = Fake::new();
     let left = || call_line("c1", "list_dir", "in_progress", json!({}));
     fake.agy(vec![
@@ -3839,8 +3679,6 @@ async fn live_read_when_it_is_unclear() {
 
 #[tokio::test]
 async fn live_prompts_are_read_in_order() {
-    // The first comes between a step's usage and its tool call, so it is unclear which step sees
-    // it; the second comes while the tool runs. The second is not told before the first.
     let fake = Fake::new();
     fake.agy(vec![
         at(GO, vec![step_end(20)]),
@@ -3923,7 +3761,6 @@ fn echo(text: &str) -> String {
 
 const SUM: &str = "What is 2 + 3?";
 
-/// A session where A (id 4) was written during the turn and B is still kept, `TurnStarted` read.
 async fn one_written_one_kept(fake: &Fake) -> Box<dyn LiveSession> {
     let mut live = started(fake).await;
     live.prompt(&Prompt::from(GO)).await.unwrap();
@@ -3933,7 +3770,6 @@ async fn one_written_one_kept(fake: &Fake) -> Box<dyn LiveSession> {
     live
 }
 
-/// A session where A was deferred by an interrupt; the next request has the id 5.
 async fn one_deferred(rules: Vec<(String, Vec<String>)>) -> (Fake, PathBuf, Box<dyn LiveSession>) {
     let fake = Fake::new();
     let mut all = vec![on("session/cancel", vec![stopped(4, "cancelled")])];
@@ -3954,8 +3790,6 @@ async fn one_deferred(rules: Vec<(String, Vec<String>)>) -> (Fake, PathBuf, Box<
     (fake, cli, live)
 }
 
-/// The recording where three prompts are given while a command runs, then the turn is stopped,
-/// with a fourth still kept; `SUM` is answered with `next`.
 async fn three_deferred(next: Vec<String>, more: Vec<String>) -> (Fake, Box<dyn LiveSession>) {
     let fake = Fake::new();
     let mut cancelled = vec![stopped(5, "end_turn")];
@@ -4008,7 +3842,6 @@ async fn live_deferred_are_read_with_the_next_prompt() {
     let (_fake, mut live) = three_deferred(others.to_vec(), rest.to_vec()).await;
     live.prompt(&Prompt::from(SUM)).await.unwrap();
     assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
-    // agy has repeated B and C, not yet this prompt.
     no_event(&mut live).await;
     let _more = live.set_mode("more").await.unwrap();
     assert_eq!(
@@ -4034,7 +3867,6 @@ async fn live_deferred_without_an_echo() {
         (step_end(30), usage(30, 100)),
     ];
     for (line, event) in outputs {
-        // The usage at the start of a turn is no output.
         let start = update(json!({"sessionUpdate": "usage_update", "used": 0, "size": 100}));
         let answer = vec![start, line, stopped(5, "end_turn")];
         let (_fake, _cli, mut live) = one_deferred(vec![at(SUM, answer)]).await;
@@ -4065,7 +3897,6 @@ async fn live_deferred_without_an_echo() {
 
 #[tokio::test]
 async fn live_deferred_come_before_an_added_prompt() {
-    // `/compact` does not read the deferred one.
     let (_fake, _cli, mut live) = one_deferred(vec![
         at("/compact", vec![stopped(5, "end_turn")]),
         at(B, vec![echo(B), stopped(6, "end_turn")]),
@@ -4206,7 +4037,6 @@ async fn live_pictures_go_before_the_text() {
     let fake = Fake::new();
     let cli = fake.agy(vec![]);
     let mut live = started(&fake).await;
-    // The second while the first turn runs, with nothing typed.
     let prompts = [with_two_pictures("what is this"), with_two_pictures("")];
     live.prompt(&prompts[0]).await.unwrap();
     live.add_prompt("p2", &prompts[1]).await.unwrap();
@@ -4231,7 +4061,6 @@ async fn live_a_prompt_kept_back_keeps_its_pictures() {
     let mut live = started(&fake).await;
     live.prompt(&Prompt::from(GO)).await.unwrap();
     live.add_prompt("a", &Prompt::from(A)).await.unwrap();
-    // Two are unanswered: this one waits.
     live.add_prompt("b", &with_two_pictures("later"))
         .await
         .unwrap();
@@ -4251,7 +4080,6 @@ async fn live_a_prompt_kept_back_keeps_its_pictures() {
 
 #[tokio::test]
 async fn live_deferred_are_read_with_a_prompt_with_pictures() {
-    // agy repeats the text as it got it, the lines of the pictures included.
     let prompt = with_two_pictures(SUM);
     let echo = |text: &str| {
         update(json!({"sessionUpdate": "user_message_chunk",
@@ -4299,7 +4127,6 @@ async fn live_a_title_never_shows_the_line_of_a_picture() {
     }
 }
 
-/// `jenkins` on and `jira` off, with the folders for both prepared.
 fn switched(fake: &Fake) -> PluginSwitches {
     let plugins = plugin_switches(&fake.home.join("hub/plugins/projects"));
     std::fs::create_dir_all(on_folder(&plugins).join(".agents/plugins/jenkins")).unwrap();
@@ -4317,14 +4144,12 @@ fn off_folder(plugins: &PluginSwitches) -> PathBuf {
     plugins.folders.join("off").join("jira")
 }
 
-/// `plugins` with only the switch that is `on`.
 fn only(plugins: &PluginSwitches, on: bool) -> PluginSwitches {
     let mut plugins = plugins.clone();
     plugins.switches.retain(|_, is_on| *is_on == on);
     plugins
 }
 
-/// `initialize` of an agy that takes no `additionalDirectories`.
 fn init_without_folders(fake: &Fake) -> Value {
     let mut init = capable_init(fake);
     init["agentCapabilities"]["sessionCapabilities"]
@@ -4334,8 +4159,6 @@ fn init_without_folders(fake: &Fake) -> Value {
     init
 }
 
-/// The params of the `session/new` or `session/load` sent by a start with `plugins`, or why it
-/// failed.
 async fn switched_params(
     fake: &Fake,
     init: &Value,
@@ -4432,7 +4255,6 @@ async fn live_cannot_turn_a_plugin_off() {
              this version of Antigravity CLI can't switch plugins for one project"
         );
 
-        // The folder without the file that turns the plugin off, then no folder.
         let missing = "jira can't be turned off: the Hub's folder for it is missing";
         let capable = capable_init(&fake);
         for gone in [off_folder(&plugins).join(".agents"), off_folder(&plugins)] {
@@ -4502,7 +4324,6 @@ async fn live_leaves_other_plugins_alone() {
             assert_eq!(params["additionalDirectories"], want, "{content:?} {on}");
         }
         if !ours {
-            // Nothing to turn off, so nothing is missing.
             std::fs::remove_dir_all(off_folder(&plugins)).unwrap();
             let off = only(&plugins, false);
             switched_params(&fake, &init, None, None, &off)
@@ -4525,7 +4346,6 @@ async fn live_plugins_leave_the_project_alone() {
     assert_eq!(tree(&fake.work), before);
 }
 
-/// Variables with values that something on the way could change.
 fn variables() -> Variables {
     let all = [
         ("FAKE_TOKEN", "fake a=b;c %FAKE_TOKEN% \"q\" \\"),
@@ -4563,7 +4383,6 @@ async fn live_start_with_variables() {
 
 #[tokio::test]
 async fn live_team_calls() {
-    // The second picture call of `turn_picture.jsonl` and its end, for other tools.
     let lines = Fake::new().jsonl("turn_picture.jsonl");
     let id = "call_16205888105525964463";
     let recorded: Vec<Value> = lines

@@ -1,7 +1,3 @@
-//! Signing in to Codex with a device code, through a `codex app-server` of its own (as of
-//! Codex 0.149.1): `account/login/start` answers with a link and a code, and
-//! `account/login/completed` says how it went once the user has typed the code there.
-
 use std::time::Duration;
 
 use hub_agent_base::adapters::jsonrpc::{METHOD_NOT_FOUND, MessageOrExit, RpcClient, RpcMessage};
@@ -18,8 +14,7 @@ use super::server::{END_WAIT, handshake, spawn};
 #[cfg(test)]
 mod tests;
 
-/// How long a process that gave no usable answer may take to be seen ending: its pipes close a
-/// moment before it does.
+/// The pipes of a process close a moment before it ends.
 const EXIT_GRACE: Duration = Duration::from_millis(500);
 
 struct Login {
@@ -47,14 +42,11 @@ pub(super) async fn sign_in(ctx: AgentCtx<'_>, io: SignInIo) -> Result<(), SignI
     sign_in_within(ctx, io, LINK_LIMIT).await
 }
 
-/// `limit` is for the link and the code, from the start of the process; after that the user
-/// has as long as Codex gives.
 async fn sign_in_within(
     ctx: AgentCtx<'_>,
     io: SignInIo,
     limit: Duration,
 ) -> Result<(), SignInError> {
-    // Before the folder is made: no Codex, nothing left on disk.
     ctx.env.find_cli(&Codex).ok_or(SignInError::CliNotFound)?;
     make_default_dir(&Codex, ctx).map_err(|_| SignInError::Start)?;
     let deadline = Instant::now() + limit;
@@ -75,7 +67,6 @@ async fn sign_in_within(
     Ok(())
 }
 
-/// `None` for every failure; [`no_login`] tells them apart.
 async fn start_login(client: &mut RpcClient) -> Option<Login> {
     handshake(client).await.ok()?;
     let params = json!({"type": "chatgptDeviceCode"});
@@ -87,7 +78,6 @@ async fn start_login(client: &mut RpcClient) -> Option<Login> {
     Login::from_result(&result)
 }
 
-/// Why there is no login: the process ended, or it runs but gave nothing to use.
 async fn no_login(client: &mut RpcClient) -> SignInError {
     match timeout(EXIT_GRACE, client.process().wait_exit()).await {
         Ok(exit) => SignInError::Ended { code: exit.code },
@@ -109,7 +99,6 @@ async fn wait_completed(client: &mut RpcClient, login_id: &str) -> Result<(), Si
                 };
             }
             MessageOrExit::Message(RpcMessage::Request { id, .. }) => {
-                // Failing to send means the process is ending, which is seen next.
                 let _ = client
                     .respond_error(&id, METHOD_NOT_FOUND, "Method not found")
                     .await;

@@ -1,5 +1,4 @@
-//! The background work rules, on messages written by hand in the shapes Claude Code 2.1.345
-//! sent (the PRD-19 recordings).
+//! Messages written by hand in the shapes Claude Code 2.1.345 sent.
 
 use hub_agent_base::session::{BackgroundItem, BackgroundKind};
 use serde_json::{Value, json};
@@ -39,14 +38,12 @@ fn item(id: &str, kind: BackgroundKind, started_at: Option<i64>) -> BackgroundIt
     }
 }
 
-/// The ids of the work now.
 fn ids(work: &Work) -> Vec<String> {
     work.list().into_iter().map(|i| i.id).collect()
 }
 
 #[test]
 fn work_rules_task_types() {
-    // ① A type not listed is not taken; `local_workflow` is a sub-agent.
     let mut work = Work::default();
     work.take_system(&started("r", "remote_agent", false), NOW);
     work.take_system(&started("w", "local_workflow", false), NOW);
@@ -62,7 +59,6 @@ fn work_rules_task_types() {
 
 #[test]
 fn work_rules_snapshot_not_understood() {
-    // ② Without `tasks`, or with `tasks` not a list: the list stays.
     let mut work = Work::default();
     work.take_system(
         &changed(json!([task("s", "local_bash", 5)]), json!(null)),
@@ -80,7 +76,6 @@ fn work_rules_snapshot_not_understood() {
         work.take_system(&message, NOW);
         assert_eq!(work.changed(), None, "{message}");
     }
-    // A task without a string `task_id` is skipped, the rest is taken.
     work.take_system(
         &changed(
             json!([{"task_id": 7, "task_type": "local_bash"}, task("t", "local_bash", 6)]),
@@ -93,7 +88,6 @@ fn work_rules_snapshot_not_understood() {
 
 #[test]
 fn work_rules_waiting_and_unknown_ids() {
-    // ③ A waiting id is in the list; an id never seen is not.
     let mut work = Work::default();
     work.take_system(
         &changed(json!([task("a", "local_agent", 5)]), json!([])),
@@ -101,7 +95,6 @@ fn work_rules_waiting_and_unknown_ids() {
     );
     work.take_system(&changed(json!([]), json!(["a", "nobody"])), NOW);
     assert_eq!(work.list(), [item("a", BackgroundKind::Subagent, Some(5))]);
-    // `waiting_task_ids` missing or not a list is none.
     work.take_system(
         &json!({"type": "system", "subtype": "background_tasks_changed", "tasks": [],
                 "waiting_task_ids": "a"}),
@@ -112,8 +105,6 @@ fn work_rules_waiting_and_unknown_ids() {
 
 #[test]
 fn work_rules_foreground_ends() {
-    // ④ A foreground sub-agent leaves on a terminal status or a notification, not on others;
-    // a `result` ends them all.
     for status in ["completed", "failed", "killed", "stopped"] {
         let mut work = Work::default();
         work.take_system(&started("f", "local_agent", false), NOW);
@@ -127,7 +118,6 @@ fn work_rules_foreground_ends() {
         work.take_system(&updated("f", status), NOW);
         assert_eq!(ids(&work), ["f"], "{status}");
     }
-    // `patch` not an object: no status.
     work.take_system(
         &json!({"type": "system", "subtype": "task_updated", "task_id": "f", "patch": "completed"}),
         NOW,
@@ -147,7 +137,6 @@ fn work_rules_foreground_ends() {
     work.turn_ended();
     assert_eq!(ids(&work), Vec::<String>::new());
 
-    // A foreground `local_bash` (a long foreground Bash) is not taken.
     let mut work = Work::default();
     work.take_system(&started("b", "local_bash", false), NOW);
     assert_eq!(ids(&work), Vec::<String>::new());
@@ -155,7 +144,6 @@ fn work_rules_foreground_ends() {
 
 #[test]
 fn work_rules_one_id_once() {
-    // ⑤ In the background snapshot and the foreground set: once.
     let mut work = Work::default();
     work.take_system(&started("a", "local_agent", false), NOW);
     work.take_system(
@@ -167,7 +155,6 @@ fn work_rules_one_id_once() {
 
 #[test]
 fn work_rules_order() {
-    // ⑥ Tasks by start, then id; schedules by id after all tasks.
     let mut work = Work::default();
     work.take_system(
         &changed(
@@ -196,7 +183,6 @@ fn work_rules_order() {
 
 #[test]
 fn work_rules_stop_hook() {
-    // ⑦ The schedules of the Stop hook.
     let mut work = Work::default();
     work.take_stop_hook(&json!({"session_crons": [
         {"id": "k", "prompt": "d-k", "schedule": "* * * * *", "recurring": true},
@@ -220,17 +206,14 @@ fn work_rules_stop_hook() {
             bare("p")
         ])
     );
-    // Not a list: the schedules stay.
     work.take_stop_hook(&json!({"session_crons": {"id": "x"}}));
     assert_eq!(work.changed(), None);
-    // Missing: none.
     work.take_stop_hook(&json!({"hook_event_name": "Stop"}));
     assert_eq!(work.changed(), Some(vec![]));
 }
 
 #[test]
 fn work_rules_task_started_again() {
-    // ⑧ A known id: the start stays, the kind and description are the new ones.
     let mut work = Work::default();
     work.take_system(
         &changed(json!([task("t", "local_bash", 5)]), json!([])),
@@ -249,7 +232,6 @@ fn work_rules_task_started_again() {
             stoppable: true,
         }]
     );
-    // A snapshot of a known task only moves its start.
     work.take_system(
         &changed(json!([task("t", "local_bash", 9)]), json!([])),
         NOW,
@@ -257,7 +239,6 @@ fn work_rules_task_started_again() {
     assert_eq!(work.list()[0].kind, BackgroundKind::Subagent);
     assert_eq!(work.list()[0].description, "new");
     assert_eq!(work.list()[0].started_at, Some(9));
-    // No string `task_id`: skipped; a description not a string is `""`.
     let mut work = Work::default();
     work.take_system(
         &json!({"type": "system", "subtype": "task_started", "task_id": 1,
@@ -283,8 +264,6 @@ fn work_rules_task_started_again() {
 
 #[test]
 fn work_rules_monitor() {
-    // ⑨ A sub-agent's `Monitor` call is taken too; the snapshot's shell becomes a monitor at
-    // its `task_started`.
     let mut work = Work::default();
     work.take_assistant(
         &json!({"type": "assistant", "parent_tool_use_id": "toolu_parent",
@@ -315,15 +294,11 @@ fn work_rules_monitor() {
             item("s", BackgroundKind::Shell, Some(6)),
         ])
     );
-    // The call is matched once: it is not waited for any more.
     assert!(work.monitor_calls.is_empty());
 }
 
 #[test]
 fn work_rules_stoppable() {
-    // ⑩ Every task is stoppable (a background shell, a background sub-agent, a workflow, a
-    // monitor, a foreground sub-agent); a schedule is not. Looked at before the turn's
-    // `result`, while the foreground sub-agent runs.
     let mut work = Work::default();
     work.take_assistant(&json!({"type": "assistant", "message": {"content": [
         {"type": "tool_use", "id": "toolu_m", "name": "Monitor", "input": {}}]}}));

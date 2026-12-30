@@ -1,6 +1,3 @@
-//! Codex items as tool cards, from items Codex 0.149.1 sent (`tests/fixtures/codex/items/`) and
-//! ones written here in the shapes 0.180.0 sends.
-
 use std::path::Path;
 
 use hub_agent_base::adapters::testing::{NOT_TEAM_CALLS, assert_team_card, team_calls};
@@ -12,7 +9,6 @@ use serde_json::{Value, json};
 
 use super::{todos, tool_call, tool_result};
 
-/// The working folder the fixtures' paths are under.
 fn cwd() -> &'static Path {
     Path::new("C:\\work\\proj")
 }
@@ -24,7 +20,6 @@ fn fixture(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// What a call event says: kind, title, target, input, diff, picture.
 type Call = (
     Option<ToolKind>,
     String,
@@ -51,8 +46,6 @@ fn call(item: &Value) -> Call {
     }
 }
 
-/// What a result event says: ok, output, picture; panics when it repeats the call's details,
-/// which only a web search's does.
 fn result(item: &Value) -> (bool, Option<String>, Option<PictureShown>) {
     match tool_result(item, cwd()) {
         Some(SessionEvent::ToolResult {
@@ -171,7 +164,6 @@ fn file_change_cards() {
         (true, None, None)
     );
 
-    // Outside the working folder: the path as Codex gave it.
     let declined = fixture("file_declined.json");
     let (kind, title, target, ..) = call(&declined);
     assert_eq!(
@@ -194,7 +186,6 @@ fn single_delete_and_move() {
         item["changes"] = json!([change]);
         item
     };
-    // Changed by hand: only the deletion of file_move_delete.json.
     assert_eq!(
         call(&only(1)),
         (
@@ -210,7 +201,6 @@ fn single_delete_and_move() {
             None
         )
     );
-    // Changed by hand: only the move of file_move_delete.json.
     assert_eq!(
         call(&only(0)),
         (
@@ -262,7 +252,6 @@ fn mcp_cards() {
         result(&completed),
         (true, s("render_html ok: {\"path\": \"index.html\"}"), None)
     );
-    // Changed by hand: the tool's sentence for a picture it showed.
     let mut shown = completed.clone();
     let sentence = "Shown in the conversation as picture 3b9e6c1d2a4f40b8a1c3e5f7091b2d4e.";
     shown["result"]["content"][0]["text"] = json!(sentence);
@@ -307,7 +296,6 @@ fn agent_and_search_cards() {
         )
     );
     assert_eq!(result(&fixture("wait_completed.json")), (true, None, None));
-    // Written by hand.
     let search = json!({"type": "webSearch", "id": "ws1", "query": "rust tokio select"});
     assert_eq!(
         call(&search),
@@ -329,7 +317,6 @@ fn finished_subagent_has_no_card() {
         item["kind"] = json!(kind);
         item
     };
-    // Changed by hand: the kind.
     let completed = activity("completed");
     assert_eq!(tool_call(&completed, cwd()), None);
     assert_eq!(tool_result(&completed, cwd()), None);
@@ -337,7 +324,6 @@ fn finished_subagent_has_no_card() {
     let started = activity("started");
     assert_eq!(call(&started).1, "Start subagent /root/compute_sum");
     assert_eq!(result(&started), (true, None, None));
-    // Changed by hand: the kind. Neither was recorded.
     for kind in ["interacted", "interrupted"] {
         let other = activity(kind);
         let (tool, title, ..) = call(&other);
@@ -352,7 +338,6 @@ fn finished_subagent_has_no_card() {
 
 #[test]
 fn finished_search_names_its_card() {
-    // Written by hand.
     let search = |query: &str| json!({"type": "webSearch", "id": "ws1", "query": query});
     let names = |item: &Value| match tool_result(item, cwd()) {
         Some(SessionEvent::ToolResult {
@@ -378,7 +363,6 @@ fn finished_search_names_its_card() {
 
 #[test]
 fn other_and_non_cards() {
-    // Written by hand: kinds of items that were not recorded.
     let dynamic = json!({"type": "dynamicToolCall", "id": "d1", "tool": "x", "arguments": {}, "status": "inProgress"});
     assert_eq!(
         call(&dynamic),
@@ -437,8 +421,6 @@ fn long_output_is_cut() {
 
 #[test]
 fn todos_map_statuses() {
-    // The first three are the plan Codex 0.149.1 sent (`turn/plan/updated`); the rest are
-    // written by hand.
     let steps: Vec<(String, String)> = [
         ("echo a", "inProgress"),
         ("echo b", "pending"),
@@ -473,7 +455,6 @@ fn todos_map_statuses() {
 
 #[test]
 fn team_cards() {
-    // The recorded call of the Hub's picture tool, for other tools.
     let of = |name: &str, server: &str, tool: &str, arguments: &Value| {
         let mut item = fixture(name);
         item["server"] = json!(server);

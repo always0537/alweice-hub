@@ -1,6 +1,3 @@
-//! Reading agy's sessions through short-lived `agy acp` processes: each call starts one, asks
-//! what it needs and ends it.
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -18,11 +15,8 @@ use tokio::process::Command;
 use super::Agy;
 use super::tools::Tools;
 
-/// How long a process may take to end once its stdin is closed before it is killed.
 const END_WAIT: Duration = Duration::from_secs(3);
 
-/// Finds `agy` on PATH and runs `agy acp` in `dir`: no shell, the one fixed argument. Only a
-/// conversation is given `variables`.
 pub(super) fn spawn_acp(
     env: &AgentEnv,
     dir: &Path,
@@ -36,13 +30,11 @@ pub(super) fn spawn_acp(
     Ok(RpcClient::new(process, Header::Required))
 }
 
-/// The parameters of `initialize`. No `fs` or `terminal`: agy reads files and runs commands
-/// itself.
+/// No `fs` or `terminal`: agy reads files and runs commands itself.
 pub(super) fn initialize_params() -> Value {
     json!({"protocolVersion": 1, "clientCapabilities": {}})
 }
 
-/// Checks the result of `initialize`.
 pub(super) fn check_initialized(result: &Value) -> Result<(), DriverError> {
     if result.get("protocolVersion").is_none() {
         return Err(DriverError::Protocol(
@@ -52,17 +44,11 @@ pub(super) fn check_initialized(result: &Value) -> Result<(), DriverError> {
     Ok(())
 }
 
-/// A running `agy acp`, initialized. Dropping it kills it and everything it started.
 pub(super) struct ShortLived {
     client: RpcClient,
 }
 
 impl ShortLived {
-    /// Finds `agy` on PATH, runs `agy acp` in the home folder and initializes it.
-    ///
-    /// The home folder, not the session's working folder: the requests that need a folder
-    /// carry it, the working folder may have been deleted, and a process started only to read
-    /// records has no business in a project folder.
     pub(super) async fn start(env: &AgentEnv) -> Result<ShortLived, DriverError> {
         let mut agy = ShortLived {
             client: spawn_acp(env, &env.home, &Variables::default())?,
@@ -75,9 +61,6 @@ impl ShortLived {
         Ok(agy)
     }
 
-    /// Sends a request and waits for its response. Meanwhile requests from agy are refused
-    /// with `-32601` at once, and notifications are handed to `on_notification`. The process
-    /// ending first is `Err(Spawn(<why>))`.
     pub(super) async fn request(
         &mut self,
         method: &str,
@@ -87,13 +70,10 @@ impl ShortLived {
         self.client.call(method, params, on_notification).await
     }
 
-    /// Sends a request without waiting for its response.
     async fn send(&mut self, method: &str, params: Value) {
-        // Not sent means the process has ended, where `end` takes it anyway.
         let _ = self.client.request(method, params).await;
     }
 
-    /// Closes stdin, gives the process 3 seconds to end, then kills it.
     pub(super) async fn end(self) {
         self.client.end(END_WAIT).await;
     }
@@ -102,7 +82,6 @@ impl ShortLived {
 /// What agy writes as `updatedAt` when it has no time: `0001-01-01T00:00:00Z`.
 const NO_TIME: i64 = -62_135_596_800;
 
-/// The entries of `session/list` for every folder, as agy gives them.
 async fn list(agy: &mut ShortLived) -> Result<Vec<Value>, DriverError> {
     let result = agy
         .request("session/list", json!({}), |_, _| {})
@@ -125,9 +104,7 @@ pub(super) fn entries_of(result: Value) -> Result<Vec<Value>, DriverError> {
     }
 }
 
-/// What a folder is compared by: its normalized spelling's key. agy writes some folders as
-/// `/C:/Users/...`; the `/` before the drive letter is dropped first. `None` when it is not an
-/// absolute path.
+/// agy writes some folders as `/C:/Users/...`.
 fn dir_key_of(raw: &str, home: &Path) -> Option<String> {
     let b = raw.as_bytes();
     let raw = if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
@@ -140,7 +117,7 @@ fn dir_key_of(raw: &str, home: &Path) -> Option<String> {
         .map(|normalized| hub_platform::dir_key(&normalized))
 }
 
-/// An entry's title, which agy may have made of the first message: empty when it has none.
+/// agy may have made it of the first message.
 fn title_of(entry: &Value) -> String {
     entry
         .get("title")
@@ -149,8 +126,6 @@ fn title_of(entry: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// An entry's last change in unix seconds: `None` when missing, not RFC 3339, or agy's
-/// "no time".
 fn updated_at_of(entry: &Value) -> Option<i64> {
     entry
         .get("updatedAt")
@@ -159,8 +134,6 @@ fn updated_at_of(entry: &Value) -> Option<i64> {
         .filter(|&secs| secs != NO_TIME)
 }
 
-/// The `entries` of `session/list` in exactly `cwd` (normalized; sub-folders are other
-/// folders), in the order agy gives them.
 pub(super) fn in_folder(entries: &[Value], cwd: &Path, home: &Path) -> Vec<ExistingSession> {
     let wanted =
         dir_key_of(&cwd.to_string_lossy(), home).unwrap_or_else(|| hub_platform::dir_key(cwd));
@@ -183,8 +156,7 @@ pub(super) fn in_folder(entries: &[Value], cwd: &Path, home: &Path) -> Vec<Exist
         .collect()
 }
 
-/// The sessions agy lists for `cwd` (see [`in_folder`]). agy leaves sub-conversations out of
-/// the list itself.
+/// agy leaves sub-conversations out of the list itself.
 pub(super) async fn list_existing(
     env: &AgentEnv,
     cwd: &Path,
@@ -195,13 +167,8 @@ pub(super) async fn list_existing(
     Ok(in_folder(&listed?, cwd, &env.home))
 }
 
-/// A conversation as `session/load` replays it, folded into items. Of the updates, user and
-/// agent message text and tool calls with their results are kept; the rest (thoughts, plans,
-/// commands, modes, content other than text) is skipped. A thought still ends the agent message
-/// before it, as it does in a live session.
 pub(super) struct Replay {
     folder: Folder,
-    /// The user message being joined from consecutive `user_message_chunk`s.
     user: Option<String>,
     updates: Updates,
 }
@@ -245,19 +212,14 @@ impl Replay {
         self.into_parts().0
     }
 
-    /// The items, and the update mapping to go on with (so a live session that goes on after
-    /// the replay keeps counting its `m<n>` ids).
     pub(super) fn into_parts(mut self) -> (Vec<Item>, Updates) {
         self.end_user();
         (self.folder.items(), self.updates)
     }
 }
 
-/// Whether the chunk `text` is of another user message than the chunks `last` before it: agy
-/// sends the messages it read together one after another, with nothing between them. Only told
-/// where a message has files or pictures: their lines end one, and never follow text on the same
-/// line; or where the Hub wrote the start of one ([`is_from_hub`]): agy 1.6.4 sends a mail
-/// whole, as one chunk.
+/// agy sends the messages it read together one after another, with nothing between them.
+/// agy 1.6.4 sends a mail whole, as one chunk.
 fn is_next(last: &str, text: &str) -> bool {
     let has_attachments = ends_with_file(last) || !split_pictures(last).1.is_empty();
     let starts_with_attachment = starts_with_file(text) || starts_with_picture(text);
@@ -267,25 +229,14 @@ fn is_next(last: &str, text: &str) -> bool {
         || (starts_with_attachment && !last.ends_with('\n'))
 }
 
-/// The events of agy's `session/update`s that a replay and a live session share (DESIGN-04
-/// K19, K53): agent message text, the agent's thoughts (live only), tool calls with their
-/// results, and the context usage (no item, so a replay shows none). Every other kind of update
-/// makes none here; the caller handles what it needs of them.
 pub(super) struct Updates {
-    /// The tool calls that have not ended.
     tools: Tools,
-    /// The id of the text or thought chunks of the current segment that come without one, until
-    /// the segment ends.
     message_id: Option<String>,
-    /// How many such ids have been made (`m1`, `m2`, ...).
     made: u64,
-    /// What the current segment is: agent message text or thoughts; `None` after anything else.
     segment: Option<Segment>,
-    /// Whether this maps a replay: its thoughts make no events and take no `m<n>`.
     replaying: bool,
 }
 
-/// What consecutive chunks of agy's output are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Segment {
     Text,
@@ -293,7 +244,6 @@ enum Segment {
 }
 
 impl Updates {
-    /// The mapping of a live session in the working folder `cwd`.
     pub(super) fn new(cwd: &Path) -> Updates {
         Updates {
             tools: Tools::new(cwd),
@@ -304,7 +254,6 @@ impl Updates {
         }
     }
 
-    /// The mapping of a replay (`session/load`) of a session in `cwd`.
     pub(super) fn replay(cwd: &Path) -> Updates {
         Updates {
             replaying: true,
@@ -312,25 +261,10 @@ impl Updates {
         }
     }
 
-    /// The replay is over: from now on the updates are a live session's, and its `m<n>` ids go
-    /// on from the replay's.
     pub(super) fn go_live(&mut self) {
         self.replaying = false;
     }
 
-    /// The events `update` makes:
-    /// - `agent_message_chunk` with text: `text`, with the chunk's `messageId`, or else `m<n>`,
-    ///   the same for consecutive text chunks and a new one after any other kind of update
-    ///   (a thought chunk included);
-    /// - `agent_thought_chunk` with text: `thinking`, its message id made the same way (and
-    ///   a new `m<n>` after any other kind of update, a text chunk included); in a replay
-    ///   nothing, and no `m<n>` is taken, but it still ends the text before it;
-    /// - `tool_call`: `tool_call` (its `title`, empty when it has none, and its details), then
-    ///   `tool_result` when it carries a final `status` itself;
-    /// - `tool_call_update`: nothing until it carries a final `status` (`completed` or
-    ///   `failed`), then `tool_result` with what the updates brought (see [`Tools`]);
-    /// - `usage_update`: `usage` with its `used` and `size` when both are non-negative
-    ///   integers and `size` is not 0, else nothing.
     pub(super) fn events(&mut self, update: &Value) -> Vec<SessionEvent> {
         let kind = update
             .get("sessionUpdate")
@@ -388,13 +322,11 @@ impl Updates {
         events
     }
 
-    /// Ends the current segment: the next chunk without an id gets a new `m<n>`.
     pub(super) fn end_message(&mut self) {
         self.message_id = None;
         self.segment = None;
     }
 
-    /// The message id of a text or thought chunk: its own `messageId`, or else `m<n>`.
     fn chunk_id(&mut self, update: &Value) -> String {
         match update.get("messageId").and_then(Value::as_str) {
             Some(id) => id.to_string(),
@@ -402,7 +334,6 @@ impl Updates {
         }
     }
 
-    /// The id for a text or thought chunk without one: the current one, or a new `m<n>`.
     fn made_id(&mut self) -> String {
         if let Some(id) = &self.message_id {
             return id.clone();
@@ -414,7 +345,6 @@ impl Updates {
     }
 }
 
-/// The text of an update's `content`, when that is a text block.
 pub(super) fn text_of(update: &Value) -> Option<&str> {
     let content = update.get("content")?;
     if content.get("type")?.as_str()? != "text" {
@@ -427,8 +357,6 @@ fn tool_call_id_of(update: &Value) -> Option<&str> {
     update.get("toolCallId")?.as_str()
 }
 
-/// A session's conversation, title and last change, from one `agy acp`: `session/list`, then
-/// `session/load` (whose replay is the conversation), then `session/close`.
 pub(super) async fn history(
     env: &AgentEnv,
     id: &str,
@@ -449,7 +377,7 @@ async fn read_history(
     cwd: &Path,
 ) -> Result<Transcript, DriverError> {
     // Listed before the load: once a session is loaded, agy lists it with an `updatedAt` a few
-    // seconds off its record's, which `list_existing` gives.
+    // seconds off its record's.
     let entry = match list(agy).await {
         Ok(entries) => entries
             .into_iter()
@@ -482,7 +410,6 @@ async fn read_history(
     })
 }
 
-/// agy's session driver. agy has only its default account, so `AgentCtx::dir` is not used.
 pub(super) struct AgySessions;
 
 pub(super) static AGY_SESSIONS: AgySessions = AgySessions;

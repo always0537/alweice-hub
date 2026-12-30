@@ -1,5 +1,4 @@
-//! The live Claude session against a fake `claude` (`write_recording_cli`), its answers taken
-//! from what Claude Code 2.1.340 printed (`tests/fixtures/claude/live/`).
+//! The answers of the fake `claude` are taken from what Claude Code 2.1.340 printed.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
@@ -27,7 +26,6 @@ use super::super::tests::{
 use super::super::transcript::transcript_items;
 use super::{ChildEnv, ClaudeLive, Launch, args, child_env};
 
-/// A temporary home folder, an empty `bin/` that is the whole PATH, and a working folder.
 struct Fake {
     _dir: TempDir,
     home: PathBuf,
@@ -59,13 +57,10 @@ impl Fake {
         }
     }
 
-    /// The default account's folder.
     fn account(&self) -> PathBuf {
         self.home.join(".claude")
     }
 
-    /// Puts a fake `claude` in `bin/` that answers `initialize` with the fixture, then by
-    /// `replies`.
     fn claude(&self, replies: &[(&str, Vec<String>)]) -> PathBuf {
         let mut rules = vec![init_rule(&[])];
         rules.extend(
@@ -79,8 +74,6 @@ impl Fake {
         })
     }
 
-    /// The fake `claude` with `script`; a `get_context_usage` the script does not answer gets
-    /// [`usage_rule`], a `get_settings` the effort `high`.
     fn claude_with(&self, mut script: CliScript) -> PathBuf {
         script.replies.push(usage_rule("claude-opus-5-5"));
         script
@@ -89,7 +82,6 @@ impl Fake {
         write_recording_cli(&self.bin, Claude.executable(), &script).unwrap()
     }
 
-    /// `start` with the default account.
     async fn start(&self, resume: Option<&str>) -> Result<Box<dyn LiveSession>, DriverError> {
         self.start_in(None, resume).await
     }
@@ -102,7 +94,6 @@ impl Fake {
         self.start_with(dir, resume, None).await
     }
 
-    /// `start` given the Hub's MCP endpoint `agent_mcp`.
     async fn start_with(
         &self,
         dir: Option<&Path>,
@@ -143,7 +134,6 @@ fn driver() -> &'static dyn SessionDriver {
     Claude.sessions()
 }
 
-/// A fixture of `tests/fixtures/claude/live/`.
 fn live_fixture(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/claude/live")
@@ -151,31 +141,26 @@ fn live_fixture(name: &str) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
-/// A fixture holding one JSON value.
 fn live_json(name: &str) -> Value {
     serde_json::from_str(&live_fixture(name)).unwrap()
 }
 
-/// `value` on one line, with the string `"__REQUEST__"` made the fake's `{{request_id}}`.
 fn templated(value: &Value) -> String {
     value
         .to_string()
         .replace("\"__REQUEST__\"", "{{request_id}}")
 }
 
-/// The fixture's `initialize` answer, as one line the fake fills in.
 fn init_answer() -> String {
     templated(&live_json("initialize.json"))
 }
 
-/// A rule answering `initialize`: `before`, then the fixture's answer.
 fn init_rule(before: &[String]) -> (String, Vec<String>) {
     let mut out = before.to_vec();
     out.push(init_answer());
     ("\"initialize\"".to_string(), out)
 }
 
-/// A rule answering `initialize` with `response` as the answer.
 fn init_rule_with(response: Value) -> (String, Vec<String>) {
     (
         "\"initialize\"".to_string(),
@@ -185,7 +170,6 @@ fn init_rule_with(response: Value) -> (String, Vec<String>) {
     )
 }
 
-/// A rule answering `get_context_usage` with `response` as the answer.
 fn usage_answer_rule(response: Value) -> (String, Vec<String>) {
     let response = json!({
         "subtype": "success",
@@ -200,15 +184,11 @@ fn usage_answer_rule(response: Value) -> (String, Vec<String>) {
     )
 }
 
-/// A rule answering `get_context_usage` with the model id `model`, `total` tokens used of
-/// `raw_max` (`maxTokens` is less, as the CLI's is, and not read).
 fn usage_rule_with(model: &str, total: u64, raw_max: u64) -> (String, Vec<String>) {
     usage_answer_rule(json!({"model": model, "totalTokens": total,
                              "maxTokens": raw_max.saturating_sub(33000), "rawMaxTokens": raw_max}))
 }
 
-/// A rule answering `get_context_usage` with the model id `model`. `totalTokens` is read too,
-/// but with no `rawMaxTokens` the start reports no usage.
 fn usage_rule(model: &str) -> (String, Vec<String>) {
     let response = json!({
         "subtype": "success",
@@ -225,8 +205,6 @@ fn usage_rule(model: &str) -> (String, Vec<String>) {
 
 const ON_SETTINGS: &str = "\"get_settings\"";
 
-/// A rule answering the `get_settings` that holds `on` with `effort` as the one in use, in the
-/// shape Claude Code 2.1.358 answered; `effective` asks for another one, which is not read.
 fn settings_rule(on: &str, effort: Value) -> (String, Vec<String>) {
     let response = json!({
         "effective": {"effortLevel": "max"},
@@ -235,13 +213,11 @@ fn settings_rule(on: &str, effort: Value) -> (String, Vec<String>) {
     (on.to_string(), vec![success_of(response)])
 }
 
-/// A success answer with `response`, as one line the fake fills in.
 fn success_of(response: Value) -> String {
     templated(&json!({"type": "control_response", "response": {
         "subtype": "success", "request_id": "__REQUEST__", "response": response}}))
 }
 
-/// The efforts `ids`, by the names the Hub gives them.
 fn efforts(ids: &[&str]) -> Vec<Choice> {
     ids.iter().map(|id| Choice::effort(id)).collect()
 }
@@ -255,7 +231,6 @@ fn effort_changed(ids: &[&str], effort: Option<&str>) -> SessionEvent {
     }
 }
 
-/// The lines the fake read so far, as JSON.
 fn sent(cli: &Path) -> Vec<Value> {
     read_recording(cli)
         .unwrap()
@@ -265,7 +240,6 @@ fn sent(cli: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// Waits (up to 5 seconds) until the fake has read a line that `found` accepts; returns it.
 async fn wait_sent(cli: &Path, found: impl Fn(&Value) -> bool) -> Value {
     let started = Instant::now();
     loop {
@@ -281,7 +255,6 @@ async fn wait_sent(cli: &Path, found: impl Fn(&Value) -> bool) -> Value {
     }
 }
 
-/// The control response the Hub wrote to the request `id`.
 async fn response_to(cli: &Path, id: &str) -> Value {
     let line = wait_sent(cli, |l| {
         l["type"] == "control_response" && l["response"]["request_id"] == id
@@ -290,7 +263,6 @@ async fn response_to(cli: &Path, id: &str) -> Value {
     line["response"].clone()
 }
 
-/// A control request line from the CLI.
 fn cli_request(id: &str, request: Value) -> String {
     json!({"type": "control_request", "request_id": id, "request": request}).to_string()
 }
@@ -331,7 +303,6 @@ async fn live_start_args_and_cwd() {
     );
     drop(live);
 
-    // Going on with a session.
     session_file(
         &fake.account(),
         &fake.work,
@@ -346,7 +317,6 @@ async fn live_start_args_and_cwd() {
         !args.iter().any(|a| a.starts_with("--session-id")),
         "{args:?}"
     );
-    // The thinking summaries right after the session, before the partial messages.
     let at = args
         .iter()
         .position(|a| *a == format!("--resume={ID}"))
@@ -390,8 +360,7 @@ async fn live_start_env() {
     drop(live);
 }
 
-/// What the agent gets of the Hub's MCP server is not for its environment, which every program it
-/// runs can read.
+/// Every program the agent runs can read its environment.
 #[tokio::test]
 async fn live_start_env_has_no_agent_mcp() {
     let fake = Fake::new();
@@ -445,7 +414,6 @@ fn child_env_follows_the_sdk() {
         ]
     );
 
-    // Already set in another case: kept. Not set: `1`. Another account: its folder.
     let inherited = os(&[("claude_code_sdk_reads_session_state", "0")]);
     let env = child_env(&inherited, Some(Path::new("/acc")), cwd);
     assert!(
@@ -465,7 +433,6 @@ fn child_env_follows_the_sdk() {
     );
 }
 
-/// The `Ready` the fixture's `initialize` answer gives.
 fn fixture_models() -> Vec<Choice> {
     live_json("initialize.json")["response"]["response"]["models"]
         .as_array()
@@ -547,20 +514,16 @@ fn pick_model_names_the_id_by_an_offered_model() {
         model("opus", "claude-opus-5-5"),
         model("sonnet", "claude-sonnet-5-5"),
     ];
-    // The first offered model other than `default` standing for the id.
     assert_eq!(super::pick_model(&models, "claude-opus-5-5"), "opus");
     assert_eq!(super::pick_model(&models, "claude-sonnet-5-5"), "sonnet");
-    // Only `default` stands for it.
     let only_default = [model("default", "claude-opus-5-5")];
     assert_eq!(
         super::pick_model(&only_default, "claude-opus-5-5"),
         "default"
     );
-    // Nothing offered stands for it: the id as it is.
     assert_eq!(super::pick_model(&models, "x-model-1"), "x-model-1");
 }
 
-/// The model of the first event, a `Ready`.
 async fn ready_model(live: &mut Box<dyn LiveSession>) -> Option<String> {
     match live.next_event().await {
         Some(SessionEvent::Ready { model, .. }) => model,
@@ -753,7 +716,6 @@ async fn live_stop_hook_is_answered_at_once() {
     );
     let mut live = started(&fake).await;
 
-    // In a turn, before its `result`.
     live.prompt(&Prompt::from("go.")).await.unwrap();
     assert_eq!(
         turn(&mut live).await,
@@ -767,7 +729,6 @@ async fn live_stop_hook_is_answered_at_once() {
         json!({"subtype": "success", "request_id": "h1", "response": {}})
     );
 
-    // Nothing after it: answered without waiting for another line.
     for (prompt, id) in [("only.", "h2"), ("bare.", "h3")] {
         live.prompt(&Prompt::from(prompt)).await.unwrap();
         assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
@@ -781,7 +742,6 @@ async fn live_stop_hook_is_answered_at_once() {
 
 #[tokio::test]
 async fn live_resume_sends_history_first() {
-    // The second: a manual compaction, its `/compact` bubble and its item (PRD-21).
     for name in ["compact.jsonl", "compact_manual.jsonl"] {
         let fake = Fake::new();
         let cli = fake.claude(&[]);
@@ -811,7 +771,6 @@ async fn live_resume_sends_history_first() {
         drop(cli);
     }
 
-    // No record, or an id that is not one: the CLI is not run.
     for (id, why) in [
         ("1c6d2f2b-3e4f-4d6c-8b9f-8e7d6c5b4a32", "no record"),
         ("../x", "bad id"),
@@ -831,17 +790,14 @@ async fn live_resume_sends_history_first() {
     }
 }
 
-/// The lines of a `.jsonl` fixture.
 fn live_lines(name: &str) -> Vec<String> {
     live_fixture(name).lines().map(str::to_string).collect()
 }
 
-/// A rule printing `lines` when the fake reads a user message.
 fn on_prompt(lines: Vec<String>) -> (&'static str, Vec<String>) {
     ("\"type\":\"user\"", lines)
 }
 
-/// Events until (and with) the first `TurnEnded`.
 async fn turn(live: &mut Box<dyn LiveSession>) -> Vec<SessionEvent> {
     let mut events = Vec::new();
     loop {
@@ -854,7 +810,6 @@ async fn turn(live: &mut Box<dyn LiveSession>) -> Vec<SessionEvent> {
     }
 }
 
-/// Starts and takes the `Ready`.
 async fn started(fake: &Fake) -> Box<dyn LiveSession> {
     let mut live = fake.start(None).await.unwrap();
     assert!(matches!(
@@ -864,7 +819,6 @@ async fn started(fake: &Fake) -> Box<dyn LiveSession> {
     live
 }
 
-/// Events until `Exited`, which is last; then `None` for good.
 async fn until_exited(live: &mut Box<dyn LiveSession>) -> Vec<SessionEvent> {
     let mut events = Vec::new();
     loop {
@@ -916,7 +870,6 @@ async fn live_turn_maps_stream_to_events() {
     .unwrap();
     let events = turn(&mut live).await;
 
-    // What the fixture holds: the second message's id and text, the tool call.
     let parsed: Vec<Value> = lines
         .iter()
         .map(|l| serde_json::from_str(l).unwrap())
@@ -996,12 +949,10 @@ async fn live_turn_maps_stream_to_events() {
             other => rest.push(other.clone()),
         }
     }
-    // The whole text of the `assistant` message is not sent again.
     assert_eq!(joined, text);
     assert_eq!(rest, [SessionEvent::TurnEnded(TurnEnd::Done)]);
 }
 
-/// A message of a sub-agent.
 fn subagent(message: Value) -> String {
     let mut message = message;
     message["parent_tool_use_id"] = json!("toolu_parent");
@@ -1018,7 +969,6 @@ async fn live_turn_streams_thinking() {
     live.prompt(&Prompt::from("Think carefully")).await.unwrap();
     let events = turn(&mut live).await;
 
-    // What the fixture holds: each message's id, and the pieces of thinking of each, in order.
     let mut expected: Vec<(String, String)> = Vec::new();
     let mut current = None;
     for line in &lines {
@@ -1051,7 +1001,6 @@ async fn live_turn_streams_thinking() {
     }
     assert_eq!(got, expected);
 
-    // Every thinking comes before the first text.
     let first_text = events
         .iter()
         .position(|e| matches!(e, SessionEvent::Text { .. }))
@@ -1173,7 +1122,6 @@ async fn live_error_results() {
     }
 }
 
-/// An `init` message naming `model`.
 fn init_message(model: &str) -> String {
     json!({"type": "system", "subtype": "init", "model": model, "session_id": "s"}).to_string()
 }
@@ -1262,15 +1210,12 @@ async fn live_exit_is_the_last_event() {
     }
 }
 
-/// A `can_use_tool` fixture with its `request_id` set to `id`.
 fn can_use_tool(name: &str, id: &str) -> Value {
     let mut line = live_json(name);
     line["request_id"] = json!(id);
     line
 }
 
-/// The Bash `can_use_tool` of the fixture with one more suggestion, written by hand (Claude
-/// Code 2.1.340 offered one for that command).
 fn bash_request(id: &str, extra: &[Value]) -> Value {
     let mut line = can_use_tool("can_use_tool_bash.json", id);
     let list = line["request"]["permission_suggestions"]
@@ -1280,7 +1225,6 @@ fn bash_request(id: &str, extra: &[Value]) -> Value {
     line
 }
 
-/// A fake `claude` that prints `lines[i].1` on reading a prompt with `lines[i].0`.
 fn claude_on(fake: &Fake, rules: Vec<(String, Vec<String>)>) -> PathBuf {
     let mut all = vec![init_rule(&[])];
     all.extend(rules);
@@ -1290,7 +1234,6 @@ fn claude_on(fake: &Fake, rules: Vec<(String, Vec<String>)>) -> PathBuf {
     })
 }
 
-/// Sends `prompt` and returns the events up to and with the first request.
 async fn prompt_until_request(
     live: &mut Box<dyn LiveSession>,
     prompt: &str,
@@ -1305,7 +1248,6 @@ async fn prompt_until_request(
     }
 }
 
-/// Closes the session, reads to its end, and returns the control responses it wrote.
 async fn responses_after_close(live: &mut Box<dyn LiveSession>, cli: &Path) -> Vec<Value> {
     live.close().await;
     until_exited(live).await;
@@ -1372,7 +1314,6 @@ async fn live_answers_permission_requests() {
     let fake = Fake::new();
     let extra = [
         json!({"type": "addDirectories", "directories": [OTHER_DIR]}),
-        // No mode: the SDK cannot send it, so the answer has no `updatedPermissions`.
         json!({"type": "setMode", "destination": "session"}),
     ];
     let rules = ["allow", "s0", "s1", "s2", "deny"]
@@ -1442,7 +1383,6 @@ async fn live_answers_permission_requests() {
         expected.push(json!({"subtype": "success", "request_id": id, "response": response}));
     }
 
-    // An id that is not waiting: refused, nothing written.
     assert!(matches!(
         live.answer(
             "p-allow",
@@ -1456,12 +1396,10 @@ async fn live_answers_permission_requests() {
     assert_eq!(responses_after_close(&mut live, &cli).await, expected);
 }
 
-/// An answer to a question request.
 fn answers(pairs: &[(&str, &[&str])]) -> hub_agent_base::session::Answer {
     own_answers(pairs, &[])
 }
 
-/// An answer to a question request with the person's own words for some.
 fn own_answers(pairs: &[(&str, &[&str])], own: &[(&str, &str)]) -> hub_agent_base::session::Answer {
     hub_agent_base::session::Answer::Answers {
         own: own
@@ -1748,7 +1686,6 @@ async fn live_cancelled_requests() {
     );
 }
 
-/// The lines of a fixture with the control response's id made the fake's `{{request_id}}`.
 fn answering(lines: &[String], recorded_id: &str) -> Vec<String> {
     lines
         .iter()
@@ -1756,7 +1693,6 @@ fn answering(lines: &[String], recorded_id: &str) -> Vec<String> {
         .collect()
 }
 
-/// The request id of the first control response in `lines`.
 fn response_id(lines: &[String]) -> String {
     lines
         .iter()
@@ -1772,7 +1708,6 @@ const ON_INTERRUPT: &str = "\"subtype\":\"interrupt\"";
 
 #[tokio::test]
 async fn live_interrupt_replies_like_the_sdk() {
-    // A permission request waits; the CLI cancels it itself (Claude Code 2.1.340).
     let fake = Fake::new();
     let lines = live_lines("interrupt_pending.jsonl");
     let waiting: Value = serde_json::from_str(&lines[0]).unwrap();
@@ -1808,7 +1743,6 @@ async fn live_interrupt_replies_like_the_sdk() {
         rest.last(),
         Some(&SessionEvent::TurnEnded(TurnEnd::Interrupted))
     );
-    // No answer to the request that was waiting.
     assert_eq!(
         responses_after_close(&mut live, &cli).await,
         Vec::<Value>::new()
@@ -1829,7 +1763,6 @@ async fn live_interrupt_replies_like_the_sdk() {
         ]
     );
 
-    // Interrupted while text streams: the error `result` is an interrupted turn.
     let fake = Fake::new();
     let lines = live_lines("interrupted.jsonl");
     let delta = json!({"type": "stream_event", "parent_tool_use_id": null, "event": {
@@ -1858,7 +1791,6 @@ async fn live_interrupt_replies_like_the_sdk() {
     );
     assert_eq!(reply.try_recv(), Ok(Ok(())));
 
-    // Refused: the error is the reply.
     let fake = Fake::new();
     let refused = json!({"type": "control_response", "response": {
         "subtype": "error", "request_id": "__REQUEST__", "error": "cannot"}});
@@ -1890,7 +1822,6 @@ async fn live_interrupt_replies_like_the_sdk() {
         Ok(Err(DriverError::Rejected("cannot".to_string())))
     );
 
-    // The CLI ends first: the sender is dropped.
     let fake = Fake::new();
     fake.claude(&[]);
     let mut live = started(&fake).await;
@@ -1948,7 +1879,6 @@ async fn live_switches_reply_through_next_event() {
         assert_eq!(line["request"], json!({"subtype": subtype, key: good}));
         assert_eq!(live.next_event().await, Some(event(good)));
         if subtype == "set_model" {
-            // Answered only once the effort is known.
             for effort in [None, Some("high")] {
                 assert!(reply.try_recv().is_err());
                 let changed = effort_changed(&ALL_EFFORTS, effort);
@@ -1979,19 +1909,16 @@ async fn live_start_without_an_effort() {
         "subtype": "error", "request_id": "__REQUEST__", "error": "Unsupported"}}));
     let silent = (ON_SETTINGS.to_string(), vec![]);
     let cases = [
-        // The model has none, whatever the settings say.
         (
             "claude-haiku-4-5-20251001",
             settings_rule(ON_SETTINGS, json!("high")),
             vec![],
         ),
-        // Not one of the models offered.
         (
             "x-model-1",
             settings_rule(ON_SETTINGS, json!("high")),
             vec![],
         ),
-        // Not known.
         (
             "claude-opus-5-5",
             settings_rule(ON_SETTINGS, Value::Null),
@@ -2041,8 +1968,6 @@ async fn live_set_model_with_settings_that_are_never_told() {
     assert_eq!(reply.try_recv(), Ok(Ok(())));
 }
 
-/// The rules of a session whose `apply_flag_settings` is answered with success and the
-/// `get_settings` after it (`req_5_`) with `effort`.
 fn effort_rules(effort: Value) -> Vec<(String, Vec<String>)> {
     vec![
         (
@@ -2075,7 +2000,6 @@ async fn live_set_effort_is_read_back() {
 #[tokio::test]
 async fn live_set_effort_not_taken() {
     let rejected = |why: &str| Err(DriverError::Rejected(why.to_string()));
-    // Answered with success, but the effort stays: nothing changed, so no event.
     let fake = Fake::new();
     claude_on(&fake, effort_rules(json!("high")));
     let mut live = started(&fake).await;
@@ -2085,7 +2009,6 @@ async fn live_set_effort_not_taken() {
         rejected("Claude Code didn't take the effort low")
     );
 
-    // Another one than asked for is in use.
     let fake = Fake::new();
     claude_on(&fake, effort_rules(json!("medium")));
     let mut live = started(&fake).await;
@@ -2099,7 +2022,6 @@ async fn live_set_effort_not_taken() {
         Ok(rejected("Claude Code didn't take the effort low"))
     );
 
-    // Refused.
     let fake = Fake::new();
     let refused = json!({"type": "control_response", "response": {
         "subtype": "error", "request_id": "__REQUEST__", "error": "nope"}});
@@ -2120,7 +2042,6 @@ async fn live_set_effort_during_a_turn() {
     let fake = Fake::new();
     let result = json!({"type": "result", "subtype": "success", "is_error": false});
     let mut rules = effort_rules(json!("low"));
-    // The turn ends only after the switch.
     rules[1].1.push(result.to_string());
     let cli = claude_on(&fake, rules);
     let mut live = started(&fake).await;
@@ -2156,7 +2077,6 @@ async fn live_another_model_has_its_own_efforts() {
     );
     let mut live = started(&fake).await;
 
-    // Picked: one without an effort, though the settings still name one.
     drop(live.set_model(PLAIN).await.unwrap());
     assert_eq!(
         live.next_event().await,
@@ -2167,7 +2087,6 @@ async fn live_another_model_has_its_own_efforts() {
     assert_eq!(live.next_event().await, Some(effort_changed(&[], None)));
     no_event(&mut live).await;
 
-    // Another one named by a turn's `init`: asked again.
     live.prompt(&Prompt::from("go")).await.unwrap();
     let mut events = turn(&mut live).await;
     events.push(live.next_event().await.unwrap());
@@ -2210,7 +2129,6 @@ async fn live_set_model_without_models() {
     );
     live.close().await;
     until_exited(&mut live).await;
-    // What the start asks, no switch.
     assert_eq!(
         control_subtypes(&cli),
         ["initialize", "get_context_usage", "get_settings"]
@@ -2219,8 +2137,6 @@ async fn live_set_model_without_models() {
 
 #[tokio::test]
 async fn live_agent_mode_changes() {
-    // Claude Code 2.1.340 says so itself: a `system` `status` with `permissionMode`, also
-    // when approving the plan leaves plan mode.
     let fake = Fake::new();
     let lines = live_lines("plan_mode.jsonl");
     let at = lines
@@ -2277,13 +2193,11 @@ async fn live_agent_mode_changes() {
     );
 }
 
-/// Asserts no event comes within a second (the title read after a turn has had its time).
 async fn no_event(live: &mut Box<dyn LiveSession>) {
     let got = tokio::time::timeout(Duration::from_secs(1), live.next_event()).await;
     assert!(got.is_err(), "{got:?}");
 }
 
-/// One prompt and its turn: `TurnStarted`, then `TurnEnded(Done)`.
 async fn one_turn(live: &mut Box<dyn LiveSession>) {
     live.prompt(&Prompt::from("go.")).await.unwrap();
     assert_eq!(
@@ -2306,16 +2220,13 @@ async fn live_title_after_each_turn() {
     let user = row(json!({"type": "user", "sessionId": id, "cwd": fake.work,
                           "message": {"role": "user", "content": "First prompt"}}));
 
-    // No file yet: no title, no error.
     one_turn(&mut live).await;
     no_event(&mut live).await;
 
-    // Only the first prompt: not a title of the agent's.
     let path = session_file(&fake.account(), &fake.work, &id, &user);
     one_turn(&mut live).await;
     no_event(&mut live).await;
 
-    // Claude's own title.
     let ai = row(json!({"type": "ai-title", "aiTitle": "A", "sessionId": id}));
     std::fs::write(&path, format!("{user}{ai}")).unwrap();
     one_turn(&mut live).await;
@@ -2327,11 +2238,9 @@ async fn live_title_after_each_turn() {
         })
     );
 
-    // The same title again: nothing.
     one_turn(&mut live).await;
     no_event(&mut live).await;
 
-    // The user's `/rename` comes first.
     let custom = row(json!({"type": "custom-title", "customTitle": "C", "sessionId": id}));
     std::fs::write(&path, format!("{user}{ai}{custom}")).unwrap();
     one_turn(&mut live).await;
@@ -2343,8 +2252,6 @@ async fn live_title_after_each_turn() {
         })
     );
 
-    // Claude names it "X"; then the user renames it to the same "X": sent again, now as the
-    // user's own; once more, nothing.
     let ai_x = row(json!({"type": "ai-title", "aiTitle": "X", "sessionId": id}));
     std::fs::write(&path, format!("{user}{ai_x}")).unwrap();
     one_turn(&mut live).await;
@@ -2365,17 +2272,12 @@ async fn live_title_after_each_turn() {
             by_user: true,
         })
     );
-    // Once more, nothing: a title read after a turn comes before the next turn's events, so
-    // the turn after that one shows none was sent.
     one_turn(&mut live).await;
     one_turn(&mut live).await;
 }
 
 const ON_RENAME: &str = "\"rename_session\"";
 
-/// Claude Code 2.1.346's answers to `rename_session` (`rename_session.jsonl`): when idle (its
-/// `session_title_changed`, then success), during a turn (the same), and for another session's
-/// id (an error); each with its request id made the fake's `{{request_id}}`.
 fn rename_answers() -> [Vec<String>; 3] {
     let lines = live_lines("rename_session.jsonl");
     [
@@ -2385,8 +2287,6 @@ fn rename_answers() -> [Vec<String>; 3] {
     ]
 }
 
-/// Runs `next_event` until `reply` is answered (up to 5 seconds) and returns the answer;
-/// fails on any event meanwhile.
 async fn answer_of(live: &mut Box<dyn LiveSession>, mut reply: Reply) -> Result<(), DriverError> {
     let wait = async {
         tokio::select! {
@@ -2415,7 +2315,6 @@ async fn live_rename_sends_rename_session() {
             "subtype": "rename_session", "title": "PRD-30 調查", "source": "host", "session_id": id}})
     );
     assert!(line["request_id"].is_string());
-    // `next_event` reads the answer and hands out nothing: `session_title_changed` is skipped.
     assert_eq!(answer_of(&mut live, reply).await, Ok(()));
 }
 
@@ -2442,7 +2341,6 @@ async fn live_rename_during_a_turn() {
     let result = json!({"type": "result", "subtype": "success", "is_error": false});
     let mut answer = during;
     answer.push(result.to_string());
-    // The prompt starts a turn that ends only after the rename was answered.
     let cli = claude_on(
         &fake,
         vec![("go.".to_string(), vec![]), (ON_RENAME.to_string(), answer)],
@@ -2474,7 +2372,6 @@ async fn live_rename_during_a_turn() {
 
 #[tokio::test]
 async fn live_rename_after_exit() {
-    // The CLI ends before it answers: the reply's sender is dropped.
     let fake = Fake::new();
     claude_on(&fake, vec![]);
     let mut live = started(&fake).await;
@@ -2486,7 +2383,6 @@ async fn live_rename_after_exit() {
     );
     assert!(reply.await.is_err());
 
-    // Once it has ended.
     assert_eq!(live.rename("N").await.err(), Some(DriverError::Exited));
 }
 
@@ -2507,14 +2403,12 @@ async fn live_close_then_kill_takes_the_whole_group() {
     ];
     let platform = hub_platform::native();
 
-    // Closing asks; this CLI does not go.
     live.close().await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     for pid in pids {
         assert!(platform.is_alive(pid), "{pid} ended after close");
     }
 
-    // Killing takes it and its grandchild within 2 seconds.
     let killed = Instant::now();
     live.kill();
     while pids.iter().any(|&pid| platform.is_alive(pid)) {
@@ -2580,7 +2474,6 @@ async fn live_next_event_survives_being_cancelled() {
 
 #[tokio::test]
 async fn edit_live_has_details() {
-    // Handwritten (no real sample): the same `Edit` as the history fixture `edit.jsonl`.
     let fake = Fake::new();
     fake.claude(&[on_prompt(live_lines("turn_edit.jsonl"))]);
     let mut live = started(&fake).await;
@@ -2604,10 +2497,7 @@ async fn edit_live_has_details() {
 
 #[tokio::test]
 async fn live_task_create_reads_tool_use_result() {
-    // Handwritten: a `TaskCreate` whose result message has a structured `tool_use_result`;
-    // two in one response, whose results come in one message (whose `task` it is cannot be
-    // told); one whose `tool_use_result` is a string (as when the call is rejected); a `TaskGet`,
-    // whose result has a `task` too but adds nothing.
+    // Handwritten. `tool_use_result` is a string when the call is rejected.
     let fake = Fake::new();
     let create = |id: &str, subject: &str| {
         json!({"type": "tool_use", "id": id, "name": "TaskCreate",
@@ -2702,7 +2592,6 @@ async fn live_task_create_reads_tool_use_result() {
     );
 }
 
-/// The events after `Ready` until `Exited`, once the session is closed.
 async fn rest_after_close(live: &mut Box<dyn LiveSession>) -> Vec<SessionEvent> {
     live.close().await;
     until_exited(live).await
@@ -2732,7 +2621,6 @@ async fn live_start_reports_usage() {
         [SessionEvent::Exited { reason: None }]
     );
 
-    // Going on with a session: `History`, `Ready`, then `Usage`.
     let fake = Fake::new();
     fake.claude_with(CliScript {
         replies: vec![
@@ -2761,7 +2649,6 @@ async fn live_start_reports_usage() {
     );
     rest_after_close(&mut live).await;
 
-    // Nothing used yet is 0, sent as it is.
     let fake = Fake::new();
     fake.claude_with(CliScript {
         replies: vec![
@@ -2806,7 +2693,6 @@ async fn live_start_without_usage() {
             ..CliScript::default()
         });
         let mut live = fake.start(None).await.unwrap();
-        // The model is read as before.
         assert_eq!(
             ready_model(&mut live).await.as_deref(),
             Some("opus"),
@@ -2819,7 +2705,6 @@ async fn live_start_without_usage() {
         );
     }
 
-    // An error answer, and no answer at all.
     let error = json!({"type": "control_response", "response": {
         "subtype": "error", "request_id": "__REQUEST__", "error": "Unknown subtype"}});
     for out in [vec![templated(&error)], vec![]] {
@@ -2847,7 +2732,6 @@ async fn live_turn_end_reports_usage() {
     live.prompt(&Prompt::from("Think carefully")).await.unwrap();
     let events = turn(&mut live).await;
 
-    // What the fixture holds: the model `init` names, and the `result`'s usage of it.
     let parsed: Vec<Value> = lines
         .iter()
         .map(|l| serde_json::from_str(l).unwrap())
@@ -2887,26 +2771,22 @@ async fn live_turn_end_reports_usage() {
     assert_eq!(usages, 1, "{events:?}");
 }
 
-/// A `system` `init` line naming `model`.
 fn init_line(model: &str) -> String {
     json!({"type": "system", "subtype": "init", "model": model}).to_string()
 }
 
-/// A `result` line with `usage` and `model_usage` as given.
 fn result_line(usage: Value, model_usage: Value) -> String {
     json!({"type": "result", "subtype": "success", "is_error": false, "result": "",
            "usage": usage, "modelUsage": model_usage})
     .to_string()
 }
 
-/// `usage` whose one iteration has the four counts given.
 fn iteration(input: Value, creation: Value, read: Value, output: Value) -> Value {
     json!({"input_tokens": 9, "iterations": [{"input_tokens": input,
         "cache_creation_input_tokens": creation, "cache_read_input_tokens": read,
         "output_tokens": output}]})
 }
 
-/// `modelUsage` holding a background model and `claude-opus-5-5` with `window`.
 fn model_usage(window: Value) -> Value {
     json!({"claude-haiku-5-5": {"contextWindow": 1000000},
            "claude-opus-5-5": {"contextWindow": window}})
@@ -2936,7 +2816,6 @@ async fn live_turn_end_usage_uses_the_current_model() {
         ]
     );
 
-    // A model `modelUsage` does not hold: no usage.
     let fake = Fake::new();
     fake.claude(&[on_prompt(vec![init_line("claude-sonnet-5-5"), result])]);
     let mut live = started(&fake).await;
@@ -2971,7 +2850,6 @@ async fn live_turn_end_without_usage() {
         ),
         result_line(iteration(json!(u64::MAX), n(), n(), n()), window()),
     ];
-    // Each of the four counts missing, negative, fractional, a string or `null`.
     for slot in 0..4 {
         for bad in [Value::Null, json!(-1), json!(1.5), json!("1")] {
             let mut counts = [n(), n(), n(), n()];
@@ -2990,7 +2868,6 @@ async fn live_turn_end_without_usage() {
             results.push(result_line(usage, window()));
         }
     }
-    // One turn per case, each prompt matched by its number.
     let rules: Vec<(String, Vec<String>)> = results
         .iter()
         .enumerate()
@@ -3018,7 +2895,6 @@ async fn live_turn_end_without_usage() {
         );
     }
 
-    // No `init` yet: no model to read the usage by.
     let fake = Fake::new();
     let usage = iteration(n(), n(), n(), n());
     fake.claude(&[on_prompt(vec![result_line(usage, window())])]);
@@ -3061,7 +2937,6 @@ async fn live_model_switch_keeps_usage() {
             model: "sonnet".to_string()
         })
     );
-    // The efforts, not known and then known; no `Usage`.
     for effort in [None, Some("high")] {
         let changed = effort_changed(&ALL_EFFORTS, effort);
         assert_eq!(live.next_event().await, Some(changed));
@@ -3073,7 +2948,7 @@ async fn live_model_switch_keeps_usage() {
     );
 }
 
-/// What Claude Code 2.1.345 printed for `claude -p` (PRD-17 recording).
+/// As Claude Code 2.1.345 printed it.
 const RATE_LIMIT_LINE: &str = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1797109200,"rateLimitType":"seven_day","utilization":0.86,"overageStatus":"allowed","overageResetsAt":1798761600,"isUsingOverage":false,"surpassedThreshold":0.75,"unifiedWindows":{"five_hour":{"utilization":0.15,"resetsAt":1796979600,"status":"allowed"},"seven_day":{"utilization":0.86,"resetsAt":1797109200,"status":"allowed_warning","surpassedThreshold":0.75}},"overageEnabled":true},"uuid":"a69deca2-d575-4154-ba48-2d760ac60833","session_id":"c3339f91-d4a3-42d5-9c2e-d419e5ffc7fe","written_at":"2026-12-11T04:56:07.158Z"}"#;
 
 fn window(id: &str, used_bp: u64, resets_at: Option<i64>) -> hub_agent_base::quota::QuotaWindow {
@@ -3085,14 +2960,12 @@ fn window(id: &str, used_bp: u64, resets_at: Option<i64>) -> hub_agent_base::quo
     }
 }
 
-/// `quota_of_rate_limit` of a line whose `rate_limit_info` is `info`.
 fn quota_of_info(info: Value) -> Option<Vec<hub_agent_base::quota::QuotaWindow>> {
     super::stream::quota_of_rate_limit(
         &json!({"type": "rate_limit_event", "rate_limit_info": info}),
     )
 }
 
-/// A `rate_limit_info` with only the top-level window, `utilization` 0.42.
 fn top_level(kind: &str) -> Value {
     json!({"rateLimitType": kind, "utilization": 0.42, "resetsAt": 1796979600})
 }
@@ -3105,10 +2978,8 @@ fn rate_limit_event_maps_to_windows() {
         window("5h", 1500, Some(1796979600)),
         window("7d", 8600, Some(1797109200)),
     ]);
-    // V5: both windows of `unifiedWindows`, 5h first.
     assert_eq!(quota_of_rate_limit(&line), both);
 
-    // V9: `status`, `uuid` and `session_id` are not needed.
     let mut bare = line.clone();
     bare["rate_limit_info"]
         .as_object_mut()
@@ -3118,7 +2989,6 @@ fn rate_limit_event_maps_to_windows() {
     bare.as_object_mut().unwrap().remove("session_id");
     assert_eq!(quota_of_rate_limit(&bare), both);
 
-    // V6: one window, from the top level, when there is no `unifiedWindows`.
     assert_eq!(
         quota_of_info(top_level("five_hour")),
         Some(vec![window("5h", 4200, Some(1796979600))])
@@ -3140,8 +3010,6 @@ fn rate_limit_event_maps_to_windows() {
         Some(vec![window("5h", 4200, None)])
     );
 
-    // V7: `unifiedWindows` without either name falls back to the top level; with one name it
-    // is that one alone.
     for unified in [
         json!({}),
         json!({"overage": {"utilization": 0.5, "resetsAt": 1}}),
@@ -3160,7 +3028,6 @@ fn rate_limit_event_maps_to_windows() {
         Some(vec![window("5h", 2400, Some(1796979600))])
     );
 
-    // V8: other names in `unifiedWindows` are dropped; another top-level type is no window.
     let mut info = line["rate_limit_info"].clone();
     info["unifiedWindows"]["overage"] = json!({"utilization": 0.5, "resetsAt": 1});
     info["unifiedWindows"]["seven_day_opus"] = json!({"utilization": 0.7});
@@ -3169,7 +3036,6 @@ fn rate_limit_event_maps_to_windows() {
         assert_eq!(quota_of_info(top_level(kind)), None, "{kind}");
     }
 
-    // V9: `rate_limit_info` missing or not an object.
     assert_eq!(
         quota_of_rate_limit(&json!({"type": "rate_limit_event"})),
         None
@@ -3177,7 +3043,6 @@ fn rate_limit_event_maps_to_windows() {
     for info in [json!("x"), json!([1]), Value::Null] {
         assert_eq!(quota_of_info(info.clone()), None, "{info}");
     }
-    // V9: a `utilization` used that is not a finite, non-negative number.
     for utilization in [json!("0.5"), Value::Null, json!(-0.1)] {
         let mut info = top_level("five_hour");
         info["utilization"] = utilization.clone();
@@ -3189,7 +3054,6 @@ fn rate_limit_event_maps_to_windows() {
     let mut info = top_level("five_hour");
     info.as_object_mut().unwrap().remove("utilization");
     assert_eq!(quota_of_info(info), None);
-    // V9: a `resetsAt` used that is set but not an integer.
     for resets_at in [json!("x"), json!(1.5)] {
         let mut info = top_level("five_hour");
         info["resetsAt"] = resets_at.clone();
@@ -3199,7 +3063,6 @@ fn rate_limit_event_maps_to_windows() {
         assert_eq!(quota_of_info(info), None, "{resets_at}");
     }
 
-    // V10: rounded to the nearest basis point; more than 100 % is kept.
     for (utilization, used_bp) in [
         (json!(0.86), 8600),
         (json!(0.87), 8700),
@@ -3238,18 +3101,15 @@ fn rate_limit_event_tells_the_extra_usage() {
         extra(json!({"overageStatus": "rejected"})),
         Some((false, None))
     );
-    // Used: until the full windows have reset.
     let full = json!({"five_hour": {"utilization": 1.0, "resetsAt": 1796979600},
                       "seven_day": {"utilization": 0.5, "resetsAt": 1797109200}});
     assert_eq!(
         extra(json!({"isUsingOverage": true, "unifiedWindows": full})),
         Some((true, Some(1796979600)))
     );
-    // None full: a model's own limit, whose reset is the top level's.
     let model = json!({"isUsingOverage": true, "rateLimitType": "seven_day_opus",
                        "resetsAt": 1797000000});
     assert_eq!(extra(model), Some((true, Some(1797000000))));
-    // The extra usage's own reset is not the plan's.
     let own = json!({"isUsingOverage": true, "rateLimitType": "overage",
                      "resetsAt": 1798761600});
     assert_eq!(extra(own), Some((true, Some(1796979600))));
@@ -3257,14 +3117,11 @@ fn rate_limit_event_tells_the_extra_usage() {
     let bare = json!({"type": "rate_limit_event",
                       "rate_limit_info": top_level("five_hour")});
     assert_eq!(super::stream::extra_of_rate_limit(&bare, &[]), None);
-    // Not used now: that does not tell whether there is any.
     let mut unused = bare.clone();
     unused["rate_limit_info"]["isUsingOverage"] = json!(false);
     assert_eq!(super::stream::extra_of_rate_limit(&unused, &[]), None);
 }
 
-/// A turn recorded from Claude Code 2.1.345 (`turn_rate_limit.jsonl`, trimmed): its
-/// `rate_limit_event` is one `Quota` before the turn ends.
 #[tokio::test]
 async fn live_turn_reports_quota() {
     let fake = Fake::new();
@@ -3305,7 +3162,6 @@ async fn live_turn_reports_quota() {
     );
 }
 
-/// Events until (and with) the `n`-th `TurnEnded`.
 async fn turns(live: &mut Box<dyn LiveSession>, n: usize) -> Vec<SessionEvent> {
     let mut events = Vec::new();
     for _ in 0..n {
@@ -3314,12 +3170,8 @@ async fn turns(live: &mut Box<dyn LiveSession>, n: usize) -> Vec<SessionEvent> {
     events
 }
 
-/// One item of a `Background` list as compared: its start is `None` when it lies in
-/// `now` (a start the Hub took as the time it read the task), as a schedule's is.
 type Work = (String, BackgroundKind, Option<i64>);
 
-/// The `Background` lists among `events`, read between `now.start` and `now.end` (Unix
-/// milliseconds).
 fn backgrounds(events: &[SessionEvent], now: std::ops::RangeInclusive<i64>) -> Vec<Vec<Work>> {
     events
         .iter()
@@ -3340,12 +3192,10 @@ fn work_of(items: &[BackgroundItem], now: &std::ops::RangeInclusive<i64>) -> Vec
         .collect()
 }
 
-/// `(id, kind, start)` written short.
 fn w(id: &str, kind: BackgroundKind, started_at: Option<i64>) -> Work {
     (id.to_string(), kind, started_at)
 }
 
-/// The descriptions of the work in `events`, by id (the last one given).
 fn descriptions(events: &[SessionEvent]) -> HashMap<String, String> {
     events
         .iter()
@@ -3358,7 +3208,6 @@ fn descriptions(events: &[SessionEvent]) -> HashMap<String, String> {
         .collect()
 }
 
-/// The index of the first `TurnEnded` in `events`.
 fn first_end(events: &[SessionEvent]) -> usize {
     events
         .iter()
@@ -3366,8 +3215,6 @@ fn first_end(events: &[SessionEvent]) -> usize {
         .unwrap()
 }
 
-/// The fixture's lines printed on the prompt `go.`, read up to its `n`-th `TurnEnded`; with
-/// the time the reading took, in Unix milliseconds.
 async fn printed(name: &str, n: usize) -> (Vec<SessionEvent>, std::ops::RangeInclusive<i64>) {
     let fake = Fake::new();
     claude_on(&fake, vec![("go.".to_string(), live_lines(name))]);
@@ -3423,7 +3270,6 @@ async fn live_monitor_and_foreground_subagents() {
             vec![],
         ]
     );
-    // The foreground sub-agents' starts are when they were read.
     let starts: Vec<Option<i64>> = events
         .iter()
         .filter_map(|e| match e {
@@ -3499,7 +3345,6 @@ async fn live_stop_hook_crons() {
     let descriptions = descriptions(&events);
     assert_eq!(descriptions["7b971670"], "reply woke");
     assert_eq!(descriptions["f4a4a5e8"], "reply tick");
-    // The shell can be stopped, a schedule cannot (PRD-20 ADR-20-1).
     for item in events.iter().flat_map(|e| match e {
         SessionEvent::Background { items } => items.as_slice(),
         _ => &[],
@@ -3518,9 +3363,6 @@ async fn live_stop_hook_crons() {
     }
 }
 
-/// The two prompts of the race recording: `go.` (its first part), then, once that turn has
-/// ended, `raced.` (the rest). Returns the events after `raced.`, up to the wake-up turn's
-/// end, and the time they were read in.
 async fn race() -> (
     Vec<SessionEvent>,
     Vec<SessionEvent>,
@@ -3560,7 +3402,6 @@ async fn live_one_shot_wakeup_leaves() {
             vec![],
         ]
     );
-    // The last one in the wake-up turn, before its end, from its Stop hook.
     let ends: Vec<usize> = second
         .iter()
         .enumerate()
@@ -3593,7 +3434,6 @@ async fn live_background_not_sent_when_unchanged() {
     );
 }
 
-/// `n` turns done: `TurnStarted`, `TurnEnded(Done)`, `n` times.
 fn done_turns(n: usize) -> Vec<SessionEvent> {
     (0..n)
         .flat_map(|_| {
@@ -3605,7 +3445,6 @@ fn done_turns(n: usize) -> Vec<SessionEvent> {
         .collect()
 }
 
-/// The `TurnStarted` and `TurnEnded` among `events`, in order.
 fn turn_marks(events: &[SessionEvent]) -> Vec<SessionEvent> {
     events
         .iter()
@@ -3622,11 +3461,9 @@ async fn live_own_turns_start() {
         vec![("go.".to_string(), live_lines("background_subagent.jsonl"))],
     );
     let mut live = started(&fake).await;
-    // Started, no prompt yet: no turn.
     no_event(&mut live).await;
     live.prompt(&Prompt::from("go.")).await.unwrap();
     let events = turns(&mut live, 4).await;
-    // The prompt's turn, then the three the CLI started by itself (their `init`s).
     assert_eq!(turn_marks(&events), done_turns(4));
     no_event(&mut live).await;
 }
@@ -3649,7 +3486,6 @@ async fn live_own_turn_can_be_interrupted() {
     );
     let mut live = started(&fake).await;
     live.prompt(&Prompt::from("go.")).await.unwrap();
-    // Up to the second `TurnStarted`: the turn the CLI started by itself.
     let mut before = Vec::new();
     while before
         .iter()
@@ -3685,7 +3521,6 @@ async fn live_own_turn_can_be_interrupted() {
     );
     assert_eq!(reply.try_recv(), Ok(Ok(())));
 
-    // The background shell goes on, ends and wakes the CLI for another turn.
     let after = turn(&mut live).await;
     let marks: Vec<&SessionEvent> = after
         .iter()
@@ -3711,20 +3546,15 @@ async fn live_own_turn_can_be_interrupted() {
 #[tokio::test]
 async fn live_prompt_racing_an_own_turn() {
     let (_, second, _) = race().await;
-    // `raced.`'s `TurnStarted` stands for the turn the CLI started by itself (its `init` is
-    // not one more); its `result` ends it, and the `init` right after starts the Hub's turn.
-    // Then the wake-up turn.
     assert_eq!(turn_marks(&second), done_turns(3));
 }
 
 const ON_STOP: &str = "\"subtype\":\"stop_task\"";
 
-/// A rule printing `lines` when the fake reads the `stop_task` of `task_id`.
 fn on_stop(task_id: &str, lines: Vec<String>) -> (String, Vec<String>) {
     (format!("\"task_id\":\"{task_id}\""), lines)
 }
 
-/// Asserts every item of every `Background` among `events` can be stopped.
 fn assert_all_stoppable(events: &[SessionEvent]) {
     for event in events {
         if let SessionEvent::Background { items } = event {
@@ -3733,7 +3563,6 @@ fn assert_all_stoppable(events: &[SessionEvent]) {
     }
 }
 
-/// Events up to and with the next `Background` (more if none comes: the test then fails).
 async fn until_background(live: &mut Box<dyn LiveSession>) -> Vec<SessionEvent> {
     let mut events = Vec::new();
     loop {
@@ -3746,7 +3575,6 @@ async fn until_background(live: &mut Box<dyn LiveSession>) -> Vec<SessionEvent> 
     }
 }
 
-/// Events up to and with the first one `last` accepts.
 async fn until_event(
     live: &mut Box<dyn LiveSession>,
     last: impl Fn(&SessionEvent) -> bool,
@@ -3764,8 +3592,6 @@ async fn until_event(
 
 #[tokio::test]
 async fn live_stop_task_stops_background_work() {
-    // `bgstop`: a background shell, a background sub-agent (with its own shell and monitor)
-    // and a monitor, stopped one by one (Claude Code 2.1.345).
     use BackgroundKind::{Monitor, Shell, Subagent};
     let fake = Fake::new();
     let cli = claude_on(
@@ -3787,7 +3613,6 @@ async fn live_stop_task_stops_background_work() {
         ],
     );
     let mut live = started(&fake).await;
-    // Every start is the recording's `start_time`: none lies in the test's time.
     let now = 0..=0;
     let b = w("b1pk0n6hl", Shell, Some(1797086470599));
     let a = w("af58ef03f751966d9", Subagent, Some(1797086471200));
@@ -3824,7 +3649,6 @@ async fn live_stop_task_stops_background_work() {
     );
     events.extend(after);
 
-    // The shell: the request is the SDK's, two fields.
     let mut reply = live.stop_task("b1pk0n6hl").await.unwrap();
     let line = wait_sent(&cli, |l| l["request"]["subtype"] == "stop_task").await;
     assert_eq!(line["type"], "control_request");
@@ -3850,8 +3674,6 @@ async fn live_stop_task_stops_background_work() {
     no_event(&mut live).await;
     assert_eq!(reply.try_recv(), Ok(Ok(())));
 
-    // The sub-agent: its own shell and monitor end with it; the CLI then starts a turn by
-    // itself, which shows the stop left the Hub's turn state alone.
     let mut reply = live.stop_task("af58ef03f751966d9").await.unwrap();
     let agent = until_event(&mut live, |e| *e == SessionEvent::TurnStarted {}).await;
     assert_eq!(
@@ -3872,7 +3694,6 @@ async fn live_stop_task_stops_background_work() {
     assert_eq!(reply.try_recv(), Ok(Ok(())));
     events.extend(agent);
 
-    // The monitor: the list is empty before that turn ends.
     let mut reply = live.stop_task("b7mankyh9").await.unwrap();
     let rest = turn(&mut live).await;
     let empty = rest
@@ -3886,7 +3707,6 @@ async fn live_stop_task_stops_background_work() {
     assert_all_stoppable(&events);
 }
 
-/// The `Background` lists among `events`, each as its `(id, kind)` sorted by id.
 fn sorted_backgrounds(events: &[SessionEvent]) -> Vec<Vec<(String, BackgroundKind)>> {
     events
         .iter()
@@ -3901,15 +3721,12 @@ fn sorted_backgrounds(events: &[SessionEvent]) -> Vec<Vec<(String, BackgroundKin
         .collect()
 }
 
-/// `(id, kind)` written short.
 fn k(id: &str, kind: BackgroundKind) -> (String, BackgroundKind) {
     (id.to_string(), kind)
 }
 
 #[tokio::test]
 async fn live_stop_task_leaves_the_turn() {
-    // `fgstop`: two foreground sub-agents in one turn, each with its own background shell;
-    // stopping both lets the turn end as it would (Claude Code 2.1.345).
     use BackgroundKind::{Shell, Subagent};
     let fake = Fake::new();
     claude_on(
@@ -3981,8 +3798,6 @@ async fn live_stop_task_leaves_the_turn() {
 
 #[tokio::test]
 async fn live_stop_task_of_a_subagents_shell() {
-    // `owned`: a background sub-agent waits for its two shells; one shell is stopped alone,
-    // then the sub-agent, and the other shell with it (Claude Code 2.1.345).
     use BackgroundKind::{Shell, Subagent};
     let fake = Fake::new();
     claude_on(
@@ -4033,7 +3848,6 @@ async fn live_stop_task_of_a_subagents_shell() {
 
     let mut reply = live.stop_task("a46e2779ccc8bb636").await.unwrap();
     let rest = turn(&mut live).await;
-    // In order: the two lists, then the turn the CLI starts by itself, then its end.
     let marks: Vec<SessionEvent> = rest
         .iter()
         .filter(|e| {
@@ -4061,7 +3875,6 @@ async fn live_stop_task_of_a_subagents_shell() {
 
 #[tokio::test]
 async fn live_stop_task_errors() {
-    // The CLI refuses: the error's text.
     let fake = Fake::new();
     let refused = json!({"type": "control_response", "response": {
         "subtype": "error", "request_id": "__REQUEST__", "error": "cannot"}});
@@ -4077,7 +3890,6 @@ async fn live_stop_task_errors() {
         Ok(Err(DriverError::Rejected("cannot".to_string())))
     );
 
-    // The CLI ends first: the sender is dropped; after it, nothing is sent.
     let fake = Fake::new();
     fake.claude(&[]);
     let mut live = started(&fake).await;
@@ -4091,8 +3903,6 @@ async fn live_stop_task_errors() {
     ));
 }
 
-/// The events of a compaction's turn as short marks: `TurnStarted`, `CompactStarted`,
-/// `CompactEnded`, `Usage`, `TurnEnded`, `ToolCall` and `ToolResult`; the rest left out.
 fn compaction_marks(events: &[SessionEvent]) -> Vec<String> {
     events
         .iter()
@@ -4111,14 +3921,12 @@ fn compaction_marks(events: &[SessionEvent]) -> Vec<String> {
         .collect()
 }
 
-/// `/compact`, with `instruction` when given.
 fn compact(instruction: Option<&str>) -> HubCommand {
     HubCommand::Compact {
         instruction: instruction.map(str::to_string),
     }
 }
 
-/// The subtypes of the control requests the Hub wrote, in order.
 fn control_subtypes(cli: &Path) -> Vec<String> {
     sent(cli)
         .into_iter()
@@ -4157,7 +3965,6 @@ async fn live_compact_writes_a_user_line() {
             })
         );
 
-        // The CLI has ended: an error, and no event.
         live.kill();
         until_exited(&mut live).await;
         assert_eq!(
@@ -4168,7 +3975,6 @@ async fn live_compact_writes_a_user_line() {
     }
 }
 
-/// The marks of the turn of `/compact keep the greeting`, the fake printing `lines` on it.
 async fn manual_compaction(lines: Vec<String>) -> Vec<String> {
     let fake = Fake::new();
     fake.claude(&[on_prompt(lines)]);
@@ -4177,7 +3983,6 @@ async fn manual_compaction(lines: Vec<String>) -> Vec<String> {
         .await
         .unwrap();
     let events = turn(&mut live).await;
-    // The summary is not text of the turn.
     assert!(
         !events
             .iter()
@@ -4189,8 +3994,6 @@ async fn manual_compaction(lines: Vec<String>) -> Vec<String> {
 
 #[tokio::test]
 async fn live_manual_compaction_events() {
-    // probe/hub-claude-manual.jsonl lines 77-83 (Claude Code 2.1.345, the Hub's arguments),
-    // de-identified. Its first line, `status` `compacting`, starts no automatic one.
     assert_eq!(
         manual_compaction(live_lines("compact_manual.jsonl")).await,
         [
@@ -4201,7 +4004,6 @@ async fn live_manual_compaction_events() {
         ]
     );
 
-    // probe/hub-claude-empty.jsonl lines 4-6, de-identified: nothing to compact.
     assert_eq!(
         manual_compaction(live_lines("compact_empty.jsonl")).await,
         [
@@ -4212,7 +4014,6 @@ async fn live_manual_compaction_events() {
         ]
     );
 
-    // A CLI that sends no `compact_result`: the boundary ends it.
     let status = json!({"type": "system", "subtype": "status", "status": "compacting"});
     let boundary = json!({"type": "system", "subtype": "compact_boundary",
                           "compact_metadata": {"trigger": "manual"}});
@@ -4233,7 +4034,6 @@ async fn live_manual_compaction_events() {
         ]
     );
 
-    // No signal of the compaction at all.
     assert_eq!(
         manual_compaction(vec![result.to_string()]).await,
         [
@@ -4244,8 +4044,6 @@ async fn live_manual_compaction_events() {
         ]
     );
 
-    // probe/hub-claude-interrupt.jsonl lines 40 and 42-46, de-identified: interrupted while
-    // it compacts (its control response was recorded as `h2`).
     let fake = Fake::new();
     let lines = live_lines("compact_interrupt.jsonl");
     claude_on(
@@ -4271,12 +4069,8 @@ async fn live_manual_compaction_events() {
     assert_eq!(reply.try_recv(), Ok(Ok(())));
 }
 
-/// The model the `init` of every compaction recording names; a session that starts with it is not
-/// switched by one.
 const COMPACTED_MODEL: &str = "claude-haiku-5-5";
 
-/// The marks of the turn of a prompt, the fake printing the fixture `name` on it; and the
-/// subtypes of the control requests the Hub wrote, once closed.
 async fn prompted_compaction(name: &str) -> (Vec<String>, Vec<String>) {
     let fake = Fake::new();
     let (on, lines) = on_prompt(live_lines(name));
@@ -4289,7 +4083,6 @@ async fn prompted_compaction(name: &str) -> (Vec<String>, Vec<String>) {
         .await
         .unwrap();
     let marks = compaction_marks(&turn(&mut live).await);
-    // A request asked for after the turn would be written by now.
     no_event(&mut live).await;
     rest_after_close(&mut live).await;
     (marks, control_subtypes(&cli))
@@ -4297,8 +4090,6 @@ async fn prompted_compaction(name: &str) -> (Vec<String>, Vec<String>) {
 
 #[tokio::test]
 async fn live_auto_compaction_events() {
-    // probe/claude-auto.jsonl lines 1-8 (Claude Code 2.1.345, `-p`), de-identified: the
-    // compaction at the start of a turn.
     let (marks, requests) = prompted_compaction("compact_auto.jsonl").await;
     assert_eq!(
         marks,
@@ -4310,13 +4101,11 @@ async fn live_auto_compaction_events() {
             "turn_ended:Done"
         ]
     );
-    // Its `result` has the usage: no `get_context_usage` after it.
     assert_eq!(
         requests,
         ["initialize", "get_context_usage", "get_settings"]
     );
 
-    // probe/claude-auto-failed.jsonl lines 1-6, de-identified: the turn goes on.
     let (marks, _) = prompted_compaction("compact_auto_failed.jsonl").await;
     assert_eq!(
         marks,
@@ -4329,9 +4118,6 @@ async fn live_auto_compaction_events() {
         ]
     );
 
-    // probe/hub-claude-auto-tools.jsonl lines 4-270 without the `stream_event`s but those of
-    // lines 262-269 (the answer `DONE`), de-identified: three, between tool calls; the
-    // `status` `requesting` lines are no events.
     let (marks, _) = prompted_compaction("compact_auto_tools.jsonl").await;
     assert_eq!(
         marks,
@@ -4361,8 +4147,6 @@ async fn live_auto_compaction_events() {
 
 #[tokio::test]
 async fn live_compacting_outside_a_turn_is_ignored() {
-    // The end of a turn, then a compaction's signals while no turn runs (the CLI started a
-    // turn by itself as a `/compact` came), then that turn's `init`.
     let result = json!({"type": "result", "subtype": "success", "is_error": false,
                         "result": ""})
     .to_string();
@@ -4395,15 +4179,12 @@ async fn live_compacting_outside_a_turn_is_ignored() {
     );
 }
 
-/// The rule answering the `get_context_usage` after a manual compaction (`req_4_`: after the
-/// three requests of the start), before the rule answering the start's.
 fn usage_after_compaction_rule(out: Vec<String>) -> (String, Vec<String>) {
     ("\"req_4_".to_string(), out)
 }
 
 #[tokio::test]
 async fn live_usage_after_a_manual_compaction() {
-    // probe/claude-manual-usage.jsonl: 255874 before, 46397 after.
     let fake = Fake::new();
     let (_, after) = usage_answer_rule(json!({"model": "claude-haiku-5-5",
         "totalTokens": 46397, "maxTokens": 1000000, "rawMaxTokens": 1000000}));
@@ -4442,7 +4223,6 @@ async fn live_usage_after_a_manual_compaction() {
         })
     );
     rest_after_close(&mut live).await;
-    // The second `get_context_usage` after the user message.
     let kinds: Vec<String> = sent(&cli)
         .into_iter()
         .filter_map(|l| match l["type"].as_str() {
@@ -4465,7 +4245,6 @@ async fn live_usage_after_a_manual_compaction() {
 
 #[tokio::test]
 async fn live_no_usage_after_a_manual_compaction() {
-    // An error answer; and an answer without `rawMaxTokens` (the start's too): no `Usage`.
     let error = json!({"type": "control_response", "response": {
         "subtype": "error", "request_id": "__REQUEST__", "error": "no"}});
     for rules in [
@@ -4505,7 +4284,6 @@ async fn live_no_usage_after_a_manual_compaction() {
             turn(&mut live).await.last(),
             Some(&SessionEvent::TurnEnded(TurnEnd::Done))
         );
-        // The request is written (the next `next_event` writes it), and its answer is none.
         no_event(&mut live).await;
         wait_sent(&cli, |l| {
             l["request"]["subtype"] == "get_context_usage"
@@ -4523,7 +4301,6 @@ async fn live_no_usage_after_a_manual_compaction() {
 
 #[tokio::test]
 async fn live_no_usage_asked_after_other_compactions() {
-    // Nothing to compact, and interrupted: no boundary.
     for (name, interrupt) in [
         ("compact_empty.jsonl", false),
         ("compact_interrupt.jsonl", true),
@@ -4552,7 +4329,6 @@ async fn live_no_usage_asked_after_other_compactions() {
             live.interrupt().await.unwrap();
         }
         turn(&mut live).await;
-        // A request asked for would be written by now.
         no_event(&mut live).await;
         rest_after_close(&mut live).await;
         let usages = control_subtypes(&cli)
@@ -4561,7 +4337,6 @@ async fn live_no_usage_asked_after_other_compactions() {
             .count();
         assert_eq!(usages, 1, "{name}");
     }
-    // Automatic: its `result` has the usage (see `live_auto_compaction_events`).
     let (_, requests) = prompted_compaction("compact_auto.jsonl").await;
     assert_eq!(
         requests,
@@ -4571,8 +4346,6 @@ async fn live_no_usage_asked_after_other_compactions() {
 
 #[tokio::test]
 async fn live_picture_matches_history() {
-    // probe/claude-probe11.jsonl lines 202, 204, 251, 253, 269 (Claude Code 2.1.345), session id
-    // replaced
     let fake = Fake::new();
     fake.claude(&[on_prompt(live_lines("turn_picture.jsonl"))]);
     let mut live = started(&fake).await;
@@ -4594,7 +4367,6 @@ async fn live_picture_matches_history() {
     assert_eq!(live_tools, history_tools);
 }
 
-/// The `AgentMcpSpec` of the PRD-24 tests, its guide file and draft folder under `root`.
 fn agent_mcp(root: &Path) -> AgentMcpSpec {
     AgentMcpSpec {
         mcp_url: "http://127.0.0.1:7801/mcp".into(),
@@ -4607,8 +4379,6 @@ fn agent_mcp(root: &Path) -> AgentMcpSpec {
     }
 }
 
-/// `args` with the `--mcp-config=` value parsed: the arguments with that value taken out, and
-/// the value.
 fn split_mcp_config(args: &[String]) -> (Vec<String>, Value) {
     let mut config = Value::Null;
     let rest = args
@@ -4624,7 +4394,6 @@ fn split_mcp_config(args: &[String]) -> (Vec<String>, Value) {
     (rest, config)
 }
 
-/// The `--mcp-config` value for `mcp`.
 fn expected_mcp_config(mcp: &AgentMcpSpec) -> Value {
     json!({"mcpServers": {"alweice-hub": {
         "type": "http",
@@ -4634,7 +4403,6 @@ fn expected_mcp_config(mcp: &AgentMcpSpec) -> Value {
     }}})
 }
 
-/// The arguments of a new session `id` started with `mcp`, the `--mcp-config=` value taken out.
 fn new_args_with(id: &str, mcp: &AgentMcpSpec) -> Vec<String> {
     [
         "--output-format".to_string(),
@@ -4662,27 +4430,23 @@ async fn live_start_args_with_agent_mcp() {
     let root = PathBuf::from("C:/hub data");
     let mcp = agent_mcp(&root);
 
-    // A new session.
     let new = args(Launch::New(ID), Some(&mcp), None);
     let (rest, config) = split_mcp_config(&new);
     assert_eq!(rest, new_args_with(ID, &mcp));
     assert_eq!(config, expected_mcp_config(&mcp));
     assert!(!new.iter().any(|a| a.starts_with("--strict-mcp-config")));
-    // Without it, nothing changes.
     assert!(
         !args(Launch::New(ID), None, None)
             .iter()
             .any(|a| a.contains("mcp") || a.contains("add-dir") || a.contains("allowedTools"))
     );
 
-    // Going on with a session: the same four, `--resume` for `--session-id`.
     let (rest, config) = split_mcp_config(&args(Launch::Resume(ID), Some(&mcp), None));
     let mut expected = new_args_with(ID, &mcp);
     expected[7] = format!("--resume={ID}");
     assert_eq!(rest, expected);
     assert_eq!(config, expected_mcp_config(&mcp));
 
-    // Two tools among others that ask: one argument, joined with commas. Two folders: one argument each, in order.
     let two = AgentMcpSpec {
         auto_allow: vec!["a".into(), "b".into()],
         allow_all: false,
@@ -4703,7 +4467,6 @@ async fn live_start_args_with_agent_mcp() {
         ]
     );
 
-    // None to allow, no folders: no `--allowedTools`, no `--add-dir`.
     let none = AgentMcpSpec {
         auto_allow: Vec::new(),
         allow_all: false,
@@ -4722,7 +4485,6 @@ async fn live_start_args_with_agent_mcp() {
     );
     assert!(got.iter().any(|a| a.starts_with("--mcp-config=")));
 
-    // Through the fake `claude` (a `.cmd` on Windows): the same arguments, the JSON intact.
     let fake = Fake::new();
     let cli = fake.claude(&[]);
     let mcp = agent_mcp(&fake.work.join("hub data"));
@@ -4740,9 +4502,8 @@ async fn live_start_args_with_agent_mcp() {
     assert_eq!(config, expected_mcp_config(&mcp));
 }
 
-/// A dialog with Claude Code 2.1.356 (`dialog_*.jsonl`: PRD-49 recordings, de-identified and
-/// shortened): each line with whether the Hub wrote it. Where a recording kept no text pieces or
-/// no `init`, one was put where Claude Code sends it.
+/// Recorded from Claude Code 2.1.356 and shortened. Where a recording had no text pieces or no
+/// `init`, one was put where Claude Code sends it.
 fn dialog(name: &str) -> Vec<(bool, Value)> {
     live_lines(name)
         .iter()
@@ -4753,17 +4514,12 @@ fn dialog(name: &str) -> Vec<(bool, Value)> {
         .collect()
 }
 
-/// A session a recorded dialog is played through: what the Hub wrote then, it is asked to write
-/// again; what Claude Code printed is read, with the ids of this session's own lines.
 struct Player {
     _fake: Fake,
     cli: PathBuf,
     live: ClaudeLive,
-    /// The recorded ids of the Hub's lines, and this session's.
     ids: Vec<(String, String)>,
-    /// How many prompts were given while a turn ran.
     prompts: usize,
-    /// The answers to the control requests, in the order they were sent.
     replies: Vec<Reply>,
 }
 
@@ -4789,7 +4545,6 @@ impl Player {
         }
     }
 
-    /// Reads `line` as if Claude Code had printed it.
     fn read(&mut self, line: &Value) {
         let mut line = line.to_string();
         for (recorded, own) in &self.ids {
@@ -4798,7 +4553,6 @@ impl Player {
         self.live.take_line(serde_json::from_str(&line).unwrap());
     }
 
-    /// Gives the prompt `text` as `p<n>`; `recorded` stands for its `uuid` in the lines read.
     async fn add(&mut self, text: &str, recorded: &str) {
         self.prompts += 1;
         let id = format!("p{}", self.prompts);
@@ -4810,14 +4564,12 @@ impl Player {
         self.ids.push((recorded.to_string(), uuid));
     }
 
-    /// `send_now`; `recorded` stands for the id of its control request in the lines read.
     async fn send_now(&mut self, force: bool, recorded: &str) {
         let before: Vec<String> = self.live.pending.keys().cloned().collect();
         self.replies.push(self.live.send_now(force).await.unwrap());
         self.name_request(&before, recorded);
     }
 
-    /// `interrupt`, as [`Player::send_now`].
     async fn stop(&mut self, recorded: &str) {
         let before: Vec<String> = self.live.pending.keys().cloned().collect();
         self.replies.push(self.live.interrupt().await.unwrap());
@@ -4854,7 +4606,6 @@ impl Player {
         }
     }
 
-    /// Plays `lines`; returns the marks of the events they gave.
     async fn play(&mut self, lines: &[(bool, Value)]) -> Vec<String> {
         for (by_hub, line) in lines {
             if *by_hub {
@@ -4866,13 +4617,10 @@ impl Player {
         self.marks().await
     }
 
-    /// The marks of the events waiting to be handed out.
     async fn marks(&mut self) -> Vec<String> {
         prompt_marks(&self.events().await)
     }
 
-    /// Waits until the fake has read a line that `found` accepts; returns it. It keeps no record
-    /// before it has started, which nothing else here waits for.
     async fn wait_sent(&self, found: impl Fn(&Value) -> bool) -> Value {
         let started = Instant::now();
         while read_recording(&self.cli).is_err() {
@@ -4891,8 +4639,6 @@ impl Player {
     }
 }
 
-/// Events as short marks, the pieces of one text as one; what the prompts have no part in
-/// (usage, models, background work) left out.
 fn prompt_marks(events: &[SessionEvent]) -> Vec<String> {
     let mut marks: Vec<String> = events
         .iter()
@@ -4928,7 +4674,6 @@ fn done_result() -> Value {
 
 #[tokio::test]
 async fn live_add_prompt_is_read_in_order() {
-    // The recording without its `background_tasks`: the command ends by itself.
     let lines: Vec<(bool, Value)> = dialog("dialog_three_unread.jsonl")
         .into_iter()
         .filter(|(_, l)| {
@@ -4982,7 +4727,6 @@ async fn live_add_prompt_is_read_in_order() {
 
 #[tokio::test]
 async fn live_prompt_taken_once() {
-    // Through the fake CLI: its `{{uuid}}` is the one the Hub gave the line.
     let filled = |line: Value| line.to_string().replace("\"__UUID__\"", "{{uuid}}");
     let replay = || {
         filled(json!({"type": "user", "uuid": "__UUID__", "isReplay": true,
@@ -5037,7 +4781,6 @@ async fn live_unread_opens_the_next_turn() {
 async fn live_add_prompt_after_the_turn() {
     let mut player = Player::new();
     player.live.prompt(&Prompt::from("go.")).await.unwrap();
-    // Read, but its `TurnEnded` not handed out yet.
     player.read(&done_result());
     player.add("again.", "A").await;
     player.read(&lifecycle("A", "queued"));
@@ -5100,7 +4843,6 @@ async fn live_old_cli_reads_at_the_end() {
             "turn_ended:Done"
         ]
     );
-    // Given after the turn: it opened the one that ends next.
     player.add("three", "C").await;
     player.read(&json!({"type": "system", "subtype": "init"}));
     player.read(&done_result());
@@ -5109,7 +4851,6 @@ async fn live_old_cli_reads_at_the_end() {
         ["turn_started", "taken:p3:false", "turn_ended:Done"]
     );
 
-    // A CLI that tells: still unread, and read later.
     let mut player = Player::new();
     player.live.prompt(&Prompt::from("go.")).await.unwrap();
     player.add("one", "A").await;
@@ -5160,8 +4901,6 @@ async fn live_prompt_dropped_by_the_cli() {
     }
 }
 
-/// The `request` of each control request the fake has read, once it read one like `last`; without
-/// the `get_settings` that follow the model a recording's `init` names.
 async fn requests_until(player: &Player, last: &Value) -> Vec<Value> {
     player.wait_sent(|l| l["request"] == *last).await;
     sent(&player.cli)
@@ -5233,7 +4972,6 @@ async fn live_send_now_stops_the_answer() {
         l["state"] == "started" && l["command_uuid"].as_str().unwrap().starts_with("8552")
     });
     let mut player = Player::new();
-    // The `result` of what was stopped is among these.
     assert_eq!(player.play(&lines[..read]).await, ["turn_started", "text"]);
     assert_eq!(player.replies[0].try_recv(), Ok(Ok(())));
     assert_eq!(
@@ -5259,7 +4997,6 @@ async fn live_send_now_stops_a_tool() {
         }
     }
     let events = player.events().await;
-    // `background_tasks` came first and moved nothing.
     assert_eq!(
         prompt_marks(&events),
         [
@@ -5278,7 +5015,6 @@ async fn live_send_now_stops_a_tool() {
     let (before, last) = outputs[1].rsplit_once('\n').unwrap();
     assert_eq!(last, "Stopped to read your message");
     assert!(before.starts_with("The user doesn't want to proceed"));
-    // What the step had used is still told.
     assert_eq!(
         events
             .iter()
@@ -5308,7 +5044,6 @@ async fn live_send_now_closes_the_request() {
             "turn_ended:Done"
         ]
     );
-    // The recorded answer, before the request.
     player
         .wait_sent(|l| l["request"]["subtype"] == "background_tasks")
         .await;
@@ -5322,7 +5057,6 @@ async fn live_send_now_errors() {
     let mut player = Player::new();
     assert!(player.live.can_send_now());
     player.live.prompt(&Prompt::from("go.")).await.unwrap();
-    // Nothing unread: done, and nothing written.
     for force in [false, true] {
         let mut reply = player.live.send_now(force).await.unwrap();
         assert_eq!(reply.try_recv(), Ok(Ok(())));
@@ -5331,7 +5065,6 @@ async fn live_send_now_errors() {
     player.wait_sent(|l| l["message"]["content"] == "one").await;
     assert_eq!(sent(&player.cli).len(), 2);
 
-    // Refused, both ways: the turn ends as it would have.
     for force in [false, true] {
         player.send_now(force, "now").await;
         player.read(&json!({"type": "control_response", "response": {
@@ -5362,7 +5095,6 @@ async fn live_send_now_with_nothing_left_to_read_ends_the_turn() {
     let lines = dialog("dialog_send_now_answer.jsonl");
     let result = position(&lines, |l| l["type"] == "result");
     let dropped = "dropped:p1:Some(\"Claude Code dropped this message\")";
-    // The prompt is given up before the `result` of what was stopped, and after it.
     for before in [true, false] {
         let mut player = Player::new();
         player.play(&lines[..result]).await;
@@ -5380,7 +5112,6 @@ async fn live_send_now_with_nothing_left_to_read_ends_the_turn() {
     }
 }
 
-/// Claude Code's answer to the interrupt `id`, which cancelled `cancelled`.
 fn stop_answer(id: &str, cancelled: &[&str]) -> Value {
     json!({"type": "control_response", "response": {"subtype": "success", "request_id": id,
         "response": {"still_queued": [], "cancelled": cancelled}}})
@@ -5403,7 +5134,6 @@ async fn live_stop_wins_over_send_now() {
         ["turn_ended:Interrupted", "dropped:p1:None"]
     );
 
-    // Pressed once the `result` of what was stopped is read: no other comes to end the turn.
     let mut player = Player::new();
     player.play(&lines[..=result]).await;
     let uuid = player.live.unread[0].uuid.clone();
@@ -5431,7 +5161,6 @@ async fn live_interrupt_cancels_unread() {
         "tool_result:false",
         "turn_ended:Interrupted",
     ];
-    // As recorded, and told only by the answer or only by the prompts' own lines.
     let is_line = |l: &Value| l["state"] == "cancelled";
     let is_answer = |l: &Value| l["type"] == "control_response";
     let last = lines.len() - 1;
@@ -5463,7 +5192,6 @@ async fn live_interrupt_cancels_unread() {
 
 #[tokio::test]
 async fn live_interrupt_between_turns() {
-    // Unread, and the turn it was given in has ended.
     let unread = async || {
         let mut player = Player::new();
         player.live.prompt(&Prompt::from("go.")).await.unwrap();
@@ -5474,13 +5202,11 @@ async fn live_interrupt_between_turns() {
         player.stop("stop").await;
         player
     };
-    // Taken back in time: no turn.
     let mut player = unread().await;
     player.read(&lifecycle("A", "cancelled"));
     player.read(&stop_answer("stop", &["A"]));
     assert_eq!(player.marks().await, ["dropped:p1:None"]);
 
-    // Read before Claude Code saw the Stop: that turn is the one stopped.
     let mut player = unread().await;
     player.read(&lifecycle("A", "started"));
     player.read(&stop_answer("stop", &[]));
@@ -5508,7 +5234,6 @@ async fn live_failed_interrupt_keeps_unread() {
     );
     assert_eq!(player.marks().await, ["turn_started"]);
     player.read(&lifecycle("A", "started"));
-    // Given up later, but not by that Stop.
     player.read(&lifecycle("B", "discarded"));
     assert_eq!(
         player.marks().await,
@@ -5523,7 +5248,6 @@ async fn live_failed_interrupt_keeps_unread() {
 async fn live_send_now_twice_stays_in_the_turn() {
     let lines = dialog("dialog_send_now_answer.jsonl");
     let result = position(&lines, |l| l["type"] == "result");
-    // Asked again before the `result` of what the first one stopped, and after it.
     for before in [true, false] {
         let mut player = Player::new();
         player.play(&lines[..result]).await;
@@ -5534,7 +5258,6 @@ async fn live_send_now_twice_stays_in_the_turn() {
         if !before {
             player.send_now(true, "again").await;
         }
-        // Nothing runs any more by then.
         player.read(&json!({"type": "control_response", "response": {
             "subtype": "success", "request_id": "again", "response": {"still_queued": []}}}));
         assert_eq!(
@@ -5544,9 +5267,7 @@ async fn live_send_now_twice_stays_in_the_turn() {
     }
 }
 
-/// A turn with a tool running and the unread prompt `p1` (`A`), whose `send_now(true)` was
-/// answered `delivering`. Handwritten, as are the lines the tests read after it: from the
-/// protocol text inside Claude Code 2.1.356, never recorded.
+/// Handwritten from the protocol text inside Claude Code 2.1.356, never recorded.
 async fn delivering() -> Player {
     let mut player = Player::new();
     player.live.prompt(&Prompt::from("go.")).await.unwrap();
@@ -5588,10 +5309,8 @@ async fn live_send_now_stops_later() {
         prompt_marks(&events),
         ["tool_result:false", "taken:p1:true", "turn_ended:Done"]
     );
-    // Not told why: it may have failed by itself.
     assert_eq!(tool_outputs(&events), ["rejected"]);
 
-    // Ended by itself instead: the turn's end, and the prompt opens the next.
     let mut player = delivering().await;
     player.read(&done_result());
     player.read(&lifecycle("A", "started"));
@@ -5614,8 +5333,6 @@ async fn live_send_now_delivered_in_the_turn() {
     player.read(&done_result());
     assert_eq!(player.marks().await, ["taken:p1:true", "turn_ended:Done"]);
 
-    // What came of that `send_now` is over: with another prompt unread, a later abort is the
-    // end of its turn.
     player.live.prompt(&Prompt::from("again.")).await.unwrap();
     player.add("two", "B").await;
     player.read(&aborted_result());
@@ -5627,7 +5344,6 @@ async fn live_send_now_delivered_in_the_turn() {
         ]
     );
 
-    // Over in the same turn too, once it was read or dropped.
     for state in ["started", "discarded"] {
         let mut player = delivering().await;
         player.read(&lifecycle("A", state));
@@ -5653,7 +5369,6 @@ async fn live_stop_after_delivering() {
         ["dropped:p1:None", "turn_ended:Interrupted"]
     );
 
-    // The `result` before the prompt is given up.
     let mut player = delivering().await;
     player.stop("stop").await;
     player.read(&aborted_result());
@@ -5675,7 +5390,6 @@ async fn live_interrupt_cancels_only_with_unread() {
     player.stop("stop").await;
     assert_eq!(requests_until(&player, &cancels).await, [cancels]);
 
-    // Given, but read by then.
     let mut player = Player::new();
     player.live.prompt(&Prompt::from("go.")).await.unwrap();
     player.add("one", "A").await;
@@ -5712,7 +5426,6 @@ async fn live_pictures_go_before_the_text() {
         json!({"type": "user", "message": {"role": "user", "content": content(&prompt.text)},
                "parent_tool_use_id": null, "session_id": "default"})
     );
-    // While that turn runs, and with nothing typed.
     let prompt = with_two_pictures("");
     live.add_prompt("p2", &prompt).await.unwrap();
     let line = sent_with(&prompt.text).await;
@@ -5720,8 +5433,6 @@ async fn live_pictures_go_before_the_text() {
     assert!(line["uuid"].is_string());
 }
 
-/// `args` with the value of `--settings` parsed: the arguments with that value taken out, and
-/// the value.
 fn split_settings(args: &[String]) -> (Vec<String>, Value) {
     let at = args.iter().position(|arg| arg == "--settings").unwrap() + 1;
     let mut rest = args.to_vec();
@@ -5766,7 +5477,6 @@ async fn live_start_args_with_plugins() {
             Some(_) => Launch::Resume(&id),
         };
         let before = args(launch, agent_mcp.as_ref(), None);
-        // Through the fake `claude` (a `.cmd` on Windows): the JSON arrives intact.
         let (rest, settings) = split_settings(&read_recording(&cli).unwrap().args);
         assert_eq!(rest, split_settings(&before).0);
         assert_eq!(
@@ -5779,7 +5489,6 @@ async fn live_start_args_with_plugins() {
                 },
             })
         );
-        // No switches: as without any.
         assert_eq!(args(launch, agent_mcp.as_ref(), Some(&none)), before);
     }
 }
@@ -5798,7 +5507,6 @@ async fn live_plugins_leave_the_project_alone() {
     assert_eq!(tree(&fake.work), before);
 }
 
-/// Variables with values that something on the way could change.
 fn variables() -> Variables {
     let all = [
         ("FAKE_TOKEN", "fake a=b;c %FAKE_TOKEN% \"q\" \\"),
@@ -5825,7 +5533,6 @@ async fn live_start_with_variables() {
     );
     let other = fake.home.join(".claude-work");
     std::fs::create_dir_all(&other).unwrap();
-    // The last ones are the Hub's to decide.
     let mut given = variables();
     for name in ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_ENTRYPOINT", "CLAUDECODE"] {
         given.0.insert(name.into(), "fake".into());

@@ -1,10 +1,6 @@
-//! When agy has read a prompt it got while it works. agy sends no sign of it, so it is told from
-//! the steps agy's output is made of: text and thoughts (if any) under one `messageId`, then a
-//! `usage_update` with `turnUsage`, then the `tool_call`s of that step. Each step sees the
-//! prompts that came before it started.
-//!
-//! When it is unclear whether a step started before or after a prompt came, the prompt counts as
-//! unread for one step more: told late is harmless, told early is wrong.
+//! agy sends no sign that it has read a prompt, so it is told from the steps of its output:
+//! text and thoughts (if any) under one `messageId`, a `usage_update` with `turnUsage`, then the
+//! `tool_call`s of that step. Each step sees the prompts that came before it started.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -13,28 +9,20 @@ use serde_json::Value;
 
 use super::background::forwarded;
 
-/// The steps of agy's output and the prompts it has not read yet.
 #[derive(Default)]
 pub(super) struct Reading {
-    /// In the order they were written to agy.
     unread: Vec<Unread>,
-    /// Every `messageId` seen.
     messages: HashSet<String>,
-    /// The tool calls agy may be waiting for, by `toolCallId`.
     calls: HashMap<String, Call>,
 }
 
 struct Unread {
     prompt_id: String,
-    /// agy may have been making a step when it got the prompt, and that step, which does not see
-    /// it, has not ended.
     in_step: bool,
 }
 
-/// A tool call that has not ended.
 struct Call {
     since: Instant,
-    /// How long agy waits for it before it goes on with its next step; `None`: to its end.
     wait: Option<Duration>,
 }
 
@@ -45,7 +33,6 @@ impl Call {
 }
 
 impl Reading {
-    /// A prompt is about to be written to agy.
     pub(super) fn sent(&mut self, prompt_id: &str) {
         let in_step = !self.calls.values().any(Call::holds_agy);
         self.unread.push(Unread {
@@ -54,15 +41,12 @@ impl Reading {
         });
     }
 
-    /// Takes a prompt out; whether it was unread.
     pub(super) fn remove(&mut self, prompt_id: &str) -> bool {
         let before = self.unread.len();
         self.unread.retain(|unread| unread.prompt_id != prompt_id);
         self.unread.len() < before
     }
 
-    /// The turn ended: the prompts still unread, in order. A call still open is in the
-    /// background now; it is kept, or its next update would make it look new.
     pub(super) fn end_turn(&mut self) -> Vec<String> {
         for call in self.calls.values_mut() {
             call.wait = Some(Duration::ZERO);
@@ -70,7 +54,6 @@ impl Reading {
         self.unread.drain(..).map(|u| u.prompt_id).collect()
     }
 
-    /// Takes in one update: the prompts it shows agy had read before it, in order.
     pub(super) fn take(&mut self, update: &Value) -> Vec<String> {
         let field = |key: &str| update.get(key).and_then(Value::as_str);
         match field("sessionUpdate") {
@@ -94,8 +77,6 @@ impl Reading {
         Vec::new()
     }
 
-    /// agy has started a step: it has read every prompt but those that came while it may have
-    /// been making this very step, and those after them: agy reads in order.
     fn step_seen(&mut self) -> Vec<String> {
         let read = self.unread.iter().take_while(|u| !u.in_step).count();
         self.unread.drain(..read).map(|u| u.prompt_id).collect()
@@ -130,7 +111,7 @@ impl Reading {
     }
 }
 
-/// Whether a `usage_update` ends a step: the one at the start of a turn has no `turnUsage`.
+/// The `usage_update` at the start of a turn has no `turnUsage`.
 pub(super) fn ends_step(update: &Value) -> bool {
     update
         .pointer("/_meta/antigravity/turnUsage")

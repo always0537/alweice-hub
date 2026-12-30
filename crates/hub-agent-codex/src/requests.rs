@@ -1,6 +1,3 @@
-//! Codex's requests to the person (approvals, questions, MCP forms) as Hub requests, the Hub's
-//! answers as the results Codex waits for, and what to send back when the turn is stopped.
-
 use hub_agent_base::session::{Answer, OptionRole, Question, Request, RequestKind, RequestOption};
 use serde_json::{Value, json};
 
@@ -12,7 +9,6 @@ const PATCH_LEGACY: &str = "applyPatchApproval";
 const ELICITATION: &str = "mcpServer/elicitation/request";
 const USER_INPUT: &str = "item/tool/requestUserInput";
 
-/// The requests this knows.
 #[derive(Clone, Copy)]
 enum Kind {
     Command,
@@ -39,12 +35,10 @@ impl Kind {
     }
 }
 
-/// The protocol's whole set of decisions for a command or file change, for a request that
-/// does not list its own.
+/// The protocol's whole set, for a request that does not list its own.
 const ALL_DECISIONS: &[&str] = &["accept", "acceptForSession", "decline", "cancel"];
 
-/// The legacy approvals' decisions. The legacy protocol has no `cancel`: `abort` denies and
-/// ends the turn.
+/// The legacy protocol has no `cancel`: `abort` denies and ends the turn.
 const LEGACY_DECISIONS: &[(&str, &str)] = &[
     ("approved", "Allow once"),
     ("approved_for_session", "Allow for this session"),
@@ -62,7 +56,6 @@ fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
-/// A decision this does not know has none: a lead may pick what is [`OptionRole::Once`].
 fn role_of(id: &str) -> Option<OptionRole> {
     match id {
         "accept" | "approved" | GRANT => Some(OptionRole::Once),
@@ -97,8 +90,6 @@ fn permission(
     }
 }
 
-/// The decisions a command or file change offers: its `availableDecisions`, or the whole set
-/// when it has none.
 fn decisions(params: &Value) -> Vec<Value> {
     match params.get("availableDecisions").and_then(Value::as_array) {
         Some(list) => list.clone(),
@@ -106,8 +97,7 @@ fn decisions(params: &Value) -> Vec<Value> {
     }
 }
 
-/// A decision's id: the string itself, or the only key of an object such as
-/// `{"acceptWithExecpolicyAmendment":{...}}`.
+/// A string, or an object with one key such as `{"acceptWithExecpolicyAmendment":{...}}`.
 fn decision_id(decision: &Value) -> Option<&str> {
     match decision {
         Value::String(id) => Some(id),
@@ -156,8 +146,7 @@ fn reason(params: &Value) -> Option<String> {
 }
 
 fn command_title(params: &Value) -> String {
-    // `command` is the whole shell line Codex runs (the shell's path included); the first
-    // action is what the model asked for.
+    // `command` is the whole shell line; the first action is what the model asked for.
     let action = params
         .pointer("/commandActions/0/command")
         .and_then(Value::as_str);
@@ -176,9 +165,6 @@ fn edit_title(files: &[impl AsRef<str>]) -> String {
     }
 }
 
-/// Whether an elicitation may be accepted as it is: a plain form that asks for no fields. The
-/// Hub can neither fill in fields nor show or open the page of another mode (`url`), so those
-/// may only be declined or cancelled.
 fn acceptable(params: &Value) -> bool {
     let form = str_field(params, "mode") == Some("form");
     let has_fields = params
@@ -224,10 +210,6 @@ fn questions(params: &Value) -> Vec<Question> {
         .collect()
 }
 
-/// A Codex request as a Hub request; `None` for a method this does not know (the caller
-/// answers it with an error). `title_prefix` is `"<agentPath>: "` for a child conversation's
-/// request and empty otherwise; `file_changes` are the files of the file change item the
-/// request is about, which the request itself does not name.
 pub(super) fn to_request(
     request_id: &str,
     method: &str,
@@ -341,8 +323,6 @@ fn permissions(granted: Value) -> Value {
     json!({ "permissions": granted, "scope": "turn" })
 }
 
-/// What each request is answered with when it is denied: by the person, by an answer that does
-/// not fit it, or by stopping the turn.
 fn denied(kind: Kind) -> Option<Value> {
     match kind {
         Kind::Command | Kind::FileChange => Some(decision(json!("cancel"))),
@@ -353,7 +333,6 @@ fn denied(kind: Kind) -> Option<Value> {
     }
 }
 
-/// The result for questions: what each is answered with, by its id.
 fn answered(answers: impl IntoIterator<Item = (String, Vec<String>)>) -> Value {
     let answers: serde_json::Map<String, Value> = answers
         .into_iter()
@@ -362,14 +341,11 @@ fn answered(answers: impl IntoIterator<Item = (String, Vec<String>)>) -> Value {
     json!({ "answers": answers })
 }
 
-/// The result for questions left without an answer: Codex goes on with an empty one for each.
+/// Codex goes on with an empty answer for each question.
 pub(super) fn unanswered(questions: &[Question]) -> Value {
     answered(questions.iter().map(|q| (q.id.clone(), Vec::new())))
 }
 
-/// The result to send Codex for `answer`. The caller has checked `answer` against the request
-/// (`Request::check`); an answer that does still not fit is sent as a denial rather than
-/// guessed at.
 pub(super) fn to_result(method: &str, params: &Value, answer: &Answer) -> Value {
     let Some(kind) = Kind::of(method) else {
         return Value::Null;
@@ -415,9 +391,7 @@ pub(super) fn to_result(method: &str, params: &Value, answer: &Answer) -> Value 
     }
 }
 
-/// The result to send for this request when the turn is stopped while it waits; `None` when
-/// it is not to be answered. Codex takes back a question itself when its turn is interrupted
-/// and ignores a later answer, so questions are left unanswered.
+/// Codex takes back a question itself when its turn is interrupted and ignores a later answer.
 pub(super) fn on_interrupt(method: &str, _params: &Value) -> Option<Value> {
     denied(Kind::of(method)?)
 }

@@ -1,5 +1,3 @@
-//! The agy adapter's ACP client and session reading, against fake `agy` CLIs.
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -22,26 +20,22 @@ use tokio::process::Command;
 use super::Agy;
 use super::sessions::{self, ShortLived};
 
-/// Strings for `CliScript`.
 pub(super) fn lines(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
-/// An ACP client on a fake CLI called `fake-acp` in `dir`.
 fn acp_client(dir: &Path, script: &CliScript) -> (RpcClient, PathBuf) {
     let cli = write_recording_cli(dir, "fake-acp", script).unwrap();
     let process = StdioProcess::spawn(Command::new(&cli)).unwrap();
     (RpcClient::new(process, Header::Required), cli)
 }
 
-/// Ends the fake CLI (stdin closed, it exits) and returns the lines it read, parsed.
 async fn sent_lines(mut client: RpcClient, cli: &Path) -> Vec<Value> {
     client.process().close_stdin();
     client.process().wait_exit().await;
     recorded(cli)
 }
 
-/// The lines the fake CLI at `cli` has read so far, parsed.
 pub(super) fn recorded(cli: &Path) -> Vec<Value> {
     read_recording(cli)
         .unwrap()
@@ -104,7 +98,6 @@ async fn acp_message_then_exit() {
         ..CliScript::default()
     };
     let (mut client, _cli) = acp_client(dir.path(), &script);
-    // At the end of stdin it exits with 2.
     client.process().close_stdin();
 
     assert_eq!(
@@ -230,7 +223,6 @@ async fn acp_skips_lines_it_does_not_know() {
     );
 }
 
-/// A temporary home folder and an empty `bin/` that is the whole PATH.
 struct Fake {
     _dir: TempDir,
     home: PathBuf,
@@ -258,14 +250,12 @@ impl Fake {
         }
     }
 
-    /// Puts a fake `agy` in `bin/` that answers `initialize` as agy does, then by `replies`.
     fn agy(&self, replies: &[(&str, &[&str])]) -> PathBuf {
         let mut rules = vec![init_rule(INIT_RESULT)];
         rules.extend(replies.iter().map(|(on, out)| (on.to_string(), lines(out))));
         self.agy_with(rules)
     }
 
-    /// Puts a fake `agy` in `bin/` that answers only by `rules`.
     fn agy_with(&self, rules: Vec<(String, Vec<String>)>) -> PathBuf {
         let script = CliScript {
             replies: rules,
@@ -278,7 +268,6 @@ impl Fake {
 /// The `result` of agy 1.5.22's `initialize` response, shortened.
 pub(super) const INIT_RESULT: &str = r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"close":{},"load":{},"list":{}}},"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.27"},"authMethods":[]}"#;
 
-/// A rule answering `initialize` with `result`.
 pub(super) fn init_rule(result: &str) -> (String, Vec<String>) {
     (
         "\"initialize\"".to_string(),
@@ -288,12 +277,10 @@ pub(super) fn init_rule(result: &str) -> (String, Vec<String>) {
     )
 }
 
-/// A response to the request read, with `result`.
 pub(super) fn reply(result: &str) -> String {
     format!(r#"{{"jsonrpc":"2.0","id":{{{{id}}}},"result":{result}}}"#)
 }
 
-/// The methods of the requests in `sent`, in order.
 fn methods(sent: &[Value]) -> Vec<&str> {
     sent.iter()
         .filter_map(|line| line["method"].as_str())
@@ -356,8 +343,6 @@ async fn initialize_without_protocol_version_is_protocol() {
     );
 }
 
-/// Puts into `bin` an `agy` that does not read stdin: it prints `boom` to stderr (when
-/// `boom`) and exits with `code` at once.
 #[cfg(windows)]
 pub(super) fn early_exit_agy(bin: &Path, boom: bool, code: i32) {
     // `>&2 echo boom`, not `echo boom 1>&2`: cmd prints the space before the redirection too.
@@ -372,8 +357,8 @@ pub(super) fn early_exit_agy(bin: &Path, boom: bool, code: i32) {
     use std::process::Stdio;
     let say = if boom { "echo boom >&2\n" } else { "" };
     let text = format!("#!/bin/sh\n{say}exit {code}\n");
-    // Written by a `sh` of its own, never opened for writing in this process: a child another
-    // test thread starts meanwhile would hold it open, and running it would fail (ETXTBSY).
+    // Written by a `sh` of its own: a child another test thread starts meanwhile would hold a
+    // file opened here, and running it would fail (ETXTBSY).
     let mut child = std::process::Command::new("/bin/sh")
         .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
         .arg(bin.join(Agy.executable()))
@@ -414,7 +399,6 @@ async fn closes_stdin_after_the_result() {
     let started = Instant::now();
     agy.end().await;
 
-    // The fake exits only at the end of its stdin; killing it would take the full 3 seconds.
     assert!(started.elapsed() < Duration::from_secs(3));
     let pid = read_recording(&cli).unwrap().pid;
     assert!(!hub_platform::native().is_alive(pid));
@@ -428,14 +412,12 @@ const S4: &str = "44444444-4444-4444-8444-444444444444";
 const S5: &str = "55555555-5555-4555-8555-555555555555";
 const S6: &str = "66666666-6666-4666-8666-666666666666";
 
-/// A working folder in the fake's temporary folder.
 fn work_dir(fake: &Fake) -> PathBuf {
     let work = fake.home.parent().unwrap().join("work");
     std::fs::create_dir_all(work.join("sub")).unwrap();
     work
 }
 
-/// A `session/list` rule answering with these sessions.
 fn list_rule(sessions: Value) -> (String, Vec<String>) {
     (
         "\"session/list\"".to_string(),
@@ -443,7 +425,6 @@ fn list_rule(sessions: Value) -> (String, Vec<String>) {
     )
 }
 
-/// `list_existing` against a fake `agy` whose `session/list` gives `sessions`.
 async fn listed(fake: &Fake, cwd: &Path, sessions: Value) -> Vec<ExistingSession> {
     fake.agy_with(vec![init_rule(INIT_RESULT), list_rule(sessions)]);
     sessions::list_existing(&fake.env(), cwd).await.unwrap()
@@ -456,7 +437,6 @@ fn ids(sessions: &[ExistingSession]) -> Vec<&str> {
         .collect()
 }
 
-/// `path` as agy writes some folders on Windows: `/C:/Users/...`.
 pub(super) fn slash_drive(path: &Path) -> String {
     format!("/{}", path.to_string_lossy().replace('\\', "/"))
 }
@@ -502,7 +482,6 @@ async fn same_folder_in_other_spellings() {
     let found = listed(&fake, &work, Value::Array(sessions.clone())).await;
     assert_eq!(ids(&found), expected);
 
-    // The folder asked about spelled otherwise too.
     let asked = PathBuf::from(format!("{raw}/"));
     let found = listed(&fake, &asked, Value::Array(sessions)).await;
     assert_eq!(ids(&found), expected);
@@ -594,7 +573,6 @@ fn rfc3339_parsing() {
     }
 }
 
-/// A `session/update` of session `S1`, as `session/load` replays it.
 fn update(update: Value) -> String {
     json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": S1, "update": update}})
         .to_string()
@@ -604,7 +582,6 @@ fn chunk(kind: &str, text: &str) -> Value {
     json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}})
 }
 
-/// A replayed tool call, in the shape agy 1.5.22 replays it (paths and output replaced).
 fn tool_call(id: &str, status: Option<&str>) -> Value {
     let mut call = json!({
         "sessionUpdate": "tool_call",
@@ -631,13 +608,10 @@ fn tool_update(id: &str, status: &str) -> Value {
 /// The `result` of agy 1.5.22's `session/load` response, shortened.
 const LOAD_RESULT: &str = r#"{"sessionId":"11111111-1111-4111-8111-111111111111","modes":{"currentModeId":"default","availableModes":[]},"configOptions":[]}"#;
 
-/// The `session/list` entry of `S1` in `cwd`.
 fn s1_entry(cwd: &Path) -> Value {
     json!({"sessionId": S1, "cwd": slash_drive(cwd), "title": "Read the file", "updatedAt": "2026-12-08T03:04:05Z"})
 }
 
-/// A fake `agy` whose `session/list` gives `entries` and whose `session/load` prints
-/// `replay` and then `load_reply`.
 fn history_agy(fake: &Fake, entries: Value, replay: &[String], load_reply: &str) -> PathBuf {
     let mut load: Vec<String> = replay.to_vec();
     load.push(load_reply.to_string());
@@ -750,7 +724,6 @@ async fn history_takes_title_from_the_list() {
     let replay = [chunk("user_message_chunk", "Hi.")].map(update);
     let items = vec![user("Hi.")];
 
-    // Listed before the load.
     let fake = Fake::new();
     let work = work_dir(&fake);
     let other = json!({"sessionId": S2, "cwd": slash_drive(&work), "title": "Other", "updatedAt": "2026-01-01T00:00:00Z"});
@@ -770,7 +743,6 @@ async fn history_takes_title_from_the_list() {
     let load_at = sent.iter().position(|m| m == "session/load").unwrap();
     assert!(list_at < load_at);
 
-    // Listed without a title or time.
     let fake = Fake::new();
     history_agy(
         &fake,
@@ -783,7 +755,6 @@ async fn history_takes_title_from_the_list() {
     assert!(!transcript.title_by_user);
     assert_eq!(transcript.updated_at, None);
 
-    // Not listed.
     let fake = Fake::new();
     history_agy(&fake, json!([other]), &replay, &reply(LOAD_RESULT));
     let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
@@ -791,7 +762,6 @@ async fn history_takes_title_from_the_list() {
     assert_eq!((transcript.title, transcript.updated_at), (None, None));
     assert_eq!(transcript.items, items);
 
-    // The list fails.
     let fake = Fake::new();
     let mut load = replay.to_vec();
     load.push(reply(LOAD_RESULT));
@@ -809,7 +779,6 @@ async fn history_takes_title_from_the_list() {
     assert_eq!(transcript.items, items);
 }
 
-/// The methods of the requests the fake CLI at `cli` read, in order.
 fn methods_of(cli: &Path) -> Vec<String> {
     methods(&recorded(cli))
         .into_iter()
@@ -859,7 +828,6 @@ async fn missing_session_is_history_missing() {
     );
 }
 
-/// Every file under `dir`, with its content, sorted by path.
 fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut out = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
@@ -939,12 +907,10 @@ async fn history_refuses_agent_requests() {
 async fn dropping_history_leaves_no_process() {
     let fake = Fake::new();
     let work = work_dir(&fake);
-    // `session/load` is never answered.
     let cli = fake.agy_with(vec![init_rule(INIT_RESULT), list_rule(json!([]))]);
     let env = fake.env();
     let mut history = Box::pin(sessions::history(&env, S1, &work));
 
-    // Driven until the load is sent (PowerShell may take a while to start), then for 500 ms.
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let polled = tokio::time::timeout(Duration::from_millis(50), &mut history).await;
@@ -967,8 +933,6 @@ async fn dropping_history_leaves_no_process() {
     }
 }
 
-/// `items` with every tool item's details (kind, target, input, output, diff) left out, for
-/// the tests of what items the updates make; the details have tests of their own.
 pub(super) fn plain_items(items: Vec<Item>) -> Vec<Item> {
     items
         .into_iter()
@@ -986,7 +950,6 @@ pub(super) fn plain_items(items: Vec<Item>) -> Vec<Item> {
 
 #[tokio::test]
 async fn replay_tool_details() {
-    // agy 1.5.27's replay of a finished `run_command` (`load_replay.jsonl`, line 2).
     let fake = Fake::new();
     let work = work_dir(&fake);
     let path =
@@ -1002,7 +965,6 @@ async fn replay_tool_details() {
     let input = serde_json::to_string_pretty(&call["rawInput"]).unwrap();
     let output = "Command exited with code 0.\n\nNo output from the command.";
 
-    // One replayed call makes both events.
     let events = sessions::Updates::new(&work).events(&call);
     assert_eq!(
         events,
@@ -1033,7 +995,6 @@ async fn replay_tool_details() {
         ]
     );
 
-    // Folded by the history: one whole tool item.
     history_agy(&fake, json!([]), &[update(call)], &reply(LOAD_RESULT));
     let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
     assert_eq!(
@@ -1056,8 +1017,6 @@ async fn replay_tool_details() {
 
 const STEPS_TITLE: &str = "Run update_steps";
 
-/// An `update_steps` call with these `args`, in the shape agy 1.5.27 sends it (`rawInput` the
-/// same as `args`).
 fn steps_call_with(id: &str, args: Value) -> Value {
     json!({
         "sessionUpdate": "tool_call",
@@ -1071,12 +1030,10 @@ fn steps_call_with(id: &str, args: Value) -> Value {
     })
 }
 
-/// An `update_steps` call with these `args.steps`.
 fn steps_call(id: &str, steps: Value) -> Value {
     steps_call_with(id, json!({"steps": steps}))
 }
 
-/// agy's update of an `update_steps` call: it says `other` again.
 fn steps_update(id: &str, status: &str) -> Value {
     json!({
         "sessionUpdate": "tool_call_update",
@@ -1103,7 +1060,6 @@ fn replace(items: Vec<TodoEntry>) -> Option<ToolTodos> {
     })
 }
 
-/// The `tool_call` event of an `update_steps` call (`call`) with this kind and list.
 fn steps_event(call: &Value, kind: ToolKind, todos: Option<ToolTodos>) -> SessionEvent {
     SessionEvent::ToolCall {
         tool_call_id: call["toolCallId"].as_str().unwrap().into(),
@@ -1118,7 +1074,6 @@ fn steps_event(call: &Value, kind: ToolKind, todos: Option<ToolTodos>) -> Sessio
     }
 }
 
-/// The `tool_result` event of an `update_steps` call with this kind.
 fn steps_result(id: &str, ok: bool, kind: ToolKind) -> SessionEvent {
     SessionEvent::ToolResult {
         tool_call_id: id.into(),
@@ -1223,7 +1178,6 @@ fn update_steps_results_keep_the_kind() {
     let steps = json!([{"status": "in_progress", "title": "A"}]);
     let mut updates = sessions::Updates::new(&work);
 
-    // To-do updates: their results say `todos`, whatever agy's update says.
     updates.events(&steps_call("t1", steps.clone()));
     assert_eq!(
         updates.events(&steps_update("t1", "completed")),
@@ -1236,7 +1190,6 @@ fn update_steps_results_keep_the_kind() {
         [steps_result("t2", false, ToolKind::Todos)]
     );
 
-    // A call that is not one: as before.
     updates.events(&steps_call("t3", json!("A")));
     assert_eq!(
         updates.events(&steps_update("t3", "completed")),
@@ -1261,7 +1214,6 @@ async fn replay_update_steps() {
         todo("B", TodoStatus::InProgress),
     ]);
 
-    // One replayed call makes both events.
     let events = sessions::Updates::replay(&work).events(&call);
     assert_eq!(
         events,
@@ -1271,7 +1223,6 @@ async fn replay_update_steps() {
         ]
     );
 
-    // Folded by the history: one whole to-do item, with the call's list.
     history_agy(
         &fake,
         json!([]),
@@ -1317,8 +1268,6 @@ fn other_tools_ignore_steps() {
 
 #[tokio::test]
 async fn history_keeps_update_steps() {
-    // The updates of the recorded turn (`turn_steps.jsonl`, agy 1.5.27) replayed by
-    // `session/load`, after the user's message.
     let fake = Fake::new();
     let work = work_dir(&fake);
     let path =
@@ -1394,10 +1343,7 @@ async fn history_keeps_update_steps() {
 
 #[tokio::test]
 async fn history_replays_compact_as_a_message() {
-    // probe/agy-replay.jsonl lines 4-9 (agy 1.5.27): the replay of a conversation compacted
-    // with `/compact keep the greeting`, session id replaced. The replay cannot tell whether a
-    // compaction went well, so `/compact` stays a message and no divider is drawn (PRD-21
-    // decision 23).
+    // What agy 1.5.27 replays of a compacted conversation does not tell whether it went well.
     let fake = Fake::new();
     let work = work_dir(&fake);
     let path =
@@ -1438,15 +1384,12 @@ async fn history_replays_compact_as_a_message() {
     );
 }
 
-/// The picture an agy fixture asks for (`live/turn_picture.jsonl`, `live/picture_replay.jsonl`).
 pub(super) const PICTURE_PATH: &str =
     "C:\\Users\\alway\\AppData\\Local\\Temp\\tmp.XYxSnBETMQ\\user-login-flow.html";
 pub(super) const PICTURE_TITLE: &str = "使用者登入流程圖";
 pub(super) const PICTURE_ID: &str = "3b9e6c1d2a4f40b8a1c3e5f7091b2d4e";
 pub(super) const PICTURE_REFUSED: &str = "Pictures cannot load anything from outside: https://cdn.example/x.js. Use /picture-lib/... or put it inline.";
 
-/// The two picture tool items of agy 1.5.27's picture fixtures: the first failed, the second
-/// showed the picture.
 pub(super) fn agy_picture_items() -> [Item; 2] {
     let input = json!({
         "Arguments": {"path": PICTURE_PATH, "title": PICTURE_TITLE},
@@ -1488,8 +1431,6 @@ pub(super) fn agy_picture_items() -> [Item; 2] {
 
 #[tokio::test]
 async fn history_replays_picture_calls() {
-    // probe/agy-probe10.jsonl lines 4-19 (agy 1.5.27), session id replaced: the failed call
-    // replays as one `tool_call` with `status: "failed"`, the other as one with `"completed"`.
     let fake = Fake::new();
     let work = work_dir(&fake);
     let path =
@@ -1524,7 +1465,6 @@ async fn history_replays_picture_calls() {
         })
         .collect();
     assert_eq!(pictures, agy_picture_items().iter().collect::<Vec<_>>());
-    // The other tools of the replay have no picture, and no picture card is left over.
     assert!(tools.iter().all(|item| match item {
         Item::Tool { kind, picture, .. } => picture.is_some() == (*kind == Some(ToolKind::Picture)),
         _ => true,
@@ -1543,7 +1483,6 @@ async fn history_shows_the_pictures_the_text_names() {
         chunk("agent_message_chunk", "A cat."),
         user(&one),
         chunk("agent_message_chunk", "A dog."),
-        // Read together: agy puts nothing between them.
         user("first"),
         user(&one),
         user(&format!("third\n\n{two}")),
@@ -1592,21 +1531,17 @@ async fn history_tells_messages_with_files_apart() {
     let user = |text: &str| chunk("user_message_chunk", text);
     let answer = || chunk("agent_message_chunk", "Done.");
     let replay = [
-        // The first has a file.
         user(&format!("look\n\n{one}")),
         user("and this"),
         answer(),
-        // The second.
         user("look"),
         user(two),
         answer(),
-        // Both, and one message in two chunks.
         user("look"),
         user(&format!("\n\n{one}\n{two}")),
         user(two),
         user(&format!("more\n\n{one}")),
         answer(),
-        // A file and a picture.
         user(&format!("{one}\n\n{picture}")),
         user(&format!("{two}\n\n{picture}")),
         user("last"),
@@ -1651,7 +1586,7 @@ async fn history_tells_messages_with_files_apart() {
 async fn history_shows_mail() {
     let fake = Fake::new();
     let work = work_dir(&fake);
-    // PRD-57 R1 and R2 (agy 1.6.4, 2026-12-26), de-identified.
+    // agy 1.6.4, de-identified.
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy/live/mail_replay.jsonl");
     let replay: Vec<String> = std::fs::read_to_string(path)
@@ -1683,7 +1618,6 @@ async fn history_shows_mail() {
     }
 }
 
-/// agy gives up on a call of a tool after 180 seconds.
 #[test]
 fn agy_does_not_wait_for_the_user() {
     assert_eq!(Agy.tool_wait(), Some(Duration::from_secs(170)));
@@ -1693,7 +1627,6 @@ fn agy_does_not_wait_for_the_user() {
 async fn history_shows_what_a_team_sends_as_live() {
     let fake = Fake::new();
     let work = work_dir(&fake);
-    // In the shape of `mail_replay.jsonl`: messages read together follow each other.
     let mut replay = Vec::new();
     let mut want = Vec::new();
     for (prompt, item) in team_prompts() {

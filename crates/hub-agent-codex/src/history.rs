@@ -1,6 +1,4 @@
-//! A conversation's content so far, from the items Codex saved of it (`thread/items/list`,
-//! ADR-50-1): the items a live session gets, with the same ids, made into the same cards.
-//! Codex's own record of a conversation is never opened: its format is internal and changes.
+//! Codex's own record files are never read: their format is internal and changes.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -12,19 +10,16 @@ use serde_json::{Value, json};
 use super::items::{tool_call, tool_result};
 use super::server::call;
 
-/// The `historyMode` of a conversation whose items Codex can list.
 const PAGINATED: &str = "paginated";
-/// How many items one `thread/items/list` asks for. Codex 0.180.0 gives at most 100, whatever
-/// is asked.
+/// Codex 0.180.0 gives at most 100, whatever is asked.
 const PAGE_SIZE: u64 = 100;
 
-/// One entry of `thread/items/list`.
 #[derive(Debug)]
 struct Saved {
     turn_id: String,
     item_type: String,
     item: Value,
-    /// When the item started, in unix milliseconds. Codex 0.149.1 did not save it.
+    /// Unix milliseconds; Codex 0.149.1 did not save it.
     started_at: Option<i64>,
 }
 
@@ -36,10 +31,6 @@ fn unexpected(what: &str) -> DriverError {
     DriverError::Protocol(format!("thread/items/list result has {what}"))
 }
 
-/// The content of `thread` (as `thread/read` or `thread/resume` gave it), its paths shown
-/// relative to `cwd`: all of it or an error, never a part. `HistoryMissing` for a conversation
-/// saved the old way, and for one whose items are gone. Keeps no timer: the caller bounds the
-/// wait.
 pub(super) async fn read(
     client: &mut RpcClient,
     thread: &Value,
@@ -51,15 +42,13 @@ pub(super) async fn read(
         return Err(DriverError::HistoryMissing);
     }
     let saved = list(client, id).await?;
-    // With its database gone Codex lists nothing and reports no error, but still knows the
-    // conversation's first message. Shown as empty, the conversation would look erased.
+    // With its database gone Codex lists nothing and reports no error, but still has the preview.
     if saved.is_empty() && str_field(thread, "preview").is_some_and(|p| !p.is_empty()) {
         return Err(DriverError::HistoryMissing);
     }
     Ok(content(saved, cwd))
 }
 
-/// Every page of `thread/items/list`.
 async fn list(client: &mut RpcClient, thread_id: &str) -> Result<Vec<Saved>, DriverError> {
     let mut saved = Vec::new();
     let mut cursor: Option<String> = None;
@@ -73,7 +62,6 @@ async fn list(client: &mut RpcClient, thread_id: &str) -> Result<Vec<Saved>, Dri
         if next.is_none() {
             return Ok(saved);
         }
-        // It would ask for the same page for ever.
         if next == cursor {
             return Err(unexpected("the cursor it was asked with"));
         }
@@ -81,7 +69,6 @@ async fn list(client: &mut RpcClient, thread_id: &str) -> Result<Vec<Saved>, Dri
     }
 }
 
-/// The entries of one page, and the cursor of the next.
 fn page(mut result: Value) -> Result<(Vec<Saved>, Option<String>), DriverError> {
     let Some(Value::Array(data)) = result.get_mut("data").map(Value::take) else {
         return Err(unexpected("no data list"));
@@ -115,8 +102,7 @@ fn entry(mut entry: Value) -> Result<Saved, DriverError> {
     })
 }
 
-/// Codex lists items in the order they ended; a live session shows them in the order they
-/// started. An item without a time stays behind the one listed before it.
+/// Codex lists items in the order they ended, not the order they started.
 fn sort_by_start(saved: &mut [Saved]) {
     let mut last = None;
     for one in saved.iter_mut() {
@@ -126,7 +112,6 @@ fn sort_by_start(saved: &mut [Saved]) {
     saved.sort_by_key(|one| one.started_at);
 }
 
-/// The texts of a `userMessage`, one per line; empty when it holds only pictures.
 fn user_text(item: &Value) -> String {
     let texts: Vec<&str> = item
         .get("content")
@@ -139,18 +124,14 @@ fn user_text(item: &Value) -> String {
     texts.join("\n")
 }
 
-/// Entries in the order Codex lists them, as the items of a conversation.
 fn content(mut saved: Vec<Saved>, cwd: &Path) -> Vec<Item> {
     sort_by_start(&mut saved);
-    // A compaction is a turn of its own when the user asked for it (`/compact`); in a turn the
-    // user started, Codex did it by itself.
+    // `/compact` is a turn of its own; Codex's own compaction is within the user's turn.
     let prompted: HashSet<&str> = saved
         .iter()
         .filter(|one| one.item_type == "userMessage")
         .map(|one| one.turn_id.as_str())
         .collect();
-    // The turns that have shown a message of the user's. One of only pictures is not shown and
-    // does not count: the next would be `mid_turn` and join the turn before.
     let mut shown: HashSet<&str> = HashSet::new();
     let mut folder = Folder::new();
     for one in &saved {
@@ -185,7 +166,6 @@ fn content(mut saved: Vec<Saved>, cwd: &Path) -> Vec<Item> {
                 folder.push_event(&SessionEvent::CompactStarted { trigger });
                 folder.push_event(&SessionEvent::CompactEnded { ok: true });
             }
-            // Everything else is a card or, like `reasoning`, nothing.
             _ => {
                 for event in [tool_call(item, cwd), tool_result(item, cwd)]
                     .into_iter()

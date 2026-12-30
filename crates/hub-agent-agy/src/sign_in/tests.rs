@@ -1,5 +1,3 @@
-//! Signing in to Antigravity CLI, against a fake `agy` that prints what 1.6.3 does.
-
 use hub_agent_base::adapters::sign_in::testing::{Fake, check_dropping, check_folders};
 use hub_agent_base::sign_in::{SignInError, SignInStep};
 use hub_platform::testing::{CliScript, read_recording};
@@ -29,7 +27,6 @@ fn script() -> CliScript {
             ],
         )],
         exits: vec![("good".into(), 0), ("bad".into(), 1)],
-        // Only the end of stdin gives this one.
         exit_code: 9,
         ..CliScript::default()
     }

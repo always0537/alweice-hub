@@ -1,33 +1,18 @@
-//! The control requests Claude Code sends the Hub, and the answers the Hub writes back on its
-//! stdin: the person's answers to `can_use_tool` (a permission, `AskUserQuestion`'s questions,
-//! `ExitPlanMode`'s plan), and the Hub's own to everything else. The Hub registers one Stop
-//! hook ([`STOP_HOOK`]), answered with `{}`; any other callback id gets what the SDK answers
-//! when it has none.
-
 use hub_agent_base::session::{Answer, OptionRole, Question, Request, RequestKind, RequestOption};
 use serde_json::{Value, json};
 
 use crate::tool_title::tool_title;
 
-/// The callback id of the Hub's one hook, a Stop hook (DESIGN-19 I3): the SDK numbers its
-/// callbacks `hook_<n>` from 0 in the order it registers them, and the Hub registers one.
+/// The SDK numbers its callbacks `hook_<n>` from 0 in the order it registers them.
 pub(super) const STOP_HOOK: &str = "hook_0";
 
-/// The `hooks` of the Hub's `initialize` request: one Stop matcher with [`STOP_HOOK`].
-///
-/// ported from claude-agent-sdk 0.2.193 _internal/query.py Query.initialize (hooks_config:
-/// one matcher, no timeout or on_failure; the callback id is `f"hook_{self.next_callback_id}"`,
-/// and the Hub's one callback is the SDK's first)
+/// ported from claude-agent-sdk 0.2.193 _internal/query.py Query.initialize (hooks_config)
 pub(super) fn hooks() -> Value {
     json!({"Stop": [{"matcher": null, "hookCallbackIds": [STOP_HOOK]}]})
 }
 
-/// A control request the Hub answers at once, and the answer: the line to write on stdin.
-/// `None` when the request gets no answer (see [`answer_at_once`]).
 pub(super) type AtOnce = Option<Value>;
 
-/// The success answer to the control request `request_id`.
-///
 /// ported from claude-agent-sdk 0.2.190 _internal/query.py _handle_control_request (the
 /// `success_response` it writes)
 pub(super) fn success(request_id: &Value, response: Value) -> Value {
@@ -37,8 +22,6 @@ pub(super) fn success(request_id: &Value, response: Value) -> Value {
     })
 }
 
-/// The error answer to the control request `request_id`.
-///
 /// ported from claude-agent-sdk 0.2.190 _internal/query.py _handle_control_request (the
 /// `error_response` it writes)
 pub(super) fn error(request_id: &Value, text: &str) -> Value {
@@ -48,8 +31,6 @@ pub(super) fn error(request_id: &Value, text: &str) -> Value {
     })
 }
 
-/// Whether Python reads `value` as true (`not value` is false): everything but `null`,
-/// `false`, `0`, `""`, `[]` and `{}`.
 pub(super) fn py_truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
@@ -61,9 +42,8 @@ pub(super) fn py_truthy(value: &Value) -> bool {
     }
 }
 
-/// `value` as Python's `str()` writes it in an f-string, for the JSON values that can occur:
-/// a string as it is, `None`, `True`, `False`, a number as JSON writes it. (A list or an
-/// object, which no field read here holds, is written as JSON.)
+/// As Python's `str()` writes it in an f-string, for the JSON values that can occur; a list or an
+/// object, which no field read here holds, is written as JSON.
 pub(super) fn py_str(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
@@ -79,25 +59,14 @@ pub(super) fn key_error(key: &str) -> String {
     format!("'{key}'")
 }
 
-/// The answer to a control request the Hub does not ask anyone about: every one but
-/// `can_use_tool`. The Hub registers one Stop hook, answered with `{}`; any other callback id
-/// gets what the SDK answers when it has none. The Hub has no SDK MCP servers, so
-/// `mcp_message` gets what the SDK answers when it has none; a subtype the SDK has no branch
-/// for gets its error, so the CLI never waits on it.
-///
 /// ported from claude-agent-sdk 0.2.190 _internal/query.py _handle_control_request and
 /// _handle_sdk_mcp_request (the branches for no registered hook and no SDK MCP server)
 ///
-/// The Stop hook: ported from claude-agent-sdk 0.2.193 _internal/query.py
-/// _handle_control_request (hook_callback: the callback's output, through
-/// `_convert_hook_output_for_cli`, is the success `response`). The Hub's callback returns `{}`
-/// (it neither blocks nor changes the turn, DESIGN-19 I3), so there is no `async_` or
-/// `continue_` to convert; the answer is queued in the same `take_line` that read the
-/// request, as the CLI waits for it. What the hook's input says is read by the caller.
+/// The Stop hook: ported from claude-agent-sdk 0.2.193 _internal/query.py _handle_control_request
+/// (hook_callback)
 ///
-/// A request without `request_id`, `request` or `request.subtype` gets no answer: the SDK
-/// reads those three before its `try`, so the `KeyError` ends its handler without writing
-/// anything (and without a `request_id` there is nothing to answer to).
+/// A request without `request_id`, `request` or `request.subtype` gets no answer: the SDK reads
+/// those before its `try`, so the `KeyError` ends its handler without writing anything.
 pub(super) fn answer_at_once(message: &Value) -> AtOnce {
     let request_id = message.get("request_id")?;
     let request = message.get("request")?;
@@ -134,15 +103,11 @@ pub(super) fn answer_at_once(message: &Value) -> AtOnce {
     Some(error(request_id, &text))
 }
 
-/// The message of a refused permission (K119).
 pub(super) const DENY_MESSAGE: &str = "The user denied this.";
-/// The message of a plan sent back to planning (K119).
 pub(super) const KEEP_PLANNING_MESSAGE: &str = "The user wants to keep planning.";
 
-/// The `response` of the answer to a request the person passed over for a new message.
-///
 /// ported from claude-agent-sdk 0.2.205 _internal/permissions.py answer_permission_request (the
-/// `PermissionResultDeny` shape); the text is the Hub's own.
+/// `PermissionResultDeny` shape); the text is the Hub's own
 pub(super) fn not_answered() -> Value {
     json!({
         "behavior": "deny",
@@ -150,13 +115,11 @@ pub(super) fn not_answered() -> Value {
     })
 }
 
-/// The `response` of the answer to `asked` when the person answered it with a message, `words`,
-/// which was sent as a prompt. Only the main agent reads prompts, so a subagent gets the words
-/// here.
+/// Only the main agent reads prompts, so a subagent gets the words here.
 ///
 /// ported from claude-agent-sdk 0.2.205 _internal/permissions.py answer_permission_request (the
-/// `PermissionResultDeny` shape; `agent_id` is only there for a subagent); the text is the
-/// Hub's own.
+/// `PermissionResultDeny` shape; `agent_id` is only there for a subagent); the text is the Hub's
+/// own
 pub(super) fn replied(asked: &Asked, words: &str) -> Value {
     if !asked.by_subagent {
         return not_answered();
@@ -167,33 +130,22 @@ pub(super) fn replied(asked: &Asked, words: &str) -> Value {
     })
 }
 
-/// A `can_use_tool` request waiting for the person's answer.
 #[derive(Debug, Clone)]
 pub(super) struct Asked {
-    /// Its `request_id` as the CLI wrote it, to answer with.
     pub request_id: Value,
     pub kind: RequestKind,
-    /// The tool's input, sent back as `updatedInput`.
     pub input: Value,
-    /// Its `permission_suggestions`, in order: option `s<i>` is the `i`-th.
     pub suggestions: Vec<Value>,
     pub options: Vec<RequestOption>,
-    /// Whether a subagent asks (it has an `agent_id`).
     pub by_subagent: bool,
 }
 
-/// What a control request from the CLI calls for.
 pub(super) enum Incoming {
-    /// Write this answer at once.
     Answer(Value),
-    /// Ask the person.
     Ask(Box<(Request, Asked)>),
-    /// Nothing (see [`answer_at_once`]).
     Nothing,
 }
 
-/// What a control request from the CLI calls for: `can_use_tool` asks the person, every other
-/// one is answered at once ([`answer_at_once`]).
 pub(super) fn incoming(message: &Value) -> Incoming {
     let request = message.get("request");
     let subtype = request
@@ -214,20 +166,15 @@ pub(super) fn incoming(message: &Value) -> Incoming {
     }
 }
 
-/// The text of a request id, as the Hub keys it.
 pub(super) fn id_text(request_id: &Value) -> String {
     py_str(request_id)
 }
 
-/// Checks a permission suggestion the way the SDK reads it, before asking anyone.
+/// ported from claude-agent-sdk 0.2.190 types.py PermissionUpdate.from_dict (the keys it requires;
+/// a `KeyError` there makes `_handle_control_request` answer the whole request with an error)
 ///
-/// ported from claude-agent-sdk 0.2.190 types.py PermissionUpdate.from_dict (the keys it
-/// requires: `type`, and `toolName` in each rule when `rules` is set; a `KeyError` there makes
-/// `_handle_control_request` answer the whole request with an error)
-///
-/// Difference, on purpose: a suggestion that is not an object, or `rules` that is not a list,
-/// is an error here with a text of the Hub's; the SDK fails on those too, with Python's
-/// `AttributeError` or `TypeError` text.
+/// Difference, on purpose: a suggestion that is not an object, or `rules` that is not a list, is an
+/// error with a text of the Hub's; the SDK's is Python's `AttributeError` or `TypeError` text.
 fn check_suggestion(suggestion: &Value) -> Result<(), String> {
     let Some(fields) = suggestion.as_object() else {
         return Err("a permission suggestion is not an object".to_string());
@@ -249,7 +196,6 @@ fn check_suggestion(suggestion: &Value) -> Result<(), String> {
     }
 }
 
-/// A JSON value as a label shows it: a string as it is, anything else as JSON.
 fn shown(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
@@ -257,8 +203,6 @@ fn shown(value: &Value) -> String {
     }
 }
 
-/// What a permission suggestion allows, for its option's label (K119): each rule as
-/// `<toolName>(<ruleContent>)`, a mode as `mode <mode>`, folders as they are, else its type.
 fn suggestion_text(suggestion: &Value) -> String {
     let kind = suggestion.get("type").map(shown).unwrap_or_default();
     let list = |key: &str| -> Vec<&Value> {
@@ -301,14 +245,10 @@ fn option(id: &str, label: &str, role: Option<OptionRole>) -> RequestOption {
     }
 }
 
-/// The request to show for a `can_use_tool`, and what answering it needs.
+/// ported from claude-agent-sdk 0.2.205 _internal/permissions.py answer_permission_request (up to
+/// the callback: the order the fields are read in, a missing one answered with its `KeyError` text)
 ///
-/// ported from claude-agent-sdk 0.2.205 _internal/permissions.py answer_permission_request (up
-/// to the callback: `input`, then the suggestions, then `tool_name` are read, a missing one
-/// answered with its `KeyError` text; of the rest of the context only `agent_id` is used). The
-/// callback is the person: the options are the protocol's two answers (allow, deny) and one
-/// allow per suggestion (DESIGN-05 I1); `AskUserQuestion` takes its answers in `updatedInput`,
-/// as Claude Code's documentation describes it, the person's own words in place of a label.
+/// `AskUserQuestion` takes its answers in `updatedInput`, as Claude Code's documentation says.
 fn ask(request_id: &Value, request: &Value) -> Result<(Asked, Request), String> {
     let input = request.get("input").ok_or_else(|| key_error("input"))?;
     let suggestions: Vec<Value> = match request.get("permission_suggestions") {
@@ -401,9 +341,6 @@ fn ask(request_id: &Value, request: &Value) -> Result<(Asked, Request), String> 
     Ok((asked, request))
 }
 
-/// A permission suggestion as the answer sends it back, or `None` when it lacks a field its
-/// type needs (the answer then has no `updatedPermissions` at all).
-///
 /// ported from claude-agent-sdk 0.2.190 types.py PermissionUpdate.from_dict and to_dict, and
 /// _internal/query.py _permission_updates_to_wire
 fn permission_update_to_wire(suggestion: &Value) -> Option<Value> {
@@ -446,11 +383,8 @@ fn permission_update_to_wire(suggestion: &Value) -> Option<Value> {
     Some(Value::Object(wire))
 }
 
-/// The `response` of the answer to `asked`, and the label of the answer.
-///
 /// ported from claude-agent-sdk 0.2.205 _internal/permissions.py answer_permission_request (the
-/// `PermissionResultAllow` and `PermissionResultDeny` shapes: `updatedInput` is the original
-/// input unless the answer changes it, `updatedPermissions` only when given)
+/// `PermissionResultAllow` and `PermissionResultDeny` shapes)
 pub(super) fn answer_response(asked: &Asked, answer: &Answer) -> Result<(Value, String), String> {
     match (asked.kind, answer) {
         (RequestKind::Permission | RequestKind::Plan, Answer::Option { option_id }) => {

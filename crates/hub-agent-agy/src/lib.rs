@@ -1,12 +1,5 @@
-//! Antigravity CLI (`agy`). Only its default folder, `~/.gemini`: `agy` has no way to point at
-//! another folder, so a terminal taking over a conversation could not reach the same account.
-//!
-//! Signed in when `~/.gemini/antigravity-cli/` holds `antigravity-oauth-token` or, since a newer
-//! agy, `antigravity-oauth-token-unified`; without either, when `agy login --status` says so (see
-//! `login_status.rs`). (`~/.gemini/oauth_creds.json` belongs to Gemini CLI and says nothing about
-//! agy.) The account's e-mail is in what `agy login --status` prints; the files are never read.
-//!
-//! The account's quota is read with `agy -p /usage` in an empty folder (see `quota.rs`).
+//! agy has no way to point at another folder than `~/.gemini`. A newer agy signs in with
+//! `antigravity-oauth-token-unified`. `~/.gemini/oauth_creds.json` belongs to Gemini CLI.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -38,7 +31,6 @@ const DIR_NAME: &str = ".gemini";
 const TOKEN_DIR: &str = "antigravity-cli";
 const TOKEN_FILES: [&str; 2] = ["antigravity-oauth-token", "antigravity-oauth-token-unified"];
 
-/// The files that say agy is signed in when either exists.
 fn token_files(home: &Path) -> [PathBuf; 2] {
     let folder = Agy.default_dir(home).join(TOKEN_DIR);
     TOKEN_FILES.map(|name| folder.join(name))

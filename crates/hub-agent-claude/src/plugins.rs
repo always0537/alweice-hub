@@ -1,15 +1,7 @@
-//! Claude Code's plugins, with `claude plugin ...` (as of Claude Code 2.1.356): the ones of the
-//! user, and apart from them those that are installed for one project only (scope `project` or
-//! `local`). The built-in ones are none of the Hub's business.
-//!
-//! The list says of a project's plugin whether it is on where the command runs, which is not in the
-//! project: the project's own files are read for that. They can also have the Hub's switches in
-//! them, which are not plugins of the project.
-//!
-//! These are commands of the CLI, not part of the Agent SDK: the SDK (0.2.205) only loads plugin
-//! folders for one session (`ClaudeAgentOptions.plugins`) and has nothing that lists, installs,
-//! switches or uninstalls them, for the user or for a project. Nor does it write a project's settings, so the Hub does that itself, in
-//! `.claude/settings.local.json`, the user's own of the project's settings files.
+//! As of Claude Code 2.1.356. `claude plugin list` says of a project's plugin whether it is on
+//! where the command runs, not in the project: the project's own files are read for that. The SDK
+//! (0.2.205) only loads plugin folders for one session and has nothing that lists, installs,
+//! switches or uninstalls them, nor does it write a project's settings.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -41,7 +33,6 @@ pub(super) struct ClaudePlugins;
 
 const BUILT_IN: &str = "builtin";
 
-/// The object that says in a settings file which plugins are on.
 const ENABLED: &str = "enabledPlugins";
 
 const LOCAL_FILE: &str = ".claude/settings.local.json";
@@ -51,18 +42,15 @@ const PROJECT_FILE: SingleFile = SingleFile {
     edit: |text, ending, wanted| set_members(text, ENABLED, ending, wanted),
 };
 
-/// The scopes of a plugin only one project has, each with its settings file there. The first file
-/// that says something of a plugin counts.
+/// The first file that says something of a plugin counts.
 const PROJECT_SCOPES: [(&str, &str); 2] =
     [("local", LOCAL_FILE), ("project", ".claude/settings.json")];
 
-/// A plugin in `claude plugin list --json`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Listed {
     id: String,
     scope: String,
-    /// The folder it is installed for, but for the scope `user`.
     project_path: Option<String>,
     enabled: bool,
     /// The version it had when it was installed.
@@ -73,7 +61,6 @@ struct Listed {
     errors: Vec<String>,
 }
 
-/// `None` for a built-in one.
 fn found(listed: Listed, market: &str) -> Option<Found> {
     let (name, marketplace) = split_id(&listed.id);
     if marketplace.as_deref() == Some(BUILT_IN) {
@@ -83,7 +70,6 @@ fn found(listed: Listed, market: &str) -> Option<Found> {
         name,
         ours: marketplace.as_deref() == Some(market),
         from_other_hub: is_other_hubs(marketplace.as_deref(), market),
-        // It keeps no copy.
         packed: None,
         marketplace,
         version: listed.folder_version.or(listed.version),
@@ -92,8 +78,6 @@ fn found(listed: Listed, market: &str) -> Option<Found> {
     })
 }
 
-/// The plugins in `all` that are installed for the project at `root` only. `market` is the Hub's.
-/// Blocks.
 fn of_project(all: Vec<Listed>, market: &str, home: &Path, root: &Path) -> Vec<ProjectCopy> {
     let key = dir_key(root);
     let is_there = |listed: &Listed| {
@@ -154,7 +138,7 @@ impl PluginCli for ClaudePlugins {
         &Claude
     }
 
-    /// It loads the plugin from the store itself.
+    /// Claude Code loads the plugin from the store itself.
     fn keeps_copy(&self) -> bool {
         false
     }
@@ -163,7 +147,6 @@ impl PluginCli for ClaudePlugins {
         set_account(cmd, dir);
     }
 
-    /// The plugins are in Claude Code's own format.
     fn usable(&self, _mcp: &BTreeMap<String, Value>) -> bool {
         true
     }
@@ -231,7 +214,7 @@ impl PluginCli for ClaudePlugins {
         reading(move || Ok(of_project(all, &market, &home, &root))).await
     }
 
-    /// In the project itself: the CLI takes a project's plugin from the folder it runs in.
+    /// The CLI takes a project's plugin from the folder it runs in.
     async fn uninstall_from_project(
         &self,
         at: At<'_>,

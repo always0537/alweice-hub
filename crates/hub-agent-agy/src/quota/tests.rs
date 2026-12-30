@@ -1,6 +1,3 @@
-//! Reading agy's quota: the parsing and classifying on their own, and the command against fake
-//! `agy` CLIs (never the real one).
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -21,14 +18,12 @@ fn fixture() -> String {
         .to_string()
 }
 
-/// The fixture with `change` applied, as one line.
 fn fixture_with(change: impl FnOnce(&mut Value)) -> String {
     let mut value: Value = serde_json::from_str(&fixture()).unwrap();
     change(&mut value);
     value.to_string()
 }
 
-/// The bucket `index` of group `group` in a usage line.
 fn bucket(value: &mut Value, group: usize, index: usize) -> &mut Value {
     &mut value["command"]["data"]["groups"][group]["buckets"][index]
 }
@@ -64,7 +59,6 @@ fn third_party(windows: Vec<QuotaWindow>) -> QuotaGroup {
     }
 }
 
-/// The quota the fixture holds.
 fn recorded_quota() -> Quota {
     Quota {
         extra: None,
@@ -82,8 +76,6 @@ fn unavailable(message: &str) -> QuotaError {
     QuotaError::unavailable(message)
 }
 
-/// A temporary home folder, an empty `bin/` that is the whole PATH, and where the probe
-/// folder goes (not made yet).
 struct Fake {
     _dir: TempDir,
     home: PathBuf,
@@ -113,13 +105,11 @@ impl Fake {
         }
     }
 
-    /// Puts a fake `agy` in `bin/` that runs `script`.
     fn agy(&self, script: CliScript) -> PathBuf {
         write_recording_cli(&self.bin, super::Agy.executable(), &script).unwrap()
     }
 }
 
-/// Waits up to 20 seconds for the fake CLI's recording to name its grandchild.
 async fn recording_with_grandchild(cli: &Path) -> Recording {
     let started = Instant::now();
     loop {
@@ -133,7 +123,6 @@ async fn recording_with_grandchild(cli: &Path) -> Recording {
     }
 }
 
-/// Asserts the fake CLI and its grandchild end within 5 seconds.
 async fn assert_gone(recording: &Recording) {
     let pids = [
         recording.pid,
@@ -208,7 +197,6 @@ async fn usage_output_maps_to_quota() {
 
 #[test]
 fn usage_output_rules() {
-    // Noise around the line, CRLF line ends.
     let noisy = format!(
         "Checking for updates...\r\n\r\n{}\r\n\r\ndone\r\n",
         fixture()
@@ -216,7 +204,6 @@ fn usage_output_rules() {
     assert_eq!(parse_usage(&noisy), Ok(recorded_quota()));
     assert_eq!(judge_run(&noisy, "", Some(0), false), Ok(recorded_quota()));
 
-    // A disabled bucket goes; a group with every bucket disabled goes.
     let line = fixture_with(|v| {
         bucket(v, 0, 1)["disabled"] = json!(true);
         bucket(v, 1, 0)["disabled"] = json!(true);
@@ -230,7 +217,6 @@ fn usage_output_rules() {
         })
     );
 
-    // No group has a window left.
     let line = fixture_with(|v| {
         for (g, b) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
             bucket(v, g, b)["disabled"] = json!(true);
@@ -244,7 +230,6 @@ fn usage_output_rules() {
         })
     );
 
-    // Windows other than 5h and weekly go; an epoch reset time is none.
     let line = fixture_with(|v| {
         bucket(v, 0, 1)["window"] = json!("daily");
         bucket(v, 0, 0)["reset_time"] = json!("1970-01-01T00:00:00Z");
@@ -260,7 +245,6 @@ fn usage_output_rules() {
         })
     );
 
-    // Remaining fractions to basis points used.
     for (remaining, used) in [
         (json!(0.9), 1000),
         (json!(0.95), 500),
@@ -284,8 +268,6 @@ fn usage_output_rules() {
         );
     }
 
-    // Another group: named by agy; no model list: the title is the name. 7d before 5h in the
-    // output still shows 5h first.
     let line = fixture_with(|v| {
         v["command"]["data"]["groups"] = json!([{
             "name": "Other Models",
@@ -310,7 +292,6 @@ fn usage_output_rules() {
         })
     );
 
-    // A usage line without groups.
     let line = fixture_with(|v| v["command"]["data"] = json!("none"));
     assert_eq!(
         judge_run(&line, "", Some(0), false),
@@ -323,7 +304,6 @@ fn usage_output_errors() {
     let classify = |stdout: &str, stderr: &str| judge_run(stdout, stderr, Some(1), false);
     let turn = Err(unavailable("usage ran a model turn"));
 
-    // A model turn.
     assert_eq!(classify(r#"{"status":"SUCCESS","num_turns":1}"#, ""), turn);
     assert_eq!(
         classify(&fixture_with(|v| v["conversation_id"] = json!("c-1")), ""),
@@ -337,7 +317,6 @@ fn usage_output_errors() {
         turn
     );
 
-    // Signed out.
     for (stdout, stderr) in [
         (
             "",
@@ -354,7 +333,6 @@ fn usage_output_errors() {
         );
     }
 
-    // Other structured errors.
     for (error, message) in [
         (
             r#"{"status":"PERMISSION_DENIED"}"#,
@@ -374,7 +352,6 @@ fn usage_output_errors() {
             "{error}"
         );
     }
-    // The first one known decides.
     assert_eq!(
         classify(
             "",
@@ -383,7 +360,6 @@ fn usage_output_errors() {
         Err(unavailable("rate limited"))
     );
 
-    // Reported errors, masked.
     assert_eq!(
         classify(
             r#"{"status":"ERROR","error":"quota service down for a.b@example.com"}"#,
@@ -392,7 +368,6 @@ fn usage_output_errors() {
         Err(unavailable("quota service down for [email]"))
     );
 
-    // Nothing printed, timed out, exit codes.
     assert_eq!(
         judge_run("", "", Some(0), false),
         Err(unavailable("agy reported no usage"))
@@ -427,7 +402,6 @@ async fn usage_exit_code_and_stderr_reach_the_rules() {
 
 #[tokio::test]
 async fn usage_timeout_kills_the_group() {
-    // No agy at all.
     let fake = Fake::new();
     match AGY_QUOTA.read(&fake.env(), None, &fake.probe).await {
         Err(QuotaError::Unavailable { message, .. }) => assert!(!message.is_empty()),
@@ -440,9 +414,6 @@ async fn usage_timeout_kills_the_group() {
         ..CliScript::default()
     });
     let timeout = Duration::from_secs(10);
-    // The clock `run_probe`'s limit runs on stands still until the fake has started its
-    // grandchild (once 13 s on a CI machine, usually under 1 s); from then on the whole limit
-    // passes in real time.
     tokio::time::pause();
     // A blocking task: while one runs, tokio does not move a paused clock on its own.
     let waiting = tokio::task::spawn_blocking({
@@ -480,7 +451,6 @@ async fn dropping_the_read_kills_the_group() {
     });
     let env = fake.env();
     let read = AGY_QUOTA.read(&env, None, &fake.probe);
-    // The read is dropped once the fake has started its grandchild.
     let recording = tokio::select! {
         result = read => panic!("ended on its own: {result:?}"),
         recording = recording_with_grandchild(&cli) => recording,
@@ -519,7 +489,6 @@ fn every_signed_out_phrase_is_not_signed_in() {
 
 #[test]
 fn classification_order() {
-    // A model turn beats a usage line.
     assert_eq!(
         judge_run(
             &fixture_with(|v| v["num_turns"] = json!(1)),
@@ -529,7 +498,6 @@ fn classification_order() {
         ),
         Err(unavailable("usage ran a model turn"))
     );
-    // A usage line beats an AGY_ERROR.
     assert_eq!(
         judge_run(
             &fixture(),
@@ -539,7 +507,6 @@ fn classification_order() {
         ),
         Ok(recorded_quota())
     );
-    // An AGY_ERROR beats a signed-out phrase.
     assert_eq!(
         judge_run(
             "",
@@ -549,12 +516,10 @@ fn classification_order() {
         ),
         Err(unavailable("rate limited"))
     );
-    // A signed-out phrase beats a timeout.
     assert_eq!(
         judge_run("", "please sign in", None, true),
         Err(QuotaError::NotSignedIn)
     );
-    // AGY_ERROR's status in any case.
     assert_eq!(
         judge_run(
             "",
@@ -564,7 +529,6 @@ fn classification_order() {
         ),
         Err(unavailable("no Antigravity quota for this account"))
     );
-    // Text after the object.
     assert_eq!(
         judge_run(
             "",
@@ -574,7 +538,6 @@ fn classification_order() {
         ),
         Err(unavailable("rate limited"))
     );
-    // Status and code disagree: 403's group comes before 429's.
     assert_eq!(
         judge_run(
             "",
@@ -644,7 +607,7 @@ fn buckets_and_groups_missing_fields_are_dropped() {
 #[tokio::test]
 async fn group_is_killed_after_a_normal_exit() {
     // On Windows the fake's grandchild keeps the stderr pipe open, so this read ends by the
-    // 30 s timeout (still `Ok`: a usage line beats a timeout); on Linux it ends at once.
+    // 30 s timeout; on Linux it ends at once.
     let fake = Fake::new();
     let cli = fake.agy(CliScript {
         stdout: vec![fixture()],
@@ -660,7 +623,6 @@ async fn group_is_killed_after_a_normal_exit() {
 
 #[tokio::test]
 async fn startup_failures_have_fixed_messages() {
-    // No agy: nothing is made on disk.
     let fake = Fake::new();
     assert_eq!(
         AGY_QUOTA.read(&fake.env(), None, &fake.probe).await,
@@ -670,7 +632,6 @@ async fn startup_failures_have_fixed_messages() {
     );
     assert!(!fake.probe.exists());
 
-    // The probe folder cannot be made: its parent is a file.
     let fake = Fake::new();
     fake.agy(CliScript {
         stdout: vec![fixture()],
@@ -678,7 +639,6 @@ async fn startup_failures_have_fixed_messages() {
     });
     std::fs::write(fake.probe.parent().unwrap(), "").unwrap();
     match AGY_QUOTA.read(&fake.env(), None, &fake.probe).await {
-        // The rest is the OS's error text, which differs by system and language.
         Err(QuotaError::Unavailable { message, .. }) => {
             assert!(message.starts_with("couldn't make "), "{message}")
         }

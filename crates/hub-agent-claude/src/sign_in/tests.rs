@@ -1,4 +1,4 @@
-//! Signing in to Claude Code, against a fake `claude` that prints what 2.1.356 does.
+//! The fake `claude` prints what Claude Code 2.1.356 does.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -53,7 +53,6 @@ fn script() -> CliScript {
             ),
         ],
         exits: vec![("good#code".into(), 0), ("bad#code".into(), 1)],
-        // Only the end of stdin gives this one.
         exit_code: 9,
         ..CliScript::default()
     }
@@ -102,8 +101,6 @@ async fn a_refused_code_fails() {
     let mut running = fake.sign_in(&Claude, None);
     assert_eq!(running.step().await, paste_code());
     running.send("bad#code");
-    // The steps are left to the runner's own test: a fake that takes longer than
-    // `REFUSAL_LIMIT` to end on a busy machine would add one here.
     assert_eq!(running.end().await.0, Err(SignInError::CodeRejected));
 }
 
@@ -128,7 +125,6 @@ async fn runs_in_the_account_folder() {
         assert!(!recording.env.contains_key("CLAUDECODE"));
     }
 
-    // Removed also when this process has none to pass on.
     let removed = |name: &str, dir: Option<&Path>| {
         command(Path::new("x"), &fake.home, dir)
             .as_std()

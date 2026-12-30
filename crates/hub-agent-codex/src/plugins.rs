@@ -1,10 +1,5 @@
-//! Codex's plugins (as of codex-cli 0.180.0): `codex plugin ...` installs and removes them,
-//! `config/value/write` of a short-lived `codex app-server` switches them.
-//!
-//! What is installed is read from the account's `config.toml`, never written there:
-//! `codex plugin list` has taken more than two minutes.
-//!
-//! For one project they are in the project's `.codex/config.toml`, which no command writes.
+//! `codex plugin list` has taken more than two minutes, so what is installed is read from
+//! `config.toml`. No command writes a project's `.codex/config.toml` (codex-cli 0.180.0).
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -33,8 +28,8 @@ pub(super) static CODEX_PLUGINS: Driver<CodexPlugins> = Driver(CodexPlugins);
 
 pub(super) struct CodexPlugins;
 
-/// What Codex says when it knows the marketplace from another folder. The only text of a CLI
-/// that is looked at: nothing else tells this failure from others.
+/// What Codex says when it knows the marketplace from another folder; nothing else tells this
+/// failure from others.
 const OTHER_SOURCE: &str = "different source";
 
 const PROJECT_FILE: SingleFile = SingleFile {
@@ -42,11 +37,8 @@ const PROJECT_FILE: SingleFile = SingleFile {
     edit: set_tables,
 };
 
-/// How a version starts that the Hub made up, from the commit, for a plugin that names none.
 const MADE_UP: &str = "0.0.0-g";
 
-/// The plugins in the account folder `dir`. A `config.toml` that cannot be read is an error, so
-/// that the user learns why nothing is listed; a missing one is an account without plugins.
 fn installed(dir: &Path, market: &str) -> Result<Vec<Found>, PluginError> {
     let unreadable = |why: &str| PluginError::new(&format!("couldn't read {CONFIG_FILE}: {why}"));
     let text = match std::fs::read_to_string(dir.join(CONFIG_FILE)) {
@@ -81,8 +73,7 @@ fn installed(dir: &Path, market: &str) -> Result<Vec<Found>, PluginError> {
     Ok(found.collect())
 }
 
-/// Whether the account in the folder `dir` trusts the project at `root`: only then does Codex read
-/// the project's own `config.toml`.
+/// Codex reads a project's own `config.toml` only when the account trusts the project.
 fn is_trusted(dir: &Path, root: &Path) -> bool {
     let text = std::fs::read_to_string(dir.join(CONFIG_FILE)).unwrap_or_default();
     let config: toml::Table = toml::from_str(&text).unwrap_or_default();
@@ -90,7 +81,7 @@ fn is_trusted(dir: &Path, root: &Path) -> bool {
     let mut projects = projects.into_iter().flatten();
     let key = |path: &Path| {
         let path = path.to_string_lossy();
-        // As Windows spells a path it has resolved.
+        // Windows puts `\\?\` before a path it has resolved.
         let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
         let path = hub_platform::normalize_dir(path, dir).unwrap_or_else(|_| path.into());
         hub_platform::dir_key(&path)
@@ -102,8 +93,7 @@ fn is_trusted(dir: &Path, root: &Path) -> bool {
     })
 }
 
-/// The copy Codex keeps of a plugin, in a folder named after its version. An update while the
-/// plugin is in use leaves the old one there for a while: the last changed one counts.
+/// An update while the plugin is in use leaves the old copy there for a while.
 fn copy(dir: &Path, marketplace: &str, name: &str) -> Option<PathBuf> {
     let copies = dir.join("plugins/cache").join(marketplace).join(name);
     std::fs::read_dir(copies)
@@ -117,7 +107,6 @@ fn copy(dir: &Path, marketplace: &str, name: &str) -> Option<PathBuf> {
         .map(|(_, copy)| copy)
 }
 
-/// The version of the plugin in the folder `copy`; `None` for one the Hub made up.
 fn version(copy: &Path) -> Option<String> {
     let version = copy.file_name()?.to_string_lossy();
     (!version.starts_with(MADE_UP)).then(|| version.into_owned())
@@ -151,7 +140,7 @@ impl CodexPlugins {
 
     async fn switch(&self, at: At<'_>, name: &str, on: bool) -> Result<Ran, PluginError> {
         let command = "codex config/value/write".to_string();
-        // Codex would write the setting all the same, and by that the plugin counts as installed.
+        // Codex would switch a plugin that is not installed too, and then count it as installed.
         let found = self.list(at).await?;
         if !found.iter().any(|p| p.ours && p.name == name) {
             return Ok(Ran {

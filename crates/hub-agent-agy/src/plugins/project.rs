@@ -1,9 +1,3 @@
-//! The Hub's plugins in a project's `.agents`, which agy reads: a copy of each that is on, and the
-//! names of those that are off in `exclude` of `plugins.json`.
-//!
-//! agy goes by name alone, so nothing is said there about a name that someone else's plugin has,
-//! in the project or in the user's agy: it would be theirs that is turned on or off.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -21,21 +15,14 @@ const FILE: &str = ".agents/plugins.json";
 const EXCLUDE: &str = "exclude";
 const COPIES: &str = ".agents/plugins";
 
-/// What there is to do in a project.
 struct Look {
-    /// Whether the file is there.
     has_file: bool,
-    /// Which names go into `exclude`, and which out of it.
     add: Vec<String>,
     take: Vec<String>,
-    /// The plugins to copy, and the copies to delete.
     copy: Vec<String>,
     delete: Vec<String>,
-    /// What the Hub has there now, of what an earlier call wrote down.
     now: Ours,
-    /// What it has there once all is done.
     then: Ours,
-    /// The first reason why a part of what is set cannot be done.
     problem: Option<ProjectProblem>,
 }
 
@@ -45,11 +32,8 @@ struct Ours {
     copies: BTreeSet<String>,
 }
 
-/// Whose a plugin in the project is.
 enum Whose {
-    /// This Hub's, from the packing the store holds now or another.
     Ours { is_current: bool },
-    /// Someone else's, or something the Hub cannot look into; what that means for the Hub's.
     Other(ProjectProblem),
 }
 
@@ -57,7 +41,6 @@ fn copy_of(name: &str) -> String {
     format!("{COPIES}/{name}")
 }
 
-/// [`copy_of`] as the caller is told it.
 fn path_of(name: &str) -> String {
     copy_of(name) + "/"
 }
@@ -66,13 +49,11 @@ fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
-/// The marker the plugin `name` has in the store.
 fn packed(at: ProjectAt<'_>, name: &str) -> Option<Marker> {
     Marker::read(&at.hub.store.join("plugins").join(name))
 }
 
-/// The plugins in the project at `root` that the Hub with the id `hub` did not put there. Whoever
-/// wrote the project made them: no link is followed.
+/// Untrusted: whoever wrote the project made these, so no link is followed.
 pub(super) fn others(root: &Path, hub: &str) -> Result<Vec<ProjectCopy>, PluginError> {
     let project = Project::new(root, root);
     if !project.has_folder(COPIES) {
@@ -151,7 +132,6 @@ fn look(
     let mut problem = None;
     let is_excluded = |name: &String| match &excluded {
         Ok(excluded) => excluded.contains(name),
-        // Nobody can tell: what was written down counts.
         Err(_) => true,
     };
     let is_ours = |(_, whose): &&(String, Whose)| matches!(whose, Whose::Ours { .. });
@@ -197,7 +177,6 @@ fn look(
                     then.excluded.insert(name.clone());
                 }
             }
-            // One that is there and not the Hub's is the user's: it does what is wanted.
             (Ok(excluded), false) => {
                 if is_mine || !excluded.contains(name) {
                     then.excluded.insert(name.clone());
@@ -224,7 +203,6 @@ fn look(
         }
     }
     if let Err(why) = excluded {
-        // It stays as it is, whatever is in it.
         if now
             .excluded
             .iter()
@@ -250,8 +228,6 @@ fn look(
     })
 }
 
-/// What the Hub left in the project, when `ours` is what it has there. `has_made_file`: it made
-/// the file just now. `folders` are those it made now.
 fn written(
     ours: Ours,
     before: &Written,
@@ -331,9 +307,7 @@ pub(super) fn write(
         }
     };
 
-    // A plugin that goes off is excluded before its copy goes: in between it must not be as it is
-    // everywhere else. The others go first: one can be in the way of a copy, called the same but
-    // for the case.
+    // One can be in the way of a copy, called the same but for the case.
     let (goes_off, goes): (Vec<&String>, Vec<&String>) = look
         .delete
         .iter()
@@ -361,7 +335,6 @@ pub(super) fn write(
                 folders.extend(project.make_folder(FOLDER)?);
             }
             project.change(FILE, &|text| {
-                // Someone may have changed it since it was looked at.
                 let there = names(text, EXCLUDE)?;
                 let has = |name: &&String| there.contains(name);
                 let add: Vec<String> = look.add.iter().filter(|n| !has(n)).cloned().collect();
@@ -395,7 +368,6 @@ pub(super) fn write(
     }
 }
 
-/// Puts a copy of the folder that turns `name` on in place of the one the Hub has there.
 fn copy(at: ProjectAt<'_>, project: &Project<'_>, name: &str) -> Result<(), ProjectProblem> {
     let from = at.folders.join("on").join(name).join(COPIES).join(name);
     let marker = packed(at, name);

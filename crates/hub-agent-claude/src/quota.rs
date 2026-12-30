@@ -1,10 +1,6 @@
-//! Claude's account quota, read once from Anthropic's OAuth usage endpoint with the access
-//! token in the account folder's `.credentials.json`.
-//!
-//! The Hub's own rule (ADR-17-1, DESIGN-17 I2); claude-agent-sdk has no usage endpoint. The
-//! credentials file is only read: the token is never refreshed or written back (refreshing
-//! rotates the refresh token and could sign the user's Claude Code out). An expired token is
-//! [`QuotaError::Stale`]: Claude Code renews it the next time it uses the account.
+//! claude-agent-sdk has no usage endpoint. The token is never refreshed here: that rotates the
+//! refresh token and could sign the user's Claude Code out. Claude Code renews an expired one
+//! itself.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -28,7 +24,6 @@ pub(super) struct ClaudeQuota;
 
 pub(super) static CLAUDE_QUOTA: ClaudeQuota = ClaudeQuota;
 
-/// The only address the quota is read from; nothing changes it.
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -74,15 +69,12 @@ impl QuotaReader for ClaudeQuota {
     }
 }
 
-/// Milliseconds since the Unix epoch, the unit of `expiresAt`.
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// Reads the credentials in `account_dir`, asks `url` and turns the answer into a [`Quota`].
-/// `now_ms` decides whether the token has expired.
 fn read_with(
     account_dir: &Path,
     now_ms: i64,
@@ -104,10 +96,8 @@ fn read_with(
     }
 }
 
-/// The access token in `<account_dir>/.credentials.json`. No file: [`QuotaError::Stale`] (the
-/// account may keep its sign-in elsewhere; the turns bring the quota then). A file that cannot
-/// be read or has no token (Claude Code may be halfway through rewriting it): unavailable, not
-/// signed out. An `expiresAt` before `now_ms`: [`QuotaError::Stale`].
+/// Without a file the account may keep its sign-in elsewhere; one without a token may be halfway
+/// through being rewritten by Claude Code.
 fn credentials(account_dir: &Path, now_ms: i64) -> Result<String, QuotaError> {
     let bytes = match fs::read(account_dir.join(CREDENTIALS_FILE)) {
         Ok(bytes) => bytes,
@@ -134,8 +124,7 @@ fn credentials(account_dir: &Path, now_ms: i64) -> Result<String, QuotaError> {
     Ok(token.to_string())
 }
 
-/// Asks `url` once with `token`. `Ok` holds the status, the `Retry-After` seconds and the body,
-/// whatever the status; `Err` is text for the network-error path and never holds the token.
+/// The text of an `Err` must never hold the token.
 fn fetch(
     url: &str,
     token: &str,
@@ -143,8 +132,7 @@ fn fetch(
     total: Duration,
 ) -> Result<(u16, Option<u64>, String), String> {
     let agent = hub_http::agent(url, connect, total)?;
-    // ureq turns 4xx and 5xx into errors by default, which would hide the 403 body and the
-    // 429 `Retry-After` that `classify` needs.
+    // ureq turns 4xx and 5xx into errors by default, which would hide the body and `Retry-After`.
     let mut response = agent
         .get(url)
         .header("Authorization", format!("Bearer {token}"))
@@ -168,17 +156,15 @@ fn fetch(
     Ok((status, retry_after, body))
 }
 
-/// A `Retry-After` value as whole seconds; the HTTP-date form is not used.
 fn retry_after_seconds(value: &str) -> Option<u64> {
     value.trim().parse().ok()
 }
 
-/// What a usage endpoint answer with `status` means for the quota.
 fn classify(status: u16, retry_after: Option<u64>, body: &str) -> Result<Quota, QuotaError> {
     match status {
         200 => parse_usage(body),
-        // A 403 is a missing scope only when the body says so; any other 403 means the token
-        // is no good, like a 401.
+        // A 403 is a missing scope only when the body says so; any other means the token is no
+        // good.
         403 if body.contains("user:profile") => Err(QuotaError::unavailable(
             "token lacks the user:profile scope",
         )),
@@ -191,10 +177,6 @@ fn classify(status: u16, retry_after: Option<u64>, body: &str) -> Result<Quota, 
     }
 }
 
-/// The windows of a usage response: one group, [`MAIN_GROUP`], with 5h (`five_hour`), 7d
-/// (`seven_day`) and each model's weekly window (`limits[]` entries of kind `weekly_scoped`
-/// with a model name), those it has, in that order. No window at all: no group. Fields it does
-/// not use are ignored; a used field of the wrong shape makes the whole response unexpected.
 fn parse_usage(body: &str) -> Result<Quota, QuotaError> {
     let unexpected = || QuotaError::unavailable(UNEXPECTED_RESPONSE);
     let value: Value = serde_json::from_str(body).map_err(|_| unexpected())?;
@@ -261,8 +243,6 @@ fn parse_usage(body: &str) -> Result<Quota, QuotaError> {
     })
 }
 
-/// `extra_usage` of a usage response (PRD-58): there to be used when it `is_enabled` and its own
-/// limit is not reached. `None` when it is missing or says nothing of that.
 fn extra_usage(usage: &Map<String, Value>) -> Option<ExtraUsage> {
     let extra = usage.get("extra_usage")?.as_object()?;
     let flag = |name: &str| extra.get(name).and_then(Value::as_bool);
@@ -272,8 +252,6 @@ fn extra_usage(usage: &Map<String, Value>) -> Option<ExtraUsage> {
     })
 }
 
-/// The percentage used: `precise` when it is there, else `plain`. `None` when the one used is
-/// not a finite number of at least 0 (a `precise` that is there but not a number included).
 fn share(limit: &Map<String, Value>, precise: &str, plain: &str) -> Option<f64> {
     let x = match limit.get(precise) {
         None | Some(Value::Null) => limit.get(plain)?.as_f64()?,
@@ -282,8 +260,6 @@ fn share(limit: &Map<String, Value>, precise: &str, plain: &str) -> Option<f64> 
     (x.is_finite() && x >= 0.0).then_some(x)
 }
 
-/// `resets_at` in unix seconds: `Some(None)` when missing or `null`, `None` when it is not an
-/// RFC 3339 time.
 fn resets_at(limit: &Map<String, Value>) -> Option<Option<i64>> {
     match limit.get("resets_at") {
         None | Some(Value::Null) => Some(None),
@@ -292,7 +268,6 @@ fn resets_at(limit: &Map<String, Value>) -> Option<Option<i64>> {
     }
 }
 
-/// A window `percent` % used (rounded to whole basis points).
 fn window(id: String, label: String, percent: f64, resets_at: Option<i64>) -> QuotaWindow {
     QuotaWindow {
         id,

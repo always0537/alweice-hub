@@ -1,5 +1,3 @@
-//! Codex's quota, asked from a fake `codex`.
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -15,19 +13,16 @@ use super::{CODEX_QUOTA, read_with};
 use crate::Codex;
 use crate::tests::{early_exit_codex, wait_gone};
 
-/// The `result` of Codex 0.149.1's `initialize` response.
 const INIT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/codex/initialize.json"
 ));
 
-/// The `result` of Codex 0.149.1's `account/rateLimits/read` response.
 const RATE_LIMITS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/codex/rate_limits.json"
 ));
 
-/// A response line to the request read, without `jsonrpc` as Codex writes it.
 fn reply(result: &str) -> String {
     format!(r#"{{"id":{{{{id}}}},"result":{}}}"#, result.trim())
 }
@@ -48,8 +43,6 @@ fn unavailable(message: &str) -> QuotaError {
     QuotaError::unavailable(message)
 }
 
-/// A temporary home folder, an empty `bin/` that is the whole PATH, and a probe folder that
-/// does not exist yet.
 struct Fake {
     dir: TempDir,
     home: PathBuf,
@@ -84,7 +77,6 @@ impl Fake {
         write_recording_cli(&self.bin, Codex.executable(), &script).unwrap()
     }
 
-    /// A fake `codex` that answers `initialize`, and `account/rateLimits/read` with `line`.
     fn codex(&self, line: String) -> PathBuf {
         self.codex_with(CliScript {
             replies: vec![init_rule(), limits_rule(line)],
@@ -97,7 +89,6 @@ impl Fake {
     }
 }
 
-/// The `account/rateLimits/read` lines the fake CLI at `cli` read, parsed.
 fn limit_reads(cli: &Path) -> Vec<Value> {
     read_recording(cli)
         .unwrap()
@@ -117,7 +108,6 @@ fn window(id: &str, used_bp: u64, resets_at: i64) -> QuotaWindow {
     }
 }
 
-/// The recorded answer's extra usage.
 const EXTRA: Option<ExtraUsage> = Some(ExtraUsage {
     available: false,
     spending_until: None,
@@ -162,7 +152,6 @@ async fn reads_both_windows() {
     );
     assert!(reads[0]["id"].is_u64(), "{reads:?}");
     let recording = read_recording(&cli).unwrap();
-    // The probe folder did not exist before the read; the process ran in it.
     std::fs::write(fake.probe.join("probe-marker"), "").unwrap();
     assert!(recording.cwd.join("probe-marker").is_file());
     wait_gone(recording.pid);
@@ -205,8 +194,6 @@ const SIGN_IN_ERRORS: [&str; 2] = [
 
 const NO_ACCOUNT: &str = r#"{"account":null,"requiresOpenaiAuth":true}"#;
 
-/// A fake `codex` whose `account/rateLimits/read` fails with `message`, and whose
-/// `account/read` answers with `account_line` (no rule: never answered).
 fn codex_failing(fake: &Fake, message: &str, account_line: Option<String>) -> PathBuf {
     let mut replies = vec![init_rule(), limits_rule(error_reply(message))];
     if let Some(line) = account_line {
@@ -218,7 +205,6 @@ fn codex_failing(fake: &Fake, message: &str, account_line: Option<String>) -> Pa
     })
 }
 
-/// The `account/read` lines the fake CLI at `cli` read, parsed.
 fn account_reads(cli: &Path) -> Vec<Value> {
     read_recording(cli)
         .unwrap()
@@ -274,11 +260,9 @@ async fn other_errors_are_unavailable() {
             "rate limits are not available for API key accounts",
         ),
         ("boom user@example.com", "boom [email]"),
-        // "not logged in" has no "login" in it.
         ("not logged in", "not logged in"),
     ] {
         let fake = Fake::new();
-        // `account/read` would say signed out, but is not asked.
         let cli = codex_failing(&fake, message, Some(reply(NO_ACCOUNT)));
         assert_eq!(
             fake.read(None).await,
@@ -323,14 +307,12 @@ async fn early_exit_is_unavailable() {
 #[tokio::test]
 async fn a_stuck_read_times_out() {
     let fake = Fake::new();
-    // `account/rateLimits/read` is never answered, and closing stdin does not end it.
     let cli = fake.codex_with(CliScript {
         replies: vec![init_rule()],
         stay_after_eof: true,
         ..CliScript::default()
     });
-    // Long enough for the handshake: on a busy Windows machine the fake took 1.3 to 5 s to
-    // start (its PowerShell starts slowly).
+    // On a busy Windows machine the fake took 1.3 to 5 s to start (PowerShell starts slowly).
     let limit = Duration::from_secs(10);
     let started = Instant::now();
     let result = read_with(&fake.env(), None, &fake.probe, limit).await;

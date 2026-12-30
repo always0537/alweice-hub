@@ -1,5 +1,4 @@
-//! agy's plugins against a fake `agy` that copies them into its home folder, its output taken
-//! from agy 1.6.4.
+//! The fake `agy` prints what agy 1.6.4 does.
 
 use hub_agent_base::adapters::plugins::testing::{
     HUB_ID, MARKET, ProjectRig, Rig, assert_same_folder, check_limits, runs,
@@ -25,13 +24,11 @@ fn sample(name: &str) -> String {
     fixture(&format!("agy/plugins/{name}"))
 }
 
-/// Where agy keeps the plugin `name`.
 fn installed(rig: &Rig, name: &str) -> PathBuf {
     let home = &rig.ctx().env.home;
     home.join(".gemini/config/plugins").join(name)
 }
 
-/// A plugin folder packed by the Hub `hub`, or by nobody the Hub knows.
 fn write_plugin(folder: &Path, hub: Option<&str>, content: &str) {
     std::fs::create_dir_all(folder).unwrap();
     std::fs::write(folder.join("SKILL.md"), content).unwrap();
@@ -50,7 +47,6 @@ fn write_plugin(folder: &Path, hub: Option<&str>, content: &str) {
     }
 }
 
-/// Installs the Hub's `demo` from an earlier packing than the one in the store.
 fn write_old(rig: &Rig) {
     let folder = installed(rig, "demo");
     write_plugin(&folder, Some(HUB_ID), "old");
@@ -63,7 +59,6 @@ fn content(rig: &Rig) -> String {
     std::fs::read_to_string(installed(rig, "demo").join("SKILL.md")).unwrap()
 }
 
-/// What agy lists for `demo`.
 fn demo(rig: &Rig, enabled: bool) -> Value {
     let mut all: Value = serde_json::from_str(&sample("list.json")).unwrap();
     let mut demo = all[0].take();
@@ -84,9 +79,6 @@ fn install(rig: &Rig) -> StateRule {
     StateRule::args(&["plugin", "install", folder.to_str().unwrap()])
 }
 
-/// An `agy` whose `demo` is on when the state `on` is there. With the state `was_off`, one
-/// installed starts off. The store holds `demo` with the content `new`. `first` goes before
-/// its own rules.
 fn agy(rig: &Rig, first: Vec<StateRule>) -> PathBuf {
     write_plugin(&rig.store.join("plugins/demo"), Some(HUB_ID), "new");
     let folder = installed(rig, "demo");
@@ -139,7 +131,6 @@ fn agy(rig: &Rig, first: Vec<StateRule>) -> PathBuf {
     rig.cli(&rules)
 }
 
-/// The commands since `before`, with `/` in the store's path.
 fn commands(rig: &Rig, cli: &Path, before: usize) -> Vec<String> {
     let commands = rig.commands(cli, before);
     commands.iter().map(|c| c.replace('\\', "/")).collect()
@@ -347,7 +338,6 @@ async fn turn_off_ends_off() {
     rig.turn_off().await.unwrap();
     assert_eq!(commands(&rig, &cli, before), [LIST]);
 
-    // Turned off in agy itself.
     write_plugin(&installed(&rig, "demo"), Some(HUB_ID), "old");
     let before = runs(&cli).len();
     rig.turn_off().await.unwrap();
@@ -385,7 +375,6 @@ async fn another_source_is_left_alone() {
     assert_eq!(content(&rig), "theirs");
 }
 
-/// `args` ends with `exit_code`, prints `stderr`, and changes nothing.
 fn broken(rule: StateRule, exit_code: i32, stderr: &str) -> StateRule {
     StateRule {
         stderr: stderr.into(),
@@ -413,7 +402,6 @@ async fn a_change_that_fails() {
     assert_eq!(rig.turn_on(false).await, said);
     rig.set_state(&["on"]);
     write_plugin(&installed(&rig, "demo"), Some(HUB_ID), "old");
-    // It is on, but not known to be the new content.
     assert_eq!(rig.turn_on(true).await, said);
     assert_eq!(rig.turn_off().await, said);
     assert_eq!(rig.remove().await, said);
@@ -442,7 +430,6 @@ async fn install_copy_takes_the_stores_content() {
     for (state, before, on) in [
         (&[][..], (|_| ()) as Before, true),
         (&["on"], write_old, true),
-        // Turned off in agy itself: it stays off.
         (&["was_off"], write_old, false),
         (&["on"], theirs, true),
     ] {
@@ -481,7 +468,6 @@ async fn install_copy_that_fails() {
 async fn set_on_leaves_it_so() {
     let rig = Rig::new(&Agy);
     let cli = agy(&rig, vec![]);
-    // Off is gone, also for one the user turned off in agy itself.
     for state in [&["on"][..], &[]] {
         rig.set_state(state);
         write_old(&rig);
@@ -522,7 +508,6 @@ async fn set_on_leaves_it_so() {
         assert_eq!(rig.set_on(true).await.unwrap_err().message, on);
     }
 
-    // The only one of its name is someone else's.
     write_plugin(&installed(&rig, "demo"), None, "theirs");
     std::fs::remove_file(installed(&rig, "demo").join(MARKER_FILE)).unwrap();
     let before = runs(&cli).len();
@@ -535,8 +520,6 @@ async fn set_on_leaves_it_so() {
     assert_eq!(commands(&rig, &cli, before), [LIST; 2]);
 }
 
-/// Without a marketplace nothing says which one is meant, so it is no success either when
-/// nothing is installed.
 #[tokio::test]
 async fn remove_own_is_refused() {
     let rig = Rig::new(&Agy);
@@ -548,14 +531,12 @@ async fn remove_own_is_refused() {
     assert_eq!(content(&rig), "theirs");
 }
 
-/// Everything under `dir`, by its path from there.
 fn tree_in(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     let all = tree(dir).into_iter();
     all.map(|(path, content)| (path.strip_prefix(dir).unwrap().to_path_buf(), content))
         .collect()
 }
 
-/// The names next to the backup, itself included.
 fn beside_the_backup(rig: &Rig) -> Vec<String> {
     let Ok(all) = std::fs::read_dir(rig.backup().parent().unwrap()) else {
         return Vec::new();
@@ -597,14 +578,13 @@ async fn backs_up_a_plugin() {
         assert_eq!(mode & 0o777, 0o755);
     }
 
-    // The first one stays, whatever became of the plugin.
     write_plugin(&folder, Some(HUB_ID), "new");
     rig.back_up().await.unwrap();
     assert_eq!(tree_in(&rig.backup()), before);
     assert_eq!(beside_the_backup(&rig), ["demo"]);
 
     std::fs::remove_dir_all(rig.backup()).unwrap();
-    // Else the test's own folder could not be deleted on Windows.
+    // Windows cannot delete a read-only file.
     std::fs::set_permissions(&locked, writable).unwrap();
 }
 
@@ -647,7 +627,6 @@ async fn a_plugin_that_cannot_be_backed_up() {
         std::fs::remove_dir_all(rig.backup().parent().unwrap()).unwrap();
     }
 
-    // Its folder cannot be made.
     write_plugin(&folder, None, "theirs");
     write(rig.backup().parent().unwrap(), "a file");
     rig.back_up().await.unwrap_err();
@@ -655,7 +634,6 @@ async fn a_plugin_that_cannot_be_backed_up() {
     assert_eq!(content(&rig), "theirs");
 }
 
-/// `agy plugin install <backup>`, which installs what is there.
 fn install_backup(rig: &Rig) -> StateRule {
     StateRule {
         changes: vec![Change::Copy {
@@ -695,7 +673,6 @@ async fn puts_a_plugin_back() {
         }
     }
 
-    // The user's own is listed, then not, and the CLI fails; then it says it worked.
     let fails = || StateRule {
         changes: vec![],
         ..broken(install_backup(&rig), 1, "Error: not for me@x.example\n")
@@ -832,7 +809,6 @@ fn converts_what_is_there() {
 #[test]
 fn a_plugin_that_cannot_be_converted() {
     let good = (r#"{"name": "conv"}"#, r#"{"mcpServers": {}}"#);
-    // What is in the manifest, `.mcp.json`, a file that cannot be written, and the file named.
     for (manifest, mcp, blocked, named) in [
         (None, None, None, ".claude-plugin/plugin.json"),
         (Some("{"), None, None, ".claude-plugin/plugin.json"),
@@ -884,7 +860,6 @@ fn excluded_up_to_the_top() {
     let excluded = |cwd: &Path, top: &Path| Agy.plugins().excluded(cwd, top);
     assert_eq!(excluded(&cwd, &top), ["both", "low", "middle", "top"]);
     assert_eq!(excluded(&top, &top), ["both", "top"]);
-    // `top` is not above `cwd`: only `cwd`.
     assert_eq!(excluded(&cwd, &root.path().join("other")), ["both", "low"]);
 }
 
@@ -912,7 +887,6 @@ fn excluded_reads_only_what_makes_sense() {
         assert_eq!(excluded(root.path()), want, "{:.60}", content);
     }
 
-    // A folder in its place.
     let folder = root.path().join("folder");
     std::fs::create_dir_all(folder.join(".agents/plugins.json")).unwrap();
     assert_eq!(excluded(&folder), [""; 0]);
@@ -947,7 +921,6 @@ const NAMES: &str = ".agents/plugins.json";
 const JIRA: &str = ".agents/plugins/jira/";
 const EXCLUDES_JIRA: &str = "{\n  \"exclude\": [\n    \"jira\"\n  ]\n}\n";
 
-/// Packs `jira` and `wiki` anew, with the folders that turn them on.
 fn pack(project: &ProjectRig, commit: &str) {
     for name in ["jira", "wiki"] {
         let on = project.folders.join("on").join(name);
@@ -968,7 +941,6 @@ fn packed_project() -> ProjectRig {
     project
 }
 
-/// Whether the copy of `jira` is what turns it on, as a whole.
 fn assert_copied(project: &ProjectRig) {
     let on = project.folders.join("on/jira/.agents/plugins/jira");
     let relative = |root: &Path| -> BTreeMap<PathBuf, Option<Vec<u8>>> {
@@ -1016,7 +988,6 @@ fn writes_a_project() {
     assert_copied(&project);
     assert_eq!(project.names_in(".agents"), ["plugins"]);
 
-    // The store has another by now.
     pack(&project, "2222222");
     let on = project.write(&[("jira", true)], &on, &[JIRA]);
     assert_copied(&project);
@@ -1025,7 +996,6 @@ fn writes_a_project() {
     assert_eq!(project.write(&[], &both, &[NAMES, JIRA]), none);
     assert!(project.names_in("").is_empty());
 
-    // What the user excludes stays, also what the Hub would.
     let own = "{ \"exclude\": [\"own\", \"wiki\"] }";
     project.put(NAMES, own);
     let switches = [("jira", false), ("wiki", false)];
@@ -1048,7 +1018,6 @@ fn leaves_nothing_behind() {
         assert_eq!(project.write(&[], &ours, &[path]), none);
         assert!(project.names_in("").is_empty());
     }
-    // Someone else's things stay, and so does an empty file the Hub took nothing out of.
     project.put(".agents/plugins/own/SKILL.md", "own");
     project.put(NAMES, "{}");
     let ours = project.write(&[("jira", true)], &none, &[JIRA]);
@@ -1056,7 +1025,6 @@ fn leaves_nothing_behind() {
     assert_eq!(project.names_in(".agents"), ["plugins", "plugins.json"]);
     assert_eq!(project.names_in(".agents/plugins"), ["own"]);
 
-    // A copy is known by its marker, whatever was written down.
     project.write(&[("jira", true)], &none, &[JIRA]);
     assert_eq!(project.write(&[], &none, &[JIRA]), none);
     assert_eq!(project.names_in(".agents/plugins"), ["own"]);
@@ -1068,7 +1036,6 @@ fn one_that_makes_no_sense() {
     let none = Written::default();
     for text in ["{", "{\"exclude\": \"jira\"}", "{\"exclude\": [1]}"] {
         project.put(NAMES, text);
-        // What does not need the file is done.
         let switches = [("jira", false), ("wiki", true)];
         let not_written = project.try_write(&switches, &none).unwrap_err();
         assert_eq!(not_written.problem, ProjectProblem::Unreadable);
@@ -1080,7 +1047,6 @@ fn one_that_makes_no_sense() {
         assert_eq!(project.text(NAMES).unwrap(), text);
         project.try_write(&[], &not_written.written).unwrap();
     }
-    // What the Hub wrote there is not forgotten.
     let before = Written {
         excluded: set_of(&["jira"]),
         ..Written::default()
@@ -1097,11 +1063,9 @@ fn leaves_another_of_the_name() {
         let not_written = project.try_write(&[("jira", on), ("wiki", on)], before);
         let not_written = not_written.unwrap_err();
         assert_eq!(not_written.problem, ProjectProblem::SameName);
-        // The other plugin is as it is to be.
         assert_eq!(not_written.written.plugins, set_of(&["wiki"]));
         *not_written.written
     };
-    // In the user's agy: also what was written before it came.
     let project = packed_project();
     let ours = project.write(&[("jira", false)], &none, &[NAMES]);
     write_plugin(&installed(&project.rig, "jira"), None, "own");
@@ -1112,7 +1076,6 @@ fn leaves_another_of_the_name() {
     assert_eq!(project.names_in(".agents/plugins"), ["wiki"]);
     assert_eq!(tree(&installed(&project.rig, "jira")), before);
 
-    // In the project, from nobody or from another Hub, whatever the case of its name.
     for (name, hub) in [("jira", None), ("Jira", Some("01JOTHER"))] {
         let project = packed_project();
         let own = project.root.join(".agents/plugins").join(name);
@@ -1123,7 +1086,6 @@ fn leaves_another_of_the_name() {
         assert_eq!(tree(&own), before);
     }
 
-    // The user excludes it.
     let project = packed_project();
     project.put(NAMES, "{\"exclude\": [\"jira\"]}");
     refused(&project, true, &none);
@@ -1143,7 +1105,6 @@ fn a_copy_that_is_not_ready() {
     std::fs::write(&marker, text.replace("1111111", "2222222")).unwrap();
     let not_written = project.try_write(&[("jira", true)], &old).unwrap_err();
     assert_eq!(not_written.problem.code(), "failed");
-    // The older one serves.
     assert_eq!(*not_written.written, old);
     assert_eq!(tree(&project.root), copy);
 }
@@ -1168,7 +1129,6 @@ fn a_link_is_not_followed() {
     for at in [".agents", ".agents/plugins", ".agents/plugins/jira"] {
         let project = packed_project();
         let outside = project.rig.dir.path().join("outside");
-        // It looks like the Hub's, and old.
         for folder in ["jira", "plugins/jira", "."] {
             write_plugin(&outside.join(folder), Some(HUB_ID), "old");
         }
@@ -1233,11 +1193,9 @@ async fn lists_what_a_project_has() {
         ]
     );
 
-    // They are files of the project: not the Hub's to remove.
     assert!(project.remove_copy().await.is_err());
     assert!(runs(&cli).is_empty());
 
-    // The way there is a link.
     let agents = project.root.join(".agents");
     let moved = project.rig.dir.path().join("agents");
     std::fs::rename(&agents, &moved).unwrap();

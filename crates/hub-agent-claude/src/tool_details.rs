@@ -1,7 +1,3 @@
-//! The details of a Claude tool card (DESIGN-07 I1): the kind of tool, what it acts on, its
-//! input, its output and the diff of the file it changes. The Hub's own rule; the SDK has no
-//! tool cards. A session's history and a live session both make their tool events here.
-
 use hub_agent_base::agent_mcp::{RENDER_HTML, SERVER_NAME, TEAM_TOOLS};
 use hub_agent_base::session::{
     Cutter, SessionEvent, TodoEntry, TodoOp, TodoStatus, ToolDiff, ToolKind, ToolTodos, input_json,
@@ -12,25 +8,6 @@ use serde_json::Value;
 use super::tool_title::{first_string_field, tool_title};
 use super::transcript::truthy;
 
-/// The kind of the tool `name`, and the field of its input that says what it acts on (`None`:
-/// no field; [`ToolKind::Other`] takes the first string field instead):
-///
-/// | Tool | Kind | What it acts on |
-/// | :--- | :--- | :--- |
-/// | `Bash`, `PowerShell` | `execute` | `command` |
-/// | `Read` | `read` | `file_path` |
-/// | `Edit`, `MultiEdit` | `edit` | `file_path` |
-/// | `Write` | `write` | `file_path` |
-/// | `NotebookEdit` | `edit` | `notebook_path` |
-/// | `Grep`, `Glob` | `search` | `pattern` |
-/// | `WebFetch` | `fetch` | `url` |
-/// | `WebSearch` | `web_search` | `query` |
-/// | `Skill` | `skill` | `skill` |
-/// | `Task`, `Agent` | `agent` | `description` |
-/// | `TodoWrite`, `TaskCreate`, `TaskUpdate`, `TaskGet`, `TaskList` | `todos` | nothing |
-/// | `mcp__alweice-hub__render_html` ([`is_picture_tool`]) | `picture` | its title, else its file |
-/// | `mcp__alweice-hub__` and a tool for teams ([`is_team_tool`]) | `team` | the tool's name |
-/// | any other | `other` | the first string field |
 fn kind_of(name: &str) -> (ToolKind, Option<&'static str>) {
     match name {
         name if is_picture_tool(name) => (ToolKind::Picture, None),
@@ -52,27 +29,20 @@ fn kind_of(name: &str) -> (ToolKind, Option<&'static str>) {
     }
 }
 
-/// The Hub's own tool that `name` is, as Claude names an MCP tool: `mcp__<server>__<tool>`, here
-/// `mcp__alweice-hub__render_html` (from [`SERVER_NAME`]).
 fn hub_tool(name: &str) -> Option<&str> {
     name.strip_prefix("mcp__")?
         .strip_prefix(SERVER_NAME)?
         .strip_prefix("__")
 }
 
-/// Whether `name` is the Hub's own picture tool ([`RENDER_HTML`]). The Hub's own rule (ADR-24-3):
-/// its card shows the picture; the SDK has no tool cards.
 fn is_picture_tool(name: &str) -> bool {
     hub_tool(name) == Some(RENDER_HTML)
 }
 
-/// The Hub's own rule; the SDK has no tool cards.
 fn is_team_tool(name: &str) -> bool {
     hub_tool(name).is_some_and(|tool| TEAM_TOOLS.contains(&tool))
 }
 
-/// What a call to `name` with `input` acts on, by [`kind_of`]; each value is shown by
-/// [`target_text`]. `None` when the field is missing or empty.
 fn target_of(name: &str, input: &Value) -> Option<String> {
     match kind_of(name) {
         (ToolKind::Other, _) => first_string_field(input, target_text),
@@ -85,11 +55,6 @@ fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
-/// The diff of a call to `name` with `input`, from the input alone (so it is there as soon as
-/// the call is): `Edit` its `old_string` and `new_string`; `MultiEdit` each edit's, the
-/// `old_string`s and the `new_string`s each joined in order with `\n\n`; `Write` no text before and its `content`
-/// after. The path is the input's `file_path`. `None` for any other tool, or when a field is
-/// missing.
 fn diff_of(name: &str, input: &Value) -> Option<ToolDiff> {
     let path = str_field(input, "file_path")?.to_string();
     match name {
@@ -121,19 +86,6 @@ fn diff_of(name: &str, input: &Value) -> Option<ToolDiff> {
     }
 }
 
-/// The to-do change of a call to `name` with its raw `input` (never the cut `input` text, whose
-/// JSON may be cut short). The Hub's own rule; the SDK has none.
-///
-/// | Tool | `op` | Items |
-/// | :--- | :--- | :--- |
-/// | `TodoWrite` | `replace` | each of `todos`: `content` as the text, its `status`, no id |
-/// | `TaskUpdate` | `update` | one: `taskId`, `subject` as the text, `status` (each `null` if absent) |
-/// | `TaskUpdate` with `status` `deleted` | `remove` | one: `taskId` alone |
-/// | `TaskGet`, `TaskList` | `read` | none |
-/// | `TaskCreate` (its id is only in its result: [`todos_of_result`]), any other | — | — |
-///
-/// `None` as well when a field is missing or of the wrong type, or a status is not one of
-/// `pending`, `in_progress`, `completed` (or `deleted` for `TaskUpdate`).
 fn todos_of_call(name: &str, input: &Value) -> Option<ToolTodos> {
     match name {
         "TodoWrite" => {
@@ -180,11 +132,8 @@ fn todos_of_call(name: &str, input: &Value) -> Option<ToolTodos> {
     }
 }
 
-/// The to-do change the structured result (`tool_use_result`) of a call to `name` says: for
-/// `TaskCreate`, the task made, from its `task` with a string `id` and `subject`. `None` for any
-/// other tool (`TaskGet`'s result has a `task` too, an existing one: going by the shape alone
-/// would add it again), an unknown tool, or any other shape (a string, `null`, a list, a
-/// missing field). The Hub's own rule; the SDK has none.
+/// `TaskGet`'s result has a `task` too, an existing one: by the shape alone it would be added
+/// again.
 fn todos_of_result(name: Option<&str>, result: Option<&Value>) -> Option<ToolTodos> {
     if name != Some("TaskCreate") {
         return None;
@@ -200,7 +149,6 @@ fn todos_of_result(name: Option<&str>, result: Option<&Value>) -> Option<ToolTod
     })
 }
 
-/// The status named `name`; `None` for any other.
 fn todo_status(name: &str) -> Option<TodoStatus> {
     match name {
         "pending" => Some(TodoStatus::Pending),
@@ -210,14 +158,6 @@ fn todo_status(name: &str) -> Option<TodoStatus> {
     }
 }
 
-/// The `tool_call` of a `tool_use` block with `id`, `name` and `input`: the title
-/// ([`tool_title`]), kind and target ([`kind_of`]), the diff ([`diff_of`]), the to-do change
-/// ([`todos_of_call`], from the raw input, so cutting the input text never touches it), and the
-/// input's JSON when there is no diff (the diff shows the same text). Cut to the limits. A call
-/// to the picture tool ([`is_picture_tool`]; the Hub's own rule, ADR-24-3) is a picture card:
-/// its title and target are the picture's ([`picture_card`], from `input`) and it has the
-/// picture's `path` and `title`. One to a tool for teams has the title, target and input of
-/// [`team_card`].
 pub(super) fn tool_call_event(id: &str, name: &str, input: &Value) -> SessionEvent {
     let (kind, _) = kind_of(name);
     let diff = diff_of(name, input);
@@ -262,8 +202,6 @@ pub(super) fn tool_call_event(id: &str, name: &str, input: &Value) -> SessionEve
     }
 }
 
-/// The text of a `tool_result`'s `content`: a string as it is; of a list, its `text` blocks
-/// joined with `\n` (images and other blocks are left out). `None` when there is no text.
 fn output_of(content: Option<&Value>) -> Option<String> {
     match content? {
         Value::String(text) => Some(text.clone()),
@@ -279,15 +217,6 @@ fn output_of(content: Option<&Value>) -> Option<String> {
     }
 }
 
-/// The `tool_result` of a `tool_result` block: failed when its `is_error` is truthy, with its
-/// output ([`output_of`]) cut to the limit, and the to-do change ([`todos_of_result`]) of
-/// `structured`, the structured result when the caller can tell it is this block's, read by
-/// `name`, the tool of the call it answers (`None` when that call was not seen). `None`
-/// without a `tool_use_id`. When `name` is the picture tool ([`is_picture_tool`]; the Hub's own
-/// rule, ADR-24-3) its kind is `picture`, and it has the picture it showed when it succeeded
-/// with the tool's sentence ([`shown_picture`], read before the output is cut). Its title and
-/// target stay `None`: the result does not have the call's input, and the call's stay. A
-/// tool for teams ([`is_team_tool`]) keeps its kind the same way.
 pub(super) fn tool_result_event(
     block: &Value,
     name: Option<&str>,
