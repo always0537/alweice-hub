@@ -112,7 +112,12 @@ pub(crate) fn bitbucket() -> Service {
         ]
         .map(str::to_string)
         .to_vec(),
-        sites: None,
+        sites: Some(Lookup {
+            tool: "listBitbucketWorkspaces".to_string(),
+            args: Map::new(),
+            show: "/data/values/*/slug".to_string(),
+            keep: BTreeMap::new(),
+        }),
         account: None,
     }
 }

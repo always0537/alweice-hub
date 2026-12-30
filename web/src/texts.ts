@@ -98,7 +98,7 @@ export const texts = {
   hubUnreachable: "Can't reach the Hub. Check that it is running, then try again.",
   serviceConnected: 'Connected',
   signedInAs: (account: string) => `Signed in as ${account}`,
-  serviceSites: (sites: string[]) => `Sites: ${sites.join(', ')}`,
+  serviceSites: (sites: string[]) => `Access to ${sites.join(', ')}`,
   connectService: 'Connect',
   disconnectService: 'Disconnect',
   signInAgain: 'Sign in again',

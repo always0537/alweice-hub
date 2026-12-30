@@ -71,7 +71,7 @@ fn one_connection_for_many_calls() {
     assert_eq!(initialize.len(), 1);
     let params = &initialize[0].body["params"];
     assert_eq!(params["protocolVersion"], "2025-06-18");
-    assert_eq!(params["clientInfo"]["name"], "Alweice Hub");
+    assert_eq!(params["clientInfo"]["name"], "Alweice");
     let initialized = fake.seen(Step::Initialized);
     assert_eq!(initialized.len(), 1);
     let calls = fake.seen(Step::Call);
