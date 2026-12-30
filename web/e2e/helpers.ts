@@ -6,8 +6,7 @@
 // a home folder (`home`) with a signed-in `.claude-e2e` next to the default `.claude`, which is
 // not signed in; an empty working folder (`workDir`); and a quota script (`quotaScript`) the core
 // reads instead of the agents' real quota, again on every read: by agent id, a quota or an error
-// (an agent not in it reads as unavailable). It offers services, on a port of 127.0.0.1
-// (`servicesPort`) where nothing listens unless a spec does. The specs of a worker share its core,
+// (an agent not in it reads as unavailable). The specs of a worker share its core,
 // so each leaves no agent and no sign-in to the service behind, and both scripts empty.
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'

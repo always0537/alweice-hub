@@ -9,9 +9,7 @@
 //! signed in (its `.credentials.json` holds `{}`, not a real credential), there is an empty
 //! working folder `work/`, and the core reads every agent's sessions from the script file
 //! `session-script.json` (`HUB_TEST_SESSION_SCRIPT`, starting as `{}`) and their quota from
-//! `quota-script.json`. The core offers services to sign in to, at a port of
-//! `127.0.0.1` where nothing listens (`HUB_TEST_SERVICES`): the test that signs in listens there
-//! itself. Playwright gets the path of `cores.json` in `HUB_E2E_CORES`: an array
+//! `quota-script.json`. Playwright gets the path of `cores.json` in `HUB_E2E_CORES`: an array
 //! whose element `i` is for the worker with `parallelIndex` `i`, with the core's `url` and
 //! `password`, and the paths of its `sessionScript` (the tests rewrite it), `quotaScript`,
 //! `workDir` and `home` (a test takes the signed-in account's `.credentials.json` away to see the
