@@ -1,0 +1,15 @@
+[package]
+name = "hub-terminals"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# Exactly this version: `screen` depends on details of it that its API does not promise.
+alacritty_terminal = { version = "=0.26.0", default-features = false }
+workspace-hack.workspace = true
+
+# No code uses workspace-hack, and the lint cannot leave out one dependency.
+[lints.cargo]
+unused_dependencies = "allow"
