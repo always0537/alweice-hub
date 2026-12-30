@@ -870,3 +870,17 @@ async fn nobody_waits_for_a_folder_that_is_gone_from_the_list() {
     let ended = tokio::time::timeout(Duration::from_secs(20), waiting).await;
     assert_eq!(ended.unwrap().0, None);
 }
+
+#[tokio::test]
+async fn a_root_found_after_a_failed_look_is_followed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path().join("r");
+    repo(&r);
+    let (folders, _) = folders(tmp.path(), Some(git()));
+    folders.track(&session("1"), &r);
+    let failed = Probe::Unreadable("busy".to_string());
+    folders.take(&hub_platform::dir_key(&r), 0, failed).await;
+    assert_eq!(folders.followed_root(s(&r)).await, None);
+    let place = folders.place_of(&r).await.unwrap();
+    assert_eq!(folders.followed_root(s(&r)).await, Some(place.root));
+}

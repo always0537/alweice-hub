@@ -76,7 +76,13 @@ impl Folders {
             }
         }
         match probe::probe(self.git(), cwd).await {
-            Probe::Repo(found) => Ok(Place::of(&found)),
+            Probe::Repo(found) => {
+                let place = Place::of(&found);
+                if let Some(entry) = self.lock().entries.get_mut(&key) {
+                    entry.place = Some(place.clone());
+                }
+                Ok(place)
+            }
             Probe::Plain { .. } => Err(not_a_repo()),
             Probe::Unreadable(why) => Err(Unreadable(why)),
         }

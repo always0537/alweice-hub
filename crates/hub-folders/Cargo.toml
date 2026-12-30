@@ -6,7 +6,6 @@ license.workspace = true
 publish = false
 
 [features]
-# The fields of Hooks; hub-core's test-hooks turns this on, release builds never do.
 test-hooks = ["hub-base/test-hooks"]
 # The testing module: for tests only, so no normal dependency may turn it on.
 testing = ["test-hooks", "hub-base/testing"]
