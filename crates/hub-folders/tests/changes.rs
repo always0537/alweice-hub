@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Barrier;
@@ -392,6 +392,77 @@ fn a_file_is_moved_to_one_place_only() {
     let changed = w.diff(&repo, "uncommitted", "changed", None);
     assert_eq!(changed["status"], "added");
     assert_eq!(changed_rows(&changed).len(), 20);
+}
+
+#[test]
+fn the_list_is_that_of_git_whatever_is_moved_where() {
+    let w = world();
+    let text = |seed: usize| -> String { (0..12).map(|i| format!("{seed} {i}\n")).collect() };
+    let by_hand = |repo: &Path, from: &str, to: &str| {
+        fs::rename(repo.join(from), repo.join(to)).unwrap();
+    };
+    let staged = |repo: &Path, from: &str, to: &str| {
+        run(repo, &["mv", "-f", from, to]);
+    };
+    type Moves<'a> = &'a dyn Fn(&Path);
+    let cases: [(&str, Moves); 4] = [
+        ("replaced", &|r| {
+            staged(r, "a", "x");
+            by_hand(r, "c", "x");
+        }),
+        ("moved-on", &|r| {
+            by_hand(r, "a", "b");
+            staged(r, "b", "d");
+        }),
+        ("swapped", &|r| {
+            staged(r, "a", "x");
+            staged(r, "b", "a");
+            by_hand(r, "x", "b");
+        }),
+        ("rewritten", &|r| {
+            staged(r, "a", "x");
+            write(r, "x", text(9));
+        }),
+    ];
+    for (name, moves) in cases {
+        let repo = w.repo(name);
+        for (seed, file) in ["a", "b", "c"].iter().enumerate() {
+            write(&repo, file, text(seed));
+        }
+        commit_all(&repo);
+        moves(&repo);
+        let listed = files(&w.changes(&repo)["uncommitted"]);
+        let listed: BTreeSet<_> = listed
+            .iter()
+            .map(|file| {
+                let words: Vec<_> = file.split(' ').collect();
+                let from = words
+                    .get(5)
+                    .map_or(String::new(), |from| format!("{from}>"));
+                format!("{} {from}{}", words[0][..1].to_uppercase(), words[1])
+            })
+            .collect();
+        let args = ["-C", s(&repo), "diff", "-M", "--name-status", "HEAD"];
+        let told = std::process::Command::new(git()).args(args).output();
+        let told = String::from_utf8(told.unwrap().stdout).unwrap();
+        let mut expected: BTreeSet<_> = told
+            .lines()
+            .map(|line| {
+                let words: Vec<_> = line.split('\t').collect();
+                format!("{} {}", &words[0][..1], words[1..].join(">"))
+            })
+            .collect();
+        let untracked = ["-C", s(&repo), "ls-files", "--others"];
+        let others = std::process::Command::new(git()).args(untracked).output();
+        let others = String::from_utf8(others.unwrap().stdout).unwrap();
+        for path in others.lines() {
+            let is_out_of_the_index_only = expected.contains(&format!("D {path}"));
+            if !is_out_of_the_index_only {
+                expected.insert(format!("A {path}"));
+            }
+        }
+        assert_eq!(listed, expected, "{name}");
+    }
 }
 
 #[test]

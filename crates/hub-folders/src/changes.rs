@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::compared::{self, Unpushed};
-use crate::counted::{self, AllCounted, Lines};
+use crate::counted::{self, AllCounted, Counted, Lines};
 use crate::reader::{Reader, Unreadable};
-use crate::status::{self, Change, Status};
+use crate::status::{self, Change, Status, Tracked};
 use crate::untracked::{self, Untracked};
 
 const LISTED: usize = 500;
@@ -116,100 +116,54 @@ pub(crate) async fn committed_since(
     head: &str,
 ) -> Result<Group, Unreadable> {
     let counted = counted::read(git, &[base, head]).await?;
-    let files = counted.files.into_iter().map(|file| ChangedFile {
-        path: file.path,
-        from: file.from,
-        status: file.change,
-        added: file.lines.added,
-        removed: file.lines.removed,
-        kind: kind_of(file.is_submodule),
-    });
     Ok(Group {
-        files: files.collect(),
+        files: counted.files.iter().map(as_counted).collect(),
         is_cut: counted.is_cut,
     })
 }
 
-fn kind_of(is_submodule: bool) -> Kind {
-    if is_submodule {
-        Kind::OtherRepo
-    } else {
-        Kind::Tracked
+fn as_counted(file: &Counted) -> ChangedFile {
+    ChangedFile {
+        path: file.path.clone(),
+        from: file.from.clone(),
+        status: file.change,
+        added: file.lines.added,
+        removed: file.lines.removed,
+        kind: if file.is_submodule {
+            Kind::OtherRepo
+        } else {
+            Kind::Tracked
+        },
+    }
+}
+
+fn not_counted(file: &Tracked, lines: Lines) -> ChangedFile {
+    ChangedFile {
+        path: file.path.clone(),
+        from: file.from.clone(),
+        status: file.change,
+        added: lines.added,
+        removed: lines.removed,
+        kind: Kind::Tracked,
     }
 }
 
 fn joined(status: &Status, counted: &AllCounted) -> Vec<ChangedFile> {
-    let by_path: HashMap<&str, _> = counted.files.iter().map(|c| (&*c.path, c)).collect();
-    let sum = |a: Option<u64>, b: Option<u64>| Some(a? + b?);
-    let mut files = Vec::new();
+    let no_lines = Lines {
+        added: Some(0),
+        removed: Some(0),
+    };
+    let mut files: Vec<_> = counted.files.iter().map(as_counted).collect();
+    let mut place_of: HashMap<String, usize> = HashMap::new();
+    place_of.extend((0..).zip(&files).map(|(i, file)| (file.path.clone(), i)));
     for tracked in &status.tracked {
-        let old = tracked.from.as_deref();
-        let left_behind = old.and_then(|old| by_path.get(old));
-        let file = |path: &str, from: Option<&String>, status, lines: Lines, kind| ChangedFile {
-            path: path.to_string(),
-            from: from.cloned(),
-            status,
-            added: lines.added,
-            removed: lines.removed,
-            kind,
-        };
-        let found = match (by_path.get(&*tracked.path), left_behind) {
-            (Some(new), _) if new.from.is_some() => file(
-                &new.path,
-                new.from.as_ref(),
-                Change::Renamed,
-                new.lines,
-                kind_of(new.is_submodule),
-            ),
-            (Some(new), Some(left)) => {
-                let lines = Lines {
-                    added: sum(new.lines.added, left.lines.added),
-                    removed: sum(new.lines.removed, left.lines.removed),
-                };
-                let kind = kind_of(new.is_submodule);
-                file(
-                    &new.path,
-                    tracked.from.as_ref(),
-                    tracked.change,
-                    lines,
-                    kind,
-                )
-            }
-            (Some(new), None) if old.is_some() && !counted.is_cut => {
-                let kind = kind_of(new.is_submodule);
-                file(&new.path, None, Change::Added, new.lines, kind)
-            }
-            (Some(new), None) => {
-                let kind = kind_of(new.is_submodule);
-                file(
-                    &new.path,
-                    tracked.from.as_ref(),
-                    tracked.change,
-                    new.lines,
-                    kind,
-                )
-            }
-            (None, Some(left)) => {
-                let kind = kind_of(left.is_submodule);
-                file(&left.path, None, Change::Deleted, left.lines, kind)
-            }
-            (None, None) if counted.is_cut => file(
-                &tracked.path,
-                tracked.from.as_ref(),
-                tracked.change,
-                Lines::default(),
-                Kind::Tracked,
-            ),
-            (None, None) if tracked.is_conflicted => {
-                let no_lines = Lines {
-                    added: Some(0),
-                    removed: Some(0),
-                };
-                file(&tracked.path, None, tracked.change, no_lines, Kind::Tracked)
-            }
-            (None, None) => continue,
-        };
-        files.push(found);
+        match place_of.get(&tracked.path) {
+            Some(place) if tracked.is_conflicted => files[*place].status = Change::Modified,
+            Some(_) => {}
+            None if tracked.is_conflicted => files.push(not_counted(tracked, no_lines)),
+            None if counted.is_cut => files.push(not_counted(tracked, Lines::default())),
+            None => {}
+        }
     }
     let tracked: HashSet<String> = files.iter().map(|file| file.path.clone()).collect();
     let untracked = status.untracked.iter();
