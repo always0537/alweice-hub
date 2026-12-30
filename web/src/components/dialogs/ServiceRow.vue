@@ -105,6 +105,13 @@ const groups = computed(() => [
       </div>
     </div>
     <p
+      v-if="!isConnected && service.signInHint !== null"
+      class="text-xs break-words text-muted"
+      data-test="service-sign-in-hint"
+    >
+      {{ service.signInHint }}
+    </p>
+    <p
       v-if="!isConnected && !isLocal"
       class="text-xs break-words text-muted"
       data-test="service-address"

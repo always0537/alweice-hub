@@ -44,6 +44,7 @@ export interface Service {
   id: string
   name: string
   about: string
+  signInHint: string | null
   state: 'off' | 'connected' | 'signInAgain'
   /** Why it is `signInAgain`. */
   problem: string | null

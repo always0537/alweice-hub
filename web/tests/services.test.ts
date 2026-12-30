@@ -47,6 +47,7 @@ const OFF: Service = {
   id: 'jira',
   name: 'Jira',
   about: 'Read and change Jira issues',
+  signInHint: null,
   state: 'off',
   problem: null,
   account: null,
@@ -847,6 +848,29 @@ describe('for which agents a service is on', () => {
     await pick('services-project', 'All projects')
     expect(byTest('service-problem').text()).toBe(problem)
     expect(Object.keys(shown())).toHaveLength(3)
+  })
+
+  it('what to know before signing in', async () => {
+    const signInHint = 'Choose <b>one</b> workspace.'
+    const hint = () => card().find('[data-test=service-sign-in-hint]')
+    const signInAgain = connected({ state: 'signInAgain', problem: 'It has ended.' })
+    for (const service of [OFF, signInAgain]) {
+      await showHub(service)
+      expect(hint().exists()).toBe(false)
+      leave()
+
+      await showHub({ ...service, signInHint })
+      expect(hint().text()).toBe(signInHint)
+      const row = cardButton().element.closest('.grid')!
+      expect(row.nextElementSibling).toBe(hint().element)
+      await pick('services-project', 'web')
+      expect(hint().exists()).toBe(false)
+      leave()
+    }
+
+    await showHub(connected({ signInHint }))
+    expect(byTest('service-state').text()).toBe('Connected')
+    expect(hint().exists()).toBe(false)
   })
 
   it('without projects', async () => {
