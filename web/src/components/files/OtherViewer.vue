@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// A file that cannot be shown (PRD-37 acceptance 20): its name, its size and a download. The
-// size is the tab's (files/fileTabs.ts), which follows the file's changes, so a new `version`
-// needs nothing here.
 import { computed } from 'vue'
 import { downloadUrl } from '../../files/api'
 import { fileTabEntry } from '../../files/fileTabs'

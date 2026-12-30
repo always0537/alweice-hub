@@ -1,5 +1,3 @@
-// The tab bar, the files panel and the narrow-screen bar (PRD-37): what they show, and what
-// pressing, dragging and resizing them does.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import AgentLogo from '../src/components/ui/AgentLogo.vue'
@@ -62,7 +60,6 @@ function signedInWith(sessions: Session[]) {
   for (const s of sessions) answer(`GET /api/sessions/${s.id}/items`, 'pending')
 }
 
-/** What a file's tab asks for once it shows `path` (PRD37-S7): its first piece, the watch, a stat. */
 function servedFile(path: string, text = 'x') {
   const raw = new TextEncoder().encode(text)
   const size = String(raw.length)
@@ -79,10 +76,6 @@ function servedFile(path: string, text = 'x') {
   serveEdit(path, text)
 }
 
-/**
- * What the files panel asks for once open with no conversation: the home folder, and the watch
- * of it (PRD37-S6).
- */
 function answerFilePanel() {
   answer('GET /api/files/list?path=~&offset=0', {
     status: 200,
@@ -98,7 +91,6 @@ function answerFilePanel() {
 const session = (id: string, machine = 'local'): Tab => ({ kind: 'session', machine, id })
 const file = (path: string, machine = 'local'): Tab => ({ kind: 'file', machine, path })
 
-/** This window kept these tabs, as after loading the page again. */
 const kept = (list: Tab[]) =>
   sessionStorage.setItem(TABS_KEY, JSON.stringify({ tabs: list, active: null }))
 
@@ -328,7 +320,6 @@ describe('the files panel on a wide screen', () => {
     expect(wrapper.find('[data-test=show-sidebar]').exists()).toBe(false)
     expect(panel().exists()).toBe(true)
 
-    // The window narrower: the files panel goes first, and does not come back on its own.
     setWidth(1000)
     window.dispatchEvent(new Event('resize'))
     await settle()
@@ -376,7 +367,6 @@ describe('the narrow-screen bar', () => {
     expect(narrow().get('[data-test=narrow-title]').text()).toBe('Title S1')
     expect(narrow().find('[data-test=narrow-rename]').exists()).toBe(true)
     expect(narrow().find('[role=img]').exists()).toBe(true)
-    // Outside the content.
     expect(wrapper.get('[data-test=content]').find('[data-test=narrow-bar]').exists()).toBe(false)
   })
 
@@ -468,7 +458,6 @@ describe('the files panel on a narrow screen', () => {
     expect(path()).toBe('/files/c1')
     expect(document.activeElement?.hasAttribute('data-part-content')).toBe(true)
 
-    // The file already shown.
     ;(document.activeElement as HTMLElement).blur()
     await wrapper.get('[data-test=narrow-files]').trigger('click')
     openFile('local', '/w/a.md')

@@ -1,6 +1,3 @@
-// Which inline code names a file, where it points, and whether it exists on the conversation's
-// machine (PRD-37 C7): the rules, the batched and remembered checks, and forgetting them on
-// locking and signing out.
 import { beforeEach, describe, expect, it } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import type { MachineView, Session, ToolItem } from '../src/api'
@@ -56,7 +53,6 @@ describe('what looks like a path (V1)', () => {
     expect(pathCandidate('C:\\Users\\wc\\a.ts:3')).toEqual({ path: 'C:\\Users\\wc\\a.ts', line: 3 })
     expect(pathCandidate('C:\\Program Files\\x')).toEqual({ path: 'C:\\Program Files\\x' })
     expect(pathCandidate('  a.ts  ')).toEqual({ path: 'a.ts' })
-    // Line 0 is no line.
     expect(pathCandidate('a.ts:0')).toEqual({ path: 'a.ts' })
   })
 
@@ -78,7 +74,6 @@ describe('what looks like a path (V1)', () => {
     ]) {
       expect(pathCandidate(text), text).toBeNull()
     }
-    // 1024 characters is still a path.
     expect(pathCandidate(`${'a/'.repeat(511)}xy`)).not.toBeNull()
   })
 })
@@ -100,7 +95,6 @@ describe('where a path points (V2)', () => {
     expect(resolvePath('m1', 'C:\\w', 'src\\a.ts')).toBe('C:\\w\\src\\a.ts')
     expect(resolvePath('m1', 'C:\\w', 'D:\\x')).toBe('D:\\x')
     expect(resolvePath('m1', 'C:\\w', '\\\\srv\\s\\x')).toBeNull()
-    // A network path only once joined is not checked either.
     expect(resolvePath('m1', '\\\\srv\\share', 'a.ts')).toBeNull()
   })
 })
@@ -117,7 +111,6 @@ describe('which tool cards name one file (V3)', () => {
   })
 
   it('no other card', () => {
-    // An edit of several files keeps the others in its input.
     expect(toolFilePath(tool({ kind: 'edit', target: 'b.ts', diff, input: 'c.ts\nd.ts' }))).toBeNull()
     for (const kind of ['search', 'execute', 'delete', 'move', 'picture', 'other'] as const) {
       expect(toolFilePath(tool({ kind, target: '/w/a.ts' })), kind).toBeNull()
@@ -151,7 +144,6 @@ describe('checking that paths exist (V4)', () => {
     expect(knownPath('local', '/w/a')?.kind).toBe('file')
     expect(knownPath('local', '/w/b')).toBeNull()
 
-    // Known: no request. Missing: asked again.
     expect(await checkPath('local', '/w/a')).toMatchObject({ kind: 'file' })
     await flushPromises()
     expect(stats()).toHaveLength(1)
@@ -213,7 +205,6 @@ describe('checking that paths exist (V4)', () => {
 describe('forgetting what exists (V5)', () => {
   const hello = { machine: 'local', seq: 0, type: 'hello', session: null, data: { run: 'R' } }
 
-  /** Signed in on `path` with these sessions. */
   async function signedInOn(path: string, sessions: Session[]) {
     answer('GET /api/auth/state', state(true, true))
     answer('GET /api/sessions', { status: 200, body: { sessions, seq: 0, run: 'R' } })

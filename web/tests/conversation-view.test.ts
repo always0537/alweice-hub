@@ -1,5 +1,3 @@
-// The conversation area as in V1 (PRD-07): no header, the composer with one Send or Stop button,
-// the chips, and what shows while the conversation is read, empty or answered.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { DRAFT_SAVE_MS, DRAFT_STORAGE_KEY } from '../src/draft'
@@ -48,7 +46,6 @@ const agent = {
   hint: null,
 }
 
-/** What `GET /api/sessions/S1/items` answers. */
 const viewOf = (over: Record<string, unknown> = {}, session: Partial<Session> = {}) => ({
   items: [],
   unavailable: false,
@@ -64,7 +61,6 @@ const viewOf = (over: Record<string, unknown> = {}, session: Partial<Session> = 
   ...over,
 })
 
-/** Signed in with S1 (running unless `session` says otherwise) open, the events connected. */
 async function openS1(view: unknown = viewOf(), session: Partial<Session> = { state: 'running' }) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/agents', { status: 200, body: { agents: [agent] } })
@@ -84,7 +80,6 @@ async function openS1(view: unknown = viewOf(), session: Partial<Session> = { st
   await settle()
 }
 
-/** An event of S1. */
 const ev = (seq: number, type: string, data: unknown = {}) => ({
   machine: 'local',
   seq,
@@ -110,7 +105,6 @@ afterEach(() => resizeTo(1024))
 describe('the conversation area', () => {
   it('no header, only a narrow bar', async () => {
     await openS1()
-    // The app's own list button is not there too: the bar has it.
     expect(wrapper.findAll('[data-test=open-list]')).toHaveLength(1)
     const bar = byTest('narrow-bar')
     expect(bar.isVisible()).toBe(false)
@@ -124,7 +118,6 @@ describe('the conversation area', () => {
     await openList.trigger('click')
     expect(ui.drawer).toBe(true)
 
-    // The status mark follows the list (I2), the title too; an empty title is New conversation.
     const mark = () => bar.find('[role=img]').attributes('aria-label')
     expect(mark()).toBe('Idle')
     const updated = (over: Partial<Session>) => ev(6, 'updated', sessionOf('S1', over))
@@ -147,12 +140,10 @@ describe('the conversation area', () => {
     const stopBtn = () => byTest('stop')
     const posts = () => calls.filter((c) => c.path === '/api/sessions/S1/prompts')
 
-    // No turn: the placeholder and the hint.
     expect(input().attributes('placeholder')).toBe('Type a message')
     expect(byTest('chat-hint').text()).toBe('Enter to send, Shift + Enter for a new line')
     await input().setValue('')
 
-    // A turn runs: Stop in the same place, and the busy hint.
     await send(ev(6, 'turn_started'))
     expect(sendBtn().exists()).toBe(false)
     expect(stopBtn().attributes('aria-label')).toBe('Stop')
@@ -161,7 +152,6 @@ describe('the conversation area', () => {
         'The agent is still working; it reads your message after this step',
       )
     }
-    // Enter sends all the same.
     await input().setValue('next')
     await input().trigger('keydown', { key: 'Enter' })
     await settle()
@@ -172,7 +162,6 @@ describe('the conversation area', () => {
     expect(last.attributes('data-item')).toBe('queued')
     expect(last.find('[data-test=queued]').text()).toBe('Queued')
 
-    // The turn ended: Send again, never both.
     await send(ev(8, 'turn_ended', { reason: 'done' }))
     expect(stopBtn().exists()).toBe(false)
     expect(sendBtn().exists()).toBe(true)
@@ -197,7 +186,6 @@ describe('the conversation area', () => {
         mode: 'ask',
       }),
     )
-    // Chips, named by hidden labels.
     const model = () => wrapper.find('[id$=session-model]')
     const mode = () => wrapper.find('[id$=session-mode]')
     expect(byTest('model-menu').find('[id$=session-model]').exists()).toBe(true)
@@ -219,7 +207,6 @@ describe('the conversation area', () => {
       await settle()
     }
 
-    // The new value once the agent switched.
     await pick('session-model', 'Big')
     const puts = () => calls.filter((c) => c.path === '/api/sessions/S1/model')
     expect(puts()[0]!.method).toBe('PUT')
@@ -229,7 +216,6 @@ describe('the conversation area', () => {
     await settle()
     expect(model().text()).toBe('Big')
 
-    // Refused: the old value, and why.
     await pick('session-model', 'Small')
     expect(model().text()).toBe('Big')
     expect(byTest('switch-error').text()).toBe("The agent didn't accept this setting: no")
@@ -237,7 +223,6 @@ describe('the conversation area', () => {
     await pick('session-mode', 'Plan')
     expect(mode().text()).toBe('Plan')
 
-    // Empty or null lists: no chip.
     await send(ev(6, 'state', { state: 'running', models: null, model: null, modes: [], mode: null }))
     expect(byTest('model-menu').exists()).toBe(false)
     expect(byTest('mode-menu').exists()).toBe(false)
@@ -265,7 +250,6 @@ describe('the conversation area', () => {
       await settle()
     }
 
-    // The new value once the agent switched.
     await pick('High')
     const puts = calls.filter((c) => c.path === '/api/sessions/S1/effort')
     expect(puts.map((c) => [c.method, JSON.parse(c.body!)])).toEqual([['PUT', { effort: 'high' }]])
@@ -274,12 +258,10 @@ describe('the conversation area', () => {
     await settle()
     expect(effort().text()).toBe('High')
 
-    // Refused: the old value, and why.
     await pick('Low')
     expect(effort().text()).toBe('High')
     expect(byTest('switch-error').text()).toBe("The agent didn't accept this setting: no")
 
-    // Another model has other efforts, or none.
     await send(ev(6, 'model_changed', { model: 'm2' }))
     const others = [{ id: 'max', name: 'Max' }, efforts[0]]
     await send(ev(7, 'effort_changed', { efforts: others, effort: 'max' }))
@@ -291,7 +273,6 @@ describe('the conversation area', () => {
     await send(ev(8, 'effort_changed', { efforts: [], effort: null }))
     expect(byTest('effort-menu').exists()).toBe(false)
 
-    // `session.state` has both; an older core's has neither.
     const state = { state: 'running', models, model: 'm2', modes: [], mode: null }
     await send(ev(9, 'state', { ...state, efforts, effort: 'low' }))
     expect(effort().text()).toBe('Low')
@@ -315,18 +296,15 @@ describe('the conversation area', () => {
     expect(meter().attributes('data-tip')).toBe('46k / 200k tokens')
     const el = meter().element
 
-    // A report of 0 shows 0%, in the same element.
     await send(ev(6, 'usage', { used: 0, size: 200000 }))
     expect(percent().text()).toBe('Ctx 0%')
     expect(meter().element).toBe(el)
     expect(meter().attributes('data-tip')).toBe('0 / 200k tokens')
 
-    // Another model keeps the last report.
     await send(ev(7, 'model_changed', { model: 'm2' }))
     expect(percent().text()).toBe('Ctx 0%')
     expect(meter().attributes('data-tip')).toBe('0 / 200k tokens')
 
-    // Ended: the ended bar, no meter.
     await send(ev(8, 'updated', sessionOf('S1', { state: 'ended' })))
     expect(byTest('ended').exists()).toBe(true)
     expect(meter().exists()).toBe(false)
@@ -349,7 +327,6 @@ describe('the conversation area', () => {
     expect(byTest('no-content').text()).toBe('This conversation has no content.')
     expect(byTest('working').exists()).toBe(false)
 
-    // A turn: Working… at the end, read out politely; gone when it ends.
     await send(ev(6, 'turn_started'), ev(7, 'user_message', { text: 'hi' }))
     expect(byTest('no-content').exists()).toBe(false)
     const working = byTest('working')
@@ -392,7 +369,6 @@ describe('details, the ended bar and resuming', () => {
     expect(more.attributes('data-tip')).toBe('Conversation details')
     expect(more.attributes('aria-haspopup')).toBe('dialog')
     expect(more.attributes('aria-expanded')).toBe('false')
-    // On the composer's toolbar.
     expect(more.element.closest('[data-test=chat]')).not.toBeNull()
 
     await more.trigger('click')
@@ -404,7 +380,6 @@ describe('details, the ended bar and resuming', () => {
     expect(menu().find('[data-test=session-id]').text()).toBe('abc-123')
     expect(menu().find('[data-test=session-cwd]').text()).toBe('D:\\work\\x')
 
-    // Copy: the session id.
     vi.useFakeTimers()
     const copy = () => menu().find('[data-test=copy-id]')
     expect(copy().text()).toBe('Copy')
@@ -414,7 +389,6 @@ describe('details, the ended bar and resuming', () => {
     expect(writeText).toHaveBeenCalledWith('abc-123')
     vi.useRealTimers()
 
-    // End: the core's message when refused; asked again, it is posted.
     const end = () => menu().find('[data-test=end-session]')
     expect(end().text()).toBe('End')
     await end().trigger('click')
@@ -426,13 +400,11 @@ describe('details, the ended bar and resuming', () => {
     expect(posted).toHaveLength(2)
     expect(posted[1]!.method).toBe('POST')
 
-    // Escape closes it and gives the focus back to the button.
     ;(menu().element as HTMLElement).focus()
     await menu().trigger('keydown', { key: 'Escape' })
     await settle()
     expect(isOpen()).toBe(false)
     expect(document.activeElement).toBe(byTest('more').element)
-    // The conversation scrolling as an answer arrives leaves it open; the page scrolling does not.
     await byTest('more').trigger('click')
     await settle()
     expect(isOpen()).toBe(true)
@@ -442,7 +414,6 @@ describe('details, the ended bar and resuming', () => {
     document.dispatchEvent(new Event('scroll'))
     await settle()
     expect(isOpen()).toBe(false)
-    // A click elsewhere closes it too.
     await byTest('more').trigger('click')
     await settle()
     expect(isOpen()).toBe(true)
@@ -464,7 +435,6 @@ describe('details, the ended bar and resuming', () => {
     expect(byTest('chat-input').exists()).toBe(false)
     expect(byTest('chat').exists()).toBe(false)
 
-    // The same details button, without End.
     await bar.find('[data-test=more]').trigger('click')
     await settle()
     expect(isOpen()).toBe(true)
@@ -474,7 +444,6 @@ describe('details, the ended bar and resuming', () => {
     expect(menu().find('[data-test=session-cwd]').text()).toBe('/w/x')
     expect(menu().find('[data-test=end-session]').exists()).toBe(false)
 
-    // The agent exited by itself: why, in place of the sentence.
     await send(ev(6, 'updated', sessionOf('S1', { ...ended, exitReason: 'exit code 1: boom' })))
     expect(byTest('exited').text()).toBe('work exited: exit code 1: boom')
     expect(byTest('ended-text').exists()).toBe(false)
@@ -497,7 +466,6 @@ describe('details, the ended bar and resuming', () => {
     expect([ui.dialog, ui.section]).toEqual(['settings', 'agents'])
     wrapper.unmount()
 
-    // The agent is fine, the folder is not: the core's reason, no way to Agent settings.
     const why = "/w doesn't exist or isn't a folder."
     const moved = { state: 'ended' as const, resumable: { ok: false, reason: why } }
     sessionsState.sessions = null
@@ -507,7 +475,6 @@ describe('details, the ended bar and resuming', () => {
     expect(byTest('open-agent-settings').exists()).toBe(false)
     wrapper.unmount()
 
-    // The history can't be read.
     sessionsState.sessions = null
     await openS1(viewOf({ unavailable: true }, { state: 'ended' }), { state: 'ended' })
     expect(byTest('items-unavailable').text()).toBe(
@@ -538,7 +505,6 @@ describe('details, the ended bar and resuming', () => {
     await settle()
     expect(body().attributes('data-resuming')).toBe('true')
     expect(body().classes()).toContain('opacity-50')
-    // The progress line is on the bar itself, not on top of the conversation.
     const progress = byTest('resume-progress')
     expect(progress.element.closest('[data-test=ended]')).not.toBeNull()
     expect(progress.classes()).toEqual(
@@ -547,7 +513,6 @@ describe('details, the ended bar and resuming', () => {
     expect(byTest('resuming').text()).toBe('Resuming… reading the conversation and starting work')
     expect(byTest('resume').attributes('disabled')).toBeDefined()
 
-    // Resumed: read again, the composer back, and (on a wide screen) focused.
     const reads = () => calls.filter((c) => c.path === '/api/sessions/S1/items').length
     const before = reads()
     resumed.give({ status: 200, body: sessionOf('S1', { state: 'running' }) })
@@ -557,7 +522,6 @@ describe('details, the ended bar and resuming', () => {
     expect(body().attributes('data-resuming')).toBe('false')
     expect(document.activeElement).toBe(byTest('chat-input').element)
 
-    // Refused: the transition ends; why, and Retry.
     await send(ev(21, 'updated', sessionOf('S1', { state: 'ended' })))
     await byTest('resume').trigger('click')
     await settle()
@@ -583,7 +547,6 @@ describe('details, the ended bar and resuming', () => {
 })
 
 describe('leaving a conversation while it is resumed (PRD-48)', () => {
-  /** S1 (ended) shown and being resumed, S2 (ended) beside it; the resume is still to answer. */
   async function resumingS1() {
     const resumed = later()
     answer('POST /api/sessions/S1/resume', resumed.reply)
@@ -667,7 +630,6 @@ describe('a conversation opened while it is resumed, not read yet (PRD-48)', () 
   const refused = error(424, 'AGENT_START_FAILED', 'boom')
   const disabled = (name: string) => byTest(name).attributes('disabled') !== undefined
 
-  /** S2 shown, S1 (ended, never read) being resumed; the resume is still to answer. */
   async function resumingFromS2() {
     const resumed = later()
     answer('POST /api/sessions/S1/resume', resumed.reply)
@@ -720,7 +682,6 @@ describe('a conversation opened while it is resumed, not read yet (PRD-48)', () 
     const resumed = await openResuming()
     const items = later()
     answer('GET /api/sessions/S1/items', items.reply)
-    // What was below at any moment, also between two frames.
     const missing: boolean[] = []
     const watching = new MutationObserver(() =>
       missing.push(!byTest('ended').exists() && !byTest('chat').exists()),
@@ -794,15 +755,12 @@ describe('a conversation opened while it is resumed, not read yet (PRD-48)', () 
   })
 })
 
-// After Resume, a line at the end of the conversation on this screen only, until the next
-// message, the end, another session or a dropped connection (PRD-13).
 describe('the resumed line (PRD-13)', () => {
   const ITEMS = [
     { type: 'user', text: 'before' },
     { type: 'assistant', text: 'old answer' },
   ]
 
-  /** S1 ended with `items`, then resumed; the list and the items are read as running after. */
   async function resumeS1(items: unknown[] = ITEMS) {
     answer('POST /api/sessions/S1/resume', {
       status: 200,
@@ -826,7 +784,6 @@ describe('the resumed line (PRD-13)', () => {
     expect(line.element).toBe(wrapper.find('[data-test=items]').element.lastElementChild)
     expect(line.classes()).toEqual(expect.arrayContaining(['text-center', 'text-[12.5px]']))
     expect(line.attributes('data-find')).toBeUndefined()
-    // It is not an item.
     expect(wrapper.findAll('[data-test=item]').map((w) => w.attributes('data-index'))).toEqual([
       '0',
       '1',
@@ -839,7 +796,6 @@ describe('the resumed line (PRD-13)', () => {
       body: sessionOf('S1', { state: 'running' }),
     })
     await openS1(viewOf({ items: ITEMS }, { state: 'ended' }), { state: 'ended' })
-    // jsdom has no layout: what matters is that the last scroll down came with the line there.
     const scroller = byTest('scroller').element as HTMLElement
     const lineThen: boolean[] = []
     scroller.scrollTo = (() =>
@@ -873,7 +829,6 @@ describe('the resumed line (PRD-13)', () => {
     await settle()
     expect(byTest('resumed-notice').exists()).toBe(false)
 
-    // Reconnected, the missed events sent again: no resync, and the line does not come back.
     await new Promise((r) => setTimeout(r, RECONNECT_MS + 50))
     await settle()
     lastSocket().serverOpen()
@@ -899,7 +854,6 @@ describe('the resumed line (PRD-13)', () => {
       ev(22, 'prompt_dropped', { queueId: 'p1' }),
     )
     expect(byTest('resumed-notice').exists()).toBe(false)
-    // The message not sent sits in the turn; its groups opened to see it.
     await unfold()
     expect(byTest('not-sent').exists()).toBe(true)
   })
@@ -917,13 +871,10 @@ describe('the reader’s place', () => {
   })
 
   it('jump to latest after 120px', async () => {
-    // The pure rule: more than 120px above the bottom is scrolled up.
-    expect(isScrolledUp(at(1000, 379, 500))).toBe(true) // 121
-    expect(isScrolledUp(at(1000, 380, 500))).toBe(false) // 120
+    expect(isScrolledUp(at(1000, 379, 500))).toBe(true)
+    expect(isScrolledUp(at(1000, 380, 500))).toBe(false)
     expect(isScrolledUp(at(500, 0, 500))).toBe(false)
 
-    // In the view: scrolled up, new content does not scroll and Jump to latest shows; at the
-    // bottom it follows. jsdom has no layout, so the sizes are set by hand.
     await openS1(viewOf({ items: [{ type: 'user', text: 'hi' }] }))
     const scroller = byTest('scroller').element as HTMLElement
     const scrollTo = vi.fn()
@@ -942,7 +893,6 @@ describe('the reader’s place', () => {
     expect(scrollTo).not.toHaveBeenCalled()
     expect(jump().exists()).toBe(true)
 
-    // Jump to latest goes down (smoothly, unless motion is to be reduced).
     await jump().trigger('click')
     expect(scrollTo).toHaveBeenLastCalledWith({ top: 1000, behavior: 'smooth' })
     expect(jump().exists()).toBe(false)
@@ -956,8 +906,7 @@ describe('the reader’s place', () => {
   })
 
   it('an event before the scroll event does not take a reader who scrolled up back down', async () => {
-    // Setting scrollTop takes effect at once, but its scroll event comes a frame later; an event
-    // that lands in between (here one that changes nothing but `seq`) finds the reader up there.
+    // `scrollTop` changes at once, but its scroll event comes a frame later.
     await openS1(viewOf({ items: [{ type: 'user', text: 'hi' }] }))
     const scroller = byTest('scroller').element as HTMLElement
     const scrollTo = vi.fn()
@@ -976,7 +925,7 @@ describe('the reader’s place', () => {
   })
 
   it('a reader at the bottom keeps following when the scrolled area gets shorter', async () => {
-    // The task list opening or the window made smaller moves nothing and sends no scroll event.
+    // A scrolled area that gets shorter sends no scroll event.
     await openS1(viewOf({ items: [{ type: 'user', text: 'hi' }] }))
     const scroller = byTest('scroller').element as HTMLElement
     const scrollTo = vi.fn()
@@ -994,7 +943,6 @@ describe('the reader’s place', () => {
 })
 
 describe('renaming from the narrow bar', () => {
-  // Nothing in the bar can be focused while it is hidden.
   beforeEach(() => resizeTo(375))
   const bar = () => byTest('narrow-bar')
   const nameBtn = () => bar().find('[data-test=narrow-rename]')
@@ -1016,7 +964,6 @@ describe('renaming from the narrow bar', () => {
     await send(ev(6, 'updated', sessionOf('S1', { state: 'running', title: '' })))
     expect(nameBtn().text()).toBe('New conversation')
 
-    // The list button and the status mark do not rename.
     await bar().get('[data-test=open-list]').trigger('click')
     await bar().get('[role=img]').trigger('click')
     expect(field().exists()).toBe(false)
@@ -1070,10 +1017,8 @@ describe('renaming from the narrow bar', () => {
     await resizeTo(1024)
     expect(shown.isVisible()).toBe(false)
     await resizeTo(375)
-    // Under the bar, above the scrolled area.
     expect(bar().element.nextElementSibling).toBe(shown.element)
     expect(shown.element.nextElementSibling!.contains(byTest('scroller').element)).toBe(true)
-    // Gone on the next try.
     await nameBtn().trigger('click')
     expect(shownError().exists()).toBe(false)
     ;(field().element as HTMLInputElement).blur()
@@ -1081,7 +1026,6 @@ describe('renaming from the narrow bar', () => {
     expect(field().exists()).toBe(false)
     expect(document.activeElement).toBe(nameBtn().element)
 
-    // Gone when another conversation shows.
     answer(
       'PUT /api/sessions/S1/title',
       error(400, 'BAD_REQUEST', 'The name can be at most 200 characters.'),
@@ -1095,7 +1039,6 @@ describe('renaming from the narrow bar', () => {
     expect(shownError().exists()).toBe(false)
     expect(nameBtn().text()).toBe('Title S2')
 
-    // Leaving the field cancels; unreachable or a 500 shows no error here.
     await router.push('/sessions/S1')
     await settle()
     await nameBtn().trigger('click')
@@ -1110,7 +1053,6 @@ describe('renaming from the narrow bar', () => {
       await field().setValue('Other')
       await field().trigger('keydown', { key: 'Enter' })
       await settle()
-      // The app says it can't reach the core.
       expect(byTest('unreachable').exists()).toBe(true)
       expect(shownError().exists()).toBe(false)
       session.phase = 'ready'
@@ -1132,7 +1074,6 @@ describe('renaming from the narrow bar', () => {
   })
 })
 
-/** S2 on the list too, then shown. */
 async function showS2() {
   if (!sessionsState.sessions!.some((s) => s.id === 'S2')) {
     sessionsState.sessions = [sessionOf('S2', { state: 'running' }), ...sessionsState.sessions!]
@@ -1161,7 +1102,6 @@ describe('a conversation of another machine (PRD-33)', () => {
   }
   const remote = (path: string) => `/api/machines/a/api${path}`
 
-  /** Signed in with machine `a`, whose S1 (running, this Hub's) is open on `/m/a/sessions/S1`. */
   async function openRemote(
     view: ReturnType<typeof viewOf> = viewOf(),
     list: Record<string, unknown> = {},
@@ -1369,7 +1309,6 @@ describe('a conversation of another machine (PRD-33)', () => {
     expect(itemReads()).toBe(1)
     expect(byTest('items').text()).toContain('there')
     expect(byTest('chat-input').exists()).toBe(true)
-    // The first read is put at the bottom (the conversation view's `show`).
     expect(scrollTo).toHaveBeenLastCalledWith({ top: expect.any(Number), behavior: 'auto' })
     scrollTo.mockRestore()
   })
@@ -1429,7 +1368,6 @@ describe('drafts (PRD-37)', () => {
     vi.useFakeTimers()
     await byTest('chat-input').setValue('hel')
     await vi.advanceTimersByTimeAsync(DRAFT_SAVE_MS - 100)
-    // Typing again starts the wait again.
     await byTest('chat-input').setValue('hello')
     await vi.advanceTimersByTimeAsync(DRAFT_SAVE_MS - 1)
     expect(drafts()['local/S1']).toBeUndefined()
@@ -1453,7 +1391,6 @@ describe('drafts (PRD-37)', () => {
 
   it('a field never touched here leaves a draft kept in another tab alone', async () => {
     await openS1()
-    // Another tab of this browser keeps a draft of S1 meanwhile.
     localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ 'local/S1': 'elsewhere' }))
     window.dispatchEvent(new Event('pagehide'))
     await showS2()
@@ -1542,7 +1479,6 @@ describe('drafts (PRD-37)', () => {
 
   it('a focus a conversation never took does not go to the next one', async () => {
     localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ 'local/S1': 'later' }))
-    // Ended: no field to write in, so the draft's focus is not taken here.
     await openS1(viewOf({}, { state: 'ended' }), { state: 'ended' })
     expect(byTest('chat-input').exists()).toBe(false)
     await showS2()
@@ -1638,7 +1574,6 @@ describe('Send now (PRD-49)', () => {
     await openS1(working())
     await button(1).trigger('click')
     await settle()
-    // Before the core's event too.
     expect(labels()).toEqual(['Sending…', 'Sending…'])
     expect(disabled()).toEqual([true, true])
     await button(0).trigger('click')
@@ -1694,7 +1629,6 @@ describe('Send now (PRD-49)', () => {
     expect(rows[1]!.find('[data-test=queued]').text()).toBe('Queued')
     expect(disabled()).toEqual([false, false])
 
-    // Again: the text goes at once.
     await button(1).trigger('click')
     await settle()
     expect(failure().exists()).toBe(false)
@@ -1711,7 +1645,6 @@ describe('Send now (PRD-49)', () => {
     expect(failure().exists()).toBe(true)
     await send(read(7, P2))
     expect(failure().exists()).toBe(false)
-    // Another message with the same id, as after the core restarts, starts clean.
     await send(ev(8, 'prompt_queued', P2))
     expect(button().text()).toBe('Send now')
     expect(failure().exists()).toBe(false)
@@ -1742,7 +1675,6 @@ describe('Send now (PRD-49)', () => {
     await go('S1')
     expect(failure().exists()).toBe(false)
 
-    // Failing while the other one is shown: its buttons do not wait, and it says nothing.
     await button().trigger('click')
     await go('S2')
     expect(labels()).toEqual(['Send now', 'Send now'])
@@ -1753,7 +1685,6 @@ describe('Send now (PRD-49)', () => {
   })
 
   describe('the focus', () => {
-    /** Presses the first button with the focus on it; `meanwhile`, then its message is read. */
     async function pressAndRead(meanwhile: () => void = () => {}) {
       answer(`POST ${PATH}`, { status: 202, body: {} })
       await openS1(working({ queued: [P2] }))

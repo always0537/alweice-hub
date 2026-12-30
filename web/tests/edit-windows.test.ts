@@ -1,5 +1,3 @@
-// Several Hub windows of one browser (PRD-40 decision 25): each keeps its own unsaved words, told
-// apart by an id of its own.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetKeepalive } from '../src/files/edit/api'
 import { type FakeFile, fakeFile, typeAtEnd } from './edit-helpers'
@@ -36,7 +34,6 @@ const idOf = (w: Win) => w.storage()['alweice-window']
 const keys = async () => [...(await kept()).keys()].sort()
 const recordOf = (id: string | undefined, path = PATH) => `${id} local ${path}`
 
-/** Types `text` into the file in window `w`; it cannot be saved. */
 async function stuck(w: Win, text: string) {
   file.failSaves('DISK_FULL', 507)
   const doc = await w.opened()
@@ -108,7 +105,6 @@ describe('a tab that was duplicated', () => {
     await one.start()
     const id = idOf(one)
     await stuck(one, 'c')
-    // Locked, it still answers.
     one.lockState.locked = true
     const two = await one.duplicate(PATH)
     await two.start()
@@ -125,7 +121,6 @@ describe('a tab that was duplicated', () => {
     expect(await keys()).toEqual([recordOf(id)])
     expect(one.editOf('local', PATH)!.text()).toBe('abc')
 
-    // And keeps that one.
     const again = await two.reload()
     await again.start()
     expect(idOf(again)).toBe(idOf(two))
@@ -180,7 +175,6 @@ describe('a file another window has unsaved words of', () => {
     expect(one.editOf('local', PATH)!.text()).toBe('abc')
   })
 
-  /** Window `one` typed `c` and was closed; `two` opened the file. */
   async function takenOver() {
     const one = await openWindow(PATH)
     await one.start()
@@ -205,7 +199,6 @@ describe('a file another window has unsaved words of', () => {
     await wait(1000)
     expect(file.text).toBe('abcd')
     expect((await kept()).get(recordOf(idOf(one)))).toBeDefined()
-    // Nothing of the words is in this window's any more.
     expect((await kept()).get(recordOf(idOf(two)))).toMatchObject({ base: null, changes: [] })
     await wait(200)
     expect(await keys()).toEqual([])
@@ -265,7 +258,6 @@ describe('a file another window has unsaved words of', () => {
     expect(again.text()).toBe('abcnew')
   })
 
-  /** Freezes the windows opened since there were `from` channels, until the function is called. */
   function freeze(from: number): () => void {
     const frozen = FakeBroadcastChannel.open.slice(from)
     FakeBroadcastChannel.open = FakeBroadcastChannel.open.slice(0, from)
@@ -290,7 +282,6 @@ describe('a file another window has unsaved words of', () => {
       wake()
       typeAtEnd(source, 'new')
       await wait(300)
-      // Gone by the time this one asks again.
       one.close()
       if (how === 'saved') file.failSaves(null)
       if (how === 'discarded') doc.discard()
@@ -363,7 +354,6 @@ describe('a file another window has unsaved words of', () => {
       two.retargetEdits('local', PATH, '/w/b.txt')
       two.setTabs(['/w/b.txt'])
       const doc = await two.opened('/w/b.txt')
-      // It may be asked for twice, one after the other.
       for (let i = 0; i < 3; i++) await wait(200)
       expect(doc.text()).toBe('abc')
       expect(await keys()).toEqual(
@@ -379,7 +369,6 @@ describe('a file another window has unsaved words of', () => {
     expect(again.editOf('local', PATH)!.text()).toBe('abc')
     doc.discard()
     await wait(1000)
-    // What this window keeps says only that the copy is settled.
     const all = await kept()
     expect(all.get(recordOf(idOf(one)))!.changes).not.toEqual([])
     expect(all.get(recordOf(idOf(two)))).toMatchObject({ base: null, changes: [] })
@@ -388,7 +377,6 @@ describe('a file another window has unsaved words of', () => {
   for (const next of ['loaded again', 'another window', 'typed in again'] as const) {
     it(`given up while a third window has words, then ${next}: they do not come back`, async () => {
       const { one, two, doc } = await takenOver()
-      // Opened while the second has the file, it starts from the disk.
       const third = await openWindow(PATH)
       await third.start()
       const other = await third.opened()
@@ -444,7 +432,6 @@ describe('a file another window has unsaved words of', () => {
       const path = to === '/v' ? '/v/a.txt' : to
       file.move(path)
       await two.retargetFiles('local', from, to)
-      // Opened at once, while the windows are still being asked.
       const doc = await two.opened(path)
       for (let i = 0; i < 3; i++) await wait(200)
       expect(doc.text()).toBe('abc')
@@ -530,7 +517,6 @@ describe('a file another window has unsaved words of', () => {
     three.retargetEdits('local', PATH, '/w/b.txt')
     await arrive()
     await wait(200)
-    // The one still open moves its own once it hears of it.
     expect(await keys()).toEqual([recordOf(idOf(one), '/w/b.txt'), recordOf(idOf(two))].sort())
     two.retargetEdits('local', PATH, '/w/b.txt')
     await arrive()
@@ -640,7 +626,6 @@ describe('a file another window has unsaved words of', () => {
       await w.start()
       await w.opened()
     }
-    // Typed in another order than the ids have.
     for (const i of [0, 2, 1]) await stuck(all[i]!, words[i]!)
     for (const w of all) w.close()
     const last = await openWindow(PATH)

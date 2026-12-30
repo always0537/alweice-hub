@@ -3,13 +3,8 @@ import { join } from 'node:path'
 import type { Locator, Page } from '@playwright/test'
 import { coreUrl, expect, signIn, test, work } from './helpers'
 
-// Recently deleted (PRD-38 C8) in a real browser against a real core: what only layout shows
-// (the tree kept as it was behind it, the list keeping its place as rows come above) and the trip
-// to the core and the disk (restore, delete for good). Each test empties the trash before and
-// after, and leaves no folder behind.
 const folders: string[] = []
 
-/** A new folder under the work folder holding `names`, each a small file. */
 function folderWith(name: string, names: string[]): string {
   const dir = join(work, name)
   rmSync(dir, { recursive: true, force: true })
@@ -38,7 +33,6 @@ test.afterEach(async ({ page }) => {
   for (const dir of folders.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-/** The files panel open at folder `dir`, its rows drawn. */
 async function panelAt(page: Page, dir: string) {
   await page.getByTestId('files-button').click()
   await page.getByTestId('panel-path').fill(dir)
@@ -90,7 +84,6 @@ test('going back to the tree finds it scrolled and opened as it was', async ({ p
   await tree.evaluate((el) => (el.scrollTop = 0))
   await expect(sub).toHaveAttribute('aria-expanded', 'true')
   await expect(sub).toHaveAttribute('data-path', subPath)
-  // Nothing signals a request that is not sent: give one that was about to go out time to show.
   await page.waitForTimeout(500)
   expect(readAgain).toBe(0)
 })
@@ -105,7 +98,6 @@ test('the list keeps its place when an item comes in above', async ({ page }) =>
 
   const list = page.getByTestId('trash-list')
   await list.evaluate((el) => (el.scrollTop = (el.scrollHeight - el.clientHeight) / 2))
-  // The first row whose top is at or below the list's top, and where it is on screen.
   const firstInView = () =>
     list.evaluate((el) => {
       const top = el.getBoundingClientRect().top
@@ -115,12 +107,10 @@ test('the list keeps its place when an item comes in above', async ({ page }) =>
         .sort((a, b) => a.y - b.y)
       return rows[0] ?? null
     })
-  // Only the rows near the view are drawn, and those there now a moment after the scroll.
   await expect.poll(firstInView).not.toBeNull()
   const before = (await firstInView())!
   const height = await list.evaluate((el) => el.scrollHeight)
 
-  // The new item goes on top, out of view: the list grown by its row says it was read.
   await deleteToTrash(page, [join(dir, names[60]!)])
   await expect.poll(() => list.evaluate((el) => el.scrollHeight)).toBeGreaterThan(height)
   const after = await list.evaluate((el, id) => {

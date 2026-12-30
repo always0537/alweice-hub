@@ -1,5 +1,3 @@
-// Paste at the top of each file list (PRD-43): into that list's root what was cut or copied in any
-// of them, when it is there and can be pressed, and where the focus goes once it is gone.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import { clipboard, setClipboard } from '../src/files/clipboard'
@@ -68,7 +66,6 @@ const started = { status: 200, body: { job: job() } }
 
 const box: MachineView = { ...m1, features: ['files', 'files-manage', 'files-transfer'] }
 
-/** The main list at `/w/p` here, and one added at `path` of machine `m`; the added one's id. */
 async function two(
   path = '/w/q',
   m = 'local',
@@ -103,7 +100,6 @@ async function pick(id: string, path: string, action: 'copy' | 'cut') {
   await settle()
 }
 
-/** Presses list `id`'s Paste as a mouse does: the focus goes on it. */
 async function paste(id: string) {
   button(id).focus()
   await pasteIn(id).trigger('click')
@@ -182,7 +178,6 @@ describe('on another machine (V3)', () => {
 
 describe('when it cannot be pressed (V4)', () => {
   const clip = { machine: 'local', op: 'copy' as const, paths: ['/w/p/a.txt'] }
-  /** Whether Paste and Upload of list `id` are disabled. */
   const disabled = (id: string) =>
     ['paste-root', 'upload'].map(
       (a) => (listOf(id).get(`[data-action=${a}]`).element as HTMLButtonElement).disabled,
@@ -285,7 +280,6 @@ describe('the focus once it is gone (V6)', () => {
     await paste(id)
     expect(document.activeElement).toBe(treeOf(id))
     expect(treeOf(id).scrollTop).toBe(2800)
-    // The progress comes at the bottom: the tree is shorter, the row still out of view.
     Object.defineProperty(treeOf(id), 'clientHeight', { value: 300, configurable: true })
     window.dispatchEvent(new Event('resize'))
     await settle()
@@ -316,7 +310,6 @@ describe('the focus once it is gone (V6)', () => {
       window.dispatchEvent(new Event('resize'))
     }
     lay(80, 560)
-    // The last row wholly in view.
     ;(rowIn(id, '/w/many/f19').get('[data-test=tree-item]').element as HTMLElement).focus()
     await rowIn(id, '/w/many/f19').get('[data-test=tree-item]').trigger('click', { ctrlKey: true })
     lay(118, 522)
@@ -325,7 +318,6 @@ describe('the focus once it is gone (V6)', () => {
     lay(80, 520)
     expect(tree.scrollTop).toBe(40)
 
-    // One in view only in part comes into view too.
     await scrollTree(id, 0)
     lay(80, 550)
     lay(80, 520)

@@ -1,5 +1,3 @@
-// The result of a change to files (PRD-38), at the bottom of the files panel: its text, its
-// buttons, when it goes, and where the bottom of the panel is.
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
@@ -205,11 +203,9 @@ describe('the bottom of the files panel', () => {
     const get = (test: string) => panel!.get(`[data-test=${test}]`).element
     const inside = (el: Element) =>
       [...el.children].map((c) => c.getAttribute('data-part') ?? c.getAttribute('data-test'))
-    // Beside the tree, not in it: the list ends with its own parts, right after its tree.
     const list = get('file-panel')
     expect(inside(list).slice(-2)).toEqual(['tree', 'pane-footer'])
     expect(inside(get('pane-footer'))).toEqual(['selection'])
-    // The panel's come right after the lists.
     expect(inside(get('files-area')).slice(0, 2)).toEqual(['files-columns', 'panel-footer'])
     expect(inside(get('panel-footer'))).toEqual(['paste', 'upload', 'ask', 'file-notice'])
   })

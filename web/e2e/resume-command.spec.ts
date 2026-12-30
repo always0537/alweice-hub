@@ -13,9 +13,6 @@ import {
   writeScript,
 } from './helpers'
 
-// Going back to an earlier conversation with `/resume` (PRD-48), from the field to the core's
-// script driver and back (see helpers.ts), and how the list lies on a real page. The test leaves
-// without its agent and with the script empty.
 const AGENT = 'e2e resume command'
 
 const idOf = (n: number) => `${String(n).padStart(8, '0')}-aaaa-4aaa-8aaa-aaaaaaaaaaaa`
@@ -48,7 +45,6 @@ test.afterEach(async () => {
   await removeAgents((name) => name === AGENT)
 })
 
-/** The list is inside the page, no wider than it may be, and its last row can be reached. */
 async function fitsAt(page: Page, width: number) {
   await page.setViewportSize({ width, height: 720 })
   await inputOf(page).fill('/resume')
@@ -63,7 +59,6 @@ async function fitsAt(page: Page, width: number) {
   await inputOf(page).press('ArrowUp')
   await expect(last).toHaveAttribute('aria-selected', 'true')
   await expect(last).toBeInViewport({ ratio: 1 })
-  // Nothing lies over it: a click would land on it.
   await last.click({ trial: true })
 }
 
@@ -77,7 +72,6 @@ test('/resume goes back to earlier conversations, an empty one giving way', asyn
       updatedAt: newest - n * 60,
     })),
     history: { [idOf(LAST)]: historyOf(LAST), [idOf(SEARCHED)]: historyOf(SEARCHED) },
-    // Long enough to see that it is being resumed.
     live: { start: { delayMs: 500 }, prompts: [{ steps: [text('m1', 'A new answer.'), done] }] },
   })
   const resumed = () =>
@@ -97,7 +91,6 @@ test('/resume goes back to earlier conversations, an empty one giving way', asyn
   await inputOf(page).fill('')
   await fitsAt(page, 1280)
 
-  // From the empty one, with a click.
   await optionsOf(page).nth(LAST).click()
   await expect(page.getByTestId('resuming')).toBeVisible()
   await expect(contentOf(page).getByText(`Old answer ${LAST}`)).toBeVisible()
@@ -108,7 +101,6 @@ test('/resume goes back to earlier conversations, an empty one giving way', asyn
   await expect(contentOf(page).getByText('A new answer.')).toBeVisible()
   expect(resumed()).toEqual([idOf(LAST)])
 
-  // From one with content, found by its name: both stay.
   await inputOf(page).fill(`/resume NUMBER ${SEARCHED}`)
   await expect(optionsOf(page)).toHaveCount(1)
   await inputOf(page).press('Enter')

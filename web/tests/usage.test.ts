@@ -1,5 +1,3 @@
-// The agents' quota: the snapshot and agent.quota, the first connection's since, the order of
-// the rows, what a window shows at a given time and whether the panel is open.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import {
@@ -81,7 +79,6 @@ const quotaEvent = (seq: number, data: AgentQuota) => ({
 })
 const quotaCalls = () => calls.filter((c) => c.method === 'GET' && c.path === '/api/quotas').length
 
-/** Signs in and loads, with the quota snapshot given. */
 async function loaded(snapshot: { seq: number; quotas: AgentQuota[] }) {
   session.phase = 'ready'
   session.signedIn = true
@@ -104,7 +101,6 @@ describe('usage data', () => {
     })
     answer('GET /api/quotas', quotas.reply)
     await open('/agents')
-    // The list is back, the quota is not: no connection yet.
     expect(sessionsState.sessions).toHaveLength(1)
     expect(sockets).toHaveLength(0)
     quotas.give({ status: 200, body: { seq: 15, quotas: [Y] } })
@@ -112,7 +108,6 @@ describe('usage data', () => {
     expect(sockets.map((s) => s.url)).toEqual([url(15, 'R')])
     expect(usageState.quotas.local?.A1).toEqual(Y)
 
-    // Newer than the quota: kept. Not newer than the list: dropped, as before.
     lastSocket().serverOpen()
     lastSocket().serverSend({ machine: 'local', seq: 0, type: 'hello', session: null, data: { run: 'R' } })
     lastSocket().serverSend(quotaEvent(17, X))
@@ -145,14 +140,11 @@ describe('usage data', () => {
     expect(usageState.quotas.local?.A1).toEqual(first)
     expect(usageState.kinds).toEqual(['claude', 'agy'])
 
-    // No newer than the snapshot: dropped.
     lastSocket().serverSend(quotaEvent(9, quotaOf('A1', 3000)))
     expect(usageState.quotas.local?.A1).toEqual(first)
-    // Newer: replaces it.
     const next = quotaOf('A1', 4000)
     lastSocket().serverSend(quotaEvent(11, next))
     expect(usageState.quotas.local?.A1).toEqual(next)
-    // Another event of no session changes nothing.
     lastSocket().serverSend({
       machine: 'local',
       seq: 12,
@@ -161,17 +153,14 @@ describe('usage data', () => {
       data: quotaOf('A1', 5000),
     })
     expect(usageState.quotas.local?.A1).toEqual(next)
-    // A machine not on the list: dropped, also with a newer seq.
     lastSocket().serverSend({ ...quotaEvent(50, quotaOf('A1', 6000)), machine: 'a' })
     expect(usageState.quotas.local?.A1).toEqual(next)
 
-    // A resync reads the snapshot again.
     const before = quotaCalls()
     lastSocket().serverSend({ machine: 'local', seq: 30, type: 'resync', session: null, data: {} })
     await flushPromises()
     expect(quotaCalls()).toBe(before + 1)
 
-    // Signing out forgets it.
     resetSessions()
     expect(usageState.quotas).toEqual({})
   })
@@ -181,7 +170,6 @@ describe('usage data', () => {
     const X = quotaOf('A1', 2000)
     const Y = quotaOf('A1', 1000)
 
-    // The snapshot is older than the event: the event wins.
     let snapshot = later()
     answer('GET /api/quotas', snapshot.reply)
     let loading = loadQuotas()
@@ -190,7 +178,6 @@ describe('usage data', () => {
     expect(await loading).toBe(11)
     expect(usageState.quotas.local?.A1).toEqual(X)
 
-    // The snapshot is newer than the event: the snapshot wins.
     snapshot = later()
     answer('GET /api/quotas', snapshot.reply)
     loading = loadQuotas()
@@ -215,19 +202,16 @@ describe('usage data', () => {
     expect(ids(null)).toEqual([])
     expect(ids([])).toEqual([])
 
-    // Not among the agents: the conversation's name, after every known one.
     const gone = [...list, of('S6', 'A9', 'Zed'), of('S7', 'A8', 'beta')]
     expect(ids(gone)).toEqual(['A3', 'A1', 'A2', 'A8', 'A9'])
     expect(usageRows(gone, agents, kinds).at(-1)!.name).toBe('Zed')
-    // A kind not in kinds: after every known kind.
     expect(ids(list, agents, ['other'])).toEqual(['A2', 'A3', 'A1'])
-    // Adding or removing a conversation keeps the others in place.
     expect(ids([of('S9', 'A1', 'work'), ...list])).toEqual(['A3', 'A1', 'A2'])
     expect(ids(list.filter((s) => s.agentId !== 'A1'))).toEqual(['A3', 'A2'])
   })
 
   it('window view', () => {
-    const now = 1796968800 * 1000 // 2026-12-11T06:00:00Z
+    const now = 1796968800 * 1000
     const w = (over: Partial<QuotaWindow> = {}): QuotaWindow => ({
       id: '5h',
       label: '5h',
@@ -247,7 +231,6 @@ describe('usage data', () => {
     expect(windowView(w({ usedBp: 8680 }), now).level).toBe('caution')
     expect(windowView(w({ resetsAt: null }), now)).toMatchObject({ countdown: '—', time: null })
 
-    // The reset has come, or had come already: nothing used, no countdown.
     for (const resetsAt of [1796968800, 1796968000]) {
       expect(windowView(w({ usedBp: 9800, resetsAt }), now)).toMatchObject({
         bp: 0,
@@ -271,14 +254,12 @@ describe('usage data', () => {
     ]
     for (const [ms, shown] of countdowns) expect(formatCountdown(ms), String(ms)).toBe(shown)
 
-    // The browser's time zone, whatever it is here.
     const d = new Date(1796979600 * 1000)
     const two = (n: number) => String(n).padStart(2, '0')
     expect(formatClock(1796979600)).toBe(
       `${d.getMonth() + 1}/${d.getDate()} ${two(d.getHours())}:${two(d.getMinutes())}`,
     )
     expect(formatClock(1796979600)).toMatch(/^\d{1,2}\/\d{1,2} \d{2}:\d{2}$/)
-    // At UTC+0 that is 12/11 09:00; elsewhere it differs by the offset.
     if (d.getTimezoneOffset() === 0) expect(formatClock(1796979600)).toBe('12/11 09:00')
   })
 
@@ -416,7 +397,6 @@ describe('usage of every machine (PRD-34)', () => {
     return { id, ...rest }
   }
 
-  /** Signs in with machines `machines`, each one's list and quota as given, and connects. */
   async function signedIn(
     machines: MachineView[],
     {
@@ -464,7 +444,6 @@ describe('usage of every machine (PRD-34)', () => {
     expect(usageState.quotas.local).toEqual({ A1: mine })
     expect(usageState.quotas.a).toEqual({ A1: theirs })
     expect(usageState.quotas.b).toBeUndefined()
-    // The kinds are this machine's only.
     expect(calls.filter((c) => c.path.endsWith('/agent-kinds')).map((c) => c.path)).toEqual([
       '/api/agent-kinds',
     ])
@@ -478,12 +457,10 @@ describe('usage of every machine (PRD-34)', () => {
     const next = quotaOf('R1', 4000)
     lastSocket().serverSend(quotaOn('a', 8, next))
     expect(usageState.quotas.a).toEqual({ R1: next })
-    // This machine's snapshot is at 3: its 6 is newer, whatever a's count says.
     const mine = quotaOf('A1', 5000)
     lastSocket().serverSend(quotaEvent(6, mine))
     expect(usageState.quotas.local).toEqual({ A1: mine })
     expect(usageState.quotas.a).toEqual({ R1: next })
-    // A machine not on the list: dropped.
     lastSocket().serverSend(quotaOn('z', 50, quotaOf('Z1', 100)))
     expect(usageState.quotas.z).toBeUndefined()
   })
@@ -493,7 +470,6 @@ describe('usage of every machine (PRD-34)', () => {
     const X = quotaOf('R1', 2000)
     const Y = quotaOf('R1', 1000)
 
-    // The snapshot is older than the event: the event wins.
     let snapshot = later()
     answer('GET /api/machines/a/api/quotas', snapshot.reply)
     let loading = loadQuotas('a')
@@ -503,7 +479,6 @@ describe('usage of every machine (PRD-34)', () => {
     expect(await loading).toBe(11)
     expect(usageState.quotas.a).toEqual({ R1: X })
 
-    // The snapshot is newer than the event: the snapshot wins.
     snapshot = later()
     answer('GET /api/machines/a/api/quotas', snapshot.reply)
     loading = loadQuotas('a')
@@ -511,7 +486,6 @@ describe('usage of every machine (PRD-34)', () => {
     snapshot.give(ok({ seq: 13, quotas: [Y] }))
     expect(await loading).toBe(13)
     expect(usageState.quotas.a).toEqual({ R1: Y })
-    // This machine's quotas were not touched.
     expect(usageState.quotas.local).toEqual({})
   })
 
@@ -547,7 +521,6 @@ describe('usage of every machine (PRD-34)', () => {
     lastSocket().serverSend(account('a', 'R1'))
     expect(usageState.emails).toEqual({ local: { A1: 'l@e.com' }, a: {} })
     expect(usageState.lastEmails).toEqual({ local: { A1: 'l@e.com' }, a: { R2: 'y@e.com' } })
-    // Asked before the account changed: not taken.
     old.give(mail('old@e.com'))
     await asking
     expect(usageState.emails.a).toEqual({})
@@ -587,19 +560,16 @@ describe('usage of every machine (PRD-34)', () => {
     await askEmails('a', ['R1'])
     expect(usageState.emails.a).toEqual({ R1: null })
 
-    // (1) Back online.
     lastSocket().serverSend(machineEvent('machine.state', stateOf(A)))
     await flushPromises()
     expect(remoteQuotaCalls('a')).toBe(1)
     expect(usageState.emails.a).toEqual({})
 
-    // (2) Compatible now.
     lastSocket().serverSend(machineEvent('machine.state', stateOf(machine('b', 'gpu'))))
     await flushPromises()
     expect(remoteQuotaCalls('b')).toBe(1)
     expect(usageState.emails.b).toEqual({})
 
-    // (3) Added, then connected.
     answer('GET /api/machines', ok({ machines: [A, machine('b', 'gpu'), C], configHosts: [] }))
     answer('GET /api/machines/c/api/sessions', ok({ sessions: [], seq: 0, run: 'R-c' }))
     answer('GET /api/machines/c/api/agents', ok({ agents: [] }))
@@ -612,18 +582,15 @@ describe('usage of every machine (PRD-34)', () => {
     expect(remoteQuotaCalls('c')).toBe(1)
     expect(usageState.emails.c).toEqual({})
 
-    // Not turning connected and compatible: neither read nor forgotten.
     answer('GET /api/machines/a/api/agents/R1/account', mail('x@e.com'))
     await askEmails('a', ['R1'])
     for (const state of ['connecting', 'offline', 'connected'] as const) {
-      // The last one is connected again: read once more, as (1).
       const before = remoteQuotaCalls('a')
       lastSocket().serverSend(machineEvent('machine.state', stateOf(machine('a', 'dev-box', { state }))))
       await flushPromises()
       expect(remoteQuotaCalls('a'), state).toBe(state === 'connected' ? before + 1 : before)
       if (state !== 'connected') expect(usageState.emails.a, state).toEqual({ R1: 'x@e.com' })
     }
-    // Already connected and compatible: an event that keeps it so reads nothing.
     const before = remoteQuotaCalls('a')
     lastSocket().serverSend(machineEvent('machine.state', stateOf(A)))
     await flushPromises()
@@ -784,7 +751,6 @@ describe('usage blocks (PRD-34)', () => {
     })
     expect(usageBlocks([local, a()], data, null)).toHaveLength(1)
 
-    // a goes offline: its e-mail can't be asked, the last one read still merges.
     const away = { ...data, emails: { ...data.emails, a: { R1: null } } }
     const offline = usageBlocks([local, a('offline')], away, null)
     expect(offline).toHaveLength(1)
@@ -795,7 +761,6 @@ describe('usage blocks (PRD-34)', () => {
       email: 'x@e.com',
     })
 
-    // Every member offline: as one offline block.
     const twoAway: UsageData = {
       quotas: { a: { R1 }, b: { R2: q('R2', 1) } },
       emails: {},
@@ -835,14 +800,11 @@ describe('usage blocks (PRD-34)', () => {
     expect(usageBlocks([local(), a], last('x@e.com', null), null)).toHaveLength(2)
     expect(usageBlocks([local(), a], last('x@e.com', undefined), null)).toHaveLength(2)
     expect(usageBlocks([local(), a], last(null, null), null)).toHaveLength(2)
-    // An agent of no known kind.
     const unknown = mach('a', 'dev-box', [row('R1')])
     expect(usageBlocks([local(), unknown], last('x@e.com', 'x@e.com'), null)).toHaveLength(2)
-    // Two agents of one machine.
     const two = mach('local', 'This computer', [row('A1'), row('A2')], { A1: 'claude', A2: 'claude' })
     const same: UsageData = { ...none, lastEmails: { local: { A1: 'x@e.com', A2: 'x@e.com' } } }
     expect(usageBlocks([two], same, null)).toHaveLength(2)
-    // With a third machine, one of them merges with it, where the first member is.
     const withA: UsageData = { ...none, lastEmails: { ...same.lastEmails, a: { R1: 'x@e.com' } } }
     expect(keys(usageBlocks([two, a], withA, null))).toEqual(['local/A1+a/R1', 'local/A2'])
   })
@@ -855,7 +817,6 @@ describe('usage blocks (PRD-34)', () => {
     const shown = (quotas: UsageData['quotas'], list = machines) =>
       usageBlocks(list, { quotas, emails: {}, lastEmails }, null)[0]!
 
-    // Neither read yet: loading, and never signed in on a.
     const notSignedIn: AgentQuota = {
       agentId: 'R1',
       quota: null,
@@ -863,13 +824,11 @@ describe('usage blocks (PRD-34)', () => {
       error: { kind: 'not_signed_in', hint: null },
     }
     expect(shown({ a: { R1: notSignedIn } })).toMatchObject({ short: 'loading', quota: null })
-    // The first connected one in the machines' order: here a, this one being away.
     const away = [agents('local', 'This computer', 'A1', 'offline'), agents('a', 'dev-box', 'R1')]
     expect(shown({ a: { R1: notSignedIn } }, away)).toMatchObject({
       short: 'not_signed_in',
       quota: notSignedIn,
     })
-    // One never read, one at 300: that one.
     const R1 = q('R1', 3000, 300)
     expect(shown({ local: { A1: q('A1', 1, null) }, a: { R1 } })).toMatchObject({
       quota: R1,

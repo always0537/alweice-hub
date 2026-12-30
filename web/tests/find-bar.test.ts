@@ -1,6 +1,3 @@
-// Find in the conversation (PRD-11): Ctrl+F opens the conversation's own find bar where it
-// should and nowhere else, the bar steps through matches, keeps its state across reads, and
-// going to a folded match opens its group.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Item, Session } from '../src/api'
 import { sessionsState } from '../src/sessions'
@@ -24,7 +21,6 @@ beforeEach(() => {
   sessionsState.hasAgents = null
 })
 
-// Taken away after each test: a field outside the conversation, a pretended Mac.
 const cleanups: (() => void)[] = []
 afterEach(() => {
   for (const undo of cleanups.splice(0).reverse()) undo()
@@ -42,7 +38,6 @@ const agent = {
   hint: null,
 }
 
-/** What `GET /api/sessions/{id}/items` answers. */
 const viewOf = (id: string, over: Record<string, unknown> = {}, session: Partial<Session> = {}) => ({
   items: [],
   unavailable: false,
@@ -58,10 +53,6 @@ const viewOf = (id: string, over: Record<string, unknown> = {}, session: Partial
   ...over,
 })
 
-/**
- * Signed in with S1 open (running unless `session` says otherwise), S2 on the list too, the
- * events connected. `items` is what S1's items answer: a view, or 'pending' while it is read.
- */
 async function openS1(
   items: Item[] | 'pending',
   over: Record<string, unknown> = {},
@@ -90,7 +81,6 @@ async function openS1(
   await settle()
 }
 
-/** An event of S1. */
 const ev = (seq: number, type: string, data: unknown = {}) => ({
   machine: 'local',
   seq,
@@ -109,7 +99,6 @@ const bar = () => byTest('find-bar')
 const field = () => document.querySelector<HTMLInputElement>('[data-test=find-input]')
 const count = () => byTest('find-count').text()
 
-/** Presses a key on `target` (the window unless given); answers whether the page took it. */
 async function press(init: KeyboardEventInit, target: EventTarget = window): Promise<boolean> {
   const e = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
   target.dispatchEvent(e)
@@ -119,7 +108,6 @@ async function press(init: KeyboardEventInit, target: EventTarget = window): Pro
 const ctrlF = (target?: EventTarget, init: KeyboardEventInit = {}) =>
   press({ key: 'f', ctrlKey: true, ...init }, target)
 
-/** Types `text` into the find field. */
 async function type(text: string) {
   const input = field()!
   input.value = text
@@ -128,7 +116,6 @@ async function type(text: string) {
 }
 const enter = (shiftKey = false) => press({ key: 'Enter', shiftKey }, field()!)
 
-/** A field outside the conversation, focused. */
 function outsideInput(): HTMLInputElement {
   const input = document.createElement('input')
   document.body.appendChild(input)
@@ -137,7 +124,6 @@ function outsideInput(): HTMLInputElement {
   return input
 }
 
-/** Makes this browser look like a Mac until the test ends. */
 function pretendMac() {
   Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
   Object.defineProperty(navigator, 'userAgentData', { value: undefined, configurable: true })
@@ -147,7 +133,7 @@ function pretendMac() {
   })
 }
 
-/** A Highlight API stand-in (jsdom has none): highlights by name, each with its ranges. */
+/** jsdom has no Highlight API. */
 function fakeHighlights() {
   const highlights = new Map<string, { ranges: Range[]; priority: number }>()
   class FakeHighlight {
@@ -182,7 +168,6 @@ describe('Ctrl+F', () => {
   it('ctrl+f opens the find bar only where it should', async () => {
     await openS1([u('find me'), a('found')])
 
-    // Focus on the page: taken, the bar opens with the focus in its field.
     expect(document.activeElement).toBe(document.body)
     expect(await ctrlF()).toBe(true)
     expect(bar().exists()).toBe(true)
@@ -191,26 +176,22 @@ describe('Ctrl+F', () => {
     await press({ key: 'Escape' }, field()!)
     expect(bar().exists()).toBe(false)
 
-    // In the composer's field: taken too.
     const composer = document.querySelector<HTMLElement>('[data-test=chat-input]')!
     composer.focus()
     expect(await ctrlF(composer)).toBe(true)
     expect(bar().exists()).toBe(true)
     await press({ key: 'Escape' }, field()!)
 
-    // After clicking the conversation's text: taken.
     await byTest('item-text').trigger('click')
     expect(await ctrlF(document.activeElement ?? undefined)).toBe(true)
     expect(bar().exists()).toBe(true)
     await press({ key: 'Escape' }, field()!)
 
-    // In a field outside the conversation: the browser's.
     const outside = outsideInput()
     expect(await ctrlF(outside)).toBe(false)
     expect(bar().exists()).toBe(false)
     outside.blur()
 
-    // Other keys held, a composition, Cmd on a PC: the browser's.
     for (const init of [{ altKey: true }, { shiftKey: true }, { isComposing: true }]) {
       expect(await ctrlF(window, init), JSON.stringify(init)).toBe(false)
     }
@@ -218,13 +199,11 @@ describe('Ctrl+F', () => {
     expect(await press({ key: 'f', metaKey: true, ctrlKey: true })).toBe(false)
     expect(bar().exists()).toBe(false)
 
-    // The ⋯ panel is on the page but closed: still taken.
     expect(document.querySelector('[role=dialog]')).not.toBeNull()
     expect(await ctrlF()).toBe(true)
     expect(bar().exists()).toBe(true)
     await press({ key: 'Escape' }, field()!)
 
-    // A dialog open: the browser's.
     openAgentSettings()
     await settle()
     expect(document.querySelector('dialog[open]')).not.toBeNull()
@@ -265,7 +244,6 @@ describe('the find bar', () => {
     const highlights = fakeHighlights()
     await openS1([u('a needle'), a('no match here'), u('needle and NEEDLE')])
     await ctrlF()
-    // An empty query: no count.
     expect(byTest('find-count').exists()).toBe(false)
 
     await type('needle')
@@ -287,7 +265,6 @@ describe('the find bar', () => {
     await enter(true)
     expect(count()).toBe('1/3')
 
-    // The buttons do the same.
     const prev = byTest('find-prev')
     const next = byTest('find-next')
     const close = byTest('find-close')
@@ -301,14 +278,12 @@ describe('the find bar', () => {
     await settle()
     expect(count()).toBe('3/3')
     expect(highlights.get('find-current')!.ranges[0]!.toString()).toBe('NEEDLE')
-    // Round from the last to the first, and back.
     await enter()
     expect(count()).toBe('1/3')
     await prev.trigger('click')
     await settle()
     expect(count()).toBe('3/3')
 
-    // Escape: closed, highlights gone; the close button too.
     await press({ key: 'Escape' }, field()!)
     expect(bar().exists()).toBe(false)
     expect(highlights.has('find-all')).toBe(false)
@@ -323,7 +298,6 @@ describe('the find bar', () => {
   })
 
   it('find bar state across reads and switches', async () => {
-    // Still being read: opens, No results.
     await openS1('pending')
     expect(byTest('items-loading').exists()).toBe(true)
     expect(await ctrlF()).toBe(true)
@@ -352,14 +326,12 @@ describe('the find bar', () => {
     expect(count()).toBe('2/2')
     expect(scroll).toHaveBeenCalledTimes(2)
 
-    // The answer streams on with the word in it: one more, the current one and i stay, no scroll.
     await send(ev(6, 'text', { messageId: 'm2', delta: ' and a needle three' }))
     expect(count()).toBe('2/3')
     await send(ev(7, 'text', { messageId: 'm3', delta: 'needle four' }))
     expect(count()).toBe('2/4')
     expect(scroll).toHaveBeenCalledTimes(2)
 
-    // Read again after missing events: still open, same query, same match.
     answer('GET /api/sessions/S1/items', {
       status: 200,
       body: viewOf('S1', {
@@ -374,7 +346,6 @@ describe('the find bar', () => {
     expect(count()).toBe('2/4')
     expect(scroll).toHaveBeenCalledTimes(2)
 
-    // Another session: closed, and the query is gone.
     await router.push('/sessions/S2')
     await settle()
     expect(bar().exists()).toBe(false)
@@ -393,7 +364,6 @@ describe('the find bar', () => {
       status: 200,
       body: viewOf('S1', { items: [u('needle one'), u('needle two'), a('needle')], seq: 40 }),
     })
-    // Resumed elsewhere: the conversation is read again.
     await send(ev(31, 'updated', sessionOf('S1', { state: 'running' })))
     expect(bar().exists()).toBe(true)
     expect(field()!.value).toBe('needle')
@@ -404,7 +374,6 @@ describe('the find bar', () => {
 describe('going to a match', () => {
   it('jumping reveals matches in a shut group', async () => {
     const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
-    // An ended turn: its two tool calls a group, shut.
     await openS1(
       [u('go'), a('thinking'), t('cargo build'), t('grep needle src'), a('done')],
       {},
@@ -422,7 +391,6 @@ describe('going to a match', () => {
     expect(scroll).toHaveBeenCalledWith({ block: 'center' })
     expect(scroll.mock.instances[0]).toBe(target.element)
 
-    // Closing the search leaves it open.
     await press({ key: 'Escape' }, field()!)
     expect(byTest('group-summary').attributes('aria-expanded')).toBe('true')
   })

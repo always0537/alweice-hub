@@ -1,5 +1,3 @@
-// The files a turn changed, drawn as a card at the end of the turn (PRD-11), and the diff view it
-// shares with the tool card.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import type { Item, Session, ToolDiff } from '../src/api'
@@ -28,7 +26,6 @@ afterEach(() => {
 
 const diffView = (diff: ToolDiff) => track(mount(DiffView, { props: { diff } }))
 
-/** Each row's kind and text. */
 const rowsOf = (w: { findAll: VueWrapper['findAll'] }) =>
   w.findAll('[data-row]').map((r) => [r.attributes('data-row'), r.text()])
 
@@ -42,16 +39,13 @@ describe('the diff view', () => {
     const rows = w.findAll('[data-row]')
     expect(rows[0]!.classes()).toEqual(expect.arrayContaining(['bg-del', 'text-del-ink']))
     expect(rows[1]!.classes()).toEqual(expect.arrayContaining(['bg-add', 'text-add-ink']))
-    // Kept lines have a blank sign.
     w = diffView({ path: 'a', oldText: 'x\nold\n', newText: 'x\nnew\n' })
     expect(w.findAll('[data-row]').map((r) => r.attributes('data-row'))).toEqual(['ctx', 'del', 'add'])
-    // A new file: all added.
     w = diffView({ path: 'n', oldText: null, newText: 'a\nb\n' })
     expect(rowsOf(w)).toEqual([
       ['add', '+a'],
       ['add', '+b'],
     ])
-    // Terminal color codes are taken out; nothing is read as HTML.
     w = diffView({ path: 'h', oldText: null, newText: '\x1b[31m<b>red</b>\x1b[0m\n' })
     expect(rowsOf(w)).toEqual([['add', '+<b>red</b>']])
     expect(w.find('b').exists()).toBe(false)
@@ -69,7 +63,6 @@ const agent = {
   hint: null,
 }
 
-/** Signed in with S1 open (ended unless `session` says otherwise), the events connected. */
 async function openS1(items: Item[], session: Partial<Session> = { state: 'ended' }, over = {}) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/agents', { status: 200, body: { agents: [agent] } })
@@ -132,7 +125,6 @@ const file = (path: string, added: number | null, removed: number | null, diffs:
   diffs,
 })
 
-/** The title's text with its whitespace made single spaces. */
 const titleOf = (w: VueWrapper) =>
   w.get('[data-test=changed-files-title]').element.textContent!.replace(/\s+/g, ' ').trim()
 
@@ -141,12 +133,10 @@ describe('the changed files card', () => {
     expect(card([]).find('[data-test=changed-files]').exists()).toBe(false)
     expect(card([file('a.rs', 1, 1, [0])], [edit('a.rs', oneLine('a.rs'))]).find('[data-test=changed-files]').exists()).toBe(true)
 
-    // A finished turn with a successful edit.
     await openS1([u(), edit('a.rs', oneLine('a.rs')), a()])
     expect(byTest('changed-files').exists()).toBe(true)
     wrapper.unmount()
 
-    // Only commands, a failed edit, an edit without a result: no card.
     await openS1([
       u(),
       run(),
@@ -158,7 +148,6 @@ describe('the changed files card', () => {
     expect(byTest('changed-files').exists()).toBe(false)
     wrapper.unmount()
 
-    // The running turn: no card, even with a successful edit.
     await openS1([u(), edit('a.rs', oneLine('a.rs'))], { state: 'running' }, { turnRunning: true })
     expect(byTest('turn').exists()).toBe(true)
     expect(byTest('changed-files').exists()).toBe(false)
@@ -203,7 +192,6 @@ describe('the changed files card', () => {
     expect(stat.attributes('aria-label')).toBe('3 lines added, 1 removed')
     expect(stat.attributes('role')).toBe('img')
     expect(rows[2]!.get('[data-test=changed-file-stat]').text()).toBe('−2')
-    // No diff: only the path, and it does not open.
     expect(rows[1]!.find('[data-test=changed-file-stat]').exists()).toBe(false)
     expect(rows[1]!.find('button').exists()).toBe(false)
     expect(rows[1]!.find('[aria-expanded]').exists()).toBe(false)
@@ -231,7 +219,6 @@ describe('the changed files card', () => {
       ['add', '+two'],
       ['add', '+three'],
     ])
-    // The other row stays closed.
     expect(w.findAll('[data-test=changed-file-body]')).toHaveLength(1)
     await btn.trigger('click')
     expect(btn.attributes('aria-expanded')).toBe('false')
@@ -242,7 +229,6 @@ describe('the changed files card', () => {
     await openS1([u(), edit('a.rs', oneLine('a.rs')), run(), a('All done.')])
     const turn = byTest('turn')
     const last = () => turn.get('ol').element.lastElementChild as HTMLElement
-    // Everything in order, the answer, then the card.
     expect(last().dataset.test).toBe('changed-files')
     const prev = last().previousElementSibling as HTMLElement
     expect(prev.dataset.item).toBe('assistant')

@@ -1,4 +1,3 @@
-// The composer, mounted on its own: when its model and mode menus show, and what they offer.
 import { COMPACT, RESUME, setTouchPrimary } from './harness'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
@@ -9,7 +8,6 @@ let composer: VueWrapper | undefined
 afterEach(() => {
   composer?.unmount()
   composer = undefined
-  // This file does not use useFakeCore, which would set it back.
   setTouchPrimary(false)
 })
 
@@ -54,7 +52,6 @@ function mountComposer(over: Record<string, unknown> = {}) {
 const shows = (menu: 'model-menu' | 'effort-menu' | 'mode-menu') =>
   composer!.find(`[data-test=${menu}]`).exists()
 
-/** The option texts of a menu, opened with the keyboard and closed again. */
 async function optionsOf(id: string) {
   await composer!.find(`[id$=${id}]`).trigger('keydown', { key: 'ArrowDown' })
   await flushPromises()
@@ -76,7 +73,6 @@ describe('composer menus', () => {
   })
 
   it('composer hides a menu while its current value is unknown', async () => {
-    // The list is there but nothing says what is in use: no guess.
     mountComposer({ model: null, mode: null })
     expect(shows('model-menu')).toBe(false)
     expect(shows('mode-menu')).toBe(false)
@@ -85,7 +81,6 @@ describe('composer menus', () => {
     expect(shows('model-menu')).toBe(false)
     expect(shows('mode-menu')).toBe(false)
 
-    // Each shows as soon as its own value is known.
     await composer!.setProps({ model: 'm2' })
     expect(shows('model-menu')).toBe(true)
     expect(shows('mode-menu')).toBe(false)
@@ -140,7 +135,6 @@ describe('composer menus', () => {
     expect(composer!.find('[id$=session-mode]').text()).toContain('bypass')
     expect(await optionsOf('session-mode')).toEqual(['bypass', 'Ask', 'Plan'])
 
-    // Picking a listed one is passed on.
     await composer!.find('[id$=session-model]').trigger('keydown', { key: 'ArrowDown' })
     await flushPromises()
     await composer!.findAll('[id$=session-model-list] [role=option]')[2]!.trigger('mousedown')
@@ -153,7 +147,6 @@ describe('composer context meter', () => {
   const USAGE = { used: 46210, size: 200000 }
   const meter = () => composer!.find('[data-test=context-meter]')
 
-  /** True when the meter and the button are siblings in one group, the meter first. */
   function meterBefore(button: 'send' | 'stop') {
     const el = meter().element
     const other = composer!.find(`[data-test=${button}]`).element
@@ -185,7 +178,6 @@ describe('composer context meter', () => {
 describe('composer compact button', () => {
   const USAGE = { used: 46210, size: 200000 }
   const compact = () => composer!.find('[data-test=compact]')
-  /** Where each of these is among the children of the compact button's group (-1: not there). */
   const places = (...names: string[]) => {
     const children = [...compact().element.parentElement!.children]
     return names.map((n) => children.findIndex((c) => c.getAttribute('data-test') === n))
@@ -205,13 +197,11 @@ describe('composer compact button', () => {
     const [compactNow, stopAt] = places('compact', 'stop')
     expect(stopAt).toBeGreaterThan(compactNow!)
 
-    // Without a meter it is there all the same.
     await composer!.setProps({ usage: null, turnRunning: false })
     expect(places('context-meter', 'compact')).toEqual([-1, 0])
   })
 
   it('the compact button sits between ctx and send: when it can be pressed', async () => {
-    // Nothing typed (Send cannot be pressed): it can.
     mountComposer({ canSend: false, modelValue: '' })
     expect(compact().attributes('disabled')).toBeUndefined()
     await compact().trigger('click')
@@ -235,7 +225,6 @@ describe('composer command list', () => {
   const menu = () => composer!.find('[data-test=slash-menu]')
   const options = () => composer!.findAll('[data-test=slash-option]')
 
-  /** Mounted with the text kept in step, as `v-model` keeps it in the view. */
   function mountTyping(over: Record<string, unknown> = {}) {
     const w = mountComposer({
       'onUpdate:modelValue': (v: string) => w.setProps({ modelValue: v }),
@@ -244,7 +233,6 @@ describe('composer command list', () => {
     return w
   }
 
-  /** Types `text` with the caret at `at` (the end unless given). */
   async function type(text: string, at = text.length) {
     area().value = text
     area().setSelectionRange(at, at)
@@ -276,14 +264,12 @@ describe('composer command list', () => {
 
     await type('/c')
     expect(options()).toHaveLength(1)
-    // The same case only.
     await type('/C')
     expect(menu().exists()).toBe(false)
     await type('/x')
     expect(menu().exists()).toBe(false)
     expect(field().attributes('aria-expanded')).toBe('false')
 
-    // The caret past the first space: closed; back on the name: open.
     await type('/compact keep')
     expect(menu().exists()).toBe(false)
     area().setSelectionRange(3, 3)
@@ -292,13 +278,11 @@ describe('composer command list', () => {
     await type('/compact keep')
     expect(menu().exists()).toBe(false)
 
-    // Only at the very start.
     await type('a /b')
     expect(menu().exists()).toBe(false)
     await type(' /')
     expect(menu().exists()).toBe(false)
 
-    // Escape closes it until the text changes.
     await type('/')
     await key('Escape')
     expect(menu().exists()).toBe(false)
@@ -307,14 +291,12 @@ describe('composer command list', () => {
     await type('/c')
     expect(menu().exists()).toBe(true)
 
-    // The `/` deleted: closed.
     await type('')
     expect(menu().exists()).toBe(false)
   })
 
   it('slash shows the command list: picking one', async () => {
     mountTyping()
-    // Nothing selected: Enter sends what is typed.
     await type('/')
     await key('Enter')
     expect(composer!.emitted('send')).toHaveLength(1)
@@ -331,14 +313,12 @@ describe('composer command list', () => {
     expect(field().attributes('aria-activedescendant')).toBeUndefined()
     expect(composer!.emitted('send')).toHaveLength(1)
 
-    // Tab picks the selected one too.
     await type('/c')
     await key('ArrowDown')
     await key('Tab')
     expect(area().value).toBe('/compact ')
     expect(menu().exists()).toBe(false)
 
-    // A click picks it and leaves the focus in the field.
     area().focus()
     await type('/')
     await options()[0]!.trigger('mousedown')
@@ -363,10 +343,8 @@ describe('composer command list', () => {
     await key('ArrowUp')
     expect(selected()).toEqual(['false', 'true'])
     expect(options()[1]!.findAll('span')[0]!.text()).toBe('/plan')
-    // Filtering again starts with nothing selected.
     await type('/p')
     expect(selected()).toEqual(['false'])
-    // Nothing selected: Tab is left to the browser.
     const tab = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true })
     area().dispatchEvent(tab)
     expect(tab.defaultPrevented).toBe(false)
@@ -403,7 +381,6 @@ describe('composer enter', () => {
     await flushPromises()
   }
 
-  /** Presses a key in the field; answers whether the browser was kept from its own handling. */
   async function press(key: string, init: KeyboardEventInit = {}) {
     const e = new KeyboardEvent('keydown', { key, cancelable: true, bubbles: true, ...init })
     area().dispatchEvent(e)
@@ -418,7 +395,6 @@ describe('composer enter', () => {
     await type('hello')
     expect(await press('Enter')).toBe(true)
     expect(sent()).toBe(1)
-    // Shift+Enter is a new line, left to the browser.
     expect(await press('Enter', { shiftKey: true })).toBe(false)
     expect(sent()).toBe(1)
   })
@@ -429,7 +405,6 @@ describe('composer enter', () => {
     await type('hello')
     expect(await press('Enter')).toBe(false)
     expect(sent()).toBe(0)
-    // Only Send sends.
     await composer!.find('[data-test=send]').trigger('click')
     expect(sent()).toBe(1)
   })
@@ -437,12 +412,10 @@ describe('composer enter', () => {
   it('enter picks the selected command on a touch device', async () => {
     setTouchPrimary(true)
     mountTyping()
-    // Nothing selected: a new line, not a send.
     await type('/')
     expect(composer!.find('[data-test=slash-menu]').exists()).toBe(true)
     expect(await press('Enter')).toBe(false)
     expect(sent()).toBe(0)
-    // One selected: Enter picks it, as on a computer.
     expect(await press('ArrowDown')).toBe(true)
     expect(await press('Enter')).toBe(true)
     expect(area().value).toBe('/compact ')
@@ -456,7 +429,6 @@ describe('composer enter', () => {
     await type('one more thing')
     const buttons = composer!.findAll('[data-test=stop], [data-test=send]')
     expect(buttons.map((b) => b.attributes('data-test'))).toEqual(['stop', 'send'])
-    // Enter is still a new line; Send queues it.
     expect(await press('Enter')).toBe(false)
     expect(sent()).toBe(0)
     await composer!.find('[data-test=send]').trigger('click')
@@ -469,7 +441,6 @@ describe('composer enter', () => {
     await type('one more thing')
     expect(composer!.find('[data-test=stop]').exists()).toBe(true)
     expect(composer!.find('[data-test=send]').exists()).toBe(false)
-    // Enter queues it.
     expect(await press('Enter')).toBe(true)
     expect(sent()).toBe(1)
   })
@@ -514,7 +485,6 @@ describe('composer earlier conversations', () => {
   const mountOpen = (earlier: EarlierList) =>
     mountComposer({ modelValue: '/resume', commands: [COMPACT, RESUME], earlier })
 
-  /** Presses a key in the field; answers whether the browser was kept from its own handling. */
   async function press(key: string, init: KeyboardEventInit = {}) {
     const e = new KeyboardEvent('keydown', { key, cancelable: true, bubbles: true, ...init })
     field().element.dispatchEvent(e)
@@ -538,7 +508,6 @@ describe('composer earlier conversations', () => {
     await press('ArrowDown')
     expect(selected()).toEqual(['b'])
 
-    // Composing, and what stays the field's own.
     for (const key of ['ArrowDown', 'Enter', 'Escape']) {
       expect(await press(key, { isComposing: true })).toBe(false)
     }
@@ -571,7 +540,6 @@ describe('composer earlier conversations', () => {
     await press('ArrowDown')
     await composer!.setProps({ earlier: listOf(['b', 'c']) })
     expect(selected()).toEqual(['b'])
-    // Only renamed: it stays.
     await press('ArrowDown')
     const renamed = listOf(['b', 'c'])
     renamed.rows[0]!.title = 'New'
@@ -609,7 +577,6 @@ describe('composer earlier conversations', () => {
     expect(area.readOnly).toBe(true)
     expect(await press('Escape')).toBe(true)
     expect(composer!.emitted('closeEarlier')).toBeUndefined()
-    // It could not be: another one can be picked, or something else typed.
     await composer!.setProps({ earlier: listOf(['a']) })
     expect(area.readOnly).toBe(false)
   })

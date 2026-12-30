@@ -10,7 +10,6 @@ describe('session name', () => {
       expect(cleanTyped(`a${brk}b`)).toBe('a b')
     }
     expect(cleanTyped('a\tb\u0007c\u0000d\u007Fe')).toBe('a b c d e')
-    // The ends stay while typing.
     expect(cleanTyped(' a \n')).toBe(' a  ')
   })
 

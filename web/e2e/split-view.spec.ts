@@ -14,13 +14,9 @@ import {
   writeScript,
 } from './helpers'
 
-// The main area split into parts (PRD-42) in a real browser: a tab really dragged with the mouse,
-// also over the frames of html previews; two parts that go on side by side; the sizes the browser
-// lays out; and which part a press in a frame means, which only the browser tells.
 const AGENT = 'e2e split'
 const DIR = join(work, 'split-view-e2e')
 const NOTE = join(DIR, 'note.txt')
-/** It says when it was loaded, so that loading it again shows. */
 const PAGE = `<!doctype html><html><body style="margin:0;height:100vh"><p id="at"></p>
 <script>document.getElementById('at').textContent = String(performance.timeOrigin)</script></body></html>
 `
@@ -45,7 +41,6 @@ async function boxOf(of: Locator) {
   return box
 }
 
-/** Where the parts are, from left to right. */
 async function widths(page: Page) {
   const boxes = await Promise.all((await partsOf(page).all()).map(boxOf))
   return boxes.sort((a, b) => a.x - b.x).map((b) => Math.round(b.width))
@@ -60,7 +55,6 @@ async function openFile(page: Page, path: string) {
   await page.goto(`/files/${((await res.json()) as { code: string }).code}`)
 }
 
-/** Drags the tab to a point of the content of a part, as shares of its width and height. */
 async function dragTo(page: Page, tab: Locator, part: Locator, x: number, y: number) {
   const area = await boxOf(part.locator('[data-part-content]'))
   await tab.hover()
@@ -101,7 +95,6 @@ test('a conversation and a file go on side by side', async ({ page }) => {
   expect(await widths(page)).toEqual([500, 500])
   expect((await boxOf(left)).x).toBeLessThan((await boxOf(right)).x)
 
-  // The answer goes on in one while the other shows the file written again.
   const editor = right.getByTestId('text-editor').locator('.cm-content')
   await expect(editor).toHaveText('first version')
   await left.getByTestId('chat-input').fill('count')
@@ -112,7 +105,6 @@ test('a conversation and a file go on side by side', async ({ page }) => {
   await expect(left.getByTestId('items')).not.toContainText('word7')
   await expect(left.getByTestId('items')).toContainText('word7')
 
-  // The line between them stops where the file is as narrow as it gets, then stays there.
   const line = await boxOf(page.getByTestId('part-divider'))
   await page.mouse.move(line.x + line.width / 2, 400)
   await page.mouse.down()
@@ -144,7 +136,6 @@ test('html previews are dragged over, pressed and never loaded again', async ({ 
   const loadedIn = (tab: string) =>
     partWith(page, tab).frameLocator('[data-test=html-frame]').locator('#at').textContent()
   const before = [await loadedIn('one.html'), await loadedIn('two.html')]
-  // Over the frame of one, into that of the other.
   await dragTo(page, tabOf(page, 'three.html'), partWith(page, 'two.html'), 0.5, 0.9)
   await expect(partsOf(page)).toHaveCount(3)
   expect([await loadedIn('one.html'), await loadedIn('two.html')]).toEqual(before)

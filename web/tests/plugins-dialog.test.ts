@@ -1,4 +1,3 @@
-// The plugins page (PRD-53, PRD-64): marketplaces, and the plugins they offer to the agents.
 import { describe, expect, it, vi } from 'vitest'
 import type { MachineView } from '../src/api'
 import { texts } from '../src/texts'
@@ -115,11 +114,9 @@ describe('the plugins dialog', () => {
     ])
     expect([facts('jira'), contents('jira')]).toEqual([['market-M1 · 1.12.1'], ['5 skills']])
     expect([facts('docs'), contents('docs')]).toEqual([['market-M1'], []])
-    // Words from outside are text, not HTML.
     expect(inRow('jira', 'plugin-description')).toEqual(['Reads <b>tickets</b>'])
     expect(install('linear').exists()).toBe(false)
     expect(row('jira').get('[data-test=info-tip]').attributes('aria-label')).toBe('About jira')
-    // Only where there is something to say.
     expect(row('bare').find('[data-test=info-tip]').exists()).toBe(false)
     expect(inRow('jira', 'plugin-name')).toEqual(['jira'])
   })
@@ -190,7 +187,6 @@ describe('marketplaces', () => {
     expect(isShown()).toBe(false)
     await press('marketplaces-button')
     expect(isShown()).toBe(true)
-    // Adding one comes after them.
     const last = marketRow('M2').element
     expect(last.compareDocumentPosition(field().element)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     await field().setValue('x/qa')
@@ -251,7 +247,6 @@ describe('marketplaces', () => {
     expect(field().element.value).toBe('')
     expect(textOf('marketplace-adding')).toBe('https://github.com/x/qa.git · Downloading…')
 
-    // It goes on without the dialog, which can be closed.
     await dialog().get('button[aria-label=Close]').trigger('click')
     expect(wrapper.find('[role=dialog]').exists()).toBe(false)
     await openSection('plugins')
@@ -405,7 +400,6 @@ describe('changing plugins', () => {
     const button = install('linear').element as HTMLElement
     button.focus()
     await inside('linear', 'plugin-install')
-    // Nothing else is asked first.
     expect(JSON.parse(sent(INSTALL)[0]!.body!)).toEqual({ marketplace: 'M1', plugin: 'linear' })
     expect(install('linear').text()).toBe('Waiting…')
     expect(install('jira').text()).toBe('Install')
@@ -450,7 +444,6 @@ describe('changing plugins', () => {
     expect(inRow('jira', 'plugin-why')).toEqual(['None of your agents can use this plugin now.'])
     expect(dialog().text()).not.toContain('Add an agent')
     expect(has('plugin-failure')).toBe(false)
-    // The same when a job found out: the row says why, there is nothing to try again.
     await change(true, {
       jobs: [failed('NO_AGENTS', 'core', { plugin: 'jira', marketplace: 'M1' })],
     })
@@ -485,7 +478,6 @@ describe('changing plugins', () => {
     await settle()
     expect(changes()).toHaveLength(1)
     expect(JSON.parse(sent(OFF)[0]!.body!)).toEqual({ on: false })
-    // What was asked for, until the agent says otherwise.
     expect(switchOf('jira', 'A2').attributes('aria-checked')).toBe('false')
     expect(switchOf('jira', 'A2').attributes('aria-busy')).toBe('true')
     expect(switchOf('jira', 'A1').attributes('aria-busy')).toBeUndefined()
@@ -510,7 +502,6 @@ describe('changing plugins', () => {
     failure.get<HTMLElement>('button').element.focus()
     await failure.get('button').trigger('click')
     await settle()
-    // The button pressed is gone; the focus stays in the row.
     expect(document.activeElement).toBe(row('jira').element)
     expect(sent(OFF)).toHaveLength(2)
     expect(JSON.parse(sent(OFF)[1]!.body!)).toEqual({ on: false })
@@ -601,7 +592,6 @@ describe('changing plugins', () => {
       await openPlugins({
         agents: two,
         plugins: [left(error), installed('docs')],
-        // Said once.
         jobs: [failed('AGENTS_FAILED', '', { ...removing, failures })],
       })
       expect(textOf('plugins-tab-installed')).toBe('Installed (2)')
@@ -634,7 +624,6 @@ describe('changing plugins', () => {
       expect(inRow('jira', 'plugin-remove')).toEqual(['Removing…'])
       for (const one of switchesIn('jira')) expect(isOff(one)).toBe(true)
       expect(isOff(row('jira').get('[data-test=plugin-update]'))).toBe(true)
-      // The trash is where that is said.
       expect(row('jira').find('[data-test=plugin-remove] svg').exists()).toBe(false)
     })
 
@@ -807,7 +796,6 @@ describe('changing plugins', () => {
     })
     expect(install('jira').text()).toBe('Installing…')
     expect(switchOf('docs', 'A2').attributes('aria-busy')).toBe('true')
-    // The core started again: the jobs are gone.
     hub.jobs = []
     answerHub()
     lastSocket().serverSend({ type: 'resync', seq: 1, session: null, data: {} })
@@ -833,7 +821,6 @@ describe('other machines', () => {
     await pick('box-a')
     expect(rowNames()).toEqual([])
     expect(textOf('plugins-tab-installed')).toBe('Installed')
-    // The picker is the same one, with the focus.
     expect(document.activeElement).toBe(picker().element)
 
     hub.plugins = [installed('there')]
@@ -907,7 +894,6 @@ describe('other machines', () => {
     expect(has('no-marketplaces')).toBe(false)
     expect(asked('a')).toEqual([])
 
-    // Read by itself once it can be.
     hub.plugins = [plugin('there')]
     answerHub('a')
     await event('machine.state', machine('a'))

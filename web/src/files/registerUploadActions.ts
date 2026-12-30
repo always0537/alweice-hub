@@ -1,5 +1,3 @@
-// Registers uploading (PRD-38 C7) on the tree's extension points: the top Upload button, the
-// folder menu's items, and files dropped from the desktop. App imports it once.
 import UploadProgress from '../components/files/UploadProgress.vue'
 import { texts } from '../texts'
 import { touchPrimary } from '../touch'
@@ -25,7 +23,7 @@ registerTopAction({
   order: 10,
   mutates: true,
   run: ({ machine, root }) => pickFiles(machine, root),
-  // A phone's browser cannot choose a folder (decision 28): no arrow there.
+  // A phone's browser cannot choose a folder.
   more: () =>
     touchPrimary()
       ? []
@@ -43,9 +41,6 @@ registerTopAction({
         ],
 })
 
-// Not `mutates`: that hides them on a protected folder, and the folders above Hub's own folder
-// are protected yet take new items. Whether this one does is its `inside`; whether the machine
-// can change files is asked here instead.
 const takesUploads = (row: EntryRow, ctx: RowContext) =>
   row.dir && filesManage(ctx.machine) === 'ok' && ctx.canPutInto(row)
 
@@ -67,7 +62,6 @@ registerRowAction({
   run: (rows, ctx) => pickFolder(ctx.machine, rows[0]!.path),
 })
 
-// Files from the desktop only: rows dragged within the tree carry no files.
 onDropOnFolder({
   accepts: (e) => e.dataTransfer?.types.includes('Files') ?? false,
   drop: ({ machine, folder }, e) => {

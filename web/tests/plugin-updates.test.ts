@@ -1,5 +1,3 @@
-// The plugins page (PRD-55, PRD-64): looking for newer plugins, updating them, and agents that are
-// behind.
 import { describe, expect, it } from 'vitest'
 import type { Installable, Plugin, PluginJob, PluginUpdate } from '../src/plugins'
 import { texts } from '../src/texts'
@@ -108,7 +106,6 @@ const update = (over: Partial<PluginUpdate> = {}): PluginUpdate => ({
   addsMcpServers: 0,
   ...over,
 })
-/** Installed, with a newer one. */
 const behind = (name: string, over: Partial<Plugin> = {}) =>
   installed(name, { version: '1.12.1', update: update(), ...over })
 const updating = (over: Partial<PluginJob> = {}) =>
@@ -195,7 +192,6 @@ describe('updating plugins', () => {
     expect(row('jira').get('[data-test=plugin-remove]').attributes('aria-label')).toBe('Remove jira')
     expect(row('jira').get('[data-test=plugin-remove]').attributes('aria-disabled')).toBe('true')
     for (const one of switchesIn('jira')) expect(isOff(one)).toBe(true)
-    // The store has it, and the agents do not yet.
     const plugins = [installed('jira', { agents: states('on', 'off') }), behind('docs')]
     await change(true, { plugins })
     expect(button('jira').text()).toBe('Updating…')
@@ -308,7 +304,6 @@ describe('updating plugins', () => {
       const jobs = [
         job({ ...removing, step: 'removing' }),
         job({ id: 'J2', kind: 'move', plugin: 'docs', marketplace: 'M1', state: 'waiting' }),
-        // The core does these one after the other.
         job({ id: 'J3', kind: 'turn_on', plugin: 'chat', marketplace: 'M1', agent: 'A1' }),
         job({ id: 'J4', kind: 'settle', plugin: 'maps', marketplace: 'M1', agent: 'A1' }),
       ]
@@ -371,7 +366,6 @@ describe('updating plugins', () => {
 const settleKey = (id: string) => `POST /api/plugins/installed/jira/agents/${id}/settle`
 const settling = (over: Partial<PluginJob> = {}) =>
   job({ kind: 'settle', plugin: 'jira', marketplace: 'M1', agent: 'A1', step: 'updating', ...over })
-/** `jira` installed, with what is `left` to be done in A1. */
 const leaving = (error: string | null = null) =>
   installed('jira', {
     agents: [
@@ -384,7 +378,6 @@ const inAgent = (id: string, test: string) =>
     .filter((note) => note.attributes('data-test') === test)
     .map((note) => note.text())
 const again = (id: string) => noteOf('jira', id, 'plugin-settle')
-/** By its agent, as every line under the switches is. */
 const ofA1 = (...lines: string[]) => lines.map((line) => `agent-A1: ${line}`)
 
 describe('an agent that is behind', () => {

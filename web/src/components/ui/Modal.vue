@@ -1,15 +1,9 @@
 <script setup lang="ts">
-// A modal dialog on the native <dialog>: showModal() keeps the page behind it inert, Escape and a
-// click on the backdrop close it, and focus goes back to where it was once it is gone.
 import { onBeforeUnmount, onMounted, useId, useTemplateRef } from 'vue'
 import { keyboardHeight } from '../../files/edit/editor'
 import { texts } from '../../texts'
 import Icon from './Icon.vue'
 
-// `panes`: larger, always of the same size, and what is in it does its own scrolling (Settings).
-// `bare`: as high as the window and without the title's row, for one of the panes on its own.
-// `onEscape`: asked first when Escape is pressed; `true` when it did something with it, and the
-// dialog then stays.
 const {
   title,
   wide = false,
@@ -30,12 +24,10 @@ const titleId = useId()
 const dialogEl = useTemplateRef<HTMLDialogElement>('dialog')
 const closeEl = useTemplateRef<HTMLButtonElement>('close')
 defineExpose({ focusClose: () => closeEl.value?.focus() })
-// Taken before the dialog takes focus. The browser doesn't always give focus back when the
-// dialog is removed with v-if, so this does.
+// The browser doesn't always give focus back when the dialog is removed with v-if.
 const returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null
 
-// A phone's keyboard covers the bottom of the page without making it smaller: the dialog then keeps
-// to what is still seen, with its buttons above the keyboard.
+// A phone's keyboard covers the bottom of the page without making it smaller.
 const viewport = window.visualViewport
 
 function followKeyboard() {
@@ -54,8 +46,6 @@ function followKeyboard() {
     maxHeight: height,
   })
 }
-// Before what is in the dialog listens, and without waiting for Vue: a list placed at its field
-// (FolderField.vue) looks for it on the same event, and must find it where it ends up.
 viewport?.addEventListener('resize', followKeyboard)
 viewport?.addEventListener('scroll', followKeyboard)
 
@@ -78,14 +68,12 @@ function onKeydown(e: KeyboardEvent) {
   if (onEscape?.()) e.preventDefault()
 }
 
-// Asked here too: a phone's Back closes a dialog without a key.
+// A phone's Back closes a dialog without a key.
 function onCancel() {
   if (!onEscape?.()) emit('close')
 }
 
-// A click is on the backdrop when the dialog element itself is both pressed and released on.
-// One pressed inside (an option of a drop-down list, which then closes, or a text selection
-// dragged out) and released over the backdrop is not.
+// A press inside the dialog released over the backdrop gives a click on the dialog element, too.
 let pressedInside = false
 
 function onPress(e: MouseEvent) {

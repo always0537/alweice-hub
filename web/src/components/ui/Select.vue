@@ -1,9 +1,4 @@
 <script setup lang="ts">
-// A drop-down list in the theme's colors (a native <select> list is drawn by the OS). Keys: Enter,
-// Space or the arrows open it; inside, the arrows, Home and End move, Enter or Space picks, Escape
-// or Tab closes. A disabled option is shown but skipped by the keys and cannot be picked. The list
-// is a popover so dialogs and scroll containers can't clip it; whether it is open is kept here,
-// not read from :popover-open.
 import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef } from 'vue'
 import Icon from './Icon.vue'
 import type { IconName } from './icons'
@@ -25,7 +20,6 @@ const {
   options: SelectOption[]
   id: string
   labelledby: string
-  /** chip: borderless, sized to its text, for toolbars */
   variant?: 'field' | 'chip'
   icon?: IconName
 }>()
@@ -73,7 +67,6 @@ function hide(refocus = true) {
   if (refocus) buttonEl.value?.focus()
 }
 
-/** The first option from `from` (not included) in direction `step` that can be picked, or -1. */
 function nextEnabled(from: number, step: 1 | -1): number {
   for (let i = from + step; i >= 0 && i < options.length; i += step) {
     if (!options[i]!.disabled) return i
@@ -81,7 +74,6 @@ function nextEnabled(from: number, step: 1 | -1): number {
   return -1
 }
 
-/** Moves to the next option that can be picked, or stays. */
 function move(from: number, step: 1 | -1) {
   const i = nextEnabled(from, step)
   if (i >= 0) {
@@ -127,7 +119,6 @@ function onListKey(e: KeyboardEvent) {
       pick(active.value)
       break
     case 'Escape':
-      // Closes only the list, not a dialog it is in.
       e.stopPropagation()
       hide()
       break
@@ -140,9 +131,7 @@ function onListKey(e: KeyboardEvent) {
   e.preventDefault()
 }
 
-// The list is placed where the button was; once the page, or a box the button is in, scrolls or
-// resizes it would float away. Other scrolling is fine: the list itself, or a text field whose
-// long value scrolls back as it loses focus. A resize's target is the window, not a node.
+// A text field's long value scrolls back as it loses focus. A resize's target is the window.
 function onScroll(e: Event) {
   if (!open.value) return
   if (e.target instanceof Node && buttonEl.value && !e.target.contains(buttonEl.value)) return

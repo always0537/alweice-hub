@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// The tools of a service that only read, or the others (PRD-72), with what agents may do with each,
-// and with all of them at once.
 import { computed } from 'vue'
 import { type ServiceTool, setTools, settingOf, type ToolSetting } from '../../services'
 import { texts } from '../../texts'
@@ -8,7 +6,6 @@ import InfoTip from '../ui/InfoTip.vue'
 import ToolSettings from './ToolSettings.vue'
 
 const { service, group, tools } = defineProps<{
-  /** Its id. */
   service: string
   group: 'read' | 'write'
   tools: ServiceTool[]

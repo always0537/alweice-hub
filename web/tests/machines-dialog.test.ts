@@ -1,5 +1,3 @@
-// Machines of Settings (PRD-33): the list of the other machines and
-// what the `machine.*` events change in it.
 import { describe, expect, it } from 'vitest'
 import type { MachineView, UpdateResult } from '../src/api'
 import { openEdit } from '../src/files/edit/edits'
@@ -28,13 +26,11 @@ const machine = (id: string, over: Partial<MachineView> = {}): MachineView => ({
 const ok = (body: unknown) => ({ status: 200, body })
 
 let seq = 0
-/** A `machine.*` event from the core. */
 async function send(type: string, data: unknown) {
   lastSocket().serverSend({ machine: 'local', seq: ++seq, type, session: null, data })
   await settle()
 }
 
-/** Signed in on `/` with `machines`, the events connected, the machines dialog open. */
 async function openMachines(
   machines: MachineView[] = [],
   configHosts: string[] = [],
@@ -107,7 +103,6 @@ describe('machines dialog (PRD-33)', () => {
       "If this computer disconnects, the machine's Alweice Hub and conversations stop. To keep them running, run: sudo loginctl enable-linger wc",
     )
 
-    // The state follows the events.
     await send('machine.state', {
       id: 'a',
       state: 'offline',
@@ -330,7 +325,6 @@ describe('managing a machine (PRD-33)', () => {
     ])
     expect(row('a').find('[data-test=machine-password-input]').exists()).toBe(false)
 
-    // Wrong again: the reason, and the button to try once more, with an empty field.
     await send('machine.state', stateEvent('a', { state: 'connecting' }))
     await send('machine.state', stateEvent('a', offline('auth_failed', ['password'])))
     expect(row('a').get('[data-test=machine-reason]').text()).toBe('Sign-in failed')
@@ -363,7 +357,6 @@ describe('managing a machine (PRD-33)', () => {
     const check = () => row('a').get('[data-test=machine-check-host-key]')
     expect(check().text()).toBe('Check the new host key')
 
-    // Cancelled: nothing accepted.
     await check().trigger('click')
     await settle()
     expect(row('a').get('[data-test=machine-host-key-warning]').text()).toBe(
@@ -375,7 +368,6 @@ describe('managing a machine (PRD-33)', () => {
     await row('a').get('[data-test=machine-host-key-cancel]').trigger('click')
     expect(row('a').find('[data-test=machine-host-key]').exists()).toBe(false)
 
-    // Accepted too late, then again.
     await check().trigger('click')
     await settle()
     answer(
@@ -416,14 +408,12 @@ const addCalls = () =>
     .filter((c) => c.method === 'POST' && c.path.startsWith('/api/machines') && !c.path.includes('/a/'))
     .map((c) => `${c.method} ${c.path} ${c.body}`)
 
-/** The machines dialog at adding one, with `configHosts` from `~/.ssh/config`. */
 async function startAdding(configHosts: string[] = ['dev-box', 'gpu']) {
   await openMachines([], configHosts)
   await wrapper.get('[data-test=machine-add]').trigger('click')
   await settle()
 }
 
-/** Types `target` and presses Next. */
 async function next(target: string) {
   await wrapper.get('[data-test=add-machine-target]').setValue(target)
   await wrapper.get('[data-test=add-machine-target]').trigger('submit')
@@ -469,7 +459,6 @@ describe('adding a machine (PRD-33)', () => {
     const name = () => wrapper.get('[data-test=add-machine-name]').element as HTMLInputElement
     expect(name().value).toBe('dev-box')
 
-    // Not this machine's key: back to the target, nothing added.
     await wrapper.get('[data-test=add-machine-reject]').trigger('click')
     expect(wrapper.find('[data-test=add-machine-target]').exists()).toBe(true)
     expect(addCalls()).toEqual(['POST /api/machines/probe {"target":"dev-box"}'])
@@ -484,13 +473,11 @@ describe('adding a machine (PRD-33)', () => {
   })
 })
 
-/** The steps shown, each with its state. */
 const steps = () =>
   wrapper
     .findAll('[data-test=machine-step]')
     .map((s) => `${s.text()}: ${s.attributes('data-state')}`)
 
-/** At the job `J1` adding `dev-box`, before any of its events. */
 async function startJob(job = 'J1') {
   await startAdding()
   answer('POST /api/machines/probe', ok(PROBE))
@@ -568,7 +555,6 @@ describe('a machine being added (PRD-33)', () => {
     )
     await progress('J2', 'install')
     expect(steps()[2]).toBe('Install Alweice Hub: current')
-    // The job that asked is over: closing now cancels the new one only.
     await wrapper.get('[aria-label=Close]').trigger('click')
     await settle()
     expect(jobCalls()).toEqual(['DELETE /api/machines/jobs/J2'])
@@ -584,7 +570,6 @@ describe('a machine being added (PRD-33)', () => {
     await send('machine.add', { job: 'J1', status: 'done', machine: 'c' })
     expect(wrapper.find('[data-test=add-machine]').exists()).toBe(false)
     expect(textsOf('[data-test=machine-name]')).toEqual(['dev-box'])
-    // Over: closing sends nothing.
     await wrapper.get('[aria-label=Close]').trigger('click')
     await settle()
     expect(jobCalls()).toEqual([])
@@ -607,7 +592,6 @@ describe('a machine being added (PRD-33)', () => {
     expect(log.get('pre').classes()).toContain('font-mono')
     expect(log.get('pre').classes()).toContain('overflow-auto')
 
-    // Try again: the target and the name kept.
     expect(wrapper.get('[data-test=add-machine-retry]').text()).toBe('Try again')
     await wrapper.get('[data-test=add-machine-retry]').trigger('click')
     expect((wrapper.get('[data-test=add-machine-target]').element as HTMLInputElement).value).toBe(
@@ -651,7 +635,6 @@ describe('a machine being added (PRD-33)', () => {
       error: { code: 'CANCELLED', message: 'Cancelled.' },
     })
     expect(wrapper.get('[data-test=add-machine-failure]').text()).toBe('Cancelled.')
-    // Over: closing sends nothing more.
     await wrapper.get('[aria-label=Close]').trigger('click')
     await settle()
     expect(jobCalls()).toEqual(['DELETE /api/machines/jobs/J1'])
@@ -694,7 +677,6 @@ describe('a machine being added (PRD-33)', () => {
 })
 
 describe('openMachines (PRD-33)', () => {
-  /** Signed in with machine `a` offline for `reason`, the dialog closed. */
   async function signedIn(reason: string, action: string) {
     await openMachines([machine('b'), machine('a', offline(reason, [action]))])
     await wrapper.get('[aria-label=Close]').trigger('click')
@@ -737,7 +719,6 @@ describe('openMachines (PRD-33)', () => {
     expect(wrapper.find('[data-test=add-machine-target]').exists()).toBe(true)
     expect(wrapper.find('[data-test=machine]').exists()).toBe(false)
 
-    // Opened again at a machine while open: there.
     answer('POST /api/machines/a/redeploy', { status: 202, body: { job: 'J1' } })
     openMachinesAt({ machine: 'a' })
     await settle()
@@ -746,12 +727,9 @@ describe('openMachines (PRD-33)', () => {
   })
 })
 
-// PRD-35: each row's Hub version and updates. The core compares the versions; the data says
-// what it found (`hasUpdate`, `newerThanLocal`).
 type Info = { update?: UpdateResult | null; hasUpdate?: boolean; newerThanLocal?: boolean }
 const listed = (id: string, over: Partial<MachineView> = {}, info: Info = {}) =>
   ({ ...machine(id, over), update: null, hasUpdate: false, newerThanLocal: false, ...info }) as MachineView
-/** The update fields of `GET /api/machines`: this computer on 0.8.0, 0.9.0 the latest. */
 const updateFields = (over: Record<string, unknown> = {}, local: Record<string, unknown> = {}) => ({
   latest: '0.9.0',
   local: { version: '0.8.0', api: 1, update: null, hasUpdate: false, ...local },
@@ -788,13 +766,11 @@ describe('machines dialog: versions and updates (PRD35-S5)', () => {
     expect(localRow().get('[data-test=machine-local-version]').text()).toBe('0.8.0')
     expect(localRow().get('[data-test=machine-local-new-version]').text()).toBe('New version 0.9.0')
     expect(localRow().get('[data-test=machine-local-update]').text()).toBe('Update')
-    // No rename, reconnect or remove for this computer.
     expect(localRow().findAll('button').map((b) => b.text())).toEqual(['Update'])
 
     expect(row('a').get('[data-test=machine-version]').text()).toBe('0.8.0')
     expect(row('a').get('[data-test=machine-new-version]').text()).toBe('New version 0.9.0')
     expect(row('a').get('[data-test=machine-update]').text()).toBe('Update')
-    // Offline: the version remembered may be out of date.
     expect(row('b').get('[data-test=machine-version]').text()).toBe('—')
     for (const id of ['b', 'c']) {
       expect(has(row(id), 'machine-new-version'), id).toBe(false)
@@ -863,7 +839,6 @@ describe('machines dialog: versions and updates (PRD35-S5)', () => {
     await row('a').get('[data-test=machine-name]').trigger('click')
     expect(row('a').find('[data-test=machine-rename-input]').exists()).toBe(true)
 
-    // Over: the buttons are back.
     await send('machine.update', { id: 'a', status: 'done', from: '0.8.0', to: '0.9.0' })
     expect(row('a').get('[data-test=machine-remove]').attributes('disabled')).toBeUndefined()
   })

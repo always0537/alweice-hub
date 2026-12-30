@@ -1,5 +1,3 @@
-// The main file list pinned (PRD-43 I6): it stays while the user goes between conversations, what
-// it does is kept for none of them, and unpinned it goes where the current conversation has it.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import { PANEL_KEY, PANEL_LAST_KEY, type PanelLocation } from '../src/files/panel'
@@ -77,7 +75,6 @@ function signedInWith(sessions: Session[] = LOCAL, machines: MachineView[] = [m1
   answer('GET /api/machines/m1/api/sessions/S9/items', 'pending')
 }
 
-/** The page loaded at `path` with the panel open. */
 async function start(path = '/sessions/S1') {
   signedInWith()
   await open(path)
@@ -131,7 +128,6 @@ describe('pinned, going between conversations (V1)', () => {
     await settle()
     await scrollTree(840)
     pinMain()
-    // Another conversation, one opened for the first time, one of another machine.
     for (const path of ['/sessions/S2', '/sessions/S1', '/sessions/S3', '/m/m1/sessions/S9']) {
       await go(path)
       expect(where()).toEqual(loc('/w/x', ['/w/x/a']))
@@ -207,13 +203,11 @@ describe('pinned, moved by the user (V2, V3)', () => {
     await wrapper.get('[data-test=panel-places]').trigger('click')
     await settle()
     await wrapper.get('[data-test=place-home]').trigger('click')
-    // `~` read as the machine spells it.
     await at(loc('/home/u'))
 
     setMachine(panes.main, 'm1')
     await at(loc('/home/u', [], 'm1'))
 
-    // The other conversations too, on the way to them.
     await go('/sessions/S2')
     await at(loc('/home/u', [], 'm1'))
   })
@@ -233,7 +227,6 @@ describe('unpinned (V4, V5, V6)', () => {
     unpinMain()
     expect(where()).toEqual(loc('/w/r'))
     expect(keptOf('local/S3')).toEqual(loc('/w/r'))
-    // Following again.
     await go('/sessions/S2')
     expect(where()).toEqual(loc('/w/q'))
   })
@@ -284,7 +277,6 @@ describe('unpinned (V4, V5, V6)', () => {
     pinMain()
     await openTab('/w/a.md')
     await close('session', 'S3')
-    // S1, the file, S2.
     moveTab(keyOf('file', '/w/a.md'), { part: currentPart.value, index: 1 })
     await settle()
     expect(tabs.value.map((t: Tab) => t.kind)).toEqual(['session', 'file', 'session'])
@@ -323,7 +315,6 @@ describe('its machine removed (V7)', () => {
     expect(activeTab.value).toMatchObject({ kind: 'session', id: 'S1' })
     expect(pinned.value).toBe(false)
     expect(where()).toEqual(loc('/w/p/src'))
-    // The home folder shown on the way is not kept for it.
     expect(keptOf('m1/S9')).toEqual(before)
   })
 
@@ -446,7 +437,6 @@ describe('the button (V9)', () => {
   })
 })
 
-/** The page loaded again: the storage stays, what the page knew goes. */
 async function reload(path: string) {
   wrapper.unmount()
   resetSession()
@@ -495,7 +485,6 @@ describe('loaded again (V10)', () => {
     await go('/sessions/S2')
     pinMain()
     setRoot(panes.main, '/w/x')
-    // S1, the file, S2: as near, the left one.
     expect(tabs.value.map((t) => t.kind)).toEqual(['session', 'file', 'session'])
     await openTab('/w/a.md')
     await reload(router.currentRoute.value.fullPath)
@@ -540,7 +529,6 @@ describe('what is kept of it (V11, V12)', () => {
     expect(pinned.value).toBe(true)
     expect(where()).toEqual(loc('/w/last'))
 
-    // Another window pinned elsewhere, then unpinned.
     localStorage.setItem(PANES_LAST_KEY, saved(null))
     await reload('/sessions/S1')
     expect(where()).toEqual(loc('/w/last'))
@@ -690,7 +678,6 @@ describe('the panel closed and opened (V15)', () => {
     await closeAndOpen()
     expect(tree().scrollTop).toBe(0)
 
-    // Moved while closed.
     await scrollTree(840)
     closeRightPanel()
     await settle()
@@ -740,7 +727,7 @@ describe('the panel closed and opened (V15)', () => {
     await scrollTree(840)
     await wrapper.get('[data-test=transfers-button]').trigger('click')
     await settle()
-    // As a browser has it without a layout.
+    // A browser puts `scrollTop` back to 0 while the element is hidden.
     tree().scrollTop = 0
     await act('scroll')
     toggleExpanded(panes.main, '/w/p/a')
@@ -763,10 +750,8 @@ describe('locked and unlocked (V16, V16a)', () => {
     return { ...p, body: { ...p.body, total, offset } }
   }
   const asked = (offset: number) => listed(LIST(BIG, offset))
-  /** The row at the top once scrolled there: `f50`, below the 4000 items of `big` read. */
   const TOP = (1 + 4000 + 1 + 50) * 28
 
-  /** `big` open with 4000 of its 5000 items read, scrolled below it; pinned or not. */
   async function scrolled(pin = true) {
     give(LIST('/w/p'), page('/w/p', [dir('big'), ...MANY], { parent: '/w' }))
     give(LIST(BIG), bigPage(0))
@@ -794,7 +779,6 @@ describe('locked and unlocked (V16, V16a)', () => {
     give(LIST(BIG, PAGE), second.reply)
     await lockAndUnlock()
     expect([asked(0), asked(PAGE)]).toEqual([1, 1])
-    // On the way: where the browser stops for now is not its place.
     tree().scrollTop = 5000
     await act('scroll')
     expect(panes.main.scrollTop).toBe(TOP)
@@ -803,7 +787,6 @@ describe('locked and unlocked (V16, V16a)', () => {
     expect(tree().scrollTop).toBe(TOP)
     expect(wrapper.find(`[data-index="${TOP / 28}"]`).attributes('data-path')).toBe('/w/p/f50')
     expect([asked(0), asked(PAGE), asked(2 * PAGE)]).toEqual([1, 1, 0])
-    // Back: what the user scrolls to counts again.
     await scrollTree(560)
     expect(panes.main.scrollTop).toBe(560)
   })

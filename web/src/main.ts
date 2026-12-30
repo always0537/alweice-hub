@@ -22,7 +22,6 @@ import { startScreens } from './windows/screens'
 import './style.css'
 
 document.title = texts.appName
-// Before mounting, so the first paint already has the theme's colors.
 initTheme()
 registerServiceWorker()
 const mayMount = decideMe()
@@ -31,7 +30,6 @@ startSeenReporter()
 startSwBridge(router)
 startLockWatch()
 void mayMount.then(() => {
-  // Before App, whose setup looks at the address.
   void startFind()
   createApp(App).use(router).mount('#app')
   void startRecords()

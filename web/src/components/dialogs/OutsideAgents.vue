@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// A tab for each agent, over what that agent has beside the Hub's plugins.
 import { useId, useTemplateRef } from 'vue'
 import { tabAfter } from '../../tabKeys'
 import { texts } from '../../texts'
@@ -7,14 +6,11 @@ import type { OutsideView } from './PluginOutside.vue'
 
 const { views, shown, panel } = defineProps<{
   views: OutsideView[]
-  /** The one of `views` that shows. */
   shown: OutsideView
-  /** The id of the element it shows in. */
   panel: string
 }>()
 const emit = defineEmits<{ show: [agent: string] }>()
 
-/** With how many it has, once that is known. */
 const labelOf = ({ agent, outside, found }: OutsideView) =>
   texts.outsideAgent(
     agent.name,

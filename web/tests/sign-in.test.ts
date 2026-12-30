@@ -1,5 +1,3 @@
-// Signing in to an agent's account from Agent settings (PRD-45): following the sign-ins of a
-// machine's agents (signIns.ts), then the row's button and steps. The clock is fake throughout.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Agent, AgentSignIn } from '../src/api'
 import { lockNow, lockState, markUnlocked } from '../src/lock'
@@ -68,12 +66,10 @@ const agent = (id = 'A1', over: Partial<Agent> = {}): Agent => ({
 
 const LIST = 'GET /api/agents/sign-ins'
 const START = 'POST /api/agents/A1/sign-in'
-/** Machine `a`'s `METHOD /path`. */
 const onA = (key: string) => key.replace(' /api/', ' /api/machines/a/api/')
 
 const asked = (key: string) => calls.filter((c) => `${c.method} ${c.path}` === key)
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
-/** Lets what is under way settle, without moving the clock. */
 const settled = async () => {
   for (let i = 0; i < 5; i++) await pass(0)
 }
@@ -84,7 +80,6 @@ describe('following the sign-ins', () => {
     for (const stop of stops.splice(0)) stop(false)
   })
 
-  /** Opens Agent settings of machine `m` as far as signIns.ts sees it. */
   async function watchOn(m = 'local') {
     const reload = vi.fn()
     const stop = watchSignIns(m, reload)
@@ -112,7 +107,6 @@ describe('following the sign-ins', () => {
     expect(asked(LIST)).toHaveLength(1)
     await pass(1)
     expect(asked(LIST)).toHaveLength(2)
-    // The second is slow: no other one meanwhile, and the next a second after its answer.
     await pass(4000)
     expect(asked(LIST)).toHaveLength(2)
     slow.give(kept(paste()))
@@ -121,13 +115,11 @@ describe('following the sign-ins', () => {
     expect(asked(LIST)).toHaveLength(2)
     await pass(1)
     expect(asked(LIST)).toHaveLength(3)
-    // All over: no more.
     await pass(1000)
     expect(asked(LIST)).toHaveLength(4)
     await pass(5000)
     expect(asked(LIST)).toHaveLength(4)
 
-    // Nor once Agent settings is closed.
     answer(LIST, kept(paste({ attempt: 'T2' })))
     const last = await watchOn()
     last.stop(true)
@@ -165,7 +157,6 @@ describe('following the sign-ins', () => {
     answer(LIST, kept(paste()), error(423, 'LOCKED', 'Locked.'))
     const { stop } = await watchOn()
     await pass(1000)
-    // Locking unmounts Agent settings and forgets the lists.
     stop(false)
     resetSessions()
     answer(LIST, 'pending')
@@ -219,7 +210,6 @@ describe('following the sign-ins', () => {
       stop(true)
     }
 
-    // Four in a row, then an answer: nothing happened. Then five.
     const no = error(424, 'MACHINE_UNREACHABLE', 'No.')
     answer(list, kept(paste()), no, no, no, no, kept(paste()), no, no, no, no, no)
     await watchOn('a')
@@ -230,7 +220,6 @@ describe('following the sign-ins', () => {
     await pass(1000)
     expect(shown('a')).toMatchObject(lost)
 
-    // Trying again ends the old one first, for a new link; when it cannot, it stays lost.
     const end = onA('DELETE /api/agents/A1/sign-in?attempt=T1')
     answer(end, no, { status: 204 })
     answer(onA(START), ok(signIn({ attempt: 'T2' })))
@@ -251,7 +240,6 @@ describe('following the sign-ins', () => {
     const { reload } = await watchOn('a')
     await pass(1000)
     expect(shown('a')).toMatchObject({ state: 'failed', reason: 'lost' })
-    // Back, and still going on: its link is not offered again.
     await pass(1000)
     expect(shown('a')).toMatchObject({ state: 'failed', reason: 'lost' })
     await pass(1000)
@@ -295,7 +283,6 @@ describe('following the sign-ins', () => {
   it('a result seen is not shown again', async () => {
     const done = kept(signIn({ state: 'succeeded' }))
     answer(LIST, done)
-    // Of another device, and not seen yet.
     const { stop } = await watchOn()
     agentsNow(agent())
     expect(shown()?.state).toBe('succeeded')
@@ -327,7 +314,6 @@ describe('following the sign-ins', () => {
     session.signedIn = false
     await settled()
     expect(shown()).toBeNull()
-    // Nor does an answer that comes late bring one back.
     start.give(ok(paste({ agentId: 'A2' })))
     await starting
     expect(shown('local', 'A2')).toBeNull()
@@ -343,7 +329,6 @@ describe('following the sign-ins', () => {
     expect(shown()?.state).toBe('paste_code')
     agentsNow()
     expect(removedAgents('local')).toEqual([{ agentId: 'A1', name: 'work' }])
-    // Not asked about any more.
     calls.length = 0
     await pass(5000)
     expect(asked(LIST)).toHaveLength(0)
@@ -357,7 +342,6 @@ describe('signing in from Agent settings', () => {
   const INCOMPLETE = 'That code is not complete. Copy all of it and paste it again.'
   const agents = (...list: Agent[]) => ok({ agents: list, defaultAgentId: null })
 
-  /** Signed in on /, with Agent settings of machine `m` open. */
   async function opened(m = 'local') {
     answer('GET /api/auth/state', state(true, true))
     await open('/')
@@ -396,7 +380,6 @@ describe('signing in from Agent settings', () => {
   const incomplete = () => steps().find('[data-test=sign-in-incomplete]')
   const focused = () => document.activeElement as HTMLElement
   const signInButton = (i = 0) => row(i).find('[data-test=sign-in]')
-  /** Pastes `code` in the field and presses Enter in it. */
   async function send(code: string) {
     field().element.focus()
     await field().setValue(code)
@@ -439,7 +422,6 @@ describe('signing in from Agent settings', () => {
     await opened()
     await press('Sign in')
     expect(asked(START)).toHaveLength(1)
-    // Before the core answered.
     expect(text()).toBe('Starting sign-in…')
     expect(stepButtons()).toEqual(['Cancel'])
     expect(buttons()).not.toContain('Sign in')
@@ -474,7 +456,6 @@ describe('signing in from Agent settings', () => {
     calls.length = 0
     await send('abc#def')
     expect(JSON.parse(asked(CODE)[0]!.body!)).toEqual({ attempt: 'T1', code: 'abc#def' })
-    // At once, and asked again at once.
     expect(text()).toBe('Checking the code…')
     expect(stepButtons()).toEqual(['Cancel'])
     expect(asked(LIST)).toHaveLength(1)
@@ -488,7 +469,6 @@ describe('signing in from Agent settings', () => {
     expect(buttons()).toContain('Sign in')
     expect(asked(AGENTS)).toHaveLength(read + 1)
     expect(row().find('[data-test=status]').text()).toBe('Ready')
-    // Nothing of it is kept in the browser.
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toMatch(/abc|example\.com/)
   })
 
@@ -529,7 +509,6 @@ describe('signing in from Agent settings', () => {
     expect(field().element.value).toBe('')
     expect(focused()).toBe(field().element)
 
-    // Refused at once; the core's next answer does not take the message away.
     answer(LIST, kept(paste()))
     await pass(1000)
     expect(incomplete().exists()).toBe(false)
@@ -669,13 +648,11 @@ describe('signing in from Agent settings', () => {
     answer(CODE, 'network-error', error(409, 'SIGN_IN_CHANGED', 'No.'))
     answer(END, 'network-error')
     await opened()
-    // Not reached: nothing changes, and the code is still there.
     await send('ab#cd')
     await press('Cancel')
     expect(field().element.value).toBe('ab#cd')
     expect(session.phase).toBe('ready')
 
-    // Another one: what the core has now is shown at once.
     answer(LIST, kept(signIn({ state: 'timed_out' })))
     calls.length = 0
     await field().trigger('submit')
@@ -683,7 +660,6 @@ describe('signing in from Agent settings', () => {
     expect(asked(LIST)).toHaveLength(1)
     expect(text()).toBe('Sign-in timed out after 15 minutes.')
 
-    // It cannot sign in: the list says why, or has the agent no more.
     answer(START, error(409, 'CANNOT_SIGN_IN', 'No.'))
     answer(AGENTS, agents(agent('A1', { status: 'cli_not_found', hint: 'Install it.' })))
     await press('Try again')
@@ -737,7 +713,6 @@ describe('signing in from Agent settings', () => {
     expect(focused()).toBe(steps().element)
     await pass(1000)
     expect(focused()).toBe(field().element)
-    // Once: the same answer again does not move it.
     const cancel = steps()
       .findAll('button')
       .find((b) => b.text() === 'Cancel')!.element as HTMLElement
@@ -797,7 +772,6 @@ describe('signing in from Agent settings', () => {
     }
     await press('Rename')
     expect(row().find('[data-test=rename-input]').exists()).toBe(true)
-    // Not in the renaming form, whose Enter saves the name.
     expect(steps().element.closest('form')).toBeNull()
     same()
     await press('Cancel')
@@ -820,7 +794,6 @@ describe('signing in from Agent settings', () => {
     await settled()
     same()
 
-    // In the background a failure is not even told.
     answer(LIST, kept(paste(), signIn({ agentId: 'A2', attempt: 'T2', state: 'succeeded' })))
     answer(AGENTS, error(404, 'NOT_FOUND', 'No.'))
     const read = asked(AGENTS).length
@@ -877,7 +850,6 @@ describe('signing in from Agent settings', () => {
     expect(steps(1).exists()).toBe(false)
     const paths = calls.map((c) => c.path).filter((p) => p.includes('/agents'))
     expect(paths.filter((p) => !p.startsWith('/api/machines/a/api/agents'))).toEqual([])
-    // This machine's agent of the same id has none.
     closeDialog()
     await settled()
     answer(AGENTS, agents(agent()))
@@ -903,7 +875,6 @@ describe('signing in from Agent settings', () => {
     expect(row().find('[data-test=status]').text()).toBe('Not signed in')
     await account('local', 51)
     expect(row().find('[data-test=status]').text()).toBe('Ready')
-    // Closed, it reads no more: only the sidebar's list does.
     closeDialog()
     await settled()
     calls.length = 0
@@ -936,7 +907,6 @@ describe('signing in from Agent settings', () => {
   it('a removed agent is said so', async () => {
     const says = 'work: Sign-in failed. This agent was removed.'
     const said = () => wrapper.findAll('[data-test=removed-agent]').map((p) => p.text())
-    // While open: the core has its sign-in no more, and the list has not the agent.
     answer(AGENTS, agents(agent()))
     answer(LIST, kept(paste()), kept())
     await opened()
@@ -952,7 +922,6 @@ describe('signing in from Agent settings', () => {
     await reopen()
     expect(said()).toEqual([])
 
-    // While locked, with the Hub started again too.
     answer(AGENTS, agents(agent(), agent('A2', { name: 'other' })))
     answer(LIST, kept(paste({ attempt: 'T2' })))
     await reopen()
@@ -965,7 +934,6 @@ describe('signing in from Agent settings', () => {
     expect(said()).toEqual([says])
     expect(rows()).toHaveLength(1)
 
-    // Without a sign-in there is nothing to say.
     await reopen()
     answer(AGENTS, agents())
     await reopen()

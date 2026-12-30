@@ -1,10 +1,5 @@
 <script setup lang="ts">
-// One picture the user sent (PRD-51), on a tile that has the same size before the picture is
-// there, with it and without it, so the conversation never moves. Pressing it shows the whole
-// picture filling the window; Escape, Close or a click beside the picture closes that.
-//
-// An <img> does not tell why it failed, so the core is asked then: gone (404, after 30 days), or
-// anything else, which can be tried again.
+// An <img> does not tell why it failed, so the core is asked then.
 import { computed, nextTick, ref, useTemplateRef } from 'vue'
 import { getSentPicture, machinePath, sentPicturePath } from '../../api'
 import { texts } from '../../texts'
@@ -28,7 +23,6 @@ async function onError() {
   try {
     kept = (await getSentPicture(props.id, machine.value)) === 'present'
   } catch {
-    // Not known: it can be tried again.
   }
   state.value = kept ? 'failed' : 'gone'
 }

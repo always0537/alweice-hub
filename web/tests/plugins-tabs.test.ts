@@ -1,5 +1,3 @@
-// The plugins page (PRD-63, PRD-64): the three tabs, and in the last one an agent at a time. What the
-// Hub knows is there at once; each agent answers in its own time.
 import { describe, expect, it } from 'vitest'
 import type { FoundPlugin, Installable, MoveBlocked } from '../src/plugins'
 import { answer, calls, later, openSection, settle } from './harness'
@@ -68,12 +66,10 @@ describe('what the Hub knows', () => {
       marketplaces: [market('M1'), market('M2')],
       plugins: [installed('jira', { version: '1.2.0', agents: states('on', 'off') }), plugin('docs')],
     })
-    // Closed and opened again, with agents that do not answer.
     await dialog().get('button[aria-label=Close]').trigger('click')
     answer(LIST, list.reply)
     for (const id of ['A1', 'A2']) answer(outsideKey(id), 'pending')
     await openSection('plugins')
-    // The place is there before what goes in it, and does not say that it waits.
     expect(labels()).toEqual(['Installed', 'Not installed', 'Outside'])
     expect(textOf('settings-heading')).toBe('Plugins')
     expect(has('plugins-loading')).toBe(false)
@@ -123,7 +119,6 @@ describe('what the Hub knows', () => {
 
     slow.give({ status: 200, body: outside(found('late')) })
     await settle()
-    // Every agent that can be asked has answered.
     expect(tabOf('outside').text()).toBe('Outside (3)')
 
     calls.length = 0
@@ -156,7 +151,6 @@ describe('Outside, one agent at a time', () => {
     expect(namesIn('outside')).toEqual(['mine', 'unsaid'])
     expect(inOutside('mine', 'plugin-facts')).toEqual(['team-tools · On'])
     expect(inOutside('unsaid', 'plugin-facts')).toEqual(['Unknown marketplace · On'])
-    // It is not the Hub's to switch.
     expect(outsideRow('mine').find('[role=switch]').exists()).toBe(false)
 
     agentTab('A1').element.focus()
@@ -266,7 +260,6 @@ describe("why it can't be installed", () => {
     await openPlugins({
       plugins: [
         plugin('jira', { install: 'unchecked', ...unknown }),
-        // Installed, and its marketplace was refreshed since.
         installed('docs', { install: 'unchecked' }),
       ],
     })
@@ -384,7 +377,6 @@ describe('the tabs', () => {
     expect(namesIn('not-installed')).toEqual(['jira', 'docs'])
     expect(row('jira').element).toBe(place)
     expect(switchesIn('jira')).toHaveLength(1)
-    // Pressing the tab that shows is no change of tabs.
     await goTo('not-installed')
     expect(namesIn('not-installed')).toEqual(['jira', 'docs'])
 
@@ -442,7 +434,6 @@ describe('the tabs', () => {
     expect(namesIn('outside')).toEqual(['docs', 'mine'])
     await goToAgent('A2')
     expect(textOf('outside-none')).toBe('No plugins match "docs".')
-    // By the marketplace, too.
     await search('unknown')
     expect(namesIn('outside')).toEqual(['unsaid'])
     await search('MARKET-m2')
@@ -459,7 +450,6 @@ describe('the tabs', () => {
     await goTo('not-installed')
     expect(said('installed')).toEqual([])
     expect(said('not-installed')).toEqual(['Every plugin is installed.'])
-    // Nothing is offered: then that is not so.
     await change(true, { plugins: [] })
     expect(said('not-installed')).toEqual([])
   })

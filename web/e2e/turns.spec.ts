@@ -13,15 +13,11 @@ import {
   writeScript,
 } from './helpers'
 
-// Ended turns that stay open, with consecutive tool calls folded into groups (PRD-11, PRD-18),
-// against the core's script driver (see helpers.ts). Each test leaves without its agent and with
-// the script empty.
 const AGENT = 'e2e turns'
 
 const S_OLD = '77777777-7777-4777-8777-777777777777'
 const S_LIVE = '88888888-8888-4888-8888-888888888888'
 
-// Steps of the script.
 const done = { type: 'turn_ended', data: { reason: 'done' } }
 const delay = (delayMs: number) => ({ delayMs })
 const text = (messageId: string, delta: string) => ({ type: 'text', data: { messageId, delta } })
@@ -34,7 +30,6 @@ const result = (toolCallId: string, ok = true, output = 'fine') => ({
   data: { toolCallId, ok, output, diff: null, title: null, kind: null, target: null, truncated: false },
 })
 
-// Items of a history.
 const user = (t: string, sent?: boolean) => ({ type: 'user', text: t, ...(sent === false ? { sent } : {}) })
 const assistant = (t: string, messageId: string) => ({ type: 'assistant', text: t, messageId })
 const tool = (toolCallId: string, target: string, kind = 'execute', ok = true, output = 'fine') => ({
@@ -64,7 +59,6 @@ async function signedInWithAgent(page: Page) {
   await addAgent(page, '~/.claude-e2e', AGENT)
 }
 
-/** Starts a session in the work folder and sends `first` from the composer. */
 async function newSession(page: Page, first: string) {
   const dialog = await openNewConversation(page)
   await lastFolderFilledIn(page, dialog)
@@ -77,10 +71,6 @@ async function newSession(page: Page, first: string) {
   await page.getByTestId('chat-input').press('Enter')
 }
 
-/**
- * What the conversation shows, top to bottom: each item's `data-index` (with its `data-item`
- * when `kinds`), `G<key>` for a group's summary row.
- */
 function shown(page: Page, kinds = false): Promise<string[]> {
   return contentOf(page).evaluate((root, kinds) => {
     const found = root.querySelectorAll('[data-test=item], [data-test=group-summary]')
@@ -94,8 +84,6 @@ function shown(page: Page, kinds = false): Promise<string[]> {
   }, kinds)
 }
 
-// A turn with text, two tool calls in a row, a request, an unsent message, a tool call on its
-// own and the final answer: [u0, a1, t2, t3, r4, u5 (not sent), t6, a7].
 const oldItems = [
   user('Fix the build'),
   assistant('Looking.', 'h1'),
@@ -118,7 +106,6 @@ test('ended turns stay open', async ({ page }) => {
   await addExisting(page, 'Earlier build')
   await expect(page.getByTestId('resume')).toBeVisible()
 
-  // Everything in order, the two calls in a row as a shut group.
   const group = groupSummaries(page)
   await expect(group).toHaveAttribute('aria-expanded', 'false')
   expect(await shown(page)).toEqual(['0', '1', 'G2', '4', '5', '6', '7'])
@@ -132,7 +119,6 @@ test('ended turns stay open', async ({ page }) => {
   await expect(group).toHaveAttribute('aria-expanded', 'false')
   expect(await shown(page)).toEqual(['0', '1', 'G2', '4', '5', '6', '7'])
 
-  // The same after a reload, the group shut (nothing is kept).
   await group.click()
   await page.reload()
   await expect(page.getByTestId('resume')).toBeVisible()
@@ -141,7 +127,6 @@ test('ended turns stay open', async ({ page }) => {
 })
 
 test('live and reopened show the same', async ({ page }) => {
-  // The same conversation, run live, then read from the history once it has ended.
   const items = [
     user('Build it'),
     assistant('On it.', 'm1'),
@@ -177,7 +162,6 @@ test('live and reopened show the same', async ({ page }) => {
   await signedInWithAgent(page)
   await newSession(page, 'Build it')
   await expect(page.getByTestId('stop')).toHaveCount(0)
-  // The changed files card comes only once the turn has ended.
   await expect(contentOf(page).getByTestId('changed-files')).toBeVisible()
   const live = await shown(page, true)
   expect(live).toEqual(['0:user', '1:assistant', 'G2', '4:assistant', '5:tool', '6:assistant'])
@@ -218,7 +202,6 @@ test('the running turn and scrolling up', async ({ page }) => {
   await signedInWithAgent(page)
   await newSession(page, 'Check everything')
 
-  // Running: the calls in a group whose count grows, the running call on the right.
   const group = groupSummaries(page)
   const current = contentOf(page).getByTestId('group-current')
   await expect(current).toHaveText('Run cargo test')
@@ -227,7 +210,6 @@ test('the running turn and scrolling up', async ({ page }) => {
   await expect(current).toHaveText('Run cargo clippy')
   await expect(group).toContainText('3 commands')
 
-  // Scrolled up as it ends: what is on screen stays, and Jump to latest shows.
   const scroller = page.getByTestId('scroller')
   await scroller.evaluate((el) => el.scrollTo({ top: 0 }))
   const jump = page.getByTestId('jump-latest')
@@ -237,7 +219,6 @@ test('the running turn and scrolling up', async ({ page }) => {
   await expect(contentOf(page).getByText('Paragraph 1.', { exact: true })).toBeVisible()
   await expect(group).toBeAttached()
 
-  // Jump to latest: everything still there, in order.
   await jump.click()
   await expect(jump).toBeHidden()
   expect(await shown(page)).toEqual(['0', '1', 'G2', '5'])
@@ -269,8 +250,6 @@ test('failures and interrupted turns', async ({ page }) => {
   await signedInWithAgent(page)
   await addExisting(page, 'Failing build')
 
-  // A turn of one group has its group row (PRD-18 decision 5): counted in red, shut; opened, the
-  // failed cards are open.
   const group = groupSummaries(page)
   await expect(group).toHaveAttribute('aria-expanded', 'false')
   await expect(group.getByTestId('group-failed')).toHaveText('· 2 failed')
@@ -284,7 +263,6 @@ test('failures and interrupted turns', async ({ page }) => {
   await expect(failed.getByTestId('tool-body')).toHaveCount(2)
   await expect(failed.first().getByTestId('tool-body')).toContainText('error: boom')
 
-  // Stopped live: Interrupted. right after the group.
   await newSession(page, 'List things')
   await expect(groupSummaries(page)).toContainText('2 commands')
   await page.getByTestId('stop').click()

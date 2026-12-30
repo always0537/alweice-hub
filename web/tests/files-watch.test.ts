@@ -1,5 +1,3 @@
-// Watching paths' stats (PRD-37 I16, C11): one lease per machine, renewed; a stat after an event,
-// every 30 seconds and every 2 seconds for what the core could not watch; offline and back.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope } from 'vue'
 import type { MachineView } from '../src/api'
@@ -36,19 +34,16 @@ const watching = (lease: string, fallback: string[] = []) => ({
 
 const flush = () => vi.advanceTimersByTimeAsync(0)
 
-/** The bodies of the requests to `key` (`METHOD path`), oldest first. */
 const bodies = (key: string) =>
   calls
     .filter((c) => `${c.method} ${c.path}` === key)
     .map((c) => JSON.parse(c.body ?? '{}') as { paths: string[]; lease?: string })
 
-/** A listener that keeps what it hears. */
 function heard() {
   const seen: WatchChange[] = []
   return { seen, onChange: (c: WatchChange) => seen.push(c) }
 }
 
-/** The local event socket, open. */
 function openEvents() {
   startEvents(0, 'R0')
   lastSocket().serverOpen()

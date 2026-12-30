@@ -12,13 +12,8 @@ import {
   writeScript,
 } from './helpers'
 
-// Where the user asks for a compaction (PRD-21): the compact button beside the context meter,
-// `/compact` typed in the field with the command list shown under `/`, and a queued compaction
-// that can be cancelled; against the core's script driver (see helpers.ts). Each test leaves
-// without its agent and with the script empty.
 const AGENT = 'e2e commands'
 
-// Steps of the script.
 const done = { type: 'turn_ended', data: { reason: 'done' } }
 const delay = (delayMs: number) => ({ delayMs })
 const text = (messageId: string, delta: string) => ({ type: 'text', data: { messageId, delta } })
@@ -42,10 +37,8 @@ const dividerOf = (page: Page) => contentOf(page).getByTestId('compaction-divide
 const workingOf = (page: Page) => page.getByTestId('working')
 const menuOf = (page: Page) => page.getByTestId('slash-menu')
 const queuedOf = (page: Page) => contentOf(page).locator('[data-item=queued]')
-/** The queued rows that read `words`. */
 const queuedRow = (page: Page, words: string) =>
   queuedOf(page).filter({ has: page.getByTestId('item-text').getByText(words, { exact: true }) })
-/** The user message that reads `words`, by its `<li>`. */
 const bubbleOf = (page: Page, words: string) =>
   contentOf(page)
     .locator('[data-item=user]')
@@ -56,7 +49,6 @@ async function signedInWithAgent(page: Page) {
   await addAgent(page, '~/.claude-e2e', AGENT)
 }
 
-/** Starts a session in the work folder; waits for the composer. */
 async function newSession(page: Page) {
   const dialog = await openNewConversation(page)
   await lastFolderFilledIn(page, dialog)
@@ -72,10 +64,6 @@ async function sendMessage(page: Page, message: string) {
   await inputOf(page).press('Enter')
 }
 
-/**
- * Holds the next compact request of each of `pages` until every one of them has sent its own,
- * then lets them all go on to the core together, unchanged.
- */
 async function sentTogether(pages: Page[]) {
   let sent = 0
   let allSent!: () => void
@@ -93,7 +81,6 @@ async function sentTogether(pages: Page[]) {
   }
 }
 
-/** A new signed-in window, closed after the test. */
 async function otherWindow(browser: Browser) {
   const context = await browser.newContext()
   contexts.push(context)
@@ -109,7 +96,6 @@ test('the compact button compacts and comes back', async ({ page }) => {
   })
   await signedInWithAgent(page)
   await newSession(page)
-  // No usage reported: no meter, the button all the same.
   await expect(page.getByTestId('context-meter')).toHaveCount(0)
   await expect(compactOf(page)).toBeVisible()
   await expect(compactOf(page)).toBeEnabled()
@@ -127,7 +113,6 @@ test('the compact button compacts and comes back', async ({ page }) => {
   await expect(compactOf(page)).toBeEnabled()
   await expect(compactOf(page)).toHaveAttribute('data-tip', 'Compact conversation')
 
-  // Failing this time: the turn's error, and the button back.
   writeScript({
     live: {
       commands: [
@@ -157,7 +142,6 @@ test('slash compact runs a compaction and other slashes go as text', async ({ pa
   await newSession(page)
   const input = inputOf(page)
 
-  // Nothing picked: Enter sends what is typed, as a message.
   await input.fill('/')
   await expect(menuOf(page)).toBeVisible()
   await input.press('Enter')
@@ -166,7 +150,6 @@ test('slash compact runs a compaction and other slashes go as text', async ({ pa
   await expect(workingOf(page)).toHaveCount(0)
   await expect.poll(() => callsIn(log).filter((c) => c.call === 'prompt').map((c) => c.text)).toEqual(['/'])
 
-  // Picked: the field reads `/compact `, then the instructions are typed after it.
   await input.fill('/')
   await expect(menuOf(page)).toBeVisible()
   await input.press('ArrowDown')
@@ -187,7 +170,6 @@ test('slash compact runs a compaction and other slashes go as text', async ({ pa
     { call: 'command', name: 'compact', args: 'keep the API design' },
   ])
 
-  // Not on the list: a message, as typed.
   await sendMessage(page, '/plan go')
   await expect(bubbleOf(page, '/plan go')).toBeVisible()
   await expect
@@ -214,7 +196,6 @@ test('a queued compaction can be cancelled and runs in order', async ({ page }) 
   await sendMessage(page, 'a long task')
   await expect(workingOf(page)).toHaveText('Working…')
 
-  // Queued: Compact, marked Queued, with a cancel button; the button cannot be pressed again.
   await compactOf(page).click()
   const compactRow = queuedRow(page, 'Compact')
   await expect(compactRow).toHaveCount(1)
@@ -222,24 +203,19 @@ test('a queued compaction can be cancelled and runs in order', async ({ page }) 
   const cancel = compactRow.getByTestId('cancel-queued')
   await expect(cancel).toHaveAttribute('aria-label', 'Cancel compaction')
   await expect(compactOf(page)).toBeDisabled()
-  // Typed, it is refused by the core: one compaction queued all the same.
   await sendMessage(page, '/compact')
   await expect(page.getByTestId('send-error')).toHaveText(BUSY)
   await expect(compactRow).toHaveCount(1)
   await sendMessage(page, 'a note')
   await expect(queuedRow(page, 'a note')).toHaveCount(1)
-  // A message has no cancel button.
   await expect(queuedRow(page, 'a note').getByTestId('cancel-queued')).toHaveCount(0)
 
-  // Cancelled: its row goes, the message stays.
   await cancel.click()
   await expect(compactRow).toHaveCount(0)
   await expect(queuedRow(page, 'a note')).toHaveCount(1)
   await expect(inputOf(page)).toBeFocused()
   await expect(compactOf(page)).toBeEnabled()
 
-  // Queued again with a message after it: the messages go to the agent at once, the compaction
-  // once the turn ends.
   await compactOf(page).click()
   await expect(compactRow).toHaveCount(1)
   await sendMessage(page, 'after')
@@ -253,7 +229,6 @@ test('a queued compaction can be cancelled and runs in order', async ({ page }) 
     .map((c) => (c.call === 'command' ? 'command' : c.text))
   expect(order).toEqual(['a long task', 'a note', 'after', 'command'])
 
-  // Stop drops a queued compaction; a queued message is marked Not sent.
   writeScript({
     log,
     live: {
@@ -293,13 +268,11 @@ test('two windows share the queued compaction', async ({ page, browser }) => {
   await expect(inputOf(b)).toBeVisible()
   await expect(compactOf(b)).toBeEnabled()
 
-  // A compaction from one window shows in the other.
   await compactOf(page).click()
   await soon(dividerOf(b)).toHaveText('Conversation compacted · manual')
   await expect(workingOf(page)).toHaveCount(0)
   await expect(workingOf(b)).toHaveCount(0)
 
-  // Queued in one, seen and cancelled in the other.
   await sendMessage(page, 'a long task')
   await expect(workingOf(page)).toHaveText('Working…')
   await expect(workingOf(b)).toHaveText('Working…')
@@ -311,10 +284,8 @@ test('two windows share the queued compaction', async ({ page, browser }) => {
   await soon(compactOf(page)).toBeEnabled()
   await soon(compactOf(b)).toBeEnabled()
 
-  // Pressed in both at once: queued once. Neither window hears of the other's compaction before
-  // its own press: a click waits for its button to be enabled, and the first request queued
-  // would disable the other button before its click. Both requests reach the core, which queues
-  // one and refuses the other.
+  // A click waits for its button to be enabled: without the hold, the first request would disable
+  // the other window's button before its click.
   await sentTogether([page, b])
   await Promise.all([compactOf(page).click(), compactOf(b).click()])
   for (const p of [page, b]) {

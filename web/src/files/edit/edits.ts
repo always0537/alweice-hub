@@ -1,6 +1,3 @@
-// The editing state of every open file (PRD-40), one `EditDoc` for each, whatever shows it: views
-// read it and hand it what the user types, and never ask the core themselves. It goes on without
-// a view: a tab in the background is watched, and saved, as the one in front.
 import { ChangeSet, Text } from '@codemirror/state'
 import { type EffectScope, effectScope, markRaw, onScopeDispose, reactive, watch } from 'vue'
 import type { MachineId } from '../../api'
@@ -129,26 +126,22 @@ function makeEntry(m: MachineId, path: string): Entry {
 
 function watchFile(e: Entry): void {
   e.stopWatch()
-  // Locking forgets every watch; unlocking starts them again.
   if (lockState.locked || e.held) return
-  // In this scope: what `watchStat` follows would end with the view that opened the file.
+  // In this scope: a watch made while a component is set up would stop with that component.
   e.stopWatch = scope!.run(() =>
     watchStat(
       e.machine,
       [e.path],
       (c) => {
-        // That the machine went and came back is followed by itself (`reachChanged`).
         if (c.type !== 'changed') return
         e.stat = c.item
         look(e)
       },
-      // What the disk has is known from reads and saves too: `look` compares with that.
       { every: true },
     ),
   )!
 }
 
-/** The editing state of file `path` on machine `m`; the same one for the same file. */
 export function openEdit(m: MachineId, path: string): EditDoc {
   const found = findEntry(m, path)
   if (found) return found.doc
@@ -160,7 +153,6 @@ export function openEdit(m: MachineId, path: string): EditDoc {
 function addEntry(m: MachineId, path: string): Entry {
   start()
   if (entries.size === 0) {
-    // Nobody asked since the last file was closed: what was known of the Hub then is old.
     hub.down = session.phase === 'unreachable'
     hub.held = false
   }
@@ -172,7 +164,6 @@ function addEntry(m: MachineId, path: string): Entry {
   return e
 }
 
-/** Starts a file from its draft when there is one, else from the disk. */
 async function begin(e: Entry): Promise<void> {
   const hooks = draftHooks()
   const outdated = () => e.reach === 'outdated'
@@ -185,7 +176,6 @@ async function begin(e: Entry): Promise<void> {
     const draft = await hooks.find(e.machine, e.path)
     e.finding = false
     if (!isKept(e)) return
-    // Its Hub was replaced meanwhile: the draft stays where it is kept.
     if (outdated()) cannotEdit(e, draft !== null)
     else beginWith(e, draft)
   }
@@ -208,11 +198,6 @@ function beginWith(e: Entry, draft: Draft | null, whole = false): void {
   tunePoll()
 }
 
-/**
- * The editing state of a file, made from its draft when it is not open (`draftHooks.ts`). `whole`:
- * it is read whole next, as only that tells whether all of it can be read: one without words may
- * be a file that cannot be edited.
- */
 export function restoreEdit(
   m: MachineId,
   path: string,
@@ -221,7 +206,6 @@ export function restoreEdit(
 ): EditDoc {
   const found = findEntry(m, path)
   if (found) {
-    // It did not ask for the draft, as its Hub could not take it.
     if (found.doc.readonly === 'outdated') cannotEdit(found, true)
     return found.doc
   }
@@ -231,9 +215,8 @@ export function restoreEdit(
   return e.doc
 }
 
-/** The editing state of a file, if it was opened. */
 export function editOf(m: MachineId, path: string): EditDoc | null {
-  // `findEntry` looks past the reactive map: whoever asks here is told when a file is opened.
+  // Read for Vue: `findEntry` looks past the reactive map, so nothing else tracks it.
   void entries.size
   return findEntry(m, path)?.doc ?? null
 }
@@ -246,7 +229,6 @@ interface Moving {
   key: string
   e: Entry
   path: string
-  /** Has the path already, and words of the user: of a file deleted before. */
   inTheWay: Entry | null
 }
 
@@ -263,10 +245,6 @@ function movingOf(m: MachineId, from: string, to: string): Moving[] {
 const isHidden = (e: Entry) => e.draft !== null || e.heldBack
 const hasOwnWords = (e: Entry) => isHidden(e) || (unsaved(e) && !hasNoWords(e))
 
-/**
- * Before `retargetEdits`: where a file goes to a path that has unsaved words of a deleted one,
- * saves its own, so that those can stay.
- */
 export async function saveBeforeRetarget(m: MachineId, from: string, to: string): Promise<void> {
   await Promise.all(
     [...entries.values()].filter((e) => e.machine === m && e.finding).map((e) => e.found),
@@ -276,13 +254,6 @@ export async function saveBeforeRetarget(m: MachineId, from: string, to: string)
   )
 }
 
-/**
- * Everything open under `from` on machine `m` goes on under `to`, with what is unsaved and its
- * undo history. Called before the tabs change, or their files would count as closed.
- *
- * One with nothing unsaved gives way to the unsaved words of a deleted file at its new path: they
- * go on, and the file there now is one that others changed.
- */
 export function retargetEdits(m: MachineId, from: string, to: string): void {
   const moving = movingOf(m, from, to).filter(({ e, inTheWay }) => {
     if (inTheWay === null || unsaved(e) || isHidden(e)) return true
@@ -291,7 +262,6 @@ export function retargetEdits(m: MachineId, from: string, to: string): void {
     look(inTheWay)
     return false
   })
-  // Not opened yet, there may still be a draft of them.
   for (const t of tabs.value) {
     if (t.kind !== 'file' || t.machine !== m || findEntry(m, t.path)) continue
     const path = movedPath(m, t.path, from, to)
@@ -304,11 +274,9 @@ export function retargetEdits(m: MachineId, from: string, to: string): void {
     const old = e.path
     e.path = path
     entries.set(pathKey(m, path), e)
-    // A read on its way asks for the old path, and so did the watch.
     e.epoch++
     e.stat = null
     if (e.gone) {
-      // The watch saw it leave the old path first.
       e.gone = false
       e.attempt = null
       e.known = null
@@ -321,7 +289,6 @@ export function retargetEdits(m: MachineId, from: string, to: string): void {
   }
 }
 
-/** Forgets the file; what is unsaved is gone, unless its draft is left for whoever opens it next. */
 export function drop(e: Entry, leaveDraft = false): void {
   const key = pathKey(e.machine, e.path)
   if (!isKept(e)) return
@@ -332,7 +299,6 @@ export function drop(e: Entry, leaveDraft = false): void {
   tunePoll()
 }
 
-/** The files that have a tab, by `pathKey`. */
 export const openInTabs = () =>
   new Set(tabs.value.flatMap((t) => (t.kind === 'file' ? [pathKey(t.machine, t.path)] : [])))
 
@@ -344,10 +310,8 @@ function followTabs(): void {
   }
 }
 
-/** What is known of the machine without asking it for the file. */
 function noteReach(e: Entry): void {
   if (e.reach === 'offline' || e.reach === 'incompatible') e.away = e.reach
-  // Its Hub was replaced by an older one: what is unsaved can only wait.
   else if (e.reach === 'outdated' && unsaved(e)) e.away = 'offline'
 }
 
@@ -359,7 +323,6 @@ function reachChanged(e: Entry): void {
   e.reach = now
   noteReach(e)
   refresh(e)
-  // Nothing is watched on a Hub without file routes, and nothing says so once it has them.
   if (before === 'outdated') watchFile(e)
   if (now === 'outdated') {
     if (!unsaved(e)) cannotEdit(e)
@@ -368,7 +331,6 @@ function reachChanged(e: Entry): void {
     if (e.doc.readonly === 'outdated') {
       e.doc.phase = 'loading'
       e.doc.readonly = null
-      // One still asking for its draft goes on by itself.
       if (!e.finding) e.found = begin(e)
     } else {
       recover(e)
@@ -376,16 +338,13 @@ function reachChanged(e: Entry): void {
   }
 }
 
-/** Stops everything that goes on by itself for the file, until `release`. */
 export function hold(e: Entry): void {
   e.held = true
-  // A read on its way would change what was handed over.
   e.epoch++
   e.stopWatch()
   stopTimer(e)
 }
 
-/** The file goes on as before `hold`. */
 export function release(e: Entry): void {
   e.held = false
   watchFile(e)
@@ -404,10 +363,6 @@ const hidden = () => {
   if (document.visibilityState === 'hidden') leave()
 }
 
-/**
- * Follows the machines, the tabs, the lock and the page being left, for as long as the page
- * lives, not for the view that opened a file.
- */
 function start(): void {
   if (scope) return
   scope = effectScope(true)
@@ -443,7 +398,6 @@ function start(): void {
       },
     )
     watch(tabs, followTabs)
-    // Together: signing out takes the lock away too, and nothing is to be asked then.
     watch(
       () => [session.signedIn, lockState.locked] as const,
       ([signedIn, locked], [wasSignedIn, wasLocked]) => {
@@ -468,7 +422,6 @@ function start(): void {
   })
 }
 
-/** Forgets every file, as a page that was just loaded (tests). */
 export function resetEdits(): void {
   for (const e of entries.values()) {
     e.stopWatch()

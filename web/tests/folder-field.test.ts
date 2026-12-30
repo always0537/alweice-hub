@@ -1,4 +1,3 @@
-// The working folder field with the agent's recent folders under it (PRD-36), mounted on its own.
 import './harness'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
@@ -37,7 +36,6 @@ const names = () => w!.findAll('[data-test=recent-folder-name]').map((n) => n.te
 const activeId = () => input().attributes('aria-activedescendant')
 const selected = () => w!.findAll('[role=option][aria-selected=true]')
 
-/** Sends `key` to the field as the browser does; answers the event, to read what was done. */
 async function press(key: string, init: KeyboardEventInit = {}) {
   const e = new KeyboardEvent('keydown', { key, cancelable: true, bubbles: true, ...init })
   input().element.dispatchEvent(e)
@@ -98,7 +96,6 @@ describe('FolderField', () => {
     expect(expanded()).toBe('false')
     w!.unmount()
 
-    // The list comes once the field has the focus: it waits for a click or ↓.
     mountField({ folders: [] })
     await input().trigger('focus')
     await w!.setProps({ folders: FOLDERS })
@@ -134,7 +131,6 @@ describe('FolderField', () => {
     expect(up.defaultPrevented).toBe(true)
     expect(activeId()).toBe(options()[2]!.attributes('id'))
 
-    // Closed, ↓ opens it, still with nothing selected; ↑ does nothing.
     await press('Escape')
     expect(expanded()).toBe('false')
     const upClosed = await press('ArrowUp')
@@ -146,7 +142,6 @@ describe('FolderField', () => {
     expect(activeId()).toBeUndefined()
     expect(selected()).toHaveLength(0)
 
-    // Hovering an option does not select it.
     await options()[1]!.trigger('mousemove')
     await options()[1]!.trigger('mouseenter')
     expect(activeId()).toBeUndefined()
@@ -164,7 +159,6 @@ describe('FolderField', () => {
     expect(expanded()).toBe('false')
     expect((input().element as HTMLInputElement).value).toBe('D:\\work\\alweice-hub')
 
-    // Open, nothing selected.
     await input().trigger('click')
     expect(expanded()).toBe('true')
     const plain = await press('Enter')
@@ -172,11 +166,9 @@ describe('FolderField', () => {
     expect(emitted('pick')).toHaveLength(1)
     expect(expanded()).toBe('false')
 
-    // Closed.
     const closed = await press('Enter')
     expect(closed.defaultPrevented).toBe(true)
 
-    // Composing: nothing at all.
     await input().trigger('click')
     await press('ArrowDown')
     const composing = await press('Enter', { isComposing: true })
@@ -185,7 +177,6 @@ describe('FolderField', () => {
     expect(expanded()).toBe('true')
     w!.unmount()
 
-    // Read-only: no list, and Enter still does not reach the form.
     mountField({ readonly: true, modelValue: 'D:\\work\\repo' })
     const readOnly = await press('Enter')
     expect(readOnly.defaultPrevented).toBe(true)
@@ -246,7 +237,6 @@ describe('FolderField', () => {
     expect(emitted('input')).toHaveLength(4)
     expect(emitted('update:modelValue').at(-1)).toEqual(['D:\\work\\repo'])
 
-    // Filled in from outside: all of them again.
     await type('WORK')
     await input().trigger('blur')
     await w!.setProps({ modelValue: '/home/u/proj' })
@@ -257,7 +247,6 @@ describe('FolderField', () => {
     await input().trigger('click')
     expect(names()).toEqual(['repo', 'alweice-hub', 'proj'])
 
-    // Picked: all of them too.
     await type('alweice')
     expect(names()).toEqual(['alweice-hub'])
     await press('ArrowDown')
@@ -266,7 +255,6 @@ describe('FolderField', () => {
     expect(names()).toEqual(['repo', 'alweice-hub', 'proj'])
     w!.unmount()
 
-    // Not filtering, the only folder being the value still shows.
     mountField({ modelValue: '/home/u/proj', folders: ['/home/u/proj'] })
     await input().trigger('focus')
     expect(expanded()).toBe('true')
@@ -302,7 +290,6 @@ describe('FolderField', () => {
       await input().trigger('blur')
       expect(expanded()).toBe('false')
 
-      // The box the field is in scrolls: closed; the list itself scrolling is fine.
       await open()
       list.dispatchEvent(new Event('scroll'))
       await nextTick()
@@ -311,7 +298,6 @@ describe('FolderField', () => {
       await nextTick()
       expect(expanded()).toBe('false')
 
-      // The keyboard comes up: still open, now above the field.
       await open()
       expect(list.style.top).toBe('440px')
       expect(list.style.bottom).toBe('')

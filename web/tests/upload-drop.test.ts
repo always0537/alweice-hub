@@ -1,5 +1,3 @@
-// Files and folders dropped from the desktop on the tree (PRD-38 S7 V9): what is listed of them,
-// empty folders made, and which folder takes them.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetConflicts } from '../src/files/conflicts'
 import { hideNotice } from '../src/files/notice'
@@ -30,7 +28,6 @@ afterEach(() => {
 const D = '/w/p'
 const PLAN = 'POST /api/files/upload/plan'
 
-/** Answers after a turn, as the browser does. */
 const later = <T>(ok: (v: T) => void, v: T) => void Promise.resolve().then(() => ok(v))
 
 const fileEntry = (name: string, content = 'x') => ({
@@ -40,7 +37,7 @@ const fileEntry = (name: string, content = 'x') => ({
   file: (ok: (f: File) => void) => later(ok, new File([content], name)),
 })
 
-/** A folder whose reader gives one child at a time. */
+/** A browser's `readEntries` may give the children in parts. */
 const dirEntry = (name: string, children: unknown[]) => ({
   name,
   isFile: false,
@@ -62,10 +59,7 @@ const DROPPED = [
   dirEntry('pics', [fileEntry('x.png', 'xy'), dirEntry('empty', [])]),
 ]
 
-/**
- * Drops `entries` from the desktop on `el`. As in a browser, the items are there only while the
- * drop is handled.
- */
+/** In a browser the items are there only while the drop is handled. */
 function drop(el: Element, entries: unknown[], over: { types?: string[]; noEntries?: true } = {}) {
   let live = true
   const items = entries.map((entry) => ({
@@ -155,7 +149,6 @@ describe('dropped from the desktop (V9)', () => {
     ]) {
       drop(el, [fileEntry('a.txt')])
       await settle()
-      // Done, so the next is planned (one batch at a time).
       FakeXhr.last().respond(200, { path: '/w/p/a.txt' })
       await settle()
     }

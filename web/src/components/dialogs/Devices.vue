@@ -1,9 +1,4 @@
 <script setup lang="ts">
-// Devices of Settings, the device list (PRD-27): every browser signed in to the Hub, this one first,
-// with whether it is in use or locked, when it was last used and whether fingerprint unlock and
-// notifications (PRD-25) are on. A name is renamed by clicking it (Enter or leaving the field saves,
-// Escape cancels); a device is removed (signed out) after a question. Removing this one signs out
-// here too. Messages from the core are shown as it wrote them.
 import { nextTick, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ApiError, removeDevice, renameDevice, type Device } from '../../api'
@@ -21,10 +16,8 @@ const router = useRouter()
 const now = useNow(30_000)
 
 const { devices, loadFailed, load } = useDeviceList()
-/** What the last rename or removal came to, when it did not go as asked. */
 const notice = ref('')
 
-/** Whether a device has notifications on; this one's as its switch stands, mid-switch too. */
 function notificationsOn(d: Device): boolean {
   if (!d.thisDevice) return d.notifications ?? false
   if (notificationState.busy !== null) return notificationState.busy === 'off'
@@ -34,17 +27,14 @@ function notificationsOn(d: Device): boolean {
 const lastUsed = (d: Device) =>
   d.lastUsedAt === null ? texts.lastUsedNever : texts.lastUsed(ago(d.lastUsedAt, now.value))
 
-// Renaming, one row at a time.
 const renamingId = ref<string | null>(null)
 const renameText = ref('')
 const renameError = ref('')
 const renameBusy = ref(false)
-/** The text of the last attempt: leaving the field does not send it again. */
 let tried = ''
 const renameInput = ref<HTMLInputElement[]>([])
 
 async function startRename(d: Device) {
-  // A save under way (leaving the field sent it) decides first whether its row stays in edit.
   if (renameBusy.value) return
   removingId.value = null
   renamingId.value = d.id
@@ -62,7 +52,6 @@ function cancelRename() {
 async function saveRename(d: Device, { onLeave = false } = {}) {
   if (renamingId.value !== d.id || renameBusy.value) return
   if (onLeave && renameText.value === tried) {
-    // Left without a change since the last try: nothing to send.
     if (!renameError.value) renamingId.value = null
     return
   }
@@ -73,25 +62,20 @@ async function saveRename(d: Device, { onLeave = false } = {}) {
   tried = renameText.value
   renameBusy.value = true
   notice.value = ''
-  // The row may leave edit meanwhile (Remove pressed): the answer then
-  // touches only the list and the notice, never another row's edit.
   const stillEditing = () => renamingId.value === d.id
   try {
     const renamed = await renameDevice(d.id, renameText.value)
     if (stillEditing()) renamingId.value = null
     const list = devices.value ?? []
     devices.value = list.map((x) => (x.id === renamed.id ? renamed : x))
-    // The lock screen shows this device's name: the new one from now on, not after its next read.
     if (renamed.thisDevice && lockState.device) lockState.device.name = renamed.name
   } catch (e) {
     if (!session.signedIn) return
     if (e instanceof ApiError && e.status === 400) {
-      // The core's words: a name must be 1 to 60 characters.
       if (stillEditing()) renameError.value = e.message
       else notice.value = e.message
       return
     }
-    // Signed out meanwhile (404 DEVICE_GONE), or anything else: the list as it is now.
     if (stillEditing()) renamingId.value = null
     notice.value = texts.renameDeviceFailed
     await load()
@@ -100,7 +84,6 @@ async function saveRename(d: Device, { onLeave = false } = {}) {
   }
 }
 
-// Removing, after a question in the row.
 const removingId = ref<string | null>(null)
 const removeBusy = ref(false)
 
@@ -130,9 +113,6 @@ async function confirmRemove(d: Device) {
   removeBusy.value = false
   removingId.value = null
   if (d.thisDevice) {
-    // The core already ended this sign-in and cleared its cookie: as Sign out, without the
-    // "Signed out" notice. `logout()` is not sent: with no sign-in left it would answer 401,
-    // which would put that notice up.
     emit('close')
     session.signedIn = false
     session.signedOutNotice = null

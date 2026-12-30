@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// The system prompts of one machine's agents (PRD-65), a tab for each: read or edited, and saved only
-// when asked to, as a conversation that starts meanwhile would read half of a change. What is typed
-// is kept by prompts.ts, so leaving this page loses nothing.
 import {
   computed,
   nextTick,
@@ -36,10 +33,8 @@ import PromptReader from './PromptReader.vue'
 
 const { machine } = defineProps<{
   machine: MachineId
-  /** Where the buttons go that are about how the text is seen. */
   actions: HTMLElement
 }>()
-/** Whether the page is enlarged: then only one agent is there, and no tabs. */
 const big = defineModel<boolean>('big', { required: true })
 const agentName = defineModel<string | null>('agent', { required: true })
 
@@ -47,8 +42,6 @@ const rootEl = useTemplateRef<HTMLElement>('root')
 useKeptFocus(rootEl)
 
 const prompts = usePrompts(machine)
-
-// --- Which agent ---
 
 const picked = ref<string | null>(null)
 const item = computed(
@@ -88,10 +81,7 @@ function onTabKey(e: KeyboardEvent) {
   tabEls.value?.find((el) => el.id === tabId(next.id))?.focus({ preventScroll: true })
 }
 
-// --- How it is seen ---
-
 type View = 'read' | 'edit'
-/** By agent, from when each is first shown. */
 const views = reactive(new Map<string, View>())
 const view = computed<View>(() => (current.value && views.get(current.value)) || 'read')
 watch(
@@ -110,7 +100,6 @@ function spotOf(agent: string): Spot {
 }
 
 const editorEl = useTemplateRef<InstanceType<typeof PromptEditor>>('editor')
-/** Made when it is first needed, then kept: it has what can be undone. */
 const hasEditor = ref(false)
 watch(
   () => canUse.value && view.value === 'edit',
@@ -125,7 +114,6 @@ async function see(next: View) {
   if (view.value === next) return
   views.set(current.value!, next)
   if (next === 'read') return
-  // Once it is made and shown.
   await nextTick()
   await nextTick()
   editorEl.value?.focus()
@@ -136,17 +124,12 @@ function resize() {
   big.value = !big.value
 }
 
-// --- What is done with it ---
-
 interface Part {
   text: string
   tone: 'ok' | 'error' | 'plain'
 }
-/** What the last thing done came to; gone once the text or the agent is another. */
 const result = ref<Part[]>([])
-/** The copy that Undo takes back; gone as `result` is. */
 const copied = shallowRef<CopyRecord | null>(null)
-/** Goes up with each such change: what began before it has less to say when it is over. */
 let turn = 0
 
 function startOver() {
@@ -161,7 +144,6 @@ function onEdit(text: string) {
   startOver()
 }
 watch(current, startOver, { flush: 'sync' })
-// Also typed in another window: Undo would take that back, and not the copy.
 watch(
   () => item.value?.dirty,
   (isDirty) => {
@@ -170,11 +152,6 @@ watch(
   { flush: 'sync' },
 )
 
-/**
- * Says what came of something begun in `since` with `agent`: only failures, if typed in since.
- * Nothing at all once another agent is shown, failures included: that was decided (PRD-65), as a
- * result is about the agent it was asked for, and is gone when that one is left.
- */
 function tell(agent: string, since: number, parts: Part[]) {
   if (current.value !== agent) return
   result.value = since === turn ? parts : parts.filter(({ tone }) => tone === 'error')
@@ -226,14 +203,12 @@ function undo() {
   else if (record) void undoCopy(record)
 }
 
-/** Failures one after the other, each a sentence of its own. */
 const failures = (said: string[]): Part[] =>
   said.map((text, i) => ({
     text: i < said.length - 1 && !/[.!?…]$/.test(text) ? `${text}.` : text,
     tone: 'error',
   }))
 
-/** Those whose prompt is another now are seen as if for the first time. */
 function seeAnew(ids: string[]) {
   for (const id of ids) {
     const shared = prompts.list.find((other) => other.id === id)?.sharedWith ?? []
@@ -275,8 +250,6 @@ async function undoCopy(record: CopyRecord) {
   if (since === turn) copied.value = leftToUndo(record, failed)
 }
 
-// --- Copying to other agents ---
-
 const isListOpen = ref(false)
 const listEl = useTemplateRef<InstanceType<typeof PromptCopyList>>('list')
 const copyEl = useTemplateRef<InstanceType<typeof Btn>>('copy')
@@ -305,7 +278,6 @@ const targets = computed<CopyTarget[]>(() => {
   })
 })
 
-/** Puts the focus on the button of the list, unless the user put it elsewhere. */
 async function focusCopy() {
   await nextTick()
   const now = document.activeElement
@@ -318,13 +290,11 @@ function closeList() {
   const had = (listEl.value?.$el as HTMLElement | undefined)?.contains(document.activeElement)
   isListOpen.value = false
   if (!had) return
-  // Kept here while the button cannot take it, as it is copied.
   rootEl.value?.focus({ preventScroll: true })
   void focusCopy()
 }
 
 defineExpose({
-  /** Closes what is open here, one thing at a time; `false` when there is nothing. */
   escape(): boolean {
     if (isListOpen.value) closeList()
     else if (big.value) big.value = false
@@ -336,7 +306,6 @@ defineExpose({
 const status = computed<Part[]>(() => {
   if (prompts.busy === 'saving') return [{ text: texts.promptSaving, tone: 'plain' }]
   if (prompts.busy === 'copying') return [{ text: texts.promptCopying, tone: 'plain' }]
-  // The notice above says it.
   if (item.value?.changedOutside) return []
   if (result.value.length > 0) return result.value
   return item.value?.dirty ? [{ text: texts.promptNotSaved, tone: 'plain' }] : []
@@ -345,16 +314,12 @@ const TONES = { ok: 'text-add-ink', error: 'text-error', plain: '' }
 
 function onKeydown(e: KeyboardEvent) {
   if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 's') return
-  // Also when there is nothing to save: the browser would offer to save the page.
   e.preventDefault()
   if (canSave.value) void saveWith('save')
 }
 onMounted(() => window.addEventListener('keydown', onKeydown))
 onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
-// --- What there is to say about it ---
-
-/** What of it the agent does not read; `isCut`: it is longer than the agent reads. */
 function notesOf({ name, maxBytes, instead, overrides }: PromptItem, isCut: boolean): string[] {
   const said = []
   if (isCut && maxBytes !== null) said.push(texts.promptTooLong(name, maxBytes))
@@ -451,7 +416,6 @@ const box = 'rounded-lg border border-waiting-border bg-waiting-tint px-3 py-2 t
       </Btn>
     </div>
     <template v-else>
-      <!-- All but the buttons below, which the list of agents to copy to must not cover. -->
       <div class="relative flex min-h-0 min-w-0 flex-1 flex-col gap-[9px]">
         <div
           v-show="!big"

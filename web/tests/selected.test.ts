@@ -1,4 +1,3 @@
-// The conversation on the address, as the app, the sidebar and the usage panel read it.
 import { describe, expect, it } from 'vitest'
 import { selectedMachine, selectedSessionId } from '../src/selected'
 

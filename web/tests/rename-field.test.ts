@@ -1,4 +1,3 @@
-// The field that renames a conversation in place, mounted on its own.
 import './harness'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
@@ -24,7 +23,6 @@ const input = () => w!.get('[data-test=rename-input]').element as HTMLInputEleme
 const saves = () => (w!.emitted('save') ?? []).map((a) => a[0])
 const cancels = () => (w!.emitted('cancel') ?? []).length
 
-/** Types `text` over the selection, as the browser does before `input`. */
 async function type(text: string) {
   const el = input()
   el.setRangeText(text, el.selectionStart!, el.selectionEnd!, 'end')
@@ -74,7 +72,6 @@ describe('rename field', () => {
     expect(saves()).toEqual(['New name'])
     expect(cancels()).toBe(0)
     expect(e.defaultPrevented).toBe(true)
-    // Once saved, Enter does not save again.
     await enter()
     expect(saves()).toEqual(['New name'])
   })
@@ -120,13 +117,11 @@ describe('rename field', () => {
     expect(cancels()).toBe(1)
     w!.unmount()
 
-    // Busy: leaving does not cancel.
     mountField('Fix bug', true)
     input().blur()
     expect(cancels()).toBe(0)
     w!.unmount()
 
-    // Saved, before the parent turns busy: leaving does not cancel either.
     mountField('Fix bug')
     await type('Other')
     await enter()
@@ -136,7 +131,6 @@ describe('rename field', () => {
     await w!.setProps({ busy: true })
     input().blur()
     expect(cancels()).toBe(0)
-    // Back from busy (the save failed and the parent keeps the field): leaving cancels again.
     await w!.setProps({ busy: false })
     input().focus()
     input().blur()
@@ -152,14 +146,12 @@ describe('rename field', () => {
     expect(input().selectionStart).toBe(6)
     expect(input().selectionEnd).toBe(6)
 
-    // A control character typed becomes a space; the caret stays.
     input().setSelectionRange(1, 1)
     await type('\u0007')
     expect(input().value).toBe('a a b cb')
     expect(input().selectionStart).toBe(2)
     w!.unmount()
 
-    // Typing past the limit stops at 200 graphemes.
     mountField('中'.repeat(199))
     input().setSelectionRange(199, 199)
     await type('ab')
@@ -167,7 +159,6 @@ describe('rename field', () => {
     expect(input().selectionStart).toBe(200)
     w!.unmount()
 
-    // Pasting past the limit cuts what is past it, never inside an emoji.
     mountField('a'.repeat(198))
     input().setSelectionRange(198, 198)
     await paste('b' + FAMILY + FAMILY)
@@ -175,7 +166,6 @@ describe('rename field', () => {
     expect(input().selectionStart).toBe(input().value.length)
     w!.unmount()
 
-    // A longer name stays as it is until it is changed.
     mountField('中'.repeat(250))
     expect(input().value).toBe('中'.repeat(250))
     input().setSelectionRange(250, 250)

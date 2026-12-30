@@ -1,4 +1,3 @@
-// The state of resuming a conversation, kept outside the windows that show it (PRD-48).
 import { flushPromises } from '@vue/test-utils'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { machinesState } from '../src/machines'
@@ -146,7 +145,6 @@ describe('what clears it', () => {
     expect(await done).toBe(false)
     expect(resumeState('local', 'S1')).toEqual({ resuming: false, error: '' })
 
-    // Signed in again, and resuming it again: the old answer is not this one's.
     sessionsState.sessions = [sessionOf('S1')]
     const next = later()
     answer(RESUME, next.reply)
@@ -163,7 +161,6 @@ describe('what clears it', () => {
     answer(RESUME, refused)
     await startResume('local', 'S1')
     const st = resumeState('local', 'S1')
-    // Another change of it leaves the error.
     replaceSession(sessionOf('S1', { title: 'New' }))
     expect(st.error).not.toBe('')
     replaceSession(running)

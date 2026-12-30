@@ -1,6 +1,3 @@
-// What a save tells the core its result must be (PRD-40): how many UTF-16 code units the text has
-// and their 32-bit FNV-1a, one step for each whole unit. The core counts the same
-// (`crates/hub-files/src/edit/save.rs`); both test the same table of values.
 import type { Text } from '@codemirror/state'
 
 export interface Check {
@@ -18,5 +15,4 @@ export function checkOf(parts: Iterable<string>): Check {
   return { length, sum: sum >>> 0 }
 }
 
-/** The check of a whole document, without joining it into one string (it may have 10 MB). */
 export const checkOfDoc = (doc: Text): Check => checkOf(doc.iter())

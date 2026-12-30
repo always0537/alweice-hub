@@ -1,13 +1,4 @@
 <script setup lang="ts">
-// One tool call as V1 shows it: a line with the kind's icon, its verb and the target, and on the
-// right whether it is running or failed and, for a file edit, the lines added and removed. When
-// it has content the line opens it: a file edit's diff, otherwise the output, or with neither
-// the input; a failed call shows its output (the error), never a diff, and starts open. A tool
-// without a kind (an older item) shows only its title and does not open. A to-do call whose
-// change the conversation knows (`todoStateKey`) shows what it changed instead of the verb and
-// target. Everything inside is shown as text, never as HTML. In a conversation, a call that reads
-// or writes one file that exists on its machine has an Open file button beside the line (not
-// inside: a click on it must not open the card).
 import { computed, inject, ref, watch } from 'vue'
 import type { ToolItem } from '../../api'
 import { useOpenButtons } from '../../files/openButtons'
@@ -22,9 +13,7 @@ import { codePre, diffRows, stripAnsi, toolIcon, toolVerb } from './tools'
 
 const props = defineProps<{
   tool: ToolItem
-  /** Whether the conversation runs: only then is a call without a result running. */
   live: boolean
-  /** Its position in the conversation's items; without it the card has no to-do change. */
   index?: number
 }>()
 
@@ -37,7 +26,6 @@ const todos = inject(
   todoStateKey,
   computed(() => todoState([])),
 )
-/** What a to-do call changed, in words; `null` for any other call and one with no change known. */
 const change = computed(() => {
   if (kind.value !== 'todos' || props.index === undefined) return null
   const found = todos.value.changes.get(props.index)
@@ -51,13 +39,11 @@ const state = computed(() =>
 const text = (s: string | null | undefined) => (s ? stripAnsi(s) : '')
 const output = computed(() => text(props.tool.output))
 const input = computed(() => text(props.tool.input))
-// A failed edit did not happen: its output tells why.
 const diff = computed(() => (props.tool.ok === false ? null : (props.tool.diff ?? null)))
 const rows = computed(() => (diff.value ? diffRows(diff.value) : []))
 const added = computed(() => rows.value.filter((r) => r.kind === 'add').length)
 const removed = computed(() => rows.value.filter((r) => r.kind === 'del').length)
 
-/** What opening the card shows; `null` when there is nothing to open. */
 const body = computed<{ diff: true } | { text: string } | null>(() => {
   if (kind.value === null) return null
   if (diff.value) return { diff: true }
@@ -66,7 +52,6 @@ const body = computed<{ diff: true } | { text: string } | null>(() => {
 })
 
 const open = ref(false)
-// A failed call starts open, also when it fails while on screen.
 watch(
   state,
   (now) => {
@@ -81,7 +66,6 @@ function toggle() {
 
 const card = ref<HTMLElement | null>(null)
 const file = computed(() => toolFilePath(props.tool))
-// A write is checked as soon as the card shows, before the file exists: its result asks again.
 const buttons = useOpenButtons(
   () => [file.value],
   () => (card.value ? [card.value] : []),

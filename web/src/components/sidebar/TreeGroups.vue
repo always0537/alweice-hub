@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// The groups of one machine's tree in the sidebar: the pinned section, then the projects (with
-// their workspaces) or the status groups, each with its cards. Everything shown comes from the
-// tree; collapsing and deleting go up to the sidebar.
 import { computed } from 'vue'
 import type { MachineId, Session } from '../../api'
 import { texts } from '../../texts'
@@ -15,10 +12,8 @@ const { tree, groupBy } = defineProps<{
   tree: Tree
   groupBy: GroupBy
   machine: MachineId
-  /** The conversation selected, if it is of this machine; else `''`. */
   selectedId: string
   now: number
-  /** The machine is offline or its Hub's version does not match: its cards are greyed. */
   dimmed: boolean
 }>()
 const emit = defineEmits<{ toggle: [key: string]; delete: [session: Session] }>()
@@ -26,7 +21,6 @@ const emit = defineEmits<{ toggle: [key: string]; delete: [session: Session] }>(
 const projects = computed(() => (groupBy === 'project' ? (tree.groups as Project[]) : []))
 const statusGroups = computed(() => (groupBy === 'status' ? (tree.groups as StatusGroup[]) : []))
 
-/** The tooltip of a project's row: its folder's, or the repo's main checkout. */
 function projectTip(p: Project): string {
   if (p.single) return p.single.tip
   const first = p.workspaces[0]?.cards[0]?.session
@@ -151,7 +145,6 @@ const list = 'ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2
       :worst="null"
       @toggle="emit('toggle', g.key)"
     >
-      <!-- The row's name says the status already. -->
       <template #icon><StatusMark :status="g.status" aria-hidden="true" /></template>
     </GroupRow>
     <ul v-if="!g.collapsed" :class="list" data-test="card-list">

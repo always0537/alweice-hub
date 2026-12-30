@@ -4,20 +4,9 @@ import type { APIResponse } from '@playwright/test'
 import { coreUrl, dataDir, expect, openSettings, sidebarOf, signIn, test } from './helpers'
 import { containerUnavailable, REMOTE_E2E, Sshd } from './sshd'
 
-// Adding a machine in the browser and seeing it in the sidebar (PRD-33): what only a real browser
-// with a real core and a real machine show together, from the machines dialog's add flow to the
-// machine's title row, connected, after a reload too, and its New conversation reading the
-// machine's own folders. The rows' states, texts and buttons are in tests/sidebar.test.ts. Linux
-// only, with HUB_TEST_SSHD_IMAGE (CI's e2e job builds it).
-//
-// Slow on purpose: it starts a container with a Hub installed in it (sshd.ts) and adds it over
-// SSH, which takes up to a few minutes, so it is marked slow. The Hub is installed beforehand, so
-// the add flow only connects to it.
-
 let sshd: Sshd | null = null
 let machineId: string | null = null
 
-/** What every write to this core carries: it takes a browser's own origin only. */
 const write = { headers: { Origin: coreUrl, 'Content-Type': 'application/json' } }
 
 async function json<T>(res: APIResponse, what: string): Promise<T> {
@@ -53,7 +42,6 @@ test('a machine added in the browser shows in the sidebar, connected', async ({ 
   sshd = await Sshd.start(dataDir)
   await signIn(page)
 
-  // The add flow of Machines: target, Next, the host key and a name, Add.
   await openSettings(page, 'machines')
   await page.getByTestId('machine-add').click()
   await page.getByTestId('add-machine-target').fill(sshd.target)
@@ -69,7 +57,6 @@ test('a machine added in the browser shows in the sidebar, connected', async ({ 
   await expect
     .poll(
       async () => {
-        // Waiting is no use of the page: without this the device locks after 5 minutes.
         await page.request.post('/api/activity', write)
         return (await box.getByTestId('rail-machine-state').textContent().catch(() => null)) ?? ''
       },
@@ -84,7 +71,6 @@ test('a machine added in the browser shows in the sidebar, connected', async ({ 
   expect(machineId).not.toBeNull()
   await expect(sidebar.getByTestId('rail-machine-name')).toHaveText(['This computer', 'box'])
 
-  // New conversation needs an agent there; registering one is Agent settings' business.
   const agent = await json<{ status: string }>(
     await page.request.post(`/api/machines/${machineId}/api/agents`, {
       data: { kind: 'claude', dir: '~/.claude-e2e', name: 'e2e remote' },
@@ -97,7 +83,6 @@ test('a machine added in the browser shows in the sidebar, connected', async ({ 
   await page.reload()
   await expect(box.getByTestId('rail-machine-state')).toHaveText('Connected')
 
-  // New conversation from the machine's row reads the machine's folders, not this computer's.
   await box.getByTestId('rail-machine-new').click()
   await expect(page.getByTestId('new-conversation-form')).toBeVisible()
   await page.getByTestId('browse-working-folder').click()

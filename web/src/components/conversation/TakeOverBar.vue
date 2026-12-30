@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// The bar under a conversation that runs but is another Hub's (PRD-57), in the composer's place as
-// the ended bar is: whose it is, the details button (it can be ended from here all the same) and
-// Take over, with why that failed. The view does the taking over.
 import { useTemplateRef } from 'vue'
 import type { Session } from '../../api'
 import { texts } from '../../texts'

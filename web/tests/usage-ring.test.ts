@@ -1,4 +1,3 @@
-// The usage ring on its own: the arc, the color and the fade from basis points.
 import './harness'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'

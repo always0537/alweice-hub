@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// A file named in a message (PRD-70), being written or sent: its name, which opens it in a tab, on
-// the conversation's machine. The full path shows with the pointer or the focus on it.
 import { computed, inject } from 'vue'
 import { fileNameOf } from '../../messageFiles'
 import { partKey } from '../../workspace/partContext'
@@ -10,7 +8,6 @@ import { useMachine } from './machine'
 
 const props = defineProps<{
   path: string
-  /** Whether search in the conversation looks at the name. */
   searched?: boolean
 }>()
 

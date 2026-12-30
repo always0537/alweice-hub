@@ -1,7 +1,3 @@
-// Changing files on any machine (PRD-38 I16): new folders, renames, deleting and the trash, the
-// upload plan, downloading many items at once. Every call asks for the core's own errors
-// (`apiErrors`), so a failed rename or a full disk on this machine shows its reason rather than
-// "Can't reach". Lists longer than one body may carry go in batches, one after the other.
 import {
   Aborted,
   ApiError,
@@ -56,7 +52,6 @@ export interface UploadItem {
   kind: 'file' | 'dir'
   size: number
 }
-/** An upload stopped by its `abort`. */
 export class UploadAborted extends Error {}
 
 export interface UploadPlan {
@@ -64,15 +59,9 @@ export interface UploadPlan {
   conflicts: Conflict[]
 }
 
-/** The most items the core takes in one delete or download request, and in one download. */
 const MAX_ITEMS = 1000
-/** The most items the core takes in one upload plan request. */
 const MAX_PLAN_ITEMS = 5000
 
-/**
- * Whether machine `m`'s files can be changed now: as `filesSupport` says, and `outdated` for a
- * Hub that can read files but not change them.
- */
 export function filesManage(m: MachineId): 'ok' | 'offline' | 'outdated' {
   if (m === 'local') return 'ok'
   const support = filesSupport(m)
@@ -94,13 +83,11 @@ async function call(
   })
 }
 
-/** Makes the folder `name` in `dir` on machine `m`; its path. */
 export async function mkdir(m: MachineId, dir: string, name: string): Promise<string> {
   const res = await call(m, 'POST', '/api/files/mkdir', { path: dir, name })
   return ((await res.json()) as { path: string }).path
 }
 
-/** Renames `path` on machine `m` to `name`; its new path. */
 export async function rename(m: MachineId, path: string, name: string): Promise<string> {
   const res = await call(m, 'POST', '/api/files/rename', { path, name })
   return ((await res.json()) as { path: string }).path
@@ -112,12 +99,6 @@ const itemErrorOf = (e: unknown): ItemError | null => {
   return null
 }
 
-/**
- * Deletes `paths` on machine `m` (into its trash unless `forever`); what became of each, in their
- * order. A batch that fails as a whole counts each of its items as failed with that error, and
- * the batches after it are still sent. `forever` waits as long as it takes: the core deletes
- * everything in a folder before it answers.
- */
 export async function deletePaths(
   m: MachineId,
   paths: string[],
@@ -144,16 +125,11 @@ export async function deletePaths(
   return results
 }
 
-/** What is in machine `m`'s trash, newest first. */
 export async function listTrash(m: MachineId): Promise<TrashItem[]> {
   const res = await call(m, 'GET', '/api/files/trash')
   return ((await res.json()) as { items: TrashItem[] }).items
 }
 
-/**
- * Puts the trash items `ids` back on machine `m`. Without `answers`, conflicts come back to be
- * asked about; with them, what became of each item (items skipped as a whole are not listed).
- */
 export async function restore(
   m: MachineId,
   ids: string[],
@@ -170,11 +146,6 @@ const lastName = (rel: string) =>
     .filter((n) => n !== '')
     .at(-1) ?? rel
 
-/**
- * Restores the trash items `ids` of machine `m`, asking about the names they would take, and
- * shows how it went (`nameOf` names an item). Closing the question calls it all off; nothing
- * restored (everything skipped) shows nothing.
- */
 export async function restoreAsking(
   m: MachineId,
   ids: string[],
@@ -214,10 +185,6 @@ export async function deleteForever(m: MachineId, ids: string[]): Promise<void> 
   await call(m, 'POST', '/api/files/trash/delete', { ids })
 }
 
-/**
- * Deletes the trash items `ids` of machine `m`, in batches; the ids whose batch failed, which are
- * still in the trash.
- */
 export async function deleteTrashed(m: MachineId, ids: string[]): Promise<Set<string>> {
   const kept = new Set<string>()
   for (const batch of batchBy(ids, MAX_ITEMS, BATCH_BYTES, bodyBytes({ ids: [] }))) {
@@ -235,10 +202,6 @@ export async function emptyTrash(m: MachineId): Promise<void> {
   await call(m, 'POST', '/api/files/trash/empty', {})
 }
 
-/**
- * Where each of `items` would be uploaded into `dest` on machine `m`, and which take a name
- * already there. Any batch failing fails the whole plan: nothing is to be uploaded then.
- */
 export async function planUpload(
   m: MachineId,
   dest: string,
@@ -258,7 +221,6 @@ export async function planUpload(
   return plan
 }
 
-/** A download code holding every one of `paths` on machine `m`, added in batches. */
 async function batchCode(m: MachineId, paths: string[]): Promise<string> {
   const [first, ...more] = batchBy(paths, MAX_ITEMS, BATCH_BYTES, bodyBytes({ paths: [] }))
   const res = await call(m, 'POST', '/api/files/download/batch', {
@@ -273,11 +235,7 @@ async function batchCode(m: MachineId, paths: string[]): Promise<string> {
   return code
 }
 
-/**
- * Downloads `paths` on machine `m` as one zip. The paths go in request bodies only: the address
- * the browser opens holds just a code. A code that expired between batches is asked for once
- * more from the start.
- */
+/** The paths go in request bodies only, never in an address. */
 export async function downloadMany(m: MachineId, paths: string[]): Promise<void> {
   if (paths.length > MAX_ITEMS) {
     throw new ApiError(0, 'TOO_MANY', texts.downloadTooMany(MAX_ITEMS))
@@ -298,14 +256,7 @@ export async function downloadMany(m: MachineId, paths: string[]): Promise<void>
   a.remove()
 }
 
-/**
- * Uploads `file` to `path` on machine `m` in one streamed request; `file` `null` makes the empty
- * folder `path`. An XMLHttpRequest rather than `request`: fetch reports no upload progress.
- * `conflict` says what to do should an item named so appear after the plan was made. `done`
- * gives where it went (and the folder it went in, when that folder took another name); an error
- * answer is an ApiError (a locked page or a lost sign-in are dealt with as `request` does), the
- * connection failing is `UPLOAD_STOPPED`, `abort` is `UploadAborted`.
- */
+/** An XMLHttpRequest: `fetch` reports no upload progress. */
 export function uploadFile(
   m: MachineId,
   path: string,
@@ -327,14 +278,12 @@ export function uploadFile(
   return { done: went, abort }
 }
 
-/** Calls `cb` whenever machine `m`'s trash changes; returns how to stop. */
 export function onTrashChanged(m: MachineId, cb: () => void): () => void {
   return onAgentEvent((e) => {
     if (e.machine === m && e.type === 'files.trash') cb()
   })
 }
 
-/** The channel the Hub windows of this browser tell one another of paths that changed on. */
 export const RETARGET_CHANNEL = 'alweice-hub-retarget'
 
 interface Retarget {
@@ -345,24 +294,17 @@ interface Retarget {
 
 let channel: BroadcastChannel | null = null
 
-/** Moves this window's tabs and panel places from `from` to `to` on machine `m`. */
 async function retargetHere(m: MachineId, from: string, to: string): Promise<void> {
   await retargetFiles(m, from, to)
   retargetRoots(m, from, to)
 }
 
-/**
- * After `from` on machine `m` was renamed or moved to `to` from this window: its tabs and panel
- * places follow, here and in the other Hub windows of this browser. Not for a change heard of
- * (an event, another window): only the window that made it tells the others.
- */
 export async function retargetPath(m: MachineId, from: string, to: string): Promise<void> {
   await retargetHere(m, from, to)
   const message: Retarget = { machine: m, from, to }
   try {
     channel?.postMessage(message)
   } catch {
-    // Closed meanwhile (signed out): the other windows have nothing to follow either.
   }
 }
 
@@ -374,10 +316,6 @@ function heard(e: MessageEvent) {
   void retargetHere(d.machine, d.from, d.to)
 }
 
-/**
- * Listens to the other windows while signed in. App calls it in its setup; a browser without
- * BroadcastChannel only follows its own changes.
- */
 export function startRetarget(): void {
   const close = () => {
     channel?.close()

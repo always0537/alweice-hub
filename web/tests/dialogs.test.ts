@@ -37,7 +37,6 @@ const agentOf = (id = 'A1', over: Record<string, unknown> = {}) => ({
 })
 const agentsReply = (...agents: unknown[]) => ({ status: 200, body: { agents } })
 
-/** Signed in on /, with these sessions on the list. */
 async function signedInWith(...sessions: Session[]) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/sessions', { status: 200, body: { sessions, seq: 0, run: 'R' } })
@@ -84,7 +83,6 @@ describe('Agent settings', () => {
     )
     expect(inDialog('Refresh').exists()).toBe(true)
 
-    // The X, Escape and the backdrop each close it.
     await wrapper.get('[aria-label=Close]').trigger('click')
     await settle()
     expect(dialog().exists()).toBe(false)
@@ -104,7 +102,6 @@ describe('Agent settings', () => {
   })
 
   it('agent settings scans', async () => {
-    // Still scanning.
     answer('GET /api/agents', agentsReply(), 'pending')
     answer('GET /api/agents/scan', 'pending')
     await openSettings()
@@ -113,7 +110,6 @@ describe('Agent settings', () => {
     closeDialog()
     await settle()
 
-    // An error from the core.
     answer('GET /api/agents', agentsReply())
     answer('GET /api/agents/scan', error(404, 'NOT_FOUND', 'Not found.'))
     openAgentSettings()
@@ -124,7 +120,6 @@ describe('Agent settings', () => {
     closeDialog()
     await settle()
 
-    // Nothing found.
     answer('GET /api/agents/scan', { status: 200, body: { clis: [], candidates: [] } })
     openAgentSettings()
     await settle()
@@ -132,7 +127,6 @@ describe('Agent settings', () => {
       'No supported agent was found on this machine (Claude Code, Antigravity CLI, Codex). Install one, then scan again.',
     )
 
-    // Found, and Scan again asks again.
     answer('GET /api/agents/scan', {
       status: 200,
       body: {
@@ -171,7 +165,6 @@ describe('Agent settings', () => {
     await openSettings()
     const form = () => wrapper.find('[data-test=add-form]')
 
-    // The types come from the core; a type with its own folders has the folder field.
     expect(form().find('#add-type-label').text()).toBe('Type')
     expect(form().find('#add-type').text()).toContain('Claude Code')
     expect(form().find('label[for=add-folder]').text()).toBe('Config folder')
@@ -186,7 +179,6 @@ describe('Agent settings', () => {
       .map((s) => s.text())
     expect(labels).toEqual(['~/.claude (default)', '~/.claude-person'])
 
-    // Errors go next to the field they are about.
     answer(
       'POST /api/agents',
       error(409, 'DUPLICATE_NAME', 'An agent named "work" already exists.'),
@@ -217,7 +209,6 @@ describe('Agent settings', () => {
     expect(form().find('[data-test=folder-error]').exists()).toBe(false)
     expect(form().find('[data-test=kind-error]').text()).toBe('Unknown kind.')
 
-    // Added: on the list, the sidebar asked again, the form emptied.
     await form().findAll('[data-test=suggestion]')[1]!.trigger('click')
     expect(form().find<HTMLInputElement>('#add-folder').element.value).toBe('/h/.claude-person')
     await form().find('#add-name').setValue('p')
@@ -240,7 +231,6 @@ describe('Agent settings', () => {
     expect(form().find('[role=alert]').exists()).toBe(false)
     expect(wrapper.find('aside').text()).not.toContain('No agents registered yet.')
 
-    // An empty folder is the default one.
     answer('POST /api/agents', { status: 201, body: agentOf() })
     await form().find('#add-name').setValue('work')
     await form().trigger('submit')
@@ -251,7 +241,6 @@ describe('Agent settings', () => {
       name: 'work',
     })
 
-    // A type without its own folders has no folder field, and sends none.
     await form().find('#add-type').trigger('keydown', { key: 'ArrowDown' })
     await settle()
     const list = wrapper.find('[role=listbox]')
@@ -277,7 +266,6 @@ describe('Agent settings', () => {
   })
 
   it('agent settings lists and renames', async () => {
-    // The sidebar's list comes first, then the dialog's.
     answer(
       'GET /api/agents',
       agentsReply(),
@@ -319,7 +307,6 @@ describe('Agent settings', () => {
     ])
     const hints = rows().map((r) => r.find('[data-test=hint]'))
     expect(hints[0]!.exists()).toBe(false)
-    // Sign in is right there (PRD-45).
     expect(hints[1]!.exists()).toBe(false)
     expect(hints[2]!.text()).toBe('claude not found on PATH. Install it, then refresh.')
     expect(hints[3]!.text()).toBe('/x no longer exists. Restore it, or remove this agent.')
@@ -327,7 +314,6 @@ describe('Agent settings', () => {
     expect(rows()[1]!.find('[data-test=folder]').text()).toBe('/h/.claude-person')
     expect(rows()[0]!.text()).toContain('Claude Code')
 
-    // Rename in the row; the core's message stays in the row.
     answer(
       'PATCH /api/agents/A1',
       error(409, 'DUPLICATE_NAME', 'An agent named "person" already exists.'),
@@ -354,7 +340,6 @@ describe('Agent settings', () => {
     expect(rows()[0]!.find('[data-test=rename-input]').exists()).toBe(false)
     expect(rows()[0]!.find('[data-test=name]').text()).toBe('job')
 
-    // Escape leaves renaming, not the dialog; Cancel too.
     await rowButton(0, 'Rename').trigger('click')
     await settle()
     const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
@@ -369,7 +354,6 @@ describe('Agent settings', () => {
     await settle()
     expect(input().exists()).toBe(false)
 
-    // Renaming an agent removed elsewhere lists again.
     answer('PATCH /api/agents/A1', error(404, 'NOT_FOUND', 'Agent not found.'))
     answer('GET /api/agents', agentsReply())
     await rowButton(0, 'Rename').trigger('click')
@@ -379,13 +363,11 @@ describe('Agent settings', () => {
     expect(rows()).toHaveLength(0)
     expect(wrapper.find('[data-test=empty]').exists()).toBe(true)
 
-    // Refresh lists again.
     answer('GET /api/agents', agentsReply(agentOf()))
     await inDialog('Refresh').trigger('click')
     await settle()
     expect(rows()).toHaveLength(1)
 
-    // A failed list says so, with Retry.
     answer('GET /api/agents', error(404, 'NOT_FOUND', 'Not found.'), agentsReply(agentOf()))
     await inDialog('Refresh').trigger('click')
     await settle()
@@ -414,13 +396,11 @@ describe('Agent settings', () => {
     const addFolder = () => form().find<HTMLInputElement>('#add-folder')
     const suggestion = (i: number) => form().findAll('[data-test=suggestion]')[i]!
 
-    // The default folder has no dir: its label without " (default)" goes in.
     await suggestion(1).trigger('click')
     expect(addFolder().element.value).toBe('/h/.claude-person')
     await suggestion(0).trigger('click')
     expect(addFolder().element.value).toBe('~/.claude')
 
-    // The folder button opens the picker at what is in the field; picking fills it in.
     answer('GET /api/dirs?path=~%2F.claude', {
       status: 200,
       body: { path: '/h/.claude', parent: '/h', dirs: ['projects'], roots: ['/'] },
@@ -439,7 +419,6 @@ describe('Agent settings', () => {
     expect(addFolder().element.value).toBe('/h/.claude')
     expect([title(), section()]).toEqual(['Settings', 'Agents'])
 
-    // Cancel in the picker leaves the field as it was.
     answer('GET /api/dirs?path=%2Fh%2F.claude', {
       status: 200,
       body: { path: '/h/.claude', parent: '/h', dirs: ['projects'], roots: ['/'] },
@@ -471,21 +450,18 @@ describe('Agent settings', () => {
     expect(badges()).toEqual([true, false])
     expect(toggles()).toEqual(['Clear default', 'Set as default'])
 
-    // Another agent becomes the default.
     await rows()[1]!.find('[data-test=toggle-default]').trigger('click')
     await settle()
     expect(JSON.parse(puts()[0]!.body!)).toEqual({ id: 'A5' })
     expect(badges()).toEqual([false, true])
     expect(toggles()).toEqual(['Set as default', 'Clear default'])
 
-    // Clearing it leaves none.
     await rows()[1]!.find('[data-test=toggle-default]').trigger('click')
     await settle()
     expect(JSON.parse(puts()[1]!.body!)).toEqual({ id: null })
     expect(badges()).toEqual([false, false])
     expect(toggles()).toEqual(['Set as default', 'Set as default'])
 
-    // Refused (the agent was removed meanwhile): the list is read again.
     answer('PUT /api/agents/default', error(404, 'AGENT_NOT_FOUND', 'Agent not found.'))
     answer('GET /api/agents', {
       status: 200,
@@ -513,8 +489,7 @@ describe('Agent settings', () => {
     await type.trigger('click')
     await settle()
     expect(type.attributes('aria-expanded')).toBe('true')
-    // A browser would move focus off the list on this mousedown (closing it before the click)
-    // unless the mousedown is cancelled.
+    // A browser moves the focus off the list on mousedown, unless it is cancelled.
     const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
     type.element.dispatchEvent(press)
     expect(press.defaultPrevented).toBe(true)
@@ -535,7 +510,6 @@ describe('Agent settings', () => {
     answer('GET /api/agents', both)
     await openSettings(...sessions)
 
-    // Each agent counts only its own conversations, and only says what applies.
     await rowButton(1, 'Remove').trigger('click')
     await settle()
     expect(rows()[1]!.find('[data-test=remove-text]').text()).toBe(
@@ -553,20 +527,17 @@ describe('Agent settings', () => {
     )
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
 
-    // Another error stays in the row.
     answer('DELETE /api/agents/A1', error(409, 'BUSY', 'Try again.'))
     await rows()[0]!.find('[data-test=confirm-remove]').trigger('click')
     await settle()
     expect(rows()[0]!.find('[data-test=remove-error]').text()).toBe('Try again.')
 
-    // Removed: its conversations leave the sidebar, the list is read again, focus goes to Add.
     const del = later()
     answer('DELETE /api/agents/A1', del.reply)
     answer('GET /api/agents', agentsReply(agentOf('A2', { name: 'job', dirPath: '/h/.job' })))
     answer('GET /api/sessions', { status: 200, body: { sessions: [sessions[3]], seq: 0, run: 'R' } })
     await rows()[0]!.find('[data-test=confirm-remove]').trigger('click')
     await settle()
-    // Waiting for the core: not sent twice.
     expect(rows()[0]!.find('[data-test=confirm-remove]').attributes('disabled')).toBeDefined()
     del.give({ status: 204 })
     await settle()
@@ -582,7 +553,6 @@ describe('Agent settings', () => {
     ).toEqual(['Title S4'])
     expect(document.activeElement).toBe(wrapper.find('[data-test=add-agent]').element)
 
-    // Already gone counts as removed.
     answer('DELETE /api/agents/A2', error(404, 'NOT_FOUND', 'Agent not found.'))
     answer('GET /api/agents', agentsReply())
     answer('GET /api/sessions', { status: 200, body: { sessions: [], seq: 0, run: 'R' } })
@@ -607,7 +577,6 @@ describe('New conversation', () => {
     agentOf('A4', { name: 'moved', status: 'dir_missing' }),
     agentOf('A5', { name: 'job' }),
   )
-  /** Opens New conversation from the sidebar's + (or a folder's, with `preset`). */
   async function openNew(preset?: { cwd: string }, ...sessions: Session[]) {
     answer('GET /api/agents', AGENTS)
     await signedInWith(...sessions)
@@ -618,20 +587,17 @@ describe('New conversation', () => {
   const folder = () => wrapper.find<HTMLInputElement>('#new-conversation-folder')
   const listCalls = () => calls.filter((c) => c.path.includes('/existing-sessions'))
 
-  /** Types in the folder field without leaving it. */
   async function typeFolder(path: string) {
     folder().element.value = path
     await folder().trigger('input')
   }
 
-  /** Fills in the folder and leaves the field. */
   async function folderIs(path: string) {
     await folder().setValue(path)
     await folder().trigger('change')
     await settle()
   }
 
-  /** The options of a menu, opened with the keyboard and closed again. */
   async function optionsOf(id: string) {
     await wrapper.find(`#${id}`).trigger('keydown', { key: 'ArrowDown' })
     await settle()
@@ -652,7 +618,6 @@ describe('New conversation', () => {
     expect(wrapper.find('label[for=new-conversation-folder]').text()).toBe('Working folder')
     expect(folder().attributes('placeholder')).toBe('Absolute path')
     expect(folder().attributes('readonly')).toBeUndefined()
-    // Nothing but these two, and one way to go on.
     expect(dialog().findAll('label, [id$=-label]').map((l) => l.text())).toEqual([
       'Agent',
       'Working folder',
@@ -663,7 +628,6 @@ describe('New conversation', () => {
       'Browse folders',
     )
 
-    // Only ready agents can be picked; the first of them is.
     expect(wrapper.find('#new-conversation-agent').text()).toBe('work')
     expect(await optionsOf('new-conversation-agent')).toEqual([
       { text: 'work', disabled: false },
@@ -680,13 +644,11 @@ describe('New conversation', () => {
     await wrapper.find('#new-conversation-agent-list').trigger('keydown', { key: 'Escape' })
     await settle()
 
-    // Cancel closes it.
     await inDialog('Cancel').trigger('click')
     await settle()
     expect(dialog().exists()).toBe(false)
     expect(ui.dialog).toBe('none')
 
-    // No agent can be used: say so, with the way to Agent settings.
     answer('GET /api/agents', agentsReply(agentOf('A2', { name: 'off', status: 'not_signed_in' })))
     openNewConversation()
     await settle()
@@ -703,7 +665,6 @@ describe('New conversation', () => {
 
   describe('new conversation never reads earlier ones', () => {
     const REPO = { cwd: 'D:\\work\\repo' }
-    /** Picks option `i` of the menu or list `id`, opened first. */
     async function choose(id: string, i: number) {
       await wrapper.findAll(`#${id}-list [role=option]`)[i]!.trigger('mousedown')
       await settle()
@@ -781,7 +742,6 @@ describe('New conversation', () => {
       slow.reply,
     )
     answer('GET /api/sessions/S9/items', 'pending')
-    // Never answered: starting waits for nothing.
     answer('GET /api/agents/A1/recent-folders', 'pending')
     await openNew(undefined, sessionOf('S1'))
     const start = () => wrapper.find('[data-test=start-conversation]')
@@ -792,7 +752,6 @@ describe('New conversation', () => {
         .findAll('[data-test=session-title]')
         .map((t) => t.text())
 
-    // Only with a working folder that is more than white space; no first message is asked for.
     expect(start().text()).toBe('Start conversation')
     expect(start().attributes('disabled')).toBeDefined()
     await typeFolder('   ')
@@ -812,18 +771,15 @@ describe('New conversation', () => {
       cwd: 'D:\\nope',
       text: '',
     })
-    // What was typed stays, and no conversation was added.
     expect(wrapper.find('#new-conversation-agent').text()).toBe('work')
     expect(folder().element.value).toBe('D:\\nope')
     expect(titles()).toEqual(['Title S1'])
 
-    // Put right, and sent again.
     await typeFolder('/w')
     await wrapper.find('form').trigger('submit')
     await settle()
     expect(failed().text()).toBe("Couldn't start the conversation: claude exited: boom")
 
-    // Waiting for the core: disabled, so it is not sent twice.
     await wrapper.find('form').trigger('submit')
     await settle()
     expect(start().text()).toBe('Starting…')
@@ -833,7 +789,6 @@ describe('New conversation', () => {
     expect(posts()).toHaveLength(3)
     expect(JSON.parse(posts()[2]!.body!)).toEqual({ agentId: 'A1', cwd: '/w', text: '' })
 
-    // Started: on the list, and shown.
     slow.give({
       status: 201,
       body: sessionOf('S9', { title: 'hello', state: 'running', updatedAt: 1 }),
@@ -849,9 +804,7 @@ describe('New conversation', () => {
     await openNew({ cwd: 'D:\\work\\repo' })
     expect(folder().element.value).toBe('D:\\work\\repo')
     expect(folder().attributes('readonly')).toBeDefined()
-    // No folder button: the folder is the one given.
     expect(wrapper.find('[data-test=browse-working-folder]').exists()).toBe(false)
-    // Nor recent folders (PRD-36), also for another agent.
     expect(calls.filter((c) => c.path.includes('/recent-folders'))).toEqual([])
     await folder().trigger('focus')
     await folder().trigger('click')
@@ -881,7 +834,6 @@ describe('New conversation', () => {
     await openNew()
     const start = () => wrapper.find('[data-test=start-conversation]')
 
-    // An agent (picked already) and a folder are all it needs.
     expect(start().attributes('disabled')).toBeDefined()
     await folderIs('/w')
     expect(start().attributes('disabled')).toBeUndefined()
@@ -915,7 +867,6 @@ describe('New conversation', () => {
           return parent.exists() ? `${parent.text().replace(/\/$/, '')}/${name}` : name
         })
 
-    /** Picks agent `i` of the Agent menu: 0 is work (A1), 4 is job (A5). */
     async function toAgent(i: number) {
       await wrapper.find('#new-conversation-agent').trigger('keydown', { key: 'ArrowDown' })
       await settle()
@@ -923,7 +874,6 @@ describe('New conversation', () => {
       await settle()
     }
 
-    /** Opens the folder's list with a click; answers whether it opened. */
     async function clickFolder() {
       await folder().trigger('click')
       await settle()
@@ -1005,7 +955,6 @@ describe('New conversation', () => {
       expect(recentNames()).toEqual([])
       await folder().trigger('blur')
 
-      // While the new agent's list is on its way, not the last agent's folder.
       recent('A5', '/j')
       await toAgent(0)
       await toAgent(4)
@@ -1172,7 +1121,6 @@ describe('New conversation', () => {
   })
 
   it('new conversation picks the default agent first', async () => {
-    // The default agent when it is ready.
     answer('GET /api/agents', { ...AGENTS, body: { ...AGENTS.body, defaultAgentId: 'A5' } })
     await signedInWith()
     openNewConversation()
@@ -1181,7 +1129,6 @@ describe('New conversation', () => {
     closeDialog()
     await settle()
 
-    // Not ready: the first agent that is.
     answer('GET /api/agents', { ...AGENTS, body: { ...AGENTS.body, defaultAgentId: 'A2' } })
     openNewConversation()
     await settle()
@@ -1189,7 +1136,6 @@ describe('New conversation', () => {
     closeDialog()
     await settle()
 
-    // None set: the first agent that is ready.
     answer('GET /api/agents', { ...AGENTS, body: { ...AGENTS.body, defaultAgentId: null } })
     openNewConversation()
     await settle()
@@ -1225,7 +1171,6 @@ describe('opening the dialogs', () => {
     await signedInWith(sessionOf('S1', { cwd: 'D:\\work\\repo' }))
     const aside = () => wrapper.find('aside')
 
-    // The + at the top: New conversation, nothing filled in.
     await aside().find('[data-test=new-session]').trigger('click')
     await settle()
     expect(title()).toBe('New conversation')
@@ -1234,7 +1179,6 @@ describe('opening the dialogs', () => {
     closeDialog()
     await settle()
 
-    // A folder's +: the same dialog, with the folder.
     await aside().find('[data-test=new-in-folder]').trigger('click')
     await settle()
     expect(title()).toBe('New conversation')
@@ -1244,7 +1188,6 @@ describe('opening the dialogs', () => {
     closeDialog()
     await settle()
 
-    // Agents, from the sidebar's Settings: a dialog over the page, the address stays.
     await openSection('agents')
     expect([title(), section()]).toEqual(['Settings', 'Agents'])
     expect(wrapper.find('[data-test=add-form]').exists()).toBe(true)
@@ -1252,7 +1195,6 @@ describe('opening the dialogs', () => {
     closeDialog()
     await settle()
 
-    // The empty state without agents opens Agent settings too, not a page.
     answer('GET /api/agents', agentsReply())
     wrapper.unmount()
     await signedInWith()
@@ -1265,7 +1207,6 @@ describe('opening the dialogs', () => {
   })
 
   it('the old agents address opens agent settings', async () => {
-    // Typed in: Agent settings over /.
     answer('GET /api/auth/state', state(true, true))
     await open('/agents')
     expect(router.currentRoute.value.path).toBe('/')
@@ -1275,25 +1216,20 @@ describe('opening the dialogs', () => {
     closeDialog()
     await settle()
 
-    // Gone to from within the app.
     await router.push('/agents')
     await settle()
     expect(router.currentRoute.value.path).toBe('/')
     expect([title(), section()]).toEqual(['Settings', 'Agents'])
 
-    // Still a route of its own, not the catch-all's.
     const route = router.resolve('/agents')
     expect(route.matched).toHaveLength(1)
     expect(route.matched[0]!.path).toBe('/agents')
     expect(route.redirectedFrom).toBeUndefined()
     closeDialog()
-    // Like loading the page again.
     wrapper.unmount()
     resetSession()
     resetSessions()
 
-    // Signed out: to /login, and no dialog after signing in (nor the fingerprint question of
-    // PRD-27: not usable at this address).
     const noPasskey = { device: { ...DEVICE, passkeyAvailable: 'use_localhost' as const } }
     answer('GET /api/auth/state', state(true, false), state(true, true, API_VERSION, noPasskey))
     answer('POST /api/auth/login', { status: 204 })
@@ -1324,7 +1260,6 @@ describe("another machine's dialogs (PRD-33)", () => {
   }
   const remote = (path: string) => `/api/machines/a/api${path}`
 
-  /** Signed in on / with machine `a`; the calls made so far are forgotten. */
   async function signedInWithBox() {
     answer('GET /api/machines', { status: 200, body: { machines: [box], configHosts: [] } })
     answer(`GET ${remote('/sessions')}`, { status: 200, body: { sessions: [], seq: 0, run: 'Ra' } })
@@ -1334,10 +1269,6 @@ describe("another machine's dialogs (PRD-33)", () => {
     await signedInWith()
     calls.length = 0
   }
-  /**
-   * The calls but the reports of use and locking, which are this browser's, and which sessions of
-   * the other machines are this Hub's, which only this one knows.
-   */
   const asked = () =>
     calls
       .filter((c) => !['/api/activity', '/api/lock', '/api/launches'].includes(c.path))
@@ -1418,7 +1349,6 @@ describe("another machine's dialogs (PRD-33)", () => {
     closeDialog()
     await settle()
 
-    // That machine can't be reached: no folders, nothing said.
     answer(
       `GET ${remote('/agents/B1/recent-folders')}`,
       error(424, 'MACHINE_UNREACHABLE', "Can't reach this machine."),

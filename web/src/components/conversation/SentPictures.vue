@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// The pictures the user sent with a message (PRD-51), over its text.
 import { texts } from '../../texts'
 import SentPicture from './SentPicture.vue'
 

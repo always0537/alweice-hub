@@ -1,18 +1,4 @@
 <script setup lang="ts">
-// Machines of Settings (PRD-33): the other machines the Hub manages, in the order they were added,
-// each with how the core's connection to it is, why it is offline and what its user may want to
-// fix. This machine's row, first, has only its version and updates: it cannot be renamed
-// (PRD-33 acceptance 17), reconnected or removed. The list is machinesState, which the
-// `machine.*` events keep current; what an action leads to (connected, renamed, removed) shows
-// when its event comes.
-//
-// Each row also has its Hub's version and its updates (PRD-35): whether a newer version is there
-// and the button for it, its last result, and what it waits for (update.ts has the rules).
-//
-// A name is renamed by clicking it (Enter or leaving the field saves, Escape cancels), as in the
-// device list. A row opens one thing at a time below it: the question before removing, the
-// password field, or the new host key to accept. Messages from the core are shown as it wrote
-// them.
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import {
   acceptHostKey,
@@ -52,7 +38,6 @@ import AddMachine from './AddMachine.vue'
 import MachineProgress from './MachineProgress.vue'
 import UpdateQuestion from './UpdateQuestion.vue'
 
-// Each time Machines is shown, not on mounting alone: Settings only hides it for another part.
 watch(
   () => ui.section === 'machines',
   (isShown) => {
@@ -67,13 +52,8 @@ const machines = computed(() =>
 
 const reasonOf = (m: MachineView) => (m.reason === null ? undefined : texts.machineReason[m.reason])
 
-/** What the last action on a machine came to, when it failed: the core's words. */
 const errors = reactive<Record<string, string>>({})
 
-/**
- * The core's message of a failed call; `null` when there is nothing to show here: signed out
- * meanwhile, or the core unreachable (which the whole app shows).
- */
 function failure(e: unknown): string | null {
   if (!session.signedIn || !(e instanceof ApiError)) return null
   return e.message
@@ -84,7 +64,6 @@ function sayFailed(id: string, e: unknown) {
   if (message !== null) errors[id] = message
 }
 
-// What a row has open below it.
 type Panel = { id: string; kind: 'remove' | 'password' | 'hostKey' | 'trust' }
 const panel = ref<Panel | null>(null)
 const isOpen = (id: string, kind: Panel['kind']) =>
@@ -104,12 +83,10 @@ function closePanel() {
   hostKey.value = null
 }
 
-// Renaming, one row at a time.
 const renamingId = ref<string | null>(null)
 const renameText = ref('')
 const renameError = ref('')
 const renameBusy = ref(false)
-/** The text of the last attempt: leaving the field does not send it again. */
 let tried = ''
 const renameInput = ref<HTMLInputElement[]>([])
 
@@ -141,14 +118,12 @@ async function saveRename(m: MachineView, { onLeave = false } = {}) {
   try {
     const renamed = await renameMachine(m.id, renameText.value)
     if (stillEditing()) renamingId.value = null
-    // Its `machine.renamed` event says the same; shown now rather than when it comes.
     machinesState.list = machinesState.list.map((x) =>
       x.id === renamed.id ? { ...x, name: renamed.name } : x,
     )
   } catch (e) {
     const message = failure(e)
     if (message === null) return
-    // The core's words: a name must be 1 to 40 characters.
     if (stillEditing() && e instanceof ApiError && e.status === 400) {
       renameError.value = message
       return
@@ -160,7 +135,6 @@ async function saveRename(m: MachineView, { onLeave = false } = {}) {
   }
 }
 
-// Removing, after a question in the row.
 const removeBusy = ref(false)
 
 async function confirmRemove(m: MachineView) {
@@ -168,7 +142,6 @@ async function confirmRemove(m: MachineView) {
   removeBusy.value = true
   try {
     await removeMachine(m.id)
-    // The row goes with its `machine.removed` event.
     closePanel()
   } catch (e) {
     closePanel()
@@ -178,7 +151,6 @@ async function confirmRemove(m: MachineView) {
   }
 }
 
-// Connecting again.
 const reconnecting = reactive(new Set<string>())
 
 async function reconnect(m: MachineView) {
@@ -195,8 +167,7 @@ async function reconnect(m: MachineView) {
   }
 }
 
-// The account's password, when this Hub's key no longer signs in.
-// Kept in this field only, and emptied once sent.
+// The password is kept in this field only, and emptied once sent.
 const password = ref('')
 const passwordError = ref('')
 const passwordBusy = ref(false)
@@ -216,7 +187,6 @@ async function submitPassword(m: MachineView) {
   password.value = ''
   try {
     await connectMachine(m.id, sent)
-    // Whether it worked comes as `machine.state`: `auth_failed` again shows the button again.
     if (isOpen(m.id, 'password')) closePanel()
   } catch (e) {
     const message = failure(e)
@@ -226,10 +196,8 @@ async function submitPassword(m: MachineView) {
   }
 }
 
-// A changed host key: read the new one, show it with a warning, accept it when asked.
 const hostKey = ref<{ busy: boolean; probe: HostKeyProbe | null; error: string } | null>(null)
 
-/** Counts the checks: an answer to one no longer shown is dropped. */
 let hostKeyCheck = 0
 
 async function checkHostKey(m: MachineView) {
@@ -257,7 +225,6 @@ async function confirmHostKey(m: MachineView) {
   }
 }
 
-// A program that is no official release: connect to that very one only when asked (PRD-59).
 const trust = reactive({ busy: false, build: '', error: '' })
 
 function askTrust(m: MachineView) {
@@ -279,7 +246,6 @@ async function confirmTrust(m: MachineView) {
   }
 }
 
-// Installing the Hub again: the job's progress under the row until it is done.
 const redeploys = reactive<Record<string, string>>({})
 
 async function redeploy(m: MachineView) {
@@ -312,8 +278,6 @@ watch(
   },
 )
 
-// Versions and updates (PRD-35). A version the core remembers from before a machine went offline
-// may be out of date: shown only while connected (PRD decision 21).
 const versionOf = (m: MachineView) =>
   m.state === 'connected' && m.remoteVersion !== null ? m.remoteVersion : texts.noVersion
 const newVersionOf = (m: MachineView) =>
@@ -341,7 +305,6 @@ const localResult = computed(() =>
 const localBlocked = computed(() => localUpdateBlocked(machinesState))
 const remoteBlocked = computed(() => remoteUpdateBlocked(machinesState))
 
-/** Why the update buttons `m`'s row shows are disabled; `null` when none is. */
 function updateWaitOf(m: MachineView): string | null {
   if (canUpdate(machinesState, m) && remoteBlocked.value) return remoteBlocked.value
   if (canUpdateLocalFor(machinesState, m) && localBlocked.value) return localBlocked.value
@@ -354,9 +317,6 @@ const allBlocked = computed(() =>
 )
 const batch = computed(() => batchText(machinesState, (id) => machineOf(id)?.name ?? id))
 
-// The question before an update opens below what asked: a machine's row, this computer's
-// (`local`) or the toolbar (`all`); the dialog is a modal already, so no modal on top of it.
-// Focus goes back to the button once the question closes.
 const asking = ref<{ key: string; plan: UpdatePlan; returnTo: HTMLElement | null } | null>(null)
 const isAsking = (key: string) => asking.value?.key === key
 
@@ -374,7 +334,6 @@ async function closeAsking() {
   if (returnTo?.isConnected) returnTo.focus()
 }
 
-// Adding a machine takes the dialog's place of the list until it is done or cancelled.
 const adding = ref(false)
 
 function startAdding() {
@@ -384,13 +343,9 @@ function startAdding() {
   adding.value = true
 }
 
-// Opened at a machine's fix (the sidebar's repair links) or at adding one: done at once. A
-// redeploy starts without a further question, as its button here does; the link that opened the
-// dialog was the question.
 watch(
   () => ui.machinesOpts,
   async (opts) => {
-    // Taken: shown again after a lock, it does not start the fix again.
     ui.machinesOpts = null
     if (opts?.action === 'add') {
       startAdding()
@@ -556,7 +511,6 @@ const input =
                 <span data-test="machine-remote-newer">{{ texts.remoteNewer }}</span>
               </template>
             </p>
-            <!-- The core's words as plain text (they may name a log path), never as HTML. -->
             <p v-if="resultOf(m)" class="text-xs text-fg-2" data-test="machine-update-result">
               <span>{{ resultOf(m)!.label }}</span>
               <span v-if="resultOf(m)!.detail" class="block whitespace-pre-line text-muted">{{
@@ -597,7 +551,6 @@ const input =
             >
               {{ texts.updateLocal }}
             </Btn>
-            <!-- The core refuses these while the machine updates (409 UPDATE_RUNNING). -->
             <Btn
               size="sm"
               :disabled="m.state === 'connecting' || reconnecting.has(m.id) || updating(m)"

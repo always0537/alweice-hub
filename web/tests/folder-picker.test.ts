@@ -1,4 +1,3 @@
-// The folder picker, mounted on its own: it walks the core's GET /api/dirs listings.
 import { afterEach, describe, expect, it } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import FolderPicker from '../src/components/ui/FolderPicker.vue'
@@ -40,7 +39,6 @@ describe('folder picker', () => {
     answer('GET /api/dirs?path=%2Fh', listing('/h', '/', ['work', '.config']))
     answer('GET /api/dirs?path=%2F', listing('/', null, ['h']))
 
-    // No start: the home folder.
     await openPicker()
     expect(dirCalls()).toEqual(['/api/dirs?path='])
     expect(picker!.find('h2').text()).toBe('Choose a folder')
@@ -49,7 +47,6 @@ describe('folder picker', () => {
     expect(picker!.find('[data-test=folder-up]').attributes('disabled')).toBeUndefined()
     expect(picker!.find('[data-test=folder-error]').exists()).toBe(false)
 
-    // Into a subfolder, which has none of its own.
     await picker!.findAll('[data-test=folder-entry]')[0]!.trigger('click')
     await settle()
     expect(dirCalls().at(-1)).toBe('/api/dirs?path=%2Fh%2Fwork')
@@ -57,7 +54,6 @@ describe('folder picker', () => {
     expect(entries()).toEqual([])
     expect(picker!.text()).toContain('No folders here.')
 
-    // Up, twice: at the top there is no further up.
     await picker!.find('[data-test=folder-up]').trigger('click')
     await settle()
     expect(dirCalls().at(-1)).toBe('/api/dirs?path=%2Fh')
@@ -67,13 +63,11 @@ describe('folder picker', () => {
     expect(pathField().element.value).toBe('/')
     expect(picker!.find('[data-test=folder-up]').attributes('disabled')).toBeDefined()
 
-    // Entering from the root doesn't double the separator.
     answer('GET /api/dirs?path=%2Fh', listing('/h', '/', ['work']))
     await picker!.findAll('[data-test=folder-entry]')[0]!.trigger('click')
     await settle()
     expect(dirCalls().at(-1)).toBe('/api/dirs?path=%2Fh')
 
-    // Use this folder gives the folder shown.
     await picker!.find('[data-test=folder-pick]').trigger('click')
     expect(picker!.emitted('pick')).toEqual([['/h']])
     expect(picker!.emitted('close')).toBeUndefined()
@@ -93,7 +87,6 @@ describe('folder picker', () => {
     await settle()
     expect(dirCalls().at(-1)).toBe('/api/dirs?path=C%3A%5CUsers%5Cme')
 
-    // More than one root: a button for each.
     await picker!.find('[data-test=folder-up]').trigger('click')
     await settle()
     const drives = picker!.find('[role=group]')
@@ -120,7 +113,6 @@ describe('folder picker', () => {
     answer('GET /api/dirs?path=%2Fnope', error(400, 'DIR_NOT_FOUND', '/nope is not a folder.'))
     await openPicker()
 
-    // A path typed in, then Enter: the core's message, and the last listing stays.
     await pathField().setValue('/nope')
     await pathField().trigger('keydown', { key: 'Enter' })
     await settle()
@@ -129,7 +121,6 @@ describe('folder picker', () => {
     expect(shown.attributes('role')).toBe('alert')
     expect(entries()).toEqual(['work'])
 
-    // Go opens what is typed; a listing that works clears the message.
     await pathField().setValue('')
     const go = picker!.findAll('button').find((b) => b.text() === 'Go')!
     await go.trigger('click')
@@ -137,7 +128,6 @@ describe('folder picker', () => {
     expect(dirCalls().at(-1)).toBe('/api/dirs?path=')
     expect(picker!.find('[data-test=folder-error]').exists()).toBe(false)
 
-    // Cancel closes without a pick.
     await picker!.findAll('button').find((b) => b.text() === 'Cancel')!.trigger('click')
     expect(picker!.emitted('close')).toHaveLength(1)
     expect(picker!.emitted('pick')).toBeUndefined()

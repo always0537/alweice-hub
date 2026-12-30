@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// Agents of Settings (PRD-62): the agents of the machine picked here (`ui.machine`). A machine that
-// cannot be asked says why instead, and is asked once it can be. One that stops answering only
-// hides its agents: what was typed and the steps of a sign-in are there again after.
 import { computed, ref, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { insteadOfAgents } from '../../pluginView'
@@ -11,7 +8,6 @@ import MachinePicker from './MachinePicker.vue'
 
 const notice = computed(() => insteadOfAgents(ui.machine))
 
-/** The machine picked, once it could be asked since it was picked. */
 const mounted = ref<MachineId | null>(null)
 watch(
   [() => ui.machine, notice],

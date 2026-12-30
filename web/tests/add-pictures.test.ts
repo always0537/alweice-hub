@@ -1,6 +1,3 @@
-// Adding pictures to a message (PRD-51): pasted, dropped and, on a phone or tablet, chosen with the
-// button (PRD-70), uploaded as they are added, and sent with the text or alone. Making a picture
-// ready is stood in for here: a file named `bad…` cannot be opened, any other is sent as it is.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { lockedByCore } from '../src/lock'
 import { pendingPictures } from '../src/pendingPictures'
@@ -59,7 +56,6 @@ const liveView = (id: string) => ({
 })
 const PROMPTS = 'POST /api/sessions/S1/prompts'
 
-/** S1 and S2 running, S1 shown. */
 async function openS1() {
   signedIn([sessionOf('S1', { state: 'running' }), sessionOf('S2', { state: 'running' })])
   for (const id of ['S1', 'S2']) {
@@ -99,7 +95,6 @@ async function choose(...files: File[]) {
   el.dispatchEvent(new Event('change'))
   await settle()
 }
-/** Answers the `n`th upload. */
 async function uploaded(n: number, c: string) {
   FakeXhr.all[n]!.respond(200, { id: idOf(c) })
   await settle()
@@ -326,7 +321,6 @@ describe('each conversation has its own (V6)', () => {
     await add(png())
     await go('S2')
     expect(tiles()).toEqual([])
-    // Uploaded meanwhile.
     await uploaded(0, 'a')
     await add(png('b.png'), png('c.png'))
     await go('S1')
@@ -356,7 +350,6 @@ describe('each conversation has its own (V6)', () => {
     await uploaded(0, 'a')
     await input().setValue('look')
     await send()
-    // Added after it was sent.
     await add(png('late.png'))
     await go('S2')
     await add(png('b.png'))
@@ -406,7 +399,6 @@ describe('another machine (V9)', () => {
   }
 
   it('whose Hub does not take pictures has no button, and takes none', async () => {
-    // A computer has no button anyway.
     setTouchPrimary(true)
     await openRemote(['files', 'files-manage'])
     expect(input().exists()).toBe(true)

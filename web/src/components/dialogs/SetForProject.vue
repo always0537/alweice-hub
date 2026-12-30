@@ -1,12 +1,9 @@
 <script setup lang="ts">
-// Under a row of Plugins or Services that is about one project: the kinds of agent something is set
-// for there, and Use default, which takes that back for all of them.
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 
 defineProps<{
   of: 'plugin' | 'service'
-  /** The names of the kinds. */
   kinds: string[]
 }>()
 const emit = defineEmits<{ useDefault: [] }>()

@@ -1,13 +1,4 @@
 <script setup lang="ts">
-// The plugins of one machine, read for as long as this is mounted, in three tabs: those the Hub has,
-// those it could have, and those the agents have beside them. The first two are the Hub's own and are
-// there at once; nothing in them waits for an agent. The page is about all projects, or about one: then
-// the first tab has that project's switches, and the last one the project's own plugins too.
-//
-// Which of the first two a plugin is in is settled when it is first read, and again only when the user
-// goes to another tab or project: a row must not move away under the pointer when what it is about gets
-// installed or removed, or when the list is read again (PRD-53, PRD-63). What a later reading adds goes
-// to the end. The tabs stay mounted, so that what goes on in a row is not lost while another one shows.
 import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { useKeptFocus } from '../../keptFocus'
@@ -45,13 +36,11 @@ import ProjectProblems from './ProjectProblems.vue'
 import ProjectSwitchRow from './ProjectSwitchRow.vue'
 
 const { machine, machineName } = defineProps<{ machine: MachineId; machineName: string }>()
-/** The heading. */
 defineSlots<{ default(): unknown }>()
 
 const rootEl = useTemplateRef<HTMLElement>('root')
 useKeptFocus(rootEl)
 
-// Another machine mounts another one of these.
 const followed = followPlugins(machine)
 const state = followed.state
 const updates = usePluginUpdates(() => context.value)
@@ -72,20 +61,17 @@ const context = computed<PluginsContext>(() => ({
   showOutside,
 }))
 
-// Nothing waits for it, and what is here can be used without it.
 void checkPlugins(machine).catch(() => {})
 
 const isLoading = computed(() => state.list === null && state.error === null)
 const isSlow = useSlow(() => isLoading.value)
 
 const areMarketsOpen = ref(false)
-// Without one there is nothing else to do here.
 watch(
   () => state.list !== null,
   () => (areMarketsOpen.value = state.list?.marketplaces.length === 0),
   { once: true },
 )
-/** Something is wrong with one, which is said where they are. */
 const hasMarketProblem = computed(
   () =>
     state.list?.git === false ||
@@ -103,7 +89,6 @@ const TABS: Tab[] = [...SIDES, 'outside']
 const sideOf = (plugin: Plugin): Side => (plugin.installed ? 'installed' : 'not-installed')
 
 const tab = ref<Tab>('installed')
-/** The side each plugin is on, by its key, in the order they are shown. */
 const sides = ref(new Map<string, Side>())
 watch(
   () => state.list,
@@ -125,7 +110,6 @@ function show(to: Tab) {
 }
 
 const projects = computed(() => state.list?.projects ?? [])
-/** The one the page is about; `null`: all of them. */
 const project = computed(() => projects.value.find(({ key }) => key === state.project) ?? null)
 const projectKey = computed({
   get: () => state.project,
@@ -147,7 +131,6 @@ function onTabKey(e: KeyboardEvent) {
   tabEls.value?.find((el) => el.id === tabId(to))?.focus({ preventScroll: true })
 }
 
-/** The agent whose plugins show in the last tab, by its id; the first one at first. */
 const outsideAgent = ref<string | null>(null)
 const agentsEl = useTemplateRef('agents')
 async function showOutside(agent: string) {
@@ -165,7 +148,6 @@ const plugins = computed(() => {
   })
 })
 
-/** Those to update, also where a search hides them, but for the ones that are being changed. */
 const updatable = computed(() =>
   plugins.value
     .map(({ plugin }) => plugin)
@@ -226,7 +208,6 @@ const labels = computed<Record<Tab, string>>(() => {
     state.list === null
       ? null
       : panels.value.find((panel) => panel.side === side)!.plugins.length
-  // An agent that cannot be asked is not waited for.
   const isAllRead = outsides.value.every(
     ({ agent, outside }) => !agent.available || (outside?.read && !outside.isPartial),
   )
@@ -238,7 +219,6 @@ const labels = computed<Record<Tab, string>>(() => {
   }
 })
 
-/** For a Hub that does not say it cannot do this, but does not know the route. */
 const outdated = computed(() =>
   state.outdated
     ? texts.pluginsOutdated(

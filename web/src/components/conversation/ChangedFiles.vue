@@ -1,11 +1,4 @@
 <script setup lang="ts">
-// The files a turn changed, as the last thing of the turn: a title with how many files and the
-// lines added and removed (summed over the files that have a diff), then one row per file with its
-// path and its lines added and removed. A row opens to the file's diffs in this turn, in time
-// order; a file with a change without a diff shows only its path and does not open. Which files
-// count, and their counts, come from `layoutTurns`; this only draws them. Paths and diffs are
-// shown as text, never as HTML. In a conversation, a row whose file exists on its machine has an
-// Open file button beside it (not inside: a click on it must not open the row).
 import { computed, ref } from 'vue'
 import type { Item, ToolDiff } from '../../api'
 import { useOpenButtons } from '../../files/openButtons'
@@ -17,7 +10,6 @@ import type { ChangedFile } from './turns'
 
 const props = defineProps<{
   files: ChangedFile[]
-  /** The conversation's items: `files[].diffs` are positions in them. */
   items: Item[]
 }>()
 
@@ -26,7 +18,6 @@ const sum = (pick: (f: ChangedFile) => number | null) =>
 const added = computed(() => sum((f) => f.added))
 const removed = computed(() => sum((f) => f.removed))
 
-/** The diff of the tool item at `index` (always one with a diff). */
 function diffAt(index: number): ToolDiff | null {
   const item = props.items[index]
   return item?.type === 'tool' ? (item.diff ?? null) : null
@@ -34,7 +25,6 @@ function diffAt(index: number): ToolDiff | null {
 
 const canOpen = (f: ChangedFile) => f.added !== null && f.diffs.length > 0
 
-/** The paths of the rows that are open; every row starts closed. */
 const open = ref(new Set<string>())
 
 const list = ref<HTMLElement | null>(null)

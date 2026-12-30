@@ -14,9 +14,6 @@ import {
   writeScript,
 } from './helpers'
 
-// How the entries of a conversation look, against the core's script driver (see helpers.ts):
-// tool cards that open to a diff or an output, and answers as Markdown. Each test leaves without
-// its agent and with the script empty.
 const AGENT = 'e2e items'
 
 const S_NEW = '55555555-5555-4555-8555-555555555555'
@@ -58,7 +55,6 @@ const toolSteps = [
   { type: 'tool_result', data: { toolCallId: 't2', ok: true, ...noChange, output: 'a.rs\nb.rs' } },
   done,
 ]
-// The same two calls as the agent's history keeps them.
 const toolHistory = {
   items: [
     { type: 'user', text: 'Use tools' },
@@ -104,10 +100,6 @@ async function signedInWithAgent(page: Page) {
   await addAgent(page, '~/.claude-e2e', AGENT)
 }
 
-/**
- * Starts a session in the work folder, waits until it is open, then sends `first` from the
- * composer (New conversation asks for no first message).
- */
 async function newSession(page: Page, first: string) {
   const dialog = await openNewConversation(page)
   await lastFolderFilledIn(page, dialog)
@@ -124,9 +116,7 @@ async function say(page: Page, words: string) {
   await page.getByTestId('chat-input').press('Enter')
 }
 
-/** Both cards are closed, and open to the edit's diff and the command's output. */
 async function cardsOpen(page: Page) {
-  // Once the turn ended, the two calls are a group: opened.
   await unfold(page)
   const tools = contentOf(page).getByTestId('tool')
   await expect(tools).toHaveCount(2)
@@ -156,7 +146,6 @@ test('tool cards open to diffs and output', async ({ page }) => {
   await signedInWithAgent(page)
   await newSession(page, 'Use tools')
 
-  // 6. One line: running first, then done, with the lines added and removed; closed.
   const edit = contentOf(page).getByTestId('tool').first()
   await expect(edit.getByTestId('tool-title')).toHaveText('Edit a.rs')
   await expect(edit).toHaveAttribute('data-state', 'running')
@@ -167,7 +156,6 @@ test('tool cards open to diffs and output', async ({ page }) => {
   await expect(edit.locator('.mark-working')).toHaveCount(0)
   await cardsOpen(page)
 
-  // After a reload (the live snapshot), and from the history once it has ended.
   await page.reload()
   await cardsOpen(page)
   await endShown(page)
@@ -202,7 +190,6 @@ test('answers render as markdown', async ({ page, context }) => {
   await signedInWithAgent(page)
   await newSession(page, 'Say **x** please')
 
-  // 16. The user's words as typed; the answer formatted, without its marks.
   const user = contentOf(page).locator('[data-item=user]').first()
   await expect(user).toHaveText('Say **x** please')
   await expect(user.locator('strong')).toHaveCount(0)
@@ -213,7 +200,6 @@ test('answers render as markdown', async ({ page, context }) => {
   await expect(reply.locator('.code-block pre')).toHaveText('const x = 1')
   for (const raw of ['**', '|---|', '```']) await expect(reply).not.toContainText(raw)
 
-  // Copy code copies the block as it was written.
   await reply.getByRole('button', { name: 'Copy code' }).click()
   await expect(reply.locator('.code-block button')).toContainText('Copied')
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('const x = 1')

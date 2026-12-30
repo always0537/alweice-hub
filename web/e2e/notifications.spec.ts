@@ -18,24 +18,14 @@ import {
   writeScript,
 } from './helpers'
 
-// Turning notifications on and off (PRD-25) in a real browser against a real core: the core
-// keeps the subscription, sends the test notice and a turn's notice to a push service, and lists
-// each device's `notifications`; the browser keeps what it remembers across a reload. The push
-// service is a server of this spec on 127.0.0.1 (the e2e core may post to it over http). The
-// browser's permission and push subscription are stand-ins (an init script): a real one would
-// need a real push service. What each piece decides on its own is vitest's (notifications.test.ts,
-// devices.test.ts); here they are joined. Each test leaves signed out of every context it opened,
-// without its agent, with the script empty and its folder deleted.
 const AGENT = 'e2e notifications'
 const root = join(work, 'notifications-e2e')
-// How long a push may take to reach the push service.
 const pushed = { timeout: 15_000 }
 
 const done = { type: 'turn_ended', data: { reason: 'done' } }
 const text = (messageId: string, delta: string) => ({ type: 'text', data: { messageId, delta } })
 const live = { prompts: [{ steps: [text('m1', 'OK.'), done] }] }
 
-// The push service: every POST it got, by path, and what it answers on a path (201 by default).
 let server: Server
 let port = 0
 const received: string[] = []
@@ -66,7 +56,6 @@ test.beforeEach(() => {
 })
 
 test.afterEach(async () => {
-  // Signing out ends each sign-in, and its subscription with it.
   for (const context of contexts) {
     for (const page of context.pages()) {
       await page.request.post('/api/auth/logout', { headers: { 'Content-Type': 'application/json' } })
@@ -82,24 +71,16 @@ test.afterEach(async () => {
 
 const base64url = (bytes: Buffer) => bytes.toString('base64url')
 
-/** What the init script is given: this browser's push subscription. */
 interface FakeSubscription {
   endpoint: string
   p256dh: string
   auth: string
 }
 
-/**
- * Runs in the page before its own scripts: the permission and the push subscription as a browser
- * would keep them, in the address's `localStorage` (so that they stay across a reload), and the
- * number of times the permission was asked (`window.__e2eAsked`). `unsubscribe` fails while
- * `localStorage.__e2eUnsubscribeFails` is `1`.
- */
 function fakeBrowser({ endpoint, p256dh, auth }: FakeSubscription) {
   if (typeof window === 'undefined' || typeof Notification === 'undefined') return
   const PERMISSION = '__e2ePermission'
   const SUBSCRIBED = '__e2eFakePushSub'
-  // The key the subscription was made with, as hex, kept like the subscription.
   const MADE_WITH = '__e2eFakePushKey'
   const w = window as unknown as { __e2eAsked: number }
   w.__e2eAsked = 0
@@ -147,16 +128,10 @@ function fakeBrowser({ endpoint, p256dh, auth }: FakeSubscription) {
 
 interface Device {
   page: Page
-  /** The device's name in the list (set by the test: every context has the same browser). */
   name: string
-  /** How many pushes the push service got for this device. */
   pushes(): number
 }
 
-/**
- * A new browser (context) signed in, with a subscription of its own: a real P-256 public key,
- * as the core encrypts for it. Renamed `name` in the list.
- */
 async function device(browser: Browser, name: string): Promise<Device> {
   const path = `/push/${encodeURIComponent(name)}`
   const fake: FakeSubscription = {
@@ -173,7 +148,6 @@ async function device(browser: Browser, name: string): Promise<Device> {
   return { page, name, pushes: () => received.filter((p) => p === path).length }
 }
 
-/** Renames this page's device in the list. */
 async function rename(page: Page, name: string) {
   const state = await page.request.get('/api/auth/state')
   const { device } = (await state.json()) as { device: { id: string } }
@@ -187,7 +161,6 @@ async function rename(page: Page, name: string) {
 const rowOf = (page: Page, name: string) =>
   page.getByTestId('device').filter({ has: page.getByTestId('device-name').getByText(name, { exact: true }) })
 
-/** Turns notifications on in This device and waits for the test notice to arrive. */
 async function turnOn(d: Device) {
   const before = d.pushes()
   await openSettings(d.page, 'thisDevice')
@@ -204,23 +177,17 @@ async function turnOff(d: Device) {
   await closeSettings(d.page)
 }
 
-/** What `seer`'s Devices says of `d`. */
 async function seenFrom(seer: Page, d: Device, expected: string) {
   await openSettings(seer, 'devices')
   await expect(rowOf(seer, d.name).getByTestId('device-notifications')).toHaveText(expected)
   await closeSettings(seer)
 }
 
-/** Has a new conversation's first turn end, from `page` (the agent must be there). */
 async function turnEnds(page: Page) {
   await startConversation(page, root, 'hello')
   await expect(page).toHaveURL(/\/sessions\/[^/?]+$/)
 }
 
-/**
- * Waits until `gets` got one more push (the turn's), then checks that `not` got none: the push
- * to the other device marks the moment.
- */
 async function onlyTo(gets: Device, not: Device, act: () => Promise<void>) {
   const got = gets.pushes()
   const none = not.pushes()
@@ -235,8 +202,6 @@ const asked = (page: Page) =>
 test('turning on sends a test and shows on everywhere', async ({ browser }) => {
   const a = await device(browser, 'e2e notify on A')
   const b = await device(browser, 'e2e notify on B')
-  // Signing in, opening the Hub and opening Settings ask nothing (PRD-25 acceptance 12): only the
-  // button does.
   await seenFrom(a.page, a, 'Notifications off')
   await openSettings(a.page, 'thisDevice')
   await expect(a.page.getByTestId('notifications-turn-on')).toBeVisible()
@@ -275,8 +240,6 @@ test('a signed-out device gets nothing, and signing in again connects by itself'
   await turnOn(b)
   await signOut(a.page)
   await expect(a.page).toHaveURL(/\/login$/)
-  // Signed out, the browser still remembers turning them on and keeps its subscription; the core
-  // sends it nothing.
   expect(
     await a.page.evaluate(() => [
       localStorage.getItem('alweice-hub-notifications'),
@@ -284,8 +247,6 @@ test('a signed-out device gets nothing, and signing in again connects by itself'
     ]),
   ).toEqual(['on', '1'])
   await onlyTo(b, a, () => turnEnds(b.page))
-  // The same browser signs in again: connected without pressing anything.
-  // It is a new device now, without the name given above.
   await signIn(a.page)
   await openSettings(a.page, 'devices')
   await expect(
@@ -300,7 +261,6 @@ test('a signed-out device gets nothing, and signing in again connects by itself'
     await expect(b.page).toHaveURL(/\/login$/)
     await turnEnds(a.page)
   })
-  // Signing in again asked nothing (counted since that page loaded).
   expect(await asked(a.page)).toBe(0)
 })
 
@@ -311,7 +271,6 @@ test('a dropped subscription stays stopped', async ({ browser }) => {
   await addAgent(b.page, '~/.claude-e2e', AGENT)
   await turnOn(a)
   await turnOn(b)
-  // The push service now says A's subscription is gone; the turn's push to A gets that answer.
   answers.set(`/push/${encodeURIComponent(a.name)}`, 410)
   const toA = a.pushes()
   const toB = b.pushes()
@@ -341,7 +300,6 @@ test('off stays off even if the browser kept the subscription', async ({ browser
   await turnOn(b)
   await a.page.evaluate(() => localStorage.setItem('__e2eUnsubscribeFails', '1'))
   await turnOff(a)
-  // The browser still has it.
   expect(await a.page.evaluate(() => localStorage.getItem('__e2eFakePushSub'))).toBe('1')
   await a.page.reload()
   await expect(sidebarOf(a.page)).toBeVisible()

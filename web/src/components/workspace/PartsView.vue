@@ -1,15 +1,5 @@
 <script setup lang="ts">
-// The main area (PRD-42): its parts side by side and above each other, each with its own tab bar and
-// content. On a narrow screen only the current part, without its tab bar (NarrowBar has the tabs).
-//
-// Every part lies flat in here, placed by where the tree puts it (`rectsOf`), in the order the parts
-// were made (ADR-42-1): splitting and closing moves no element of the other parts in the page, and
-// so loads no frame of theirs again.
-//
-// The part used last is the current one: pressed or focused anywhere in it.
-//
-// A tab dragged over the content of a part goes in a new part on the side it is near, or in this
-// part from the middle; where the tab will be is in color meanwhile.
+// Drawn in the order they were made: an element moved in the page loads its frames again.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { focusCurrentTab, narrowScreen } from '../../workspace/layout'
 import { touchPrimary } from '../../touch'
@@ -46,12 +36,10 @@ import PartContent from './PartContent.vue'
 import PartDivider from './PartDivider.vue'
 import TabBar from './TabBar.vue'
 
-/** `detached`: in a window with nothing beside its tabs. */
 defineProps<{ collapsed: boolean; detached: boolean }>()
 const emit = defineEmits<{ showSidebar: [] }>()
 
 const root = useTemplateRef<HTMLElement>('root')
-/** `null` until the page has it. */
 const size = ref<Size | null>(null)
 function measure() {
   const { width, height } = root.value!.getBoundingClientRect()
@@ -66,8 +54,6 @@ onBeforeUnmount(() => resizer.disconnect())
 
 const several = computed(() => parts.value.length > 1)
 const placed = computed(() => rectsOf(layout.value.root, size.value ?? { width: 0, height: 0 }))
-// One part alone fills the main area whatever its size. Several wait for the size: a conversation
-// or an editor drawn 0 px wide first would lose its place.
 const shown = computed(() => (several.value && size.value === null ? [] : partsInView.value))
 
 const px = ({ x, y, width, height }: Rect) => ({
@@ -79,7 +65,6 @@ const px = ({ x, y, width, height }: Rect) => ({
 const styleOf = (id: PartId) =>
   several.value && !narrowScreen.value ? px(placed.value.parts.get(id)!) : { inset: '0' }
 
-/** The parts in the top left and the top right corner, which have the buttons of the two sides. */
 const corners = computed(() => {
   const right = size.value?.width ?? 0
   // From left to right; sizes that are fractions do not add up to the last digit.
@@ -95,7 +80,6 @@ const activeOf = (p: PartView) => (isCurrent(p) ? activeTab.value : p.active)
 
 /** How long after a press ends its click may take to come: with touch it is not there at once. */
 const CLICK_MS = 300
-/** Settles once the press going on is over and its click, if it is one, was seen to. */
 function released(): Promise<void> {
   return new Promise((resolve) => {
     const listening = new AbortController()
@@ -109,19 +93,14 @@ function released(): Promise<void> {
     window.addEventListener('pointercancel', endIn(0), options)
   })
 }
-/**
- * A press on a tab that is not the current one of its part is most likely a click that goes to it.
- * The address then goes there at once: by way of the tab current there before, going back would lead
- * to a tab the user never went to.
- */
 function onPress(p: PartView, e: PointerEvent) {
   const key = (e.target as Element).closest<HTMLElement>('[data-key]')?.dataset.key
   const toOther = key !== undefined && (p.active === null || key !== tabKey(p.active))
   usePart(p.id, toOther ? released() : undefined)
 }
 
-// A press in a frame (an html preview) is told to its own page only. Out here the window loses the
-// focus to it; from one frame to another it does not even that, so it is looked at from time to time.
+// A press in a frame is told to its own page only. Out here the window loses the focus to it, but
+// not from one frame to another: so it is looked at from time to time.
 const FRAME_MS = 250
 let watching: ReturnType<typeof setInterval> | undefined
 let frame: Element | null = null
@@ -147,7 +126,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('focus', onWindowFocus)
 })
 
-/** Where a tab dropped on the content of part `id` goes. */
 function targetOf(e: DragEvent, id: PartId): Target {
   const area = (e.currentTarget as HTMLElement).getBoundingClientRect()
   const side = narrowScreen.value ? null : sideAt(area, e.clientX, e.clientY)
@@ -161,7 +139,6 @@ function onDrop(e: DragEvent, id: PartId) {
   if (touchPrimary()) refuseDrag(e)
   else dropTab(e, targetOf(e, id))
 }
-/** Where the tab dragged would be; on a tab bar the bar tells. */
 const dropRect = computed(() => {
   const to = dropTarget.value
   if (to === null || size.value === null || ('index' in to && to.index !== undefined)) return null
@@ -169,8 +146,6 @@ const dropRect = computed(() => {
   return rectAfterMove(draggedTab.value, to, size.value)
 })
 
-// The focus in a part that goes, for whatever reason, does not go with it. Seen before the page is
-// updated: after it nothing tells where the focus was.
 watch(
   () => shown.value.map((p) => p.id),
   (now, before) => {

@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// How much runs in the background of a conversation, at the end of its card's second line: an
-// icon and the number, nothing when none runs. The tooltip and the accessible name say what runs,
-// by kind (`2 subagents · 1 shell`); what each piece of work is called is not shown.
 import { computed } from 'vue'
 import type { BackgroundItem } from '../../api'
 import { texts } from '../../texts'

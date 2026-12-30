@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// A finished transfer's Details (PRD-39 C6): each item that failed or took another name, with
-// why, one line each as PRD-38's Details says it. Read from the core when it opens. Closing it
-// gives the focus back to the button that opened it (Modal does).
 import { ref } from 'vue'
 import { errorReason } from '../../files/notice'
 import { results, type Transfer, type TransferResult } from '../../files/transfers'
@@ -24,7 +21,6 @@ function lineOf(r: TransferResult): string {
   return `${name} — ${texts.savedAs(baseName(r.savedAs ?? ''))}`
 }
 
-// Each reading takes a number: one that ends after a later one began is dropped.
 let generation = 0
 
 async function load() {
@@ -36,7 +32,6 @@ async function load() {
     lines.value = items.map(lineOf)
     status.value = 'ready'
   } catch {
-    // Whatever kept it from being read, the same: it can be tried again.
     if (mine === generation) status.value = 'error'
   }
 }

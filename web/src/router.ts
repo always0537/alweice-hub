@@ -5,15 +5,8 @@ import { session } from './session'
 import { openAgentSettings } from './ui'
 import LoginView from './views/LoginView.vue'
 
-// Only who is asked for is read off these addresses (workspace/tabs.ts): what shows is drawn from
-// the tabs, whatever the address is by then (`PartContent`).
 const Nothing = { render: () => null }
 
-/**
- * The old agent page's address: once signed in, it opens Agent settings over `/`. It stays a
- * route of its own; the catch-all would send it to `/` before anything could open the dialog.
- * Signed out, it does nothing: App.vue sends the address to /login.
- */
 const AgentsAddress = defineComponent({
   setup() {
     const router = useRouter()
@@ -34,9 +27,8 @@ export function makeRouter(history: RouterHistory = createWebHistory()) {
       { path: '/login', component: LoginView },
       { path: '/agents', component: AgentsAddress },
       {
-        // Where a service sends the browser back to (PRD-72). Taken here, as nothing is mounted for
-        // the address while locked, and out of the address bar and the history at once: a page
-        // loaded again must not send the code a second time. App.vue goes on from there.
+        // The query has a sign-in code: it leaves the address bar and the history at once, and a
+        // page loaded again must not send it a second time.
         path: '/services/callback',
         component: Nothing,
         beforeEnter: (to) => {
@@ -45,9 +37,7 @@ export function makeRouter(history: RouterHistory = createWebHistory()) {
         },
       },
       { path: '/sessions/:id', component: Nothing },
-      // A conversation of another machine (PRD-33).
       { path: '/m/:machine/sessions/:id', component: Nothing },
-      // A file of this machine or another (PRD-37): the code stands for its path.
       { path: '/files/:code', component: Nothing },
       { path: '/m/:machine/files/:code', component: Nothing },
       { path: '/:rest(.*)*', redirect: '/' },

@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// A plugin's description, in its author's words, which can be a page of them: two lines, and the
-// rest on request.
 import { nextTick, onBeforeUnmount, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
 import { textLines } from '../../textLines'
 import { texts } from '../../texts'
@@ -13,7 +11,6 @@ const id = useId()
 const textEl = useTemplateRef<HTMLElement>('text')
 const buttonEl = useTemplateRef<HTMLElement>('button')
 const isLong = ref(false)
-/** Kept when the text fits for a while, as in a window made wider. */
 const isOpen = ref(false)
 
 function measure() {
@@ -30,7 +27,6 @@ watch(() => text, measure, { flush: 'post' })
 async function toggle() {
   isOpen.value = !isOpen.value
   await nextTick()
-  // Closing a long text can leave the button far above what is in view.
   buttonEl.value?.scrollIntoView({ block: 'nearest' })
 }
 </script>

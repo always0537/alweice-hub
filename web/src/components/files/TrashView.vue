@@ -1,14 +1,4 @@
 <script setup lang="ts">
-// Recently deleted (PRD-38 C8): machine `machine`'s trash, in a file list in place of its
-// tree, newest first as the core lists it. Rows of a fixed height, only those in view drawn, so a
-// trash of thousands scrolls as one of ten. Read again whenever the machine says its trash
-// changed (another window, another device); the first row fully in view then stays where it is on
-// screen. Nothing in it can be pressed while the machine's files cannot be changed (offline, or a
-// Hub too old to manage them).
-//
-// Restoring goes through `restoreAsking`, which asks about names taken and shows how it went at
-// the bottom of the panel; deleting for good and emptying ask first. Each is read again after,
-// without waiting for the machine's event.
 import {
   computed,
   nextTick,
@@ -42,7 +32,6 @@ import { iconButton } from './iconButton'
 
 const { machine, shown } = defineProps<{
   machine: MachineId
-  /** Whether the view shows; the panel hides its list (`v-show`) behind another one. */
   shown: boolean
 }>()
 const pane = usePane()
@@ -58,7 +47,6 @@ onMounted(() => titleEl.value?.focus())
 const view = computed(() => (machine === 'local' ? null : machineOf(machine)))
 const name = computed(() => view.value?.name ?? machine)
 const manage = computed(() => filesManage(machine))
-/** Why nothing can be pressed; `null` when it can. */
 const blocked = computed(() => {
   if (manage.value === 'ok') return null
   return manage.value === 'offline'
@@ -68,11 +56,9 @@ const blocked = computed(() => {
 
 const status = ref<'loading' | 'ready' | 'error'>('loading')
 const items = ref<TrashItem[]>([])
-/** The core's own reason the trash could not be read; `null` when it did not answer. */
 const errorMessage = ref<string | null>(null)
 
-// The list's height, measured again as it changes: `clientHeight` itself is not reactive. No
-// layout (jsdom): the window's.
+// `clientHeight` itself is not reactive. jsdom has no layout: there the window's height.
 const scrollTop = ref(0)
 const height = ref(window.innerHeight)
 function measure() {
@@ -93,8 +79,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', measure)
 })
 
-// Whether the list has a layout: hidden, its own `scrollTop` cannot be set and reads 0, so the one
-// kept here is where it is to be. Behind `shown` by one update, as the panel draws after it.
+// Hidden, the list has no layout: its `scrollTop` cannot be set and reads 0.
 let visible = shown
 
 function scrollTo(top: number) {
@@ -131,7 +116,6 @@ const drawn = computed(() => {
   return out
 })
 
-/** Takes `list` in place of the rows, the first row fully in view kept where it is on screen. */
 async function show(list: TrashItem[]) {
   const top = visible ? (listEl.value?.scrollTop ?? 0) : scrollTop.value
   const at = Math.ceil(top / ROW_HEIGHT)
@@ -147,7 +131,6 @@ async function show(list: TrashItem[]) {
   scrollTo(moved * ROW_HEIGHT - offset)
 }
 
-// Each reading takes a number: one that ends after a later one began is dropped.
 let generation = 0
 
 async function load() {
@@ -169,10 +152,6 @@ function retry() {
   void load()
 }
 
-// Read when it shows, also on a machine offline (it may show again so, the panel closed and
-// opened meanwhile): its error then says so rather than loading for good. Read again once the
-// machine's files can be changed again (they may have changed meanwhile); kept as read while
-// they cannot.
 void load()
 watch(
   () => manage.value === 'ok',
@@ -198,12 +177,9 @@ const whenOf = (t: TrashItem) =>
 const whereOf = (t: TrashItem) => parentOf(machine, t.original) ?? t.original
 const sizeOf = (t: TrashItem) => (t.size === null ? texts.sizeUnknown : texts.fileSize(t.size))
 
-/** The items being restored or deleted for good: their buttons are off meanwhile. */
 const busy = reactive(new Set<string>())
 const emptying = ref(false)
-/** Why deleting for good or emptying failed; gone with the next one. */
 const actionError = ref<string | null>(null)
-/** What is asked about before it is done; the question is open while it is set. */
 const asking = ref<{ kind: 'one'; item: TrashItem } | { kind: 'all'; n: number } | null>(null)
 
 const rowOff = (t: TrashItem) => blocked.value !== null || emptying.value || busy.has(t.id)
@@ -236,7 +212,6 @@ async function confirmed() {
     if (ask.kind === 'one') await deleteForever(machine, [ask.item.id])
     else await emptyTrash(machine)
   } catch (e) {
-    // Not reached, the app as a whole says so.
     if (e instanceof ApiError) actionError.value = e.message
     else if (!(e instanceof Unreachable)) throw e
   } finally {
@@ -252,7 +227,6 @@ const question = computed(() => {
   return ask.kind === 'one' ? texts.deleteForeverAsk(ask.item.name) : texts.emptyTrashAsk(ask.n)
 })
 
-/** Back to the tree, the focus where it was before (or on the tree's own row). */
 async function back() {
   const panel = titleEl.value?.closest('[data-test=file-panel]')
   closeTrash(pane.id)

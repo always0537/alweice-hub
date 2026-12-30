@@ -1,14 +1,5 @@
 <script setup lang="ts">
-// A text file with its line numbers (PRD-37 C6). Deliberately not highlighted, code included
-// (PRD-37 decision 9): every line goes in as text interpolation, never as HTML.
-//
-// The file is read a piece at a time from its start, and the next piece only once the reader
-// scrolls near the end of what is read (decision 13: no size limit). Only the lines near what is
-// on screen are drawn: lines go in blocks of BLOCK, each block as high as its lines (measured
-// once drawn when lines wrap, guessed until then), placed by the sum of the heights above it.
-//
-// What was read lives in the tab's state (files/fileTabs.ts), so going back to the tab neither
-// reads it again nor loses where it was scrolled to.
+// Every line goes in as text interpolation, never as HTML.
 import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, useTemplateRef, watch } from 'vue'
 import { ApiError } from '../../api'
 import { filesSupport, readChunk } from '../../files/api'
@@ -34,25 +25,19 @@ const prefs = useWrap()
 
 const LINE_HEIGHT = 20
 const BLOCK = 50
-/** Lines kept above the one gone to. */
 const ABOVE = 3
-/** The most the core gives in one piece: a file read again is read at least this far. */
 const PIECE_BYTES = 1048576
 
 const scrollEl = useTemplateRef<HTMLDivElement>('scroll')
 const scrollTop = ref(0)
 const viewHeight = ref(window.innerHeight)
-/** The line gone to (from 0), shown marked. */
 const target = ref<number | null>(null)
-/** A piece that could not be read, and how to try it again. */
 const chunkError = ref<(() => void) | null>(null)
 let alive = true
 
-/** The heights measured of blocks drawn while lines wrap; bumped `layoutRev` tells it changed. */
 const measured = new Map<number, number>()
 const layoutRev = ref(0)
 
-// The document is not reactive (it may hold millions of lines): `textRev` says it changed.
 const shownDoc = computed(() => ({ doc: entry.text, rev: entry.textRev }))
 const doc = computed(() => shownDoc.value.doc)
 
@@ -63,7 +48,6 @@ const count = computed(() => {
 const blockCount = computed(() => Math.ceil(count.value / BLOCK))
 const linesIn = (b: number) => Math.min(BLOCK, count.value - b * BLOCK)
 
-/** Where each block starts, and the end of the last one. */
 const blockTops = computed(() => {
   void layoutRev.value
   const tops = new Array<number>(blockCount.value + 1)
@@ -76,7 +60,6 @@ const blockTops = computed(() => {
 })
 const totalHeight = computed(() => blockTops.value[blockCount.value] ?? 0)
 
-/** The block at height `y` (the last one past the end). */
 function blockAt(y: number): number {
   const tops = blockTops.value
   let lo = 0
@@ -103,12 +86,10 @@ const minWidth = computed(() =>
   prefs.wrap ? undefined : `calc(${(shownDoc.value.doc?.maxCols ?? 0) + digits.value}ch + 2.5rem)`,
 )
 
-/** The element of line `n` (from 0) when it is drawn. */
 function lineEl(n: number): HTMLElement | null {
   return scrollEl.value?.querySelector<HTMLElement>(`[data-line="${n + 1}"]`) ?? null
 }
 
-/** How far down line `n` (from 0) starts. */
 function lineTop(n: number): number {
   if (!prefs.wrap) return n * LINE_HEIGHT
   const b = Math.floor(n / BLOCK)
@@ -116,7 +97,6 @@ function lineTop(n: number): number {
   return (blockTops.value[b] ?? 0) + (drawn ? drawn.offsetTop : (n % BLOCK) * LINE_HEIGHT)
 }
 
-/** The line at height `y` (from 0), and how far into it `y` is. */
 function lineAtHeight(y: number): { line: number; offset: number } {
   const last = Math.max(0, count.value - 1)
   if (!prefs.wrap) {
@@ -146,19 +126,11 @@ function setScroll(y: number) {
 }
 
 type Place = { line: number; offset: number }
-/**
- * The top line as the last scroll left it, for when the width changes with lines that wrap. Not
- * read as that is heard of: the browser may have scrolled by itself by then.
- */
+/** Not read as the width changes: the browser may have scrolled by itself by then. */
 let place: Place | null = null
 let placeFrame: number | null = null
 let lastWidth = -1
-/** With the scrollbar: one that comes with the content wraps the lines anew, but keeps no place. */
 let outerWidth = -1
-/**
- * The place kept to since the width changed, until the reader scrolls: the blocks above it are
- * only as high as they are guessed to be until each is drawn. `top`: where it was last scrolled to.
- */
 let kept: { place: Place; top: number } | null = null
 
 function keepPlace() {
@@ -187,9 +159,6 @@ function onScroll() {
   notePlace()
 }
 
-// --- Reading ---
-
-/** The read on the way, so that only one is. */
 let busy: Promise<unknown> | null = null
 
 function run<T>(task: () => Promise<T>): Promise<T> {
@@ -204,7 +173,6 @@ async function idle() {
   while (busy) await busy.catch(() => {})
 }
 
-/** A document with nothing read yet: its size is not known until the first piece comes. */
 function unread(encoding: string): TextDoc {
   const d = createDoc(encoding)
   d.size = Number.POSITIVE_INFINITY
@@ -213,13 +181,11 @@ function unread(encoding: string): TextDoc {
 
 const current = (d: TextDoc) => alive && isKept(entry) && entry.text === d
 
-/** What reading a piece failing shows: nothing for a file gone (the tab says so). */
 function readFailed(e: unknown, again: () => void) {
   if (e instanceof ApiError && e.code === 'FILE_NOT_FOUND') return
   chunkError.value = again
 }
 
-/** Reads the next piece of the document; whether it could. */
 function readNext(): Promise<boolean> {
   const d = entry.text
   if (!d || busy || chunkError.value || d.loaded >= d.size) return Promise.resolve(false)
@@ -228,15 +194,12 @@ function readNext(): Promise<boolean> {
     try {
       const chunk = await readChunk(props.machine, props.path, d.loaded)
       if (!current(d)) return false
-      // Markdown and html shown as text start without the tab's first piece: the encoding the
-      // core found comes with this one.
       if (d.loaded === 0 && entry.encoding === null && chunk.encoding && chunk.encoding !== d.encoding) {
         const found = createDoc(chunk.encoding)
         d.encoding = found.encoding
         d.decoder = found.decoder
       }
       if (chunk.bytes.length === 0) {
-        // Shorter than it was: nothing more to read until it changes.
         d.size = d.loaded
       } else {
         appendBytes(d, chunk.bytes, chunk.size, chunk.mtime)
@@ -255,7 +218,6 @@ function retryNext() {
   void readNext().then(() => loadMore())
 }
 
-/** Reads on while the end of what is read is within two screens of what is shown. */
 async function loadMore() {
   await nextTick()
   const d = entry.text
@@ -264,7 +226,6 @@ async function loadMore() {
   if (d.loaded < d.size && left < 2 * viewHeight.value && (await readNext())) void loadMore()
 }
 
-/** Reads on until line `n` (from 1) is read, or the whole file. */
 async function readTo(n: number) {
   for (;;) {
     await idle()
@@ -274,7 +235,6 @@ async function readTo(n: number) {
   }
 }
 
-/** Shows line `n` (from 1) marked, with a few lines above it; the end when there is none. */
 async function goToLine(n: number) {
   entry.lineShown = n
   await readTo(n)
@@ -290,7 +250,6 @@ async function goToLine(n: number) {
   void loadMore()
 }
 
-/** Reads the file again in `encoding`, from the top. */
 function reopenWith(encoding: string) {
   entry.encoding = encoding
   void (async () => {
@@ -308,12 +267,9 @@ function reopenWith(encoding: string) {
   })()
 }
 
-// --- The file changed ---
-
 let reloading = false
 let reloadAgain = false
 
-/** Reads the file again, once at a time: a change meanwhile reads it once more after. */
 async function reload() {
   if (reloading) {
     reloadAgain = true
@@ -339,13 +295,6 @@ function retryReload() {
   void reload()
 }
 
-/**
- * The file changed. When it only grew (the last bytes read are still there, followed by more),
- * only what is new is added, and nothing moves. Otherwise it is read again from its start as far
- * as it was read, the old lines shown meanwhile, and the new ones put in their place: the screen
- * stays when every change is below it; else the line at its top stays at the top, or the end
- * shows when the file is now shorter than that (PRD-37 decision 45).
- */
 async function reloadOnce(): Promise<boolean> {
   const old = entry.text
   if (!old) return false
@@ -370,7 +319,6 @@ async function reloadOnce(): Promise<boolean> {
   }
   const target = Math.min(tailPiece.size, Math.max(old.loaded, PIECE_BYTES))
   const next = createDoc(old.encoding)
-  // Read from the start already: no need to ask for it twice.
   let chunk: ChunkResult | null = old.tailStart === 0 ? tailPiece : null
   try {
     for (;;) {
@@ -403,8 +351,6 @@ async function reloadOnce(): Promise<boolean> {
   return true
 }
 
-// --- Mounting ---
-
 function start() {
   if (entry.text) return
   const first = entry.first
@@ -417,7 +363,6 @@ function start() {
   keepText(entry, d)
 }
 start()
-// Changed while another tab was shown, before its reload was done.
 if (entry.textVersion !== entry.version) void reload()
 
 watch(
@@ -445,15 +390,12 @@ watch(
   },
 )
 
-// Lines that wrap: each block drawn is measured, and measured again when the width changes.
 const blockObserver = new ResizeObserver((records) => {
   if (!prefs.wrap || !measureBlocks(records.map((r) => r.target))) return
   layoutRev.value++
-  // Other lines are at the top now, without a scroll event, unless they are kept there.
   if (kept) keepPlace()
   else notePlace()
 })
-/** Whether any of the blocks is not as high as it was known to be. */
 function measureBlocks(blocks: Iterable<Element>): boolean {
   let changed = false
   for (const el of blocks) {
@@ -475,7 +417,6 @@ const viewObserver = new ResizeObserver(() => {
     lastWidth = width
     if (prefs.wrap && measured.size > 0) {
       measured.clear()
-      // Those drawn may have told their new height already, before this was heard of.
       measureBlocks(observed)
       layoutRev.value++
       if (resized && kept === null && place) kept = { place, top: -1 }
@@ -514,7 +455,6 @@ onMounted(async () => {
   }
   const saved = entry.scroll
   if (saved) {
-    // The editor may have been there, with nothing of the file read in here yet.
     await readTo(saved.line + 1)
     await nextTick()
     if (!alive) return

@@ -1,5 +1,3 @@
-// What a detached window shows (PRD-42 decisions 2 and 18): its tabs and their content, however
-// narrow it is, and nothing it keeps of the two sides it does not have.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { nextTick } from 'vue'
 import { eventsState } from '../src/events'
@@ -28,7 +26,6 @@ async function resize(px: number) {
   await nextTick()
 }
 
-/** What the main window keeps of its sides. */
 const KEPT = {
   'alweice-hub-sidebar': '{"width":300,"collapsed":false}',
   'alweice-hub-right-panel': '{"width":300,"open":true}',
@@ -143,7 +140,6 @@ describe('a detached window', () => {
     await open('/sessions/S1')
     becomeMain(true)
     await settle()
-    // Room for one of the two only.
     expect(rightPanel.open).toBe(false)
   })
 })

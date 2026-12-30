@@ -1,6 +1,3 @@
-// Markdown files laid out the way GitHub shows them: what is drawn, what the allow list takes out,
-// heading ids, the addresses of pictures and links, source lines and table alignment; and the
-// rules that keep the view in place when the file changes.
 import './harness'
 import { afterEach, describe, expect, it } from 'vitest'
 import { rawUrl } from '../src/files/api'
@@ -20,7 +17,6 @@ import { box } from './file-tab-helpers'
 
 const ctx: MdContext = { machine: 'local', dir: '/w/docs' }
 
-/** The rendered file, in an element of class `md` so selectors read as in the page. */
 function render(text: string, context: MdContext = ctx): HTMLDivElement {
   const div = document.createElement('div')
   div.className = 'md'

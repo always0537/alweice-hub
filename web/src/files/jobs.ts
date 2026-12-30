@@ -1,7 +1,3 @@
-// The copy and move jobs of each machine (PRD-38 I13), as one list per machine shared by every
-// part of the page: read once when first asked for, then kept up by `files.job` events, and read
-// again whenever events may have been missed (a resync, the machine connected again). Signing
-// out or locking empties every list; it is read again once the page is usable.
 import { effectScope, ref, type Ref, watch, type WatchStopHandle } from 'vue'
 import { ApiError, type MachineId, request } from '../api'
 import { onAgentEvent, onMachineResync, onResync } from '../events'
@@ -18,9 +14,7 @@ export interface Job {
   dest: string
   state: 'checking' | 'asking' | 'running' | 'done' | 'cancelled'
   conflicts: Conflict[]
-  /** Progress: what was dealt with, skipped and failed included. */
   done: number
-  /** The files put at the destination. */
   ok: number
   total: number
   bytes: number
@@ -30,22 +24,18 @@ export interface Job {
   at: number
 }
 
-/** The most sources one job takes (the core's limit). */
 const MAX_SOURCES = 1000
 
 interface MachineJobs {
   list: Ref<Job[]>
-  /** While a read is on the way: the jobs events brought meanwhile, newer than what it gives. */
   heard: Map<string, Job> | null
-  /** Bumped by every read and by emptying: an older read that comes back is dropped. */
   reads: number
   stopState: WatchStopHandle
 }
 
 const machines = new Map<MachineId, MachineJobs>()
 let stopListening: (() => void) | null = null
-// The lists outlive whatever first asked for them (a component, mounted while the panel shows):
-// their watches must not stop with it.
+// Detached: a watch made while a component is set up would stop with that component.
 const detached = effectScope(true)
 
 const usable = () => session.phase === 'ready' && session.signedIn && !lockState.locked
@@ -70,7 +60,6 @@ async function read(m: MachineId) {
     })
     jobs = ((await res.json()) as { jobs: Job[] }).jobs
   } catch {
-    // Kept as it is; the next resync or reconnection reads it again.
     if (mj.reads === mine) mj.heard = null
     return
   }
@@ -82,7 +71,6 @@ async function read(m: MachineId) {
   mj.list.value = list
 }
 
-/** Reads machine `m`'s jobs again, when they may be behind what the core has. */
 export function refreshJobs(m: MachineId): Promise<void> {
   return read(m)
 }
@@ -119,7 +107,6 @@ function listen() {
   }
 }
 
-/** Machine `m`'s jobs, oldest first; the same list for every caller. */
 export function jobs(m: MachineId): Ref<Job[]> {
   const known = machines.get(m)
   if (known) return known.list
@@ -138,7 +125,6 @@ export function jobs(m: MachineId): Ref<Job[]> {
   return list
 }
 
-/** Forgets every list, as a page that never asked for one; for tests. */
 export function resetJobs(): void {
   for (const mj of machines.values()) mj.stopState()
   machines.clear()
@@ -150,10 +136,6 @@ async function call(m: MachineId, path: string, body?: unknown): Promise<Respons
   return request('POST', path, body, timeoutOf(m), { machine: m, apiErrors: true })
 }
 
-/**
- * Calls the job route `path` of machine `m`. A job the core no longer has, or that stopped
- * asking, means the list is behind: it is read again before the error is thrown.
- */
 async function onJob(m: MachineId, path: string, body?: unknown): Promise<Response> {
   try {
     return await call(m, path, body)
@@ -167,10 +149,6 @@ async function onJob(m: MachineId, path: string, body?: unknown): Promise<Respon
 
 const stage = { checking: 0, asking: 1, running: 2, done: 3, cancelled: 3 } as const
 
-/**
- * Puts the job an answer gave on machine `m`'s list, unless an event already brought a later
- * state of it: the event can come first, and the answer is the older of the two then.
- */
 function keep(m: MachineId, job: Job): Job {
   const mj = machines.get(m)
   const known = mj?.list.value.find((j) => j.id === job.id)
@@ -182,7 +160,6 @@ function keep(m: MachineId, job: Job): Job {
   return job
 }
 
-/** Starts copying or moving `sources` into `dest` on machine `m`. */
 export async function startJob(
   m: MachineId,
   op: 'copy' | 'move',
@@ -198,21 +175,15 @@ export async function startJob(
 
 const jobPath = (id: string, what: string) => `/api/files/jobs/${encodeURIComponent(id)}/${what}`
 
-/** Answers the conflicts of job `id` on machine `m` (keys are their `rel`). */
 export async function answerJob(m: MachineId, id: string, answers: Answers): Promise<Job> {
   const res = await onJob(m, jobPath(id, 'answer'), { answers })
   return keep(m, ((await res.json()) as { job: Job }).job)
 }
 
-/** Stops job `id` on machine `m`; what is done stays done. */
 export async function cancelJob(m: MachineId, id: string): Promise<void> {
   await onJob(m, jobPath(id, 'cancel'))
 }
 
-/**
- * Takes the finished job `id` off machine `m`'s list. The core keeps a job still going, so only
- * a finished one leaves this list.
- */
 export async function dismissJob(m: MachineId, id: string): Promise<void> {
   await onJob(m, jobPath(id, 'dismiss'))
   const mj = machines.get(m)

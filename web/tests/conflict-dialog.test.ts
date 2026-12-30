@@ -1,5 +1,3 @@
-// Asking about name conflicts (PRD-38): the dialog one question at a time, the questions of the
-// panel machine's paste jobs, and the restore that asks before it puts items back.
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { defineComponent, h } from 'vue'

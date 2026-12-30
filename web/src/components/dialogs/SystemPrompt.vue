@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// System prompt of Settings (PRD-65): what every conversation of an agent starts with. Which machine
-// is `ui.machine`; the picker stays while the rest is mounted anew for each machine. A machine that
-// cannot be asked says why instead; what is typed and not saved is there again once it can be.
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { insteadOfAgents } from '../../pluginView'
 import { texts } from '../../texts'
@@ -9,24 +6,20 @@ import { ui } from '../../ui'
 import MachinePicker from './MachinePicker.vue'
 import PromptManager from './PromptManager.vue'
 
-/** Whether this is all that is shown of Settings. */
 const big = defineModel<boolean>('big', { required: true })
 
 const notice = computed(() => insteadOfAgents(ui.machine))
 watch([notice, () => ui.machine], () => (big.value = false))
 
 const managerEl = useTemplateRef<InstanceType<typeof PromptManager>>('manager')
-/** Escape was pressed: whether something here was closed with it. */
 defineExpose({ escape: () => managerEl.value?.escape() ?? false })
 
-/** Takes the place of the heading once enlarged: the tabs are gone then. */
 const agent = ref<string | null>(null)
-/** Where the manager puts its buttons: beside the heading, above the picker. */
 const actionsEl = useTemplateRef<HTMLElement>('actions')
 </script>
 
 <template>
-  <!-- Takes the focus of a press on nothing: keys pressed outside the dialog would not reach it. -->
+  <!-- Takes the focus of a press on nothing: keys pressed outside do not reach the dialog. -->
   <div
     tabindex="-1"
     class="flex min-h-0 min-w-0 flex-1 flex-col gap-[9px] outline-none"

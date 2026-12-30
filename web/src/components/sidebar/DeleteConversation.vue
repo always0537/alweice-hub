@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// Asks before taking a conversation off Hub's list (ending it first when it runs). A conversation
-// that is already gone (404) counts as removed; any other refusal shows the core's message and
-// leaves the list alone.
 import { computed, ref } from 'vue'
 import { ApiError, deleteSession, type MachineId, type Session } from '../../api'
 import { removeSessions, titleOf } from '../../sessions'
@@ -32,13 +29,11 @@ async function remove() {
     await deleteSession(id, machine)
   } catch (e) {
     busy.value = false
-    // Unreachable and signed out are shown by the app.
     if (!(e instanceof ApiError)) return
     if (e.status !== 404) {
       error.value = e.message
       return
     }
-    // Already gone: nothing left to remove.
   }
   busy.value = false
   removeSessions([id], machine)

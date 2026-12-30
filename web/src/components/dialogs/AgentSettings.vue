@@ -1,9 +1,4 @@
 <script setup lang="ts">
-// The agents of one machine, in Agents of Settings: the agent CLIs found there, adding an agent, and
-// the registered ones with their status, signing in (PRD-45: the steps open in the agent's row,
-// SignInSteps.vue, and signIns.ts follows them), renaming and removing. Nothing here depends on which
-// kind an agent is: names come from `kindName`, whether a folder can be picked from `customDir`, and
-// how to fix a status from `hint`. Messages from the core are shown as it wrote them.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import {
   addAgent,
@@ -39,26 +34,18 @@ import Icon from '../ui/Icon.vue'
 import Select from '../ui/Select.vue'
 import SignInSteps from './SignInSteps.vue'
 
-// `machine`: whose agents these are (PRD-33); another machine mounts another one of these.
-// `isHidden`: it cannot be used now, and Agents.vue says why instead; what is typed here stays.
 const { machine, isHidden = false } = defineProps<{ machine: MachineId; isHidden?: boolean }>()
 
-// Failures other than an ApiError (unreachable, 401) are already handled by the API layer.
 const isApiError = (e: unknown): e is ApiError => e instanceof ApiError
 
-// The registered agents.
 const agents = ref<Agent[] | null>(null)
-// The agent New conversation picks first.
 const defaultId = ref<string | null>(null)
 const listFailed = ref(false)
 
 let unmounted = false
-// Bumped on every read of the agents: only the last one counts.
 let listing = 0
-// Whether a read under way was asked for by the user, who is then told that it failed.
 let telling = false
 
-/** Reads the agents; in the `background`, a failure leaves the list as it is. */
 async function loadAgents({ background = false } = {}) {
   const mine = ++listing
   if (!background) {
@@ -87,12 +74,10 @@ async function toggleDefault(agent: Agent) {
     await setDefaultAgent(next, machine)
     defaultId.value = next
   } catch (e) {
-    // The agent was removed meanwhile: show the list as it is now.
     if (isApiError(e)) await loadAgents()
   }
 }
 
-// Detected CLIs and candidate folders.
 const scan = ref<ScanResult | null>(null)
 const scanFailed = ref(false)
 const scanning = ref(false)
@@ -115,12 +100,10 @@ async function loadKinds() {
   try {
     kinds.value = await listKinds(machine)
   } catch {
-    // The form then offers no type; the list shows what went wrong.
   }
 }
 
 let stopSignIns: ((closed: boolean) => void) | null = null
-// Signed in to on any device: its status is another one now.
 const stopAccounts = onAgentEvent((e) => {
   if (e.type === 'agent.account' && e.machine === machine) void loadAgents({ background: true })
 })
@@ -134,12 +117,10 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unmounted = true
   stopAccounts()
-  // Still what is to be shown: only hidden, by the lock or "Can't reach".
   const isOpen = ui.dialog === 'settings' && ui.section === 'agents' && ui.machine === machine
   stopSignIns?.(!isOpen)
 })
 
-// Signing in.
 const views = computed(
   () => new Map((agents.value ?? []).map((a) => [a.id, signInOf(machine, a.id)])),
 )
@@ -161,7 +142,6 @@ function signInTo(agent: Agent) {
   void startSignIn(machine, agent.id)
 }
 
-/** Where focus goes when a row's sign-in turns from `old` to `view`; `null`: it stays. */
 function focusTarget(old: SignInView | null, view: SignInView | null) {
   if (old?.state === view?.state) return null
   switch (view?.state) {
@@ -178,10 +158,7 @@ function focusTarget(old: SignInView | null, view: SignInView | null) {
   }
 }
 
-// Focus follows the steps, but only from the steps or Sign in: not away from another row, a name
-// being typed or Remove. Looked at before the page changes (the default flush): with the button
-// pressed gone, the browser has dropped focus already. A phone opens its keyboard for the field,
-// so that has it only when a code is to be pasted again.
+// Before the page changes: once the button pressed is gone, the browser has dropped the focus.
 watch(views, async (now, before) => {
   const moves: [string, NonNullable<ReturnType<typeof focusTarget>>][] = []
   for (const [id, view] of now) {
@@ -197,7 +174,6 @@ watch(views, async (now, before) => {
     const block = steps.get(id)
     if (target === 'button') signInButtonOf(id)?.focus()
     else if (target !== 'block') block?.focusOn(target)
-    // What had focus is gone, or was never there to take it (Sign in, while renaming).
     if (document.activeElement === document.body) block?.focusOn('block')
   }
 })
@@ -206,7 +182,6 @@ function folderText(agent: Agent) {
   return agent.isDefaultDir ? agent.dirPath + texts.defaultSuffix : agent.dirPath
 }
 
-// Adding.
 const addKind = ref('')
 const addFolder = ref('')
 const pickingFolder = ref(false)
@@ -214,15 +189,12 @@ const addName = ref('')
 const addBusy = ref(false)
 const addErrors = ref({ kind: '', folder: '', name: '' })
 
-// The first type is picked once the types are known.
 watch(kinds, (list) => {
   if (!list.some((k) => k.kind === addKind.value)) addKind.value = list[0]?.kind ?? ''
 })
 
 const kindOptions = computed(() => kinds.value.map((k) => ({ id: k.kind, label: k.kindName })))
 const chosenKind = computed(() => kinds.value.find((k) => k.kind === addKind.value))
-// The default folder has no `dir`; its label is "~/.claude (default)", and the core reads
-// "~/.claude" as the default folder, so the field shows that path instead of staying empty.
 function suggestionPath(c: { dir: string | null; label: string }): string {
   return c.dir ?? c.label.replace(/\s*\(default\)$/, '')
 }
@@ -231,7 +203,6 @@ const suggestions = computed(() =>
   (scan.value?.candidates ?? []).filter((c) => c.kind === addKind.value),
 )
 
-/** Shows the core's message next to the field it is about. */
 function placeAddError(e: ApiError) {
   const errors = { kind: '', folder: '', name: '' }
   if (e.code === 'INVALID_NAME' || e.code === 'DUPLICATE_NAME') errors.name = e.message
@@ -250,7 +221,6 @@ async function submitAdd() {
     addFolder.value = ''
     addName.value = ''
     addErrors.value = { kind: '', folder: '', name: '' }
-    // The sidebar too: "No agents registered yet." no longer applies.
     await Promise.all([loadAgents(), reloadSessions(machine)])
   } catch (e) {
     if (isApiError(e)) placeAddError(e)
@@ -259,7 +229,6 @@ async function submitAdd() {
   }
 }
 
-// Renaming and removing happen in the agent's row, one row at a time.
 const renamingId = ref<string | null>(null)
 const renameText = ref('')
 const renameError = ref('')
@@ -286,7 +255,6 @@ async function saveRename(agent: Agent) {
   } catch (e) {
     if (!isApiError(e)) return
     if (e.code === 'NOT_FOUND') {
-      // Removed elsewhere (the CLI, another tab): show the list as it is now.
       renamingId.value = null
       await loadAgents()
     } else {
@@ -299,15 +267,10 @@ const removingId = ref<string | null>(null)
 const removeBusy = ref(false)
 const removeError = ref('')
 
-/** The conversations on the list that go with the agent. */
 function sessionIdsOf(agent: Agent): string[] {
   return (sessionsOf(machine).sessions ?? []).filter((s) => s.agentId === agent.id).map((s) => s.id)
 }
 
-/**
- * The question before removing; it says how many conversations go too, when any do, and how
- * many of them run and will be ended.
- */
 function removeText(agent: Agent): string {
   const parts = [texts.removeAgentConfirm(agent.name, agent.dirPath)]
   const ids = new Set(sessionIdsOf(agent))
@@ -327,8 +290,6 @@ function askRemove(agent: Agent) {
 
 const addButton = useTemplateRef<InstanceType<typeof Btn>>('addButton')
 
-/** Takes the agent's conversations off the sidebar and lists again; focus goes to Add, since
- * the row it came from is gone. */
 async function afterRemove(agent: Agent) {
   removingId.value = null
   removeSessions(sessionIdsOf(agent), machine)
@@ -347,7 +308,6 @@ async function confirmRemove(agent: Agent) {
   } catch (e) {
     if (!isApiError(e)) return
     if (e.code === 'NOT_FOUND') {
-      // Already gone, and its conversations with it: nothing left to remove.
       await afterRemove(agent)
     } else {
       removeError.value = e.message
@@ -517,7 +477,6 @@ const heading = 'flex-1 text-[13px] font-semibold'
       >
         {{ texts.noAgentsRegistered }}
       </p>
-      <!-- Only hidden by a failed Refresh: a code being typed in a row is there after Retry. -->
       <ul
         v-if="agents?.length"
         v-show="!listFailed"
@@ -582,7 +541,6 @@ const heading = 'flex-1 text-[13px] font-semibold'
                   >{{ folderText(agent) }}</span
                 >
               </p>
-              <!-- Not signed in: Sign in is right beside it. -->
               <p
                 v-if="agent.status !== 'ok' && agent.status !== 'not_signed_in' && agent.hint"
                 class="mt-1 text-xs text-fg-2"
@@ -613,7 +571,6 @@ const heading = 'flex-1 text-[13px] font-semibold'
               <Btn size="sm" variant="quiet" @click="askRemove(agent)">{{ texts.remove }}</Btn>
             </div>
           </div>
-          <!-- Outside the renaming form: Enter in the code's field must not save the name. -->
           <SignInSteps
             v-if="views.get(agent.id)"
             :ref="(el) => keep(steps, agent.id, el)"
@@ -645,7 +602,7 @@ const heading = 'flex-1 text-[13px] font-semibold'
       </ul>
     </section>
   </div>
-  <!-- Never hidden with the rest: open but not shown, it would keep the whole page from being used. -->
+  <!-- Never hidden with the rest: open but not shown, it would keep the whole page inert. -->
   <FolderPicker
     v-if="pickingFolder"
     :start="addFolder"

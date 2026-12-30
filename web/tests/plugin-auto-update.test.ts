@@ -1,4 +1,3 @@
-// The plugins page (PRD-67): what updates itself, and turning that on and off.
 import { describe, expect, it } from 'vitest'
 import type { Plugin, PluginJob } from '../src/plugins'
 import { texts } from '../src/texts'
@@ -44,7 +43,6 @@ usePlugins()
 
 const update = { version: '2.0.0', blocked: null, extras: [], addsMcpServers: 0 }
 
-/** The switches of one kind: whose, what a press asks for, and a hub that has it so. */
 const KINDS = [
   {
     kind: 'plugin',
@@ -73,7 +71,6 @@ const turn = async (one: Kind) => {
   await switchOf(one).trigger('click')
   await settle()
 }
-/** The page with one of each, both in sight. */
 const both = async () => {
   await openPlugins({ plugins: [installed('jira')] })
   await press('marketplaces-button')
@@ -86,7 +83,6 @@ describe('the auto-update switches', () => {
       plugins: [installed('jira'), installed('docs', { autoUpdate: false })],
     })
     answerHub()
-    // They do not wait for the agents.
     answer(outsideKey('A1'), 'pending')
     await start()
     await openSection('plugins')
@@ -135,7 +131,6 @@ describe('the auto-update switches', () => {
     ])
     expect(document.activeElement).toBe(switchOf(one).element)
 
-    // Saved, and what is shown is still the list from before.
     answer(LIST, list.reply)
     saved.give({ status: 204 })
     await settle()
@@ -228,7 +223,6 @@ describe('the auto-update switches', () => {
     await turn(one)
     await change(true, one.set(false))
     expect(isOn(one)).toBe(false)
-    // That was about turning it off.
     expect(failureIn(one)).toEqual([])
     await change(true, one.set(true))
     expect(isOn(one)).toBe(true)
@@ -296,7 +290,6 @@ describe('a Hub that is too old', () => {
     expect(dialog().findAll('[data-test=auto-update-outdated]').map((one) => one.text())).toEqual([
       OUTDATED,
     ])
-    // Not in the block that is folded.
     expect(dialog().get('[data-test=marketplaces]').isVisible()).toBe(false)
     expect(dialog().get('[data-test=auto-update-outdated]').isVisible()).toBe(true)
     for (const { kind } of KINDS) expect(has(`${kind}-auto-update`)).toBe(false)

@@ -100,7 +100,6 @@ describe('login form', () => {
   })
 
   it('signs in with a JSON POST and lands on the conversations', async () => {
-    // A device that can't use fingerprint unlock here: no question after signing in (PRD-27).
     const noPasskey = { device: { ...DEVICE, passkeyAvailable: 'use_localhost' as const } }
     answer('GET /api/auth/state', state(true, false), state(true, true, API_VERSION, noPasskey))
     answer('POST /api/auth/login', { status: 204 })
@@ -110,7 +109,6 @@ describe('login form', () => {
     expect(post.path).toBe('/api/auth/login')
     expect(post.headers['Content-Type']).toBe('application/json')
     expect(JSON.parse(post.body!)).toEqual({ password: 'the password' })
-    // PRD-07: the conversations, no longer the agent page.
     expect(router.currentRoute.value.path).toBe('/')
     expect(wrapper.find('[data-test=sidebar]').exists()).toBe(true)
     expect(wrapper.find('[data-test=empty-title]').text()).toBe('No agents registered yet')
@@ -284,7 +282,6 @@ describe('layout', () => {
     hint: null,
   }
 
-  /** Signed in, with one agent (or none) and these sessions on the list. */
   function signedInWith(sessions: Session[], agents: unknown[] = [agentA1]) {
     answer('GET /api/auth/state', state(true, true))
     answer('GET /api/agents', { status: 200, body: { agents } })
@@ -292,7 +289,6 @@ describe('layout', () => {
     for (const s of sessions) answer(`GET /api/sessions/${s.id}/items`, 'pending')
   }
 
-  /** Like reloading the page: the app forgets everything it held. */
   function reload() {
     wrapper.unmount()
     resetSession()
@@ -308,7 +304,6 @@ describe('layout', () => {
 
   const path = () => router.currentRoute.value.path
   const card = (id: string) => wrapper.get(`[data-test=session][href="/sessions/${id}"]`)
-  // No header (PRD-07 decision 10): the title is on the narrow-screen bar.
   const shownTitle = () => wrapper.get('[data-test=narrow-title]').text()
   const emptyTitle = () => wrapper.get('[data-test=empty-title]').text()
 
@@ -337,7 +332,6 @@ describe('layout', () => {
   })
 
   it('unknown or removed conversations show the empty state', async () => {
-    // Until the list is there: Loading…, not the empty state.
     const list = later()
     signedInWith([])
     answer('GET /api/sessions', list.reply)
@@ -347,12 +341,10 @@ describe('layout', () => {
     answer('GET /api/sessions/S1/items', 'pending')
     list.give({ status: 200, body: { sessions: [sessionOf('S1')], seq: 0, run: 'R' } })
     await settle()
-    // Not on the list: its tab (opened while the list was read) closes, to the empty state on /.
     expect(emptyTitle()).toBe('Pick a conversation')
     expect(path()).toBe('/')
     expect(wrapper.find('[data-test=conversation]').exists()).toBe(false)
 
-    // Removed while shown (here by another window).
     await router.push('/sessions/S1')
     await settle()
     expect(shownTitle()).toBe('Title S1')
@@ -379,7 +371,6 @@ describe('layout', () => {
     expect(wrapper.get('[data-test=sidebar-no-agents]').text()).toBe('No agents registered yet.')
     await action().trigger('click')
     await settle()
-    // Agent settings opens over the empty state; the address stays.
     expect(wrapper.get('[role=dialog] h2').text()).toBe('Settings')
     expect(wrapper.get('[data-test=settings-heading]').text()).toBe('Agents')
     expect(path()).toBe('/')
@@ -408,7 +399,6 @@ describe('layout', () => {
   })
 
   it('signing in lands on the conversations', async () => {
-    // Any other address: /.
     signedInWith([])
     await open('/somewhere/else')
     expect(path()).toBe('/')
@@ -490,7 +480,6 @@ describe('layout', () => {
     await open('/')
     const dialogTitle = () => wrapper.get('[role=dialog] h2').text()
 
-    // One dialog at a time: Settings takes the place of New conversation.
     await wrapper.get('[data-test=new-session]').trigger('click')
     await settle()
     await wrapper.get('[data-test=settings]').trigger('click')
@@ -528,7 +517,6 @@ describe('back from the lock (PRD-27)', () => {
   const hello = { machine: 'local', seq: 0, type: 'hello', session: null, data: { run: 'R' } }
   const gone = () => wrapper.find('[data-test=conversation-gone]')
 
-  /** Signed in on `path` with these sessions, then locked. */
   async function lockedOn(path: string, sessions: Session[]) {
     answer('GET /api/auth/state', state(true, true))
     answer('GET /api/sessions', { status: 200, body: { sessions, seq: 0, run: 'R' } })
@@ -556,10 +544,8 @@ describe('back from the lock (PRD-27)', () => {
     expect(router.currentRoute.value.path).toBe('/')
     expect(gone().text()).toBe('That conversation no longer exists.')
     expect(gone().attributes('role')).toBe('status')
-    // Above the empty state.
     const empty = wrapper.get('[data-test=empty]').element
     expect(gone().element.compareDocumentPosition(empty) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    // Only once: gone on moving on, not back on returning.
     await router.push('/sessions/S2')
     await settle()
     expect(gone().exists()).toBe(false)
@@ -576,7 +562,6 @@ describe('back from the lock (PRD-27)', () => {
     expect(wrapper.find('[data-test=conversation]').exists()).toBe(true)
     expect(gone().exists()).toBe(false)
     expect(lockState.returnedFromLock).toBe(false)
-    // Leaving for / later says nothing.
     await router.push('/')
     await settle()
     expect(gone().exists()).toBe(false)

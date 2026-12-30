@@ -1,6 +1,3 @@
-// Uploading a batch (PRD-38 S7): the plan asked first, conflicts asked all at once, the files
-// sent one at a time, names the core changed, progress, cancelling, errors, batches waiting,
-// and the folder read again (V2–V8, V10).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetConflicts } from '../src/files/conflicts'
 import type { Conflict, UploadPlan } from '../src/files/manage'
@@ -49,7 +46,6 @@ const entry = (rel: string, size = 1): UploadEntry => ({
   file: new File([new Uint8Array(size)], rel.split('/').at(-1)!),
 })
 
-/** The plan that names every item as sent, with `conflicts`. */
 const planOf = (rels: string[], conflicts: Conflict[] = []): UploadPlan => ({
   items: rels.map((rel) => ({ rel, target: rel, renamed: false })),
   conflicts,
@@ -62,7 +58,6 @@ async function panel(plan: UploadPlan) {
   await openPanel()
 }
 
-/** What each upload request asked for: its path and what to do on a conflict. */
 const puts = () =>
   FakeXhr.all.map((x) => {
     const q = new URL(x.url, 'http://h').searchParams

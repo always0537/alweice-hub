@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// The name conflict asked now (conflicts.ts), one at a time: the question is the title.
 import { computed } from 'vue'
 import {
   answerConflict,

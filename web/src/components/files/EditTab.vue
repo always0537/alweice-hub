@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// A text file in its tab (PRD-40): the frame with its notices, the View and Edit buttons of a
-// Markdown or html file, and in the middle the comparison with the disk, the file laid out, or
-// (the frame's own) the editor.
 import { computed } from 'vue'
 import type { MachineId } from '../../api'
 import { comparing } from '../../files/edit/compare'

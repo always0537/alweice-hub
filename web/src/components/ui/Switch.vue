@@ -1,7 +1,5 @@
 <script setup lang="ts">
-// An on/off switch. It never changes by itself: a press asks for the other value with `change`,
-// and `on` is what is true. While `busy` it keeps the focus (`aria-disabled`, not `disabled`: the
-// browser takes the focus from a disabled button) and takes no press.
+// `aria-disabled`, not `disabled`: the browser takes the focus from a disabled button.
 const {
   on,
   label,

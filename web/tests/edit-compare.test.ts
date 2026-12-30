@@ -1,4 +1,3 @@
-// Comparing what was typed with what others wrote (PRD-40), in place of the editor.
 import { EditorView } from '@codemirror/view'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { setKept } from '../src/files/edit/draftHooks'
@@ -25,7 +24,6 @@ import { fakeResizes } from './resize-helpers'
 
 useEditViews()
 
-/** How wide everything is, as jsdom lays nothing out: wide enough for two columns. */
 let width: number
 beforeEach(() => {
   width = 1024
@@ -39,10 +37,8 @@ const root = (w: View) => w.get('[data-test=compare-host]').element.shadowRoot!
 const all = (w: View, selector: string) => [...root(w).querySelectorAll<HTMLElement>(selector)]
 const textsOf = (w: View, selector: string) => all(w, selector).map((x) => x.textContent)
 const editors = (w: View) => all(w, '.cm-editor').map((x) => EditorView.findFromDOM(x)!)
-/** What is shown of the disk: on the right, or as the one text there is. */
 const onDisk = (w: View) => editors(w).at(-1)!.state.doc.toString()
 
-/** `two` made `mine` in the editor, the cursor after it, then others make `theirs` of it. */
 async function conflict(m = 'local'): Promise<{ file: FakeFile } & Awaited<ReturnType<typeof open>>> {
   const file = fakeFile(PATH, 'one\ntwo\nthree', {}, m)
   const opened = await open(m)
@@ -52,7 +48,6 @@ async function conflict(m = 'local'): Promise<{ file: FakeFile } & Awaited<Retur
     userEvent: 'input.type',
   })
   file.set('one\ntheirs\nthree')
-  // Another machine's events have a socket of their own: there the save finds out.
   if (m === 'local') await heard()
   else await pause()
   return { file, ...opened }
@@ -74,7 +69,6 @@ describe('Compare', () => {
     expect(w.get('[data-test=compare-view]').text()).toBe('Loading…')
     expect(document.activeElement).toBe(button(w, 'edit-back'))
     expect(rowsOf(w)).toEqual([COMPARING])
-    // Nothing of the disk was seen that could be decided about.
     expect(button(w, 'edit-keep-mine').disabled).toBe(true)
     release()
     await vi.advanceTimersByTimeAsync(0)
@@ -274,7 +268,7 @@ describe('while comparing', () => {
     ['edit-use-theirs', 'one\ntheirs\nthree'],
   ])('%s goes back to the editor once it is done (V14)', async (name, text) => {
     const { file, w } = await compared()
-    // As a browser that gives a button clicked no focus.
+    // Some browsers give no focus to a button that is clicked.
     ;(document.activeElement as HTMLElement).blur()
     button(w, name).click()
     await arrive()
@@ -357,7 +351,6 @@ describe('the disk cannot be read', () => {
     expect(button(w, 'compare-retry').textContent).toContain('Retry')
     expect(has(w, 'compare-host')).toBe(false)
     expect(button(w, 'edit-keep-mine').disabled).toBe(true)
-    // Nothing was to be saved: the bar does not say that it could not be.
     expect(rowsOf(w)).toEqual([COMPARING])
     file.failReads(null)
     await press(w, 'compare-retry')

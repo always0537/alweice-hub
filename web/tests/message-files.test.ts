@@ -1,5 +1,3 @@
-// Files named in a message (PRD-70): the lines the agent gets, telling them from what was typed
-// again, and how a message sent or queued shows them.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { computed } from 'vue'

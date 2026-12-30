@@ -1,5 +1,4 @@
-// 16×16 line icons, 1.6 stroke, currentColor (`pinFilled` is filled with it too). Constant strings
-// only: they are rendered with v-html.
+// Constant strings only: they are rendered with v-html.
 export const iconPaths = {
   server: '<rect x="2.5" y="2.5" width="11" height="4.5" rx="1.2"/><rect x="2.5" y="9" width="11" height="4.5" rx="1.2"/><path d="M5 4.75h.01M5 11.25h.01"/>',
   shield: '<path d="M8 1.8l5 1.9v4c0 3.1-2.1 5.4-5 6.5-2.9-1.1-5-3.4-5-6.5v-4z"/>',
@@ -25,7 +24,6 @@ export const iconPaths = {
   folderPlus: '<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/><path d="M8 6.8v4M6 8.8h4"/>',
   file: '<path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/>',
   trash: '<path d="M2.5 4.5h11M6.5 4.5V3h3v1.5"/><path d="M4 4.5l.7 9h6.6l.7-9"/><path d="M6.8 7v4M9.2 7v4"/>',
-  // Gone for good, told apart from `trash` by its cross.
   trashX: '<path d="M2.5 4.5h11M6 4.5V3h4v1.5M4 4.5l.6 9h6.8l.6-9"/><path d="M6.6 7.4l2.8 3M9.4 7.4l-2.8 3"/>',
   restore: '<path d="M5.5 3L2.5 6l3 3"/><path d="M2.5 6h7a4 4 0 0 1 0 8H6"/>',
   close: '<path d="M4 4l8 8M12 4l-8 8"/>',
@@ -46,7 +44,6 @@ export const iconPaths = {
   pinFilled: '<path d="M9.5 2L14 6.5l-1.7.6-2.4 2.4.2 2.7-1.1 1.1L2.7 7l1.1-1.1 2.7.2 2.4-2.4z" fill="currentColor"/><path d="M5.8 10.2L2.5 13.5"/>',
   arrowDown: '<path d="M8 3v10M3.5 8.5L8 13l4.5-4.5"/>',
   arrowUp: '<path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/>',
-  // Into a tray and out of it: sent to this machine, and taken from it.
   upload: '<path d="M8 10.5V2.5M4.8 5.5L8 2.5l3.2 3"/><path d="M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"/>',
   download: '<path d="M8 2.5v8M4.8 7.5L8 10.5l3.2-3"/><path d="M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"/>',
   transfer: '<path d="M2.5 5.5h10M9.8 2.8l2.7 2.7-2.7 2.7"/><path d="M13.5 10.5h-10M6.2 7.8l-2.7 2.7 2.7 2.7"/>',
@@ -56,13 +53,10 @@ export const iconPaths = {
   lock: '<rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2M8 10v1.5"/>',
   signOut: '<path d="M6.5 2.5H4A1.5 1.5 0 0 0 2.5 4v8A1.5 1.5 0 0 0 4 13.5h2.5"/><path d="M10.5 5l3 3-3 3M13.5 8H6.5"/>',
   more: '<path d="M3.5 8h.01M8 8h.01M12.5 8h.01" stroke-width="2.4"/>',
-  // Two arrows meeting at a line: the conversation pressed together (PRD-21).
   compact: '<path d="M8 2v4.5M5.5 4L8 6.5 10.5 4M8 14V9.5M5.5 12L8 9.5l2.5 2.5M3 8h10"/>',
   layers: '<path d="M8 2.5L14 5.5L8 8.5L2 5.5z"/><path d="M2 8.5l6 3 6-3"/><path d="M2 11.5l6 3 6-3"/>',
   screen: '<rect x="2" y="2.5" width="12" height="8.5" rx="1.2"/><path d="M8 11v2.5M5.5 13.5h5"/>',
-  // A screen and a phone: the signed-in devices (PRD-27).
   devices: '<path d="M9 11H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8.5a1 1 0 0 1 1 1v1.5"/><path d="M4.5 13.5H9"/><rect x="11" y="7" width="3.5" height="6.5" rx=".8"/>',
-  // A plug: two prongs, its body and the cord.
   plug: '<path d="M6 1.8v3.4M10 1.8v3.4"/><path d="M3.8 5.2h8.4v2.6a4.2 4.2 0 0 1-8.4 0z"/><path d="M8 12v2.2"/>',
 } as const
 

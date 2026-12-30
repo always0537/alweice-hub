@@ -1,9 +1,4 @@
 <script setup lang="ts">
-// The sidebar's "View options" button, right of the search box, and the small menu it opens:
-// Group by (Project, Status) on top, Sort by (Added, Last sent) below, the current choice of each
-// checked. Picking one tells the sidebar and closes the menu. The menu is a popover under the
-// button; Escape and a click elsewhere close it (anchoredPopover.ts). The arrow keys, Home and End
-// move between the choices.
 import { computed, useId, useTemplateRef } from 'vue'
 import { texts } from '../../texts'
 import { useAnchoredPopover } from '../ui/anchoredPopover'
@@ -45,7 +40,6 @@ const menuEl = useTemplateRef<HTMLDivElement>('menu')
 
 const WIDTH = 200
 
-/** Under the button, its right edges lined up; above it when there is more room there. */
 function placeFor(r: DOMRect): Record<string, string> {
   const width = Math.min(WIDTH, window.innerWidth - 16)
   const left = Math.max(8, Math.min(r.right - width, window.innerWidth - 8 - width))
@@ -60,10 +54,8 @@ function placeFor(r: DOMRect): Record<string, string> {
   }
 }
 
-/** The menu's choices, top to bottom. */
 const items = () => [...(menuEl.value?.querySelectorAll<HTMLElement>('[role=menuitemradio]') ?? [])]
 
-// Opened, the focus goes to the current grouping.
 const { open, place, show, hide, onEscape, onFocusOut } = useAnchoredPopover(
   buttonEl,
   menuEl,

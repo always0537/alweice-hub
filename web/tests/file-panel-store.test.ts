@@ -1,5 +1,3 @@
-// Where the files panel is (PRD-37 C5): each conversation's place, kept per window and for a new
-// window, the first place of a conversation, file tabs, signing out and locking, and I11.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import { openFolderLink } from '../src/files/extraPanes'
@@ -44,10 +42,6 @@ useFakeCore()
 const setWidth = (value: number) =>
   Object.defineProperty(window, 'innerWidth', { value, configurable: true })
 
-/**
- * Any folder the panel reads is there and empty, any file a tab shows is `x`, and every stat says
- * each path is unchanged: this file is about where the panel is, not what it shows.
- */
 function anyFolder(path: string, init: RequestInit = {}): Promise<Response> {
   const json = (body: unknown) =>
     Promise.resolve(new Response(JSON.stringify(body), { status: 200 }))
@@ -66,7 +60,6 @@ function anyFolder(path: string, init: RequestInit = {}): Promise<Response> {
       mtime: 1,
     })
   }
-  // A file's tab reads its first piece (PRD37-S7).
   if (/\/api\/files\/content\?/.test(path)) {
     return Promise.resolve(
       new Response('x', {
@@ -127,7 +120,6 @@ function signedInWith(sessions: Session[], machines: MachineView[] = []) {
   for (const s of sessions) answer(`GET /api/sessions/${s.id}/items`, 'pending')
 }
 
-/** The page loaded again: the storage stays, what the page knew goes. */
 async function reload(path: string, sessions: Session[], machines: MachineView[] = []) {
   wrapper.unmount()
   resetSession()
@@ -265,7 +257,6 @@ describe('a file tab (V3, V7)', () => {
     expect(panelState.revealed).toBe(null)
     reveal('local', '/w/p/b.md')
     expect(panelState.revealed).toEqual({ machine: 'local', path: '/w/p/b.md' })
-    // Nothing else moves.
     expect(where()).toEqual(loc('/w/p/src'))
   })
 
@@ -340,7 +331,6 @@ describe('what is kept (V4)', () => {
     keep(sessionStorage, PANEL_KEY, many)
     signedInWith([S1, S2])
     await open('/sessions/S1')
-    // Just read: now the one used last.
     expect(Object.keys(saved(sessionStorage, PANEL_KEY)!).at(-1)).toBe('local/S1')
     await go('/sessions/S2')
     const keys = Object.keys(saved(sessionStorage, PANEL_KEY)!)

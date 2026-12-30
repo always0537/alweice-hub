@@ -1,4 +1,3 @@
-// The "i" that tells more about something: what opens and closes it, and where the focus is.
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick } from 'vue'
@@ -9,7 +8,6 @@ import './harness'
 const closed = vi.fn()
 let wrapper: VueWrapper
 
-/** Two of them in a dialog, the first with a link in it. */
 const Page = defineComponent({
   setup: () => () =>
     h(Modal, { title: 'Settings', onClose: closed }, () => [
@@ -31,7 +29,6 @@ afterEach(() => {
 
 const button = (i = 0) => wrapper.findAll<HTMLElement>('[data-test=info-tip]')[i]!
 const panel = (i = 0) => wrapper.findAll<HTMLElement>('[data-test=info-panel]')[i]!
-/** By what the browser would show, and by what the button says: they never differ. */
 function isOpen(i = 0) {
   const shown = panel(i).element.dataset.shownPopover !== undefined
   expect(button(i).attributes('aria-expanded')).toBe(String(shown))
@@ -112,7 +109,6 @@ describe('the keyboard', () => {
     await button().trigger('click')
     expect(isOpen()).toBe(true)
     expect(document.activeElement).toBe(button().element)
-    // The next one that takes the focus.
     expect(button().element.nextElementSibling).toBe(panel().element)
     panel().get('button').element.focus()
     await nextTick()
@@ -131,7 +127,6 @@ describe('the keyboard', () => {
     expect(isOpen()).toBe(false)
     expect(document.activeElement).toBe(button().element)
     expect(closed).not.toHaveBeenCalled()
-    // The next one is not its any more.
     expect(await escape(button().element)).toBe(false)
   })
 
@@ -153,7 +148,6 @@ it('only one is open', async () => {
   expect([isOpen(0), isOpen(1)]).toEqual([true, false])
 })
 
-/** Where the browser would say the first button is. */
 const buttonAt = (top: number) =>
   vi.spyOn(button().element, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, top, 32, 32))
 

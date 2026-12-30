@@ -1,17 +1,9 @@
 <script setup lang="ts">
-// The Hub's commands offered while `/` and a name are typed at the start of the field to write in
-// (PRD-21): each as `/<name> <args>` with what it does. It floats above the field, so it takes no
-// room from the conversation. The focus stays in the field the whole time (it is the combobox,
-// this the listbox it controls), which is why this does not use `anchoredPopover.ts`: that moves
-// the focus into what it opens. `Composer` holds which command is selected and handles the keys;
-// an option clicked is picked without the field losing the focus. The names, arguments and
-// descriptions are the core's English data, not in `texts.ts` (ADR-21-1).
 import type { CommandSpec } from '../../api'
 import { texts } from '../../texts'
 
 defineProps<{
   commands: CommandSpec[]
-  /** The index of the selected command; -1 for none. */
   active: number
   listId: string
   optionId: (spec: CommandSpec) => string

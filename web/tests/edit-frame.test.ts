@@ -1,5 +1,3 @@
-// The frame around a file being edited (PRD-40): its save state, its controls, why a file cannot
-// be edited, what is shown in place of the editor, and the slots other views use.
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { EditorView } from '@codemirror/view'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -398,7 +396,7 @@ describe('what is above the editor', () => {
     vi.spyOn(scrollDOM, 'clientHeight', 'get').mockImplementation(() => room)
     scrollDOM.scrollTop = 430
     scrollDOM.dispatchEvent(new Event('scroll'))
-    // What the browser does before it tells of the new height.
+    // The browser lowers `scrollTop` before a ResizeObserver hears of the new height.
     room = 600
     scrollDOM.scrollTop = 400
     setHeight(-8)

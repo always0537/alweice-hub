@@ -1,5 +1,3 @@
-// The agent's thinking as one folded row (PRD-12): its label, opening and closing, and its text
-// shown as plain text.
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import ThinkingRow from '../src/components/conversation/ThinkingRow.vue'
@@ -28,7 +26,6 @@ describe('ThinkingRow', () => {
     expect(toggle.attributes('aria-expanded')).toBe('false')
     expect(toggle.attributes('aria-label')).toBe('Show thinking')
 
-    // Still coming: the other label, folded all the same.
     const coming = mount(ThinkingRow, { props: { text, streaming: true } })
     const comingToggle = coming.find('[data-test=thinking-toggle]')
     expect(comingToggle.text()).toBe('Thinking…')

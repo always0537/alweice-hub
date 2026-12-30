@@ -1,14 +1,9 @@
-// The mouse wheel on a strip of tabs that scrolls sideways (PRD-70): a wheel only turns up and down,
-// which the browser does not take for a strip with nothing above or below.
+// The browser does not scroll a strip sideways for a wheel that turns up and down.
 
-/** What a line stands for, in px, where the browser gives the wheel in lines (Firefox). */
+/** In px, where the browser gives the wheel in lines (Firefox). */
 const LINE = 16
 
-/**
- * Scrolls the strip the listener is on sideways: down goes right, up goes left. Not passive: the
- * page around the strip must not scroll too. Left to the browser: a strip whose tabs all fit, Ctrl
- * (zoom), Shift (the browser goes sideways itself) and a touchpad's own sideways movement.
- */
+/** Not for Shift: the browser goes sideways itself. The listener must not be passive. */
 export function scrollSideways(e: WheelEvent): void {
   const strip = e.currentTarget as HTMLElement
   if (e.ctrlKey || e.shiftKey || e.deltaX !== 0) return

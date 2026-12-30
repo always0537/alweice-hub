@@ -22,7 +22,6 @@ describe('gone.ts', () => {
     await settle()
     expect(conversationGone.value).toBe(true)
     expect(notice().text()).toBe('That conversation no longer exists.')
-    // Above the empty home page.
     const empty = wrapper.get('[data-test=empty]').element
     expect(
       notice().element.compareDocumentPosition(empty) & Node.DOCUMENT_POSITION_FOLLOWING,

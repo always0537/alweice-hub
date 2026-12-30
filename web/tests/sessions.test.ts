@@ -112,7 +112,6 @@ const agentOf = (id = 'A1', over: Record<string, unknown> = {}) => ({
   ...over,
 })
 
-/** Signed in, with one agent and these sessions on the list. */
 function signedInWith(...sessions: Session[]) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/agents', { status: 200, body: { agents: [agentOf()] } })
@@ -120,7 +119,6 @@ function signedInWith(...sessions: Session[]) {
   for (const s of sessions) answer(`GET /api/sessions/${s.id}/items`, 'pending')
 }
 
-/** Like reloading the page: the app forgets everything it held. */
 function reload() {
   wrapper.unmount()
   resetSession()
@@ -130,7 +128,6 @@ function reload() {
 }
 
 const sidebar = () => wrapper.find('aside')
-/** The title of the conversation the content area shows, if any. */
 const shownTitle = () => {
   const h = wrapper.find('[data-test=narrow-title]')
   return h.exists() ? h.text() : null
@@ -167,21 +164,18 @@ describe('layout', () => {
   })
 
   it('sidebar states', async () => {
-    // Still loading.
     signedInWith()
     answer('GET /api/sessions', 'pending')
     await open('/')
     expect(sidebar().text()).toContain('Loading…')
     reload()
 
-    // No agent, even while the list is on its way.
     answer('GET /api/agents', { status: 200, body: { agents: [] } })
     await open('/')
     expect(sidebar().find('[data-test=sidebar-no-agents]').text()).toBe('No agents registered yet.')
     expect(sidebar().text()).not.toContain('Loading…')
     reload()
 
-    // An agent and no sessions.
     signedInWith()
     await open('/')
     expect(sidebar().find('[data-test=sidebar-no-sessions]').text()).toBe(
@@ -189,7 +183,6 @@ describe('layout', () => {
     )
     reload()
 
-    // Sessions.
     signedInWith(sessionOf('S2', { title: '' }), sessionOf('S1', { agentName: 'job', cwd: '/x' }))
     await open('/')
     const rows = sidebar().findAll('[data-test=session]')
@@ -218,7 +211,6 @@ describe('a session', () => {
       items({ title: '', agentSessionId: 'abc-123', cwd: 'D:\\w' }),
     )
     await open('/sessions/S1')
-    // The agent's settings folder is not shown.
     expect(wrapper.text()).not.toContain('.claude-secret')
   })
 
@@ -254,7 +246,6 @@ describe('a session', () => {
       'Run <i>it</i>',
       'Search',
     ])
-    // Done shows no word; a call without a result in an ended session is not running.
     const states = tools.map((t) => t.find('[data-test=tool]').attributes('data-state'))
     expect(states).toEqual(['done', 'failed', 'done'])
     expect(tools[0]!.find('[data-test=tool-status]').exists()).toBe(false)
@@ -270,8 +261,6 @@ describe('a session', () => {
     })
     await open('/sessions/S1')
     const shown = wrapper.find('[data-test=content]')
-    // Not running: no field; below the conversation the ended bar, whose Resume cannot be
-    // pressed.
     expect(shown.find('input').exists()).toBe(false)
     expect(shown.find('textarea').exists()).toBe(false)
     const below = shown.findAll('[data-test=ended] button')
@@ -311,7 +300,6 @@ describe('a session', () => {
     await settle()
     expect(sidebar().findAll('[data-test=session]')).toHaveLength(1)
     expect(sidebar().text()).not.toContain('Title S1')
-    // Its tab closes, back to S2's on its left.
     expect(router.currentRoute.value.path).toBe('/sessions/S2')
     expect(empty()).toBe(false)
   })
@@ -321,25 +309,21 @@ describe('a session', () => {
     answer('DELETE /api/sessions/S1', { status: 204 })
     await open('/sessions/S1')
     const deletes = () => calls.filter((c) => c.method === 'DELETE')
-    // The sidebar card's × (the conversation area has none, PRD-07 decision 14).
     const removeOf = (id: string) =>
       sidebar()
         .findAll('li')
         .find((li) => li.find(`[href="/sessions/${id}"]`).exists())!
         .get('[data-test=delete-session]')
 
-    // Escape: nothing is removed.
     await removeOf('S1').trigger('click')
     await settle()
     await removeOf('S1').trigger('click')
     await settle()
-    // Escape: the browser fires cancel on the dialog.
     document.querySelector('dialog')!.dispatchEvent(new Event('cancel', { cancelable: true }))
     await settle()
     expect(wrapper.find('[role=dialog]').exists()).toBe(false)
     expect(deletes()).toHaveLength(0)
 
-    // Remove.
     await removeOf('S1').trigger('click')
     await settle()
     await wrapper.find('[data-test=confirm-remove-session]').trigger('click')
@@ -402,7 +386,6 @@ describe('live list', () => {
       await settle()
     }
 
-    // Already in the list's snapshot: dropped.
     await send(ev(10, 'session.added', 'S9', sessionOf('S9', { updatedAt: 900 })))
     expect(ids()).toEqual(['S3', 'S2', 'S1'])
 
@@ -416,17 +399,14 @@ describe('live list', () => {
     await send(ev(13, 'session.state', 'S4', { state: 'waiting', models: [], modes: [] }))
     expect(sessionsState.sessions!.find((s) => s.id === 'S4')!.state).toBe('waiting')
 
-    // Removed in another window: off the list here too, its tab closes and the area is empty.
     await send(ev(14, 'session.removed', 'S3'))
     expect(ids()).toEqual(['S4', 'S2', 'S1'])
     expect(router.currentRoute.value.path).toBe('/')
     expect(empty()).toBe(true)
 
-    // Events of other kinds leave the list alone.
     await send(ev(15, 'session.text', 'S1', { messageId: 'm', delta: 'x' }))
     expect(ids()).toEqual(['S4', 'S2', 'S1'])
 
-    // Missed too much: the list is read again.
     const lists = () => calls.filter((c) => c.method === 'GET' && c.path === '/api/sessions')
     expect(lists()).toHaveLength(1)
     answer('GET /api/sessions', {
@@ -436,7 +416,6 @@ describe('live list', () => {
     await send({ machine: 'local', seq: 30, type: 'resync', session: null, data: {} })
     expect(lists()).toHaveLength(2)
     expect(ids()).toEqual(['S7'])
-    // The new snapshot counts from now on.
     await send(ev(30, 'session.removed', 'S7'))
     expect(ids()).toEqual(['S7'])
     await send(ev(31, 'session.removed', 'S7'))
@@ -448,7 +427,6 @@ describe('live list', () => {
     const reply = later()
     answer('GET /api/sessions', reply.reply)
     const reloading = reloadSessions()
-    // Sent by the core after it took the new list, but here before the list.
     lastSocket().serverSend(
       ev(12, 'session.updated', 'S1', sessionOf('S1', { state: 'ended', title: 'Done' })),
     )
@@ -485,7 +463,6 @@ describe('live list', () => {
     missing: false,
     ...over,
   })
-  /** A session as an older core sends it: without the marks, the folder and background work. */
   function older(s: Session): Session {
     const {
       attention: _a,
@@ -512,7 +489,6 @@ describe('live list', () => {
       folder: folderOf('D:\\w'),
     })
 
-    // Sent: taken as it is, in its order.
     expect(of('S3').background).toEqual(work)
 
     await send(ev(11, 'session.added', 'S2', older(sessionOf('S2', { cwd: '/x' }))))
@@ -524,7 +500,6 @@ describe('live list', () => {
       folder: folderOf('/x'),
     })
 
-    // An update leaves them as they were: here, the defaults.
     await send(ev(12, 'session.updated', 'S2', older(sessionOf('S2', { title: 'New', cwd: '/x' }))))
     expect(of('S2')).toMatchObject({
       title: 'New',
@@ -542,7 +517,6 @@ describe('live list', () => {
     await send(ev(11, 'session.patch', 'S1', { attention: 'done' }))
     expect(of('S1')).toEqual({ ...before, attention: 'done' })
 
-    // null is a value: seen.
     await send(ev(12, 'session.patch', 'S1', { attention: null }))
     expect(of('S1')).toEqual(before)
 
@@ -550,7 +524,6 @@ describe('live list', () => {
     await send(ev(14, 'session.patch', 'S1', { pinnedAt: 5 }))
     expect(of('S1')).toEqual({ ...before, attention: 'failed', pinnedAt: 5 })
 
-    // The folder is replaced as a whole.
     const folder = folderOf('d:\\w', {
       kind: 'worktree',
       repo: { key: 'd:\\r\\.git', name: 'r', root: 'D:\\r' },
@@ -559,24 +532,20 @@ describe('live list', () => {
     await send(ev(15, 'session.patch', 'S1', { folder }))
     expect(of('S1').folder).toEqual(folder)
 
-    // So is the background work.
     const background = [{ id: 'c1', kind: 'scheduled', description: 'tick', startedAt: null }]
     await send(ev(16, 'session.patch', 'S1', { background }))
     expect(of('S1').background).toEqual(background)
 
-    // Keys that are not a session's fields are ignored.
     const now = { ...of('S1') }
     await send(ev(17, 'session.patch', 'S1', { bogus: 1 }))
     expect(of('S1')).toEqual(now)
     expect('bogus' in of('S1')).toBe(false)
 
-    // A session not on the list: nothing changes.
     const list = JSON.stringify(sessionsState.sessions)
     await send(ev(18, 'session.patch', 'S9', { attention: 'done' }))
     expect(JSON.stringify(sessionsState.sessions)).toBe(list)
     expect(ids()).toEqual(['S2', 'S1'])
 
-    // The other session is left alone throughout.
     expect(of('S2')).toEqual(sessionOf('S2'))
   })
 
@@ -593,7 +562,6 @@ describe('live list', () => {
     answer('GET /api/sessions', reply.reply)
     const reloading = reloadSessions()
     lastSocket().serverSend(ev(12, 'session.patch', 'S1', { attention: 'done' }))
-    // Already in the new list: not applied again.
     lastSocket().serverSend(ev(11, 'session.patch', 'S2', { pinnedAt: 4 }))
     await settle()
     reply.give({
@@ -625,11 +593,9 @@ describe('live list', () => {
     expect(of('S1').title).toBe('New')
     expect(of('S1')).toMatchObject(marked)
 
-    // Added again under the same id: taken as sent.
     await send(ev(13, 'session.added', 'S1', sessionOf('S1', { title: 'Again', ...snapshot })))
     expect(of('S1')).toMatchObject({ title: 'Again', ...snapshot })
 
-    // The list read again: taken as read.
     answer('GET /api/sessions', {
       status: 200,
       body: { sessions: [sessionOf('S1', marked)], seq: 20, run: 'R' },
@@ -644,7 +610,6 @@ describe('live list', () => {
     await send(ev(12, 'session.patch', 'S1', { attention: 'done' }))
     replaceSessionFrom(sessionOf('S1', { attention: null }), 11)
     expect(of('S1').attention).toBe('done')
-    // A read from after the patch is taken, but its marks never are: they come by patch only.
     replaceSessionFrom(sessionOf('S1', { attention: null, title: 'Read' }), 12)
     expect(of('S1')).toMatchObject({ title: 'Read', attention: 'done' })
   })
@@ -667,19 +632,15 @@ describe('live list', () => {
     await send(ev(13, 'session.patch', 'S1', { lastSentAt: 9, folder: patchedFolder }))
     const marks = { attention: null, pinnedAt: null, lastSentAt: 9, folder: patchedFolder }
 
-    // As after resuming: the other fields are taken, the four stay as patched.
     replaceSession(stale)
     expect(of('S1')).toMatchObject({ state: 'running', title: 'Resumed', ...marks })
 
-    // As after starting or adding a conversation whose session.added came first.
     addSession({ ...stale, title: 'Added' })
     expect(of('S1')).toMatchObject({ title: 'Added', ...marks })
 
-    // A read no older than the last change.
     replaceSessionFrom({ ...stale, title: 'Read' }, 13)
     expect(of('S1')).toMatchObject({ title: 'Read', ...marks })
 
-    // Not on the list yet: taken as it is (older core: filled in).
     const { attention: _a, pinnedAt: _p, lastSentAt: _l, folder: _f, ...bare } = sessionOf('S2', {
       cwd: '/x',
     })
@@ -695,7 +656,6 @@ describe('live list', () => {
   })
 
   it('list is ordered by when it was added', async () => {
-    // Ids are ULIDs: the larger one was added later. Neither state nor updatedAt counts.
     await connected(
       sessionOf('01A', { state: 'running', updatedAt: 900 }),
       sessionOf('01C', { updatedAt: 100 }),
@@ -703,7 +663,6 @@ describe('live list', () => {
     )
     expect(ids()).toEqual(['01C', '01B', '01A'])
 
-    // A change keeps its place, also when it ends or starts running.
     lastSocket().serverSend(
       ev(11, 'session.updated', '01A', sessionOf('01A', { state: 'ended', updatedAt: 950 })),
     )
@@ -713,7 +672,6 @@ describe('live list', () => {
     await settle()
     expect(ids()).toEqual(['01C', '01B', '01A'])
 
-    // An added one goes where its id puts it.
     lastSocket().serverSend(ev(13, 'session.added', '01BB', sessionOf('01BB', { updatedAt: 1 })))
     await settle()
     expect(ids()).toEqual(['01C', '01BB', '01B', '01A'])
@@ -723,7 +681,6 @@ describe('live list', () => {
   })
 
   it('turn running follows session.state', async () => {
-    // From an older core without the field: taken as false.
     const { turnRunning: _, ...old } = sessionOf('S2', { state: 'running' })
     await connected(sessionOf('S1', { state: 'running' }), old as Session)
     const of = (id: string) => sessionsState.sessions!.find((s) => s.id === id)!
@@ -742,13 +699,11 @@ describe('live list', () => {
     await settle()
     expect(statusOf(of('S1'))).toBe('waiting')
 
-    // An event without the field: false.
     lastSocket().serverSend(ev(13, 'session.state', 'S1', { state: 'running', models: [], modes: [] }))
     await settle()
     expect(of('S1').turnRunning).toBe(false)
     expect(statusOf(of('S1'))).toBe('idle')
 
-    // Added or updated by an older core: false as well.
     const { turnRunning: __, ...added } = sessionOf('S3', { state: 'running' })
     lastSocket().serverSend(ev(14, 'session.added', 'S3', added))
     await settle()
@@ -774,7 +729,6 @@ describe('live list', () => {
     expect(statusOf(of('S1'))).toBe('background')
     expect(of('S2').background).toEqual([])
 
-    // An event without the field: none.
     await send(
       ev(12, 'session.state', 'S1', { state: 'running', turnRunning: false, models: [], modes: [] }),
     )
@@ -818,26 +772,21 @@ describe('live list', () => {
       const status = (over: Partial<Session>, shown = false) =>
         statusOf(sessionOf('S1', over), shown)
 
-      // Waiting comes first, whatever the attention and whether it is shown.
       expect(status({ state: 'waiting', attention: 'failed' })).toBe('waiting')
       expect(status({ state: 'waiting', attention: 'done' }, true)).toBe('waiting')
-      // A result not seen yet, on a conversation not shown.
       expect(status({ state: 'ended', attention: 'failed' })).toBe('failed')
       expect(status({ state: 'running', turnRunning: true, attention: 'done' }, false)).toBe('done')
       expect(status({ state: 'running', attention: 'done' })).toBe('done')
-      // Shown: seen, so it reads as its state.
       expect(status({ state: 'ended', attention: 'failed' }, true)).toBe('ended')
       expect(status({ state: 'running', turnRunning: true, attention: 'done' }, true)).toBe(
         'working',
       )
       expect(status({ state: 'running', attention: 'done' }, true)).toBe('idle')
-      // No attention: the four as before.
       expect(status({ state: 'ended' })).toBe('ended')
       expect(status({ state: 'waiting' })).toBe('waiting')
       expect(status({ state: 'running', turnRunning: true })).toBe('working')
       expect(status({ state: 'running' })).toBe('idle')
 
-      // Background work between turns; a turn under way is working with or without it.
       const work: BackgroundItem[] = [
         { id: 'a1', kind: 'subagent', description: '', startedAt: null },
       ]
@@ -845,7 +794,6 @@ describe('live list', () => {
       expect(status({ state: 'running', turnRunning: true, background: work })).toBe('working')
       expect(status({ state: 'running', background: [] })).toBe('idle')
       expect(status({ state: 'running', background: undefined })).toBe('idle')
-      // Waiting, a result not seen yet and ended come before it.
       expect(status({ state: 'waiting', background: work })).toBe('waiting')
       expect(status({ state: 'running', attention: 'done', background: work })).toBe('done')
       expect(status({ state: 'running', attention: 'done', background: work }, true)).toBe(
@@ -853,7 +801,6 @@ describe('live list', () => {
       )
       expect(status({ state: 'ended', background: work })).toBe('ended')
 
-      // Left out, it is whether it is shown now: none is until the reporter starts.
       const s1 = sessionOf('S1', { state: 'running', attention: 'done' })
       expect(shownSessions.value).toEqual([])
       expect(statusOf(s1)).toBe('done')
@@ -870,7 +817,6 @@ describe('live list', () => {
       await connected(sessionOf('S1'), sessionOf('S2'))
       await router.push('/sessions/S1')
       await settle()
-      // Not started: nothing is open.
       expect(shownSessions.value).toEqual([])
 
       startReporter()
@@ -884,7 +830,6 @@ describe('live list', () => {
       await router.push('/sessions/S2')
       expect(isShown('local', 'S2')).toBe(true)
 
-      // Stopped: back to none, and the tab no longer moves it.
       scope!.stop()
       expect(shownSessions.value).toEqual([])
       setVisibility('hidden')
@@ -901,28 +846,23 @@ describe('live list', () => {
       await settle()
       expect(seens()).toHaveLength(0)
 
-      // Opened with a result not seen yet: told once.
       await router.push('/sessions/S1')
       await settle()
       expect(seens()).toHaveLength(1)
       expect(seens()[0]).toMatchObject({ path: '/api/sessions/S1/seen' })
       expect(JSON.parse(seens()[0]!.body!)).toEqual({})
-      // Other changes to the list do not tell it again.
       await send(ev(11, 'session.updated', 'S2', sessionOf('S2', { title: 'x' })))
       expect(seens()).toHaveLength(1)
 
-      // Nothing to see: not told.
       await router.push('/sessions/S2')
       await settle()
       expect(seens()).toHaveLength(1)
-      // A result arrives while it is open: told once.
       await send(ev(12, 'session.patch', 'S2', { attention: 'failed' }))
       expect(seens()).toHaveLength(2)
       expect(seens()[1]).toMatchObject({ path: '/api/sessions/S2/seen' })
       await send(ev(13, 'session.patch', 'S2', { attention: null }))
       expect(seens()).toHaveLength(2)
 
-      // In the background: told once the tab is in front again.
       setVisibility('hidden')
       await send(ev(14, 'session.patch', 'S2', { attention: 'done' }))
       expect(seens()).toHaveLength(2)
@@ -932,7 +872,6 @@ describe('live list', () => {
       expect(seens()[2]).toMatchObject({ path: '/api/sessions/S2/seen' })
     })
 
-    /** Another machine `a` with these sessions on its list. */
     function answerBox(...sessions: Session[]) {
       const box = {
         id: 'a',
@@ -959,7 +898,6 @@ describe('live list', () => {
     it('a new account reads the list again', async () => {
       answerBox()
       await connected()
-      // Which reads this machine's agents for itself.
       closeDialog()
       await settle()
       const reads = () =>
@@ -990,7 +928,6 @@ describe('live list', () => {
       await router.push('/m/a/sessions/S1')
       await settle()
       expect(seens().map((c) => c.path)).toEqual(['/api/machines/a/api/sessions/S1/seen'])
-      // Not this machine's S1.
       expect(isShown('local', 'S1')).toBe(false)
       expect(shownSessions.value).toEqual([{ machine: 'a', id: 'S1' }])
     })
@@ -1031,19 +968,16 @@ describe('live list', () => {
       startReporter()
       lockNow()
       await settle()
-      // In front, the address on a result not seen yet, but locked: nothing is seen.
       await router.push('/sessions/S1')
       await settle()
       expect(shownSessions.value).toEqual([])
       expect(seens()).toHaveLength(0)
 
-      // Unlocked in the background: still not seen.
       setVisibility('hidden')
       answer('GET /api/auth/state', state(true, true))
       await markUnlocked()
       await settle()
       expect(seens()).toHaveLength(0)
-      // In front again: seen.
       setVisibility('visible')
       await settle()
       expect(seens()).toHaveLength(1)

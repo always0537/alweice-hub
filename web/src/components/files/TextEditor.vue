@@ -1,8 +1,5 @@
 <script setup lang="ts">
-// Editing a text file (PRD-40): CodeMirror showing the file's `EditDoc`, for a file that has a
-// `state`. The `EditDoc` outlives this view and is told of every transaction, so a view made
-// later goes on from it, undo history and cursor included. The other way, only a new `rev` puts
-// its `state` in here: setting it after a save would end a composition of the input method.
+// Setting its `state` in here after a save would end a composition of the input method.
 import { defaultKeymap, historyKeymap, indentWithTab, undo } from '@codemirror/commands'
 import { indentUnit } from '@codemirror/language'
 import type { EditorState, Extension } from '@codemirror/state'
@@ -52,7 +49,6 @@ const theme = useTheme()
 const dark = computed(() => theme.value === 'monokai')
 const readOnly = computed(() => doc.readonly !== null)
 
-/** Kept above the line gone to: three lines. */
 const ABOVE_PX = 60
 
 const hostEl = useTemplateRef<HTMLDivElement>('host')
@@ -81,14 +77,10 @@ defineExpose({
 function configured(state: EditorState): EditorState {
   const base = { dark: dark.value, wrap: prefs.wrap, readOnly: readOnly.value, language }
   return state.update({
-    // A mark an earlier view left does not come back.
     effects: [...replaceSetup(base, extensions(state, base)), setMark.of(null)],
   }).state
 }
 
-// --- Scrolling ---
-
-/** Shows line `n` (from 1) marked, with a few lines above it; the end when there is none. */
 function goToLine(v: EditorView, n: number) {
   entry.lineShown = n
   const { doc: text } = v.state
@@ -105,15 +97,12 @@ function goToLine(v: EditorView, n: number) {
   })
 }
 
-// Lines that wrap are drawn anew when the width changes: the top one then stays where the last
-// scroll left it. Not read as that is heard of: the browser may have scrolled by itself by then.
-// The width is with the scrollbar: one that comes with what is pasted must not take the view back.
+// Not read as the width changes: the browser may have scrolled by itself by then.
 let width = 0
 let place: Place | null = null
 let placeFrame: number | null = null
 
 function notePlace() {
-  // Finding the top line may measure every line drawn: once a frame is enough.
   placeFrame ??= requestAnimationFrame(() => {
     placeFrame = null
     if (view && prefs.wrap && view.scrollDOM.offsetWidth === width) place = topOf(view)
@@ -128,7 +117,6 @@ const resizer = new ResizeObserver(() => {
   view.dispatch({ effects: toPlace(view, placeAfter(place, view.state.doc)) })
 })
 
-/** `scrollTop` as the last scroll event, or a shift, left it. */
 let knownTop = 0
 const stopBarsShift = inject(onBarsShiftKey, null)?.((delta) => {
   if (view) knownTop = shiftScroll(view.scrollDOM, delta, knownTop)
@@ -140,8 +128,6 @@ const stopKeyboard = followKeyboard(
   () => view,
   (px) => (covered.value = px),
 )
-
-// --- Mounting ---
 
 onMounted(() => {
   if (doc.state === null) return
@@ -185,7 +171,6 @@ onBeforeUnmount(() => {
   view = null
 })
 
-// Without a `state` the file is not shown here any more, and this view is about to go.
 watch(
   () => doc.rev,
   () => {

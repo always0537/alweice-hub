@@ -1,14 +1,7 @@
-// Renaming a conversation, for its sidebar card and the narrow top bar. A save keeps the field
-// open and disabled until the core answers and the list shows the new name (its
-// `session.updated`), so the old name never flashes back. The core's refusal shows until the next
-// try; failing to reach the core (or a 5xx) shows nothing here, as the app already says so.
-// Once the field closes the focus goes back to the button that opened it (`back`), unless it
-// went somewhere else.
 import { nextTick, onScopeDispose, ref, watch, type WatchStopHandle } from 'vue'
 import { ApiError, renameSession, Unreachable, type MachineId } from './api'
 import { sessionsOf } from './sessions'
 
-/** Renames conversation `id` of machine `machine` (this one unless given). */
 export function useRename(
   id: () => string,
   back: () => HTMLElement | null,
@@ -18,7 +11,6 @@ export function useRename(
   const busy = ref(false)
   const error = ref('')
 
-  // Each start or reset makes the saves before it stale.
   let round = 0
   let stopWaiting: WatchStopHandle | null = null
 
@@ -49,7 +41,6 @@ export function useRename(
     close()
   }
 
-  /** Ends any rename and forgets its error, as when another conversation is shown. */
   function reset() {
     round++
     stop()
@@ -70,13 +61,10 @@ export function useRename(
       if (mine !== round) return
       close()
       if (e instanceof ApiError) error.value = e.message
-      // Unreachable: the app already says so.
       else if (!(e instanceof Unreachable)) throw e
       return
     }
     if (mine !== round) return
-    // Done once the list has the saved name, or another one (the agent's came first), or no
-    // longer has the conversation. The list may already have it: the event can come first.
     const done = (now: string | undefined) => now === undefined || now === saved || now !== sent
     if (done(titleNow())) close()
     else

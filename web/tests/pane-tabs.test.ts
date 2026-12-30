@@ -1,4 +1,3 @@
-// The file lists on a narrow screen (PRD-43): one at a time, picked with the tabs on top.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { watch } from 'vue'
 import { clipboard, setClipboard } from '../src/files/clipboard'
@@ -54,7 +53,6 @@ afterEach(() => {
 
 const MANY = Array.from({ length: 200 }, (_, i) => file(`f${i}`))
 
-/** The page loaded on a conversation in `/w/p`, the files panel open. */
 async function start() {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/sessions', {
@@ -75,7 +73,6 @@ async function start() {
   await hello()
 }
 
-/** Lists added at `paths`; their ids. */
 async function add(...paths: string[]) {
   const ids = paths.map((path) => addPane({ machine: 'local', path }))
   await settle()
@@ -83,7 +80,6 @@ async function add(...paths: string[]) {
 }
 
 const visible = (el: Element) => (el as HTMLElement).style.display !== 'none'
-/** The lists on screen; the drawer is closed or the transfers cover them when there is none. */
 const shown = () =>
   wrapper
     .findAll('[data-test=file-pane]')
@@ -113,7 +109,6 @@ async function scrollTree(id: string, top: number) {
 const firstDrawn = (id: string) => Number(listOf(id).get('[data-test=tree-row]').attributes('data-index'))
 
 describe('the names (V1, V2)', () => {
-  /** The names after the main list's, for lists at `places`: a path here, or `[machine, path]`. */
   function named(...places: (string | [string, string])[]) {
     const added = places.map((p, i) => {
       const [machine, root] = typeof p === 'string' ? ['local', p] : p
@@ -175,7 +170,7 @@ describe('going between them (V3)', () => {
     await go(MAIN)
     expect(shown()).toEqual([MAIN])
     expect(current()).toEqual([MAIN])
-    // Hidden, a browser has it at the top.
+    // A browser puts `scrollTop` back to 0 while the element is hidden.
     treeOf(p1).scrollTop = 0
     treeOf(p1).dispatchEvent(new Event('scroll'))
     await scrollTree(MAIN, 1400)
@@ -190,7 +185,6 @@ describe('going between them (V3)', () => {
     })
     expect(clipboard.value).toBe(clip)
 
-    // The main one too, though not pinned.
     treeOf(MAIN).scrollTop = 0
     treeOf(MAIN).dispatchEvent(new Event('scroll'))
     await go(MAIN)
@@ -265,7 +259,6 @@ describe('going between them (V3)', () => {
     toggleExpanded(panes.extra[0]!, '/w/x/a')
     await settle()
     await scrollTree(p1, (PAGE - 5) * 28)
-    // `f10`, below the folder and its 2100 files.
     const top = (1 + 2100 + 10) * 28
     await scrollTree(p1, top)
     const second = later()
@@ -309,7 +302,7 @@ describe('going between them (V3)', () => {
     list.scrollTop = 5200
     list.dispatchEvent(new Event('scroll'))
     await go(MAIN)
-    // As a browser has it without a layout.
+    // A browser puts `scrollTop` back to 0 while the element is hidden.
     list.scrollTop = 0
     give('GET /api/files/trash', items(201))
     lastSocket().serverSend({
@@ -324,7 +317,6 @@ describe('going between them (V3)', () => {
     await go(p1)
     expect(list.scrollTop).toBe(5252)
     const names = wrapper.findAll('[data-test=trash-name]').map((n) => n.text())
-    // The row on top before, T100, is there again with those around it.
     expect(names[10]).toBe('T100')
   })
 
@@ -360,7 +352,6 @@ describe('the tabs (V4)', () => {
     await add('/w/x')
     expect(tabTexts()).toEqual(['Main', 'x'])
     expect(buttons()).toEqual(['pane-tab', 'pane-tab', 'transfers-button', 'panel-new'])
-    // Beside the tabs, not among them: always in view.
     expect(byTest('panel-new').element.closest('[role=tablist]')).toBe(null)
     for (const one of ['transfers-button', 'panel-new', 'panel-pin', 'panel-close']) {
       expect(wrapper.findAll(`[data-test=${one}]`)).toHaveLength(1)
@@ -394,7 +385,6 @@ describe('New panel (V5)', () => {
   it('goes to the new one, its tab in view, the focus on its machine', async () => {
     await start()
     const strip = byTest('pane-tabs').get('[role=tablist]').element
-    // Each tab 100px wide, 250px of them in view.
     const rects = HTMLElement.prototype.getBoundingClientRect
     HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
       const i = [...strip.children].indexOf(this)
@@ -411,7 +401,6 @@ describe('New panel (V5)', () => {
         )
         expect(strip.scrollLeft).toBe(at)
       }
-      // Its folder changed, so its name and how wide its tab is.
       strip.scrollLeft = 100
       setRoot(panes.extra.at(-1)!, '/w/reports')
       await settle()
@@ -505,7 +494,6 @@ describe('the transfers (V8)', () => {
     await start()
     const [p1] = (await add('/w/x', '/w/y')) as [string]
     await go(p1)
-    // Opened with the focus nowhere, as by a tap on a phone.
     ;(document.activeElement as HTMLElement | null)?.blur()
     openTransfers()
     await settle()
@@ -546,7 +534,6 @@ const saved = (...extra: unknown[]) => (active: unknown) =>
   JSON.stringify({ pinned: null, extra, active })
 const at = (root: string, machine = 'local') => ({ machine, root, expanded: [], width: 280 })
 
-/** The page loaded again: the storage stays, what the page knew goes. */
 async function reload() {
   wrapper.unmount()
   resetSession()
@@ -618,7 +605,6 @@ describe('between wide and narrow (V10)', () => {
       expect(wrapper.findAll(`[data-test=${one}]`)).toHaveLength(1)
       expect(listOf(MAIN).find(`[data-test=${one}]`).exists()).toBe(true)
     }
-    // Added there, it does not become the one a narrow screen shows.
     const [p3] = (await add('/w/z')) as [string]
     expect(activePane.value).toBe(p1)
     await closeList(p1)

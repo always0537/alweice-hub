@@ -1,5 +1,3 @@
-// One draft per conversation in localStorage (PRD-37 decision 39), and the move of PRD-27's
-// single sessionStorage draft into it.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   clearAllDrafts,

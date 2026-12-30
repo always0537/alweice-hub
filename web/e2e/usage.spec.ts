@@ -17,16 +17,10 @@ import {
   writeScript,
 } from './helpers'
 
-// The agents' quota above the sidebar's footer (PRD-17, PRD-22), against the core's quota script
-// and session script (see helpers.ts). Folded by default: on the address of a conversation it
-// shows that agent only. Each test leaves without its agents, with both scripts empty and
-// without the second config folder it makes.
 const AGENT = 'e2e usage'
 const AGENT2 = 'e2e usage two'
 const FOLDER2 = '.claude-e2e2'
 
-// The resets, with 90 seconds to spare so that the countdown shows the same minute on any
-// machine: 3 hours and 4 days 20 hours from now.
 const now = Math.floor(Date.now() / 1000)
 const R5 = now + 3 * 3600 + 90
 const R7 = now + 4 * 86400 + 20 * 3600 + 90
@@ -46,7 +40,6 @@ const CLAUDE = {
   ],
 }
 const ONLY_5H = { groups: [{ id: 'main', label: null, title: null, windows: [window5h(1000)] }] }
-// Two labelled groups, as agy's quota comes: the panel looks at the data only.
 const GROUPS = {
   groups: [
     {
@@ -70,7 +63,6 @@ const GROUPS = {
   ],
 }
 
-// Steps of the session script.
 const done = { type: 'turn_ended', data: { reason: 'done' } }
 const quotaStep = (windows: unknown[]) => ({ type: 'quota', data: { windows } })
 
@@ -90,16 +82,11 @@ const rowOf = (page: Page, agentId: string) =>
 const windowOf = (page: Page, agentId: string, id: string) =>
   rowOf(page, agentId).locator(`[data-test=usage-window][data-window="${id}"]`)
 
-/** A second signed-in Claude config folder in the fake home. */
 function secondFolder() {
   mkdirSync(join(home, FOLDER2), { recursive: true })
   writeFileSync(join(home, FOLDER2, '.credentials.json'), '{}')
 }
 
-/**
- * Starts a conversation of `agent` (the first ready one when not given) in the work folder;
- * waits for the composer. Answers its id.
- */
 async function newSession(page: Page, agent?: string): Promise<string> {
   const dialog = await openNewConversation(page)
   if (agent) {
@@ -116,7 +103,6 @@ async function newSession(page: Page, agent?: string): Promise<string> {
   return page.url().split('/').pop()!
 }
 
-/** Removes the conversation `id` with its card's ×, after confirming. */
 async function deleteSession(page: Page, id: string) {
   const card = rowsOf(page).and(page.locator(`[href="/sessions/${id}"]`))
   await card.hover()
@@ -125,7 +111,6 @@ async function deleteSession(page: Page, id: string) {
   await expect(card).toHaveCount(0)
 }
 
-/** The text of the tooltip shown on hovering `target`. */
 async function tipOn(page: Page, target: ReturnType<Page['locator']>) {
   await target.hover()
   const tip = page.getByRole('tooltip')
@@ -142,11 +127,9 @@ test('usage rows follow the conversations', async ({ page }) => {
   const id = await agentIdOf(page, AGENT)
   writeQuotaScript({ [id]: { quota: CLAUDE } })
 
-  // No conversation of the agent yet: no panel.
   await expect(sidebarOf(page).getByTestId('settings')).toBeVisible()
   await expect(panelOf(page)).toHaveCount(0)
 
-  // A conversation, on the address: folded, its agent's row, read as soon as it appears.
   const first = await newSession(page)
   await expect(toggleOf(page)).toHaveAttribute('aria-expanded', 'false')
   await expect(toggleOf(page)).toHaveText('Usage')
@@ -160,7 +143,6 @@ test('usage rows follow the conversations', async ({ page }) => {
   await expect(windowOf(page, id, '7d').getByTestId('usage-reset')).toHaveText(/^4d 20h$/)
   await expect(windowOf(page, id, '7d').getByTestId('usage-percent')).toHaveClass(/text-caution/)
 
-  // Right above the footer, outside the list's scrolling.
   const place = await panelOf(page).evaluate((el) => ({
     inScroll: el.closest('.overflow-y-auto') !== null,
     footerNext: el.nextElementSibling?.querySelector('[data-test=settings]') !== null,
@@ -171,20 +153,17 @@ test('usage rows follow the conversations', async ({ page }) => {
   expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(footerBox.y)
   expect(footerBox.y - (panelBox.y + panelBox.height)).toBeLessThan(16)
 
-  // The search does not take the row away.
   await sidebarOf(page).getByTestId('search').fill('nothing like it')
   await expect(sidebarOf(page).getByTestId('no-matching')).toBeVisible()
   await expect(row).toHaveCount(1)
   await sidebarOf(page).getByTestId('search').fill('')
 
-  // A turn brings its 5h window: only that one changes.
   await page.getByTestId('chat-input').fill('Look around')
   await page.getByTestId('chat-input').press('Enter')
   await expect(windowOf(page, id, '5h').getByTestId('usage-percent')).toHaveText('42%')
   await expect(windowOf(page, id, '7d').getByTestId('usage-percent')).toHaveText('86%')
   await expect(windowOf(page, id, 'model:Fable').getByTestId('usage-percent')).toHaveText('0%')
 
-  // The second agent's conversation: folded, only its row.
   secondFolder()
   await addAgent(page, `~/${FOLDER2}`, AGENT2)
   const id2 = await agentIdOf(page, AGENT2)
@@ -194,30 +173,24 @@ test('usage rows follow the conversations', async ({ page }) => {
   await expect(rowsIn(page)).toHaveCount(1)
   await expect(row2.getByTestId('usage-percent')).toHaveText(['10%'])
 
-  // Back on the first conversation: its row.
   await rowsOf(page).and(page.locator(`[href="/sessions/${first}"]`)).click()
   await expect(page).toHaveURL(new RegExp(`/sessions/${first}$`))
   await expect(rowsIn(page)).toHaveCount(1)
   await expect(row).toHaveCount(1)
 
-  // No conversation on the address (or one not on the list): the title row only.
   await page.goto('/')
   await expect(toggleOf(page)).toBeVisible()
   await expect(rowsIn(page)).toHaveCount(0)
-  // One not on the list opens as a tab while the list is read, then closes to the tab next to
-  // it, the second conversation (PRD-37): its row.
   await page.goto('/sessions/nope')
   await expect(page).toHaveURL(new RegExp(`/sessions/${second}$`))
   await expect(toggleOf(page)).toBeVisible()
   await expect(rowsIn(page)).toHaveCount(1)
   await expect(row2).toHaveCount(1)
 
-  // Open: both.
   await page.goto('/')
   await toggleOf(page).click()
   await expect(rowsIn(page)).toHaveCount(2)
 
-  // Removing an agent's last conversation takes its row away; the last row, the panel.
   await deleteSession(page, first)
   await expect(row).toHaveCount(0)
   await expect(row2).toHaveCount(1)
@@ -231,7 +204,6 @@ test('usage shows reading failures', async ({ page }) => {
   await addAgent(page, '~/.claude-e2e', AGENT)
   const id = await agentIdOf(page, AGENT)
 
-  // Never read: the short word, why on hover.
   writeQuotaScript({ [id]: { error: { kind: 'not_signed_in' } } })
   const first = await newSession(page)
   const short = rowOf(page, id).getByTestId('usage-short')
@@ -239,7 +211,6 @@ test('usage shows reading failures', async ({ page }) => {
   await expect(short).toHaveClass(/text-rail-faint/)
   await expect(await tipOn(page, short)).toContainText('Sign in from Agent settings.')
 
-  // Read: the numbers.
   writeQuotaScript({ [id]: { quota: CLAUDE } })
   await deleteSession(page, first)
   await expect(panelOf(page)).toHaveCount(0)
@@ -247,7 +218,6 @@ test('usage shows reading failures', async ({ page }) => {
   await expect(rowOf(page, id).getByTestId('usage-percent')).toHaveText(['20%', '86%', '0%'])
   await expect(rowOf(page, id).getByTestId('usage-window').first()).not.toHaveClass(/opacity-45/)
 
-  // Failing after that, read again as the browser connects anew: the last numbers, faded.
   writeQuotaScript({ [id]: { error: { kind: 'unavailable', message: 'rate limited' } } })
   const context = page.context()
   await page.close()
@@ -274,8 +244,6 @@ test('the panel moves neither the list nor the focus', async ({ page }) => {
   const id2 = await agentIdOf(page, AGENT2)
   writeQuotaScript({ [id]: { quota: CLAUDE }, [id2]: { quota: ONLY_5H } })
 
-  // Enough conversations of the first agent for the list to scroll, in a folder of their own;
-  // the second agent's goes elsewhere, so that the search keeps it off the list.
   const mine = join(work, 'usage-mine')
   const other = join(work, 'usage-other')
   mkdirSync(mine, { recursive: true })
@@ -290,16 +258,14 @@ test('the panel moves neither the list nor the focus', async ({ page }) => {
   }
   for (let i = 0; i < 14; i++) await create(id, mine)
   await expect(rowsOf(page)).toHaveCount(14)
-  // On / the panel is folded to its title row: opened, to see the rows.
   await toggleOf(page).click()
   await expect(rowOf(page, id)).toHaveCount(1)
   await sidebarOf(page).getByTestId('search').fill('usage-mine')
 
-  // A card has the focus (focusing it scrolls it into view: done first).
+  // Focusing it scrolls it into view: done first.
   const card = rowsOf(page).nth(3)
   await card.focus()
   await expect(card).toBeFocused()
-  // The list's scrolling: right before the panel.
   const list = panelOf(page).locator('xpath=preceding-sibling::div[1]')
   const scrollable = await list.evaluate((el) => el.scrollHeight > el.clientHeight)
   expect(scrollable).toBe(true)
@@ -309,7 +275,6 @@ test('the panel moves neither the list nor the focus', async ({ page }) => {
   })
   expect(top).toBeGreaterThan(0)
 
-  // A row appears for the second agent.
   await create(id2, other)
   await expect(rowOf(page, id2).getByTestId('usage-percent')).toHaveText(['10%'])
   expect(await list.evaluate((el) => el.scrollTop)).toBe(top)
@@ -317,8 +282,6 @@ test('the panel moves neither the list nor the focus', async ({ page }) => {
   const inPanel = await panelOf(page).evaluate((el) => el.contains(document.activeElement))
   expect(inPanel).toBe(false)
 
-  // Folding and opening, by keyboard or pointer: the list keeps its place, the title row the
-  // focus.
   const toggle = toggleOf(page)
   await toggle.focus()
   const before = await list.evaluate((el) => el.scrollTop)
@@ -349,14 +312,12 @@ test('the open panel keeps to half the sidebar', async ({ page }) => {
   await newSession(page)
   await newSession(page, AGENT2)
 
-  // Open on the second agent's conversation: both, the second marked current.
   await toggleOf(page).click()
   await expect(rowOf(page, id).getByTestId('usage-percent')).toHaveCount(3)
   await expect(rowOf(page, id2).getByTestId('usage-percent')).toHaveCount(4)
   await expect(panelOf(page).getByTestId('usage-current')).toHaveCount(1)
   await expect(rowOf(page, id2).getByTestId('usage-current')).toHaveText('Current')
 
-  // At most half the sidebar; the rest scrolls inside, under a title row that stays.
   const panelHeight = await panelOf(page).evaluate((el) => el.getBoundingClientRect().height)
   const asideHeight = await sidebarOf(page).evaluate((el) => el.getBoundingClientRect().height)
   expect(panelHeight).toBeLessThanOrEqual(asideHeight / 2 + 1)
@@ -367,7 +328,6 @@ test('the open panel keeps to half the sidebar', async ({ page }) => {
   expect((await toggleOf(page).boundingBox())!.y).toBe(y)
   await expect(toggleOf(page)).toBeVisible()
 
-  // No conversation on the address: no current one, still open.
   await page.goto('/')
   await expect(toggleOf(page)).toHaveAttribute('aria-expanded', 'true')
   await expect(rowsIn(page)).toHaveCount(2)
@@ -405,7 +365,6 @@ test('the narrowest sidebar still shows every number', async ({ page }) => {
   await newSession(page)
   await expect(rowOf(page, id).getByTestId('usage-percent')).toHaveText(['20%', '86%', '0%'])
 
-  // The narrowest the handle allows (220 px).
   const resize = sidebarOf(page).getByTestId('resize')
   await resize.focus()
   await page.keyboard.press('Home')
@@ -439,7 +398,6 @@ test('the account e-mail goes under the name', async ({ page }) => {
   await signIn(page)
   const width = await sidebarOf(page).evaluate((el) => el.getBoundingClientRect().width)
   secondFolder()
-  // 200 characters: far wider than the sidebar.
   const email = `${'a'.repeat(188)}@example.com`
   writeFileSync(
     join(home, FOLDER2, '.claude.json'),
@@ -452,7 +410,6 @@ test('the account e-mail goes under the name', async ({ page }) => {
 
   const line = rowOf(page, id2).getByTestId('usage-email')
   const name = rowOf(page, id2).getByTestId('usage-name')
-  /** One line, cut short. */
   const oneLine = async () => {
     const lineHeight = (await line.boundingBox())!.height
     const nameHeight = (await name.boundingBox())!.height
@@ -460,13 +417,11 @@ test('the account e-mail goes under the name', async ({ page }) => {
     expect(await line.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
   }
 
-  // Folded, on its conversation.
   await expect(line).toHaveText(email)
   await expect(line).toHaveAttribute('data-tip', email)
   await oneLine()
   await expect(await tipOn(page, line)).toContainText(email)
 
-  // Open: the same line, and `Current` still fits the block.
   await toggleOf(page).click()
   await expect(toggleOf(page)).toHaveAttribute('aria-expanded', 'true')
   await expect(line).toHaveText(email)

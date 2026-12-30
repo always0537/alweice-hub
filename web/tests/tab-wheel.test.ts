@@ -1,4 +1,3 @@
-// The mouse wheel on the tab bar of the main area and on the file lists' tabs (PRD-70).
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { activePane, addPane } from '../src/files/extraPanes'
 import { resetTree } from '../src/files/tree'
@@ -42,7 +41,6 @@ function signedIn() {
   for (const { id } of sessions) answer(`GET /api/sessions/${id}/items`, 'pending')
 }
 
-/** `el` 200px wide with tabs of `content` px in it, scrolled to 100. */
 function sized(el: Element, content: number): HTMLElement {
   Object.defineProperty(el, 'clientWidth', { value: 200, configurable: true })
   Object.defineProperty(el, 'scrollWidth', { value: content, configurable: true })
@@ -69,7 +67,6 @@ async function paneTabs(content: number) {
   return sized(wrapper.get('[data-test=pane-tabs] [role=tablist]').element, content)
 }
 
-/** Turns the wheel over a tab in `strip`; answers whether the browser's own action was stopped. */
 async function wheel(strip: HTMLElement, init: WheelEventInit): Promise<boolean> {
   const e = new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init })
   strip.querySelector('button')!.dispatchEvent(e)

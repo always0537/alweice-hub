@@ -1,9 +1,3 @@
-// Setting plugins for one project on the plugins page (PRD-64), for all agents of a kind together,
-// as they read the same file there. A press shows at once, and is taken back when the core says no.
-// One request goes on at a time for a switch; what is pressed meanwhile is asked for after it.
-//
-// The answer is what was set, but a reading of the list that began before it can still say what was:
-// the answer is shown until a later reading is there.
 import { reactive } from 'vue'
 import { viewAgent } from './agentView'
 import { ApiError, type MachineId } from './api'
@@ -20,16 +14,12 @@ import { texts } from './texts'
 
 export type ProjectSwitches = ReturnType<typeof useProjectSwitches>
 
-/** `null`: nothing is set for the project. */
 type Setting = boolean | null
 
 interface Turn {
   busy: boolean
-  /** What was pressed last, while `busy`. */
   wanted: Setting
-  /** What the core made of it, until the reading with the number `until` is shown. */
   made: { on: Setting; until: number } | null
-  /** Why the core refused the last one. */
   refused: string | null
 }
 
@@ -39,12 +29,10 @@ const keyOf = ({ project, kind, plugin }: ProjectSwitch) => [project, kind, plug
 export function useProjectSwitches(m: MachineId, followed: PluginsFollowed) {
   const { state } = followed
   const turns = reactive(new Map<string, Turn>())
-  /** What the core said of a kind in a project with its last answer, by both; as `Turn.made`. */
   const problems = reactive(new Map<string, { codes: string[]; until: number }>())
 
   function inList({ project, kind, plugin }: ProjectSwitch): Setting {
     const set = state.list?.projects?.find(({ key }) => key === project)?.set[kind]
-    // A plugin can have the name of something every object has.
     return set !== undefined && Object.hasOwn(set, plugin) ? set[plugin]! : null
   }
 
@@ -63,7 +51,6 @@ export function useProjectSwitches(m: MachineId, followed: PluginsFollowed) {
         problems.set(problemKey(one.project, one.kind), { codes, until })
       } catch (e) {
         void takeRefusal(e, followed, ({ message }) => {
-          // Of what is not wanted any more there is nothing to say.
           if (turn.wanted === on) turn.refused = message
         })
         if (!(e instanceof ApiError)) break
@@ -90,12 +77,10 @@ export function useProjectSwitches(m: MachineId, followed: PluginsFollowed) {
       const busy = turn?.busy ?? false
       return { on: busy ? turn!.wanted : known(one), busy, refused: turn?.refused ?? null }
     },
-    /** What was refused before is of no interest once something else is asked for. */
     forget(one: ProjectSwitch) {
       const turn = turns.get(keyOf(one))
       if (turn) turn.refused = null
     },
-    /** Codes for what is wrong with a kind of agent in `project`. */
     problemsOf(project: PluginProject, kind: string): string[] {
       const said = problems.get(problemKey(project.key, kind))
       return said && state.shown < said.until ? said.codes : (project.problems[kind] ?? [])
@@ -109,7 +94,6 @@ export interface AgentKind {
   agents: HubAgent[]
 }
 
-/** The kinds of `agents`, in the order they are first there. */
 export function kindsOf(agents: HubAgent[]): AgentKind[] {
   const kinds = new Map<string, AgentKind>()
   for (const agent of agents) {
@@ -120,7 +104,6 @@ export function kindsOf(agents: HubAgent[]): AgentKind[] {
   return [...kinds.values()]
 }
 
-/** What the page shows of an installed plugin in the agents of one kind, in `project`. */
 export function viewKind(
   plugin: Plugin,
   { kind, name, agents }: AgentKind,
@@ -130,7 +113,6 @@ export function viewKind(
   const id: ProjectSwitch = { project: project.key, kind, plugin: plugin.name }
   const { on: set, busy, refused } = context.projectSwitches.of(id)
   const cantUse = (agent: HubAgent) => inAgent(plugin, agent.id)?.state === 'cant_use'
-  /** As it is in each where nothing is set. */
   const without = agents.map((agent) => ({
     name: agent.name,
     isOn: cantUse(agent) ? null : viewAgent(plugin, agent, context, false).isOn,
@@ -143,7 +125,6 @@ export function viewKind(
     id,
     kind,
     name,
-    /** `null`: not known, or not the same in all of them. */
     isOn,
     isSet: set !== null,
     busy,

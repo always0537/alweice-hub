@@ -1,8 +1,4 @@
 <script setup lang="ts">
-// This device's notifications switch, in This device of Settings (PRD-25 decision 29): Turn on
-// notifications or Turn off, or why they can't be turned on here. Nothing is asked of the browser
-// until a button is pressed (acceptance 12). `switched` once a switch went through, so that the
-// list is read again.
 import { computed } from 'vue'
 import { notificationState, notificationsBlocked, turnOff, turnOn } from '../../notifications'
 import { texts } from '../../texts'
@@ -10,7 +6,6 @@ import Btn from '../ui/Btn.vue'
 
 const emit = defineEmits<{ switched: [] }>()
 
-/** Why notifications can't be turned on here, whatever is pressed; `null` when they can. */
 const whyNot = computed(() => {
   switch (notificationState.status) {
     case 'unsupported':
@@ -27,9 +22,7 @@ const whyNot = computed(() => {
 })
 
 const stopped = computed(() => notificationState.status === 'stopped')
-/** Stopped, and the browser blocks them now: no button that could not work (acceptance 15). */
 const stoppedAndBlocked = computed(() => stopped.value && notificationsBlocked())
-/** Turn off (on, or turning off) rather than Turn on notifications. */
 const showsOff = computed(
   () =>
     notificationState.busy === 'off' ||

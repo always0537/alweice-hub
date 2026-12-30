@@ -1,7 +1,5 @@
 <script setup lang="ts">
-// Markdown from an agent, or its system prompt (PRD-65). Only this component, MarkdownViewer (sanitized with DOMPurify) and Icon may use v-html.
-// Inline code that names an existing file or folder only gets link attributes and a class; its text is never changed.
-// Code blocks and code inside links are not checked: a block is a whole program, a link already goes somewhere.
+// Only this component, MarkdownViewer (sanitized with DOMPurify) and Icon may use v-html.
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { StatItem } from '../../files/api'
 import { openFolderLink } from '../../files/extraPanes'
@@ -22,11 +20,9 @@ import { COPY_RESET_MS, copyText } from '../../useCopy'
 import { partKey } from '../../workspace/partContext'
 import { openFile } from '../../workspace/tabs'
 
-// `sourceLines`: each block says the line of `text` it starts at, for keeping one's place in it.
 const props = defineProps<{ text: string; streaming?: boolean; sourceLines?: boolean }>()
 const html = computed(() => md.render(props.text, { sourceLines: props.sourceLines }))
 
-// Each Copy code button's pending reset back to Copy code.
 const resets = new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>()
 let gone = false
 onBeforeUnmount(() => {
@@ -39,14 +35,10 @@ const ctx = useConversationPaths()
 const part = inject(partKey, null)
 const on = computed(() => ctx !== null && linksOn(ctx.value.machine))
 const watcher = ctx ? visibilityWatcher() : null
-/** What each path was found to be while this answer is shown, missing ones too: the HTML is
- *  drawn again on every streamed piece, and a path is not asked about twice meanwhile. */
 const memo = new Map<string, StatItem>()
 type Named = { key: string; path: string; line?: number }
 const info = new WeakMap<Element, Named>()
 const watched = new Set<Element>()
-/** Paths whose check failed: tried again only once they come back on screen, also after the
- *  answer draws again (otherwise every streamed piece would ask again at once). */
 const failed = new Set<string>()
 onBeforeUnmount(() => watcher?.stop())
 
@@ -126,14 +118,12 @@ if (ctx) {
   watch([html, on, () => ctx.value.machine, () => ctx.value.cwd], scan, { flush: 'post' })
 }
 
-/** Opens the path `el` names: a file as a tab (at its line), a folder in the files panel. */
 function follow(el: Element): boolean {
   const named = info.get(el)
   if (!ctx || !on.value || !named) return false
   const item = memo.get(named.key)
   const m = ctx.value.machine
   if (item?.kind === 'dir') {
-    // The folder is shown in a file list, which the transfers list would keep hidden.
     closeTransfers()
     openFolderLink(m, item.path)
   } else if (item?.kind === 'file') openFile(m, item.path, named.line, part?.value)
@@ -141,8 +131,6 @@ function follow(el: Element): boolean {
   return true
 }
 
-/** The Copy code buttons and the path links are part of the generated HTML, so clicks are
- *  handled here. */
 async function onClick(e: MouseEvent) {
   const target = e.target as Element
   const btn = target.closest<HTMLButtonElement>('[data-copy]')

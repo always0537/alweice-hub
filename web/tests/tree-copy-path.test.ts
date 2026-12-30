@@ -1,5 +1,3 @@
-// Copy path in the files panel's tree (PRD-52): the paths go to the system clipboard as they are,
-// from the menu and the selection bar, and what was cut or copied in the panel stays.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clipboard, setClipboard } from '../src/files/clipboard'
 import { hideNotice } from '../src/files/notice'

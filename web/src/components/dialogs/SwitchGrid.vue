@@ -1,22 +1,14 @@
 <script setup lang="ts">
-// The switches of a row of Plugins or Services: one for each agent, or for each kind of agent in a
-// project, all of one width and in the same place in every row, three to a line. In a narrow page
-// they share the width of the row, as many to a line as fit. The widths leave room for a name of
-// eight letters, or for the name of a kind.
 import { computed } from 'vue'
 import ToggleChip from '../ui/ToggleChip.vue'
 
 export interface SwitchView {
-  /** Of the agent, or the kind. */
   id: string
   name: string
-  /** `null`: not known, or not the same in all agents of the kind. */
   isOn: boolean | null
   busy: boolean
-  /** Why it takes no press, or is neither on nor off. */
   why?: string | null
   offLimits?: boolean
-  /** Shows a dot; this is what to call it instead, for those who cannot see it. */
   mark?: string | null
 }
 
@@ -29,7 +21,6 @@ const {
   of: 'plugin' | 'service'
   label: string
   switches: SwitchView[]
-  /** They are for kinds of agents. */
   kinds?: boolean
 }>()
 const emit = defineEmits<{ change: [id: string, on: boolean] }>()

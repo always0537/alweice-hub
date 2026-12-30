@@ -1,19 +1,6 @@
 <script setup lang="ts">
-// A Markdown file laid out the way GitHub shows it (PRD-37 C9), rendered and sanitized by
-// files/markdownFile.ts. Its text comes from one of two places, the same one for as long as this
-// is mounted:
-// - `doc`, the file being edited (PRD-40): what the editor has, saved or not. Nothing is read
-//   here, and `version` means nothing: a file changed on the disk comes as a new `rev`.
-// - without it, the file, read here. What was read lives in the tab's state (files/fileTabs.ts),
-//   so going back to the tab neither reads it again nor loses where it was scrolled to.
-//
-// Deliberately not done:
-// - The whole file is read before anything shows, whatever its size: laying it out needs all of
-//   its text (a list or a table may go on to its last line).
-// - No Copy button on code blocks and no check boxes in task lists: the allow list keeps neither
-//   `button` nor `input`, because the file's content is not trusted.
-// - No encoding menu: the file is read in the encoding the core found; the text viewer, or the
-//   frame around a file being edited, is where another one can be picked.
+// No Copy buttons and no check boxes: the allow list keeps neither `button` nor `input`, because
+// the file is not trusted.
 import {
   computed,
   inject,
@@ -68,11 +55,9 @@ function fileOf(): RenderedFile {
   entry.rendered ??= markRaw({ text: null, version: 0, scroll: null, lineShown: null })
   return entry.rendered
 }
-/** What was read of the file; `null` with a `doc`. */
 const file = props.doc ? null : fileOf()
 const place: RenderedPlace = file ?? placeOf(props.doc!)
 
-/** The lines of `doc`, as `linesOf` gives a file's: none after the last `\n`. */
 function linesIn(doc: EditDoc): string[] {
   const lines = doc.text().split('\n')
   if (lines.at(-1) === '') lines.pop()
@@ -82,16 +67,13 @@ function linesNow(): readonly string[] | null {
   if (props.doc) return linesIn(props.doc)
   return file?.text ? linesOf(file.text) : null
 }
-/** What is shown; `null` until the file was read. */
 const lines = shallowRef(linesNow())
 
-/** What is left above a line gone to. */
 const ABOVE_LINE = 60
 const MARK = 'bg-accent-tint'
 
 const scrollEl = useTemplateRef<HTMLDivElement>('scroll')
 const bodyEl = useTemplateRef<HTMLDivElement>('body')
-/** The first read failed: "Cannot read this file." and Retry. */
 const failed = ref(false)
 let alive = true
 
@@ -107,7 +89,6 @@ const html = computed(() =>
 const boxes = () =>
   scrollEl.value && bodyEl.value ? boxesIn(scrollEl.value, bodyEl.value) : []
 
-/** The last element starting at or above `line` (from 1), and where it is. */
 function elementAt(line: number): { el: HTMLElement; top: number } | null {
   const els = [...(bodyEl.value?.querySelectorAll<HTMLElement>('[data-source-line]') ?? [])]
   const all = boxes()
@@ -127,7 +108,6 @@ function toEnd() {
   if (s) s.scrollTop = Math.max(0, s.scrollHeight - s.clientHeight)
 }
 
-/** Scrolls to where `saveScroll` last found it. */
 function toSaved() {
   const saved = place.scroll
   const at = saved ? elementAt(saved.line) : null
@@ -139,7 +119,6 @@ function saveScroll() {
   if (s && lines.value) place.scroll = topAnchor(boxes(), s.scrollTop)
 }
 
-/** `scrollTop` as the last scroll event, or a shift, left it. */
 let knownTop = 0
 const stopBarsShift = inject(onBarsShiftKey, null)?.((delta) => {
   if (scrollEl.value) knownTop = shiftScroll(scrollEl.value, delta, knownTop)
@@ -151,13 +130,11 @@ function onScroll() {
   if (frame !== null) return
   frame = requestAnimationFrame(() => {
     frame = null
-    // Its width just changed: the browser may have scrolled by itself, and the place to keep is the
-    // one before.
+    // As its width changes the browser may have scrolled by itself: that is not the place to keep.
     if (alive && scrollEl.value?.offsetWidth === width) saveScroll()
   })
 }
 
-/** With the scrollbar: one that comes or goes with the content is no other width. */
 let width = 0
 const resizer = new ResizeObserver(() => {
   const before = width
@@ -165,9 +142,6 @@ const resizer = new ResizeObserver(() => {
   if (before !== 0 && width !== before) toSaved()
 })
 
-// --- The line gone to ---
-
-/** Marks the element holding line `props.line`; with `go`, scrolls to it too. */
 function markLine(go: boolean) {
   const body = bodyEl.value
   if (!body) return
@@ -195,7 +169,6 @@ function markLine(go: boolean) {
   saveScroll()
 }
 
-/** Where this was left, unless there is a line to go to that it did not go to yet. */
 function goToPlace() {
   const saved = place.scroll
   if (props.line !== undefined && (place.lineShown !== props.line || saved === null)) {
@@ -206,11 +179,6 @@ function goToPlace() {
   toSaved()
 }
 
-// --- Showing ---
-
-/**
- * Shows `next` in place of what was shown, kept in place by the rules of files/markdownFile.ts.
- */
 async function show(next: readonly string[]) {
   const old = lines.value
   const s = scrollEl.value
@@ -242,13 +210,9 @@ async function show(next: readonly string[]) {
   saveScroll()
 }
 
-// --- Reading ---
-
-/** The number of the latest read; an answer to any other one is dropped. */
 let seq = 0
 const live = (n: number) => alive && n === seq && isKept(entry)
 
-/** The whole file, piece by piece; `null` once the read is no longer wanted. */
 async function readAll(n: number): Promise<TextDoc | null> {
   const first = await readChunk(props.machine, props.path, 0)
   if (!live(n)) return null
@@ -263,10 +227,6 @@ async function readAll(n: number): Promise<TextDoc | null> {
   return doc
 }
 
-/**
- * Reads the file and shows it in place of what was shown. The first time, a failure says so; once
- * something is shown, it stays (the tab tells when the file is gone or the machine offline).
- */
 async function readOnce(file: RenderedFile) {
   const n = ++seq
   const version = props.version
@@ -275,7 +235,6 @@ async function readOnce(file: RenderedFile) {
     doc = await readAll(n)
   } catch (e) {
     if (!live(n) || file.text) return
-    // A file gone: the tab says so, and reads it again once it is back.
     if (!(e instanceof ApiError && e.code === 'FILE_NOT_FOUND')) failed.value = true
     return
   }
@@ -289,7 +248,6 @@ async function readOnce(file: RenderedFile) {
 let busy = false
 let again = false
 
-/** Reads the file, one read at a time: asked again meanwhile, it reads once more after. */
 async function refresh() {
   if (!file) return
   if (busy) {
@@ -312,8 +270,6 @@ function retry() {
   void refresh()
 }
 
-// --- Links ---
-
 function scrollToId(id: string) {
   const body = bodyEl.value
   const scroller = scrollEl.value
@@ -325,12 +281,10 @@ function scrollToId(id: string) {
   scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top
 }
 
-/** Links are part of the rendered HTML, so clicks are handled here; none changes the page's address. */
 async function onClick(e: MouseEvent) {
   const a = (e.target as Element | null)?.closest('a[href]')
   if (!a) return
   const link = classifyLink(a.getAttribute('href') ?? '', ctx.value)
-  // The browser opens it in a new tab (or the mail app).
   if (link.kind === 'external') return
   e.preventDefault()
   if (link.kind === 'anchor') scrollToId(link.id)
@@ -343,15 +297,11 @@ async function onClick(e: MouseEvent) {
     item = undefined
   }
   if (item?.kind === 'dir') {
-    // The folder is shown in a file list, which the transfers list would keep hidden.
     closeTransfers()
     openFolderLink(m, item.path)
   } else if (item?.kind === 'file') openFile(m, item.path)
-  // Opened all the same: its tab says why it cannot be shown.
   else openFile(m, link.path)
 }
-
-// --- Mounting ---
 
 watch(
   () => props.version,
@@ -360,7 +310,6 @@ watch(
 watch(
   () => props.doc?.rev,
   () => {
-    // Without a `state` the frame is about to show something else.
     if (props.doc?.state) void show(linesIn(props.doc))
   },
 )
@@ -379,7 +328,6 @@ onMounted(async () => {
   await nextTick()
   if (!alive) return
   goToPlace()
-  // Changed while another tab was shown.
   if (file && file.version !== props.version) void refresh()
 })
 

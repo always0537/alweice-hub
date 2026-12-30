@@ -1,7 +1,3 @@
-// How the paste jobs end (PRD-38 C6b): once a job is seen finished, done or cancelled (as it
-// ends, or already so when the list is first read), its result goes in the panel's notice and the
-// job is dismissed, once per window. A move this window started takes its tabs and panel places
-// along to where the items went.
 import { effectScope, type Ref, watch, type WatchStopHandle } from 'vue'
 import type { MachineId } from '../api'
 import { texts } from '../texts'
@@ -10,15 +6,11 @@ import { retargetPath } from './manage'
 import { notify, type NoticeItem } from './notice'
 import { baseName, joinPath, pathKey } from './path'
 
-/** The top items of the jobs this window started, by machine and id. */
 const started = new Map<string, string[]>()
-/** The jobs whose end was told in this window, by machine and id. */
 const told = new Set<string>()
-/** Jobs being started per machine: their ends wait until their items are known. */
 const starting = new Map<MachineId, number>()
 const followed = new Map<MachineId, { list: Ref<Job[]>; stop: WatchStopHandle }>()
-// Kept past whatever first asked (a component of the panel): a job ending while the panel is
-// closed is still told, and a move still followed.
+// Detached: a watch made while a component is set up would stop with that component.
 const detached = effectScope(true)
 
 const keyOf = (m: MachineId, id: string) => `${m}\u0000${id}`
@@ -32,9 +24,6 @@ const firstName = (rel: string) => rel.split(/[\\/]/).find((n) => n !== '') ?? r
 
 function itemsOf(m: MachineId, job: Job, sources: string[] | null): NoticeItem[] {
   const items: NoticeItem[] = job.results.map((r) => ({ name: lastName(r.rel), error: r.error }))
-  // `ok` counts files, not the items pasted: with nothing failed, the sources known here say
-  // what was done; with something failed, files on both sides make the "n of m" agree. A
-  // cancelled job did not get through its sources, so they would say too much.
   let count = job.ok
   let name: string = texts.oneItem
   if (job.state === 'done' && items.length === 0 && sources && job.ok > 0) {
@@ -45,10 +34,6 @@ function itemsOf(m: MachineId, job: Job, sources: string[] | null): NoticeItem[]
   return items
 }
 
-/**
- * Takes the tabs and panel places of each item moved along. Not for an item that failed in part,
- * nor one asked about: skipped, it stayed; kept both, it took a name not known here.
- */
 function followMove(m: MachineId, job: Job, sources: string[]) {
   for (const source of sources) {
     const name = baseName(m, source)
@@ -69,14 +54,11 @@ function finish(m: MachineId, job: Job) {
   const sources = started.get(key) ?? null
   started.delete(key)
   const items = itemsOf(m, job, sources)
-  // Nothing done and nothing failed (moved where it already was, called off before it began):
-  // nothing to tell.
   if (items.length > 0) {
     const action = job.op === 'move' ? 'Moved' : 'Copied'
     notify(job.state === 'cancelled' ? { action, items, total: job.total } : { action, items })
   }
   if (job.op === 'move' && job.state === 'done' && sources) followMove(m, job, sources)
-  // Another window may dismiss it first; either way it is off the list.
   void dismissJob(m, job.id).catch(() => {})
 }
 
@@ -86,7 +68,6 @@ function look(m: MachineId) {
   for (const job of list) if (finished(job)) finish(m, job)
 }
 
-/** Tells the ends of machine `m`'s jobs from now on. */
 export function followJobs(m: MachineId): void {
   const list = jobs(m)
   const known = followed.get(m)
@@ -97,10 +78,6 @@ export function followJobs(m: MachineId): void {
   look(m)
 }
 
-/**
- * Starts copying or moving `sources` into `dest` on machine `m`, as `startJob`, remembering them:
- * its end then names the item, and a move takes its tabs along.
- */
 export async function startPaste(
   m: MachineId,
   op: 'copy' | 'move',
@@ -108,8 +85,6 @@ export async function startPaste(
   dest: string,
 ): Promise<Job> {
   followJobs(m)
-  // The job can end, by its events, before its start is answered: its end waits for the answer,
-  // which gives its id.
   starting.set(m, (starting.get(m) ?? 0) + 1)
   try {
     const job = await startJob(m, op, sources, dest)
@@ -121,7 +96,6 @@ export async function startPaste(
   }
 }
 
-/** Forgets every job followed, told and started; for tests. */
 export function resetPasteResults(): void {
   for (const f of followed.values()) f.stop()
   followed.clear()

@@ -1,6 +1,3 @@
-// Notifications on this device (PRD-25, notifications.ts): its status, turning on and off, and
-// connecting again after signing in. The browser's side (Notification, PushManager, the service
-// worker's registration, the user agent) is a stand-in each test sets up.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { watch } from 'vue'
@@ -28,19 +25,15 @@ vi.mock('../src/lock', async (original) => {
 useFakeCore()
 
 const KEY = 'BPx2kq4nBk3n8Zl0dQ'
-/** The key of a core whose key was made again (reinstalled with its data folder removed). */
 const OTHER_KEY = 'BOther4nBk3n8Zl0dQ'
 const IPHONE =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1'
 const IPAD =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15'
 
-/** What the browser answers the permission question with, and what it has now. */
 let permission: NotificationPermission
 let answerWith: NotificationPermission
-/** The browser's subscription; `null` when it has none. */
 let browserSub: FakeSub | null
-/** Each step, in order, with the number of API calls made by then. */
 let steps: { step: string; calls: number }[]
 
 class FakeSub {
@@ -49,7 +42,6 @@ class FakeSub {
     return true
   })
   readonly options: { applicationServerKey: ArrayBuffer | null }
-  /** `key`: what it was made with; `null` when the browser does not say. */
   constructor(
     readonly endpoint: string,
     key: Uint8Array<ArrayBuffer> | null = fromBase64url(KEY),
@@ -78,7 +70,6 @@ const pushManager = {
   }),
 }
 
-/** Sets a navigator property for this test only. */
 function setNavigator(name: string, value: unknown) {
   Object.defineProperty(navigator, name, { value, configurable: true })
 }
@@ -133,14 +124,12 @@ describe('status', () => {
   it('iPhone outside the home screen', async () => {
     setNavigator('userAgent', IPHONE)
     expect(await statusAfter(false)).toBe('ios_home_screen')
-    // An iPad: a Mac's name with a touch screen.
+    // An iPad's user agent is a Mac's; only the touch screen tells them apart.
     setNavigator('userAgent', IPAD)
     setNavigator('maxTouchPoints', 5)
     expect(await statusAfter(false)).toBe('ios_home_screen')
-    // A Mac has no touch screen.
     setNavigator('maxTouchPoints', 0)
     expect(await statusAfter(false)).toBe('off')
-    // Opened from the Home Screen, either way.
     setNavigator('userAgent', IPHONE)
     setNavigator('standalone', true)
     expect(await statusAfter(false)).toBe('off')
@@ -181,9 +170,7 @@ describe('status', () => {
   it('stopped', async () => {
     localStorage.setItem(STORAGE_KEY, 'on')
     permission = 'granted'
-    // No subscription in the browser.
     expect(await statusAfter(false)).toBe('stopped')
-    // The permission back to "ask".
     permission = 'default'
     browserSub = new FakeSub('https://push.example/1')
     expect(await statusAfter(false)).toBe('stopped')
@@ -214,7 +201,6 @@ describe('status', () => {
     expect(callsTo('GET', '/api/push/key')).toHaveLength(1)
     await refresh(false)
     await turnOn()
-    // Read once, and used to turn on.
     expect(callsTo('GET', '/api/push/key')).toHaveLength(1)
     expect(pushManager.subscribe.mock.calls[0]![0].applicationServerKey).toEqual(
       fromBase64url(KEY),
@@ -253,17 +239,14 @@ describe('turning on', () => {
     const done = turnOn()
     expect(notificationState.busy).toBe('on')
     await flushPromises()
-    // Asked inside withSystemDialog, so that a phone does not lock meanwhile.
     expect(withSystemDialog).toHaveBeenCalledTimes(1)
     expect(requestPermission).toHaveBeenCalledTimes(1)
     expect(pushManager.subscribe).toHaveBeenCalledWith({
       userVisibleOnly: true,
       applicationServerKey: fromBase64url(KEY),
     })
-    // Nothing asked of the core between the question and the subscription.
     expect(steps.map((s) => s.step)).toEqual(['permission', 'subscribe'])
     expect(steps[0]!.calls).toBe(steps[1]!.calls)
-    // Remembered before the core is told.
     expect(localStorage.getItem(STORAGE_KEY)).toBe('on')
     const [sent] = callsTo('PUT', '/api/push/subscription')
     expect(bodyOf(sent!)).toEqual({
@@ -305,7 +288,6 @@ describe('turning on', () => {
     )
     expect(notificationState.busy).toBeNull()
     expect(callsTo('PUT', '/api/push/subscription')).toEqual([])
-    // It can be pressed again.
     await turnOn()
     expect(notificationState).toEqual({ status: 'on', busy: null, error: null })
   })
@@ -320,7 +302,6 @@ describe('turning on', () => {
     expect(notificationState.busy).toBeNull()
     expect(browserSub).not.toBeNull()
     expect(browserSub!.unsubscribe).not.toHaveBeenCalled()
-    // Quiet: the app does not go to "Can't reach".
     expect(session.phase).not.toBe('unreachable')
   })
 
@@ -364,7 +345,6 @@ describe('turning on', () => {
       expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
       expect(browserSub).not.toBeNull()
       expect(browserSub!.unsubscribe).not.toHaveBeenCalled()
-      // Whatever the DELETE answered, only the fixed reason is shown.
       expect(notificationState).toEqual({
         status: 'off',
         busy: null,
@@ -430,14 +410,12 @@ describe('turning on', () => {
     await refresh(false)
     expect(callsTo('GET', '/api/push/key')).toHaveLength(1)
     await turnOn()
-    // Asked again before the question; still nothing.
     expect(callsTo('GET', '/api/push/key')).toHaveLength(2)
     expect(requestPermission).not.toHaveBeenCalled()
     expect(notificationState.error).toBe(
       "Couldn't turn on notifications: can't reach the Hub. Try again.",
     )
     expect(notificationState.busy).toBeNull()
-    // Read before the question when it answers.
     answer('GET /api/push/key', { status: 200, body: { publicKey: KEY } })
     await turnOn()
     expect(callsTo('GET', '/api/push/key')).toHaveLength(3)
@@ -559,7 +537,6 @@ describe('connecting again', () => {
       expect(notificationState).toEqual({ status: 'off', busy: null, error: null })
     }
     expect(session.phase).not.toBe('unreachable')
-    // Tried again the next time.
     answer('PUT /api/push/subscription', { status: 204 })
     await connectAgain()
     expect(callsTo('PUT', '/api/push/subscription')).toHaveLength(4)
@@ -575,7 +552,6 @@ describe('connecting again', () => {
     expect(old.unsubscribe).toHaveBeenCalledTimes(1)
     expect(callsTo('PUT', '/api/push/subscription')).toEqual([])
     expect(notificationState).toEqual({ status: 'stopped', busy: null, error: null })
-    // No subscription left in the browser: still stopped.
     expect(await statusAfter(false)).toBe('stopped')
   })
 
@@ -595,7 +571,6 @@ describe('connecting again', () => {
     expect(browserSub!.unsubscribe).not.toHaveBeenCalled()
     expect(notificationState).toEqual({ status: 'off', busy: null, error: null })
     expect(session.phase).not.toBe('unreachable')
-    // Tried again the next time.
     await connectAgain()
     expect(callsTo('PUT', '/api/push/subscription')).toHaveLength(1)
     expect(notificationState.status).toBe('on')
@@ -603,12 +578,10 @@ describe('connecting again', () => {
 
   it('a list read before connecting does not turn it off', async () => {
     turnedOnBefore()
-    // The list is asked for, then connecting again goes through before it arrives.
     noteListAsked()
     await connectAgain()
     expect(notificationState.status).toBe('on')
     expect(await statusAfter(false)).toBe('on')
-    // A list asked for before connecting again started counts the same.
     noteListAsked()
     await connectAgain()
     expect(await statusAfter(false)).toBe('on')
@@ -618,18 +591,13 @@ describe('connecting again', () => {
     turnedOnBefore()
     await connectAgain()
     expect(notificationState.status).toBe('on')
-    // Later the core marked it gone; a list asked for now says off. Remembered as on with the
-    // browser's subscription still there and no gone answer to connecting: off by the status order.
     noteListAsked()
     expect(await statusAfter(false)).toBe('off')
-    // Not remembered as on: off too.
     localStorage.removeItem(STORAGE_KEY)
     expect(await statusAfter(false)).toBe('off')
-    // The browser lost its subscription meanwhile, remembered as on: stopped.
     localStorage.setItem(STORAGE_KEY, 'on')
     browserSub = null
     expect(await statusAfter(false)).toBe('stopped')
-    // And a list that says on is still on.
     browserSub = new FakeSub('https://push.example/kept')
     noteListAsked()
     expect(await statusAfter(true)).toBe('on')
@@ -640,7 +608,6 @@ describe('connecting again', () => {
     const put = later()
     answer('PUT /api/push/subscription', put.reply)
     const connected = connectAgain()
-    // Every status set from here on.
     const seen: string[] = []
     const stop = watch(() => notificationState.status, (s) => seen.push(s), { flush: 'sync' })
     let refreshed = false

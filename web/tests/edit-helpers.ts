@@ -1,6 +1,3 @@
-// A file the tests of editing (PRD-40) share. Unlike the answers a test queues, it has a state: a
-// save really changes it, and one made to other content is refused, as the core does. It answers
-// every route a file's tab asks for; anything else goes to the `fetch` that was there.
 import { vi } from 'vitest'
 import { checkOf } from '../src/files/edit/check'
 import type { SaveBody } from '../src/files/edit/api'
@@ -15,31 +12,21 @@ export interface FakeFile {
   writable: boolean
   lock: 'hub' | 'trash' | null
   readable: boolean
-  /** The same content always has the same hash. */
   readonly hash: string
   readonly size: number
   readonly there: boolean
-  /** Someone else changed the content. */
   set(text: string): void
-  /** Only its time changes. */
   touch(): void
   remove(): void
-  /** Back as it was before `remove`, its time too. */
   restore(): void
-  /** It is at `path` from now on (renamed). */
   move(path: string): void
-  /** Every save fails so, until `null`. */
   failSaves(code: string | null, status?: number, detail?: string): void
   failReads(code: string | null, status?: number): void
-  /** No answer comes to a save: the file is not written, or it is. */
   loseSaves(how: 'unwritten' | 'written' | null): void
   loseReads(on: boolean): void
-  /** Saves wait, unwritten, until the function returned is called. */
   holdSaves(): () => void
   holdReads(): () => void
-  /** The body of every save received, oldest first. */
   readonly saves: unknown[]
-  /** The query of every read to edit, oldest first. */
   readonly reads: Record<string, string>[]
 }
 
@@ -61,7 +48,6 @@ const bytesIn = (text: string) => new TextEncoder().encode(text).length
 
 const PATH = /^(?:\/api\/machines\/([^/]+))?\/api\/files\/(edit|watch|stat|content)(?:\?(.*))?$/
 
-/** The answer of a fake file; `null` when the request is about none. */
 function route(method: string, url: string, body: string): Promise<Reply | Response> | null {
   const [, m = 'local', what, query = ''] = PATH.exec(url) ?? []
   if (what === undefined) return null
@@ -120,7 +106,6 @@ async function answered(url: string, init: RequestInit = {}): Promise<Response> 
   return r instanceof Response ? r : new Response(JSON.stringify(r.body), { status: r.status })
 }
 
-/** For saves too large for `fetch`. */
 class FileXhr {
   private method = ''
   private url = ''
@@ -155,7 +140,6 @@ class FileXhr {
   }
 }
 
-/** The changes put into `text`, as the core does: each `from` and `to` is of the old text. */
 function applied(text: string, body: SaveBody): string | null {
   if (body.full) return body.changes[0]!.insert
   let out = ''
@@ -168,14 +152,12 @@ function applied(text: string, body: SaveBody): string | null {
   return out + text.slice(at)
 }
 
-/** A file at `path` of machine `m` holding `text`; call it in the test, after `useFakeCore()`. */
 export function fakeFile(
   path: string,
   text: string,
   over: Partial<FakeFile> = {},
   m = 'local',
 ): FakeFile {
-  // Each test starts with the harness's own `fetch` again.
   if (installed === null || globalThis.fetch !== installed) {
     files = new Map()
     before = globalThis.fetch
@@ -271,7 +253,6 @@ export function fakeFile(
         return lose === 'written' ? 'network-error' : reply
       }
       reads.push(Object.fromEntries(query))
-      // What is on the disk when the core reads, not when the answer arrives.
       const reply = file.read(query)
       if (readGate) await readGate
       return reply
@@ -286,7 +267,6 @@ export function fakeFile(
       if (file.text.startsWith('\0')) return failure(400, 'NOT_TEXT')
       const { encoding, bom, eol, readable } = file
       const as = query.get('encoding') ?? encoding
-      // Read as another encoding, only what is ASCII is still itself.
       const read = as === encoding ? file.text : file.text.replace(/[^\0-\x7f]/g, '\ufffd')
       return {
         status: 200,
@@ -330,7 +310,6 @@ export function fakeFile(
   return file
 }
 
-/** The user types: `insert` in place of `from`..`to` of what the editor shows. */
 export function edit(doc: EditDoc, from: number, to: number, insert: string): void {
   const tr = doc.state!.update({ changes: { from, to, insert }, userEvent: 'input.type' })
   doc.update(tr.state, tr.changes)
@@ -341,10 +320,6 @@ export function typeAtEnd(doc: EditDoc, text: string): void {
   edit(doc, length, length, text)
 }
 
-/**
- * What is above the middle of an EditFrame, 32 px high until the function returned says otherwise
- * (`tell`: the frame hears of it at once); call it before the frame is mounted.
- */
 export function fakeAbove(): (px: number, tell?: boolean) => void {
   const isAbove = (el: Element) =>
     el.parentElement?.getAttribute('data-test') === 'edit-frame' &&
@@ -372,7 +347,6 @@ export function fakeAbove(): (px: number, tell?: boolean) => void {
   }
 }
 
-/** Lets every answer on its way arrive, on a fake clock without moving it. */
 export async function arrive(): Promise<void> {
   for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0)
 }

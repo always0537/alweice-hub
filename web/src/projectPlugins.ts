@@ -1,6 +1,3 @@
-// The plugins of the project one conversation works in (PRD-54): which of the installed ones its
-// agent uses there. What is set for the project goes before what is chosen in the Plugins dialog
-// (`default`); a conversation is given it when it starts or is resumed.
 import { reactive } from 'vue'
 import { ApiError, type MachineId, request, SLOW_TIMEOUT_MS } from './api'
 import { onAgentEvent, onMachineResync, onResync } from './events'
@@ -8,7 +5,6 @@ import { type PluginAgent, pluginsSupport } from './plugins'
 import { session } from './session'
 import { texts } from './texts'
 
-/** Why switching a plugin would change nothing. */
 export type Blocked =
   | 'unavailable'
   | 'unknown'
@@ -26,20 +22,16 @@ export interface ProjectPlugin {
   skills: number
   mcpServers: number
   claudeOnlyText: boolean
-  /** How the agent has it where nothing is set; `null` when that is not known. */
   default: 'on' | 'off' | null
-  /** What is set for the project; `null`: as the default. */
   set: boolean | null
   blocked: Blocked | null
 }
 
 export interface ProjectPluginList {
-  /** `null` when nobody can tell which it is: nothing can be set then. */
   project: { name: string; root: string } | null
   projectError: string | null
   agent: PluginAgent
   plugins: ProjectPlugin[]
-  /** The conversation runs with other switches than are set now. */
   restart: boolean
 }
 
@@ -48,7 +40,6 @@ export const projectPluginsSupport = (m: MachineId) => pluginsSupport(m, 'projec
 const at = (...parts: string[]) =>
   ['/api/plugins/sessions', ...parts.map(encodeURIComponent)].join('/')
 
-/** Slow: the core asks the agent. */
 export async function listProjectPlugins(m: MachineId, id: string): Promise<ProjectPluginList> {
   const res = await request('GET', at(id), undefined, SLOW_TIMEOUT_MS, {
     machine: m,
@@ -58,7 +49,6 @@ export async function listProjectPlugins(m: MachineId, id: string): Promise<Proj
   return (await res.json()) as ProjectPluginList
 }
 
-/** `on`: `null` goes back to the default. Can be slow: the core may have folders to prepare. */
 export async function setProjectPlugin(
   m: MachineId,
   id: string,
@@ -72,33 +62,26 @@ export async function setProjectPlugin(
   return (await res.json()) as { set: boolean | null; restart: boolean }
 }
 
-/** One plugin being changed, or why the last change failed. */
 export interface PluginChange {
   busy: boolean
   error: string | null
 }
 
 export interface ProjectPluginsRead {
-  /** `null` until read. Kept while it is read again, also when that fails. */
   list: ProjectPluginList | null
-  /** Why there is no list. */
   error: string | null
-  /** By the plugin's name. */
   changes: Map<string, PluginChange>
 }
 
 export type ProjectPluginsFollowed = ReturnType<typeof followProjectPlugins>
 
-/** Reads the plugins of conversation `id`'s project and keeps them up to date until `stop`. */
 export function followProjectPlugins(m: MachineId, id: string) {
   const state = reactive<ProjectPluginsRead>({ list: null, error: null, changes: new Map() })
   let isWanted = false
   let reading: Promise<void> | null = null
   let stopped = false
-  // Goes up with what makes a reading under way too old to be taken.
   let version = 0
 
-  /** Resolves once a reading that began after this call is in `state`. */
   function read(): Promise<void> {
     if (stopped) return Promise.resolve()
     isWanted = true
@@ -131,7 +114,6 @@ export function followProjectPlugins(m: MachineId, id: string) {
     }
   }
 
-  /** Reads from the beginning, after an error. */
   function retry() {
     state.error = null
     return read()
@@ -151,7 +133,6 @@ export function followProjectPlugins(m: MachineId, id: string) {
         list.restart = now.restart
       }
     } catch (e) {
-      // Signed out, or the core gone: the whole app shows it.
       if (session.signedIn && e instanceof ApiError) {
         const isRemoved = e.status === 404
         if (!isRemoved) error = e.message
@@ -161,7 +142,6 @@ export function followProjectPlugins(m: MachineId, id: string) {
     state.changes.set(name, { busy: false, error })
   }
 
-  /** The conversation ended or runs again: whether it needs a restart is not known any more. */
   function runChanged(isRunning: boolean) {
     version++
     if (state.list) state.list.restart = false

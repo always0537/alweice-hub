@@ -1,6 +1,3 @@
-// The html viewer (PRD-37 C10): the sandboxed frame and its address, the renewals while it is
-// mounted, a new address once the old one is gone, loading again when the file changed or the
-// page comes back from the background, and a first address that cannot be had.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import HtmlViewer, { RENEW_MS } from '../src/components/files/HtmlViewer.vue'

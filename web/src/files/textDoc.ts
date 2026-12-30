@@ -1,14 +1,8 @@
-// A text file as read so far, piece by piece (PRD-37 C6): its bytes decoded into lines as they
-// come, a multi-byte character split between two pieces included. The decoder is never flushed,
-// so a file that grows goes on with the same one; a character cut at the end of what was read
-// stays inside it until the rest comes. The last bytes read are kept to tell, once the file
-// changed, whether it only grew at its end.
+// The decoder is never flushed: it holds a character cut between two pieces until the rest comes.
 import { texts } from '../texts'
 
-/** How many of the last bytes read are kept to compare. */
 export const TAIL_BYTES = 65536
 
-/** The encodings the text viewer offers, in this order. */
 export const ENCODINGS: readonly string[] = [
   'utf-8',
   'utf-16le',
@@ -25,18 +19,13 @@ export const ENCODINGS: readonly string[] = [
 export interface TextDoc {
   encoding: string
   decoder: TextDecoder
-  /** Every line that ended (with `\n`), without its `\r`. */
   lines: string[]
-  /** What was decoded after the last `\n`. */
   pending: string
-  /** The bytes read so far: where the next piece starts. */
   loaded: number
   size: number
   mtime: number
   tail: Uint8Array
-  /** Where `tail` starts in the file. */
   tailStart: number
-  /** The longest line's width in characters, a tab counted as 4. */
   maxCols: number
 }
 
@@ -44,7 +33,6 @@ export function encodingLabel(name: string): string {
   return texts.encodingName[name] ?? name.toUpperCase()
 }
 
-/** A document read in `encoding`, or in UTF-8 when the browser does not know that one. */
 export function createDoc(encoding: string): TextDoc {
   let decoder: TextDecoder
   let name = encoding
@@ -78,7 +66,6 @@ function widthOf(line: string): number {
 
 const withoutCr = (line: string) => (line.endsWith('\r') ? line.slice(0, -1) : line)
 
-/** Adds the next `bytes` of the file, whose size and time the answer gave. */
 export function appendBytes(doc: TextDoc, bytes: Uint8Array, size: number, mtime: number): void {
   const parts = (doc.pending + doc.decoder.decode(bytes, { stream: true })).split('\n')
   doc.pending = parts.pop()!
@@ -105,7 +92,6 @@ export function appendBytes(doc: TextDoc, bytes: Uint8Array, size: number, mtime
   doc.tailStart = doc.loaded - doc.tail.length
 }
 
-/** The lines shown: those that ended, and what came after the last one. */
 export function lineCount(doc: TextDoc): number {
   return doc.lines.length + (doc.pending !== '' ? 1 : 0)
 }
@@ -114,7 +100,6 @@ export function lineAt(doc: TextDoc, i: number): string {
   return i < doc.lines.length ? doc.lines[i]! : withoutCr(doc.pending)
 }
 
-/** Every line shown, as an array (a copy only when there is a last line without its `\n`). */
 export function linesOf(doc: TextDoc): readonly string[] {
   return doc.pending === '' ? doc.lines : [...doc.lines, withoutCr(doc.pending)]
 }
@@ -125,7 +110,6 @@ export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return true
 }
 
-/** The first line that differs; the shorter length when one starts the other. */
 export function firstDifference(a: readonly string[], b: readonly string[]): number {
   const n = Math.min(a.length, b.length)
   for (let i = 0; i < n; i++) if (a[i] !== b[i]) return i

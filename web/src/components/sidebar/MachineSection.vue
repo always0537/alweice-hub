@@ -1,9 +1,4 @@
 <script setup lang="ts">
-// A machine in the sidebar (PRD-33): its title row, then, while open, a row for each warning
-// about it (it stops when this computer disconnects), the hint that no agent is ready on it, and
-// its conversations (the slot), in that order. All are rows of the sidebar's list, so showing,
-// hiding or collapsing them only changes those rows; the browser's scroll anchoring keeps what
-// is read in place.
 import { computed } from 'vue'
 import type { MachineId, MachineView } from '../../api'
 import { sessionsOf, type SessionStatus } from '../../sessions'
@@ -13,7 +8,6 @@ import MachineRow from './MachineRow.vue'
 
 const { machine, view } = defineProps<{
   machine: MachineId
-  /** The machine as listed; `null` for this one. */
   view: MachineView | null
   collapsed: boolean
   count: number
@@ -21,8 +15,6 @@ const { machine, view } = defineProps<{
 }>()
 const emit = defineEmits<{ toggle: [] }>()
 
-// Only another machine, once its agents are read: they cannot be read while it is offline or
-// its version does not match, and this one says so on its own when it has none.
 const noReadyAgent = computed(() => {
   if (view === null || view.state !== 'connected' || !view.compatible) return false
   const agents = sessionsOf(machine).agents

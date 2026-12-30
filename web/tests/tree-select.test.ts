@@ -1,5 +1,3 @@
-// Selecting several items of the tree (PRD-38 C6a): Ctrl and Shift with a mouse, touch's
-// selection mode, the bar at the panel's bottom, and downloading the selection (V5–V7).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { downloadUrl } from '../src/files/api'
 import { panes, setMachine } from '../src/files/panes'
@@ -64,7 +62,6 @@ const barButtons = () =>
   bar()
     .findAll('[data-action]')
     .map(iconName)
-/** What is on the bar in order, `|` for a line between groups. */
 const barLine = () =>
   byTest('selection-actions')
     .findAll('[data-action], [data-test=selection-line], [data-test=selection-clear]')
@@ -82,16 +79,13 @@ describe('with a mouse (V5)', () => {
     noFileTab()
     expect(calls.some((c) => c.path === '/api/files/link')).toBe(false)
 
-    // From the anchor, the row pressed last with Ctrl, as Windows' Explorer does.
     await click('/w/p/e', { shiftKey: true })
     expect(chosen()).toEqual(['/w/p/c', '/w/p/d', '/w/p/e'])
     await click('/w/p/d', { ctrlKey: true })
     expect(chosen()).toEqual(['/w/p/c', '/w/p/e'])
-    // Meta is the Mac's Ctrl.
     await click('/w/p/a', { metaKey: true })
     expect(chosen()).toEqual(['/w/p/a', '/w/p/c', '/w/p/e'])
 
-    // A folder with Ctrl is selected, not opened.
     await click('/w/p/docs', { ctrlKey: true })
     expect(rowOf('/w/p/docs').attributes('aria-expanded')).toBe('false')
     expect(picked()).toContain('/w/p/docs')
@@ -118,7 +112,6 @@ describe('with a mouse (V5)', () => {
     expect(new Set(icons).size).toBe(7)
     const clear = byTest('selection-clear')
     expect(clear.attributes('aria-label')).toBe('Clear selection')
-    // Outside the tree, which only gets shorter.
     expect(wrapper.get('[data-test=tree]').element.contains(bar().element)).toBe(false)
     await clear.trigger('click')
     await settle()
@@ -150,7 +143,6 @@ describe('on touch (V6)', () => {
     const checks = () => wrapper.findAll('[data-test=tree-check]')
     expect(checks()).toHaveLength(6)
     expect(rowOf('/w/p/a').get('[data-test=tree-check]').attributes('data-checked')).toBe('true')
-    // In place of the folder's arrow.
     expect(rowOf('/w/p/docs').find('[data-test=tree-item] svg').exists()).toBe(true)
     expect(rowOf('/w/p/docs').get('[data-test=tree-item]').element.firstElementChild).toBe(
       rowOf('/w/p/docs').get('[data-test=tree-check]').element,
@@ -187,7 +179,6 @@ describe('the groups on the bar', () => {
     await tree()
     await click('/w/p/a', { ctrlKey: true })
     expect(barLine()).toEqual([...all, ...deletes])
-    // A folder too: the zip of one folder says so, several items do not.
     await click('/w/p/docs', { ctrlKey: true })
     expect(barLine()).toEqual([...all, ...deletes])
     await click('/w/p/a', { ctrlKey: true })

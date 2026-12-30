@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// The notice of toast.ts, at the top middle of the page over what is there (it moves nothing).
-// A live region: a screen reader says it, and focus stays where it is.
 import { toastState } from '../../toast'
 </script>
 

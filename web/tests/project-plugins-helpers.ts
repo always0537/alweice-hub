@@ -1,4 +1,3 @@
-// What the tests about a project's plugins (PRD-54) share: what the core answers.
 import type { ItemsView, MachineView, Session } from '../src/api'
 import type { ProjectPlugin, ProjectPluginList } from '../src/projectPlugins'
 
@@ -27,13 +26,11 @@ export const listed = (over: Partial<ProjectPluginList> = {}) => ({
   },
 })
 
-/** What `PUT /api/plugins/sessions/{id}/{name}` answers. */
 export const changedTo = (set: boolean | null, restart: boolean) => ({
   status: 200,
   body: { set, restart },
 })
 
-/** What `GET /api/sessions/{id}/items` answers for a live `session`. */
 export const viewOf = (session: Session, over: Partial<ItemsView> = {}) => ({
   status: 200,
   body: {
@@ -52,7 +49,6 @@ export const viewOf = (session: Session, over: Partial<ItemsView> = {}) => ({
   },
 })
 
-/** Another machine whose Hub knows about projects' plugins. */
 export const machine = (id: string, over: Partial<MachineView> = {}): MachineView => ({
   id,
   name: `box-${id}`,

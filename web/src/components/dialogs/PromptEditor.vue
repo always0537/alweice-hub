@@ -1,10 +1,4 @@
 <script setup lang="ts">
-// Editing a system prompt (PRD-65): CodeMirror looking like a plain text field, as the text is long
-// and mostly prose: no line numbers, no colors, the page's own font. One view for all the agents, each
-// with its own state, so that undoing never brings back another one's text.
-//
-// `text` has the last word on what is shown. What is typed here comes back as `text` and changes
-// nothing; anything else in it was written elsewhere, and is put in as one change that can be undone.
 import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirror/commands'
 import { Annotation, EditorState, Text } from '@codemirror/state'
 import { EditorView, keymap, placeholder } from '@codemirror/view'
@@ -25,9 +19,7 @@ const props = defineProps<{
   id: string
   text: string
   label: string
-  /** Said in place of no text. */
   empty: string
-  /** Where it was left, kept up to date. */
   spot: Spot
   active: boolean
 }>()
@@ -35,7 +27,6 @@ const emit = defineEmits<{ edit: [text: string] }>()
 
 const hostEl = useTemplateRef<HTMLElement>('host')
 let view: EditorView | null = null
-/** Of the agents not shown. */
 const states = new Map<string, EditorState>()
 
 const look = EditorView.theme({
@@ -53,7 +44,6 @@ const look = EditorView.theme({
   '.cm-content ::selection, .cm-content::selection': { backgroundColor: 'var(--accent-tint)' },
 })
 
-/** On a change that comes from `text`. */
 const fromOutside = Annotation.define<true>()
 
 const linesOf = (text: string) => Text.of(text.split('\n'))
@@ -63,7 +53,6 @@ function stateFor(text: string): EditorState {
     doc: linesOf(text),
     extensions: [
       history(),
-      // Not its Escape, which takes back a selection: here it is the dialog's.
       keymap.of([...defaultKeymap.filter(({ key }) => key !== 'Escape'), ...historyKeymap]),
       look,
       EditorView.lineWrapping,
@@ -80,16 +69,12 @@ function stateFor(text: string): EditorState {
   })
 }
 
-// --- Its place ---
-
 let spot = props.spot
-/** Where `restore` scrolled to; `null` once the user went on from there. */
 let restored: number | null = null
 
 function note() {
   if (!view) return
   const { scrollTop } = view.scrollDOM
-  // As in PromptReader: a place kept as it is does not move by going back and forth.
   if (restored !== null && Math.abs(scrollTop - restored) <= 1) return
   restored = null
   spot.place = scrollTop <= 0 ? null : topOf(view)
@@ -110,7 +95,6 @@ function restore() {
   restored = view.scrollDOM.scrollTop
 }
 
-/** With the scrollbar, and 0 while hidden. */
 let width = 0
 const resizer = new ResizeObserver(() => {
   const before = width
@@ -127,8 +111,6 @@ function onScroll() {
 }
 
 const stopKeyboard = followKeyboard(() => view)
-
-// --- What it shows ---
 
 function show(text: string) {
   if (!view) return
@@ -158,7 +140,6 @@ onBeforeUnmount(() => {
   view = null
 })
 
-// Before anything is drawn, so that what is on screen is still what the place is read from.
 watch(
   () => [props.id, props.text, props.active] as const,
   async ([id, text, active], [oldId, , wasActive]) => {

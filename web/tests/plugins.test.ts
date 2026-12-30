@@ -1,4 +1,3 @@
-// The plugins of a machine (PRD-53 I4, PRD-64): the requests, and when what was read is read again.
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SLOW_TIMEOUT_MS, TIMEOUT_MS } from '../src/api'
@@ -530,7 +529,6 @@ describe('following the Hub and its agents', () => {
       expect(asked()).toEqual([JOBS])
       await changed(true)
       expect(asked()).toEqual([JOBS, LIST, A1, A2])
-      // The core noticed something by itself, as when it asks an agent.
       await changed(true)
       expect(asked()).toEqual([JOBS, LIST, A1, A2, LIST])
     },

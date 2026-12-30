@@ -1,6 +1,3 @@
-// A Markdown file in its tab: read whole then laid out, scripts never run, links and anchors, the
-// line gone to, the file changing, coming back to the tab, a file that cannot be read; and the
-// viewer registered for markdown files.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import MarkdownViewer from '../src/components/files/MarkdownViewer.vue'
@@ -48,18 +45,12 @@ function mountViewer(props: { version?: number; line?: number } = {}) {
   return w
 }
 
-/** The file holds `text`, read in one piece. */
 function serveText(text: string, mtime = 1) {
   answer(contentKey(PATH), piece(text, { mtime }))
 }
 
 const scrollerOf = (w: VueWrapper) => w.get('[data-test=markdown-scroll]').element as HTMLElement
 
-/**
- * Lays the page out as a browser would: each element with a source line starts `(line - 1) * 50`
- * px down the content, `tops` places others by their id; the scroller's top is 0, and what is in
- * it moves up as it scrolls.
- */
 function layout(tops: Record<string, number> = {}) {
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
     this: HTMLElement,
@@ -134,13 +125,12 @@ describe('scripts (V10)', () => {
   })
 })
 
-/** Clicks link `n` of the body; whether something before the document stopped the browser. */
 function click(w: VueWrapper, n = 0): boolean {
   const a = w.findAll('[data-test=markdown-body] a')[n]!.element
   let prevented = false
   const after = (e: Event) => {
     prevented = e.defaultPrevented
-    // jsdom cannot follow it.
+    // jsdom cannot follow a link.
     e.preventDefault()
   }
   document.addEventListener('click', after)
@@ -168,7 +158,6 @@ describe('links (V11)', () => {
     answer('POST /api/files/stat', statOf('/w/docs/d', 0, 0, 'dir'))
     const w = mountViewer()
     await flush()
-    // The transfers list open over the tree closes: the folder shows.
     transfersView.open = true
     expect(click(w)).toBe(true)
     await flush()
@@ -408,7 +397,6 @@ describe('its width changing (PRD-42 V21)', () => {
     const { resized, frame } = fakeResizes()
     let width = 800
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => width)
-    // Each line of the file is as high as the text gets narrow.
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
       this: HTMLElement,
     ) {
@@ -428,10 +416,9 @@ describe('its width changing (PRD-42 V21)', () => {
       scroller.dispatchEvent(new Event('scroll'))
       frame()
     }
-    // The paragraph of line 5 starts at 200.
     scrollTo(210)
     for (width of [400, 200, 800]) {
-      // As the browser may, before the change of width is told.
+      // The browser may move the scroll place before a ResizeObserver hears of the new width.
       scrollTo(scroller.scrollTop + 300)
       resized()
       expect(scroller.scrollTop).toBe((4 * 40000) / width + 10)
@@ -449,7 +436,6 @@ describe('its width changing (PRD-42 V21)', () => {
     await flush()
     scrollerOf(first).scrollTop = 1610
     first.unmount()
-    // No scroll event comes: a new one is at the top already.
     const w = mountViewer({ line: 1 })
     await flush()
     expect(scrollerOf(w).scrollTop).toBe(0)

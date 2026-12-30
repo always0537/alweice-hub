@@ -1,17 +1,7 @@
-// How the main area is split (PRD-42): a tree whose leaves are the parts, each with its own tabs,
-// and where each part is, worked out from the tree and the size of the main area. Nothing here
-// keeps a state or touches the page: what changes a layout takes the old one and gives a new one,
-// in which everything that did not change is the same object, or the very same layout when nothing
-// did.
-//
-// A split never holds one item only, nor a split of its own direction, so the tree has one shape
-// for one picture. Only types come from tabs.ts, which imports this file.
 import type { Tab } from './tabs'
 
-/** `a1`, `a2`…: never used twice in a window. */
 export type PartId = string
 export type Side = 'left' | 'right' | 'top' | 'bottom'
-/** In px, from the main area's top left corner. */
 export type Size = { width: number; height: number }
 export type Rect = { x: number; y: number; width: number; height: number }
 
@@ -20,7 +10,6 @@ export type SplitBox = {
   kind: 'split'
   dir: 'row' | 'column'
   items: Box[]
-  /** Each item's share; together 1. */
   sizes: number[]
 }
 export type Box = PartBox | SplitBox
@@ -29,31 +18,25 @@ export interface Layout {
   current: PartId
 }
 export interface Divider {
-  /** The place in `items` at each level, from the root to the split. */
   path: number[]
-  /** The item on its left, or above it. */
   index: number
   dir: 'row' | 'column'
   rect: Rect
 }
 
-/** The smallest a part is made, as long as the main area has room for it. */
 export const PART_MIN = { width: 320, height: 200 }
 const DIVIDER = 8
 
-/** What tells a tab from every other one. */
 export function tabKey(tab: Tab): string {
   return tab.kind === 'session'
     ? `session\u0000${tab.machine}\u0000${tab.id}`
     : `file\u0000${tab.machine}\u0000${tab.path}`
 }
 
-/** The parts in `box`, from left to right and from top to bottom. */
 export function partsIn(box: Box): PartBox[] {
   return box.kind === 'part' ? [box] : box.items.flatMap(partsIn)
 }
 
-/** The part a tab is in; `null` when it is in none. */
 export function partWith(box: Box, key: string): PartBox | null {
   return partsIn(box).find((p) => p.tabs.some((t) => tabKey(t) === key)) ?? null
 }
@@ -71,12 +54,10 @@ export function minSize(box: Box): Size {
     : { width: Math.max(...widths), height: sum(heights) }
 }
 
-/** How long each item of `split` is along its direction, in a split `total` long. */
 function lengths(split: SplitBox, total: number): number[] {
   const mins = split.items.map((item) => along(split.dir, minSize(item)))
   const least = sum(mins)
   if (least >= total) return mins.map((min) => (min / least) * total)
-  // Raising one to its smallest takes from the others, which may bring one of them below its own.
   const raised = new Set<number>()
   for (;;) {
     const free = total - sum(mins.filter((_, i) => raised.has(i)))
@@ -88,7 +69,6 @@ function lengths(split: SplitBox, total: number): number[] {
   }
 }
 
-/** Where each item of `split` is when the split itself is at `rect`. */
 function itemRects(split: SplitBox, rect: Rect): Rect[] {
   let at = 0
   return lengths(split, along(split.dir, rect)).map((length) => {
@@ -100,7 +80,6 @@ function itemRects(split: SplitBox, rect: Rect): Rect[] {
   })
 }
 
-/** Where every part is, and the dividers: these lie over the parts, centered on their border. */
 export function rectsOf(box: Box, size: Size): { parts: Map<PartId, Rect>; dividers: Divider[] } {
   const parts = new Map<PartId, Rect>()
   const dividers: Divider[] = []
@@ -124,17 +103,14 @@ export function rectsOf(box: Box, size: Size): { parts: Map<PartId, Rect>; divid
   return { parts, dividers }
 }
 
-/** Whether a part at `rect` has room for a second one on that side. */
 export function canSplit(rect: Rect, side: Side): boolean {
   return side === 'left' || side === 'right'
     ? rect.width >= 2 * PART_MIN.width
     : rect.height >= 2 * PART_MIN.height
 }
 
-/** How near an edge is, as a share of the width or height, to mean that side and not the middle. */
 const EDGE = 0.25
 
-/** The side of `rect` the point is at, in a corner the nearer one; `null` in the middle. */
 export function sideAt(rect: Rect, x: number, y: number): Side | null {
   const { width, height } = rect
   const left = x - rect.x
@@ -150,7 +126,6 @@ export function sideAt(rect: Rect, x: number, y: number): Side | null {
   return near.length === 0 ? null : near.reduce((a, b) => (b[1] < a[1] ? b : a))[0]
 }
 
-/** The split of these items: one item is itself, and a split of the same direction is merged. */
 function joined(dir: SplitBox['dir'], items: Box[], sizes: number[]): Box {
   if (items.length === 1) return items[0]!
   const flat: { item: Box; size: number }[] = items.flatMap((item, i) =>
@@ -161,7 +136,6 @@ function joined(dir: SplitBox['dir'], items: Box[], sizes: number[]): Box {
   return { kind: 'split', dir, items: flat.map((f) => f.item), sizes: flat.map((f) => f.size) }
 }
 
-/** `box` with `change` made to its parts: a part it gives `null` for goes. */
 function replaced(box: Box, change: (part: PartBox) => Box | null): Box | null {
   if (box.kind === 'part') return change(box)
   const items = box.items.map((item) => replaced(item, change))
@@ -176,7 +150,6 @@ function replaced(box: Box, change: (part: PartBox) => Box | null): Box | null {
   )
 }
 
-/** `layout` with `change` made to its parts; none of them goes. */
 export function changeParts(layout: Layout, change: (part: PartBox) => PartBox): Layout {
   const root = replaced(layout.root, change)!
   return root === layout.root ? layout : { ...layout, root }
@@ -186,7 +159,6 @@ export function oneEmptyPart(id: PartId): Layout {
   return { root: { kind: 'part', id, tabs: [], active: null }, current: id }
 }
 
-/** Puts `tab` in part `id` as its `index`th; it is the current tab there, and the part current. */
 export function withTab(layout: Layout, tab: Tab, id: PartId, index: number): Layout {
   const next = changeParts(layout, (p) => {
     if (p.id !== id) return p
@@ -196,7 +168,6 @@ export function withTab(layout: Layout, tab: Tab, id: PartId, index: number): La
   return { ...next, current: id }
 }
 
-/** Puts `tab` in a new part `made` on that side of part `id`, half of its size, now current. */
 export function withPart(
   layout: Layout,
   tab: Tab,
@@ -218,11 +189,6 @@ export function withPart(
   return { root, current: made }
 }
 
-/**
- * Takes the tab out. The one on its right, else on its left, takes its place as the current one
- * of its part; a part left empty goes, unless it is the only one. `latest` picks the part used
- * last among those left, when it was the current one that went.
- */
 export function withoutTab(
   layout: Layout,
   key: string,
@@ -243,7 +209,6 @@ export function withoutTab(
   return { root, current: left.includes(layout.current) ? layout.current : latest(left) }
 }
 
-/** Makes the tab the current one of its part, and that part current. */
 export function withCurrent(layout: Layout, key: string): Layout {
   const part = partWith(layout.root, key)
   if (part === null) return layout
@@ -251,10 +216,6 @@ export function withCurrent(layout: Layout, key: string): Layout {
   return next.current === part.id ? next : { ...next, current: part.id }
 }
 
-/**
- * Moves the divider after item `index` of the split at `path` by `delta` px, in a main area of
- * `size`. Only the two items beside it change, each down to its smallest at most.
- */
 export function withDividerMoved(
   layout: Layout,
   path: number[],
@@ -280,10 +241,7 @@ export function withDividerMoved(
     const least = along(box.dir, minSize(before))
     const most = both - along(box.dir, minSize(after))
     const to = Math.max(least, Math.min(most, now[index]! + delta))
-    // `most` below `least`: the main area is too small for both, and neither can give way.
     if (most < least || to === now[index]) return box
-    // From what shows, not from the shares kept: an item raised to its smallest has less of one,
-    // and the others would move.
     const total = along(box.dir, rect)
     now[index] = to
     now[index + 1] = both - to
@@ -293,10 +251,6 @@ export function withDividerMoved(
   return root === layout.root ? layout : { ...layout, root }
 }
 
-/**
- * How long, in px, the item before a divider is, and how short and long dragging the divider can
- * make it; all the same when there is no room for either to give way.
- */
 export function dividerRange(
   box: Box,
   size: Size,
@@ -324,7 +278,6 @@ const isText = (x: unknown): x is string => typeof x === 'string'
 export const fieldsOf = (x: unknown) =>
   typeof x === 'object' && x !== null ? (x as Record<string, unknown>) : null
 
-/** `x` as a tab; `null` when it is not one. */
 export function asTab(x: unknown): Tab | null {
   const t = fieldsOf(x)
   if (t === null || !isText(t.machine)) return null
@@ -358,7 +311,6 @@ function asBox(x: unknown): Box | null {
   return items.every((item) => item !== null) ? joined(b.dir, items, sizes) : null
 }
 
-/** `x`, read back from the browser's storage, as a layout; `null` when any of it is not right. */
 export function readLayout(x: unknown): Layout | null {
   const l = fieldsOf(x)
   const root = asBox(l?.root)

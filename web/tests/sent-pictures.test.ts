@@ -1,5 +1,3 @@
-// The pictures of a message the user sent (PRD-51), over its text: which messages show them, what
-// each shows until it is loaded, gone or failed, and enlarging one.
 import { afterEach, describe, expect, it } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { computed } from 'vue'
@@ -108,7 +106,6 @@ describe('a picture', () => {
     expect(calls.at(-1)!.path).toBe(path)
     expect(tile(w).text()).not.toContain('no longer kept')
     await w.get('[data-test=sent-picture-retry]').trigger('click')
-    // Another address: the browser asks again.
     expect(sources(w)).toEqual([`${path}?try=1`])
     await w.get('img').trigger('load')
     expect(tile(w).attributes('data-state')).toBe('shown')

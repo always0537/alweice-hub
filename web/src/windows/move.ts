@@ -1,11 +1,3 @@
-// Moving a tab to another window of the group with all it shows and what is unsaved (PRD-42 I5,
-// ADR-42-5). The window it goes to asks for it (`want`) once it can take it; the one that has it
-// takes it out and sends it (`pack`), and forgets it only once it hears that it arrived (`got`).
-// Without an answer it is put back, so the words are in one of the two at any moment.
-//
-// A new window finds what it is to ask for in its record, and does so again when its page is loaded
-// again meanwhile. When nothing comes, it opens the tab as any other: whatever the browser keeps of
-// unsaved words is found then.
 import { computed, effectScope, type EffectScope, nextTick, onScopeDispose, watch } from 'vue'
 import { draftsRead, draftsSettled } from '../files/edit/drafts'
 import { editOf } from '../files/edit/edits'
@@ -26,25 +18,19 @@ import { isOpen, type Message, onMessage, post } from './messages'
 import { bringToFront, openWindow } from './open'
 import { clearWant, groupRecords, myWant, sameKey, whereIs, type WindowRecord } from './records'
 
-/** How long either window waits for the other one. */
 const WAIT_MS = 5000
 
 const isText = (x: unknown): x is string => typeof x === 'string'
-
-// The window that has the tab
 
 interface Giving {
   to: string
   key: string
   packed: Packed | null
   timer?: ReturnType<typeof setTimeout>
-  /** This window may close, should it have no tabs. */
   free(): void
 }
-/** By `nonce`, as everything here: the number of one move. */
 const giving = new Map<string, Giving>()
 
-/** Put back for want of an answer: its key, and whether words were typed into it since. */
 const putBack = new Map<string, { key: string; hasNewWords(): boolean }>()
 
 function send(nonce: string, g: Giving & { packed: Packed }): void {
@@ -74,15 +60,12 @@ function keep(nonce: string, { packed, free }: Giving & { packed: Packed }): voi
 
 async function onWant({ from, key, nonce }: Message): Promise<void> {
   if (!isText(from) || !isText(key) || !isText(nonce)) return
-  // Nothing leaves a window that is locked.
   if (!session.signedIn || lockState.locked) return
   const before = giving.get(nonce)
   if (before) {
-    // Asked again by a page that was loaded again, and does not have what was sent to it.
     if (before.packed) send(nonce, before as Giving & { packed: Packed })
     return
   }
-  // On its way to another window. Told that there is no such tab, this one would open a second one.
   if ([...giving.values()].some((g) => g.key === key)) return
   putBack.delete(nonce)
   const g: Giving = { to: from, key, packed: null, free: holdClose() }
@@ -114,40 +97,29 @@ async function onGot({ nonce }: Message): Promise<void> {
     g.free()
   } else if (late) {
     putBack.delete(nonce)
-    // They are nowhere else. Both windows have the tab, then.
     if (late.hasNewWords()) return
     const free = holdClose()
     takeTab(late.key)
-    // The record of its words goes with the next tick; the page must not go before that.
     await nextTick()
     await draftsSettled()
     free()
   }
 }
 
-// The window it goes to
-
 interface Asking {
   from: string
   key: string
   to: Target | null
-  /** What a new window opens when it does not get it. */
   tab: Tab | null
   timer: ReturnType<typeof setTimeout>
   free(): void
-  /** Whether it was put in here. */
   done(isHere: boolean): void
 }
 const asking = new Map<string, Asking>()
-/** Who sent what arrived here. */
 const arrived = new Map<string, string>()
 
 type Asked = Pick<Asking, 'from' | 'key'> & Partial<Pick<Asking, 'to' | 'tab'>> & { nonce?: string }
 
-/**
- * Asks window `from` for its tab `key`, which goes to `to` (`null`: in the current part). Whether
- * it came with all that is unsaved; `false` also when this was asked before and is not settled yet.
- */
 export function askFor({
   from,
   key,
@@ -164,14 +136,12 @@ export function askFor({
   })
 }
 
-/** The tab does not come: the window asked has no such tab, or said nothing. */
 async function missed(nonce: string): Promise<void> {
   const a = asking.get(nonce)
   if (!a) return
   clearTimeout(a.timer)
   asking.delete(nonce)
   if (a.tab) {
-    // It may have gone to a third window: one place in a group has it (decision 3).
     const at = whereIs(a.key)
     const elsewhere = at !== null && at !== a.from && (await isOpen(at))
     if (!elsewhere && session.signedIn) insertTab(a.tab, null)
@@ -181,7 +151,6 @@ async function missed(nonce: string): Promise<void> {
   a.done(false)
 }
 
-/** Whether the tab is on its way to or from this window, which is not settled yet. */
 export const isMoving = (key: string): boolean =>
   [...giving.values(), ...asking.values()].some((x) => sameKey(x.key) === sameKey(key))
 
@@ -204,12 +173,9 @@ async function onPack({ nonce, pack }: Message): Promise<void> {
   const { v, tab: sentTab, edit = null } = fieldsOf(pack) ?? {}
   const tab = asTab(sentTab)
   const words = readPackedEdit(edit)
-  // Words that cannot be read here must not go there.
   if (v !== 1 || tab === null || (edit !== null && words === null)) return
   clearTimeout(a.timer)
-  // Its words are then on their way to this window's own record before the other one hears `got`.
   await draftsRead()
-  // The same one may have come twice meanwhile.
   if (!arrived.has(nonce)) {
     asking.delete(nonce)
     if (!session.signedIn) {
@@ -218,8 +184,6 @@ async function onPack({ nonce, pack }: Message): Promise<void> {
       return
     }
     if (words !== null && hasWords(words.draft) && isOpenHere(tab)) {
-      // Both windows have the file, and this one keeps its own text. Without an answer the other
-      // one puts its tab back, and no words are lost.
       if (a.tab) clearWant()
       a.free()
       a.done(false)
@@ -235,30 +199,22 @@ async function onPack({ nonce, pack }: Message): Promise<void> {
   post('got', { to: a.from, nonce })
 }
 
-/** The main window is to ask for a tab of a detached one: only the one that takes it can ask. */
 function onTake({ from, key }: Message): void {
   if (!isText(from) || !isText(key) || !session.signedIn || lockState.locked) return
   void askFor({ from, key })
 }
 
-/** Moves the tab of this detached window to the main one. To be called in a click. */
 export async function moveToMain(key: string): Promise<void> {
   if (me.value === null) return
   const { id } = me.value
-  // Not found by its name, it may still be there: then only it does not come to the front.
   if (!(await bringToFront('main')) && !(await isOpen('main'))) return
   post('take', { to: 'main', from: id, key })
 }
 
-/**
- * Opens a new window that asks for the tab, which stays here until then. `false`: the browser
- * blocked it, which is said. To be called in a click, and nothing is waited for before the window opens.
- */
 export function moveToNewWindow(key: string, bounds: WindowRecord['bounds'] = null): boolean {
   const mine = me.value
   const tab = tabs.value.find((t) => tabKey(t) === key)
   if (mine === null || tab === undefined) return true
-  // Asked for twice: the first window may not have come to asking yet.
   const underWay = [...groupRecords().values()].some(
     ({ want, left, at }) =>
       want?.from === mine.id && want.key === key && !left && Date.now() - at < 2 * WAIT_MS,
@@ -271,12 +227,10 @@ export function moveToNewWindow(key: string, bounds: WindowRecord['bounds'] = nu
 }
 
 let hear!: () => void
-/** Settles once this window hears what the others send it: only then can it ask for a tab. */
 export const listening = new Promise<void>((resolve) => (hear = resolve))
 
 let scope: EffectScope | null = null
 
-/** Gives and takes tabs from now on; `startLife` was called before. */
 export async function startMoves(): Promise<void> {
   await settled
   if (me.value === null || scope) return
@@ -308,7 +262,6 @@ export async function startMoves(): Promise<void> {
   })
 }
 
-/** As a page that is closed (tests). */
 export function stopMoves(): void {
   scope?.stop()
   scope = null

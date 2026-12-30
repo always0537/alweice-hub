@@ -1,7 +1,3 @@
-// Pasting what was cut or copied on another machine (PRD-39 S7): when the menu offers Paste and
-// what it says when an older Hub keeps it from doing so, planning the transfer, in batches when it
-// is long, the questions asked before it starts, a machine that cannot take part, a plan gone, and
-// the wait while it is planned (V3–V13).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type MachineView, type Session } from '../src/api'
 import { clipboard, setClipboard } from '../src/files/clipboard'
@@ -88,14 +84,8 @@ const planned = (over: Record<string, unknown> = {}) => ({
 })
 const started = (id = 'P1') => ({ status: 200, body: { transfer: transfer(id) } })
 
-/** Conversation S8 on m2, in `/in`: the panel on m2 shows its folder. */
 const S8 = sessionOf('S8', { cwd: '/in' })
 
-/**
- * Machines m1 (`box-1`) and m2 (`box-2`) as `m1` and `m2` say, m1 holding `onM1`; the panel at
- * `/w/p` on this machine (folders `docs`, `hub` that takes nothing, file `a.txt`), or at `/in` on
- * m2 (folder `d`) with `panelOn: 'm2'`.
- */
 async function machines(
   opts: {
     m1?: Partial<MachineView>
@@ -148,7 +138,6 @@ async function press(text: string) {
   await settle()
 }
 const toast = () => wrapper.find('[data-test=toast]')
-// The list read the panel's Transfers button counts from is not one.
 const transferCalls = () =>
   calls.filter(
     (c) => c.path.startsWith('/api/transfers') && `${c.method} ${c.path}` !== 'GET /api/transfers',

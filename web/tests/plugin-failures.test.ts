@@ -1,4 +1,3 @@
-// What a notice says of why a plugin could not be updated or a marketplace not be checked (PRD-67).
 import { describe, expect, it } from 'vitest'
 import { noticeReason, type NoticeWhy } from '../src/pluginFailures'
 

@@ -1,9 +1,3 @@
-// One mount of a picture's iframe (PRD-24 I5), wired to the rules in `picture.ts`: its own token
-// and `src`, the messages of that frame only (listened to on `window`), its `load` events, the
-// ping after each of them and the wait for the `ready` that answers it, and its height through a
-// HeightGovernor. A frame that navigated is put away by the caller (`onNavigated`); the listener
-// and timers are gone before that, so nothing of the old frame is heard again. A frame can only
-// be mounted once: a new mount is a new call, with a new token.
 import { onBeforeUnmount, ref, type Ref } from 'vue'
 import { machinePath, type MachineId } from '../../api'
 import {
@@ -17,23 +11,14 @@ import {
 } from './picture'
 
 export interface PictureFrameOptions {
-  /** The picture's id. */
   id: string
-  /** The machine the picture is on (PRD-33); this one unless given. */
   machine?: MachineId
-  /** The iframe, once mounted. */
   frame: Ref<HTMLIFrameElement | null>
-  /** The highest height the frame may get now (`Infinity` for none). */
   max: () => number
-  /** Whether this is the enlarged view: only there does Escape in the picture close it. */
   enlarged: boolean
-  /** This mount's `ready` came. */
   onReady: () => void
-  /** A height to apply (already governed). */
   onHeight: (height: number) => void
-  /** The page navigated away: the frame is to be taken off. */
   onNavigated: () => void
-  /** Escape in the picture, in the enlarged view. */
   onClose?: () => void
 }
 
@@ -64,11 +49,8 @@ export function usePictureFrame(options: PictureFrameOptions) {
   }
 
   /**
-   * Waits for the `ready` that answers the ping, up to the watch's deadline. A timer can fire a
-   * little before `performance.now()` reaches the deadline, so it waits on until it has. A timer
-   * that fires late (the main thread was busy) may be ahead of messages that came in before the
-   * deadline and are still queued: it gives way to them for one more task before judging, so a
-   * `ready` among them is handled first, and counted by when it came in.
+   * A timer can fire a little before `performance.now()` reaches the deadline. One that fires late
+   * may be ahead of messages that came in before it: it gives way to them for one more task.
    */
   function waitForReady() {
     clearTimeout(readyTimer)
@@ -87,7 +69,6 @@ export function usePictureFrame(options: PictureFrameOptions) {
     )
   }
 
-  /** Applies a height kept back by the governor once it is allowed. */
   function later() {
     clearTimeout(heightTimer)
     const due = governor.due()
@@ -123,7 +104,6 @@ export function usePictureFrame(options: PictureFrameOptions) {
     }
   }
 
-  /** The iframe's `load` event. */
   function onLoad() {
     if (stopped) return
     watch.onLoad(now())
@@ -132,7 +112,6 @@ export function usePictureFrame(options: PictureFrameOptions) {
     try {
       options.frame.value?.contentWindow?.postMessage(PING, '*')
     } catch {
-      // A frame that cannot be posted to does not answer: the wait below sees it as navigated.
     }
     waitForReady()
   }

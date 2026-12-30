@@ -1,5 +1,3 @@
-// Where uploading starts (PRD-38 S7 V1): the top Upload button and its arrow, the folder menu's
-// items, which folders offer them, and where what is chosen goes.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetTree } from '../src/files/tree'
 import { clearSelection, contextOf, menuActionsFor, type EntryRow } from '../src/files/treeActions'
@@ -23,7 +21,6 @@ import {
 
 useFakeCore()
 
-/** The inputs `click()` was called on, by their `data-test`. */
 let clicked: string[] = []
 beforeEach(() => {
   resetRightPanel()
@@ -66,7 +63,6 @@ const upload = () => wrapper.get('[data-test=panel-action][data-action=upload]')
 const arrow = () => wrapper.find('[data-test=panel-action-more][data-action=upload-more]')
 const input = (t: string) => wrapper.get(`[data-test=${t}]`).element as HTMLInputElement
 
-/** The browser gives `input` the files chosen. */
 async function choose(t: string, files: File[]) {
   const el = input(t)
   Object.defineProperty(el, 'files', { value: files, configurable: true })

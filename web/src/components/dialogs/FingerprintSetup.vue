@@ -1,8 +1,4 @@
 <script setup lang="ts">
-// Setting up fingerprint unlock for this device (PRD-27), always with the password first (decision
-// 6), or why it can't be used at this address; whether the device has a fingerprint reader or a PIN
-// is the browser's business (decision 25), so nothing asks it beforehand. Messages from the core are
-// shown as it wrote them.
 import { computed, nextTick, ref, useTemplateRef } from 'vue'
 import { lockState } from '../../lock'
 import { setUpPasskey } from '../../passkeySetup'
@@ -11,7 +7,6 @@ import Btn from '../ui/Btn.vue'
 
 const emit = defineEmits<{ done: [] }>()
 
-/** Why fingerprint unlock can't be set up at this address; `null` when it can. */
 const passkeyWhyNot = computed(() => {
   switch (lockState.device?.passkeyAvailable) {
     case 'needs_https':

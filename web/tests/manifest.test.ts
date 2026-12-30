@@ -1,5 +1,3 @@
-// What makes the Hub installable as an app (PRD-25): the manifest, its icons and the links in
-// index.html. Read from the disk (this project has no Node types, hence the cast).
 import { describe, expect, it } from 'vitest'
 
 const fs = (await import('node:fs' as string)) as {
@@ -7,13 +5,13 @@ const fs = (await import('node:fs' as string)) as {
   readFileSync(path: URL, encoding: 'utf8'): string
   existsSync(path: URL): boolean
 }
-// Not `new URL(…, import.meta.url)` itself: Vite would turn that into an asset URL.
+// Vite would turn `new URL(…, import.meta.url)` itself into an asset URL.
 const here = import.meta.url
 const publicFile = (path: string) => new URL(`../public${path}`, here)
 
 type Icon = { src: string; sizes: string; type: string; purpose?: string }
 
-/** A PNG's width and height, from its IHDR chunk (bytes 16 to 23, big-endian). */
+/** The size is in bytes 16 to 23 of a PNG, big-endian. */
 function pngSize(path: URL): [number, number] {
   const bytes = fs.readFileSync(path)
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)

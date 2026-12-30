@@ -14,7 +14,6 @@ import { sessionOf } from './harness'
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 const BASE_MS = 1_765_000_000_000
 
-/** A ULID made at `BASE_MS + n` seconds: a larger `n` is a session added later. */
 function ulid(n: number): string {
   let ms = BASE_MS + n * 1000
   let time = ''
@@ -25,7 +24,6 @@ function ulid(n: number): string {
   return time + String(n).padStart(16, '0')
 }
 
-/** Seconds since the epoch at `BASE_MS + n` seconds, as `lastSentAt` and `pinnedAt` are. */
 const at = (n: number) => BASE_MS / 1000 + n
 
 function repoFolder(
@@ -62,7 +60,6 @@ function plainFolder(cwd: string, kind: 'plain' | 'unknown' = 'plain'): SessionF
   }
 }
 
-/** A session `n` (see `ulid`) in `folder`. */
 const s = (n: number, folder: SessionFolder, over: Partial<Session> = {}): Session =>
   sessionOf(ulid(n), { cwd: folder.key, folder, state: 'running', ...over })
 
@@ -211,7 +208,6 @@ describe('sorting', () => {
       lastSentAt: at(100 - i),
     }))
     expect(buildTree(busy, null, P, ALL).order).toEqual(before.order)
-    // Order in the input does not matter either.
     expect(buildTree([...busy].reverse(), null, P, ALL).order).toEqual(before.order)
   })
 
@@ -226,7 +222,6 @@ describe('sorting', () => {
       s(1, NOTES),
     ]
     const before = buildTree(list, null, L, ALL)
-    // tool (50) › app: feat-x (20) then main (10 › 5 by id time) › notes
     expect(before.order).toEqual([ulid(6), ulid(3), ulid(2), ulid(4), ulid(5), ulid(1)])
 
     const sent = list.map((x) => (x.id === ulid(2) ? { ...x, lastSentAt: at(90) } : x))
@@ -241,7 +236,6 @@ describe('sorting', () => {
     )
     expect(buildTree(finished, null, L, ALL).order).toEqual(before.order)
 
-    // The same time: newest id first. No time at all: the id's.
     const tie = [s(2, NOTES, { lastSentAt: at(5) }), s(3, NOTES, { lastSentAt: at(5) })]
     expect(buildTree(tie, null, L, ALL).order).toEqual([ulid(3), ulid(2)])
     const later = [s(7, NOTES), s(3, NOTES, { lastSentAt: at(5) })]
@@ -276,7 +270,6 @@ describe('pinned and filters', () => {
       expect(rest).not.toContain(ulid(4))
       expect(rest).not.toContain(ulid(5))
       if (sortBy === 'lastSent') {
-        // The pinned card sent at 99 lifts neither app above tool nor its feat-x within app.
         expect((tree.groups as Project[]).map((p) => p.key)).toEqual(['pj:R2', 'pj:R1'])
         expect((tree.groups as Project[])[1]!.workspaces.map((w) => w.key)).toEqual([
           'ws:/w/app-feat-x',
@@ -284,7 +277,6 @@ describe('pinned and filters', () => {
         ])
       }
     }
-    // Pinned in the same second: the newer id first.
     const twins = [s(1, MAIN, { pinnedAt: at(1) }), s(2, MAIN, { pinnedAt: at(1) })]
     const same = buildTree(twins, null, P, ALL)
     expect(ids(same.pinned!.cards)).toEqual([ulid(2), ulid(1)])
@@ -304,14 +296,12 @@ describe('pinned and filters', () => {
     expect(ids(inMain.pinned!.cards)).toEqual([ulid(6)])
     const mp = inMain.groups as Project[]
     expect(mp.map((p) => p.key)).toEqual(['pj:R1'])
-    // Only the main checkout is left in app: no workspace layer.
     expect(mp[0]!.single!.key).toBe('ws:/r/app')
     expect(ids(mp[0]!.single!.cards)).toEqual([ulid(5)])
 
     const byBranch = buildTree(list, null, P, { query: '  FEAT-X ' })
     expect(ids(byBranch.pinned!.cards)).toEqual([ulid(1)])
     expect((byBranch.groups as Project[]).map((p) => ids(p.single!.cards))).toEqual([[ulid(4)]])
-    // The branch alone, not in the path.
     const elsewhere = s(9, repoFolder('/w/wt3', 'R1', 'app', 'worktree', 'feat-z'))
     const onlyBranch = buildTree([elsewhere, ...list], null, P, { query: 'FEAT-Z' })
     expect((onlyBranch.groups as Project[]).map((p) => ids(p.single!.cards))).toEqual([[ulid(9)]])
@@ -372,7 +362,6 @@ describe('pinned and filters', () => {
       'idle',
     ])
 
-    // The worst of a project: background over idle, working over background.
     expect(projects([idle, bg])[0]).toMatchObject({ worst: 'background' })
     const both = [s(5, MAIN, { turnRunning: true }), s(4, MAIN, { background: work })]
     expect(projects(both)[0]).toMatchObject({ worst: 'working' })
@@ -409,7 +398,6 @@ describe('status mode', () => {
     expect(where[ulid(4)]).toEqual([true, 'app · feat-x'])
     expect(where[ulid(3)]).toEqual([true, 'tool · master'])
 
-    // Sorted within the group by `sortBy`; another card changing group moves no one else.
     const ended = [s(9, MAIN, { state: 'ended' }), s(8, WT1, { state: 'ended' }), ...list]
     const L: Prefs = { ...S, sortBy: 'lastSent' }
     const withSend = ended.map((x) => (x.id === ulid(3) ? { ...x, lastSentAt: at(500) } : x))
@@ -417,7 +405,6 @@ describe('status mode', () => {
     expect(endedIds(withSend)).toEqual([ulid(3), ulid(9), ulid(8), ulid(7)])
     const moved = withSend.map((x) => (x.id === ulid(8) ? { ...x, state: 'waiting' as const } : x))
     expect(endedIds(moved)).toEqual([ulid(3), ulid(9), ulid(7)])
-    // Project mode cards show no second line.
     expect(projects(list)[0]!.workspaces[0]!.cards[0]!.showWhere).toBe(false)
   })
 
@@ -456,7 +443,6 @@ describe('order and keys', () => {
       expect(filtered.order).toEqual(tree.order)
       expect(filtered.keysOf).toEqual(tree.keysOf)
     }
-    // Collapsed groups are in the order all the same.
     expect(buildTree(list, null, { ...P, collapsed: ['pj:R1'] }, ALL).order).toEqual(tree.order)
 
     const byStatus = buildTree(list, null, S, { query: '' })
@@ -572,7 +558,6 @@ describe('machines (PRD-33)', () => {
       'm:b:pj:R5',
     ])
     expect(kept.has('pinned') && kept.has('m:a:pinned') && kept.has('st:waiting')).toBe(true)
-    // While the machines are not known yet, a machine missing from the lists keeps its keys.
     const early = keysStillThere(collapsed, lists.slice(0, 1), false)
     expect(collapsed.filter((k) => early.has(k))).toEqual([
       'pj:R1',

@@ -1,4 +1,3 @@
-// Restarting a conversation (PRD-54): what is asked of the core and when, whoever looks on.
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ItemsView, Session } from '../src/api'
@@ -41,7 +40,6 @@ const RESUME = 'POST /api/sessions/S1/resume'
 const NEW = 'POST /api/sessions'
 const DELETE = 'DELETE /api/sessions/S1'
 const S1 = sessionOf('S1', { state: 'running', lastSentAt: 1 })
-/** As one just opened, in which nothing was said. */
 const EMPTY = sessionOf('S1', { state: 'running', title: '' })
 const S2 = sessionOf('S2', { state: 'running', title: '' })
 const ended = { status: 202, body: {} }
@@ -56,7 +54,6 @@ const now = async (over: Partial<Session>, s = S1) => {
   await settle()
 }
 
-/** Signed in on `s`, whose conversation is `view`, the events connected. */
 async function shows(s: Session, view: Partial<ItemsView> = {}) {
   seq = 0
   answer('GET /api/auth/state', state(true, true))
@@ -96,7 +93,6 @@ describe('restarts the conversation', () => {
     expect(st()).toMatchObject({ restarting: true, error: '' })
     ending.give(ended)
     await settle()
-    // Another change of it is not its end.
     await now({ title: 'New' })
     expect(sent()).toEqual([END])
     await now({ state: 'ended' })
@@ -216,7 +212,6 @@ describe('what fails', () => {
     answer(END, 'network-error')
     await restartSession('local', 'S1')
     expect(st().error).toBe(`Couldn't restart: ${texts.unreachable}`)
-    // The lists are read again then.
     session.phase = 'ready'
     await settle()
     answer(END, ended)
@@ -247,7 +242,6 @@ describe('keeps the mode and the model', () => {
     answer(`PUT /api/sessions/${id}/mode`, error(409, 'REJECTED', 'no plan'))
     answer(`PUT /api/sessions/${id}/model`, error(409, 'REJECTED', 'no model'))
   }
-  /** S1, which had `chosen`, is restarted and has `after`. */
   async function restarts(after: Partial<ItemsView>) {
     answer(END, ended)
     answer(RESUME, ok(S1))
@@ -281,10 +275,8 @@ describe('keeps the mode and the model', () => {
     const high = { id: 'high', name: 'High' }
     const max = { id: 'max', name: 'Max' }
     const had = { ...chosen, mode: 'auto', efforts: [low, high], effort: 'high' }
-    /** As it starts: with the first model, and that one's efforts. */
     const started = { ...fresh, efforts: [low, max], effort: 'max' }
 
-    /** Restarts S1, which had `had`; once the model is set again, it has `then`. */
     async function restartsTo(then: Partial<ItemsView>) {
       await shows(S1, had)
       const set = later()
@@ -300,7 +292,6 @@ describe('keeps the mode and the model', () => {
 
     it('after the model, by the efforts of that model', async () => {
       answer(EFFORT, ok({ effort: 'high' }))
-      // Not known yet which one is in use.
       await restartsTo({ efforts: [low, high], effort: null })
       expect(puts()).toEqual([{ model: 'm2' }, { effort: 'high' }])
       expect(has('send-error')).toBe(false)
@@ -490,7 +481,6 @@ describe('keeps the mode and the model', () => {
     })
 
     it('while an empty one is replaced: nothing is done by halves', async () => {
-      // As in the app, where other windows are asked for the tab first.
       setElsewhere(async () => false)
       try {
         await shows(EMPTY, { ...chosen, items: [] })
@@ -608,7 +598,6 @@ describe('when it cannot', () => {
   const compaction = { type: 'compaction', trigger: 'auto', state: 'pending' }
   it.each<[string | null, Partial<Session>, Record<string, unknown>]>([
     [null, {}, {}],
-    // The turn goes on while the agent waits.
     ['question', { turnRunning: true }, { pending: [request], turnRunning: true }],
     ['question', { state: 'waiting', turnRunning: true }, { turnRunning: true }],
     ['working', { turnRunning: true }, { queued: [{ queueId: 'p1', text: 'x' }] }],
@@ -618,7 +607,6 @@ describe('when it cannot', () => {
     ['unsaid', { lastSentAt: null }, { items: [] }],
     ['unsaid', { lastSentAt: null, title: '', pinnedAt: 5 }, { items: [] }],
     [null, { lastSentAt: null, title: '' }, { items: [] }],
-    // Something was said in it, though the agent could not read it back.
     [null, { title: '' }, { items: [] }],
     ['loading', {}, { unavailable: true }],
   ])('%s: %j %j', async (why, over, view) => {
@@ -642,7 +630,6 @@ describe('restarts an empty conversation', () => {
     const adding = later()
     answer(NEW, adding.reply)
     answer(DELETE, { status: 204 })
-    // Typed just now: not kept as a draft yet.
     await input().setValue('half a message')
     await wrapper.get('[data-test=restart-conversation]').trigger('click')
     await settle()
@@ -677,7 +664,7 @@ describe('restarts an empty conversation', () => {
     expect(pendingFiles('local/S2')).toEqual(['/w/a.log'])
     expect(pendingPictures('local/S1')).toEqual([])
     expect(pendingPictures('local/S2').map((p) => p.name)).toEqual(['a.png'])
-    // It went on: made ready, or failed as jsdom cannot open it.
+    // It may also fail, as jsdom cannot open a picture.
     await vi.waitFor(() => {
       const [p] = pendingPictures('local/S2')
       expect(p!.state === 'failed' || p!.content !== null).toBe(true)

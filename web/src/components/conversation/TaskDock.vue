@@ -1,10 +1,4 @@
 <script setup lang="ts">
-// The agent's to-do list, as a card above the composer (PRD-11): shown while the list has an
-// entry that is not completed, its title the count completed out of all. It starts closed and
-// opens to the list, completed entries struck through; it remembers whether it is open while the
-// list changes (the conversation view gives it a new instance for another session). The list is
-// the conversation's to-do state (`todoStateKey`), shown as text only. Its frame is `DockCard`,
-// shared with the background card.
 import { computed, inject, ref } from 'vue'
 import { texts } from '../../texts'
 import DockCard from './DockCard.vue'

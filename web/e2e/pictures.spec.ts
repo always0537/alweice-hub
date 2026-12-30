@@ -12,13 +12,6 @@ import {
   writeScript,
 } from './helpers'
 
-// Pictures an agent showed (PRD-24), against the core's script driver (see helpers.ts) and copies
-// stored through the core's test hook: what only a real browser and a real core show — the
-// sandboxed frame drawing, its height, a picture that navigates, what a picture cannot reach, the
-// built-in libraries, Enlarge, the new tab, the reading position, another browser and a phone.
-// The card's states, texts and grouping are in tests/picture-card.test.ts and
-// tests/turns-view.test.ts. Each test leaves without its agent and with the script empty (the
-// copies stay; the core removes them after 30 days).
 const AGENT = 'e2e pictures'
 const S_PIC = '99999999-9999-4999-8999-999999999991'
 const S_LIVE = '99999999-9999-4999-8999-999999999992'
@@ -28,7 +21,6 @@ test.afterEach(async () => {
   await removeAgents((name) => name === AGENT)
 })
 
-/** Stores a copy of a picture with the core's test hook; answers its id. */
 async function storePicture(page: Page, html: string, title = 'Flow'): Promise<string> {
   const res = await page.request.post('/api/test/pictures', {
     data: { session: 'e2e', path: 'C:\\d\\flow.html', title, html, createdAt: null },
@@ -37,7 +29,6 @@ async function storePicture(page: Page, html: string, title = 'Flow'): Promise<s
   return ((await res.json()) as { id: string }).id
 }
 
-/** A history item: the picture tool that showed `id`. */
 const pictureItem = (id: string, n = 1, title = 'Flow') => ({
   type: 'tool',
   title,
@@ -53,7 +44,6 @@ const pictureItem = (id: string, n = 1, title = 'Flow') => ({
 })
 const user = (text: string) => ({ type: 'user', text })
 const assistant = (text: string, messageId = 'h1') => ({ type: 'assistant', text, messageId })
-/** A long answer: `count` paragraphs, `Paragraph 1.` to `Paragraph <count>.`. */
 const paragraphs = (count: number) =>
   Array.from({ length: count }, (_, i) => `Paragraph ${i + 1}.`).join('\n\n')
 
@@ -62,7 +52,6 @@ async function signedInWithAgent(page: Page) {
   await addAgent(page, '~/.claude-e2e', AGENT)
 }
 
-/** Writes a history of `items` and adds it; the conversation is then shown. */
 async function showHistory(page: Page, items: unknown[], name: string) {
   const at = Math.floor(Date.now() / 1000) + 3600
   writeScript({
@@ -80,7 +69,6 @@ const scroller = (page: Page) => page.getByTestId('scroller')
 const heightOf = async (l: Locator) => (await l.boundingBox())!.height
 const widthOf = async (l: Locator) => (await l.boundingBox())!.width
 
-/** Aborts every request that is not to the Hub. */
 async function onlyTheHub(page: Page, origin: string) {
   await page.context().route(
     (url) => !url.href.startsWith(origin),
@@ -106,7 +94,6 @@ test('a picture shows where the tool was called', async ({ page }) => {
   await expect(frame).toHaveAttribute('referrerpolicy', 'no-referrer')
   await expect(frame).toHaveAttribute('src', new RegExp(`^/api/pictures/${id}/view\\?t=[A-Za-z0-9]{16,64}$`))
   await expect(page.frameLocator('[data-test=picture-frame] >> nth=0').getByText('Hi')).toBeVisible()
-  // As wide as the conversation's column; as high as the picture.
   const column = page.getByTestId('content').getByTestId('items')
   expect(Math.abs((await widthOf(card)) - (await widthOf(column)))).toBeLessThanOrEqual(1)
   await expect.poll(() => heightOf(frame)).toBeGreaterThanOrEqual(296)
@@ -114,7 +101,6 @@ test('a picture shows where the tool was called', async ({ page }) => {
   await expect(card.getByRole('button', { name: 'Enlarge' })).toBeVisible()
   await expect(card.getByRole('link', { name: 'Open in new tab' })).toBeVisible()
 
-  // A picture higher than 80% of the scrolling area stops there and scrolls inside.
   const tallFrame = frames(page).nth(1)
   await tallFrame.scrollIntoViewIfNeeded()
   await expect(tallFrame).toBeVisible()
@@ -129,7 +115,6 @@ test('a picture shows where the tool was called', async ({ page }) => {
   })
   expect(scrolled).toBe(500)
 
-  // Live: the placeholder (fixed height, no text) until the picture is ready, then the picture.
   writeScript({
     log: freshLog('pictures-live'),
     live: {
@@ -162,7 +147,6 @@ test('a picture shows where the tool was called', async ({ page }) => {
       ],
     },
   })
-  // The picture's page answers late, so the placeholder can be seen.
   let release!: () => void
   const held = new Promise<void>((resolve) => (release = resolve))
   await page.route('**/api/pictures/*/view?t=*', async (route) => {
@@ -202,7 +186,6 @@ test('a picture that navigates is put away', async ({ page, baseURL }) => {
   await expect(page.getByTestId('content').locator('iframe')).toHaveCount(0)
   await expect(cards(page).getByTestId('picture-enlarge')).toHaveCount(0)
 
-  // Loaded again after a reload: navigating again, put away again.
   const loaded = ids.map((id) => page.waitForRequest((r) => r.url().includes(`/api/pictures/${id}/view?t=`)))
   await page.reload()
   await Promise.all(loaded)
@@ -260,7 +243,6 @@ fetch('/api/sessions').then(() => 'ok', () => 'blocked').then((v) => {
     fetch: 'blocked',
   })
 
-  // Links go nowhere: the frame stays, the Hub stays where it is, no window opens.
   await inside.getByRole('link', { name: 'Away' }).click()
   await inside.getByRole('link', { name: 'Elsewhere' }).click()
   await page.waitForTimeout(500)
@@ -291,9 +273,7 @@ test('built-in libraries draw', async ({ page, baseURL }) => {
     await storePicture(page, mermaid('flowchart TD; A--'), 'Broken'),
     await storePicture(page, "<body>Thrown<script>throw new Error('x')</script></body>", 'Thrown'),
   ]
-  // The first read of a file after a build can take seconds on Windows, while the virus scanner
-  // goes through it (over 2 s for Mermaid on an idle machine). Each library is read once here, so
-  // the waits below are for the drawing only.
+  // On Windows the virus scanner can make the first read of a file after a build take seconds.
   for (const lib of ['mermaid@11/mermaid.min.js', 'chart.js@4/chart.umd.min.js']) {
     expect((await page.request.get(`/picture-lib/${lib}`)).status(), lib).toBe(200)
   }
@@ -319,7 +299,6 @@ test('built-in libraries draw', async ({ page, baseURL }) => {
   const size = await canvas.evaluate((c: HTMLCanvasElement) => [c.width, c.height])
   expect(size[0]).toBeGreaterThan(0)
   expect(size[1]).toBeGreaterThan(0)
-  // A picture that fails is still shown as it is; the card is not a failed one.
   for (const n of [2, 3]) {
     await frames(page).nth(n).scrollIntoViewIfNeeded()
     await expect(frames(page).nth(n)).toBeVisible()
@@ -327,7 +306,6 @@ test('built-in libraries draw', async ({ page, baseURL }) => {
   await expect(inside(3).getByText('Thrown')).toBeVisible()
   await expect(cards(page)).toHaveCount(4)
   await expect(page.getByTestId('content').locator('[data-test=tool][data-state=failed]')).toHaveCount(0)
-  // The Hub goes on as before.
   await page.getByTestId('resume').scrollIntoViewIfNeeded()
   await expect(page.getByTestId('resume')).toBeEnabled()
   for (const url of requests) expect(url.startsWith(origin), url).toBe(true)
@@ -352,7 +330,6 @@ test('enlarge and close', async ({ page }) => {
   const bigFrame = enlarged.locator('iframe')
   const viewport = page.viewportSize()!
 
-  // Escape on the Hub's page.
   await enlarge.click()
   await expect(enlarged).toBeVisible()
   const box = (await enlarged.boundingBox())!
@@ -369,11 +346,9 @@ test('enlarge and close', async ({ page }) => {
   await expect(enlarged).toHaveCount(0)
   await expect(enlarge).toBeFocused()
   expect(await scroller(page).evaluate((el) => el.scrollTop)).toBe(top)
-  // The card's own frame was not loaded again.
   await expect(frames(page)).toBeVisible()
   expect(await frames(page).getAttribute('src')).toBe(cardSrc)
 
-  // Escape inside the picture (I5).
   await enlarge.click()
   await expect(bigFrame).toBeVisible()
   await page.frameLocator('[data-test=picture-enlarged] iframe').locator('body').click()
@@ -382,7 +357,6 @@ test('enlarge and close', async ({ page }) => {
   await expect(enlarge).toBeFocused()
   expect(await scroller(page).evaluate((el) => el.scrollTop)).toBe(top)
 
-  // The close button.
   await enlarge.click()
   await expect(enlarged).toBeVisible()
   await enlarged.getByRole('button', { name: 'Close' }).click()
@@ -417,7 +391,6 @@ test('open in a new tab', async ({ page, context }) => {
 test('pictures keep the reading position', async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 700 })
   await signedInWithAgent(page)
-  // Grows by 400px when the test says so, well after it was ready.
   const growing = `<body style="margin:0;background:#fff"><div style="height:200px">Grows</div>
 <script>addEventListener('message', (e) => { if (e.data === 'grow') { const d = document.createElement('div'); d.style.height = '400px'; document.body.appendChild(d) } })</script></body>`
   const grow = (frame: Locator) =>
@@ -426,7 +399,6 @@ test('pictures keep the reading position', async ({ page }) => {
     scroller(page).evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
   const jump = page.getByTestId('jump-latest')
 
-  // (a) At the bottom, the picture last: still at the bottom once it grew.
   const a = await storePicture(page, growing)
   await showHistory(page, [user('Draw'), assistant(paragraphs(40)), pictureItem(a)], 'pictures-scroll-a')
   await expect(frames(page)).toBeVisible()
@@ -437,7 +409,6 @@ test('pictures keep the reading position', async ({ page }) => {
   await expect.poll(fromBottom).toBeLessThan(2)
   await expect(jump).toHaveCount(0)
 
-  // (b) Scrolled up, the picture below what is seen: the scroll position does not move.
   writeScript({})
   const b = await storePicture(page, growing)
   const S_B = '99999999-9999-4999-8999-999999999993'
@@ -460,7 +431,6 @@ test('pictures keep the reading position', async ({ page }) => {
   await expect.poll(() => heightOf(frames(page))).toBeGreaterThan(beforeB + 100)
   expect(await scroller(page).evaluate((el) => el.scrollTop)).toBe(100)
 
-  // (c) Scrolled down past the picture: what is read does not move.
   const c = await storePicture(page, growing)
   const S_C = '99999999-9999-4999-8999-999999999994'
   writeScript({
@@ -473,7 +443,6 @@ test('pictures keep the reading position', async ({ page }) => {
   const reference = page.getByTestId('content').getByText('Paragraph 30.', { exact: true })
   await reference.scrollIntoViewIfNeeded()
   await expect(frames(page)).toBeAttached()
-  // The picture ready (its frame shown), above what is seen.
   await expect.poll(() => frames(page).evaluate((f) => getComputedStyle(f).visibility)).toBe('visible')
   await reference.evaluate((el) => el.scrollIntoView({ block: 'center' }))
   await expect(jump).toBeVisible()

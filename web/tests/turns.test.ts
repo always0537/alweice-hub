@@ -1,5 +1,3 @@
-// A conversation's items laid out as turns and groups, and the diff rows behind the files a turn
-// changed; plain functions, no component mounted.
 import { describe, expect, it } from 'vitest'
 import type { Item, ToolDiff, ToolItem, ToolKind } from '../src/api'
 import { diffRows } from '../src/components/conversation/tools'
@@ -145,7 +143,6 @@ describe('layoutTurns', () => {
       item(6),
       item(7),
     ])
-    // One list of changed files, over the whole turn.
     expect(turn.changedFiles).toEqual([
       { path: 'a.rs', added: 2, removed: 2, diffs: [1, 4] },
       { path: 'b.rs', added: 1, removed: 1, diffs: [2] },
@@ -208,7 +205,6 @@ describe('layoutTurns', () => {
 
     expect(only([u(), t(), r(), a()]).entries).toEqual([item(1), item(2), item(3)])
 
-    // Text, unsent messages and notices end a group too.
     expect(only([u(), t(), a(), t(), a()]).entries).toEqual([item(1), item(2), item(3), item(4)])
     expect(only([u(), t(), u('x', false), t(), a()]).entries).toEqual([
       item(1),
@@ -218,7 +214,6 @@ describe('layoutTurns', () => {
     ])
     expect(only([u(), t(), n(), t(), a()]).entries).toEqual([item(1), item(2), item(3), item(4)])
 
-    // A to-do update is a tool call: it joins a group.
     expect(only([u(), t('execute'), td(), a()]).entries).toEqual([
       {
         type: 'group',
@@ -261,7 +256,6 @@ describe('layoutTurns', () => {
       expect(entry).toMatchObject({ type: 'group', summary: summaryOf({ counts: { [key]: 2 } }) })
     }
 
-    // Failed calls are counted; requests in the group are not.
     const failed = only([u(), t('edit'), r(), t('write', false), t('execute', false), a()])
     expect(failed.entries[0]).toMatchObject({
       type: 'group',
@@ -281,16 +275,13 @@ describe('layoutTurns', () => {
       current: null,
     })
 
-    // The write before it and the reads after it are grouped by the usual rules.
     expect(only([u(), t('write'), pic(), t('read'), t('read')]).entries).toEqual([
       item(1),
       item(2),
       reads(3, [3, 4]),
     ])
     expect(only([u(), t('read'), t('read'), pic()]).entries).toEqual([reads(1, [1, 2]), item(3)])
-    // Thinking between two pictures stands alone too.
     expect(only([u(), pic(), th(), pic()]).entries).toEqual([item(1), item(2), item(3)])
-    // Whatever its state: failed, without an id, running.
     for (const other of [pic(false, null), pic(true, null), pic(null, null)]) {
       expect(only([u(), t('read'), other, t('read')]).entries).toEqual([
         item(1),
@@ -303,7 +294,6 @@ describe('layoutTurns', () => {
         reads(4, [4, 5]),
       ])
     }
-    // A group's summary never counts a picture.
     for (const entry of only([u(), t('read'), r(), t('read'), pic(), t('edit')]).entries) {
       if (entry.type === 'group') expect(entry.summary).toEqual(summaryOf({ counts: { reads: 2 } }))
     }
@@ -359,22 +349,22 @@ describe('layoutTurns', () => {
     const write: ToolDiff = { path: 'b.rs', oldText: null, newText: 'one\ntwo\nthree\n' }
     const items: Item[] = [
       u(),
-      t('edit', true, { title: 'Edit a.rs', target: 'a.rs', diff: edit1 }), // 1
-      t('edit', true, { title: 'Edit a.rs', target: 'a.rs', diff: edit2 }), // 2
-      t('write', true, { title: 'Write b.rs', target: 'b.rs', diff: write }), // 3
+      t('edit', true, { title: 'Edit a.rs', target: 'a.rs', diff: edit1 }),
+      t('edit', true, { title: 'Edit a.rs', target: 'a.rs', diff: edit2 }),
+      t('write', true, { title: 'Write b.rs', target: 'b.rs', diff: write }),
       t('edit', false, {
         title: 'Edit c.rs',
         target: 'c.rs',
         diff: { path: 'c.rs', oldText: 'c', newText: 'C' },
-      }), // 4
+      }),
       t('edit', null, {
         title: 'Edit d.rs',
         target: 'd.rs',
         diff: { path: 'd.rs', oldText: 'd', newText: 'D' },
-      }), // 5
-      t('delete', true, { title: 'Delete e.rs', target: 'e.rs' }), // 6
-      t('move', true, { title: 'Move' }), // 7
-      t('execute', true, { title: 'Run ls', target: 'ls' }), // 8
+      }),
+      t('delete', true, { title: 'Delete e.rs', target: 'e.rs' }),
+      t('move', true, { title: 'Move' }),
+      t('execute', true, { title: 'Run ls', target: 'ls' }),
       a(),
     ]
     const sum = (d: ToolDiff, kind: 'add' | 'del') =>
@@ -392,7 +382,6 @@ describe('layoutTurns', () => {
     expect(sum(edit1, 'add') + sum(edit2, 'add')).toBe(2)
     expect(sum(edit1, 'del') + sum(edit2, 'del')).toBe(2)
 
-    // One change of a path with a diff and one without: no line counts, only the diff's position.
     const mixed = only([
       u(),
       t('edit', true, { target: 'a.rs', diff: edit1 }),
@@ -403,14 +392,12 @@ describe('layoutTurns', () => {
       { path: 'a.rs', added: null, removed: null, diffs: [1, 3] },
     ])
 
-    // The diff's path wins over the target.
     const moved = only([
       u(),
       t('edit', true, { target: 'old.rs', diff: { ...write, path: 'new.rs' } }),
     ])
     expect(moved.changedFiles.map((f) => f.path)).toEqual(['new.rs'])
 
-    // Each turn lists its own files; the running turn lists none.
     const [first, second] = turns(
       layout(
         [u(), t('delete', true, { target: 'x.rs' }), u(), t('delete', true, { target: 'y.rs' })],
@@ -490,13 +477,11 @@ describe('compaction (PRD-21)', () => {
 
   it('compactions with a state make no entry', () => {
     expect(only([u(), a(), c('manual', 'pending')], true).entries).toEqual([item(1)])
-    // One that succeeded is an entry of the turn its message started.
     expect(only([u('/compact'), c('manual')]).entries).toEqual([item(1)])
     const failed = only([u(), c('auto', 'failed'), a()])
     expect(failed.entries).toEqual([item(2)])
     expect(indexesOf(failed)).not.toContain(1)
 
-    // A compaction never starts a turn.
     const all = turns(layout([u('/compact'), c('manual'), u('next'), c('auto', 'failed'), a()]))
     expect(all.map((turn) => [turn.key, turn.user])).toEqual([
       [0, 0],
@@ -513,11 +498,9 @@ describe('compaction (PRD-21)', () => {
       { type: 'group', key: 1, indexes: [1, 2, 4], summary: three, current: null },
       item(5),
     ])
-    // While it runs.
     expect(only([u(), t(), t(), c('auto', 'pending'), t('read', null)], true).entries).toEqual([
       { type: 'group', key: 1, indexes: [1, 2, 4], summary: three, current: 4 },
     ])
-    // One that succeeded splits the group where it is.
     expect(only([u(), t(), t(), c('auto'), t(), a()]).entries).toEqual([
       {
         type: 'group',

@@ -1,5 +1,3 @@
-// `/reload` (PRD-74): when it restarts the conversation shown, and what is said when it does not.
-// How a restart goes on from there is in `restart.test.ts`.
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ItemsView, Session } from '../src/api'
 import { resetCommands } from '../src/commands'
@@ -51,7 +49,6 @@ async function now(over: Partial<Session>, s = S1, from = 'local') {
   await settle()
 }
 
-/** Signed in on `s`, whose conversation is `view`, with S2 beside it. */
 async function shows(s: Session = S1, view: Partial<ItemsView> = {}) {
   seq = 0
   answer('GET /api/auth/state', state(true, true))
@@ -71,7 +68,6 @@ const byTest = (name: string) => wrapper.find(`[data-test=${name}]`)
 const input = () => wrapper.get<HTMLTextAreaElement>('[data-test=chat-input]')
 const typed = () => input().element.value
 const said = () => (byTest('send-error').exists() ? byTest('send-error').text() : null)
-/** Everything asked of the core that changes something in a session. */
 const sent = () =>
   calls
     .filter((c) => c.method !== 'GET' && c.path.includes('/sessions'))

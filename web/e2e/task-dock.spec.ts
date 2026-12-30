@@ -12,10 +12,6 @@ import {
   writeScript,
 } from './helpers'
 
-// The agent's to-do list in a live conversation, against the core's script driver (see
-// helpers.ts): the Tasks card above the composer follows the list while the turn runs, each to-do
-// call says what it changed, and the card is gone once the conversation ended. The test leaves
-// without its agent and with the script empty.
 const AGENT = 'e2e tasks'
 
 const delay = (delayMs: number) => ({ delayMs })
@@ -23,7 +19,6 @@ const noChange = { output: null, diff: null, title: null, kind: null, target: nu
 type Todo = { id: string | null; text: string | null; status: string | null }
 const todos = (op: string, items: Todo[]) => ({ op, items })
 
-/** A to-do call and its result; `after` is the to-do change only the result knows. */
 function todoCall(id: string, title: string, call: unknown, after: unknown = null) {
   return [
     {
@@ -45,7 +40,6 @@ function todoCall(id: string, title: string, call: unknown, after: unknown = nul
 
 const STEP_MS = 2000
 const steps = [
-  // A whole list written: one of three done.
   ...todoCall(
     't1',
     'TodoWrite',
@@ -56,7 +50,6 @@ const steps = [
     ]),
   ),
   delay(STEP_MS),
-  // Tasks one by one: created (the ids only the result knows), then one completed, then read.
   ...todoCall(
     't2',
     'TaskCreate',
@@ -70,7 +63,6 @@ const steps = [
   ...todoCall('t3', 'TaskUpdate', todos('update', [{ id: '1', text: null, status: 'completed' }])),
   delay(STEP_MS),
   ...todoCall('t4', 'TaskList', todos('read', [])),
-  // The turn keeps running, so the card stays.
   delay(60000),
 ]
 
@@ -94,7 +86,6 @@ test('tasks dock and todo changes', async ({ page }) => {
   await page.getByTestId('chat-input').fill('Plan it')
   await page.getByTestId('chat-input').press('Enter')
 
-  // The card, above the composer, closed; it follows the list as it changes.
   const dock = contentOf(page).getByTestId('task-dock')
   const title = dock.getByTestId('task-dock-title')
   const toggle = dock.getByTestId('task-dock-toggle')
@@ -108,7 +99,6 @@ test('tasks dock and todo changes', async ({ page }) => {
   await expect(tasks.nth(0)).toHaveClass(/line-through/)
   await expect(tasks.nth(1)).not.toHaveClass(/line-through/)
 
-  // The tasks made one by one are the latest list; it changes in place, still open.
   await expect(title).toHaveText('Tasks 0/2')
   await expect(tasks).toHaveText(['Plan the work', 'Ship it'])
   await expect(title).toHaveText('Tasks 1/2')
@@ -116,12 +106,9 @@ test('tasks dock and todo changes', async ({ page }) => {
   await expect(tasks.nth(1)).not.toHaveClass(/line-through/)
   await expect(toggle).toHaveAttribute('aria-label', 'Hide tasks')
   await expect(contentOf(page).getByTestId('task-dock')).toHaveCount(1)
-  // The card sits right above the composer.
   const below = await dock.evaluate((el) => el.nextElementSibling?.getAttribute('data-test'))
   expect(below).toBe('chat')
 
-  // In the conversation, the calls are one group (folded while the turn runs); opened, each
-  // says what it changed.
   const tools = contentOf(page).getByTestId('tool')
   await expect(tools).toHaveCount(0)
   await contentOf(page).getByTestId('group-summary').click()
@@ -134,7 +121,6 @@ test('tasks dock and todo changes', async ({ page }) => {
   ])
   await expect(contentOf(page).getByTestId('items')).not.toContainText('Check to-dos')
 
-  // Ended: no card.
   await endShown(page)
   await expect(contentOf(page).getByTestId('task-dock')).toHaveCount(0)
 })

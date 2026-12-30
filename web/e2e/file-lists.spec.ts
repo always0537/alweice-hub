@@ -3,9 +3,6 @@ import { join } from 'node:path'
 import type { Locator, Page } from '@playwright/test'
 import { coreUrl, expect, sidebarOf, signIn, test, work } from './helpers'
 
-// Several file lists side by side (PRD-43) in a real browser: what only layout shows. Each test has
-// a folder of its own under `work`, taken away after.
-
 let folder = ''
 
 test.beforeEach(({}, info) => {
@@ -29,7 +26,6 @@ async function boxOf(locator: Locator) {
   return { ...box, right: box.x + box.width }
 }
 
-/** Signed in, on a file's tab, the main list at the test's folder, `added` more beside it. */
 async function openLists(page: Page, width: number, added: number) {
   await page.setViewportSize({ width, height: 800 })
   await signIn(page)
@@ -63,7 +59,6 @@ test('lists that do not fit scroll sideways, and the main area keeps its room (V
   expect((await boxOf(page.getByTestId('content'))).width).toBeGreaterThanOrEqual(480)
   await expect(sidebarOf(page)).toBeVisible()
 
-  // The bottom, given something to show, stays while the lists scroll.
   const footer = page.getByTestId('panel-footer')
   await footer.evaluate((el) => (el.style.minHeight = '20px'))
   const before = await boxOf(footer)
@@ -76,7 +71,6 @@ test('lists that do not fit scroll sideways, and the main area keeps its room (V
   expect(await boxOf(footer)).toEqual(before)
   expect(before.width).toBeGreaterThan(500)
 
-  // Behind the transfers, no list loses its place.
   const lastTree = lists(page).last().getByTestId('tree')
   await lastTree.evaluate((el) => (el.scrollTop = 283))
   await page.getByTestId('transfers-button').click()
@@ -88,7 +82,6 @@ test('lists that do not fit scroll sideways, and the main area keeps its room (V
   await expect.poll(() => lastTree.evaluate((el) => el.scrollTop)).toBe(283)
   expect(await scrollLeftOf(page)).toBe(0)
 
-  // The window narrower: the panel gives way first, and closes only below 220.
   for (const [width, left] of [
     [1100, 340],
     [1000, 240],
@@ -112,7 +105,6 @@ test('the edge dragged follows the pointer, the right edge of its list staying (
   const last = lists(page).last()
   const handle = last.getByTestId('pane-resize')
 
-  /** Drags the edge by each of `steps` in turn, from where it was. */
   async function drag(steps: number[]) {
     const right = (await boxOf(last)).right
     const at = await boxOf(handle)
@@ -133,7 +125,6 @@ test('the edge dragged follows the pointer, the right edge of its list staying (
   await drag([-20, -40, -60, -50, -40, -30])
   expect((await boxOf(last)).width).toBe(310)
 
-  // Where they fit, the panel itself grows and shrinks.
   await page.setViewportSize({ width: 2000, height: 800 })
   await expect.poll(() => columns(page).evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
   await drag([-20, -40, -60, -30])
@@ -182,18 +173,16 @@ test('the top of a list keeps to three rows at 280px and to the list at 220px', 
 }) => {
   await openLists(page, 1280, 1)
   const [main, last] = [lists(page).first(), lists(page).last()]
-  // Something copied, so that Paste is there too.
   await main.getByTestId('tree-item').filter({ hasText: 'f00' }).click({ modifiers: ['Control'] })
   await main.locator('[data-test=selection-bar] [data-action=copy]').click()
 
-  /** The buttons and the path of a list's top, how many lines each row takes, and its machine. */
   const topOf = (list: Locator) =>
     list.getByTestId('panel-top').evaluate((top) => {
       const drawn = (el: Element) =>
         [...el.querySelectorAll<HTMLElement>('button, input')].filter((b) => b.offsetParent !== null)
       const { left, right } = top.getBoundingClientRect()
       return {
-        // The drives are this computer's own: only Windows has them.
+        // Only Windows has drives.
         names: drawn(top)
           .map((b) => b.dataset.action ?? b.dataset.test ?? 'machine')
           .filter((name) => name !== 'panel-drive'),
@@ -222,7 +211,6 @@ test('the top of a list keeps to three rows at 280px and to the list at 220px', 
     [main, names.main],
     [last, names.last],
   ] as const) {
-    // The panel's own edge takes 1px of the main one.
     expect((await boxOf(list)).width).toBeLessThanOrEqual(280)
     expect(await topOf(list)).toMatchObject({ names: expected, outside: [], lines: oneLine })
   }
@@ -233,7 +221,6 @@ test('the top of a list keeps to three rows at 280px and to the list at 220px', 
   expect(added).toMatchObject({ names: names.last, outside: [] })
   expect(added.machine).toBeGreaterThanOrEqual(96)
 
-  // The main list alone, at its narrowest.
   await last.getByTestId('panel-close').click()
   await expect(lists(page)).toHaveCount(1)
   await page.getByTestId('right-resize').press('Home')

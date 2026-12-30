@@ -1,7 +1,3 @@
-// When nothing answers (PRD-40): the Hub cannot be reached, or another machine cannot. What is
-// unsaved waits. A machine coming back says so itself (`machine.state`); for everything else the
-// Hub's sign-in state is read every 5 seconds, once for the whole page, and an answer sets every
-// file that waits going again.
 import { type AuthState, getAuthState, Unreachable } from '../../api'
 import { lockState } from '../../lock'
 import { session } from '../../session'
@@ -16,7 +12,6 @@ const POLL_MS = 5000
 let poll: ReturnType<typeof setInterval> | undefined
 let asking: Promise<AuthState | null> | null = null
 
-/** The Hub's sign-in state; `null` when it does not answer. Asked once for all who ask at once. */
 function askHub(): Promise<AuthState | null> {
   asking ??= getAuthState({ quiet: true })
     .catch(() => null)
@@ -31,7 +26,6 @@ const recoverAll = () => {
   for (const e of [...entries.values()]) recover(e)
 }
 
-/** Reads the state every 5 seconds for as long as something waits that nothing else ends. */
 export function tunePoll(): void {
   const waits = () =>
     hub.down ||
@@ -51,7 +45,6 @@ export function tunePoll(): void {
   }, POLL_MS)
 }
 
-/** The Hub answers. Locked there, or signed out: it takes no saves, so they go on waiting. */
 function hubAnswered(state: AuthState): void {
   hub.held = !state.signedIn || state.locked === true
   setHubDown(false)
@@ -66,14 +59,11 @@ export function setHubDown(down: boolean): void {
   tunePoll()
 }
 
-/** The Hub refused as locked or signed out. Mostly the page is too by now; if not, the poll finds
- *  out when it takes requests again. */
 export function holdBack(): void {
   hub.held = true
   tunePoll()
 }
 
-/** The page can ask again (unlocked, or loaded again after "Can't reach"). */
 export function hubBack(): void {
   hub.held = false
   setHubDown(false)
@@ -81,11 +71,6 @@ export function hubBack(): void {
   tunePoll()
 }
 
-/**
- * Whether `error` says that the request got no answer from the file's machine: then what is in
- * the way is noted, and the file waits. A request through the Hub that got none does not say
- * which of the two is away; the Hub is asked.
- */
 export async function wasLost(e: Entry, error: unknown): Promise<boolean> {
   const code = codeOf(error)
   if (error instanceof Unreachable) {
@@ -111,7 +96,6 @@ export function answered(e: Entry): void {
   tunePoll()
 }
 
-/** As a page that was just loaded (tests). */
 export function resetAway(): void {
   clearInterval(poll)
   poll = undefined

@@ -1,13 +1,10 @@
 import { expect, type Page } from '@playwright/test'
 import { addAgent, addExisting, freshLog, removeAgents, signIn, test, writeScript } from './helpers'
 
-// The card of the files a turn changed (PRD-11), against the core's script driver (see
-// helpers.ts). Each test leaves without its agent and with the script empty.
 const AGENT = 'e2e changed files'
 
 const S_OLD = '99999999-9999-4999-8999-999999999999'
 
-// Items of a history.
 const tool = (
   toolCallId: string,
   kind: string,
@@ -28,7 +25,6 @@ const tool = (
   truncated: false,
 })
 
-// a.rs: +1 −1, then +2 −1; b.rs, a new file: +2 (worked out with diffRows' own diff).
 const history = {
   items: [
     { type: 'user', text: 'Change some files' },
@@ -62,7 +58,6 @@ test('a turn lists the files it changed', async ({ page }) => {
   await addExisting(page, history.title)
   await expect(page.getByTestId('resume')).toBeVisible()
 
-  // The card is there, after the answer, the last thing of the turn.
   const turn = contentOf(page).getByTestId('turn')
   const card = turn.getByTestId('changed-files')
   await expect(card).toBeVisible()
@@ -75,7 +70,6 @@ test('a turn lists the files it changed', async ({ page }) => {
     '5 lines added, 2 removed',
   )
 
-  // a.rs before b.rs; the failed edit and the one without a result are not there.
   const rows = card.getByTestId('changed-file')
   await expect(rows.getByTestId('changed-file-path')).toHaveText(['a.rs', 'b.rs'])
   await expect(rows.nth(0).getByTestId('changed-file-stat')).toHaveText(/^\+3\s*−2$/)
@@ -83,7 +77,6 @@ test('a turn lists the files it changed', async ({ page }) => {
   await expect(card).not.toContainText('c.rs')
   await expect(card).not.toContainText('d.rs')
 
-  // a.rs opens to its two diffs, in order, and closes again.
   const a = rows.nth(0).getByRole('button')
   await expect(a).toHaveAttribute('aria-expanded', 'false')
   await a.click()

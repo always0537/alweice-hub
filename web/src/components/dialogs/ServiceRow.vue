@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// One service of Services (PRD-72): whether it is connected and as whom, a switch for each agent of the
-// machine the page is about, signing in and out, and its tools, which show when asked for.
 import { computed, ref, useId, useTemplateRef } from 'vue'
 import type { MachineId } from '../../api'
 import { useKeptFocus } from '../../keptFocus'
@@ -26,9 +24,7 @@ import SwitchGrid from './SwitchGrid.vue'
 const { service, machine, agents, open } = defineProps<{
   service: Service
   machine: MachineId
-  /** Those of the machine; none while they are not known. */
   agents: HubAgent[]
-  /** Its tools are shown. */
   open: boolean
 }>()
 const emit = defineEmits<{ toggle: [] }>()
@@ -47,7 +43,7 @@ const error = computed(() => problemOf(service.id, machine, null))
 const switches = computed(() =>
   service.state === 'off' ? [] : viewAgents(service, machine, agents),
 )
-// Said before Connect is pressed: a service that refuses the address does not send the browser back.
+// A service that refuses the address does not send the browser back: said before Connect.
 const origin = browser.origin()
 const isLocal = ['localhost', '127.0.0.1'].includes(new URL(origin).hostname)
 
@@ -89,7 +85,6 @@ const groups = computed(() => [
     :aria-label="service.name"
     :data-test="`service-${service.id}`"
   >
-    <!-- The last column is as wide in every row, so that the switches are in one place. -->
     <div
       class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2"
       :class="switches.length > 0 && '@min-[640px]:grid-cols-[minmax(0,1fr)_auto_160px] @min-[640px]:gap-x-2.5'"

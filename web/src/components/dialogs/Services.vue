@@ -1,9 +1,4 @@
 <script setup lang="ts">
-// Services of Settings (PRD-72): the outside services this Hub is signed in to for its agents, with
-// the tools each has. Shown as the services say: none is left out and no name is known here. Laid out
-// as Plugins is: a service is turned on and off for the agents of the machine picked here
-// (`ui.machine`), for all projects or for one. The sign-ins and the tools are this Hub's whichever that
-// is, so a machine that cannot be asked only has no switches.
 import { computed, onBeforeUnmount, onMounted, reactive, useId, useTemplateRef } from 'vue'
 import { useKeptFocus } from '../../keptFocus'
 import { machineOf } from '../../machines'
@@ -27,7 +22,6 @@ onMounted(refreshServices)
 const rootEl = useTemplateRef<HTMLElement>('root')
 useKeptFocus(rootEl)
 
-// A Hub that takes the services' tools has the agents and projects to list too.
 const support = computed(() => pluginsSupport(ui.machine, 'service-tools'))
 const { state, retry } = useServiceAgents(() => (support.value === 'ok' ? ui.machine : null))
 const agents = computed(() => state.list?.agents ?? [])
@@ -35,25 +29,20 @@ const projects = computed(() => state.list?.projects ?? [])
 const isSlow = useSlow(
   () => support.value === 'ok' && state.list === null && state.error === null,
 )
-/** What is said in place of the switches, but for why the agents could not be read. */
 const notice = computed(() => {
-  // The machines are not read yet.
   if (ui.machine !== 'local' && machineOf(ui.machine) === null) return texts.loading
   if (support.value === 'ok') return isSlow.value ? texts.loading : null
-  // Either Hub may be the older one.
   if (support.value === 'incompatible') return insteadOfPlugins(ui.machine, support.value)
   const say = support.value === 'offline' ? texts.servicesOffline : texts.servicesOutdated
   return say(machineNameOf(ui.machine))
 })
 const projectId = useId()
 
-/** The ids of the services whose tools are shown. */
 const open = reactive(new Set<string>())
 function toggle(id: string) {
   if (!open.delete(id)) open.add(id)
 }
 
-// Of a service that is not shown, as the list was not read, or whose is not known.
 const isShown = (id: string) => servicesState.list?.some((s) => s.id === id) ?? false
 const isSigningIn = computed(
   () => servicesState.signingIn !== null && !isShown(servicesState.signingIn.service),

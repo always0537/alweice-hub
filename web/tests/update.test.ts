@@ -1,6 +1,3 @@
-// Updating the Hubs from the browser (PRD-35): what the app keeps of the versions and updates,
-// the rules for its buttons, the question before an update, a batch's summary, and the wait while
-// this computer's Hub updates.
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { startUpdate, type MachineView, type Session, type UpdateResult } from '../src/api'
@@ -62,7 +59,6 @@ const machine = (id: string, over: Partial<Listed> = {}): Listed => ({
 
 const ok = (body: unknown) => ({ status: 200, body })
 
-/** `GET /api/machines` with the PRD-35 fields: this computer on 0.8.0, 0.9.0 the latest. */
 const machineList = (machines: Listed[], over: Record<string, unknown> = {}) =>
   ok({
     machines,
@@ -74,13 +70,11 @@ const machineList = (machines: Listed[], over: Record<string, unknown> = {}) =>
   })
 
 let seq = 0
-/** A `machine.*` event from the core. */
 async function send(type: string, data: unknown) {
   lastSocket().serverSend({ machine: 'local', seq: ++seq, type, session: null, data })
   await flush()
 }
 
-/** Signed in with `machines`, the events connected. */
 async function signedIn(machines: Listed[], over: Record<string, unknown> = {}) {
   seq = 0
   session.phase = 'ready'
@@ -155,7 +149,6 @@ describe('update state (PRD35-S5)', () => {
 
   it("leaves another machine's own update events alone", async () => {
     await signedIn([machine('a', { hasUpdate: true })])
-    // Relayed from machine a: its own update, which it calls `local`.
     lastSocket().serverSend({
       machine: 'a',
       seq: 5,
@@ -175,7 +168,6 @@ describe('update state (PRD35-S5)', () => {
     const state = { id: 'a', state: 'connected', reason: null, actions: [], warnings: [] }
 
     for (let i = 0; i < 3; i++) await send('machine.state', state)
-    // The state replaces the view, not what is kept of the update.
     expect(machinesState.updates.a!.hasUpdate).toBe(true)
     await vi.advanceTimersByTimeAsync(999)
     expect(machineReads()).toHaveLength(before)
@@ -198,7 +190,6 @@ describe('update state (PRD35-S5)', () => {
     expect(machinesState.batch).toEqual(batch)
     expect(machinesState.local?.hasUpdate).toBe(true)
 
-    // A result: read again; a start: not.
     await send('machine.update', { id: 'b', status: 'up_to_date', version: '0.9.0' })
     await vi.advanceTimersByTimeAsync(1000)
     await flush()
@@ -211,7 +202,6 @@ describe('update state (PRD35-S5)', () => {
   })
 })
 
-// The machines dialog, signed in on `/` with the app mounted.
 async function openDialog(
   machines: Listed[],
   over: Record<string, unknown> = {},
@@ -284,7 +274,6 @@ describe('looking for a new release (PRD-61)', () => {
   })
 
   it('Reconnect has it look again, for a release made while the dialog was open', async () => {
-    // The check on opening fails, so it leaves no real timer behind.
     answer('POST /api/update/check', 'network-error', { status: 204 })
     await openDialog([machine('a')], { latest: '0.8.0' })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -317,13 +306,11 @@ describe('asking before an update (PRD35-S5)', () => {
     const updateBtn = row('a').get('[data-test=machine-update]')
     await updateBtn.trigger('click')
     expect(question().get('[data-test=update-question-title]').text()).toBe('Update Alweice Hub')
-    // Asking takes focus, as a dialog would.
     expect(document.activeElement).toBe(question().get('[data-test=update-confirm]').element)
     expect(question().find('[data-test=update-local-first]').exists()).toBe(false)
     expect(lines()).toEqual([
       'Alweice Hub on box-a restarts. 3 conversations are running; the update ends them.',
     ])
-    // Cancel sends nothing and gives focus back to the button.
     await question().get('[data-test=update-cancel]').trigger('click')
     await settle()
     expect(wrapper.find('[data-test=update-question]').exists()).toBe(false)
@@ -536,7 +523,6 @@ describe('a batch summary (PRD35-S5)', () => {
   it('leaves out a machine whose connection was lost while it updated', async () => {
     const batch = { id: 'B1', local: false, machines: ['a', 'b'], started: true }
     const running = { update: { status: 'running' } as UpdateResult }
-    // No read under way from opening the dialog: its timer would be a real one.
     answer('POST /api/update/check', 'network-error')
     await openDialog([machine('a', running), machine('b', running)], { batch })
     expect(batchText()).toBe('Updating…')
@@ -557,7 +543,6 @@ describe('a batch summary (PRD35-S5)', () => {
     const batch = { id: 'B1', local: false, machines: ['a'], started: true }
     await openDialog([machine('a', { state: 'offline', reason: 'disconnected' })], { batch })
     expect(wrapper.find('[data-test=machines-batch]').exists()).toBe(false)
-    // Connected again, the remote core said how the lost update ended.
     await send('machine.update', { id: 'a', status: 'done', from: '0.8.0', to: '0.9.0' })
     expect(batchText()).toBe('Updated 1.')
   })
@@ -606,13 +591,11 @@ describe('waiting for this computer to update (PRD35-S5)', () => {
     )
     expect(waitLayer().element.contains(document.activeElement)).toBe(true)
 
-    // The core is gone: no "Can't reach".
     await vi.advanceTimersByTimeAsync(2000)
     await flush()
     expect(session.phase).toBe('ready')
     expect(reload).not.toHaveBeenCalled()
     expect(waitLayer().exists()).toBe(true)
-    // A new core.
     await vi.advanceTimersByTimeAsync(2000)
     await flush()
     expect(reload).toHaveBeenCalledOnce()

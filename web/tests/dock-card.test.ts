@@ -1,5 +1,3 @@
-// The frame of the cards above the composer: its test ids, the title, the button that opens and
-// closes it, and the list shown only while open.
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import DockCard from '../src/components/conversation/DockCard.vue'

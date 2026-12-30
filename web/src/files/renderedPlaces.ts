@@ -1,5 +1,3 @@
-// Where the view of each Markdown file being edited was, for as long as its `EditDoc` lives; the
-// editor keeps its own place, and a file only read keeps it with its tab (fileTabs.ts).
 import type { EditDoc } from './edit/edits'
 import type { RenderedPlace } from './fileTabs'
 

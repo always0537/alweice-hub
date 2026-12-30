@@ -1,21 +1,14 @@
-// System prompts changed and not saved yet (PRD-65): one for each agent, kept in this browser's
-// localStorage with every key pressed, as a phone may drop the page at any time. Locking keeps
-// them; signing out forgets them all.
-//
-// Storage is read on every call, never cached here: two Hub windows share the same localStorage.
+// Kept with every key pressed, as a phone may drop the page at any time.
 import type { MachineId } from './api'
 
 export interface PromptDraft {
-  /** As shown: without the file's BOM, and with `\n` for every line ending. */
   text: string
-  /** The hash of the file it was made of; `null` when there was none. */
   base: string | null
 }
 
 /** The localStorage key: `{"<machine>/<agent id>": {"text": "…", "base": "<hash>" | null}, …}`. */
 export const PROMPT_DRAFTS_KEY = 'alweice-prompt-drafts'
 
-/** What storage did not take: kept for as long as the page is; `null` for one forgotten. */
 const unstored = new Map<string, PromptDraft | null>()
 let cleared = 0
 
@@ -54,7 +47,6 @@ function put(key: string, draft: PromptDraft | null): void {
     else localStorage.setItem(PROMPT_DRAFTS_KEY, JSON.stringify(Object.fromEntries(drafts)))
     unstored.delete(key)
   } catch {
-    // Full or refused.
     unstored.set(key, draft)
   }
 }
@@ -85,12 +77,10 @@ export function forgetPromptDraft(m: MachineId, id: string): void {
   put(keyOf(m, id), null)
 }
 
-/** The agents left out are gone, and their drafts with them. */
 export function keepPromptDrafts(m: MachineId, ids: readonly string[]): void {
   for (const id of promptDraftsOf(m).keys()) if (!ids.includes(id)) forgetPromptDraft(m, id)
 }
 
-/** `local` is always there, whether `machines` has it or not. */
 export function keepPromptMachines(machines: readonly MachineId[]): void {
   for (const key of readAll().keys()) {
     const m = key.slice(0, key.indexOf('/'))
@@ -98,19 +88,13 @@ export function keepPromptMachines(machines: readonly MachineId[]): void {
   }
 }
 
-/** On signing out; those storage refused go too. */
 export function clearPromptDrafts(): void {
   cleared++
   unstored.clear()
   try {
     localStorage.removeItem(PROMPT_DRAFTS_KEY)
   } catch {
-    // Nothing to remove.
   }
 }
 
-/**
- * How often they were all forgotten: what still goes on when the user signs out must not keep a
- * draft after it.
- */
 export const promptDraftsCleared = () => cleared

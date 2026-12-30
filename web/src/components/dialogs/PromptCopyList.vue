@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// Which agents a system prompt is copied to (PRD-65), and what that replaces in each. None is chosen to
-// begin with: a copy leaves nothing of what they had.
 import { computed, onMounted, reactive, useId, useTemplateRef, watch } from 'vue'
 import type { PromptItem, Relation } from '../../prompts'
 import { texts } from '../../texts'
@@ -9,23 +7,19 @@ import Btn from '../ui/Btn.vue'
 export interface CopyTarget {
   item: PromptItem
   relation: Relation
-  /** Why it cannot be written; said in place of `relation`. */
   whyNot: string | null
-  /** What else there is to know before copying there. */
   notes: string[]
 }
 
 const { from, targets } = defineProps<{ from: PromptItem; targets: CopyTarget[] }>()
 const emit = defineEmits<{ cancel: []; copy: [ids: string[]] }>()
 
-/** One that says the same has nothing to get, but for what is typed in it and not saved. */
 const canPick = ({ item, relation }: CopyTarget) =>
   relation !== 'unreadable' && (relation !== 'same' || item.dirty)
 const pickable = computed(() => targets.filter(canPick))
 
 const chosen = reactive(new Set<string>())
 const picked = computed(() => pickable.value.filter(({ item }) => chosen.has(item.id)))
-// The files are followed: one that cannot be picked any more is not picked again by itself later.
 watch(pickable, (now) => {
   for (const id of [...chosen]) if (!now.some(({ item }) => item.id === id)) chosen.delete(id)
 })
@@ -63,7 +57,6 @@ const box = 'size-[18px] shrink-0 accent-accent'
 </script>
 
 <template>
-  <!-- 43px: up over the row of the heading too, which on a small phone is what makes it all fit. -->
   <div
     ref="root"
     role="group"
@@ -72,7 +65,6 @@ const box = 'size-[18px] shrink-0 accent-accent'
     data-test="prompt-copy-list"
   >
     <p :id="`${id}-title`" class="shrink-0 px-3.5 font-semibold break-words">{{ texts.copyPromptTo(from.name) }}</p>
-    <!-- Gives way first when there is little room, then what is lost; the buttons never do. -->
     <div class="scroll-thin min-h-11 shrink-[1000000] overflow-y-auto overscroll-contain px-3.5">
       <label v-if="pickable.length > 1" class="cursor-pointer" :class="row">
         <input

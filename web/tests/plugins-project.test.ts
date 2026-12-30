@@ -1,5 +1,3 @@
-// The plugins page about one project (PRD-64): choosing it, its switches, what is wrong there, and the
-// plugins only it has.
 import { describe, expect, it } from 'vitest'
 import type {
   FoundPlugin,
@@ -102,7 +100,6 @@ const said = (name: string, test: string) =>
 const useDefault = (name: string) => line(name).find<HTMLElement>('[data-test=plugin-use-default]')
 const bodies = () => sent(PUT).map((call) => JSON.parse(call.body!))
 
-/** Open on one project; two accounts of one kind, and another kind. */
 async function start(over: Partial<Hub> = {}, own: Partial<PluginProject> = {}) {
   await openPlugins({
     agents: [agent('A1', { name: 'work' }), codex('A2'), agent('A3', { name: 'weichung' })],
@@ -126,7 +123,6 @@ describe('picks a project', () => {
     ])
     const label = dialog().get('[data-test=plugins-project] .sr-only')
     expect(label.text()).toBe('Project')
-    // Above the tabs.
     const order = select().element.compareDocumentPosition(tabOf('installed').element)
     expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     await choose(2)
@@ -288,7 +284,6 @@ describe('sets a project', () => {
     list.give({ status: 200, body: before })
     await settle()
     expect(onOf('jira', 'claude')).toBe('off')
-    // A later one counts, as when another page changed it.
     await change(true)
     expect(onOf('jira', 'claude')).toBe('on')
   })
@@ -478,7 +473,6 @@ describe('what is wrong in a project', () => {
     await start({}, { problems: { codex: [code] } })
     expect(problems()).toEqual([`Codex: ${text}`])
     expect(dialog().get('[data-test=project-problems]').text().endsWith(HERE)).toBe(true)
-    // It does not open by itself.
     expect(tip().attributes('aria-expanded')).toBe('false')
   })
 
@@ -510,7 +504,6 @@ describe('what is wrong in a project', () => {
     answer(PUT, saved(true))
     await press('jira', 'codex')
     expect(problems()).toHaveLength(1)
-    // The user trusted the folder, which the core found out by itself.
     await change(true, { projects: [project(HUB, { set: { claude: { jira: true } } })] })
     expect(tip().exists()).toBe(false)
   })
@@ -521,7 +514,6 @@ const ofProject = (id: string, key: string) =>
 const own = (name: string, over: Partial<FoundPlugin> = {}) => found(name, { project: true, ...over })
 const answers = (...plugins: FoundPlugin[]) => ({ status: 200, body: outside(...plugins) })
 
-/** The last tab, on one project, where the first agent has `plugins`. */
 async function startOutside(plugins: FoundPlugin[], over: Partial<Hub> = {}) {
   const agents = [agent('A1', { name: 'work' }), codex('A2', { name: 'cx' })]
   answer(ofProject('A1', HUB), answers(...plugins))
@@ -590,7 +582,6 @@ describe("a project's own plugins", () => {
     await settle()
     expect(has('outside-asking')).toBe(false)
     expect(tabOf('outside').text()).toBe(`Outside (${rest.length + 1})`)
-    // Of all projects everything is known already.
     answer(outsideKey('A1'), 'pending')
     await choose(0)
     expect(has('outside-asking')).toBe(false)
@@ -749,7 +740,6 @@ describe('a project move that failed', () => {
     })
   const inHub = installed('jira', { agents: states('off', 'off') })
   const said = () => dialog().findAll('[data-test=plugin-failure]')
-  /** Every Try again there is, on every tab: none turns the plugin on. */
   async function pressEveryRetry() {
     for (const tab of ['installed', 'not-installed', 'outside'] as const) {
       await goTo(tab)
@@ -789,7 +779,6 @@ describe('a project move that failed', () => {
     ['in the agent', failure(why('A1', 'locked')), "Couldn't move it in work: locked"],
     ['before any agent', failure(), 'no'],
   ])('on a page opened later, or asked for on another one: %s', async (_, job, text) => {
-    // The agent has one for all projects too, which that move was not about.
     await startOutside([mine], { plugins: [inHub], jobs: [job], outside: { A1: outside(theirs) } })
     answer(ofProject('A1', WEB), answers(mine))
     expect(inOutside('jira', 'plugin-failure')).toEqual([`${text}Try again`])

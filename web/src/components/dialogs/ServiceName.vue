@@ -1,12 +1,9 @@
 <script setup lang="ts">
-// The first column of a service's row: its name, what there is to say about it behind an "i", and
-// whether it is connected and as whom. What the service wrote is shown as text only.
 import { type Service, servicesState } from '../../services'
 import { texts } from '../../texts'
 import InfoTip from '../ui/InfoTip.vue'
 
 const { service } = defineProps<{ service: Service }>()
-/** More of what is behind the "i". */
 defineSlots<{ default?(): unknown }>()
 </script>
 

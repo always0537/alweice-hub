@@ -1,6 +1,4 @@
-// The page's side of the service worker (PRD-25): registering it, answering whether this tab is
-// looking at a conversation, going where a clicked notice says, and closing a conversation's
-// notices once it opens. jsdom has no service workers: a fake container stands in.
+// jsdom has no service workers.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { effectScope, nextTick, type EffectScope } from 'vue'
@@ -40,7 +38,6 @@ import {
   wrapper,
 } from './harness'
 
-/** Which window this is; tests set it. */
 const identity = vi.hoisted(() => ({ me: null as { value: Me | null } | null }))
 vi.mock('../src/windows/me', async (original) => {
   const { shallowRef } = await import('vue')
@@ -50,12 +47,10 @@ vi.mock('../src/windows/me', async (original) => {
 
 useFakeCore()
 
-/** This address's own worker, as `event.source` gives it. */
 const OWN = { scriptURL: `${location.origin}/sw.js` }
 
 type Listener = (e: unknown) => void
 
-/** A stand-in for `navigator.serviceWorker`; `send` plays the worker posting to the page. */
 function fakeContainer(register: () => Promise<unknown>) {
   const listeners = new Set<Listener>()
   let started = false
@@ -69,12 +64,11 @@ function fakeContainer(register: () => Promise<unknown>) {
     removeEventListener: vi.fn((type: string, l: Listener) => {
       if (type === 'message') listeners.delete(l)
     }),
-    // As in browsers: messages wait until this is called.
+    // In browsers messages wait until this is called.
     startMessages: vi.fn(() => {
       started = true
       queued.splice(0).forEach(deliver)
     }),
-    /** Posts `data` to the page; the answer on the port, if any, is returned. */
     send(data: unknown, source: unknown = OWN) {
       const port = { postMessage: vi.fn() }
       const e = { data, source, ports: [port] }
@@ -102,7 +96,6 @@ function install(container: Container | undefined) {
 }
 
 let scope: EffectScope | null = null
-/** Runs in a scope that ends with the test, so nothing is left listening. */
 const scoped = (fn: () => void) => {
   scope ??= effectScope()
   scope.run(fn)
@@ -110,7 +103,6 @@ const scoped = (fn: () => void) => {
 
 beforeEach(() => {
   vi.stubGlobal('isSecureContext', true)
-  // No registration left over from an earlier test.
   install(undefined)
   registerServiceWorker()
 })
@@ -123,7 +115,6 @@ afterEach(() => {
   identity.me!.value = null
 })
 
-/** A router of its own, on `path`, for the tests that mount nothing. */
 async function routerOn(path: string): Promise<Router> {
   const r = makeRouter(createMemoryHistory())
   await r.push(path)
@@ -141,7 +132,6 @@ describe('registering', () => {
   })
 
   it('quietly does without', async () => {
-    // Not a secure address.
     vi.stubGlobal('isSecureContext', false)
     const sw = fakeContainer(async () => fakeRegistration())
     install(sw)
@@ -149,13 +139,11 @@ describe('registering', () => {
     expect(sw.register).not.toHaveBeenCalled()
     expect(await registration()).toBe(null)
 
-    // No service workers at all.
     vi.stubGlobal('isSecureContext', true)
     install(undefined)
     expect(() => registerServiceWorker()).not.toThrow()
     expect(await registration()).toBe(null)
 
-    // No /sw.js (a dev server).
     const failing = fakeContainer(async () => {
       throw new TypeError('Failed to register a ServiceWorker')
     })
@@ -163,7 +151,6 @@ describe('registering', () => {
     registerServiceWorker()
     expect(failing.register).toHaveBeenCalledOnce()
     expect(await registration()).toBe(null)
-    // And starting the bridge there shows nothing either.
     const r = await routerOn('/')
     expect(() => scoped(() => startSwBridge(r))).not.toThrow()
     await nextTick()
@@ -172,7 +159,6 @@ describe('registering', () => {
 })
 
 describe('whether this tab views a conversation', () => {
-  /** On `path`, in front, with the tabs and the reporter of what is shown. */
   async function bridgeOn(path: string) {
     const sw = fakeContainer(async () => fakeRegistration())
     install(sw)
@@ -238,7 +224,6 @@ describe('whether this tab views a conversation', () => {
       expect(sw.send({ type: 'alweice-viewing?', session: 'S1' }, source)).not.toHaveBeenCalled()
       sw.send({ type: 'alweice-open', session: 'S2' }, source)
     }
-    // Nor other kinds of message from its own worker.
     expect(sw.send({ type: 'viewing?', session: 'S1' })).not.toHaveBeenCalled()
     expect(sw.send({ type: 'alweice-viewing?', session: 5 })).not.toHaveBeenCalled()
     sw.send('alweice-open')
@@ -249,7 +234,6 @@ describe('whether this tab views a conversation', () => {
 })
 
 describe('which conversations this window has (PRD-42)', () => {
-  /** On `path`, with the tabs. */
   async function bridgeOn(path: string) {
     const sw = fakeContainer(async () => fakeRegistration())
     install(sw)
@@ -325,7 +309,6 @@ describe('opening from a notice', () => {
   })
   const gone = () => wrapper.find('[data-test=conversation-gone]')
 
-  /** Signed in with these sessions on `path`, the bridge started on the app's router. */
   async function appOn(path: string, sessions: Session[]) {
     const sw = fakeContainer(async () => fakeRegistration())
     install(sw)
@@ -356,7 +339,6 @@ describe('opening from a notice', () => {
     await appOn('/sessions/GONE?from=notification', [sessionOf('S1')])
     expect(appRouter.currentRoute.value.fullPath).toBe('/')
     expect(gone().text()).toBe('That conversation no longer exists.')
-    // Gone once the address moves on.
     await appRouter.push('/sessions/S1')
     await settle()
     expect(gone().exists()).toBe(false)
@@ -375,7 +357,6 @@ describe('opening from a notice', () => {
   })
 
   it('a gone conversation goes home with a note, the bridge started before the app', async () => {
-    // As main.ts does: the bridge's watch is made before App's.
     const sw = fakeContainer(async () => fakeRegistration())
     install(sw)
     registerServiceWorker()
@@ -402,7 +383,6 @@ describe('opening from a notice', () => {
   })
 
   it('a conversation the tab has not heard of yet is read again, not gone', async () => {
-    // The tab's list is from before S3 started (its events were cut off in the background).
     const sw = await appOn('/sessions/S1', [sessionOf('S1')])
     answer('GET /api/sessions', listed([sessionOf('S3'), sessionOf('S1')]))
     answer('GET /api/sessions/S3/items', 'pending')
@@ -470,7 +450,6 @@ describe('closing notices', () => {
     await r.push('/sessions/S2')
     await flushPromises()
     reg.getNotifications.mockClear()
-    // S1 shows again, beside S2.
     moveTab(tabKey(tabs.value[1]!), { part: parts.value[0]!.id, side: 'right' })
     await flushPromises()
     expect(reg.getNotifications.mock.calls).toEqual([[{ tag: 'session-S1' }]])
@@ -488,7 +467,6 @@ describe('closing notices', () => {
       startSwBridge(r)
     })
     await flushPromises()
-    // Nothing is shown on /.
     expect(reg.getNotifications).not.toHaveBeenCalled()
 
     await r.push('/sessions/S1')
@@ -528,13 +506,11 @@ describe("another machine's conversation (PRD-34)", () => {
   const gone = () => wrapper.find('[data-test=conversation-gone]')
   const reads = (path: string) => calls.filter((c) => c.method === 'GET' && c.path === path)
 
-  /** Machine `m`'s agents and the items of its conversations, as the app asks for them. */
   function machineAnswers(m: string, ...ids: string[]) {
     answer(`GET /api/machines/${m}/api/agents`, { status: 200, body: { agents: [] } })
     for (const id of ids) answer(`GET /api/machines/${m}/api/sessions/${id}/items`, 'pending')
   }
 
-  /** Signed in on `path`, this machine with S1, the bridge started on the app's router. */
   async function appOn(path: string, reg = fakeRegistration()) {
     const sw = fakeContainer(async () => reg)
     install(sw)
@@ -577,7 +553,6 @@ describe("another machine's conversation (PRD-34)", () => {
       await r.push('/sessions/S1')
       expect(asks(sw, 'a')).toEqual({ viewing: false })
       expect(asks(sw, 'local')).toEqual({ viewing: true })
-      // No machine (an older worker), or one that is not a string: this machine's.
       expect(asks(sw, undefined)).toEqual({ viewing: true })
       expect(asks(sw, 5)).toEqual({ viewing: true })
     })
@@ -629,7 +604,6 @@ describe("another machine's conversation (PRD-34)", () => {
     })
 
     it("this machine's is settled when the machines can't be read", async () => {
-      // A 500 with no error of its own: the page says it can't reach the Hub, over the note.
       answer('GET /api/machines', { status: 500 })
       await appOn('/sessions/S1?from=notification')
       expect(appRouter.currentRoute.value.fullPath).toBe('/sessions/S1')
@@ -663,7 +637,6 @@ describe("another machine's conversation (PRD-34)", () => {
 
     it('a machine removed while its list is missing is gone', async () => {
       answer('GET /api/machines', machinesAre(box('a')))
-      // Its list could not be read: it may never come.
       answer('GET /api/machines/a/api/sessions', error(500, 'INTERNAL', 'broken'))
       machineAnswers('a', 'S1')
       await appOn('/m/a/sessions/S1?from=notification')
@@ -701,7 +674,6 @@ describe("another machine's conversation (PRD-34)", () => {
       const local = reads('/api/sessions').length
       const before = reads('/api/machines/a/api/sessions').length
 
-      // Not there after reading again: gone.
       sw.send({ type: 'alweice-open', session: 'S1', machine: 'a' })
       await settle()
       expect(reads('/api/machines/a/api/sessions').length).toBe(before + 1)
@@ -709,7 +681,6 @@ describe("another machine's conversation (PRD-34)", () => {
       expect(appRouter.currentRoute.value.fullPath).toBe('/sessions/S1')
       expect(gone().text()).toBe('That conversation no longer exists.')
 
-      // There after reading again: stays.
       sw.send({ type: 'alweice-open', session: 'S3', machine: 'a' })
       await settle()
       expect(reads('/api/machines/a/api/sessions').length).toBe(before + 2)
@@ -816,7 +787,6 @@ describe("another machine's conversation (PRD-34)", () => {
 })
 
 describe('the transfers list (PRD-39)', () => {
-  /** The bridge on a router of its own on `/`, nothing mounted. */
   async function bridge() {
     const sw = fakeContainer(async () => fakeRegistration())
     install(sw)
@@ -880,7 +850,6 @@ describe('the transfers list (PRD-39)', () => {
     sw.send({ type: 'alweice-open-transfers' }, stranger)
     expect(transfersView.open).toBe(false)
     expect(rightPanelShown.value).toBe(false)
-    // Open, so that a yes would be the answer.
     sw.send({ type: 'alweice-open-transfers' })
     expect(sw.send({ type: 'alweice-viewing-transfers?' }, stranger)).not.toHaveBeenCalled()
 
@@ -902,7 +871,6 @@ describe('the plugins of a machine (PRD-67)', () => {
     name: 'dev-box',
     target: 'wc@dev-box',
     os: 'linux',
-    // Not connected: its page says so by name, and asks it for nothing.
     state: 'offline',
     reason: null,
     actions: [],
@@ -934,7 +902,6 @@ describe('the plugins of a machine (PRD-67)', () => {
   const settled = async () => {
     for (let i = 0; i < 10; i++) await flushPromises()
   }
-  /** The page loaded on `path`, as main.ts does it: the bridge before the app. */
   async function load(path: string) {
     const sw = fakeContainer(async () => fakeRegistration())
     install(sw)
@@ -949,7 +916,6 @@ describe('the plugins of a machine (PRD-67)', () => {
   }
   const address = () => r.currentRoute.value.fullPath
   const find = (test: string) => app!.find(`[data-test=${test}]`)
-  /** Which machine's plugins are on the page; `null`: none. */
   function pluginsOn(): string | null {
     const heading = find('settings-heading')
     if (!heading.exists() || heading.text() !== 'Plugins') return null
@@ -1047,7 +1013,6 @@ describe('the plugins of a machine (PRD-67)', () => {
   async function signIn() {
     expect(address()).toBe('/login')
     answer('POST /api/auth/login', { status: 204 })
-    // With a passkey, nothing is asked after signing in that would take the place of the plugins.
     const device = { ...DEVICE, passkey: true }
     answer('GET /api/auth/state', state(true, true, undefined, { device }))
     await app!.get('input[type=password]').setValue('pw')

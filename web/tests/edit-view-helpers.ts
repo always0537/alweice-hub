@@ -1,5 +1,3 @@
-// A file being edited, put together as its tab does (PRD-40): the frame, with the bars above it and,
-// while comparing, the comparison in place of the editor.
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { EditorView } from '@codemirror/view'
 import { afterEach, beforeEach, vi } from 'vitest'
@@ -34,7 +32,6 @@ export type View = VueWrapper
 
 let mounted: View[] = []
 
-/** What every test here starts from: a fake core and clock, signed in, the events coming. */
 export function useEditViews() {
   useFakeCore()
   beforeEach(() => {
@@ -63,7 +60,6 @@ export async function open(m = 'local', path = PATH): Promise<{ w: View; doc: Ed
   return { w, doc: openEdit(m, path) }
 }
 
-/** Machine `m1`, connected and able to edit unless `over` says otherwise. */
 export async function machine(over: Parameters<typeof box>[0] = {}) {
   machinesState.list = [box({ features: ['files', 'files-edit'], ...over })]
   machinesState.order = ['local', 'm1']
@@ -81,7 +77,6 @@ export async function press(w: View, name: string) {
   await arrive()
 }
 
-/** Every row of the bar: its text, and its buttons. */
 export const rowsOf = (w: View) =>
   w.findAll('[data-test=edit-bar] > div').map((row) => [
     row.get('p').text(),
@@ -107,7 +102,6 @@ export async function pause(ms = 1000) {
   await arrive()
 }
 
-/** The watch says that the file changed. */
 export async function heard(path = PATH) {
   filesChanged(path)
   await arrive()

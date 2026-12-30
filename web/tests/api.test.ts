@@ -134,7 +134,6 @@ describe('request', () => {
     expect(e404).toMatchObject({ status: 404, code: 'NOT_FOUND' })
     expect(session.phase).toBe('ready')
 
-    // Without `quiet`, a 5xx still shows "Can't reach".
     answer('GET /api/sessions/S1/items', error(500, 'INTERNAL', 'z'))
     await expect(getItems('S1')).rejects.toBeInstanceOf(Unreachable)
     expect(session.phase).toBe('unreachable')
@@ -145,7 +144,6 @@ describe('request', () => {
       vi.useRealTimers()
     })
 
-    /** Whether `p` has settled after the timers moved `ms` on. */
     async function settledAfter(p: Promise<unknown>, ms: number): Promise<boolean> {
       let settled = false
       p.then(
@@ -192,7 +190,6 @@ describe('request', () => {
       answer('GET /api/sessions/S1/items', 'network-error')
       await expect(getItems('S1', { quiet: true })).rejects.toBeInstanceOf(Unreachable)
       expect(session.phase).toBe('ready')
-      // Without `quiet`, as before.
       await expect(getItems('S1')).rejects.toBeInstanceOf(Unreachable)
       expect(session.phase).toBe('unreachable')
 
@@ -280,7 +277,6 @@ describe('a locked device (PRD-27)', () => {
     expect(e).toBeInstanceOf(ApiError)
     expect(e).toMatchObject({ status: 423, code: 'LOCKED', message: 'The Hub is locked.' })
     expect(lockState.locked).toBe(true)
-    // Neither signed out nor "Can't reach".
     expect(session.signedIn).toBe(true)
     expect(session.signedOutNotice).toBe(null)
     expect(session.phase).toBe('ready')
@@ -330,7 +326,6 @@ describe('a locked device (PRD-27)', () => {
     const init = vi.mocked(fetch).mock.calls.at(-1)![1]!
     expect(init.keepalive).toBe(true)
 
-    // Not reaching the core: no "Can't reach"; the reports are dropped.
     answer('POST /api/activity', 'network-error')
     answer('POST /api/lock', 'network-error')
     answer('POST /api/unlock', 'network-error')
@@ -378,7 +373,6 @@ describe('session calls', () => {
     expect(post.headers['Content-Type']).toBe('application/json')
     expect(JSON.parse(post.body!)).toEqual({ agentId: 'A1', agentSessionId: 'abc', cwd: '/w' })
 
-    // With the conversation whose agent the core can ask.
     answer('GET /api/agents/A1/existing-sessions?cwd=%2Fw&session=S1', {
       status: 200,
       body: { sessions: found },
@@ -433,7 +427,6 @@ describe('session calls', () => {
       expect(pin).toMatchObject({ method: 'PUT', path: '/api/sessions/S1/pin' })
       expect(pin.headers['Content-Type']).toBe('application/json')
       expect(JSON.parse(pin.body!)).toEqual({ pinned: true })
-      // The list waits for the core's session.patch.
       expect(sessionsState.sessions).toEqual([sessionOf('S1')])
 
       answer('PUT /api/sessions/S1/pin', error(404, 'SESSION_NOT_FOUND', 'gone'))
@@ -448,17 +441,14 @@ describe('session calls', () => {
       expect(seen).toMatchObject({ method: 'POST', path: '/api/sessions/S1/seen' })
       expect(seen.headers['Content-Type']).toBe('application/json')
       expect(JSON.parse(seen.body!)).toEqual({})
-      // Sent on even when the page is left right after (a full navigation or a reload).
       const seenInit = vi.mocked(fetch).mock.calls.at(-1)![1]!
       expect(seenInit.keepalive).toBe(true)
-      // Other requests are not kept alive.
       const pinInit = vi.mocked(fetch).mock.calls.find(([p]) => p === '/api/sessions/S1/pin')![1]!
       expect(pinInit.keepalive).toBeUndefined()
 
       answer('POST /api/sessions/S1/seen', error(404, 'SESSION_NOT_FOUND', 'gone'))
       await expect(markSeen('S1')).resolves.toBeUndefined()
 
-      // Both give up after TIMEOUT_MS.
       answer('PUT /api/sessions/S1/pin', 'pending')
       const slowPin = setPinned('S1', true)
       slowPin.catch(() => {})
@@ -487,7 +477,6 @@ describe('session calls', () => {
     expect(put).toMatchObject({ method: 'PUT', path: '/api/sessions/S1/title' })
     expect(put.headers['Content-Type']).toBe('application/json')
     expect(JSON.parse(put.body!)).toEqual({ title: 'x' })
-    // The list waits for the core's session.updated.
     expect(sessionsState.sessions).toEqual([sessionOf('S1')])
 
     answer(
@@ -590,7 +579,6 @@ describe('chat calls', () => {
     await resumeSession('S/1', 'local', 'S2')
     expect(last()).toEqual({ method: 'POST', path: `${P}/resume`, body: { replaces: 'S2' } })
 
-    // How long each may take before the core counts as unreachable.
     vi.useFakeTimers()
     async function timesOutAfter(call: () => Promise<unknown>, ms: number) {
       session.phase = 'ready'
@@ -656,19 +644,16 @@ describe('command calls', () => {
       path: '/api/sessions/S1/commands',
       body: { name: 'compact', args: 'x' },
     })
-    // No args: no args key.
     await sendCommand('S1', { name: 'compact' })
     expect(calls.at(-1)!.body).toBe('{"name":"compact"}')
 
     answer('DELETE /api/sessions/S1/queue/p3', { status: 204 })
     await expect(cancelQueued('S1', 'p3')).resolves.toBeUndefined()
     expect(last()).toEqual({ method: 'DELETE', path: '/api/sessions/S1/queue/p3', body: undefined })
-    // The queue id is one part of the path.
     answer('DELETE /api/sessions/S%2F1/queue/p%2F3', { status: 204 })
     await cancelQueued('S/1', 'p/3')
     expect(last().path).toBe('/api/sessions/S%2F1/queue/p%2F3')
 
-    // 4xx: the core's code and message.
     answer(
       'POST /api/sessions/S1/commands',
       error(409, 'COMMAND_PENDING', 'A compaction is already queued or running'),

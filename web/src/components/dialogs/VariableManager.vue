@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// The variables of one machine's agents (PRD-68), a row for each, and adding more.
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { useKeptFocus } from '../../keptFocus'
@@ -21,10 +20,8 @@ const shown = useShownValue(machine, page.valueOf)
 const forms = useVariableForms()
 const context: VariablesContext = { page, shown, forms }
 
-/** The agents the lines at the top are about. */
 const told = shallowRef(page.agents)
 watch([() => page.agents, () => forms.open], () => {
-  // A line more or less would move the form away from who is typing in it.
   if (forms.open === null) told.value = page.agents
 })
 const onlyInHub = computed(() => told.value.filter((agent) => !agent.terminal))
@@ -34,14 +31,12 @@ const rows = computed(() => {
   const { variables } = page
   const form = forms.open
   if (form?.kind !== 'value' || variables.some(({ name }) => name === form.name)) return variables
-  // Someone else deleted it: the form stays where it was, and saving adds the variable again.
   const next = variables.findIndex(({ name }) => name > form.name)
   const at = next < 0 ? variables.length : next
   const gone = { name: form.name, shared: false, own: [] }
   return [...variables.slice(0, at), gone, ...variables.slice(at)]
 })
 
-// The form is in the row of its agent.
 watch(
   () => {
     const form = forms.open

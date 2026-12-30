@@ -11,12 +11,8 @@ import {
   writeScript,
 } from './helpers'
 
-// Sending pictures (PRD-51) with a real browser and a real core: large ones are drawn again smaller,
-// photos the right way up, the message shows them, also after a reload, and all of it fits a phone.
-// The rest is in tests/add-pictures.test.ts.
 const AGENT = 'e2e send pictures'
 
-// Only a phone or tablet has the picture button (PRD-70).
 test.use({ hasTouch: true, isMobile: true })
 
 test.afterEach(async () => {
@@ -24,7 +20,6 @@ test.afterEach(async () => {
   await removeAgents((name) => name === AGENT)
 })
 
-/** A picture three times as wide as `height`: red on the left, blue on the right. */
 async function drawn(page: Page, type: string, height = 1000): Promise<Buffer> {
   const url = await page.evaluate(({ type, height }) => {
     const canvas = document.createElement('canvas')
@@ -49,7 +44,6 @@ function heldUpright(jpeg: Buffer): Buffer {
   return Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)])
 }
 
-/** The size of the picture `img` shows, and the colors at its top left and bottom right. */
 const looksOf = (img: Locator) =>
   img.evaluate((el: HTMLImageElement) => {
     const canvas = document.createElement('canvas')
@@ -65,7 +59,6 @@ const looksOf = (img: Locator) =>
     return { width, height, from: at(5, 5), to: at(width - 5, height - 5) }
   })
 
-/** The size of the picture `img` shows as it is stored, whatever its Exif data says. */
 const storedSize = (img: Locator) =>
   img.evaluate(async (el: HTMLImageElement) => {
     const jpeg = new Uint8Array(await (await fetch(el.src)).arrayBuffer())
@@ -86,7 +79,6 @@ test('large pictures are sent smaller and stay in the message', async ({ page })
     { type: 'usage', data: { used: 46210, size: 200000 } },
     done,
   ]
-  // With all the composer's toolbar can hold, which a phone's width has to fit.
   const start = {
     models: [{ id: 'm1', name: 'A model with a long name' }],
     model: 'm1',
@@ -97,7 +89,6 @@ test('large pictures are sent smaller and stay in the message', async ({ page })
   await signIn(page)
   await addAgent(page, '~/.claude-e2e', AGENT)
   await startConversation(page, work, 'Hello')
-  // On touch Enter does not send.
   await page.getByTestId('send').click()
   await expect(page.getByTestId('content').getByText('Seen.')).toBeVisible()
 
@@ -123,7 +114,6 @@ test('large pictures are sent smaller and stay in the message', async ({ page })
   const send = page.getByTestId('send')
   for (const button of [page.getByTestId('add-pictures'), send, ...(await page.getByTestId('remove-picture').all())]) {
     await expect(button).toBeInViewport({ ratio: 1 })
-    // Nothing lies over it.
     await button.click({ trial: true })
   }
 

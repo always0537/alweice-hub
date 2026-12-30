@@ -25,8 +25,6 @@ async function submit() {
     await loadState(true)
     if (!session.signedIn) return
     await router.replace('/')
-    // Asked once, now: a device that can use fingerprint unlock and has none (PRD-27 decision 9).
-    // Loading the page again does not ask.
     const device = lockState.device
     if (device?.passkeyAvailable === 'yes' && !device.passkey) openPasskeyPrompt()
   } catch (e) {
@@ -49,8 +47,8 @@ async function submit() {
         {{ session.signedOutNotice === 'tooManyAttempts' ? texts.tooManyWrongPasswords : texts.signedOut }}
       </p>
       <label for="password" class="font-medium">{{ texts.passwordLabel }}</label>
-      <!-- Asks the browser not to save the password: one a browser fills in without asking who
-        is there lets anyone with the device in (docs/devices.md). Browsers may save it anyway. -->
+      <!-- A password the browser fills in by itself lets anyone with the device in. Browsers may
+        save it anyway. -->
       <input
         id="password"
         v-model="password"

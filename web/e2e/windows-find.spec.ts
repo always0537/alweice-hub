@@ -13,9 +13,7 @@ import {
   writeScript,
 } from './helpers'
 
-// A tab asked for in one real window and open in another (PRD-42 S6b): the browser finds the window
-// by its name, and has a history of its own. A headless one does not tell which window is in front:
-// that the other one goes to the tab, and none opens here, stands for it.
+// A headless browser does not tell which window is in front.
 const AGENT = 'e2e find window'
 const updatedAt = Math.floor(Date.now() / 1000) + 3600
 const EXISTING = [
@@ -52,7 +50,6 @@ const link = (page: Page, path: string) => page.locator('code.path-link', { hasT
 const expectCurrent = (page: Page, title: string) =>
   expect(tab(page, title)).toHaveAttribute('aria-current', 'page')
 
-/** Signs in and adds the three conversations, each of which opens as a tab. */
 async function mainWindow(page: Page) {
   await signIn(page)
   await addAgent(page, '~/.claude-e2e', AGENT)
@@ -87,7 +84,6 @@ test('what is open in another window is gone to there; a file opens where it is 
   await expect(tabsOf(page)).toHaveText(['Alpha', 'Gamma'])
   await expectCurrent(page, 'Gamma')
 
-  // The files panel is closed until then: it opens with the main list and the new one.
   await expect(page.getByTestId('file-pane')).toHaveCount(0)
   await link(one, 'docs/').click()
   await expect(page.getByTestId('file-pane')).toHaveCount(2)

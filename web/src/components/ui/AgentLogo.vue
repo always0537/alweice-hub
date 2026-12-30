@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// The brand mark of an agent kind; a terminal icon for a kind without one.
 import { computed } from 'vue'
 import { agentLogos } from './agentLogos'
 import Icon from './Icon.vue'

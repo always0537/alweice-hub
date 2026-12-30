@@ -1,8 +1,4 @@
 <script setup lang="ts">
-// The wait while this computer's Hub updates (localUpdate.ts), over the whole app: a modal
-// <dialog> is in the browser's top layer, above every dialog and the sidebar, and keeps the page
-// behind it inert, without unmounting it. Escape does not close it; it goes when the wait ends,
-// and focus goes back to where it was.
 import { onBeforeUnmount, onMounted, useId, useTemplateRef } from 'vue'
 import { texts } from '../texts'
 

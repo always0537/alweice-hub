@@ -1,6 +1,3 @@
-// Long conversations drawn a part at a time (PRD-14, ADR-14-1): the last part first (or from the
-// block the reader was at), more above as the reader nears the top without moving their place,
-// and what search needs drawn on asking.
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, ref, type EffectScope, type Ref } from 'vue'
@@ -12,10 +9,8 @@ import { useProgressiveBlocks } from '../src/components/conversation/useProgress
 import { sessionsState } from '../src/sessions'
 import { answer, lastSocket, open, router, sessionOf, settle, state, useFakeCore, wrapper } from './harness'
 
-/** 100 blocks whose keys are 0, 2, 4, … (each turn two items long). */
 const blocksOf = (n = 100) =>
   ref(Array.from({ length: n }, (_, i) => ({ type: 'turn', key: i * 2 }) as unknown as Block))
-/** A scroller 500px high whose content is 100px per drawn block. */
 function scrollerFor(visible: () => number) {
   const el = document.createElement('div')
   let top = 0
@@ -30,7 +25,6 @@ function scrollerFor(visible: () => number) {
   return el
 }
 
-/** Lets the queued work, and the yields between parts drawn above, run. */
 async function drain(times = 10) {
   for (let i = 0; i < times; i++) {
     await flushPromises()
@@ -48,7 +42,6 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-/** The composable over `blocks`, with a scroller as tall as what it draws (unless one is given). */
 function setUp(blocks: Ref<Block[]> = blocksOf(), given?: Ref<HTMLElement | null>) {
   let api!: ReturnType<typeof useProgressiveBlocks>
   const el = scrollerFor(() => api.visible.value.length)
@@ -169,7 +162,6 @@ describe('in the conversation', () => {
     hint: null,
   }
 
-  /** What `GET /api/sessions/<id>/items` answers. */
   const viewOf = (id: string, items: Item[], session: Partial<Session>) => ({
     items,
     unavailable: false,
@@ -184,13 +176,11 @@ describe('in the conversation', () => {
     modes: [],
   })
 
-  /** 30 turns of a question and an answer; the first question carries "platypus". */
   const long: Item[] = Array.from({ length: 30 }, (_, n): Item[] => [
     { type: 'user', text: n === 0 ? 'question 0 platypus' : `question ${n}` },
     { type: 'assistant', text: `answer ${n}` },
   ]).flat()
 
-  /** Signed in with S1 (the long one, ended) open, S2 on the list too, the events connected. */
   async function openS1() {
     const session = { state: 'ended' as const }
     answer('GET /api/auth/state', state(true, true))
@@ -211,7 +201,6 @@ describe('in the conversation', () => {
   }
 
   const turns = () => wrapper.findAll('[data-test=turn]')
-  /** The conversation view's FoldControl; only the test reaches into Vue's internals for it. */
   function fold(): FoldControl {
     const view = wrapper.findComponent(ConversationView)
     const provides = (view.vm.$ as unknown as { provides: Record<symbol, FoldControl> }).provides
@@ -221,7 +210,6 @@ describe('in the conversation', () => {
   const field = () => document.querySelector<HTMLInputElement>('[data-test=find-input]')
   const count = () => byTest('find-count').text()
 
-  /** Presses a key on the window; answers whether the page took it. */
   async function press(init: KeyboardEventInit, target: EventTarget = window): Promise<boolean> {
     const e = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
     target.dispatchEvent(e)
@@ -230,7 +218,6 @@ describe('in the conversation', () => {
   }
   const ctrlF = (target?: EventTarget) => press({ key: 'f', ctrlKey: true }, target)
 
-  /** Types `text` into the find field. */
   async function type(text: string) {
     const input = field()!
     input.value = text

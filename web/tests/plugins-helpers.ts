@@ -1,5 +1,3 @@
-// What the tests of the plugins dialog (PRD-53, PRD-55) share: a hub the test changes as jobs would,
-// and finding things in the dialog.
 import { beforeEach } from 'vitest'
 import type { MachineView } from '../src/api'
 import type {
@@ -65,7 +63,6 @@ export const installed = (name: string, over: Partial<Plugin> = {}) =>
     agents: [{ id: 'A1', state: 'on', pending: null }],
     ...over,
   })
-/** What a user has of `name` in an agent, which can be moved with `move`. */
 export const found = (name: string, over: Partial<FoundPlugin> = {}): FoundPlugin => ({
   name,
   marketplace: 'market-M1',
@@ -108,15 +105,12 @@ export const job = (over: Partial<PluginJob> = {}): PluginJob => ({
 export const failed = (code: string, message = '', over: Partial<PluginJob> = {}) =>
   job({ state: 'failed', error: { code, message }, ...over })
 
-/** What the machine has; a test changes it as jobs would. */
 export interface Hub {
   git: boolean
   agents: HubAgent[]
   marketplaces: Marketplace[]
   plugins: Plugin[]
-  /** Not there: as an older Hub. */
   projects?: PluginProject[]
-  /** What the agents answer, by their ids; one not named has nothing beside the Hub's. */
   outside: Record<string, AgentOutside>
   jobs: PluginJob[]
   checks: MarketplaceCheck[]
@@ -134,13 +128,11 @@ const resetHub = () => {
   }
 }
 
-/** The fake core, with an empty hub before each test. */
 export function usePlugins() {
   useFakeCore()
   beforeEach(resetHub)
 }
 
-/** On this machine, or on the other one `on`. */
 export function answerHub(on?: string) {
   const { outside: theirs, ...list } = structuredClone(hub)
   const { jobs, checks } = list
@@ -153,12 +145,10 @@ export function answerHub(on?: string) {
 }
 
 let seq = 0
-/** This machine's next event. */
 export async function event(type: string, data: unknown) {
   lastSocket().serverSend({ machine: 'local', seq: ++seq, type, session: null, data })
   await settle()
 }
-/** The hub is `over` now, and says so with an event. */
 export async function change(done: boolean, over: Partial<Hub> = {}) {
   Object.assign(hub, over)
   answerHub()
@@ -170,7 +160,6 @@ export const press = async (test: string) => {
   await settle()
 }
 
-/** Signed in on /, the events connected. */
 export async function start() {
   seq = 0
   answer('GET /api/auth/state', state(true, true))
@@ -180,7 +169,6 @@ export async function start() {
   await settle()
 }
 
-/** The dialog open on `over`. */
 export async function openPlugins(over: Partial<Hub> = {}) {
   Object.assign(hub, over)
   answerHub()
@@ -203,7 +191,6 @@ export const inRow = (name: string, test: string) =>
     .map((n) => n.text())
 export const install = (name: string) => row(name).find('[data-test=plugin-install]')
 export const canInstall = (name: string) => install(name).exists()
-/** The tabs of the agents beside the Hub's plugins. */
 export const agentTab = (id: string) =>
   dialog().get<HTMLElement>(`[data-test=outside-agent][data-id=${id}]`)
 export async function goToAgent(id: string) {
@@ -223,7 +210,6 @@ export const pressOutside = async (name: string, test: string) => {
 }
 export const marketRow = (id: string) => dialog().get(`[data-test=marketplace][data-id=${id}]`)
 export const sent = (key: string) => calls.filter((c) => `${c.method} ${c.path}` === key)
-/** What the user changed: a check, which opening the dialog asks for, is none. */
 export const changes = () =>
   calls.filter(
     (c) =>
@@ -236,7 +222,6 @@ export const inside = async (name: string, test: string) => {
   await row(name).get(`[data-test=${test}]`).trigger('click')
   await settle()
 }
-/** An agent in the line of them. */
 export const chipOf = (name: string, id: string) =>
   row(name).get(`[data-test=plugin-agent][data-id=${id}]`)
 export const switchOf = (name: string, id: string) =>
@@ -245,7 +230,6 @@ export const chipsIn = (name: string) =>
   row(name)
     .findAll('[data-test=plugin-agent]')
     .map((chip) => chip.text())
-/** What is said of an agent under the row, and why its switch takes no press; empty when nothing. */
 export const notesOf = (name: string, id: string) =>
   row(name).findAll(
     `[data-test=plugin-agent-notes][data-id=${id}] [data-test], [data-test=plugin-agent-hint][data-id=${id}]`,
@@ -256,7 +240,6 @@ export const noteOf = (name: string, id: string, test: string) =>
   )
 export const isOff = (one: { attributes: (name: string) => string | undefined }) =>
   one.attributes('aria-disabled') === 'true'
-/** Those of the agents. */
 export const switchesIn = (name: string) =>
   row(name).findAll('[data-test=plugin-agent] [role=switch]')
 export const two = [agent('A1'), agent('A2')]

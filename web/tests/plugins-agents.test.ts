@@ -1,5 +1,3 @@
-// The plugins page (PRD-63, PRD-64): a plugin's agents, one small switch for each, and what is said
-// of them behind the "i" and under the row.
 import { describe, expect, it } from 'vitest'
 import type { AgentPlugin } from '../src/plugins'
 import { answer, settle } from './harness'
@@ -89,7 +87,6 @@ describe('the switches', () => {
     }
     expect(inRow('jira', 'plugin-agent-hint')).toEqual(Object.values(said))
     expect(mark('A1')).toEqual(['chip-empty'])
-    // Neither on nor off: nobody knows.
     for (const id of ['A2', 'A3', 'A4']) {
       expect(mark(id)).toEqual(['chip-unknown'])
       expect(chip(id).attributes('role')).toBeUndefined()
@@ -110,7 +107,6 @@ describe('the switches', () => {
   })
 })
 
-/** `jira`, installed, off in A1 with what a job left undone there. */
 const leaving = (left: Partial<AgentPlugin>) =>
   installed('jira', {
     agents: [
@@ -127,7 +123,6 @@ describe('what the Hub installs by itself', () => {
   const filling = job({ kind: 'settle', step: 'updating' })
 
   it('is off meanwhile, and can be turned on', async () => {
-    // The core says nothing is pending where a job is about to do it.
     await openPlugins({ agents: two, plugins: [leaving({})], jobs: [filling] })
     expect(switchOf('jira', 'A1').attributes('aria-checked')).toBe('false')
     expect(switchOf('jira', 'A1').attributes('aria-busy')).toBeUndefined()
@@ -147,7 +142,6 @@ describe('what the Hub installs by itself', () => {
 
   it.each([
     ['unknown', "Couldn't install it in agent-A1: <b>locked</b>"],
-    // It can be there, as when an update of it failed.
     ['off', 'agent-A1: <b>locked</b>'],
   ] as const)('says why it failed, and tries again: %s', async (state, why) => {
     const left = { state, pending: { error: '<b>locked</b>' } }

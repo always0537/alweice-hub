@@ -1,4 +1,3 @@
-// The plugins page (PRD-55, PRD-64): moving an agent's own copy of a plugin to the Hub.
 import { describe, expect, it } from 'vitest'
 import type { FoundPlugin, OutsideMove, PluginJob } from '../src/plugins'
 import { texts } from '../src/texts'
@@ -44,7 +43,6 @@ import {
 usePlugins()
 
 const MOVE = 'POST /api/plugins/move'
-/** `jira` in an agent, which can be moved. */
 const mine = (over: Partial<OutsideMove> = {}, own: Partial<FoundPlugin> = {}) =>
   found('jira', { version: '1.12.1', move: move('jira', over), ...own })
 const stuck = found('jira', { version: '1.12.1', blocked: 'other_hub' })
@@ -52,12 +50,10 @@ const moving = (over: Partial<PluginJob> = {}) =>
   job({ kind: 'move', plugin: 'jira', marketplace: 'M1', step: 'moving', ...over })
 const button = () => outsideRow('jira').get<HTMLElement>('[data-test=plugin-move]')
 const confirm = () => outsideRow('jira').find('[data-test=plugin-move-confirm]')
-/** What the confirmation says. */
 const said = (what: 'agent' | 'note') => inOutside('jira', `plugin-move-${what}`)
 const bodies = () => sent(MOVE).map((c) => JSON.parse(c.body!))
 const focused = () => document.activeElement?.getAttribute('data-test')
 
-/** The last tab, at `jira` of A1. */
 async function start(over: Partial<Hub> = {}) {
   await openPlugins({ agents: two, plugins: [plugin('jira')], outside: { A1: outside(mine()) }, ...over })
   await goTo('outside')
@@ -108,7 +104,6 @@ describe('asks before it moves', () => {
     ['two', ['A2', 'A3'], '1.13.0', ['agent-A2: installs 1.13.0, on', 'agent-A3: installs 1.13.0, on']],
     ['one, and nobody knows the version', ['A3'], null, ['agent-A3: installs it, on']],
     ['none', [], '1.13.0', []],
-    // The core did not ask it.
     ['not one that has its own', ['A2', 'A4'], '1.13.0', ['agent-A2: installs 1.13.0, on']],
   ])('says which other agents get it too: %s', async (_, others, version, lines) => {
     await start({
@@ -175,7 +170,6 @@ describe('asks before it moves', () => {
     await again(stuck)
     expect(confirm().exists()).toBe(false)
     expect(document.activeElement).toBe(outsideRow('jira').element)
-    // It does not open by itself when it can be moved again.
     await again(mine())
     expect(confirm().exists()).toBe(false)
     expect(changes()).toEqual([])
@@ -205,7 +199,6 @@ describe('moves a plugin', () => {
     answerHub()
     answer(outsideKey('A1'), slow.reply)
     await event('plugins.changed', { done: true })
-    // The Hub has it already.
     expect(switchesIn('jira')).toHaveLength(2)
     expect(button().text()).toBe('Moving…')
     expect(isOff(button())).toBe(true)
@@ -229,7 +222,6 @@ describe('moves a plugin', () => {
     expect(isOff(button())).toBe(true)
     await goToAgent('A1')
     expect(button().text()).toBe('Moving…')
-    // The row of the Hub's, too, takes no other change meanwhile.
     expect(isOff(row('jira').get('[data-test=plugin-install]'))).toBe(true)
   })
 

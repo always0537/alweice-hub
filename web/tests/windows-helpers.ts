@@ -1,7 +1,3 @@
-// Hub windows of one browser, for the tests of what windows know of each other (PRD-42): each has
-// modules, a name, a `sessionStorage`, an `opener` and events of its own, as a page has;
-// `localStorage` and the BroadcastChannels are shared. Which window's these are at any moment
-// goes by whose code runs (`AsyncLocalStorage`), also after a timer or an `await`.
 import { vi } from 'vitest'
 import { effectScope, watch } from 'vue'
 import { createMemoryHistory } from 'vue-router'
@@ -9,7 +5,6 @@ import { FakeBroadcastChannel, sessionOf } from './harness'
 import type { Layout, PartBox } from '../src/workspace/parts'
 import type { Tab } from '../src/workspace/tabs'
 
-// This project has no Node types, hence the cast.
 interface Hooks {
   AsyncLocalStorage: new () => { run<T>(at: Ctx, fn: () => T): T; getStore(): Ctx | undefined }
   AsyncResource: { bind<F>(fn: F): F }
@@ -21,7 +16,6 @@ const context = new AsyncLocalStorage()
 
 class FakeStorage {
   readonly map = new Map<string, string>()
-  /** As one that is full, or not allowed. */
   refuses = false
   constructor(readonly changed: (key: string) => void = () => {}) {}
   private use() {
@@ -46,7 +40,6 @@ class FakeStorage {
   }
 }
 
-/** What another window sees of one. */
 export interface Ref {
   closed: boolean
   name: string
@@ -62,15 +55,12 @@ interface Ctx {
   events: EventTarget
   opener: Ref | null
   hubMain: unknown
-  /** `window.close()`; it closes only where `closable`. */
   close: ReturnType<typeof vi.fn>
-  /** `window.open()`: a window by its name, else a new blank one, unless a test says otherwise. */
   open: ReturnType<typeof vi.fn>
   bounds: { screenX: number; screenY: number; innerWidth: number; innerHeight: number }
   ref: Ref
 }
 
-/** Shared by all windows; a write is an event in every other one. */
 export let shared: FakeStorage
 let all: Ctx[] = []
 let pages: { stop(): void }[] = []
@@ -97,7 +87,6 @@ const inCtx = (key: string, get: (c: Ctx) => unknown, set?: (c: Ctx, v: never) =
   })
 }
 
-/** Fake timers and an empty browser; call it before each test, after `useFakeCore()`. */
 export function fakeWindows(): void {
   vi.useFakeTimers({
     toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
@@ -150,7 +139,6 @@ export function fakeWindows(): void {
 
 const fire = (c: Ctx, e: Event) => context.run(c, () => void c.events.dispatchEvent(e))
 
-/** Call it after each test. */
 export function forgetWindows(): void {
   for (const p of pages) p.stop()
   for (const [key, d] of original) {
@@ -161,10 +149,9 @@ export function forgetWindows(): void {
   vi.useRealTimers()
 }
 
-// Not one of the fake timers: the body of an answer is read by it.
+// The body of an answer is read by the real `setImmediate`.
 const { setImmediate } = globalThis as unknown as { setImmediate(fn: () => void): void }
 
-/** Lets what is under way arrive without moving the clock. */
 export async function arrive(): Promise<void> {
   for (let i = 0; i < 10; i++) {
     await vi.advanceTimersByTimeAsync(0)
@@ -178,19 +165,14 @@ export async function wait(ms: number): Promise<void> {
 
 export interface Opening {
   name?: string
-  /** What the browser copies into a window opened from another, or a duplicated one. */
   storage?: Record<string, string>
   opener?: Ref | null
   path?: string
-  /** Whether `window.close()` closes it. */
   closable?: boolean
   signedIn?: boolean
   locked?: boolean
-  /** Gives and takes tabs, with what is unsaved of files; `fakeBrowser()` is needed. */
   moves?: boolean
-  /** Goes to the window that has a tab asked for; `moves` is needed. */
   finds?: boolean
-  /** Called before anything the page asked is answered. */
   setup?: (tabs: typeof import('../src/workspace/tabs')) => void
 }
 
@@ -228,7 +210,6 @@ function makeCtx({ name = '', storage = {}, opener = null, closable = true }: Op
         return c.name
       },
       location: { href: 'http://hub/' },
-      // A page sees itself as `window`; the others see its ref.
       get __hubMain() {
         return c.hubMain === globalThis ? c.ref : c.hubMain
       },
@@ -242,11 +223,9 @@ function makeCtx({ name = '', storage = {}, opener = null, closable = true }: Op
 
 type Page = Awaited<ReturnType<typeof load>>
 export type Win = Page & {
-  /** The same window loads the page again, `ms` later. */
   reload(opening?: Opening, settle?: boolean, ms?: number): Promise<Win>
 }
 
-/** A new window, once it runs; `settle` waits also for what it asks the others. */
 export async function openWindow(opening: Opening = {}, settle = true): Promise<Win> {
   const c = makeCtx(opening)
   all.push(c)
@@ -256,7 +235,6 @@ export async function openWindow(opening: Opening = {}, settle = true): Promise<
 async function windowOf(c: Ctx, opening: Opening, settle: boolean): Promise<Win> {
   const page = await load(c, opening)
   if (settle) await wait(200)
-  // Not a copy: what the page shows is read as it is by then.
   return Object.assign(page, {
     async reload(opening: Opening = {}, settle = true, ms = 0) {
       await page.fire('pagehide')
@@ -299,7 +277,6 @@ async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves
     await router.push(path)
 
     let stopped = false
-    // As main.ts does.
     void identity.decideMe(router.currentRoute.value.path).then(() => {
       if (stopped) return
       if (finds) void finding.startFind()
@@ -311,7 +288,6 @@ async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves
       if (moving) void moves.startMoves()
       void screens.startScreens()
       void restore.startRestore()
-      // As App does.
       scope.run(() => watch(life.ready, (is) => is && void restore.reopenWindows()))
     })
     await arrive()
@@ -368,16 +344,13 @@ async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves
       get storage() {
         return Object.fromEntries(c.storage.map)
       },
-      /** `<group>.<id>` */
       get self() {
         return `${identity.me.value!.group}.${identity.me.value!.id}`
       },
-      /** Its record, as it is kept. */
       get record() {
         const { group, id } = identity.me.value!
         return JSON.parse(shared.getItem(`alweice-hub-win.${group}.${id}`) ?? 'null')
       },
-      /** The ids and paths of its tabs. */
       get shown() {
         return inPart(tabs.layout.value.root).flatMap((p) =>
           p.tabs.map((t) => (t.kind === 'file' ? t.path : t.id)),
@@ -387,7 +360,6 @@ async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves
       stop,
       fire: (type: string, more: object = {}) =>
         go(() => c.events.dispatchEvent(Object.assign(new Event(type), more))),
-      /** Its page goes, as when the window is closed or loads another. */
       async close() {
         c.ref.closed = true
         await go(() => c.events.dispatchEvent(new Event('pagehide')))

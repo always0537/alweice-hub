@@ -1,5 +1,3 @@
-// The dialog every other one is made of (PRD-65): Escape asked first, a bare one, and keeping above a
-// phone's keyboard.
 import './harness'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -23,7 +21,6 @@ const show = (props: Partial<Props> = {}, inside: () => unknown = () => h('input
 const dialog = () => w!.get('dialog').element as HTMLDialogElement
 
 describe('Escape', () => {
-  /** Presses it in the field; the browser asks to close the dialog unless it was stopped. */
   async function escape(init: KeyboardEventInit = {}, stoppedBefore = false) {
     const e = new KeyboardEvent('keydown', {
       key: 'Escape',

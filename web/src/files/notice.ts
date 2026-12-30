@@ -1,7 +1,3 @@
-// The result of a change to files (PRD-38 decisions 11 and 28), shown at the bottom of the files
-// panel by `FileNotice.vue`: one line, one at a time (a new one replaces the one shown). All done
-// goes after 5 seconds, a deletion after 10 with its Undo; anything that failed, was skipped or
-// took another name stays until closed, with Details listing those items.
 import { reactive } from 'vue'
 import { texts } from '../texts'
 import type { ItemError } from './manage'
@@ -15,12 +11,10 @@ export interface NoticeItem {
 export interface NoticeResult {
   action: NoticeAction
   items: NoticeItem[]
-  /** How many there were to do, when the rest was called off: more than `items` then. */
   total?: number
   undo?: () => void
 }
 
-/** A result that is not about changing items: its own sentence. */
 export interface NoticeText {
   text: string
   failed: boolean
@@ -31,9 +25,7 @@ export const DELETED_MS = 10_000
 
 export interface Notice {
   text: string
-  /** Whether an item failed: said at once to a screen reader. */
   failed: boolean
-  /** The items Details lists, with why; empty for none (no Details). */
   details: { name: string; reason: string }[]
   undo: (() => void) | null
 }
@@ -50,7 +42,6 @@ const REASONS: Record<string, () => string> = {
   SKIPPED_NEW_CONFLICT: () => texts.reasonSkippedNew,
 }
 
-/** Why an item failed, in PRD-38's words: the core's own message for a code not among them. */
 export function errorReason(error: { code: string; message: string }): string {
   return REASONS[error.code]?.() ?? error.message
 }
@@ -60,7 +51,6 @@ function reasonOf(item: NoticeItem): string {
   return texts.savedAs(item.savedAs ?? '')
 }
 
-/** Shows `result` in place of the notice shown. */
 export function notify(result: NoticeResult | NoticeText): void {
   clearTimeout(timer)
   timer = undefined
@@ -104,7 +94,6 @@ export function hideNotice(): void {
   noticeState.notice = null
 }
 
-/** The notice's Undo: called once, and the notice goes. */
 export function undoNotice(): void {
   const undo = noticeState.notice?.undo
   hideNotice()

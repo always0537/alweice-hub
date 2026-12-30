@@ -1,30 +1,17 @@
-// Making a picture ready to be sent to an agent (PRD-51). One the agents take as it is goes as it
-// is; any other the browser can open is drawn again, smaller, as a JPEG or, from a PNG that stays
-// small enough, as a PNG, which keeps the text of a screenshot sharp.
-//
-// A JPEG with Exif data is always drawn again: it may say how the camera was held, which an agent
-// may not heed, and where the photo was taken, which is nobody's business.
+// A JPEG with Exif data is always drawn again: it may say where the photo was taken, and how the
+// camera was held, which an agent may not heed.
 
-/** The longest side a picture is sent with, in pixels. */
 export const MAX_SIDE = 2000
-/** The most bytes it is sent with; the core takes a little more. */
 export const MAX_BYTES = 3_500_000
 
-/** How much of a file's start is looked at. */
 const HEAD_BYTES = 64 * 1024
 
-/** Each tried when the one before is still too large. */
 const JPEG_QUALITIES = [0.9, 0.75, 0.6, 0.45, 0.3]
 
-/** This browser cannot open the file as a picture. */
 export class NotOpenable extends Error {}
 
 export type PictureFormat = 'png' | 'jpeg' | 'gif' | 'webp'
 
-/**
- * The format of a file that starts with `head`, by the marks the core looks at too: a file's name
- * and type can be wrong. `null` for one that agents do not take.
- */
 export function formatOf(head: Uint8Array): PictureFormat | null {
   const text = String.fromCharCode(...head.slice(0, 12))
   if (text.startsWith('\x89PNG\r\n\x1a\n')) return 'png'
@@ -34,13 +21,12 @@ export function formatOf(head: Uint8Array): PictureFormat | null {
   return null
 }
 
-/** Whether the JPEG that starts with `head` has an Exif segment there. */
 export function hasExif(head: Uint8Array): boolean {
   let at = 2
   while (head[at] === 0xff) {
     const marker = head[at + 1]
     if (marker === 0xff) {
-      // Segments may have more of these in front.
+      // A segment may have more of these in front.
       at++
       continue
     }
@@ -54,10 +40,7 @@ export function hasExif(head: Uint8Array): boolean {
   return false
 }
 
-/**
- * The size to draw a picture again at; `null` when it is sent as it is. `width` and `height` are as
- * it is seen: a photo that says how it was held is already turned.
- */
+/** `width` and `height` as the browser gives them: already turned as the Exif data says. */
 export function redrawSize(p: {
   format: PictureFormat | null
   width: number
@@ -95,7 +78,7 @@ async function redraw(
     const png = await encode(canvas, 'image/png')
     if (png.size <= MAX_BYTES) return png
   }
-  // A JPEG has no transparency: white goes behind what is drawn.
+  // A JPEG has no transparency.
   ctx.globalCompositeOperation = 'destination-over'
   ctx.fillStyle = '#fff'
   ctx.fillRect(0, 0, size.width, size.height)
@@ -107,7 +90,6 @@ async function redraw(
   return jpeg
 }
 
-/** `file` as it is to be sent. Throws `NotOpenable` for one this browser cannot open. */
 export async function preparePicture(file: File): Promise<Blob> {
   const url = URL.createObjectURL(file)
   try {

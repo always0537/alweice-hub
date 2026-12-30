@@ -1,5 +1,3 @@
-// The plugins of a conversation's project (PRD-54 I3): the requests, and when what was read is
-// read again.
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SLOW_TIMEOUT_MS } from '../src/api'

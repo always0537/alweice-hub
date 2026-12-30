@@ -1,5 +1,3 @@
-// The service worker (PRD-25), run against a fake worker scope: what a push shows, when it
-// shows nothing, where a click on a notice goes, and a subscription the browser replaced.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   VIEWING_TIMEOUT_MS,
@@ -19,13 +17,8 @@ import {
 } from '../src/sw/handlers'
 import { fromBase64url } from '../src/base64url'
 
-/** The port a tab gets: `reply` answers the worker on its channel. */
 type FakePort = { reply(data: unknown): void }
 
-/**
- * A tab: `answer` is what it replies when asked whether it views a conversation, `transfers`
- * when asked whether it has the transfers list open, `where` when a click asks what it has.
- */
 function tab(
   visibilityState: DocumentVisibilityState,
   answer: ((session: string, machine: string) => unknown) | 'silent' = 'silent',
@@ -49,17 +42,14 @@ function tab(
   } satisfies SwWindow
 }
 
-/** A window of `group` that answers a click; `has`: it has the tab of whatever is asked. */
 const windowOf = (group: string, main: boolean, has = false) =>
   tab('visible', 'silent', 'silent', () => ({ has, main, group }))
 
-/** What a tab was sent, apart from the question a click asks every window. */
 const sent = (t: ReturnType<typeof tab>) =>
   t.postMessage.mock.calls
     .map(([message]) => message as { type: string })
     .filter((m) => m.type !== 'alweice-where?')
 
-/** What the worker's own new subscription gives the core. */
 const SUBSCRIBED = { endpoint: 'https://push.example/mine', keys: { p256dh: 'P2', auth: 'A2' } }
 
 function scopeWith(tabs: SwWindow[]) {
@@ -84,7 +74,6 @@ function scopeWith(tabs: SwWindow[]) {
   }
 }
 
-/** A `MessageChannel` stand-in: what a tab replies on port2 arrives at port1. */
 function fakeChannel(): Channel {
   const port1: Channel['port1'] = { onmessage: null, close: vi.fn() }
   const port2: FakePort = {
@@ -95,7 +84,6 @@ function fakeChannel(): Channel {
   return { port1, port2: port2 as unknown as Transferable }
 }
 
-/** Runs a push with this content (`undefined`: no data at all) and waits for what it does. */
 async function push(scope: ReturnType<typeof scopeWith>, content: unknown) {
   let done: Promise<unknown> | null = null
   const event: PushEventLike = {
@@ -117,7 +105,6 @@ async function push(scope: ReturnType<typeof scopeWith>, content: unknown) {
   return done
 }
 
-/** Clicks a notice with this data; what it does ends with `done`. */
 function startClick(scope: ReturnType<typeof scopeWith>, data: unknown) {
   let done: Promise<unknown> | null = null
   const close = vi.fn()
@@ -132,7 +119,6 @@ function startClick(scope: ReturnType<typeof scopeWith>, data: unknown) {
   return { close, done: done as Promise<unknown> }
 }
 
-/** Clicks a notice and lets the time pass that windows have to answer. */
 async function click(scope: ReturnType<typeof scopeWith>, data: unknown) {
   vi.useFakeTimers()
   const { close, done } = startClick(scope, data)
@@ -286,7 +272,6 @@ describe('a push', () => {
     const slow = tab('visible', 'silent')
     const scope = scopeWith([silent, slow])
     const handled = push(scope, done)
-    // Both are asked at once, not one after the other.
     await vi.advanceTimersByTimeAsync(0)
     expect(silent.postMessage).toHaveBeenCalledOnce()
     expect(slow.postMessage).toHaveBeenCalledOnce()
@@ -373,7 +358,6 @@ describe("another machine's push (PRD-34)", () => {
     })
     expect(scope.registration.showNotification).toHaveBeenCalledOnce()
 
-    // A tab viewing that machine's S1 stops it; one viewing this machine's S1 does not.
     const viewer = tab('visible', (session, machine) => ({
       viewing: session === 'S1' && machine === 'a',
     }))
@@ -485,7 +469,6 @@ describe("a transfer's push (PRD-39)", () => {
   })
 
   it('shows unless a tab in front says yes', async () => {
-    // None in front, a hidden one with the list open, one that says no, one that is silent.
     const hidden = tab('hidden', 'silent', () => ({ viewing: true }))
     for (const tabs of [
       [],
@@ -760,7 +743,6 @@ describe('a click on a notice', () => {
     expect(scope.clients.openWindow).toHaveBeenCalledExactlyOnceWith(
       '/sessions/S1?from=notification',
     )
-    // The id is the only part of the path, escaped.
     const odd = scopeWith([])
     await click(odd, { session: '../x?y#z' })
     expect(odd.clients.openWindow).toHaveBeenCalledWith(
@@ -774,7 +756,6 @@ describe('a click on a notice', () => {
     expect(none.clients.openWindow).toHaveBeenCalledExactlyOnceWith(
       '/m/a/sessions/S1?from=notification',
     )
-    // Both ids are escaped.
     const odd = scopeWith([])
     await click(odd, { session: 'S/1', machine: 'a b' })
     expect(odd.clients.openWindow).toHaveBeenCalledWith('/m/a%20b/sessions/S%2F1?from=notification')
@@ -790,7 +771,6 @@ describe('a click on a notice', () => {
       { type: 'alweice-open', session: 'S1', machine: 'a' },
     ])
 
-    // A machine that is not a string (or none, from an older worker): this machine's.
     for (const data of [
       { session: 'S1', machine: null },
       { session: 'S1' },
@@ -857,7 +837,6 @@ describe('a click on a notice about plugins (PRD-67)', () => {
   const theirs = { plugins: true, machine: 'M1' }
 
   it('brings the most recent main window to the plugins of that machine', async () => {
-    // Whatever a window says it has: the question names no conversation.
     const windows = [windowOf('A', false, true), windowOf('B', true), windowOf('A', true, true)]
     const scope = scopeWith(windows)
     const close = await click(scope, theirs)
@@ -911,7 +890,6 @@ describe('a click on a notice about plugins (PRD-67)', () => {
 describe('which window a click on a notice goes to (PRD-42)', () => {
   const OPEN = { type: 'alweice-open', session: 'S1', machine: 'local' }
 
-  /** Clicks the notice of S1; which of the windows came to the front, each sent just one thing. */
   async function picked(windows: ReturnType<typeof tab>[], data: unknown = { session: 'S1' }) {
     const scope = scopeWith(windows)
     await click(scope, data)
@@ -984,7 +962,6 @@ describe('which window a click on a notice goes to (PRD-42)', () => {
     expect(detached.focus).not.toHaveBeenCalled()
     expect(frozen.focus).not.toHaveBeenCalled()
 
-    // One that has it is still found beside a silent one.
     expect(await picked([tab('visible'), windowOf('A', false, true)])).toBe(1)
   })
 
@@ -1009,8 +986,6 @@ describe('which window a click on a notice goes to (PRD-42)', () => {
       { has: true, main: false },
       { has: true, main: false, group: null },
     ]) {
-      // Taken for a main window without the conversation: after one that has it, before a
-      // detached one that does not.
       const odd = () => tab('visible', 'silent', 'silent', () => answer)
       const why = JSON.stringify(answer)
       expect(await picked([odd(), windowOf('A', false, true)]), why).toBe(1)
@@ -1033,7 +1008,6 @@ describe('which window a click on a notice goes to (PRD-42)', () => {
   })
 
   it("a transfer's notice goes to the most recent main window", async () => {
-    // Whatever a window says it has: the question names no conversation.
     const windows = [windowOf('A', false, true), windowOf('B', true), windowOf('A', true, true)]
     expect(await picked(windows, { transfers: true })).toBe(1)
     expect(windows[1]!.postMessage.mock.calls[0]![0]).toEqual({
@@ -1060,7 +1034,6 @@ describe('a subscription the browser replaced', () => {
   const KEY = 'BPx2kq4nBk3n8Zl0dQ'
   const GIVEN = { endpoint: 'https://push.example/given', expirationTime: null, keys: { p256dh: 'P', auth: 'A' } }
 
-  /** Runs the event and waits for what it does; answers whether that ended without throwing. */
   async function change(scope: ReturnType<typeof scopeWith>, event: Partial<SubscriptionChangeEventLike>) {
     let done: Promise<unknown> | null = null
     onSubscriptionChange(scope as unknown as SwScope, {
@@ -1129,7 +1102,6 @@ describe('a subscription the browser replaced', () => {
     expect(await change(unreachable, { newSubscription: { toJSON: () => GIVEN } })).toBe(true)
     expect(unreachable.fetch).toHaveBeenCalledOnce()
 
-    // No key: no subscription, nothing more.
     const noKey = scopeWith([])
     noKey.fetch.mockResolvedValue(reply(423, { error: { code: 'LOCKED', message: 'Locked.' } }))
     expect(await change(noKey, {})).toBe(true)

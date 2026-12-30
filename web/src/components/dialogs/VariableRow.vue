@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// A variable: its shared value, and under it, once it is opened, what each agent has of it.
 import { computed, ref, useId, useTemplateRef } from 'vue'
 import { useKeptFocus } from '../../keptFocus'
 import { waitingButton } from '../../pluginView'
@@ -22,7 +21,6 @@ const id = useId()
 const isOpen = ref(false)
 function toggle() {
   isOpen.value = !isOpen.value
-  // A form that is not seen would still hold back the lines at the top of the page.
   const form = context.forms.open
   if (!isOpen.value && form?.kind === 'value' && form.name === variable.name && form.agent !== null) {
     context.forms.close()
@@ -42,7 +40,6 @@ const {
   stopAsking,
   remove,
 } = useRemoval(context, () => ({ name: variable.name, agent: null }))
-/** The agents whose settings have it. */
 const inSettings = computed(() =>
   context.page.agents
     .filter(({ id, terminal }) => terminal && (variable.shared || variable.own.includes(id)))

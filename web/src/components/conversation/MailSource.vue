@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// Where a message of another session came from (PRD-57): one line over it. Its text is plain, as
-// the title is whatever that session is called.
 import { computed } from 'vue'
 import type { Mail } from '../../api'
 import { texts } from '../../texts'

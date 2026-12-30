@@ -1,12 +1,4 @@
 <script setup lang="ts">
-// The row of a group in the sidebar (a project, a workspace, a status group or the pinned
-// section): a button that collapses and opens it, with the chevron, the group's icon (a
-// workspace's main checkout, worktree or plain folder; else the `icon` slot), its name, then what
-// is wrong with the folder (git can't be read, the folder is gone) and, while collapsed, how many
-// conversations it holds and the status that most needs you (not for a status group, whose
-// conversations all have the same). A row that stands for one folder (a workspace, or a project
-// with a single workspace) ends with + to start a conversation there, on the row's machine,
-// disabled while the folder is not found or the machine cannot start one (PRD-33). Everything shown comes from the sidebar's tree.
 import { computed } from 'vue'
 import type { MachineId } from '../../api'
 import { baseName } from '../../paths'
@@ -26,22 +18,14 @@ const {
   unusable = false,
 } = defineProps<{
   kind: 'project' | 'workspace' | 'status-group' | 'pinned'
-  /** All the row's name shows. */
   label: string
-  /** The grey text after the name, telling apart projects of the same name. */
   hint?: string | null
-  /** The tooltip of the row's button. */
   tip?: string
-  /** The folder the row stands for; `null` for a project with more than one workspace, and for
-   *  a status group or the pinned section. */
   workspace: Workspace | null
   collapsed: boolean
   count: number
-  /** The status shown while collapsed; `null` for none. */
   worst: SessionStatus | null
-  /** Where + starts a conversation; this one unless given. */
   machine?: MachineId
-  /** The machine is offline or its Hub's version does not match. */
   unusable?: boolean
 }>()
 const emit = defineEmits<{ toggle: [] }>()

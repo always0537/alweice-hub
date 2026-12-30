@@ -1,14 +1,4 @@
 <script setup lang="ts">
-// The title row of a machine in the sidebar (PRD-33): a button that collapses and opens it, with
-// the chevron, the machine's name and, for another machine, how the core's connection to it is;
-// while collapsed, how many conversations it holds and the status that most needs you. Another
-// machine's row ends with + to start a conversation there, disabled while it is offline or its
-// Hub's version does not match. Below the name, while it is offline: why, Reconnect, and the fix
-// the core offers (it opens the machines dialog at that fix); while its version does not match:
-// both versions, with the update that brings them together (PRD-35; a newer version alone is not
-// shown here, PRD decision 8). While its Hub updates, Updating… takes the place of its state, and
-// it waits with no Reconnect, fix or +. This machine's row has its name alone: it is always there,
-// and the + at the top of the sidebar starts a conversation on it.
 import { computed, ref, watch } from 'vue'
 import { ApiError, connectMachine, type MachineId, type MachineView } from '../../api'
 import { machinesState } from '../../machines'
@@ -29,11 +19,9 @@ import StatusMark from '../ui/StatusMark.vue'
 
 const { machine, view, collapsed } = defineProps<{
   machine: MachineId
-  /** The machine as listed; `null` for this one. */
   view: MachineView | null
   collapsed: boolean
   count: number
-  /** The status shown while collapsed; `null` for none. */
   worst: SessionStatus | null
 }>()
 const emit = defineEmits<{ toggle: [] }>()
@@ -42,7 +30,6 @@ const name = computed(() => view?.name ?? texts.localMachine)
 const offline = computed(() => view?.state === 'offline')
 const incompatible = computed(() => view !== null && !view.compatible)
 const updating = computed(() => view !== null && machineUpdating(machinesState, view.id))
-// Only while the versions do not match: the machines dialog has every other update.
 const canUpdateIt = computed(
   () => view !== null && incompatible.value && canUpdate(machinesState, view),
 )
@@ -51,7 +38,6 @@ const canUpdateLocal = computed(
 )
 const remoteBlocked = computed(() => remoteUpdateBlocked(machinesState))
 const localBlocked = computed(() => localUpdateBlocked(machinesState))
-/** The update asked about; the question is open while it is set. */
 const asking = ref<UpdatePlan | null>(null)
 const reason = computed(() =>
   offline.value && view?.reason ? (texts.machineReason[view.reason] ?? null) : null,
@@ -70,12 +56,10 @@ const FIXES: [Fix, string][] = [
   ['accept_host_key', texts.checkHostKey],
   ['trust_build', texts.trustBuild],
 ]
-/** The first fix the core offers, with its button's text. */
 const fix = computed(() => FIXES.find(([action]) => view?.actions.includes(action)) ?? null)
 
 const reconnecting = ref(false)
 const error = ref('')
-// A new state says how the last try went; its refusal is old news.
 watch(
   () => view?.state,
   () => (error.value = ''),
@@ -88,7 +72,6 @@ async function reconnect() {
   try {
     await connectMachine(machine)
   } catch (e) {
-    // Unreachable and signed out are shown by the app.
     if (e instanceof ApiError) error.value = e.message
   } finally {
     reconnecting.value = false

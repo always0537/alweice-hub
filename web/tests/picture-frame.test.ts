@@ -1,6 +1,3 @@
-// A picture's iframe (PRD-24 I5): after each of its loads it pings the frame's page, and only a
-// ready that answers within READY_WAIT_MS keeps it; jsdom's iframe stands in for the picture.
-// The script the core puts in each picture's page (frame.js) is run here too, for its answer.
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed } from 'vue'
@@ -8,8 +5,7 @@ import { machineKey } from '../src/components/conversation/machine'
 import PictureFrame from '../src/components/conversation/PictureFrame.vue'
 import { PING, READY_WAIT_MS } from '../src/components/conversation/picture'
 
-// This project has no Node types, hence the casts; Node's own URL, as jsdom's does not resolve
-// `file:` URLs.
+// jsdom's `URL` does not resolve `file:` URLs.
 const fs = (await import('node:fs' as string)) as {
   readFileSync(path: URL, encoding: 'utf8'): string
 }
@@ -95,7 +91,6 @@ describe('picture frame wiring', () => {
     window.addEventListener('message', listen)
     const settle = () => new Promise((r) => setTimeout(r, 20))
     try {
-      // The script the core puts in each picture's page, with a token, run in the frame.
       const script = fs.readFileSync(frameJs, 'utf8').replace('__T__', 'tok')
       new Function('window', 'document', script)(win, win.document)
       await settle()
@@ -117,9 +112,7 @@ describe('picture frame wiring', () => {
   })
 
   describe('a busy main thread', () => {
-    // The card's main thread can be busy (another picture's page drawing on it) while a `ready`
-    // waits in its queue: the ready counts by when it came in (its timeStamp), and a timer that
-    // fires late gives way to what is queued before judging (PRD-26 decision 11).
+    // A message can wait while the main thread is busy; its `timeStamp` says when it came in.
     let at = 0
     beforeEach(() => {
       vi.useRealTimers()
@@ -127,7 +120,6 @@ describe('picture frame wiring', () => {
       at = 1000
       vi.spyOn(performance, 'now').mockImplementation(() => at)
     })
-    /** A ready that came in at `cameIn` (its timeStamp), handled now. */
     function readyAt(token: string, win: Window, cameIn: number) {
       const e = new MessageEvent('message', { data: { type: 'alweice-picture', ready: token }, source: win })
       Object.defineProperty(e, 'timeStamp', { value: cameIn })

@@ -1,30 +1,5 @@
 <script setup lang="ts">
-// The field to write in, as in V1: the model, effort and permission mode chips and the details
-// button on the toolbar under it, and on the right one round button in one place, Send while no turn runs
-// and Stop while one does. On a computer Enter sends (also while a turn runs) and
-// Shift+Enter goes to the next line. On a phone or tablet (`touchPrimary`), whose keyboard has no
-// Shift+Enter, Enter goes to the next line and only Send sends, so while a turn runs Send shows
-// right of Stop; the hint under the field, which speaks of Enter, is not shown there. On both, Enter while an input method is composing goes to
-// the next line. The view holds what is typed and does the sending; this only shows it. Left of
-// Send or Stop, the context the agent last said it uses, once it has said, and the compact button
-// (PRD-21): it compacts the conversation, also with nothing typed, and cannot be pressed while a
-// compaction is queued or running, or while sending.
-// Typing `/` at the very start lists the Hub's commands whose names start with what follows it
-// (`SlashMenu`), while the caret is before the first space: the arrow keys select one, Enter or Tab
-// puts `/<name> ` in the field, Escape closes the list until the text changes. Nothing is selected
-// when it opens, so Enter does what it does without the list (sends, or a new line on a phone)
-// unless one was selected. The commands the web app itself runs are not sent, and `SlashMenu` is
-// closed while one is typed. `/plugins` (PRD-54) and `/reload` (PRD-74) are carried out by the view
-// once they are sent; for `/resume` (PRD-48) the list of earlier conversations (`EarlierMenu`) is
-// open while it is typed.
-// The view reads and filters it and says when it is open; here the first one is selected whenever it
-// changed, Enter opens the selected one, also on a phone, and Escape closes it. Tab and Shift+Enter
-// are the field's own. While the picked one is being opened the list stays and the field cannot be
-// typed in: it is emptied once that is done, and words typed meanwhile would be lost.
-// Pictures (PRD-51) are pasted into the field or, on a phone or tablet, chosen with the button; a
-// computer has no button (PRD-70). The view keeps them and takes those dropped, and the files
-// dragged from a file list. Pasting something
-// with text in it (a part of a Word document comes with a picture of it) pastes the text, as always.
+// What is copied from Word comes with a picture of it: with text in it, only the text is pasted.
 import { computed, nextTick, ref, useId, useTemplateRef, watch } from 'vue'
 import type { Choice, CommandSpec, ContextUsage } from '../../api'
 import { parseWebCommand } from '../../commands'
@@ -45,7 +20,6 @@ const props = defineProps<{
   stopping: boolean
   models: Choice[] | null | undefined
   model: string | null | undefined
-  // Both missing from an older core.
   efforts?: Choice[] | null
   effort?: string | null
   modes: Choice[] | null | undefined
@@ -53,25 +27,15 @@ const props = defineProps<{
   sendError: string
   stopError: string
   switchError: string
-  // Missing is the same as null: no meter.
   usage?: ContextUsage | null
-  // A compaction is queued or running (`compactionBusy`).
   compactBusy: boolean
-  // Something typed or a command is on its way to the core.
   sending: boolean
-  // The Hub's commands, as the core lists them; `null` until read.
   commands: CommandSpec[] | null
-  // The list of earlier conversations; missing or `null` while closed.
   earlier?: EarlierList | null
-  // Whether pictures can be added.
   takesPictures?: boolean
-  // Those added and not sent yet.
   pictures?: readonly PendingPicture[]
-  // More were added than a message can have.
   tooManyPictures?: boolean
-  // The full paths of the files added and not sent yet.
   files?: readonly string[]
-  // Why some of what was dropped last was not added.
   notAdded?: readonly string[]
 }>()
 const text = defineModel<string>({ required: true })
@@ -82,7 +46,6 @@ const emit = defineEmits<{
   pickEffort: [id: string]
   pickMode: [id: string]
   compact: []
-  // `/` was typed before the command list was read.
   loadCommands: []
   pickEarlier: [row: EarlierRow]
   closeEarlier: []
@@ -92,8 +55,6 @@ const emit = defineEmits<{
   removeFile: [path: string]
 }>()
 
-// A chip only shows once the agent has said what is in use: a guess would show the wrong
-// model, effort or mode. A current value the list doesn't have (a model id a turn named) is added as is.
 const asOptions = (list: Choice[] | null | undefined, current: string | null | undefined) => {
   if (!current || !list || list.length === 0) return []
   const options = list.map((c) => ({ id: c.id, label: c.name }))
@@ -104,9 +65,7 @@ const modelOptions = computed(() => asOptions(props.models, props.model))
 const effortOptions = computed(() => asOptions(props.efforts, props.effort))
 const modeOptions = computed(() => asOptions(props.modes, props.mode))
 
-// The command list under `/`.
 const field = useTemplateRef<HTMLTextAreaElement>('field')
-// Several composers can be on the page: an id is only this one's with what `useId` gives.
 const uid = useId()
 const modelId = `${uid}-session-model`
 const effortId = `${uid}-session-effort`
@@ -121,18 +80,14 @@ defineExpose({
   blur: () => field.value?.blur(),
 })
 
-// Where the caret is, read again as the field is typed in, clicked or selected in.
 const caret = ref(0)
-// The text the list was closed on with Escape: it stays closed until the text changes.
 const dismissed = ref<string | null>(null)
-// The selected command; -1 for none.
 const active = ref(-1)
 
 function readCaret() {
   caret.value = field.value?.selectionStart ?? text.value.length
 }
 
-/** What is typed after `/` up to the first whitespace; `null` when no list is to show. */
 const typedName = computed(() => {
   const t = text.value
   if (!t.startsWith('/') || parseWebCommand(t, props.commands)) return null
@@ -158,7 +113,6 @@ const activeId = computed(() => {
   return spec ? optionId(spec) : undefined
 })
 
-// What is typed changed: the list may open again, with nothing selected.
 watch(text, () => {
   dismissed.value = null
   if (field.value !== document.activeElement) caret.value = text.value.length
@@ -168,14 +122,12 @@ watch(typedName, (name) => {
   if (name !== null && props.commands === null) emit('loadCommands')
 })
 
-// By what is in it, not by the list itself: a new time or name on the sidebar moves nothing.
 watch([text, () => earlierRows.value.map((row) => row.id).join('\n')], () => {
   earlierActive.value = 0
 })
 
 async function pick(spec: CommandSpec) {
   const picked = `/${spec.name} `
-  // The caret goes to the end, after the space: the list closes.
   caret.value = picked.length
   text.value = picked
   active.value = -1
@@ -187,7 +139,6 @@ async function pick(spec: CommandSpec) {
   readCaret()
 }
 
-/** The keys the open command list takes; answers whether it took this one. */
 function onMenuKey(e: KeyboardEvent): boolean {
   if (!menuOpen.value || e.isComposing) return false
   const count = matches.value.length
@@ -203,7 +154,6 @@ function onMenuKey(e: KeyboardEvent): boolean {
       return true
     case 'Enter':
     case 'Tab': {
-      // Nothing selected: Enter and Tab do what they do without the list.
       const spec = matches.value[active.value]
       if (!spec || e.shiftKey) return false
       void pick(spec)
@@ -217,7 +167,6 @@ function pickEarlier(row: EarlierRow | undefined) {
   if (row && !props.earlier?.busy) emit('pickEarlier', row)
 }
 
-/** The same for the list of earlier conversations. */
 function onEarlierKey(e: KeyboardEvent): boolean {
   if (!props.earlier || e.isComposing) return false
   if (e.key === 'Escape') {
@@ -225,7 +174,6 @@ function onEarlierKey(e: KeyboardEvent): boolean {
     return true
   }
   const count = earlierRows.value.length
-  // Nothing to pick: the keys do what they do without the list.
   if (count === 0) return false
   switch (e.key) {
     case 'ArrowDown':
@@ -242,7 +190,6 @@ function onEarlierKey(e: KeyboardEvent): boolean {
   return false
 }
 
-// Read once: the device does not change while the field is shown.
 const onTouch = touchPrimary()
 
 function onKey(e: KeyboardEvent) {
@@ -251,7 +198,7 @@ function onKey(e: KeyboardEvent) {
     return
   }
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return
-  // A phone or tablet: the browser goes to the next line.
+  // A phone's keyboard has no Shift+Enter: there Enter goes to the next line.
   if (onTouch) return
   e.preventDefault()
   emit('send')
@@ -280,12 +227,9 @@ function onChosen() {
 
 const round =
   'inline-grid size-8 shrink-0 place-items-center rounded-full bg-fg text-bg transition-colors duration-100 enabled:hover:opacity-85 disabled:opacity-40'
-// With three menus a narrow toolbar shares its width between them, however long their names are, so
-// that some of each can be read; what still does not fit goes on a second line.
 const isCrowded = computed(() => effortOptions.value.length > 0)
 const menuBox = computed(() => (isCrowded.value ? 'min-w-0 max-w-max flex-[1_1_76px]' : 'min-w-0'))
 const errorText = 'text-[13px] text-error'
-// An icon button without a background, unlike Send and Stop.
 const plain =
   'inline-grid size-8 shrink-0 place-items-center rounded-full text-muted transition-colors duration-100 enabled:hover:bg-sunken enabled:hover:text-fg disabled:opacity-40'
 </script>
@@ -342,7 +286,6 @@ const plain =
         @click="readCaret"
         @select="readCaret"
       />
-      <!-- Too narrow for both, the buttons on the right go on a line of their own. -->
       <div class="flex min-w-0 flex-wrap items-center gap-1 px-2 pt-1 pb-2">
         <div
           class="flex min-w-0 items-center gap-1"
@@ -436,7 +379,6 @@ const plain =
           >
             <Icon name="stop" :size="14" />
           </button>
-          <!-- On a phone or tablet Enter does not send, so Send stays beside Stop. -->
           <button
             v-if="!turnRunning || onTouch"
             type="button"

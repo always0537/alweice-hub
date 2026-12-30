@@ -1,8 +1,4 @@
 <script setup lang="ts">
-// The menu of the tree's rows (PRD-38 C6a): opened by a row's "⋯" button, below it, or by a right
-// click, where the pointer is. One menu for the whole tree; what it lists is what is registered
-// (`treeActions`) and offered on the rows it is for. A protected item, or a machine whose Hub
-// cannot change files or take part in a transfer, says why the changing items are missing.
 import { computed, nextTick, shallowRef, useId, useTemplateRef } from 'vue'
 import type { MachineId } from '../../api'
 import { clipboard } from '../../files/clipboard'
@@ -23,17 +19,13 @@ import { useAnchoredPopover } from '../ui/anchoredPopover'
 const { machine } = defineProps<{ machine: MachineId }>()
 const pane = usePane()
 const emit = defineEmits<{
-  /** The menu closed; `refocus`: give the focus back to its row. */
   closed: [refocus: boolean]
 }>()
 
 const panelId = `row-menu-${useId()}`
-// The row's element: a press on it does not count as outside, and the menu closes once the tree
-// it is in scrolls.
 const anchor = shallowRef<HTMLElement | null>(null)
 const panelEl = useTemplateRef<HTMLDivElement>('panel')
 const target = shallowRef<{ row: EntryRow; rows: EntryRow[] } | null>(null)
-/** Where it opens: a point (right click), or below this box (the "⋯" button). */
 let from: { x: number; y: number } | DOMRect | null = null
 
 const WIDTH = 200
@@ -44,7 +36,6 @@ function placeFor(r: DOMRect): Record<string, string> {
   const x = at instanceof DOMRect ? at.right - width : at.x
   const y = at instanceof DOMRect ? at.bottom + 4 : at.y
   const left = Math.max(8, Math.min(x, window.innerWidth - 8 - width))
-  // Too near the bottom: above the point, or above the button.
   const room = window.innerHeight - y - 8
   const above = room < 160
   const top = above ? Math.max(8, (at instanceof DOMRect ? at.top - 4 : y) - 240) : y
@@ -67,7 +58,6 @@ const { open, place, show, hide, onFocusOut } = useAnchoredPopover(
 const ctx = computed(() => contextOf(machine, 'menu', pane.id))
 const items = computed(() => (target.value ? menuActionsFor(target.value.rows, ctx.value) : []))
 
-/** Why changing items are missing: the item's protection, then the machine's Hub. */
 const notes = computed(() => {
   const t = target.value
   if (!t) return []
@@ -91,10 +81,6 @@ const notes = computed(() => {
   return out
 })
 
-/**
- * Why Paste is missing on a folder while what was cut or copied is another machine's: one of the
- * two runs a Hub without transfers. Not when either is offline, which says so elsewhere.
- */
 function transferNotes(t: { row: EntryRow; rows: EntryRow[] }): string[] {
   const from = clipboard.value?.machine
   if (t.rows.length !== 1 || !t.row.dir || from === undefined || from === machine) return []
@@ -105,10 +91,6 @@ function transferNotes(t: { row: EntryRow; rows: EntryRow[] }): string[] {
     .map((m) => noTransferText(m, 'outdated'))
 }
 
-/**
- * Opens the menu for `rows` (`row`'s, or the selection it is in), from row element `el`: below
- * `button`, or at `point`.
- */
 async function openFor(
   row: EntryRow,
   rows: EntryRow[],

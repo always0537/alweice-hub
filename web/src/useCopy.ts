@@ -1,13 +1,10 @@
-// Copying to the clipboard with feedback: the caller shows Copied or Couldn't copy, then Copy again.
 import { onBeforeUnmount, ref } from 'vue'
 
 export type CopyState = 'idle' | 'copied' | 'failed'
 
-/** How long Copied or Couldn't copy stays before the label goes back to Copy. */
 export const COPY_RESET_MS = 2000
 
-/** Writes `text` to the clipboard; false when it can't (no clipboard outside a secure context,
- *  permission denied, ...). */
+/** False when it cannot: there is no clipboard outside a secure context. */
 export async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text)

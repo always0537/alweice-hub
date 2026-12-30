@@ -1,6 +1,3 @@
-// A file's tab (PRD-37 C6): what it shows while loading, for an empty file, one that cannot be
-// shown or read, one gone and back, a machine offline or too old; the version its viewer gets
-// when the file changes; what it keeps while another tab is shown, and forgets on locking.
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest'
 import { defineComponent, h } from 'vue'
 import { downloadUrl } from '../src/files/api'
@@ -46,7 +43,6 @@ import {
 useFakeCore()
 unmountTabsAfterEach()
 
-/** What the editor of a tab holds. */
 const textIn = (w: Parameters<typeof viewOf>[0]) => viewOf(w).state.doc.toString()
 
 beforeEach(() => {
@@ -161,7 +157,6 @@ describe('a file tab', () => {
     expect(w.get('[data-test=file-error]').text()).toBe('Cannot read this file.')
     expect(w.find('[data-test=file-retry]').exists()).toBe(true)
     expect(w.find('[data-test=file-offline]').exists()).toBe(false)
-    // The watch's first stat came meanwhile.
     expect(calls.some((c) => c.path === '/api/machines/m1/api/files/stat')).toBe(true)
     expect(contentCalls('/w/a.txt', 0, 'm1')).toHaveLength(1)
     await w.get('[data-test=file-retry]').trigger('click')
@@ -244,7 +239,6 @@ describe('a file tab', () => {
       const w = mountTab('/w/a.png')
       await flush()
       const version = () => w.get('[data-test=version]').text()
-      // The watch's first stat is the same as the piece read.
       expect(version()).toBe('0')
       answer('POST /api/files/stat', statOf('/w/a.png', 5, 2))
       filesChanged('/w/a.png')
@@ -254,7 +248,6 @@ describe('a file tab', () => {
       filesChanged('/w/a.png')
       await flush()
       expect(version()).toBe('2')
-      // The same again: nothing.
       filesChanged('/w/a.png')
       await flush()
       expect(version()).toBe('2')
@@ -293,7 +286,6 @@ describe('a file tab', () => {
       expect(textIn(w)).toBe('hello')
       expect(w.find('[data-stale]').exists()).toBe(true)
 
-      // Changed while offline: the stat once back says so.
       file.set('changed')
       machinesState.list[0]!.state = 'connected'
       await flush()
@@ -609,7 +601,6 @@ describe('a file being edited in its tab (PRD-40)', () => {
     filesChanged('/w/a.txt')
     await flush()
     expect(fileTabEntry('local', '/w/a.txt').version).toBe(1)
-    // As locking does. The first stat after it is where the tab starts from.
     first.unmount()
     resetFileTabs()
     mountTab()
@@ -661,7 +652,6 @@ describe('a file being edited in its tab (PRD-40)', () => {
     expect(contentCalls('/w/a.txt').length).toBeGreaterThan(reads)
     expect(textIn(again)).toBe('text again')
 
-    // While another tab is shown.
     again.unmount()
     file.set('\0')
     filesChanged('/w/a.txt')

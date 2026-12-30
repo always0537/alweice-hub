@@ -1,5 +1,3 @@
-// The folders of the files panel's tree (PRD-37 C5): pages, a folder changed between pages, late
-// answers, and the rows the tree shows.
 import { beforeEach, describe, expect, it } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import type { DirEntry } from '../src/files/api'
@@ -70,7 +68,6 @@ describe('pages (V8)', () => {
       '/api/files/list?path=%2Fbig&offset=2000',
     ])
     expect(names('/big')).toEqual(files(0, 2500).map((f) => f.name))
-    // All there: nothing more to ask for.
     await loadMore('local', '/big')
     expect(listed('/big')).toHaveLength(2)
   })
@@ -112,7 +109,6 @@ describe('pages (V8)', () => {
     await loadMore('local', '/big')
     const refreshed = refreshFolder('local', '/big')
     await flushPromises()
-    // Still the old one, whole, while the rest is on its way.
     expect(names('/big')).toHaveLength(2500)
     expect(stateOf('/big')).toMatchObject({ mtime: 1 })
     second.give(page('/big', files(2000, 2501), { total: 2501, offset: 2000, mtime: 2 }))
@@ -350,7 +346,6 @@ describe('rows (V10)', () => {
       ['empty', 1, ''],
       ['entry', 0, 'c'],
       ['error', 1, ''],
-      // Open, not read yet: the tree reads it as it shows.
       ['entry', 0, 'd'],
       ['loading', 1, ''],
       ['more', 0, ''],

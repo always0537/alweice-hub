@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// The agents of an installed plugin: a switch for each.
 import { computed } from 'vue'
 import type { AgentView } from '../../agentView'
 import type { PluginsContext } from '../../pluginView'

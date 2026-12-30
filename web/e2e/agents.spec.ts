@@ -1,9 +1,6 @@
 import { expect } from '@playwright/test'
 import { closeSettings, openAgentSettings, sidebarOf, signIn, test } from './helpers'
 
-// `cargo xtask e2e` gives the core a temporary home folder with an empty `.claude` and a PATH
-// holding only a fake `claude` that reports version 9.9.9.
-
 test('scan, add, rename and remove an agent', async ({ page }) => {
   await signIn(page)
   let dialog = await openAgentSettings(page)
@@ -19,7 +16,6 @@ test('scan, add, rename and remove an agent', async ({ page }) => {
     ),
   ).toBeVisible()
 
-  // Add, with the default folder picked from the suggestions.
   const form = dialog.getByTestId('add-form')
   await expect(form.getByRole('heading', { name: 'Add an agent' })).toBeVisible()
   await expect(form.locator('#add-type')).toContainText('Claude Code')
@@ -34,8 +30,6 @@ test('scan, add, rename and remove an agent', async ({ page }) => {
   await expect(row.getByTestId('hint')).toHaveCount(0)
   await expect(form.getByLabel('Name')).toHaveValue('')
 
-  // The same folder again is refused, next to the Config folder field (not the name: the
-  // folder is what is already registered).
   await form.getByLabel('Config folder').fill('~/.claude')
   await form.getByLabel('Name').fill('e2e other')
   await form.getByRole('button', { name: 'Add', exact: true }).click()
@@ -45,11 +39,9 @@ test('scan, add, rename and remove an agent', async ({ page }) => {
   await expect(form.getByTestId('name-error')).toHaveCount(0)
   await expect(row).toHaveCount(1)
 
-  // Sign in: the fake `claude` ends well at once, which is a sign-in that got through.
   await row.getByRole('button', { name: 'Sign in', exact: true }).click()
   await expect(row.getByTestId('sign-in-text')).toHaveText('Signed in.')
 
-  // Rename in the row; Escape there leaves renaming, not the dialog.
   await row.getByRole('button', { name: 'Rename' }).click()
   await row.getByTestId('rename-input').fill('e2e renamed')
   await row.getByTestId('rename-input').press('Escape')
@@ -61,13 +53,11 @@ test('scan, add, rename and remove an agent', async ({ page }) => {
   await row.getByRole('button', { name: 'Save' }).click()
   await expect(row.getByTestId('name')).toHaveText('e2e renamed')
 
-  // Still there after a reload.
   await page.reload()
   await expect(sidebarOf(page)).toBeVisible()
   dialog = await openAgentSettings(page)
   await expect(dialog.getByTestId('agent').getByTestId('name')).toHaveText('e2e renamed')
 
-  // Remove, after confirming in the row.
   await dialog.getByTestId('agent').getByRole('button', { name: 'Remove' }).click()
   await expect(dialog.getByTestId('remove-text')).toContainText(
     'Remove "e2e renamed"? Removes only this entry from the Hub; the folder',
@@ -83,7 +73,6 @@ test('scan, add, rename and remove an agent', async ({ page }) => {
   dialog = await openAgentSettings(page)
   await expect(none).toBeVisible()
 
-  // Escape closes it.
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
 })

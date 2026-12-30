@@ -1,16 +1,4 @@
 <script setup lang="ts">
-// A prompt the agent has not read yet: the user's words as typed, under the pictures
-// and the names of the files sent with them, marked Queued, or, when the agent
-// reads it only with the next message (`deferred`, PRD-49), with a line saying so. `canSendNow` puts
-// Send now beside the mark, which makes the agent read it at once; why that failed goes below.
-// `focus-send-now` tells that the button took the focus, and with `null` that the user took it away
-// (not that the button was disabled, which some browsers take the focus away for too).
-// A queued Hub command (PRD-21), which waits for the turn before it to end, shows as its command
-// list entry says: its label, followed by its
-// arguments when it has any (`Compact`, `Compact: keep x`), with a button that takes it off the
-// queue when it can be cancelled (not with `viewOnly`, in another Hub's conversation). `spec` is
-// that entry; `null` (a prompt, or a command the list does not have) shows the text as typed. The label and the noun are the core's English data, not
-// in `texts.ts` (ADR-21-1).
 import { computed } from 'vue'
 import type { CommandSpec, Mail } from '../../api'
 import { splitFiles } from '../../messageFiles'
@@ -22,9 +10,7 @@ import SentPictures from './SentPictures.vue'
 
 const props = defineProps<{
   text: string
-  /** The ids of the pictures sent with it (PRD-51). */
   pictures?: string[]
-  /** Only when another session sent it (PRD-57): shown on the other side, under its source. */
   mail?: Mail
   spec: CommandSpec | null
   agentName: string
@@ -42,11 +28,10 @@ const emit = defineEmits<{
 
 function onBlur(e: FocusEvent) {
   const button = e.currentTarget as HTMLButtonElement
-  // Still the active element: the whole window lost the focus.
+  // Blur also comes when the window loses the focus and, in some browsers, on being disabled.
   if (!button.disabled && document.activeElement !== button) emit('focusSendNow', null)
 }
 
-/** What the user typed and the files named; another session's message stays as it came. */
 const own = computed(() =>
   props.mail || props.spec ? { typed: props.text, paths: [] } : splitFiles(props.text),
 )

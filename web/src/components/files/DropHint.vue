@@ -1,13 +1,10 @@
 <script setup lang="ts">
-// Beside the pointer while rows are dragged over a file list: whether dropping them there moves or
-// copies them. Under the pointer it would itself be what they are dragged over, so it keeps off it
-// and takes no pointer; at the window's right or bottom edge it is on the pointer's other side.
+// Under the pointer it would itself be what the rows are dragged over.
 import { computed } from 'vue'
 import { dropHint } from '../../files/dragging'
 import { texts } from '../../texts'
 
 const GAP = 14
-/** More than its width and height. */
 const ROOM = 80
 
 const place = computed(() => {

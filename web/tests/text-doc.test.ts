@@ -1,5 +1,3 @@
-// A text file decoded piece by piece (PRD-37 C6): lines across pieces, characters split between
-// two pieces, the byte-order mark, the last bytes kept, and the first line two readings differ.
 import { describe, expect, it } from 'vitest'
 import {
   appendBytes,

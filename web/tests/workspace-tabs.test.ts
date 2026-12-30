@@ -1,5 +1,3 @@
-// The main area's tabs (PRD-37): opening, switching and closing them with the address, going
-// back and forward, and closing a conversation's tab once it is gone.
 import { describe, expect, it, vi } from 'vitest'
 import { resetSession, session as appSession } from '../src/session'
 import { removeSessions, resetSessions } from '../src/sessions'
@@ -53,7 +51,6 @@ const agent = {
 }
 const hello = { machine: 'local', seq: 0, type: 'hello', session: null, data: { run: 'R' } }
 
-/** Signed in with these sessions on this machine's list, each read but never answered. */
 function signedInWith(sessions: Session[]) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/agents', { status: 200, body: { agents: [agent] } })
@@ -61,7 +58,6 @@ function signedInWith(sessions: Session[]) {
   for (const s of sessions) answer(`GET /api/sessions/${s.id}/items`, 'pending')
 }
 
-/** What a file's tab asks for once it shows `path` (PRD37-S7): its first piece, the watch, a stat. */
 function servedFile(path: string, text = 'x') {
   const raw = new TextEncoder().encode(text)
   const size = String(raw.length)
@@ -99,10 +95,6 @@ async function removed(id: string, seq: number) {
   await settle()
 }
 
-/**
- * Signed in on `/`, then S1, S2 and S3 opened in that order (S3 current), events connected;
- * `more` on the list too, not opened.
- */
 async function threeOpen(...more: string[]) {
   signedInWith(['S1', 'S2', 'S3', ...more].map((id) => sessionOf(id)))
   await open('/')
@@ -140,7 +132,6 @@ describe('opening and switching', () => {
   it('a new tab opens on the right of the current one, or last when there is none', async () => {
     await threeOpen('S4', 'S5')
     await go('/sessions/S1')
-    // As a notice, or a new conversation started, would.
     await go('/sessions/S4')
     expect(ids()).toEqual(['S1', 'S4', 'S2', 'S3'])
     expect(currentId()).toBe('S4')
@@ -192,7 +183,6 @@ describe('closing', () => {
     expect(tabs.value).toEqual([])
     expect(path()).toBe('/')
     expect(empty()).toBe(true)
-    // Closing a tab does not end its conversation.
     expect(calls.filter((c) => c.method === 'POST' && c.path.endsWith('/end'))).toEqual([])
   })
 
@@ -208,7 +198,6 @@ describe('closing', () => {
 })
 
 describe('asked before closing', () => {
-  /** Answers each tab asked about when the test says so. */
   function guard() {
     const asked: string[] = []
     const answers: ((may: boolean) => void)[] = []
@@ -364,7 +353,6 @@ describe('a conversation gone', () => {
 })
 
 describe('back from the lock', () => {
-  /** Signed in with S1, S2 and S3 open (`current` current), then locked. */
   async function lockedOn(current: string, opened: string[]) {
     const sessions = opened.map((id) => sessionOf(id))
     signedInWith(sessions)
@@ -397,7 +385,6 @@ describe('back from the lock', () => {
     expect(lockState.returnedFromLock).toBe(false)
     expect(gone().attributes('role')).toBe('status')
     expect(gone().text()).toBe('That conversation no longer exists.')
-    // Above the conversation, inside the content.
     const conversation = wrapper.get('[data-test=conversation]').element
     expect(
       gone().element.compareDocumentPosition(conversation) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -542,7 +529,6 @@ describe('the conversation cache', () => {
 describe('kept in this browser', () => {
   const own = () => sessionStorage.getItem(TABS_KEY)
   const last = () => localStorage.getItem(TABS_LAST_KEY)
-  /** What this window keeps: its only part. */
   const ownPart = () => {
     const { v, layout, window } = JSON.parse(own()!)
     expect({ v, window }).toEqual({ v: 2, window: '' })
@@ -553,7 +539,6 @@ describe('kept in this browser', () => {
   const kept = (tabsKept: Tab[], active: Tab | null) =>
     JSON.stringify({ tabs: tabsKept, active: active && tabKey(active) })
 
-  /** Like loading the page again: the app forgets what it held; the storage stays. */
   function reload() {
     wrapper.unmount()
     resetSession()
@@ -578,7 +563,6 @@ describe('kept in this browser', () => {
     closeTab(tabKey(session('S2')))
     await settle()
     expect(ownPart().tabs).toEqual([session('S3'), session('S1')])
-    // A file's tab is kept as it is.
     reload()
     sessionStorage.setItem(TABS_KEY, kept([session('S1'), file], null))
     signedInWith([sessionOf('S1')])
@@ -597,7 +581,6 @@ describe('kept in this browser', () => {
     expect(ids()).toEqual(['S1', 'S2', 'S3'])
     expect(currentId()).toBe('S2')
 
-    // On / in the same window: the tabs, and no current one.
     reload()
     signedInWith([sessionOf('S1'), sessionOf('S2'), sessionOf('S3')])
     await open('/')
@@ -690,7 +673,6 @@ describe('kept in this browser', () => {
     expect(last()).toBeNull()
     expect(tabs.value).toEqual([])
 
-    // Signed in again: no tabs.
     answer('GET /api/auth/state', state(true, true))
     reload()
     await open('/')
@@ -737,7 +719,6 @@ describe('files', () => {
   const file = (path: string, machine = 'local', line?: number): Tab =>
     line === undefined ? { kind: 'file', machine, path } : { kind: 'file', machine, path, line }
 
-  /** Signed in with S1 and machine `a` (Windows), on `at`. */
   async function withBox(at = '/sessions/S1') {
     signedInWith([sessionOf('S1')])
     answer('GET /api/machines', { status: 200, body: { machines: [windowsBox], configHosts: [] } })
@@ -770,20 +751,17 @@ describe('files', () => {
     expect(router.currentRoute.value.fullPath).toBe('/m/a/files/c2?line=3')
     expect(activeTab.value).toEqual(file('C:\\W\\A.md', 'a', 3))
 
-    // The same file of a Windows machine, spelled otherwise: its tab, at the new line.
     openFile('a', 'c:/w/a.md', 7)
     await settle()
     expect(tabs.value).toEqual([session('S1'), file('/w/a.md'), file('C:\\W\\A.md', 'a', 7)])
     expect(router.currentRoute.value.fullPath).toBe('/m/a/files/c2?line=7')
     expect(linkPosts()).toHaveLength(2)
 
-    // Gone to again from another tab: the code is known.
     await go('/sessions/S1')
     openFile('local', '/w/a.md')
     await settle()
     expect(router.currentRoute.value.fullPath).toBe('/files/c1')
     expect(linkPosts()).toHaveLength(2)
-    // Nothing of the path is in the address.
     expect(router.currentRoute.value.fullPath).not.toContain('a.md')
   })
 

@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// The paste jobs still going on the machines of the file lists (PRD-38 C6b), at the bottom of the
-// files panel: one line each, how far it got, and Cancel. Whichever window or device started them: the
-// machine does the work, so they show here also after the page was closed and opened again.
 import { computed, type Ref, shallowRef, watch } from 'vue'
 import { ApiError, type MachineId, Unreachable } from '../../api'
 import { cancelJob, type Job, jobs } from '../../files/jobs'
@@ -19,7 +16,6 @@ const machines = computed(() =>
   panelReady() ? paneMachines().filter((m) => filesManage(m) === 'ok') : [],
 )
 
-// Each machine's shared list, taken outside the computed: the first take reads it from the core.
 const sources = shallowRef<{ machine: MachineId; list: Ref<Job[]> }[]>([])
 watch(
   () => machines.value.join('\u0000'),
@@ -38,7 +34,6 @@ const going = computed(() =>
 )
 
 function textOf(j: Job): string {
-  // The item being worked on; before the work starts (checking, asking), as many as are done.
   const at = j.state === 'running' ? j.done + 1 : j.done
   const i = Math.min(at, j.total)
   const say = j.op === 'move' ? texts.movingProgress : texts.copyingProgress
@@ -49,8 +44,6 @@ async function cancel(m: MachineId, j: Job) {
   try {
     await cancelJob(m, j.id)
   } catch (e) {
-    // A job that already ended or is gone says nothing: its list was read again, which shows
-    // what became of it. Any other failure says why, as a failed answer to its conflicts does.
     if (e instanceof ApiError && e.code === 'JOB_NOT_FOUND') return
     if (!(e instanceof ApiError) && !(e instanceof Unreachable)) throw e
     const error =

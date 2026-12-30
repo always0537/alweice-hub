@@ -1,9 +1,3 @@
-// The editing state (PRD-40) under everything at once: typing, others writing and deleting the
-// file, answers that are slow or lost, locking, and the user's choices, in orders nobody would
-// think of. Whatever happened, once it is quiet the page and the disk must agree on what is
-// unsaved, and nothing may go on asking. The sequences are made from fixed seeds, so a failure
-// happens again; the seeds listed by number are ones that did fail once, with the steps there were
-// then.
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { resetKeepalive, type SaveBody } from '../src/files/edit/api'
 import { checkOf } from '../src/files/edit/check'
@@ -18,13 +12,10 @@ useFakeCore()
 
 const STEPS = 24
 const FAILED_ONCE = [15, 7070, 7524, 10339]
-/** Failed with all the steps there are now. */
 const FAILED_SINCE = [55545, 103688, 324655]
 const MORE = Array.from({ length: 200 }, (_, i) => 20_000 + i)
 const SEEDS = [...FAILED_ONCE, ...FAILED_SINCE, ...MORE]
-/** More requests than any sequence needs: something asks over and over. */
 const TOO_MANY = 1000
-/** How many of the steps `FAILED_ONCE` was found with. */
 const FIRST_STEPS = 19
 
 beforeEach(() => {
@@ -113,7 +104,6 @@ async function play(seed: number, file: FakeFile, doc: EditDoc, path: string) {
   await vi.advanceTimersByTimeAsync(60_000)
 }
 
-/** Right only for the very text that failed, which nothing tries again by itself but `retry`. */
 async function stillFailed(file: FakeFile, doc: EditDoc): Promise<string | null> {
   const { check } = file.saves.at(-1) as SaveBody
   if (JSON.stringify(check) !== JSON.stringify(checkOf([doc.text()]))) return 'failed, but not tried'
@@ -122,7 +112,6 @@ async function stillFailed(file: FakeFile, doc: EditDoc): Promise<string | null>
   return saved ? null : 'failed, and retry does not save it'
 }
 
-/** What is wrong once everything is quiet; `null` when nothing is. */
 async function wrong(file: FakeFile, doc: EditDoc): Promise<string | null> {
   const kind = doc.notice?.kind ?? null
   if (doc.status === 'saving') return 'never saved'
@@ -138,7 +127,6 @@ it('the page and the disk agree in the end, and it is quiet', { timeout: 60_000 
   for (const seed of SEEDS) {
     const path = `/w/${seed}`
     const file = fakeFile(path, 'base', seed % 5 === 0 ? { encoding: 'big5' } : {})
-    // A loop of answers never lets the test go on: stopped from here, as the core cannot.
     const plain = globalThis.fetch
     const from = calls.length
     vi.stubGlobal('fetch', (...args: Parameters<typeof fetch>) =>

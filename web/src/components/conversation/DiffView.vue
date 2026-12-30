@@ -1,16 +1,11 @@
 <script setup lang="ts">
-// A file edit's diff as rows: each line added, removed or kept, with its sign in front. Shared by
-// the tool card and the changed files card. The lines are shown as text, never as HTML.
-//
-// Whitespace inside the <pre> shows: the line break before each row's </span> is on purpose (each
-// row's text ends with it), and nothing else may go between the tags.
+// Whitespace inside the <pre> shows: only the line break before each row's </span> may be there.
 import { computed } from 'vue'
 import type { ToolDiff } from '../../api'
 import { codePre, diffRows, stripAnsi } from './tools'
 
 const props = defineProps<{ diff: ToolDiff }>()
 
-// The cached rows: shared, so only read.
 const rows = computed(() => diffRows(props.diff))
 
 const rowTone = { add: 'bg-add text-add-ink', del: 'bg-del text-del-ink', ctx: 'text-fg-2' }

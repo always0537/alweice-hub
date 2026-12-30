@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// The files panel's Transfers button (PRD-39 decision 3): there whatever the panel shows, with how
-// many transfers are not over yet on its icon. Not a top action (`registerTopAction`): those cannot
-// be pressed before the root is read, and this one always can, on a machine offline too.
 import { computed } from 'vue'
 import { unfinishedCount } from '../../files/transfers'
 import { openTransfers, transfersView } from '../../files/transfersView'

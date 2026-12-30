@@ -1,6 +1,3 @@
-// Hub windows of one browser, for the tests of what is kept of unsaved words (PRD-40): each has
-// modules of its own, as a page has; the fake core, IndexedDB and the BroadcastChannels are
-// shared. Loading a window again is closing it and opening one with its `sessionStorage`.
 import { IDBFactory, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb'
 import { vi } from 'vitest'
 import type { MachineView } from '../src/api'
@@ -12,9 +9,8 @@ import { lastSocket } from './harness'
 export const PATH = '/w/a.txt'
 export type Row = Draft & { from?: string; fromAt?: number }
 
-/** Fake timers and an empty IndexedDB; call it before each test, after `useFakeCore()`. */
 export function fakeBrowser(): void {
-  // IndexedDB goes on by `setImmediate`, which stays real.
+  // fake-indexeddb goes on by `setImmediate`, which must stay real.
   vi.useFakeTimers({
     toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
   })
@@ -25,7 +21,6 @@ export function fakeBrowser(): void {
 
 const { setImmediate } = globalThis as unknown as { setImmediate(fn: () => void): void }
 
-/** Lets every answer on its way arrive, the core's and IndexedDB's, without moving the clock. */
 export async function arrive(): Promise<void> {
   for (let i = 0; i < 25; i++) {
     await vi.advanceTimersByTimeAsync(0)
@@ -37,7 +32,6 @@ export async function wait(ms: number): Promise<void> {
   await arrive()
 }
 
-/** What is kept, by `window machine path`; empty when there is no database. */
 export async function kept(): Promise<Map<string, Row>> {
   if (!(await databases()).includes('alweice-edits')) return new Map()
   const db = await new Promise<IDBDatabase>((resolve) => {
@@ -53,7 +47,6 @@ export async function kept(): Promise<Map<string, Row>> {
 }
 export const databases = async () => (await indexedDB.databases()).map((d) => d.name)
 
-/** Puts a record there as another window would have. */
 export async function keep(key: [string, string, string], row: Row): Promise<void> {
   const db = await new Promise<IDBDatabase>((resolve) => {
     const req = indexedDB.open('alweice-edits', 1)
@@ -70,12 +63,10 @@ const open = new Set<Page>()
 
 type Page = Awaited<ReturnType<typeof load>>
 export type Win = Page & {
-  /** A window that starts with this one's `sessionStorage`; this one stays. */
   duplicate(...paths: string[]): Promise<Win>
   reload(...paths: string[]): Promise<Win>
 }
 
-/** A window with file tabs for `paths` (`machine path`, or a path of this one), signed in. */
 export async function openWindow(...paths: string[]): Promise<Win> {
   sessionStorage.clear()
   return windowOf(await load(paths))
@@ -140,7 +131,6 @@ async function load(paths: string[]) {
     retargetFiles,
     setTabs,
     storage: () => storage,
-    /** `startEdits`, and what it asks the other windows for `ms`, until everything is settled. */
     async start(ms = 200) {
       const started = drafts.startEdits()
       storage = { ...sessionStorage }
@@ -159,12 +149,10 @@ async function load(paths: string[]) {
       machinesState.order = ['local', ...list.map((x) => x.id)]
       machinesState.loaded = true
     },
-    /** The watch hears that the file changed. */
     async heard(path = PATH) {
       say('files.changed', ++seq, { paths: [path] })
       await arrive()
     },
-    /** Its page is gone, without a word: what waits to be written is not. */
     close() {
       open.delete(w)
       drafts.resetDrafts()
@@ -177,7 +165,6 @@ async function load(paths: string[]) {
   return w
 }
 
-/** Call it after each test. */
 export function closeWindows(): void {
   for (const w of [...open]) w.close()
   vi.useRealTimers()

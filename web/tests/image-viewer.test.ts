@@ -1,5 +1,3 @@
-// A picture file in its tab: always an <img> at the raw file's address, a new address when the file
-// changes, zooming in steps, and a picture that cannot be read; and the viewer registered for them.
 import { afterEach, describe, expect, it } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import ImageViewer from '../src/components/files/ImageViewer.vue'
@@ -22,7 +20,6 @@ function mountViewer(path = '/w/a.png', machine = 'local', version = 0) {
 
 const img = (w: VueWrapper) => w.get('[data-test=image]')
 
-/** The picture loads, `width` px wide of its own. */
 async function loaded(w: VueWrapper, width: number) {
   Object.defineProperty(img(w).element, 'naturalWidth', { value: width, configurable: true })
   await img(w).trigger('load')

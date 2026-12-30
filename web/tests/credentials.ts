@@ -1,12 +1,9 @@
-// A stand-in for the browser's passkeys: jsdom has no `navigator.credentials`. `useFakeCredentials`
-// installs one per test whose `create` and `get` answer what the test queued (a credential, or a
-// rejection as when the browser's window is cancelled) and record the options they were given.
+// jsdom has no `navigator.credentials`.
 import { afterEach, beforeEach, vi } from 'vitest'
 import type { RegisterOptions, UnlockOptions } from '../src/api'
 
 const bytes = (...b: number[]) => new Uint8Array(b).buffer
 
-/** What a fake `create` answers by default; its base64url forms are in `CREATED_JSON`. */
 export const CREATED = {
   id: 'AQID',
   type: 'public-key',
@@ -20,7 +17,6 @@ export const CREATED_JSON = {
   response: { clientDataJSON: 'BAU', attestationObject: '-vv8_Q' },
 }
 
-/** What a fake `get` answers by default; its base64url forms are in `ASSERTED_JSON`. */
 export const ASSERTED = {
   id: 'AQID',
   type: 'public-key',
@@ -44,7 +40,6 @@ export const ASSERTED_JSON = {
   },
 }
 
-/** `POST /api/passkey/register/options`' `publicKey`, as the core sends it. */
 export const REGISTER_OPTIONS: RegisterOptions = {
   challenge: 'Y2hhbGxlbmdl',
   rp: { id: 'localhost', name: 'Alweice Hub' },
@@ -58,7 +53,6 @@ export const REGISTER_OPTIONS: RegisterOptions = {
   timeout: 120000,
 }
 
-/** `POST /api/unlock/passkey/options`' `publicKey`, as the core sends it. */
 export const UNLOCK_OPTIONS: UnlockOptions = {
   challenge: 'dW5sb2Nr',
   rpId: 'localhost',
@@ -67,7 +61,6 @@ export const UNLOCK_OPTIONS: UnlockOptions = {
   timeout: 120000,
 }
 
-/** The browser refusing, as when its window is cancelled or times out. */
 export const cancelled = () => new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError')
 
 type Outcome = unknown | { reject: unknown }
@@ -77,7 +70,6 @@ export const credentials = {
   get: vi.fn<(o: CredentialRequestOptions) => Promise<unknown>>(),
 }
 
-/** Makes the next calls of `create` (or `get`) answer `outcome`; the last one repeats. */
 function queue(fn: typeof credentials.create | typeof credentials.get, outcomes: Outcome[]) {
   fn.mockReset()
   const left = [...outcomes]
@@ -91,7 +83,6 @@ function queue(fn: typeof credentials.create | typeof credentials.get, outcomes:
 export const createAnswers = (...outcomes: Outcome[]) => queue(credentials.create, outcomes)
 export const getAnswers = (...outcomes: Outcome[]) => queue(credentials.get, outcomes)
 
-/** Installs `navigator.credentials` around every test: `create` and `get` succeed by default. */
 export function useFakeCredentials() {
   beforeEach(() => {
     createAnswers(CREATED)

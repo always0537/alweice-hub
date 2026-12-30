@@ -1,5 +1,3 @@
-// The files panel's state and the rule that keeps the main area wide enough (PRD-37): pure state
-// and functions, no app mounted.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   fitLastList,
@@ -62,7 +60,6 @@ describe('several file lists side by side (V1)', () => {
     [1000, left, 240],
     [1000, gone, 520],
     [980, left, 220],
-    // Below `NARROW_MAX`, where the panel is a drawer.
     [765, gone, 285],
   ])('%i wide, the sidebar %o: the panel is %i wide, and nothing closes', (w, side, width) => {
     expect(listsWidth(w, side, [280, 280], 480)).toBe(width)
@@ -107,17 +104,14 @@ describe('a main area split into parts, which need more than 480', () => {
   const shut = (width: number): Side => ({ open: false, width })
 
   it.each<[number, number, Side, Side, 'left' | 'right' | null, Side, Side]>([
-    // Two parts side by side: the files panel goes first, then the sidebar.
     [640, 1200, open(280), open(280), null, open(280), open(280)],
     [640, 1199, open(280), open(280), null, open(280), shut(280)],
     [640, 920, open(280), shut(280), null, open(280), shut(280)],
     [640, 919, open(280), open(280), null, shut(280), shut(280)],
     [640, 1100, open(280), open(280), 'right', shut(280), open(280)],
     [640, 1100, open(280), open(280), 'left', open(280), shut(280)],
-    // Not enough with the other side closed either: the one opened stays, as narrow as it gets.
     [640, 800, open(280), open(280), 'left', open(220), shut(280)],
     [640, 800, open(280), open(280), 'right', shut(280), open(220)],
-    // Three.
     [960, 1300, open(280), open(280), null, open(280), shut(280)],
     [960, 1239, open(280), open(280), null, shut(280), shut(280)],
     [960, 1100, shut(280), open(280), 'right', shut(280), open(220)],

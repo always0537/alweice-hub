@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// Where a compaction of the conversation succeeded (PRD-21): a line across with
-// "Conversation compacted · manual" or "· auto" in the middle. It says only how it was started
-// (decision 6), no token counts (decision 14), and is not searched (decision 21: no `data-find`).
 import { texts } from '../../texts'
 
 defineProps<{ trigger: 'manual' | 'auto' }>()

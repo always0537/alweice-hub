@@ -1,5 +1,3 @@
-// Saving what is typed (PRD-40): when, one at a time, what each save holds, and what becomes of one
-// whose answer is lost or that is refused.
 import { redo, undo, undoDepth } from '@codemirror/commands'
 import { ChangeSet, Text } from '@codemirror/state'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -40,7 +38,6 @@ async function opened(path = PATH) {
   return doc
 }
 const sent = (file: FakeFile, i = -1) => file.saves.at(i) as SaveBody
-/** The time after which what was typed is saved, and the answers to it. */
 async function pause() {
   await vi.advanceTimersByTimeAsync(1000)
   await arrive()
@@ -194,7 +191,6 @@ describe('a save that is not simply answered', () => {
     typeAtEnd(doc, 'c')
     await pause()
     typeAtEnd(doc, 'd')
-    // The same request arrived twice: the first wrote it.
     file.set('abc')
     release()
     await pause()
@@ -221,7 +217,6 @@ describe('a save that is not simply answered', () => {
     expect(file.saves).toHaveLength(2)
     expect(sent(file, 0)).not.toHaveProperty('full')
     expect(sent(file)).toMatchObject({ full: true, changes: [{ insert: 'abc' }] })
-    // Refused again: not tried by itself.
     expect(doc).toMatchObject({
       status: 'not-saved',
       notice: { kind: 'failed', detail: 'FAILED' },
@@ -241,7 +236,6 @@ describe('a save that is not simply answered', () => {
   it('counted differently once: nothing is said', async () => {
     const file = fakeFile(PATH, 'ab')
     const doc = await opened()
-    // The disk is not what the core said: only the whole text gives what is shown.
     const { hash } = file
     Object.defineProperty(file, 'hash', { get: () => hash, configurable: true })
     file.text = 'other'
@@ -328,7 +322,6 @@ describe('leaving the page', () => {
       expect(inits().map((i) => i.keepalive === true)).toEqual([true, false])
       await arrive()
       expect(files.map((f) => f.text.length)).toEqual([40 * KB, 40 * KB, 0])
-      // What came back leaves its room to the next.
       typeAtEnd(two!, 'y')
       go()
       expect(inits().at(-1)!.keepalive).toBe(true)

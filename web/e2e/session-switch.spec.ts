@@ -13,10 +13,6 @@ import {
   writeScript,
 } from './helpers'
 
-// Switching conversations shows them from the browser's cache: "Reading the conversation…" does
-// not show, and a conversation comes back where the reader left it, with the turns they opened
-// still open (PRD-14). Against the core's script driver (see helpers.ts). Each test leaves
-// without its agent and with the script empty.
 const AGENT = 'e2e switch'
 
 const S_A = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
@@ -24,7 +20,6 @@ const S_B = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
 const S_C = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 const later = Math.floor(Date.now() / 1000) + 3600
 
-// Steps of the script.
 const done = { type: 'turn_ended', data: { reason: 'done' } }
 const delay = (delayMs: number) => ({ delayMs })
 const text = (messageId: string, delta: string) => ({ type: 'text', data: { messageId, delta } })
@@ -41,7 +36,6 @@ const result = (toolCallId: string, ok = true, output = 'fine') => ({
   data: { toolCallId, ok, output, diff: null, title: null, kind: null, target: null, truncated: false },
 })
 
-// Items of a history.
 const user = (t: string) => ({ type: 'user', text: t })
 const assistant = (t: string, messageId: string) => ({ type: 'assistant', text: t, messageId })
 const tool = (toolCallId: string, target: string, kind = 'execute', ok = true, output = 'fine') => ({
@@ -57,7 +51,6 @@ const tool = (toolCallId: string, target: string, kind = 'execute', ok = true, o
   truncated: false,
 })
 
-/** A conversation of `turns` ended turns, each a question, two commands and an answer. */
 const longHistory = (name: string, turns: number) =>
   Array.from({ length: turns }, (_, n) => [
     user(`${name} question ${n}`),
@@ -66,7 +59,6 @@ const longHistory = (name: string, turns: number) =>
     assistant(`${name} answer ${n}`, `${name}m${n}`),
   ]).flat()
 
-/** Three earlier conversations: a long one and two short ones; every prompt is answered. */
 const script = (log: string, more: Record<string, unknown> = {}) => ({
   log,
   existing: [
@@ -92,13 +84,11 @@ async function signedInWithAgent(page: Page) {
   await addAgent(page, '~/.claude-e2e', AGENT)
 }
 
-/** Presses Resume and waits until the conversation can be written to. */
 async function resume(page: Page) {
   await page.getByTestId('resume').click()
   await expect(page.getByTestId('chat-input')).toBeVisible()
 }
 
-/** Starts recording whether "Reading the conversation…" is put on the page; the result says. */
 async function watchReading(page: Page): Promise<() => Promise<boolean>> {
   await page.evaluate(() => {
     const w = window as unknown as { readingSeen: boolean }
@@ -119,14 +109,11 @@ async function watchReading(page: Page): Promise<() => Promise<boolean>> {
   return () => page.evaluate(() => (window as unknown as { readingSeen: boolean }).readingSeen)
 }
 
-/** The Hub id of the conversation shown. */
 const shownId = (page: Page) => new URL(page.url()).pathname.split('/').at(-1)!
 
-/** Waits for the conversation `id` to be read from the core. */
 const readOf = (page: Page, id: string) =>
   page.waitForResponse((r) => new URL(r.url()).pathname === `/api/sessions/${id}/items`)
 
-/** The first turn whose bottom is below the top of the scroller, and how far its top is from it. */
 const topTurn = (page: Page) =>
   scrollerOf(page).evaluate((el) => {
     const top = el.getBoundingClientRect().top
@@ -136,7 +123,6 @@ const topTurn = (page: Page) =>
     return { key: turn.dataset.turnKey!, offset: turn.getBoundingClientRect().top - top }
   })
 
-/** Scrolls the conversation shown to the middle. */
 async function toMiddle(page: Page) {
   await scrollerOf(page).evaluate((el) => {
     el.scrollTop = el.scrollHeight / 2
@@ -161,7 +147,6 @@ test('switching between live conversations never shows reading', async ({ page, 
   await resume(page)
   const b = shownId(page)
 
-  // Reloaded: both are loaded ahead.
   const reads = Promise.all([readOf(page, a), readOf(page, b)])
   await page.reload()
   await reads
@@ -178,7 +163,6 @@ test('switching between live conversations never shows reading', async ({ page, 
   await expect(contentOf(page).getByText('beta answer 2', { exact: true })).toBeVisible()
   expect(await seen()).toBe(false)
 
-  // Started in another window: loaded ahead here too.
   const other = await context.newPage()
   await other.goto('/')
   const fresh = page.waitForResponse(
@@ -234,7 +218,6 @@ test('the place and the open groups stay across a switch', async ({ page }) => {
   expect(Math.abs(back.offset - place.offset)).toBeLessThanOrEqual(2)
   await expect(page.getByTestId('jump-latest')).toBeVisible()
 
-  // Reloaded: at the bottom, the group shut again (shown for the first time).
   await page.reload()
   await expect(contentOf(page).getByText('alpha answer 29', { exact: true })).toBeVisible()
   await expect(page.getByTestId('jump-latest')).toHaveCount(0)
@@ -273,7 +256,6 @@ test('a turn that ended while away keeps its thinking until the reader is back d
   await page.getByTestId('chat-input').press('Enter')
   await expect(page.getByTestId('working')).toBeVisible()
 
-  // Left in the middle while the turn runs; it ends while away.
   await toMiddle(page)
   await rowOf(page, 'Beta').click()
   await expect(contentOf(page).getByText('beta answer 2', { exact: true })).toBeVisible()
@@ -299,7 +281,6 @@ test('ending, resuming and removing elsewhere show on coming back', async ({ pag
   await rowOf(page, 'Beta').click()
   await expect(contentOf(page).getByText('beta answer 2', { exact: true })).toBeVisible()
 
-  // Ended in another window.
   const other = await context.newPage()
   await other.goto(`/sessions/${a}`)
   await endShown(other)
@@ -307,7 +288,6 @@ test('ending, resuming and removing elsewhere show on coming back', async ({ pag
   await expect(page.getByTestId('ended')).toBeVisible()
   await expect(page.getByTestId('chat-input')).toHaveCount(0)
 
-  // Resumed in the other window.
   await rowOf(page, 'Beta').click()
   await resume(other)
   await rowOf(page, 'Alpha').click()
@@ -315,12 +295,10 @@ test('ending, resuming and removing elsewhere show on coming back', async ({ pag
   await expect(page.getByTestId('ended')).toHaveCount(0)
   await expect(contentOf(page).getByTestId('resumed-notice')).toHaveCount(0)
 
-  // Removed elsewhere.
   await rowOf(page, 'Beta').click()
   await page.request.delete(`/api/sessions/${c}`, { headers: { 'Content-Type': 'application/json' } })
   await expect(rowOf(page, 'Gamma')).toHaveCount(0)
 
-  // As after a reload.
   await page.reload()
   await rowOf(page, 'Alpha').click()
   await expect(page.getByTestId('chat-input')).toBeVisible()

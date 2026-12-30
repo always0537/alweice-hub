@@ -1,6 +1,3 @@
-// The text editor (PRD-40): CodeMirror in a shadow root, and what it hands to and takes from the
-// file's `EditDoc`. jsdom has no layout: where it scrolls to is seen in what is asked of
-// CodeMirror, not on the screen.
 import { LanguageDescription } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
 import { EditorSelection, EditorState, Text } from '@codemirror/state'
@@ -125,7 +122,6 @@ describe('the editor', () => {
     vi.useRealTimers()
   })
 
-  /** The editor of a file already read, as its frame shows it. */
   async function open(path = PATH, line?: number) {
     const doc = openEdit('local', path)
     await arrive()
@@ -156,9 +152,8 @@ describe('the editor', () => {
     await vi.advanceTimersByTimeAsync(1000)
     await arrive()
   }
-  /** Without a layout every line is as high as CodeMirror first guesses. */
   function lineTop(view: EditorView, n: number) {
-    // A measuring still to come would change the guess.
+    // A measuring still to come would change CodeMirror's guess of the heights.
     view.lineBlockAtHeight(0)
     return view.lineBlockAt(view.state.doc.line(n).from).top
   }
@@ -304,7 +299,7 @@ describe('the editor', () => {
     frame()
     scrollTo(lineTop(view, 101) + 5)
     for (width of [300, 200]) {
-      // As the browser may, before the change of width is told.
+      // The browser may move the scroll place before a ResizeObserver hears of the new width.
       scrollTo(lineTop(view, 150))
       resized()
       expect(lastScroll(scroll)).toEqual([
@@ -313,7 +308,6 @@ describe('the editor', () => {
       ])
     }
     expect(scroll).toHaveBeenCalledTimes(2)
-    // Only a scrollbar came, with what was pasted.
     scrollbar = 7
     resized()
     expect(scroll).toHaveBeenCalledTimes(2)
@@ -339,7 +333,6 @@ describe('the editor', () => {
     ])
     expect(view.state.selection.main.head).toBe(file.text.length)
 
-    // Loaded content is not something to undo, and what is typed after it goes on as before.
     undoKey(w)
     expect(view.state.doc.toString()).toBe(file.text)
     type(view, 0, 'x')
@@ -365,9 +358,7 @@ describe('the editor', () => {
       setContent(findEntry('local', PATH)!, textOf(text), text)
       await nextTick()
     }
-    // The clock stands still, and with it the frames, as on a hidden page.
     await readAgain(`${numbered(300)}more`)
-    // The browser holds the place back while the lines are thought to be lower than they are.
     scrollDOM.scrollTop = 100
     await readAgain(`${numbered(300)}still more`)
     expect(scroll).toHaveBeenCalledTimes(2)
@@ -484,7 +475,6 @@ describe('where things are after others changed the file (V8)', () => {
       const { main } = selectionAfter(EditorSelection.single(anchor, head), before, after)
       return [main.anchor, main.head]
     }
-    // In `two` and `three`.
     expect(moved(5, 12, Text.of(['1', 'two', 'three']))).toEqual([3, 10])
     expect(moved(5, 12, Text.of(['one', 't']))).toEqual([5, 5])
     expect(moved(5, 12, Text.empty)).toEqual([0, 0])

@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// The question before an update as a modal, for the sidebar, which has no dialog to show it in;
-// focus goes back to the button that asked once it closes (Modal.vue).
 import { texts } from '../../texts'
 import type { UpdatePlan } from '../../update'
 import Modal from '../ui/Modal.vue'

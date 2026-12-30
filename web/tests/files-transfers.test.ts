@@ -1,6 +1,3 @@
-// The transfers between machines (PRD-39 I14): the one list, read once and kept up by
-// `transfers.changed` events, read again after missed events or once usable again, and the
-// calls that act on a transfer (V1, V2).
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { startEvents, stopEvents } from '../src/events'
@@ -137,7 +134,6 @@ describe('the list (V1)', () => {
     transfers()
     await flushPromises()
     expect(transfersStatus().value).toBe('error')
-    // The page itself stays as it is.
     expect(session.signedIn).toBe(true)
     const again = reloadTransfers()
     expect(transfersStatus().value).toBe('loading')

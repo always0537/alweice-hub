@@ -1,5 +1,3 @@
-// What stops a file from being saved by itself (PRD-40): others changed it, it was deleted, its
-// encoding cannot hold a character, it cannot be written; and what the user can do about each.
 import { undoDepth } from '@codemirror/commands'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetKeepalive, type SaveBody } from '../src/files/edit/api'
@@ -44,7 +42,6 @@ const lastSave = () => file.saves.at(-1) as SaveBody
 const SAVED = { status: 'saved', notice: null, stuck: false, theirsHash: null }
 const stuckOn = (notice: object) => ({ status: 'not-saved', stuck: true, notice })
 
-/** Something typed at the end, then others write `theirs`. */
 async function conflict(theirs = 'one\n2\nthree\n') {
   await opened()
   typeAtEnd(doc, 'mine')
@@ -213,7 +210,6 @@ describe('choosing more than once', () => {
 })
 
 describe('a choice made before the page knew better', () => {
-  /** 😀 cannot be saved, and what was typed after it is on its way. */
   async function saving() {
     await opened('ab', { encoding: 'big5' })
     typeAtEnd(doc, '😀')
@@ -274,7 +270,6 @@ describe('a choice made before the page knew better', () => {
     const release = file.holdSaves()
     const both = [doc.saveAgain(), doc.saveAgain()]
     typeAtEnd(doc, '!')
-    // There and deleted once more, before the first of the two is written.
     file.set('other')
     await heard()
     file.remove()
@@ -313,7 +308,6 @@ describe('a choice made before the page knew better', () => {
     await pause()
     expect(file).toMatchObject({ text: 'theirs', encoding: 'big5' })
     expect(doc).toMatchObject({ ...stuckOn({ kind: 'changed' }), theirsHash: file.hash })
-    // Now that it is seen, it is for the user to say.
     await doc.convertToUtf8()
     expect(file).toMatchObject({ text: 'ab😀c', encoding: 'utf-8' })
   })
@@ -645,7 +639,6 @@ describe('deleted while something is unsaved', () => {
   })
 
   describe('discard while keepMine writes: the file goes back to theirs', () => {
-    /** `keepMine` is on its way over `theirs`, and mine was discarded. */
     async function discarded() {
       await opened('base')
       typeAtEnd(doc, ' mine')
@@ -902,7 +895,6 @@ describe('a save that fails', () => {
         ...stuckOn({ kind: 'failed', detail: 'FAILED' }),
       })
       expect(doc.text()).toBe('abc')
-      // As it was: what was in the way is gone.
       file.set('ab')
       await heard()
       expect(doc).toMatchObject({ notice: null, stuck: false })

@@ -1,24 +1,13 @@
-// A popover panel opened by a button and placed next to it (the conversation's "⋯" details, the
-// sidebar's view options). Whether it is open is kept here: jsdom and older browsers can't read
-// :popover-open. Escape and a click or a focus elsewhere close it; Escape gives the focus back to
-// the button. It is placed where the button was, so once the page, or a box the button is in,
-// scrolls or resizes, it closes rather than float away; other scrolling is fine.
+// Whether it is open is kept here: jsdom and older browsers can't read :popover-open.
 import { nextTick, onBeforeUnmount, ref, type Ref } from 'vue'
 
 export function useAnchoredPopover(
   button: Readonly<Ref<HTMLElement | null>>,
   panel: Readonly<Ref<HTMLElement | null>>,
-  /** Where the panel goes (its `style`), given the button's box. */
   placeFor: (anchor: DOMRect) => Record<string, string>,
-  /** What gets the focus once it is open; the panel when nothing. `stay`: it stays where it is. */
   focusOnOpen: () => HTMLElement | null | undefined | 'stay' = () => null,
-  /** While it answers `true` (a question asked over the panel), nothing elsewhere closes it. */
   staysOpen: () => boolean = () => false,
-  /**
-   * A scroll that did not move the button since it opened does not close it. The browser tells of a
-   * scroll later than it does it: the one that brought the button into view, as it got the focus,
-   * can be told of only after the key that opened the panel.
-   */
+  /** The browser tells of a scroll later than it does it: maybe only after the panel opened. */
   staysWhileInPlace = false,
 ) {
   const open = ref(false)
@@ -43,7 +32,6 @@ export function useAnchoredPopover(
     if (refocus) button.value?.focus()
   }
 
-  /** Closes it on Escape, the focus back on the button; answers whether it did. */
   function onEscape(e: KeyboardEvent): boolean {
     if (e.key !== 'Escape' || !open.value) return false
     e.preventDefault()
@@ -61,7 +49,6 @@ export function useAnchoredPopover(
   function onPointerDown(e: PointerEvent) {
     if (open.value && !staysOpen() && !inside(e.target)) hide(false)
   }
-  /** For the panel's `focusout`: a focus outside the button and the panel closes it. */
   function onFocusOut(e: FocusEvent) {
     if (!open.value || staysOpen()) return
     if (e.relatedTarget !== null && !inside(e.relatedTarget)) hide(false)

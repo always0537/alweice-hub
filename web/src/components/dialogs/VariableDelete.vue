@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// The question before something of a variable is deleted, with the focus on Cancel.
 import { onMounted, useId, useTemplateRef } from 'vue'
 import { waitingButton } from '../../pluginView'
 import { texts } from '../../texts'

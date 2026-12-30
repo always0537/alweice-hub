@@ -1,24 +1,4 @@
 <script setup lang="ts">
-// A picture an agent showed (PRD-24), where its tool was called: a card with the picture's title,
-// Enlarge and Open in new tab, and the picture in a sandboxed iframe (PictureFrame) as high as its
-// page (80px up to 80% of the scrolling area; past that it scrolls inside). Only a call that
-// succeeded with a picture id comes here; a running, failed or id-less one is a ToolCard.
-//
-// What it shows:
-// - while the copy is checked (`GET /api/pictures/{id}`, I3) and while the picture is drawn: a
-//   blank placeholder of a fixed height, no text. The iframe is mounted under it, hidden, and
-//   shown once its page is ready (I5);
-// - the copy gone (404): `Picture expired` and the file's path, nothing to enlarge or open;
-// - another error: a failed tool line with the core's message (ToolCard), nothing to enlarge;
-// - the core not reached: the placeholder stays; the copy is checked again when the events
-//   connect again (or the page loads again);
-// - the picture navigated away (no `ready` answering the ping within 300ms of its load, or a
-//   second load): one line, `Picture unavailable`; the iframe is taken off (PRD-24 decision 22).
-//
-// Each height the card takes (the placeholder giving way to the picture, a picture growing, the
-// line that replaces it) keeps the reader's place: a reader at the bottom stays at the bottom; a
-// card above what the reader sees moves the scroll position by as much as it grew; any other card
-// changes nothing. Browsers do not do this for us (no `overflow-anchor` here; WebKit has none).
 import { computed, inject, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { ApiError, getPicture, machinePath, type ToolItem } from '../../api'
 import { eventsState } from '../../events'
@@ -31,7 +11,6 @@ import { useMachine } from './machine'
 import { pictureScrollKey } from './scroll'
 
 const props = defineProps<{
-  /** A picture card that succeeded with an id. */
   tool: ToolItem & { picture: { id: string; path: string; title: string | null } }
   live: boolean
   index?: number
@@ -48,29 +27,21 @@ type State =
 const id = computed(() => props.tool.picture.id)
 const title = computed(() => props.tool.target ?? props.tool.title)
 const state = ref<State>({ kind: 'checking' })
-// Whether the copy could not be checked because the core was not reached.
 let unreached = false
 
 const scroll = inject(pictureScrollKey, null)
 const card = useTemplateRef<HTMLElement>('card')
 const enlargeBtn = useTemplateRef<HTMLButtonElement>('enlargeBtn')
 
-/** The highest height of the card's frame: 80% of the scrolling area. */
 function max(): number {
   const area = scroll?.scroller.value?.clientHeight || window.innerHeight
   return Math.floor(area * MAX_HEIGHT_PART)
 }
 
-// The frame's page is ready, and the height it reported last (the placeholder's until then).
 const ready = ref(false)
 const frameHeight = ref(PLACEHOLDER_PX)
 const enlarged = ref(false)
 
-/**
- * Changes what the card shows (`change`), keeping the reader's place: measured before, applied,
- * then a reader at the bottom is taken back there, and a card above what is seen moves the scroll
- * position so that what follows it does not move.
- */
 async function relayout(change: () => void) {
   const el = card.value
   const area = scroll?.scroller.value ?? null
@@ -80,8 +51,7 @@ async function relayout(change: () => void) {
   await nextTick()
   if (!scroll || !area || !el || !before) return
   if (!scroll.scrolledUp.value) scroll.toBottom()
-  // What follows the card stays where it was on screen. Chromium may already have kept it there
-  // (scroll anchoring); WebKit does not: moving by how far the card's bottom moved does both.
+  // Chromium may already have kept its place (scroll anchoring); WebKit does not.
   else if (above) area.scrollTop += el.getBoundingClientRect().bottom - before.bottom
 }
 
@@ -93,7 +63,6 @@ async function check() {
   } catch (e) {
     if (e instanceof ApiError) next = { kind: 'failed', message: e.message }
     else {
-      // Not reached: the app shows that elsewhere; the placeholder stays.
       unreached = true
       return
     }
@@ -103,7 +72,6 @@ async function check() {
 }
 
 onMounted(check)
-// Checked again once the events connect again after the core was not reached.
 watch(
   () => eventsState.reconnecting,
   (now) => {
@@ -125,7 +93,6 @@ function onNavigated() {
   void relayout(() => (state.value = { kind: 'unavailable' }))
 }
 
-/** The card's tool line for a check that failed: the core's message as the reason. */
 const failedTool = computed<ToolItem>(() => ({
   ...props.tool,
   ok: false,

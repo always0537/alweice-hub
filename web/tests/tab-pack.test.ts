@@ -1,5 +1,3 @@
-// Tabs handed from one Hub window to another (PRD-42) whose words the first one cannot hand over,
-// or no longer can: they stay in the browser for the window that opens the file.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MachineView } from '../src/api'
 import { resetKeepalive } from '../src/files/edit/api'
@@ -35,7 +33,6 @@ afterEach(() => {
 })
 
 type Packing = Win & typeof import('../src/workspace/pack')
-/** `w`, just loaded, started with its own `pack.ts`. */
 async function started(w: Win, machine: Partial<MachineView> = {}): Promise<Packing> {
   const pack = await import('../src/workspace/pack')
   w.machine([box(machine)])
@@ -43,7 +40,6 @@ async function started(w: Win, machine: Partial<MachineView> = {}): Promise<Pack
   return { ...w, ...pack }
 }
 
-/** A window where WORDS was typed into the file and cannot be saved. */
 async function typedIn(text: string, ms: number): Promise<Win> {
   file = fakeFile(PATH, text, {}, 'm1')
   file.failSaves('DISK_FULL', 507)
@@ -52,7 +48,6 @@ async function typedIn(text: string, ms: number): Promise<Win> {
   await wait(ms)
   return before
 }
-/** The same, loaded again with its machine being as `then` says. */
 const loadedAgain = async (text: string, ms: number, then: Partial<MachineView>) =>
   started(await (await typedIn(text, ms)).reload(REMOTE), then)
 

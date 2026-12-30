@@ -67,14 +67,12 @@ async function settle() {
   }
 }
 
-/** What App does for the sidebar's cards: a click on one changes the address. */
 function followAddress() {
   tabsScope?.stop()
   tabsScope = effectScope()
   tabsScope.run(() => startTabs(router))
 }
 
-/** The sidebar alone, on `path`, with these sessions and agents on the lists. */
 async function mountSidebar(path: string, sessions: Session[] | null, agents: Agent[] = AGENTS) {
   sessionsState.sessions = sessions
   sessionsState.agents = agents
@@ -90,7 +88,6 @@ async function mountSidebar(path: string, sessions: Session[] | null, agents: Ag
   await settle()
 }
 
-/** Like reloading the page with the same lists. */
 async function remount() {
   const path = router.currentRoute.value.fullPath
   w.unmount()
@@ -107,16 +104,13 @@ const projectOf = (name: string) =>
 const workspaces = () => w.findAll('[data-test=workspace]')
 const workspaceOf = (label: string) =>
   workspaces().find((x) => x.get('[data-test=workspace-label]').text() === label)!
-/** The row of a project or a workspace, without what is under it. */
 const rowOf = (group: ReturnType<typeof projects>[number]) => group.get(':scope > div')
-/** The collapse keys kept in the view preferences. */
 const saved = () =>
   (JSON.parse(localStorage.getItem('alweice-hub-sidebar-view') ?? '{}') as { collapsed?: string[] })
     .collapsed ?? []
 
 const baseName = (p: string) => p.split('/').filter(Boolean).pop()!
 
-/** A folder of the repo whose main checkout is `root`, on `branch` (`null`: detached at abc1234). */
 function inRepo(
   cwd: string,
   root: string,
@@ -137,7 +131,6 @@ function inRepo(
   }
 }
 
-/** A folder not in git. */
 const plain = (cwd: string, over: Partial<SessionFolder> = {}): SessionFolder => ({
   key: cwd,
   kind: 'plain',
@@ -150,7 +143,6 @@ const plain = (cwd: string, over: Partial<SessionFolder> = {}): SessionFolder =>
   ...over,
 })
 
-/** A session in `folder`. */
 const sessionIn = (id: string, folder: SessionFolder, over: Partial<Session> = {}) =>
   sessionOf(id, { cwd: folder.key, folder, ...over })
 const byTest = (t: string) => w.get(`[data-test=${t}]`)
@@ -161,7 +153,6 @@ const renameOf = (id: string) => itemOf(id).get('[data-test=rename-session]')
 const titleIn = (id: string) => itemOf(id).get('[data-test=session-title]').text()
 const puts = () => calls.filter((c) => c.method === 'PUT').map((c) => [c.path, c.body])
 
-/** What the core's `session.updated` does to the list. */
 function retitle(id: string, title: string) {
   sessionsState.sessions = sessionsState.sessions!.map((s) => (s.id === id ? { ...s, title } : s))
 }
@@ -180,7 +171,6 @@ describe('sidebar', () => {
       }),
     ])
     expect(w.get('aside').attributes('aria-label')).toBe('Conversations')
-    // One project, named after the repo, its whole path on hover; no icon and no + on its row.
     expect(projects()).toHaveLength(1)
     expect(projectNames()).toEqual(['app'])
     const row = rowOf(projects()[0]!)
@@ -190,7 +180,6 @@ describe('sidebar', () => {
     expect(row.find('[data-test=new-in-folder]').exists()).toBe(false)
     expect(row.find('[data-test=project-hint]').exists()).toBe(false)
 
-    // Three workspaces, by their newest conversation: icon, branch, path on hover and +.
     expect(textsOf('workspace-label')).toEqual(['main', 'feat-a', 'feat-b'])
     expect(
       w.findAll('[data-test=workspace-icon]').map((i) => i.attributes('data-icon')),
@@ -209,21 +198,17 @@ describe('sidebar', () => {
     expect(ui.dialog).toBe('newConversation')
     expect(ui.preset).toEqual({ cwd: '/r/app-wt1' })
     closeDialog()
-    // Each workspace holds its own conversations.
     expect(workspaceOf('feat-b').findAll('[data-test=session]')).toHaveLength(1)
     expect(cardIds()).toEqual(['S3', 'S2', 'S1'])
 
     const [untitled, gone, other] = cards()
-    // First line: mark, title, time.
     const line = untitled!.findAll(':scope > span')[0]!
     expect(line.find('[role=img]').attributes('aria-label')).toBe('Ended')
     expect(line.get('[data-test=session-title]').text()).toBe('New conversation')
     expect(line.find('[data-test=session-time]').exists()).toBe(true)
-    // Second line: the agent's logo (from its kind) and name.
     const second = untitled!.findAll(':scope > span')[1]!
     expect(second.get('path').attributes('fill')).toBe(agentLogos.claude!.color)
     expect(second.get('[data-test=session-agent]').text()).toBe('work')
-    // No logo for an unknown kind, or for an agent no longer on the list: the terminal icon.
     expect(other!.find('[data-test=session-agent]').text()).toBe('job')
     expect(other!.findAll(':scope > span')[1]!.find('path[fill]').exists()).toBe(false)
     expect(gone!.findAll(':scope > span')[1]!.find('path[fill]').exists()).toBe(false)
@@ -247,7 +232,6 @@ describe('sidebar', () => {
     expect(
       w.findAll('[data-test=project-toggle]').map((t) => t.attributes('data-tip')),
     ).toEqual(['/r/solo', '/r/app/web', '/r/lib-wt', '/n/notes'])
-    // Each row has its +, which starts a conversation in its folder.
     expect(projects().map((p) => rowOf(p).findAll('[data-test=new-in-folder]').length)).toEqual([
       1, 1, 1, 1,
     ])
@@ -258,7 +242,6 @@ describe('sidebar', () => {
     expect(ui.preset).toEqual({ cwd: '/n/notes' })
     closeDialog()
     expect(cardIds()).toEqual(['S4', 'S3', 'S2', 'S1'])
-    // A folder not known yet stands alone, under its name.
     sessionsState.sessions = [sessionOf('S5', { cwd: '/u/fresh' })]
     await settle()
     expect(projectNames()).toEqual(['fresh'])
@@ -275,7 +258,6 @@ describe('sidebar', () => {
       sessionIn('S4', inRepo('/d/repo-wt', '/d/repo', null)),
       sessionIn('S3', inRepo('/d/repo-old', '/d/repo', 'old', { missing: true })),
     ])
-    // The same name twice: the parent folder in grey, the whole path on hover.
     const one = projectOf('app · main')
     expect(rowOf(one).get('[data-test=project-hint]').text()).toBe('one')
     expect(rowOf(one).get('[data-test=project-toggle]').attributes('data-tip')).toBe('/x/one/app')
@@ -284,7 +266,6 @@ describe('sidebar', () => {
     expect(rowOf(two).get('[data-test=project-toggle]').attributes('data-tip')).toBe('/y/two/app')
     expect(rowOf(projectOf('repo')).find('[data-test=project-hint]').exists()).toBe(false)
 
-    // Git can't be read: said after the name, why on hover (as text, never as markup).
     const broken = rowOf(projectOf('broken · main'))
     const unreadable = broken.get('[data-test=git-unreadable]')
     expect(unreadable.text()).toBe("Can't read git")
@@ -292,7 +273,6 @@ describe('sidebar', () => {
     expect(broken.find('[data-test=folder-missing]').exists()).toBe(false)
     expect(broken.get('[data-test=new-in-folder]').attributes('disabled')).toBeUndefined()
 
-    // The folder is gone: said, + disabled but there, the conversation listed and openable.
     const gone = projectOf('gone')
     expect(rowOf(gone).get('[data-test=folder-missing]').text()).toBe('Folder not found')
     expect(rowOf(gone).find('[data-test=git-unreadable]').exists()).toBe(false)
@@ -302,7 +282,6 @@ describe('sidebar', () => {
     await settle()
     expect(router.currentRoute.value.path).toBe('/sessions/S6')
 
-    // Detached, and a workspace whose folder is gone.
     expect(textsOf('workspace-label')).toEqual(['main', 'detached @ abc1234', 'old'])
     const detached = workspaceOf('detached @ abc1234')
     expect(detached.get('[data-test=workspace-toggle]').attributes('data-tip')).toContain(
@@ -313,7 +292,6 @@ describe('sidebar', () => {
     expect(old.get('[data-test=folder-missing]').text()).toBe('Folder not found')
     expect(old.get('[data-test=new-in-folder]').attributes('disabled')).toBeDefined()
     expect(old.findAll('[data-test=session]')).toHaveLength(1)
-    // Nothing else is marked.
     expect(w.findAll('[data-test=folder-missing]')).toHaveLength(2)
     expect(w.findAll('[data-test=git-unreadable]')).toHaveLength(1)
   })
@@ -330,7 +308,6 @@ describe('sidebar', () => {
     expect(w.find('[data-test=group-count]').exists()).toBe(false)
     expect(w.find('[data-test=group-worst]').exists()).toBe(false)
 
-    // A project: what is under it goes; its count and its worst status show.
     await appToggle().trigger('click')
     expect(appToggle().attributes('aria-expanded')).toBe('false')
     expect(cardIds()).toEqual(['S3'])
@@ -343,7 +320,6 @@ describe('sidebar', () => {
     expect(appToggle().find('[data-test=group-count]').exists()).toBe(false)
     expect(cardIds()).toEqual(['S3', 'S2', 'S1'])
 
-    // A workspace.
     const wsToggle = () => workspaceOf('feat-a').get('[data-test=workspace-toggle]')
     await wsToggle().trigger('click')
     expect(wsToggle().attributes('aria-expanded')).toBe('false')
@@ -352,12 +328,10 @@ describe('sidebar', () => {
     expect(wsToggle().get('[data-test=group-worst]').classes()).toContain('mark-waiting')
     expect(saved()).toEqual(['ws:/r/app-wt1'])
 
-    // Kept over a reload.
     await remount()
     expect(wsToggle().attributes('aria-expanded')).toBe('false')
     expect(cardIds()).toEqual(['S3', 'S1'])
 
-    // Opening a conversation in it, by the address: open again, the project too.
     await appToggle().trigger('click')
     expect(saved()).toEqual(['ws:/r/app-wt1', 'pj:/r/app'])
     await router.push('/sessions/S2')
@@ -366,13 +340,10 @@ describe('sidebar', () => {
     expect(appToggle().attributes('aria-expanded')).toBe('true')
     expect(wsToggle().attributes('aria-expanded')).toBe('true')
     expect(cardOf('S2').attributes('aria-current')).toBe('page')
-    // Collapsing the selected one's group works, and stays so.
     await appToggle().trigger('click')
     await settle()
     expect(appToggle().attributes('aria-expanded')).toBe('false')
 
-    // An address before its conversation is on the list (one just started): its groups open
-    // once it is.
     await router.push('/sessions/S5')
     await settle()
     expect(saved()).toEqual(['pj:/r/app'])
@@ -381,7 +352,6 @@ describe('sidebar', () => {
     expect(saved()).toEqual([])
     expect(cardOf('S5').attributes('aria-current')).toBe('page')
 
-    // While the list loads, nothing is dropped; once it is there, the selected one's opens.
     await appToggle().trigger('click')
     const list = sessionsState.sessions
     w.unmount()
@@ -391,7 +361,6 @@ describe('sidebar', () => {
     await settle()
     expect(saved()).toEqual([])
 
-    // A group no longer on the list is forgotten; when it comes back, it is open.
     await rowOf(projectOf('b')).get('[data-test=project-toggle]').trigger('click')
     expect(saved()).toEqual(['pj:/b'])
     sessionsState.sessions = sessionsState.sessions!.filter((s) => s.cwd !== '/b')
@@ -418,11 +387,9 @@ describe('sidebar', () => {
     expect(search.attributes('aria-label')).toBe('Search title, folder, agent')
     expect(w.find('[data-test=clear-search]').exists()).toBe(false)
 
-    // Search matches the branch too, in any case.
     await search.setValue('  FEAT-B ')
     expect(cardIds()).toEqual(['S3'])
     expect(textsOf('project-name')).toEqual(['app · feat-b'])
-    // The title shown counts, also when it is the stand-in for none; so do folder and agent.
     await search.setValue('title s1')
     expect(cardIds()).toEqual(['S1'])
     await search.setValue('/n')
@@ -436,7 +403,6 @@ describe('sidebar', () => {
     expect((search.element as HTMLInputElement).value).toBe('')
     expect(cardIds()).toEqual(['S4', 'S3', 'S2', 'S1'])
 
-    // Nothing found: the words alone; the ✕ brings the list back.
     await search.setValue('nothing like it')
     expect(cards()).toHaveLength(0)
     const none = byTest('no-matching')
@@ -481,7 +447,6 @@ describe('sidebar', () => {
         'Ended',
       ])
 
-      // The open one's result counts as seen: idle, not done; the other stays done.
       await router.push('/sessions/S2')
       await settle()
       expect(cardOf('S2').attributes('data-status')).toBe('idle')
@@ -490,7 +455,6 @@ describe('sidebar', () => {
         true,
       )
 
-      // Selected: by the address, with both the accent border and the bar on the left.
       expect(cards().map((c) => c.attributes('aria-current') ?? '')).toEqual([
         '',
         '',
@@ -539,18 +503,15 @@ describe('sidebar', () => {
     ])
     const del = () => w.findAll('[data-test=delete-session]')
     const dialog = () => document.querySelector('dialog')
-    // A sibling of the card's link, not inside it.
     expect(cards()[0]!.find('[data-test=delete-session]').exists()).toBe(false)
     expect(del()[0]!.element.parentElement).toBe(cards()[0]!.element.parentElement)
     expect(del()[0]!.attributes('aria-label')).toBe('Delete “Live one”')
     expect(del()[0]!.attributes('data-tip')).toBe('Delete “Live one”')
     expect(del()[1]!.attributes('aria-label')).toBe('Delete “New conversation”')
-    // Hidden only by opacity, so Tab still reaches it.
     expect(del()[0]!.classes()).toContain('opacity-0')
     expect(del()[0]!.classes()).toContain('group-focus-within:opacity-100')
     expect(del()[0]!.classes()).toContain('group-hover:opacity-100')
 
-    // A live one: the address does not change, and Cancel changes nothing.
     await del()[0]!.trigger('click')
     await settle()
     expect(router.currentRoute.value.path).toBe('/sessions/S1')
@@ -566,7 +527,6 @@ describe('sidebar', () => {
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
     expect(cardIds()).toEqual(['S3', 'S2', 'S1'])
 
-    // An ended one, refused: the core's message, the list as it was.
     answer('DELETE /api/sessions/S2', error(409, 'BUSY', 'Try again in a moment.'))
     await del()[1]!.trigger('click')
     await settle()
@@ -580,7 +540,6 @@ describe('sidebar', () => {
     )
     expect(cardIds()).toEqual(['S3', 'S2', 'S1'])
 
-    // Then removed.
     answer('DELETE /api/sessions/S2', { status: 204 })
     buttonIn('Remove').click()
     await settle()
@@ -591,7 +550,6 @@ describe('sidebar', () => {
     ])
     expect(cardIds()).toEqual(['S3', 'S1'])
 
-    // Already gone counts as removed.
     answer('DELETE /api/sessions/S1', error(404, 'SESSION_NOT_FOUND', 'Session not found.'))
     await del()[1]!.trigger('click')
     await settle()
@@ -616,7 +574,6 @@ describe('sidebar', () => {
     await mountSidebar('/', [sessionOf('S1')])
     const theme = useTheme()
     const logo = () => byTest('brand-logo')
-    // The white mark on the dark Monokai rail, the gradient one on Light; decorative either way.
     expect(logo().attributes('src')).toContain('alweice-mark-white')
     expect(logo().attributes('alt')).toBe('')
     theme.value = 'light'
@@ -674,7 +631,6 @@ describe('sidebar', () => {
     expect(button.attributes('aria-haspopup')).toBe('menu')
     expect(button.attributes('aria-expanded')).toBe('false')
     expect(isOpen()).toBe(false)
-    // Right of the search box.
     expect(byTest('search').element.parentElement!.nextElementSibling).toBe(button.element)
 
     await button.trigger('click')
@@ -696,7 +652,6 @@ describe('sidebar', () => {
       true,
       false,
     ])
-    // The focus goes to the current grouping; the arrow keys move between the choices.
     expect(focused()).toBe('group-by-project')
     await menu().trigger('keydown', { key: 'ArrowDown' })
     expect(focused()).toBe('group-by-status')
@@ -707,7 +662,6 @@ describe('sidebar', () => {
     await menu().trigger('keydown', { key: 'ArrowUp' })
     expect(focused()).toBe('sort-by-lastSent')
 
-    // Status: the menu closes, the groups are statuses, and it is kept.
     await byTest('group-by-status').trigger('click')
     await settle()
     expect(isOpen()).toBe(false)
@@ -717,7 +671,6 @@ describe('sidebar', () => {
     const view = () => JSON.parse(localStorage.getItem('alweice-hub-sidebar-view')!)
     expect(view().groupBy).toBe('status')
 
-    // Last sent: kept, and checked the next time.
     await button.trigger('click')
     await settle()
     await byTest('sort-by-lastSent').trigger('click')
@@ -735,21 +688,18 @@ describe('sidebar', () => {
     expect(byTest('sort-by-lastSent').find('[data-test=checked]').exists()).toBe(true)
     expect(byTest('sort-by-added').find('[data-test=checked]').exists()).toBe(false)
 
-    // Escape closes it and gives the focus back to the button.
     await menu().trigger('keydown', { key: 'Escape' })
     await settle()
     expect(isOpen()).toBe(false)
     expect(button.attributes('aria-expanded')).toBe('false')
     expect(document.activeElement).toBe(button.element)
 
-    // So does a click elsewhere, which keeps the focus where it goes.
     await button.trigger('click')
     await settle()
     expect(isOpen()).toBe(true)
     document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
     await settle()
     expect(isOpen()).toBe(false)
-    // And the button again.
     await button.trigger('click')
     await settle()
     await button.trigger('click')
@@ -773,7 +723,6 @@ describe('sidebar', () => {
       sessionOf('S1', { state: 'ended', attention: 'failed' }),
     ])
     const groups = () => w.findAll('[data-test=status-group]')
-    // In STATUS_ORDER, none for a status no conversation has.
     expect(groups().map((g) => g.attributes('data-status'))).toEqual([
       'waiting',
       'failed',
@@ -782,7 +731,6 @@ describe('sidebar', () => {
       'idle',
       'ended',
     ])
-    // The background group is named Background; the others by their marks' words.
     expect(textsOf('status-group-label')).toEqual([
       'Needs you',
       'Failed',
@@ -801,7 +749,6 @@ describe('sidebar', () => {
       ['mark', 'mark-idle'],
       ['mark', 'mark-ended'],
     ])
-    // Each group's cards, in the order added.
     expect(groups().map((g) => g.findAll('[data-test=session]').map((c) => c.attributes('href'))))
       .toEqual([
         ['/sessions/S2'],
@@ -815,7 +762,6 @@ describe('sidebar', () => {
     expect(w.find('[data-test=new-in-folder]').exists()).toBe(false)
     expect(w.find('[data-test=group-count]').exists()).toBe(false)
 
-    // Collapsing one: its cards go, its count shows, no light (they all have the same status).
     const idle = () => groups()[4]!
     const toggle = () => idle().get('[data-test=status-group-toggle]')
     expect(toggle().attributes('aria-expanded')).toBe('true')
@@ -826,7 +772,6 @@ describe('sidebar', () => {
     expect(idle().find('[data-test=group-worst]').exists()).toBe(false)
     expect(cardIds()).toEqual(['S2', 'S1', 'S4', 'S7', 'S5'])
     expect(saved()).toEqual(['st:idle'])
-    // Kept on reload; opened again with the same button.
     await remount()
     expect(idle().findAll('[data-test=session]')).toHaveLength(0)
     await toggle().trigger('click')
@@ -866,14 +811,12 @@ describe('sidebar', () => {
       sessionIn('S2', inRepo(root, root, 'main')),
       sessionIn('S1', plain('/w/notes'), { agentId: 'A2', agentName: 'job' }),
     ])
-    // Grouped by project: the agent's icon and name.
     for (const c of cards()) {
       expect(c.find('[data-test=session-where]').exists()).toBe(false)
       expect(c.find('svg').exists()).toBe(true)
     }
     expect(textsOf('session-agent')).toEqual(['work', 'job'])
 
-    // Grouped by status: the agent's icon and where it is, the whole path on hover.
     await byTest('view-options').trigger('click')
     await settle()
     await byTest('group-by-status').trigger('click')
@@ -886,13 +829,11 @@ describe('sidebar', () => {
       expect.arrayContaining(['truncate']),
       expect.arrayContaining(['truncate']),
     ])
-    // The icon stays in front of it.
     for (const c of cards()) {
       const line = c.get('[data-test=session-where]').element.parentElement!
       expect(line.firstElementChild).not.toBe(c.get('[data-test=session-where]').element)
     }
 
-    // Back to projects: the agent's name again.
     await byTest('view-options').trigger('click')
     await settle()
     await byTest('group-by-project').trigger('click')
@@ -914,21 +855,17 @@ describe('sidebar', () => {
       older as Session,
     ])
     const countOf = (id: string) => cardOf(id).find('[data-test=background-count]')
-    // Last on the second line, after the agent's name.
     const line = cardOf('S5').get('[data-test=session-agent]').element.parentElement!
     expect(line.lastElementChild).toBe(countOf('S5').element)
     expect(countOf('S5').text()).toBe('2')
     expect(countOf('S5').attributes('data-tip')).toBe('1 subagent · 1 shell')
-    // None: no count, also from an older core.
     expect(countOf('S4').exists()).toBe(false)
     expect(countOf('S1').exists()).toBe(false)
-    // Whatever the status.
     expect(cardOf('S3').attributes('data-status')).toBe('working')
     expect(countOf('S3').text()).toBe('2')
     expect(cardOf('S2').attributes('data-status')).toBe('done')
     expect(countOf('S2').text()).toBe('2')
 
-    // Grouped by status: after where it is.
     await byTest('view-options').trigger('click')
     await settle()
     await byTest('group-by-status').trigger('click')
@@ -950,7 +887,6 @@ describe('sidebar', () => {
       pinned()
         .findAll('[data-test=session]')
         .map((c) => c.attributes('href')!.replace('/sessions/', ''))
-    // On top, the newest pin first, saying where each one is; out of their groups.
     expect(pinned().element.parentElement!.querySelector('section')).toBe(pinned().element)
     expect(pinned().get('[data-test=pinned-label]').text()).toBe('Pinned')
     expect(pinnedIds()).toEqual(['S2', 'S3'])
@@ -964,7 +900,6 @@ describe('sidebar', () => {
     expect(textsOf('session-agent')).toEqual(['work', 'work'])
     expect(pinned().find('[data-test=new-in-folder]').exists()).toBe(false)
 
-    // Collapsed: how many, and the status that most needs you; kept.
     const toggle = () => pinned().get('[data-test=pinned-toggle]')
     expect(toggle().attributes('aria-expanded')).toBe('true')
     expect(pinned().find('[data-test=group-count]').exists()).toBe(false)
@@ -977,7 +912,6 @@ describe('sidebar', () => {
     await toggle().trigger('click')
     expect(pinnedIds()).toEqual(['S2', 'S3'])
 
-    // The search applies to it: what is left of it, alone, is not "no matching".
     const search = byTest('search')
     await search.setValue('title s3')
     expect(pinnedIds()).toEqual(['S3'])
@@ -990,7 +924,6 @@ describe('sidebar', () => {
     expect(pinnedIds()).toEqual(['S2', 'S3'])
     expect(cardIds()).toEqual(['S2', 'S3', 'S4', 'S1'])
 
-    // Grouped by status, too, above the groups.
     await byTest('view-options').trigger('click')
     await settle()
     await byTest('group-by-status').trigger('click')
@@ -1002,7 +935,6 @@ describe('sidebar', () => {
       'ended',
     ])
 
-    // None pinned: no section.
     sessionsState.sessions = sessionsState.sessions!.map((s) => ({ ...s, pinnedAt: null }))
     await settle()
     expect(pinned().exists()).toBe(false)
@@ -1018,7 +950,6 @@ describe('sidebar', () => {
       sessionIn('S1', plain('/w/notes')),
     ])
     const lists = () => w.findAll('[data-test=card-list]')
-    /** Each list is a `ul` of card items. */
     const expectCardLists = () => {
       for (const l of lists()) {
         expect(l.element.tagName).toBe('UL')
@@ -1029,23 +960,19 @@ describe('sidebar', () => {
         }
       }
     }
-    // Two workspaces: one list in each.
     expect(workspaces()).toHaveLength(2)
     for (const ws of workspaces()) {
       expect(ws.findAll('[data-test=card-list]')).toHaveLength(1)
     }
-    // One workspace: the list sits right in the project, not in a workspace.
     for (const name of ['solo · main', 'notes']) {
       const list = projectOf(name).findAll('[data-test=card-list]')
       expect(list).toHaveLength(1)
       expect(list[0]!.element.parentElement).toBe(projectOf(name).element)
     }
-    // The pinned section has one.
     expect(w.get('[data-test=pinned]').findAll('[data-test=card-list]')).toHaveLength(1)
     expect(lists()).toHaveLength(5)
     expectCardLists()
 
-    // Grouped by status: one in each group.
     w.unmount()
     localStorage.setItem(
       'alweice-hub-sidebar-view',
@@ -1077,7 +1004,6 @@ describe('sidebar', () => {
         .map((c) => c.attributes('href')!.replace('/sessions/', ''))
     const puts = () => calls.filter((c) => c.method === 'PUT').map((c) => [c.path, c.body])
 
-    // Not pinned: Pin, an outline pin, shown on hover or focus in the card, like delete.
     expect(pinOf('S2').attributes('aria-label')).toBe('Pin')
     expect(pinOf('S2').attributes('data-tip')).toBe('Pin')
     const onHover = [
@@ -1091,21 +1017,16 @@ describe('sidebar', () => {
       expect.arrayContaining(onHover),
     )
     expect(pinOf('S2').get('path').attributes('fill')).toBeUndefined()
-    // The time, under the two buttons, is at least as wide as they reach into the title row: a
-    // short time (a date) never lets the title run under them.
     expect(itemOf('S2').get('[data-test=session-time]').classes()).toContain('min-w-10')
-    // Beside the delete button, out of the card's link.
     expect(pinOf('S2').element.closest('a')).toBeNull()
     expect(pinOf('S2').element.parentElement).toBe(
       itemOf('S2').get('[data-test=delete-session]').element.parentElement,
     )
-    // Pinned: Unpin, a filled pin, always shown.
     expect(pinOf('S1').attributes('aria-label')).toBe('Unpin')
     expect(pinOf('S1').attributes('data-tip')).toBe('Unpin')
     expect(pinOf('S1').classes()).not.toContain('opacity-0')
     expect(pinOf('S1').get('path').attributes('fill')).toBe('currentColor')
 
-    // Pressed: the core is asked, the button waits, and nothing moves until session.patch.
     const put = later()
     answer('PUT /api/sessions/S2/pin', put.reply)
     await pinOf('S2').trigger('click')
@@ -1124,14 +1045,12 @@ describe('sidebar', () => {
     expect(pinnedIds()).toEqual(['S2', 'S1'])
     expect(pinOf('S2').attributes('aria-label')).toBe('Unpin')
 
-    // Unpinning asks for false.
     answer('PUT /api/sessions/S1/pin', { status: 200, body: sessionOf('S1') })
     await pinOf('S1').trigger('click')
     await settle()
     expect(puts().at(-1)).toEqual(['/api/sessions/S1/pin', '{"pinned":false}'])
     expect(pinnedIds()).toEqual(['S2', 'S1'])
 
-    // Refused: the core's message in the card, gone on the next press.
     const again = later()
     answer(
       'PUT /api/sessions/S2/pin',
@@ -1152,7 +1071,6 @@ describe('sidebar', () => {
     await settle()
     expect(itemOf('S2').find('[data-test=pin-error]').exists()).toBe(false)
 
-    // Unreachable: the app says so, not the card.
     answer('PUT /api/sessions/S2/pin', 'network-error')
     await pinOf('S2').trigger('click')
     await settle()
@@ -1177,7 +1095,6 @@ describe('sidebar', () => {
         ]),
       )
       expect(pencil.find('svg').exists()).toBe(true)
-      // Beside delete and pin, out of the card's link.
       expect(pencil.element.closest('a')).toBeNull()
       expect(pencil.element.parentElement).toBe(
         itemOf(id).get('[data-test=delete-session]').element.parentElement,
@@ -1185,7 +1102,6 @@ describe('sidebar', () => {
       expect(pencil.element.nextElementSibling).toBe(
         itemOf(id).get('[data-test=delete-session]').element,
       )
-      // The time makes room for three buttons.
       const time = itemOf(id).get('[data-test=session-time]')
       expect(time.classes()).toEqual(
         expect.arrayContaining([
@@ -1221,12 +1137,10 @@ describe('sidebar', () => {
     expect(ui.drawer).toBe(true)
     ui.drawer = false
 
-    // No name yet: an empty field with the stand-in as its placeholder.
     await renameOf('S3').trigger('click')
     const empty = itemOf('S3').get('[data-test=rename-input]').element as HTMLInputElement
     expect(empty.value).toBe('')
     expect(empty.placeholder).toBe('New conversation')
-    // Moving to it closed the other one.
     expect(itemOf('S2').find('[data-test=rename-input]').exists()).toBe(false)
   })
 
@@ -1245,24 +1159,20 @@ describe('sidebar', () => {
     await settle()
     expect(puts()).toHaveLength(1)
 
-    // Answered, but the list still has the old name: the field stays.
     put.give({ status: 200, body: sessionOf('S2', { title: '新名字' }) })
     await settle()
     expect(field().exists()).toBe(true)
     expect(field().attributes('disabled')).toBeDefined()
-    // session.updated: the card shows the new name, the focus goes back to the pencil.
     retitle('S2', '新名字')
     await settle()
     expect(field().exists()).toBe(false)
     expect(titleIn('S2')).toBe('新名字')
     expect(document.activeElement).toBe(renameOf('S2').element)
-    // The other card is as it was.
     expect(titleIn('S1')).toBe('Title S1')
     expect(itemOf('S1').find('[data-test=rename-input]').exists()).toBe(false)
     expect(renameOf('S1').attributes('disabled')).toBeUndefined()
     expect(itemOf('S1').get('[data-test=session-time]').classes()).not.toContain('invisible')
 
-    // The list first, then the answer: it closes as soon as the answer comes.
     const next = later()
     answer('PUT /api/sessions/S2/title', next.reply)
     await renameOf('S2').trigger('click')
@@ -1277,7 +1187,6 @@ describe('sidebar', () => {
     expect(field().exists()).toBe(false)
     expect(titleIn('S2')).toBe('Third')
 
-    // The agent's name comes before the answer: the list shows a third name, which also closes.
     const agentFirst = later()
     answer('PUT /api/sessions/S2/title', agentFirst.reply)
     await renameOf('S2').trigger('click')
@@ -1313,7 +1222,6 @@ describe('sidebar', () => {
     await field().trigger('keydown', { key: 'Escape' })
     await settle()
 
-    // Unreachable, or a 500 (which request() takes for it): the app says so, not the card.
     for (const reply of ['network-error', error(500, 'INTERNAL', 'boom')] as const) {
       answer('PUT /api/sessions/S2/title', reply)
       await renameOf('S2').trigger('click')
@@ -1373,14 +1281,12 @@ describe('sidebar', () => {
     expect(toggleOf('pinned-toggle').attributes('aria-expanded')).toBe('false')
     expect(toggleOf('status-group-toggle').attributes('aria-expanded')).toBe('false')
 
-    // Selected in a collapsed status group: it opens, the rest stays.
     await router.push('/sessions/S3')
     await settle()
     expect(cardIds()).toEqual(['S3', 'S1'])
     expect(cardOf('S3').attributes('aria-current')).toBe('page')
     expect(saved()).toEqual(['pinned'])
 
-    // Selected in the collapsed pinned section: it opens.
     await router.push('/sessions/S2')
     await settle()
     expect(cardIds()).toEqual(['S2', 'S3', 'S1'])
@@ -1388,8 +1294,6 @@ describe('sidebar', () => {
     expect(saved()).toEqual([])
   })
 })
-
-// The other machines (PRD-33).
 
 const machine = (id: string, over: Partial<MachineView> = {}): MachineView => ({
   id,
@@ -1410,10 +1314,6 @@ const okList = (sessions: Session[], over: object = {}) => ({
   body: { sessions, seq: 1, run: 'RM', ...over },
 })
 
-/**
- * Signs in with these machines (as `GET /api/machines` lists them), each with the conversations
- * and agents given (none, unless said), and connects the events.
- */
 async function withMachines(
   machines: MachineView[],
   lists: Record<string, Session[]> = {},
@@ -1446,7 +1346,6 @@ async function withMachines(
   await flushPromises()
 }
 
-/** A `machine.*` event of the local core. */
 function machineEvent(type: string, id: string, data: object) {
   lastSocket().serverSend({
     machine: 'local',
@@ -1459,7 +1358,6 @@ function machineEvent(type: string, id: string, data: object) {
 let eventSeq = 1
 
 describe('machine title row (PRD-33)', () => {
-  /** The row of machine `m`, kept to the machine as listed, collapsed as `collapsed` says. */
   async function mountRow(
     m: string,
     opts: { collapsed?: boolean; count?: number; worst?: SessionStatus | null } = {},
@@ -1635,7 +1533,6 @@ describe('machine title row (PRD-33)', () => {
     expect(calls.length).toBe(before)
   })
 
-  // PRD35-S5: what the core said of the updates, this computer on API 1.
   const updateFields = {
     latest: '0.9.0',
     local: { version: '0.8.0', api: 1, update: null, hasUpdate: true },
@@ -1661,7 +1558,6 @@ describe('machine title row (PRD-33)', () => {
     expect(rowText('rail-machine-fix').exists()).toBe(false)
     expect(rowText('rail-machine-reconnect').exists()).toBe(false)
     expect(rowText('rail-machine-new').attributes('disabled')).toBeDefined()
-    // While it restarts, it is offline too: still Updating…, without Reconnect.
     machineEvent('machine.state', 'a', { state: 'offline', reason: 'unreachable', actions: ['reconnect'] })
     await flushPromises()
     expect(rowText('rail-machine-state').text()).toBe('Updating…')
@@ -1669,7 +1565,6 @@ describe('machine title row (PRD-33)', () => {
     machineEvent('machine.state', 'a', { state: 'connected', reason: null, actions: ['redeploy'] })
     await flushPromises()
     expect(rows()).toBeLessThanOrEqual(shape)
-    // No newer version is marked in the sidebar (PRD decision 8).
     expect(w.text()).not.toContain('New version')
 
     machineEvent('machine.update', 'a', { status: 'done', from: '0.8.0', to: '0.9.0' })
@@ -1741,7 +1636,6 @@ describe('machine title row (PRD-33)', () => {
 })
 
 describe('machine notices (PRD-33)', () => {
-  /** Machine `m`'s section, open, with one row standing for its conversations. */
   async function mountSection(m: string) {
     router = makeRouter(createMemoryHistory())
     await router.push('/')
@@ -1812,7 +1706,6 @@ describe('machine notices (PRD-33)', () => {
 })
 
 describe('machines in the sidebar (PRD-33)', () => {
-  /** The sidebar on `path`, signed in with these machines and lists. */
   async function mountWithMachines(
     path: string,
     machines: MachineView[],
@@ -1833,7 +1726,6 @@ describe('machines in the sidebar (PRD-33)', () => {
     })
     await settle()
   }
-  /** Like reloading the page with the same lists. */
   async function reload() {
     const path = router.currentRoute.value.fullPath
     w.unmount()
@@ -1844,7 +1736,6 @@ describe('machines in the sidebar (PRD-33)', () => {
     sectionOf(m)
       .findAll('[data-test=session]')
       .map((c) => c.attributes('href'))
-  /** The title rows and cards, top to bottom. */
   const outline = () =>
     w
       .findAll('[data-test=rail-machine-name], [data-test=session]')
@@ -1877,7 +1768,6 @@ describe('machines in the sidebar (PRD-33)', () => {
       'box-b',
     ])
     expect(hrefsIn('local')).toEqual(['/sessions/L1'])
-    // Each machine has its own projects: `app` is twice, once on each.
     expect(projectNames()).toEqual(['app · main', 'tool · main', 'app · main'])
     expect(sectionOf('b').find('[data-test=sidebar-no-sessions]').text()).toBe(
       'No conversations on this machine yet',
@@ -1905,13 +1795,11 @@ describe('machines in the sidebar (PRD-33)', () => {
       expect(section.findAll('[data-test=project-name]').map((n) => n.text())).toEqual(names)
     }
 
-    // Collapsing one machine's pinned section leaves the other's open.
     await sectionOf('a').get('[data-test=pinned-toggle]').trigger('click')
     expect(saved()).toEqual(['m:a:pinned'])
     expect(sectionOf('a').findAll('[data-test=session]')).toHaveLength(2)
     expect(sectionOf('local').findAll('[data-test=session]')).toHaveLength(3)
 
-    // Grouped by status, on every machine.
     await w.get('[data-test=view-options]').trigger('click')
     await w.get('[data-test=group-by-status]').trigger('click')
     for (const m of ['local', 'a']) {
@@ -1978,7 +1866,6 @@ describe('machines in the sidebar (PRD-33)', () => {
     expect(cardsOfA).toHaveLength(2)
     expect(cardsOfA.map((c) => c.attributes('data-offline'))).toEqual(['true', 'true'])
     expect(sectionOf('local').get('li').attributes('data-offline')).toBeUndefined()
-    // Its folders' + cannot start a conversation either.
     expect(
       sectionOf('a')
         .findAll('[data-test=new-in-folder]')
@@ -2048,7 +1935,6 @@ describe('machines in the sidebar (PRD-33)', () => {
     expect(saved()).toEqual(['pj:/r/app'])
     const selected = w.findAll('[aria-current=page]')
     expect(selected.map((c) => c.attributes('href'))).toEqual(['/m/a/sessions/S1'])
-    // The same id on this machine is another conversation: not selected, its group stays shut.
     expect(sectionOf('local').find('[data-test=session]').exists()).toBe(false)
   })
 

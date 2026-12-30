@@ -1,16 +1,4 @@
 <script setup lang="ts">
-// The sidebar: every conversation on Hub's list, grouped by project (a git repo with its main
-// checkout and worktrees, or a folder not in git) and, inside a project, by workspace (one working
-// folder, shown with its branch), or by status, as the view options say; the pinned ones above
-// them all. A project with a single workspace has no workspace layer. The order, the grouping,
-// the counts and the status lights all come from the tree `buildTree` (model.ts) works out; the
-// sidebar does not sort or count anything itself. Search with the view options sits above the
-// list; Settings and Lock now below, and the agents' quota (`UsagePanel`) sits above the footer,
-// outside the list's scrolling. The address is the only "selected": the sidebar never keeps its own.
-//
-// With other machines (PRD-33) the machines come first: this one, then the others in the order
-// they were added, each with its title row and its own tree (`buildMachines`) under it. Without
-// any, the list is this machine's tree alone, as it always was.
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { MachineId, Session } from '../../api'
@@ -45,18 +33,14 @@ const selected = computed(() => shownSession(route))
 const selectedId = computed(() => selected.value?.id ?? '')
 const selectedOn = computed(() => selected.value?.machine ?? 'local')
 
-// The cards' relative times count from this, moved on every 30 seconds.
 const now = useNow(30_000)
 
 const query = ref('')
 const filtering = computed(() => query.value.trim() !== '')
 
-// The view preferences (grouping, sorting, which groups are collapsed) and the machines
-// collapsed, read once here.
 const { prefs, setGroupBy, setSortBy, toggle, expand, keepOnly } = usePrefs()
 const machinePrefs = useMachinePrefs()
 
-/** Whether the machines are shown: only once there is another one. */
 const layered = computed(() => machinesState.list.length > 0)
 const machines = computed(() =>
   buildMachines(
@@ -68,9 +52,7 @@ const machines = computed(() =>
     machinePrefs.collapsed.value,
   ),
 )
-/** This machine's tree, shown alone without other machines. */
 const tree = computed(() => machines.value[0]!.tree)
-// While searching, a machine with nothing found is left out, as a group is.
 const shownMachines = computed(() =>
   machines.value.filter((x) => !filtering.value || x.count > 0),
 )
@@ -87,11 +69,6 @@ const EMPTY: Record<Empty, { test: string; text: string }> = {
   none: { test: 'sidebar-no-sessions', text: texts.sidebarNoConversations },
 }
 
-/**
- * What machine `m`'s list shows while it holds no conversation; `null` while it holds some. For
- * another machine, nothing while its list cannot be read (it says why on its title row), and no
- * "no agents" (its own hint says more).
- */
 function emptyOf(m: MachineId): Empty | null {
   const st = sessionsOf(m)
   if ((st.sessions?.length ?? 0) > 0) return null
@@ -103,10 +80,6 @@ function emptyOf(m: MachineId): Empty | null {
   return 'none'
 }
 
-// Collapsed groups: remembered, dropped once a group is no longer on its machine's list, and
-// opened for the selected conversation (from the address, or one just started or added).
-// Which keys are still there is worked out from the whole lists (`keysStillThere`); a machine
-// whose list is not read yet keeps its own.
 watch(
   () => {
     if (sessionsState.sessions === null) return null
@@ -119,7 +92,6 @@ watch(
   },
   { immediate: true },
 )
-// The machines collapsed: those no longer on the list are dropped once it is read.
 watch(
   () => (machinesState.loaded ? machinesState.order.join('\n') : null),
   (order) => {
@@ -127,8 +99,6 @@ watch(
   },
   { immediate: true },
 )
-// Watching the keys too, not the id alone: a conversation just started is on the address before
-// it is on the list, and its groups (and its machine) open once it is.
 const selectedKeys = computed(
   () =>
     machines.value.find((x) => x.machine === selectedOn.value)?.tree.keysOf[selectedId.value] ?? [],
@@ -143,10 +113,8 @@ watch(
   { immediate: true },
 )
 
-// Deleting, after asking.
 const deleting = ref<{ session: Session; machine: MachineId } | null>(null)
 
-// Resizing: drag the handle, or use the arrow keys, Home and End; a double click resets it.
 const resizing = ref(false)
 
 function startResize(e: PointerEvent) {
@@ -196,8 +164,6 @@ const footBtn =
     data-test="sidebar"
   >
     <div class="flex h-12 shrink-0 items-center gap-1 px-4">
-      <!-- The Alweice mark; next to the app name, so it says nothing of its own. The gradient one
-           lacks contrast on the dark rail, so Monokai gets the white one. -->
       <img
         :src="theme === 'light' ? markColor : markWhite"
         alt=""

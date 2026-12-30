@@ -1,9 +1,7 @@
-// Tailwind's built-in palette and shadows are off (PRD-07): every color comes from the themes in
-// style.css. A class like slate-500 or bg-white would quietly draw nothing, so none may be left.
+// A Tailwind class whose color is not in the theme quietly draws nothing.
 import { describe, expect, it } from 'vitest'
 
-// Every .vue, .ts and .css file under src, by its path from here. The test runner blanks CSS
-// imports, so their text is read from the disk (this project has no Node types, hence the cast).
+// vitest blanks CSS imports, so the text is read from the disk.
 const found = import.meta.glob<string>('../src/**/*.{vue,ts,css}', {
   query: '?raw',
   import: 'default',
@@ -23,7 +21,6 @@ const UTILITY =
   'bg|text|border|ring|outline|fill|stroke|from|to|via|divide|placeholder|accent|caret|decoration|shadow'
 const PALETTE =
   'slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose'
-// Variants and the side forms (border-t-, ring-offset-…) included: whatever precedes the name.
 const BUILT_IN = new RegExp(
   `(?<![\\w-])(?:[\\w:\\[\\]&>*-]*:)?(?:${UTILITY})(?:-[a-z]+)?-(?:(?:${PALETTE})-\\d{2,3}|white\\b|black\\b)`,
   'g',
@@ -115,7 +112,6 @@ describe('the palette', () => {
       'text-white',
       'ring-emerald-500',
     ])
-    // The themes' own names are fine.
     expect(
       hits('bg-accent-tint text-waiting-ink border-line-strong shadow-sm shadow-md text-fg-2'),
     ).toEqual([])

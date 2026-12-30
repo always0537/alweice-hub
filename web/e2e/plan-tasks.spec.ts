@@ -14,10 +14,6 @@ import {
   writeScript,
 } from './helpers'
 
-// An agent's step list reported as a plain tool that the core reads as a whole to-do list
-// (PRD12-S3, ADR-12-4), against the core's script driver (see helpers.ts): the script sends the
-// events in the shape the core makes of it, and the Tasks card and the to-do changes follow as
-// they do for any to-do list. Each test leaves without its agent and with the script empty.
 const AGENT = 'e2e steps'
 
 const S_OLD = '88888888-8888-4888-8888-888888888888'
@@ -26,13 +22,11 @@ const delay = (delayMs: number) => ({ delayMs })
 type Step = [text: string, status: 'pending' | 'in_progress' | 'completed']
 const items = (steps: Step[]) => steps.map(([text, status]) => ({ id: null, text, status }))
 const todos = (steps: Step[]) => ({ op: 'replace', items: items(steps) })
-/** The tool's raw input: the only place the word `steps` is in. */
 const input = (steps: Step[]) =>
   JSON.stringify({ steps: steps.map(([title, status]) => ({ status, title })) }, null, 2)
 
 const TITLE = 'Run update_steps'
 
-/** A step-list call and its result, as the core makes them: the list on the call. */
 function stepsCall(id: string, steps: Step[]) {
   return [
     {
@@ -94,7 +88,6 @@ test('agent steps drive the tasks card', async ({ page }) => {
     ...stepsCall('s2', SECOND),
     delay(STEP_MS),
     ...stepsCall('s3', THIRD),
-    // The turn keeps running.
     delay(60000),
   ]
   writeScript({ log: freshLog('plan-tasks'), live: { prompts: [{ steps }] } })
@@ -109,15 +102,12 @@ test('agent steps drive the tasks card', async ({ page }) => {
   await page.getByTestId('chat-input').fill('Make the files')
   await page.getByTestId('chat-input').press('Enter')
 
-  // The card follows the list, and is gone once every step is done.
   const dock = contentOf(page).getByTestId('task-dock')
   const title = dock.getByTestId('task-dock-title')
   await expect(title).toHaveText('Tasks 0/2')
   await expect(title).toHaveText('Tasks 1/2')
   await expect(dock).toHaveCount(0)
 
-  // The calls are one group (folded while the turn runs); opened, each says what it changed,
-  // with neither the plain tool's verb nor its raw input.
   const tools = contentOf(page).getByTestId('tool')
   await contentOf(page).getByTestId('group-summary').click()
   await expect(tools).toHaveCount(3)
@@ -130,7 +120,6 @@ test('agent steps drive the tasks card', async ({ page }) => {
   await expect(shown).not.toContainText('Check to-dos')
   await expect(shown).not.toContainText('steps')
 
-  // Ended: still no card.
   await endShown(page)
   await expect(dock).toHaveCount(0)
 })

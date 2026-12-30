@@ -1,6 +1,3 @@
-// Deleting items of the tree (PRD-38 C6a): into the trash without asking, Undo, the work-folder
-// question saying no, and a disk without a trash (V12–V14). Then Delete permanently (PRD-47):
-// asked first, through the trash and out of it.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { hideNotice } from '../src/files/notice'
 import { resetTree } from '../src/files/tree'
@@ -332,7 +329,6 @@ describe('Delete permanently (PRD-47)', () => {
     await press('forever-delete')
     expect(noticeText()).toBe('Deleted 0 of 2. 2 failed.')
     expect(byTest('file-notice-undo').exists()).toBe(false)
-    // They have left the folder all the same.
     expect(reads()).toBeGreaterThan(before)
     expect(await details()).toEqual([
       'a.txt — still in Recently deleted',

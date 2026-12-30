@@ -1,13 +1,10 @@
 <script setup lang="ts">
-// The question asked before items are deleted permanently: chosen so, or because they can't go to
-// the trash on their disk (PRD-38 decision 18). Closing it deletes nothing.
 import { onBeforeUnmount } from 'vue'
 import { answerForeverAsk, foreverAsk } from '../../files/deleteItems'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 import Modal from '../ui/Modal.vue'
 
-// The panel gone with the question open (closed): nothing is deleted forever.
 onBeforeUnmount(() => answerForeverAsk(false))
 </script>
 

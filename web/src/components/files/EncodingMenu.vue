@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// The encoding a text file is shown in, and the list to read it again in another one
-// (PRD-37 decision 32). An encoding the core found that is not on the list comes first on it.
 import { computed, useId, useTemplateRef, watch } from 'vue'
 import { ENCODINGS, encodingLabel } from '../../files/textDoc'
 import { texts } from '../../texts'
@@ -8,7 +6,6 @@ import { useAnchoredPopover } from '../ui/anchoredPopover'
 
 const { encoding, blocked } = defineProps<{
   encoding: string
-  /** Why another one cannot be picked now. */
   blocked?: string
 }>()
 const emit = defineEmits<{ pick: [name: string] }>()
@@ -17,7 +14,6 @@ const panelId = `encoding-menu-${useId()}`
 const buttonEl = useTemplateRef<HTMLButtonElement>('button')
 const panelEl = useTemplateRef<HTMLDivElement>('panel')
 
-/** Below the button, its right edge under the button's, inside the window. */
 function placeFor(r: DOMRect): Record<string, string> {
   const width = Math.min(220, window.innerWidth - 16)
   const left = Math.max(8, Math.min(r.right - width, window.innerWidth - 8 - width))

@@ -1,4 +1,3 @@
-// The bar above a file being edited (PRD-40): why what was typed is not saved, and its buttons.
 import { describe, expect, it, vi } from 'vitest'
 import { setKept } from '../src/files/edit/draftHooks'
 import type { Notice } from '../src/files/edit/edits'
@@ -30,7 +29,6 @@ const OFFLINE =
 const barsIn = (w: View) => w.findAll('[data-test=edit-bar]')
 const bar = (w: View) => w.get('[data-test=edit-bar]')
 
-/** Something typed, then others write `theirs`. */
 async function conflict(theirs = 'theirs') {
   const file = fakeFile(PATH, 'one')
   const opened = await open()
@@ -157,7 +155,6 @@ describe('one bar at a time (V3)', () => {
     await machine()
     expect(barsIn(w)).toHaveLength(1)
     expect(rowsOf(w)[0]![0]).toBe(CHANGED)
-    // A new element: an alert is only told of when it appears.
     expect(bar(w).element).not.toBe(element)
   })
 

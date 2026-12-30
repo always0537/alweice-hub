@@ -1,4 +1,3 @@
-// Applying a session's events to its conversation, the way the core folds them.
 import { describe, expect, it } from 'vitest'
 import type { Item, ItemsView, QueuedPrompt, ToolTodos } from '../src/api'
 import { applyEvent, compactionBusy } from '../src/conversation'
@@ -58,7 +57,6 @@ describe('conversation', () => {
       },
     ])
 
-    // A result without new values keeps what the call gave.
     applyEvent(view, ev('tool_result', { toolCallId: 't1', ok: true, ...nulls }))
     expect(view.items[0]).toMatchObject({
       ok: true,
@@ -70,7 +68,6 @@ describe('conversation', () => {
       truncated: false,
     })
 
-    // One with values replaces them; the output is written; truncated stays once set.
     const diff2 = { path: 'b.rs', oldText: null, newText: 'x\n' }
     applyEvent(
       view,
@@ -114,7 +111,6 @@ describe('conversation', () => {
     applyEvent(view, ev('tool_result', { toolCallId: 't3', ok: true, truncated: true }))
     expect(view.items[2]).toMatchObject({ truncated: true })
 
-    // Older events without the new fields: null and false.
     applyEvent(view, ev('tool_call', { toolCallId: 't4', title: 'Old' }))
     expect(view.items[3]).toEqual({
       type: 'tool',
@@ -144,7 +140,6 @@ describe('conversation', () => {
     const call = (id: string, todos?: ToolTodos) =>
       ev('tool_call', { toolCallId: id, title: 'Task', kind: 'todos', ...(todos && { todos }) })
 
-    // The call's todos go on the card; a result with null or none keeps them.
     applyEvent(view, call('t1', replace))
     expect(view.items[0]).toMatchObject({ todos: replace })
     applyEvent(view, ev('tool_result', { toolCallId: 't1', ok: true, ...nulls, todos: null }))
@@ -152,13 +147,11 @@ describe('conversation', () => {
     applyEvent(view, ev('tool_result', { toolCallId: 't1', ok: true }))
     expect(view.items[0]).toMatchObject({ todos: replace })
 
-    // An older call without todos: null; the result's are taken.
     applyEvent(view, call('t2'))
     expect(view.items[1]).toMatchObject({ todos: null })
     applyEvent(view, ev('tool_result', { toolCallId: 't2', ok: true, todos: add }))
     expect(view.items[1]).toMatchObject({ todos: add })
 
-    // A result's todos replace the call's.
     applyEvent(view, call('t3', replace))
     applyEvent(view, ev('tool_result', { toolCallId: 't3', ok: true, todos: add }))
     expect(view.items[2]).toMatchObject({ todos: add })
@@ -173,7 +166,6 @@ describe('conversation', () => {
     applyEvent(view, think('m4', 'D'))
     expect(view.items).toEqual([{ type: 'thinking', text: 'AB\n\nCD', messageId: 'm4' }])
 
-    // Text and thinking are never joined to each other.
     applyEvent(view, ev('text', { messageId: 'm4', delta: 'E' }))
     applyEvent(view, think('m4', 'F'))
     applyEvent(view, ev('text', { messageId: 'm4', delta: 'G' }))
@@ -201,7 +193,6 @@ describe('conversation', () => {
       kind: 'picture',
       picture: { id: null, path: 'C:\\d\\flow.html', title: 'Flow' },
     })
-    // The result gives the id only; its null title and target do not replace the call's.
     applyEvent(
       view,
       ev('tool_result', {
@@ -221,7 +212,6 @@ describe('conversation', () => {
       picture: { id, path: 'C:\\d\\flow.html', title: 'Flow' },
     })
 
-    // A call without a title gives `null`; a failed result has no picture and leaves the id null.
     applyEvent(view, call('p2', { picture: { path: 'C:\\d\\x.html' } }))
     applyEvent(
       view,
@@ -233,7 +223,6 @@ describe('conversation', () => {
       picture: { id: null, path: 'C:\\d\\x.html', title: null },
     })
 
-    // Any other tool has no picture, as before.
     applyEvent(view, ev('tool_call', { toolCallId: 't1', title: 'Read', kind: 'read' }))
     applyEvent(view, ev('tool_result', { toolCallId: 't1', ok: true, picture: { id } }))
     expect(view.items[2]).not.toHaveProperty('picture')
@@ -310,7 +299,6 @@ describe('compaction (PRD-21)', () => {
     state === undefined ? { type: 'compaction', trigger } : { type: 'compaction', trigger, state }
 
   it('compaction events fold like the core', () => {
-    // Started, then ended well: the pending one loses its state.
     const view = viewOf()
     applyEvent(view, ev('compact_started', { trigger: 'manual' }))
     expect(view.items).toEqual([C('manual', 'pending')])
@@ -318,20 +306,17 @@ describe('compaction (PRD-21)', () => {
     expect(view.items).toEqual([C('manual')])
     expect('state' in view.items[0]!).toBe(false)
 
-    // Ended badly: failed.
     const failed = viewOf()
     applyEvent(failed, ev('compact_started', { trigger: 'manual' }))
     applyEvent(failed, ev('compact_ended', { ok: false }))
     expect(failed.items).toEqual([C('manual', 'failed')])
 
-    // Nothing pending: an end changes nothing.
     const none = viewOf()
     none.items = [C('auto'), C('manual', 'failed')]
     applyEvent(none, ev('compact_ended', { ok: true }))
     applyEvent(none, ev('compact_ended', { ok: false }))
     expect(none.items).toEqual([C('auto'), C('manual', 'failed')])
 
-    // Two pending: only the last one ends.
     const two = viewOf()
     applyEvent(two, ev('compact_started', { trigger: 'auto' }))
     applyEvent(two, ev('compact_started', { trigger: 'auto' }))
@@ -388,7 +373,6 @@ describe('compaction (PRD-21)', () => {
     expect(view.queued).toEqual([{ queueId: 'p4', text: 'later' }])
     expect(view.items).toEqual([])
 
-    // A message is still marked Not sent.
     applyEvent(view, ev('prompt_dropped', { queueId: 'p4' }))
     expect(view.queued).toEqual([])
     expect(view.items).toEqual([{ type: 'user', text: 'later', sent: false }])

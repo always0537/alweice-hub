@@ -1,13 +1,4 @@
 <script setup lang="ts">
-// A working folder field with the folders the agent used last under it (PRD-36): each as its name
-// over the folder it is in. The focus stays in the field the whole time (it is the combobox, the
-// list the listbox it controls), which is why this does not use `anchoredPopover.ts` or `Select`:
-// both move the focus into what they open. The list opens on focus, on a click or on ↓, never
-// empty and never read-only; nothing is selected when it opens, so Enter alone does not pick the
-// first one: ↓ and ↑ select, Enter picks the selected one or, with none, only closes the list.
-// While what is typed is what changed the field last, only the folders containing it (any case)
-// are shown; filled in from outside or picked, all are. The list is a popover, so the dialog
-// can't clip it; whether it is open is kept here, not read from :popover-open.
 import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { splitFolder } from '../../paths'
 import { texts } from '../../texts'
@@ -27,19 +18,15 @@ const {
 }>()
 const emit = defineEmits<{
   'update:modelValue': [value: string]
-  /** Typed in the field. */
   input: []
-  /** A folder picked from the list; after `update:modelValue`. */
   pick: [path: string]
 }>()
 
 const inputEl = useTemplateRef<HTMLInputElement>('input')
 const listEl = useTemplateRef<HTMLUListElement>('list')
 const open = ref(false)
-// The selected option; -1 for none.
 const active = ref(-1)
 const place = ref<Record<string, string>>({})
-// What was typed, while the last change of the field was typing; `null` otherwise.
 const typed = ref<string | null>(null)
 
 const listId = `${id}-list`
@@ -52,7 +39,6 @@ const shown = computed(() => {
   return folders.filter((f) => f.toLowerCase().includes(lower))
 })
 const rows = computed(() => shown.value.map((path) => ({ path, ...splitFolder(path) })))
-// A whole path typed, the only one left: the list would only hide what is under the field.
 const canOpen = computed(
   () =>
     !readonly &&
@@ -63,7 +49,6 @@ const activeId = computed(() =>
   open.value && active.value >= 0 ? optionId(active.value) : undefined,
 )
 
-// Filled in from outside (a new agent's folder, the folder picker): all of them again.
 watch(
   () => modelValue,
   (value) => {
@@ -144,7 +129,6 @@ function onKey(e: KeyboardEvent) {
       e.preventDefault()
       break
     case 'Enter': {
-      // The field is in a form: Enter would also send it, starting the conversation.
       e.preventDefault()
       const path = open.value ? shown.value[active.value] : undefined
       if (path !== undefined) pick(path)
@@ -153,8 +137,7 @@ function onKey(e: KeyboardEvent) {
     }
     case 'Escape':
       if (!open.value) return
-      // Closes only the list: the dialog closes on Escape's default action, not on the event
-      // reaching it, so both are stopped.
+      // The dialog closes on Escape's default action, not on the event: both are stopped.
       e.preventDefault()
       e.stopPropagation()
       hide()
@@ -169,10 +152,8 @@ function scrollActive() {
   document.getElementById(optionId(active.value))?.scrollIntoView({ block: 'nearest' })
 }
 
-// The list is placed where the field was; once a box the field is in (the dialog's body) scrolls,
-// it would float away, so it closes. The list itself scrolling is fine. A resize moves it instead:
-// a phone's keyboard coming up on focus resizes the visual viewport, and closing then would close
-// the list as it opens.
+// A phone's keyboard coming up on focus resizes the visual viewport: closing then would close the
+// list as it opens.
 function onScroll(e: Event) {
   if (!open.value) return
   if (e.target instanceof Node && inputEl.value && !e.target.contains(inputEl.value)) return

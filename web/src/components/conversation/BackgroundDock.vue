@@ -1,13 +1,4 @@
 <script setup lang="ts">
-// The work still running in the background of a live conversation, as a card above the composer
-// and the Tasks card (PRD-20): shown while there is any, its title the count by kind. It starts
-// closed (the conversation view gives it a new instance for another session) and opens to one row
-// for each piece of work, in the order the agent lists them: its name (the description, or its
-// kind when there is none; the whole text on hover), its kind, how long it has run (counted every
-// second while open) and, when the agent can stop it, Stop (not with `viewOnly`, in another Hub's
-// conversation). Stop shows "Stopping…" until the row
-// goes or for 10 seconds from the press; a refusal shows under the row. The rows are the
-// session's `background`, shown as text only.
 import { computed, onBeforeUnmount, reactive, ref, toRaw, watch } from 'vue'
 import { ApiError, stopBackgroundTask, type BackgroundItem } from '../../api'
 import { useNow } from '../../now'
@@ -20,10 +11,8 @@ const props = defineProps<{ sessionId: string; items: BackgroundItem[]; viewOnly
 const machine = useMachine()
 
 const open = ref(false)
-// Elapsed times count from this, moved every second while the card is open.
 const now = useNow(computed(() => (open.value ? 1000 : null)))
 
-/** A row's Stop: pressed and not answered or gone yet, and why the agent refused. */
 type RowState = { stopping: boolean; error: string; timer?: ReturnType<typeof setTimeout> }
 const rows = reactive(new Map<string, RowState>())
 
@@ -31,18 +20,15 @@ function rowOf(id: string): RowState | undefined {
   return rows.get(id)
 }
 
-/** The row's state, while it is still the one a press made (not gone and pressed again since). */
 function stillOf(id: string, made: RowState): RowState | undefined {
   const row = rows.get(id)
   return row !== undefined && toRaw(row) === made ? row : undefined
 }
 
-/** What a row is called: its description, or its kind when the description is blank. */
 function nameOf(item: BackgroundItem): string {
   return item.description.trim() === '' ? texts.backgroundKind[item.kind] : item.description
 }
 
-// A row that goes takes its state with it: back with the same id, it starts afresh.
 watch(
   () => props.items.map((i) => i.id),
   (ids) => {
@@ -55,7 +41,6 @@ watch(
   },
 )
 
-// Why it could not be stopped is over once it can be again.
 watch(
   () => props.viewOnly,
   (now) => {
@@ -72,7 +57,6 @@ async function stop(id: string) {
   clearTimeout(rowOf(id)?.timer)
   const row: RowState = { stopping: true, error: '' }
   rows.set(id, row)
-  // Stays "Stopping…" until the row goes; back to Stop after the wait in any case.
   row.timer = setTimeout(() => {
     const current = stillOf(id, row)
     if (current) current.stopping = false
@@ -80,7 +64,6 @@ async function stop(id: string) {
   try {
     await stopBackgroundTask(props.sessionId, id, machine.value)
   } catch (e) {
-    // Not reached (the app shows that) leaves Stopping to the wait.
     const current = stillOf(id, row)
     if (!(e instanceof ApiError) || !current) return
     clearTimeout(current.timer)

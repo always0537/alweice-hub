@@ -1,11 +1,9 @@
-// A plugin's description in the Project plugins dialog: two lines of it, and the rest on request.
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import PluginDescription from '../src/components/dialogs/PluginDescription.vue'
 import { textLines } from '../src/textLines'
 import './harness'
 
-/** How many characters fit on a line: jsdom has no layout. */
 let perLine: number
 let resized: (() => void)[]
 let wrapper: VueWrapper

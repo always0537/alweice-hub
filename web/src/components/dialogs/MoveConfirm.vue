@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// What moving a plugin of an agent to the Hub will do, under its row, before anything is sent: the
-// version the agent gets, what becomes of its own copy, and which other agents get the plugin too. Of a
-// copy that is there only for one project, the Hub's is turned on only in that project.
 import { computed, onMounted, useId, useTemplateRef } from 'vue'
 import {
   agentNameOf,
@@ -17,12 +14,9 @@ import Btn from '../ui/Btn.vue'
 
 const { found, move, agent, context, busy } = defineProps<{
   found: FoundPlugin
-  /** `found.move`. */
   move: OutsideMove
-  /** The id of the agent that has it. */
   agent: string
   context: PluginsContext
-  /** The plugin is being changed: moving it has to wait. */
   busy: boolean
 }>()
 const emit = defineEmits<{ cancel: []; move: [] }>()

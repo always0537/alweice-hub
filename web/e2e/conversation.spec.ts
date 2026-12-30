@@ -22,10 +22,6 @@ import {
   writeScript,
 } from './helpers'
 
-// The conversation area as in V1 (PRD-07), against the core's script driver (see helpers.ts):
-// no header, the details menu, the ended bar and resuming, the composer's one Send or Stop,
-// keeping the reader's place, the two themes, narrow screens, focus and reduced motion. Each test
-// leaves without its agent, with the script empty.
 const AGENT = 'e2e conversation'
 
 const S_LONG = '66666666-6666-4666-8666-666666666661'
@@ -35,7 +31,6 @@ const delay = (delayMs: number) => ({ delayMs })
 const done = { type: 'turn_ended', data: { reason: 'done' } }
 const exited = (reason: string | null) => ({ type: 'exited', data: { reason } })
 const longTurn = { steps: [text('m1', 'On it.'), delay(60_000), done] }
-/** A turn the agent starts by itself: `turn_started` with no prompt sent. */
 const ownTurn = { type: 'turn_started', data: {} }
 
 const models = {
@@ -65,10 +60,6 @@ async function signedInWithAgent(page: Page) {
   await addAgent(page, '~/.claude-e2e', AGENT)
 }
 
-/**
- * Starts a conversation in the shared folder, waits until it can be written to, then sends
- * `first` from the composer (New conversation asks for no first message).
- */
 async function newConversation(page: Page, first: string) {
   const dialog = await openNewConversation(page)
   await lastFolderFilledIn(page, dialog)
@@ -84,7 +75,6 @@ async function say(page: Page, words: string) {
   await page.getByTestId('chat-input').press('Enter')
 }
 
-/** A history of `n` exchanges, long enough to scroll. */
 const longHistory = (n: number) => ({
   items: Array.from({ length: n }, (_, i) => [
     { type: 'user', text: `Question ${i + 1}` },
@@ -95,7 +85,6 @@ const longHistory = (n: number) => ({
 })
 
 test('details, End, Resume and exits', async ({ page }) => {
-  // An earlier conversation, so it has a history to resume from; starting takes 1.5 seconds.
   writeScript({
     log: freshLog('conversation-area'),
     existing: [{ agentSessionId: S_LONG, title: 'Long talk', updatedAt: 1765000000 }],
@@ -111,10 +100,8 @@ test('details, End, Resume and exits', async ({ page }) => {
   await signedInWithAgent(page)
   await addExisting(page, 'Long talk')
 
-  // 14. On a wide screen the narrow-screen bar is hidden.
   await expect(page.getByTestId('narrow-bar')).toBeHidden()
 
-  // 7. Not running: the ended bar, and its details without End.
   const bar = page.getByTestId('ended')
   await expect(bar).toContainText('This conversation has ended.')
   await expect(page.getByTestId('chat-input')).toHaveCount(0)
@@ -126,8 +113,6 @@ test('details, End, Resume and exits', async ({ page }) => {
   await page.keyboard.press('Escape')
   await expect(details).toBeHidden()
 
-  // Resuming: the line on the bar's own top edge, the conversation faded; then the field has
-  // the focus.
   await bar.getByRole('button', { name: 'Resume conversation' }).click()
   await expect(bar.getByTestId('resume-progress')).toBeVisible()
   const body = contentOf(page).getByTestId('conversation-body')
@@ -136,7 +121,6 @@ test('details, End, Resume and exits', async ({ page }) => {
   await expect(bar.getByTestId('resuming')).toHaveText(
     `Resuming… reading the conversation and starting ${AGENT}`,
   )
-  // The line is inside the bar, at its top, not at the top of the conversation area.
   const [line, box] = await Promise.all([
     bar.getByTestId('resume-progress').boundingBox(),
     bar.boundingBox(),
@@ -146,7 +130,6 @@ test('details, End, Resume and exits', async ({ page }) => {
   await expect(bar).toHaveCount(0)
   await expect(body).toHaveCSS('opacity', '1')
 
-  // Running: the details have End; Escape gives the focus back to the button.
   details = await openDetails(page)
   await expect(details.getByTestId('session-id')).toHaveText(S_LONG)
   await expect(details.getByTestId('end-session')).toHaveText('End')
@@ -154,14 +137,12 @@ test('details, End, Resume and exits', async ({ page }) => {
   await expect(details).toBeHidden()
   await expect(contentOf(page).getByRole('button', { name: 'Conversation details' })).toBeFocused()
 
-  // End: the bar again, and no End in its details.
   await endShown(page)
   await expect(bar).toContainText('This conversation has ended.')
   await openDetails(page)
   await expect(page.getByTestId('end-session')).toHaveCount(0)
   await page.keyboard.press('Escape')
 
-  // The agent exits by itself: why, on the bar.
   await bar.getByRole('button', { name: 'Resume conversation' }).click()
   await expect(page.getByTestId('chat-input')).toBeVisible()
   await say(page, 'boom')
@@ -176,7 +157,6 @@ test('one Send or Stop, and queued while the agent works', async ({ page }) => {
   const input = page.getByTestId('chat-input')
   const stop = page.getByTestId('stop')
 
-  // 20. A turn runs: only Stop, the busy hint, and Working… at the end of the conversation.
   await expect(stop).toHaveAccessibleName('Stop')
   await expect(page.getByTestId('send')).toHaveCount(0)
   await expect(input).toHaveAttribute(
@@ -188,13 +168,11 @@ test('one Send or Stop, and queued while the agent works', async ({ page }) => {
     'Enter to send, Shift + Enter for a new line',
   )
 
-  // Enter sends all the same.
   await say(page, 'And then this')
   const queued = contentOf(page).locator('[data-item=queued]')
   await expect(queued.getByTestId('item-text')).toHaveText('And then this')
   await expect(queued.getByTestId('queued')).toHaveText('Queued')
 
-  // Stopped: Send in the same place, disabled while the field is empty.
   await stop.click()
   await expect(stop).toHaveCount(0)
   const send = page.getByTestId('send')
@@ -218,15 +196,10 @@ test('the reader keeps their place', async ({ page }) => {
   const scroller = page.getByTestId('scroller')
   const distance = () =>
     scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
-  // Opened at the end.
   await expect.poll(distance).toBeLessThanOrEqual(1)
   const jump = page.getByRole('button', { name: 'Jump to latest' })
   await expect(jump).toHaveCount(0)
 
-  // 6. Scrolled up: what arrives does not move the reader; Jump to latest takes them down.
-  // A long conversation is drawn from its end, and reaching the top draws more above while
-  // keeping the reader's place (PRD-14), which moves `scrollTop`. So first scroll to the top
-  // until all of it is drawn (its first item shows); only then is `scrollTop` 0 a fixed place.
   await expect
     .poll(
       async () => {
@@ -248,8 +221,6 @@ test('the reader keeps their place', async ({ page }) => {
   await expect(jump).toHaveCount(0)
 })
 
-// A turn the agent starts by itself (`turn_started` with no prompt sent, PRD-19): the
-// conversation shows it as one the Hub sent (DESIGN-19 D12).
 test('a turn the agent starts itself: Stop, queued, Not sent', async ({ page }) => {
   const log = freshLog('conversation-own-turn')
   writeScript({
@@ -276,24 +247,20 @@ test('a turn the agent starts itself: Stop, queued, Not sent', async ({ page }) 
   const working = page.getByTestId('working')
   const card = rowsOf(page).and(page.locator('[aria-current=page]'))
   const soon = expect.configure({ timeout: 2000 })
-  // The first turn ends.
   await expect(contentOf(page).getByText('Started.')).toBeVisible()
   await expect(working).toHaveCount(0)
 
-  // The agent starts a turn: Stop, Working…, and the card works.
   await expect(stop).toHaveAccessibleName('Stop')
   await expect(page.getByTestId('send')).toHaveCount(0)
   await expect(working).toHaveText('Working…')
   await expect(contentOf(page).getByText('Back on my own.')).toBeVisible()
   await expect(card).toHaveAttribute('data-status', 'working')
 
-  // A message waits in the queue.
   await say(page, 'And then this')
   const queued = contentOf(page).locator('[data-item=queued]')
   await expect(queued.getByTestId('item-text')).toHaveText('And then this')
   await expect(queued.getByTestId('queued')).toHaveText('Queued')
 
-  // Stopped: the queued message is not sent, and the card is idle.
   await stop.click()
   await expect(stop).toHaveCount(0)
   await expect(contentOf(page).getByTestId('not-sent')).toHaveText('Not sent')
@@ -335,7 +302,6 @@ test('the reader keeps their place when the agent starts a turn itself', async (
   const jump = page.getByRole('button', { name: 'Jump to latest' })
   const working = contentOf(page).getByTestId('working')
 
-  // Scrolled to the top until all of it is drawn, as in `the reader keeps their place`.
   await expect
     .poll(
       async () => {
@@ -348,7 +314,6 @@ test('the reader keeps their place when the agent starts a turn itself', async (
   await scroller.evaluate((el) => (el.scrollTop = 0))
   await expect(jump).toBeVisible()
 
-  // The turn the agent starts after this one does not move the reader.
   await say(page, 'One more')
   await expect(contentOf(page).locator('[data-item=assistant]').last()).toHaveText(
     'Back on my own.',
@@ -362,7 +327,6 @@ test('the reader keeps their place when the agent starts a turn itself', async (
   await expect(jump).toHaveCount(0)
 })
 
-/** Every theme variable in style.css, by name. */
 const themeVariables = [
   ...new Set(
     [...readFileSync(new URL('../src/style.css', import.meta.url), 'utf8').matchAll(/^\s*(--[\w-]+):/gm)]
@@ -371,11 +335,6 @@ const themeVariables = [
   ),
 ]
 
-/**
- * Checks that what is on screen is drawn only in the current theme's colors: the background of
- * `keys` (name → [element, variable]) is that variable's color, and no element's background or
- * text color comes from anywhere else (Tailwind's white, black or slate).
- */
 async function inThemeColors(page: Page, keys: [Locator, string][]) {
   const colors = await page.evaluate((names) => {
     const probe = document.createElement('div')
@@ -426,7 +385,6 @@ test('both themes use V1 colors everywhere', async ({ page, browser }) => {
   for (const theme of ['light', 'monokai']) {
     await page.evaluate((t) => localStorage.setItem('alweice-hub-theme', t), theme)
 
-    // The conversation with its ended bar, and the sidebar.
     await page.goto(conversationUrl)
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
     await expect(page.getByTestId('ended')).toBeVisible()
@@ -435,7 +393,6 @@ test('both themes use V1 colors everywhere', async ({ page, browser }) => {
       [page.getByTestId('ended'), '--surface'],
       [sidebarOf(page), '--rail-bg'],
     ])
-    // A conversation that runs, with its composer.
     writeScript({
       existing: [{ agentSessionId: S_LONG, title: 'Long talk', updatedAt: 1765000000 }],
       history: { [S_LONG]: longHistory(2) },
@@ -446,12 +403,10 @@ test('both themes use V1 colors everywhere', async ({ page, browser }) => {
     await inThemeColors(page, [[page.getByTestId('chat').locator('> div').first(), '--surface']])
     await endShown(page)
 
-    // An empty state.
     await page.goto('/')
     await expect(page.getByTestId('empty-title')).toHaveText('Pick a conversation')
     await inThemeColors(page, [[page.locator('body'), '--bg']])
 
-    // The two dialogs.
     const settings = await openAgentSettings(page)
     await inThemeColors(page, [[settings, '--surface']])
     await closeSettings(page)
@@ -459,7 +414,6 @@ test('both themes use V1 colors everywhere', async ({ page, browser }) => {
     await inThemeColors(page, [[start, '--surface']])
     await start.getByRole('button', { name: 'Cancel' }).click()
 
-    // The sign-in page, in a window that is not signed in.
     const fresh = await browser.newContext()
     try {
       const other = await fresh.newPage()
@@ -468,7 +422,6 @@ test('both themes use V1 colors everywhere', async ({ page, browser }) => {
       await other.reload()
       await expect(other.getByLabel('Password')).toBeVisible()
       await inThemeColors(other, [[other.locator('body'), '--bg']])
-      // A core that can't be reached.
       await other.route('**/api/auth/state', (r) => r.abort())
       await other.reload()
       await expect(other.getByTestId('unreachable')).toContainText("Can't reach Alweice Hub")
@@ -479,7 +432,6 @@ test('both themes use V1 colors everywhere', async ({ page, browser }) => {
   }
 })
 
-/** Inline code wherever Markdown can put it, next to a code block that must stay as it is. */
 const inlineCodeAnswer = [
   '## Heading with `h2Code`',
   '',
@@ -531,7 +483,6 @@ test('inline code is colored in both themes', async ({ page }) => {
   await expect(replyCode).toHaveCount(8)
   await expect(bodyCode).toHaveCount(1)
 
-  // The theme's value of each variable, as the browser computes it.
   const variables = () =>
     page.evaluate(() => {
       const names = [
@@ -582,7 +533,6 @@ test('inline code is colored in both themes', async ({ page }) => {
   await neighboursUnchanged(monokai)
   await inThemeColors(page, [[page.locator('body'), '--bg']])
 
-  // Switched in Settings, without reloading: the colors follow at once.
   await setTheme(page, 'Light')
   await expect(html).toHaveAttribute('data-theme', 'light')
   const light = await variables()
@@ -610,7 +560,6 @@ test('narrow, focus and reduced motion in the conversation', async ({ page }) =>
   await addExisting(page, 'Long talk')
   const conversationUrl = page.url()
 
-  // 9. A phone: nothing wider than the screen.
   await page.setViewportSize({ width: 375, height: 700 })
   await page.reload()
   const bar = page.getByTestId('narrow-bar')
@@ -622,11 +571,9 @@ test('narrow, focus and reduced motion in the conversation', async ({ page }) =>
   expect(await fits()).toBe(true)
   await page.getByRole('button', { name: 'Resume conversation' }).click()
   await expect(page.getByTestId('chat-input')).toBeVisible()
-  // A phone keeps the keyboard down: the field is not focused.
   await expect(page.getByTestId('chat-input')).not.toBeFocused()
   expect(await fits()).toBe(true)
 
-  // 10. Focus shows on the composer's toolbar, the details menu and the dialogs' buttons.
   await page.setViewportSize({ width: 1280, height: 720 })
   await page.goto(conversationUrl)
   const input = page.getByTestId('chat-input')
@@ -652,7 +599,6 @@ test('narrow, focus and reduced motion in the conversation', async ({ page }) =>
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
 
-  // Nothing moves when reduced motion is asked for: not while resuming, not while answering.
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await endShown(page)
   await page.getByRole('button', { name: 'Resume conversation' }).click()

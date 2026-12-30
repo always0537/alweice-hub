@@ -1,5 +1,3 @@
-// The parts of the main area (PRD-42): tabs opened, moved and closed in several of them, and the
-// address that follows the current tab of the current part.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { effectScope } from 'vue'
 import type { MachineView, Session } from '../src/api'
@@ -81,7 +79,6 @@ const file = (path: string, machine = 'local', line?: number): Tab =>
   line === undefined ? { kind: 'file', machine, path } : { kind: 'file', machine, path, line }
 const key = (id: string) => tabKey(session(id))
 const nameOf = (t: Tab | null) => (t === null ? null : t.kind === 'session' ? t.id : t.path)
-/** Each part as `tabs*`, the current tab of the part marked, the current part in brackets. */
 const shown = () =>
   parts.value.map((p) => {
     const names = p.tabs.map((t) => (t === p.active ? `${nameOf(t)}*` : nameOf(t))).join(' ')
@@ -106,7 +103,6 @@ function signedInWith(sessions: Session[]) {
 
 const ALL = ['S1', 'S2', 'S3', 'S4', 'S5']
 
-/** Signed in with S1 to S5 on the list, `ids` opened in that order in the only part. */
 async function opened(...ids: string[]) {
   signedInWith(ALL.map((id) => sessionOf(id)))
   await open('/')
@@ -121,14 +117,12 @@ async function split(id: string, side: Side = 'right', part = currentPart.value)
   await settle()
 }
 
-/** `S1 S2*` on the left, `[S3*]` on the right. */
 async function two() {
   await opened('S1', 'S2', 'S3')
   await split('S3')
   expect(shown()).toEqual(['S1 S2*', '[S3*]'])
 }
 
-/** `S1*`, `S2*` and `S3*` in a part each, used in that order. */
 async function three() {
   await opened('S1', 'S2', 'S3')
   await split('S2')
@@ -161,7 +155,6 @@ describe('moving a tab', () => {
     expect(push).not.toHaveBeenCalled()
     expect(replace).not.toHaveBeenCalled()
 
-    // The last one of a part gives way to its left; one not shown comes with a new address.
     moveTab(key('S1'), { part: partOf('S2'), side: 'top' })
     await settle()
     expect(shown()).toEqual(['S3*', 'S2*', '[S1*]'])
@@ -208,7 +201,6 @@ describe('a part going (V14)', () => {
     await settle()
     expect(address()).toBe('/sessions/S3')
     expect(replace).toHaveBeenCalledOnce()
-    // Another part going leaves the current one.
     takeTab(key('S1'))
     expect(shown()).toEqual(['[S3*]'])
   })
@@ -278,14 +270,12 @@ describe('opening', () => {
     await settle()
     expect(shown()).toEqual(['[S1 S2 /w/2.md*]', 'S3*'])
 
-    // Three parts: the one used last but for its own.
     await split('S1', 'top')
     usePart(partOf('S3'))
     usePart(partOf('S2'))
     usePart(partOf('S1'))
     openFile('local', '/w/3.md', 7, partOf('S1'))
     expect(partOf('/w/3.md')).toBe(partOf('S2'))
-    // Open already in the part it is picked in: there.
     usePart(partOf('S3'))
     openFile('local', '/w/3.md', undefined, partOf('S2'))
     expect(currentPart.value).toBe(partOf('S2'))
@@ -313,7 +303,6 @@ describe('opening', () => {
     await settle()
     expect(address()).toBe('/sessions/S5')
 
-    // Without App: the same, and no address to change.
     wrapper.unmount()
     const push = vi.spyOn(router, 'push')
     insertTab(file('/w/a.md'), null)
@@ -371,7 +360,6 @@ describe('putting a layout back (V30)', () => {
 describe('the sidebar and a new conversation (V25)', () => {
   const card = (id: string) => wrapper.get(`[data-test=session][href="/sessions/${id}"]`)
 
-  /** Clicks with `init`: whether the browser was left to follow the link itself. */
   function click(id: string, init: MouseEventInit): boolean {
     let left = false
     const seen = (e: Event) => {
@@ -413,7 +401,6 @@ describe('the sidebar and a new conversation (V25)', () => {
     await card('S2').trigger('click')
     await settle()
     expect(document.activeElement?.hasAttribute('data-part-content')).toBe(true)
-    // As a view that takes the focus while it is drawn.
     const input = document.createElement('input')
     document.activeElement!.append(input)
     openSession('local', 'S1')
@@ -443,7 +430,6 @@ describe('the address', () => {
     showTab(key('S3'))
     await settle()
     expect(counts()).toEqual([2, 2])
-    // Another part, and another tab of it.
     showTab(key('S1'))
     await settle()
     expect(address()).toBe('/sessions/S1')
@@ -452,7 +438,6 @@ describe('the address', () => {
     await settle()
     expect(address()).toBe('/sessions/S2')
     expect(counts()).toEqual([3, 3])
-    // The current one again: nothing.
     showTab(key('S2'))
     usePart(currentPart.value)
     await settle()
@@ -469,7 +454,6 @@ describe('the address', () => {
     await settle()
     expect(shown()).toEqual(['S1 S2*', '[S3 /w/a.md*]'])
     expect(address()).toBe('/sessions/S3')
-    // The list, the machines, another tab.
     removeSessions(['S5'])
     await settle()
     lastSocket().serverSend({
@@ -497,7 +481,6 @@ describe('the address', () => {
     await opened('S1')
     openFile('local', '/w/a.md')
     await settle()
-    // The page says it cannot reach the Hub until it answers again.
     appSession.phase = 'ready'
     await settle()
     expect(shown()).toEqual(['[S1 /w/a.md*]'])
@@ -567,7 +550,6 @@ describe('the address', () => {
     await settle()
     expect(shown()).toEqual(['[S1 S2* S3]'])
     expect(address()).toBe('/sessions/S2')
-    // Back to where the address still is.
     openSession('local', 'S1')
     openSession('local', 'S2')
     await settle()
@@ -633,14 +615,12 @@ describe('the address', () => {
       expect(shown()).toEqual(['S1 S2*', '[S3*]'])
       expect(address()).toBe(to)
       expect(has(seen)).toBe(true)
-      // The tab that was shown brings it back.
       showTab(key('S3'))
       await settle()
       expect(active()).toBe('S3')
       expect(address()).toBe('/sessions/S3')
       expect(has('conversation')).toBe(true)
     }
-    // Opened from there: last in the current part. And another part is used as it is.
     await go('/')
     openSession('local', 'S4')
     await settle()
@@ -657,7 +637,6 @@ describe('kept in this browser (V24)', () => {
   const own = () => JSON.parse(sessionStorage.getItem(TABS_KEY)!)
   const last = () => JSON.parse(localStorage.getItem(TABS_LAST_KEY)!)
 
-  /** Like loading the page again on `at`; `change` is what is kept by then. */
   async function reload(at: string, change: (own: any) => unknown = (o) => o) {
     const kept = change(own())
     wrapper.unmount()
@@ -682,7 +661,6 @@ describe('kept in this browser (V24)', () => {
     await reload(address())
     expect(layout.value).toEqual(before)
     expect(active()).toBe('S2')
-    // The address decides which is current; a new part takes an id of its own.
     await reload('/sessions/S3')
     expect(shown()).toEqual(['S1 S2*', '[S3*]'])
     const ids = parts.value.map((p) => p.id)
@@ -720,7 +698,6 @@ describe('kept in this browser (V24)', () => {
   })
 })
 
-/** Another window, asked about tabs; the test answers, the oldest question first. */
 function otherWindow() {
   const asked: [string | null, number | undefined, string][] = []
   const answers: ((taken: boolean) => void)[] = []
@@ -752,7 +729,6 @@ describe('a tab picked that another window may have (V26)', () => {
     openSession('local', 'S4')
     await settle()
     expect(asked).toEqual([['S4', undefined, 'click']])
-    // What is shown stays meanwhile, and all along when the other window has it.
     expect(has('conversation')).toBe(true)
     await say(true)
     expect(layout.value).toBe(before)
@@ -830,7 +806,6 @@ describe("a conversation taking the place of another's tab (PRD-48)", () => {
     await replace('S3', 'S1')
     expect(shown()).toEqual(['[S1* S2]'])
     expect(address()).toBe('/sessions/S1')
-    // At once, not by way of S2.
     expect(push).not.toHaveBeenCalled()
     expect(replaced).toHaveBeenCalledOnce()
   })
@@ -850,7 +825,6 @@ describe("a conversation taking the place of another's tab (PRD-48)", () => {
     void replaceSessionTab('local', 'S3', 'S4')
     await settle()
     expect(asked).toEqual([['S4', undefined, 'click']])
-    // What is shown stays until the answer.
     expect(shown()).toEqual(['S1 S2*', '[S3*]'])
     await say(true)
     expect(shown()).toEqual(['[S1 S2*]'])
@@ -907,7 +881,6 @@ describe('an address whose tab another window may have (V31)', () => {
     expect(asked).toEqual([['S4', undefined, 'address']])
     expect(tabs.value).toEqual([])
     expect(waits()).toBe(true)
-    // As swBridge does once the conversation is on the list.
     await router.replace('/sessions/S4')
     await settle()
     expect(waits()).toBe(true)
@@ -931,7 +904,6 @@ describe('an address whose tab another window may have (V31)', () => {
     await say(true)
     expect(shown()).toEqual(['[S1 S4* S2]', 'S3*'])
 
-    // A file the other window spells another way, at a line of its own.
     answer('POST /api/files/link/resolve', { status: 200, body: { machine: 'a', path: 'C:\\W\\a.md' } })
     await go('/m/a/files/zz')
     push.mockClear()
@@ -1009,7 +981,6 @@ describe('asking about an address (V32)', () => {
     await settle()
     expect(asked).toHaveLength(1)
     expect(waits()).toBe(true)
-    // Gone while it was asked about: there is nothing to open.
     removeSessions(['S4'])
     await settle()
     expect(has('empty')).toBe(true)
@@ -1061,7 +1032,6 @@ describe('asking about an address (V32)', () => {
 })
 
 describe('stepping over addresses (V27)', () => {
-  /** S1 to S4 visited in that order and the ones in `skipped` in another window since. */
   async function visited(...skipped: string[]) {
     await opened('S1', 'S2', 'S3', 'S4')
     for (const id of skipped) takeTab(key(id))
@@ -1079,7 +1049,6 @@ describe('stepping over addresses (V27)', () => {
     await settle()
     expect(address()).toBe('/sessions/S4')
     expect(shown()).toEqual(['[S1 S4*]'])
-    // Not asked about one open here.
     insertTab(session('S3'), null)
     await settle()
     await go('/sessions/S1')
@@ -1109,7 +1078,6 @@ describe('stepping over addresses (V27)', () => {
     expect(replace).toHaveBeenCalledOnce()
     expect(has('conversation')).toBe(true)
 
-    // Picked meanwhile: that one stays.
     await go('/sessions/S5')
     router.back()
     router.back()
@@ -1118,7 +1086,6 @@ describe('stepping over addresses (V27)', () => {
     await vi.advanceTimersByTimeAsync(400)
     await settle()
     expect(address()).toBe('/sessions/S5')
-    // Gone from the page before the time is up: nothing is changed any more.
     router.back()
     await settle()
     router.back()

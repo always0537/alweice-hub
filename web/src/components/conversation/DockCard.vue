@@ -1,9 +1,4 @@
 <script setup lang="ts">
-// The frame of a card above the composer (the Tasks card, the background card): a rounded card
-// whose title row is an icon, the title (the `title` slot, cut to one line) and a button that
-// opens and closes it; open, the list (the default slot) below a line. Whether it is open is
-// `v-model:open`, closed unless told. The test ids come from `testId`: the card, `-title` and
-// `-toggle`.
 import { computed } from 'vue'
 import type { IconName } from '../ui/icons'
 import Icon from '../ui/Icon.vue'

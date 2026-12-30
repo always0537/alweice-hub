@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// A marketplace: when it was last checked for newer plugins, whether the Hub does that by itself,
-// Refresh, which downloads it again, and Remove, which asks first, in the row.
 import { computed, ref, useTemplateRef } from 'vue'
 import { useKeptFocus } from '../../keptFocus'
 import { useNow } from '../../now'
@@ -55,7 +53,6 @@ const refreshing = computed(() => {
   if (job.value && isUnfinished(job.value)) return jobText(job.value)
   return refreshBusy.value ? texts.pluginJob.waiting : null
 })
-/** A refused request is later than the job that failed. */
 const refreshFailure = computed(
   () =>
     refreshRefused.value ??

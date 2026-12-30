@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// A plugin an agent has that is not the Hub's: whether it is on, which the Hub does not change, and
-// Move to Hub, which asks first, or why it cannot be moved. It can be there only for the project the page
-// is about.
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useKeptFocus } from '../../keptFocus'
 import { failureText, type FailureText } from '../../pluginFailures'
@@ -25,7 +22,6 @@ import PluginFailure from './PluginFailure.vue'
 
 const { found, agent, context } = defineProps<{
   found: FoundPlugin
-  /** The id of the agent that has it. */
   agent: string
   context: PluginsContext
 }>()
@@ -33,7 +29,6 @@ const { found, agent, context } = defineProps<{
 const rowEl = useTemplateRef<HTMLElement>('row')
 useKeptFocus(rowEl)
 
-/** The key of the project that has it; `null`: the agent has it for all of them. */
 const project = computed(() => (found.project ? context.followed.state.project : null))
 const agentName = computed(() => agentNameOf(agent, context))
 const facts = computed(() =>
@@ -49,7 +44,6 @@ const isAbout = (job: PluginJob) =>
   job.plugin !== null &&
   isSameName(job.plugin, found.name) &&
   (found.move === null || job.marketplace === found.move.marketplace)
-/** Moves it in this agent, or was asked for elsewhere, which leaves open in which. */
 const isHere = (job: PluginJob) =>
   job.kind === 'move' &&
   isAbout(job) &&
@@ -57,16 +51,13 @@ const isHere = (job: PluginJob) =>
   (context.moves.agentOf(job.id) ?? agent) === agent
 
 const job = computed(() => context.followed.state.jobs.filter(isHere).at(-1))
-/** What goes on with it here; `null` when nothing does. */
 const doing = computed(() => {
   if (job.value && isUnfinished(job.value)) return jobText(job.value)
   const { move } = found
   if (move !== null && context.moves.isAsking(move, agent, project.value)) return texts.pluginJob.waiting
-  // It worked, and the agent did not say yet what it has now.
   const moved = context.followed.state.outside.get(agent)?.moved ?? []
   return moved.some(isHere) ? texts.pluginJob.moving : null
 })
-/** The Hub's plugin of the same name is being changed, too. */
 const busy = computed(() => {
   if (doing.value !== null) return true
   const { move } = found
@@ -100,12 +91,10 @@ function move() {
 
 const failure = computed<(FailureText & { retry?: () => void }) | null>(() => {
   const again = found.move === null ? undefined : move
-  // A refused request is later than the job that failed.
   const refused = found.move && context.moves.refusedOf(found.move, agent, project.value)
   if (refused) return { ...refused, retry: again }
   if (!job.value?.error || doing.value !== null) return null
   const { id, error, failures } = job.value
-  // The row says why by itself.
   if (error.code === 'CANT_INSTALL' || error.code === 'NO_AGENTS') return null
   if (error.code === 'SAME_NAME' && found.blocked === 'same_name') return null
   if (failures.length > 0) {
@@ -114,8 +103,6 @@ const failure = computed<(FailureText & { retry?: () => void }) | null>(() => {
     return { text: texts.couldntMovePlugin(agentName.value, message), detail: null, retry: again }
   }
   const said = failureText(error, context.machineName, found.name)
-  // Asked for elsewhere: nobody has agreed here. In a project the same is asked for again at once: the
-  // Hub's is not turned on for any agent outside of it.
   const isAgreed = context.moves.agentOf(id) !== undefined || project.value !== null
   return { ...said, retry: isAgreed || !again ? again : () => (isAsking.value = true) }
 })

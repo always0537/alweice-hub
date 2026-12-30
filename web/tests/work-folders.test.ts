@@ -1,5 +1,3 @@
-// Asking before changing a folder a chat works in (PRD-38 C6b, decision 20): which chats it
-// names, the answer, and the changes that ask first (V9, V10).
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import { setClipboard } from '../src/files/clipboard'
@@ -42,7 +40,6 @@ const A = sessionOf('SA', { title: 'A', cwd: '/w/p', turnRunning: true })
 const B = sessionOf('SB', { title: 'B', cwd: '/w/p/sub' })
 const C = sessionOf('SC', { title: 'C', cwd: '/w/q' })
 
-/** This machine with A, B and C, and machine m1 (`os`) with `there`; the panel at `/w`. */
 async function chats(there: Session[], os: MachineView['os'] = 'linux') {
   signedIn([A, B, C], [{ ...m1, os }])
   answer('GET /api/machines/m1/api/sessions', {
@@ -79,7 +76,6 @@ describe('the question (V9)', () => {
     const answer = confirmWorkFolders('local', ['/w/p'])
     await settle()
     expect(title()).toBe('2 chats work in this folder:')
-    // In the order of the chat list, newest first.
     expect(named()).toEqual(['B', 'A (working now)'])
     expect(buttons()).toEqual(['Cancel', 'Continue'])
     await press('Continue')

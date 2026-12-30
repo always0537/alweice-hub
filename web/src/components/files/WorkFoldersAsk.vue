@@ -1,13 +1,10 @@
 <script setup lang="ts">
-// The question asked before changing a folder a chat works in (PRD-38 decision 20): the chats,
-// the ones working now marked, and Cancel or Continue. Closing it is Cancel.
 import { onBeforeUnmount } from 'vue'
 import { answerWorkFolders, workFoldersAsk } from '../../files/workFolders'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 import Modal from '../ui/Modal.vue'
 
-// The panel gone with the question open (closed): nothing is changed.
 onBeforeUnmount(() => answerWorkFolders(false))
 </script>
 

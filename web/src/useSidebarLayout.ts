@@ -1,4 +1,3 @@
-// The sidebar's width and whether it is collapsed, kept in localStorage.
 import { ref, watchEffect } from 'vue'
 
 export const SIDEBAR_WIDTH = { min: 220, max: 480, initial: 280 }
@@ -23,7 +22,6 @@ function readSaved(): { width: number; collapsed: boolean } {
   }
 }
 
-/** Desktop only: on narrow screens the sidebar is a drawer. */
 export function useSidebarLayout() {
   const saved = readSaved()
   const width = ref(saved.width)
@@ -35,7 +33,6 @@ export function useSidebarLayout() {
         JSON.stringify({ width: width.value, collapsed: collapsed.value }),
       )
     } catch {
-      // Storage unavailable (private mode, quota): the layout lasts until the page closes.
     }
   })
   return { width, collapsed }

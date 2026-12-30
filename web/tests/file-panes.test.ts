@@ -1,5 +1,3 @@
-// Several file lists at once (PRD-43 I3): each has its own place, and they share the folders read,
-// the file marked and the selection. The second list here is put in `panes.extra` by the test.
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PANEL_KEY, type PanelLocation } from '../src/files/panel'
@@ -55,7 +53,6 @@ function addPane(id: string, location: PanelLocation): Pane {
   return panes.extra.at(-1)!
 }
 
-/** The list `pane` as the panel draws it. */
 async function draw(pane: Pane): Promise<List> {
   await settle()
   return listOf(pane.id)
@@ -82,7 +79,6 @@ const markedIn = (w: List) =>
 
 const P = page('/w/p', [dir('docs'), file('a.txt')], { parent: '/w' })
 
-/** The main list at `/w/p`, and a second one `p1` drawn at `location`. */
 async function two(location = at('/w/p')) {
   remote()
   answer(LIST('/w/p'), P)
@@ -143,7 +139,6 @@ describe('each list has its own place (V5)', () => {
     expect(pane.location).toEqual(at('~', [], 'm1'))
     expect(pane.moves).toBe(4)
     await settle()
-    // Read as the machine spells it: not a move.
     expect(pane.location).toEqual(at('/home/r', [], 'm1'))
     expect(pane.moves).toBe(4)
 
@@ -192,7 +187,6 @@ describe('marking a file (V7, V8)', () => {
     await settle()
     expect(tops(second)).toEqual([true, false])
     expect(markedIn(mainList())).toEqual(['/w/p/f150'])
-    // Marked in the second one too, drawn once scrolled there.
     treeOf(second).scrollTop = treeOf(mainList()).scrollTop
     await second.get('[data-test=tree]').trigger('scroll')
     expect(markedIn(second)).toEqual(['/w/p/f150'])
@@ -206,7 +200,6 @@ describe('marking a file (V7, V8)', () => {
     expect(tops(second)).toEqual([false, true])
     treeOf(second).scrollTop = 0
     await second.get('[data-test=tree]').trigger('scroll')
-    // The file's tab marks it once more: nothing new was asked.
     reveal('local', '/w/p/f150')
     await settle()
     expect(tops(second)).toEqual([false, false])
@@ -257,7 +250,6 @@ describe('a folder renamed (V9)', () => {
     const elsewhere = addPane('p2', at('/w/p/docs', [], 'm1'))
     toggleExpanded(panes.main, '/w/p/docs')
     await draw(pane)
-    // Not there yet, so still to be scrolled to.
     reveal('local', '/w/p/docs/in/later', 'p1')
     await settle()
     const moves = allPanes().map((p) => p.moves)
