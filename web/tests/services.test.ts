@@ -783,7 +783,7 @@ describe('for which agents a service is on', () => {
   it('a machine that cannot be asked', async () => {
     const machines = [
       machine('off', { state: 'offline' }),
-      machine('old', { features: ['plugins'] }),
+      machine('old', { features: ['plugins', 'plugin-settings', 'plugin-auto-update'] }),
       machine('new', { compatible: false, remoteVersion: '0.9.0' }),
       machine('bad'),
     ]
