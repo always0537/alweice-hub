@@ -10,7 +10,7 @@ pub const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 const SSH_COMMAND_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
-const KEEP_BYTES: usize = 64 * 1024;
+pub(crate) const KEEP_BYTES: usize = 64 * 1024;
 
 pub const GIT_NOT_FOUND: &str = "git not found";
 
@@ -118,7 +118,7 @@ async fn run(git: &Path, cwd: &Path, args: &[&str]) -> Result<Finished, String> 
     Ok(output)
 }
 
-fn first_error_line(output: &Finished) -> String {
+pub(crate) fn first_error_line(output: &Finished) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     match stderr.lines().next().map(|l| l.trim_end_matches('\r')) {
         Some(line) if !line.is_empty() => line.to_string(),
@@ -129,7 +129,7 @@ fn first_error_line(output: &Finished) -> String {
     }
 }
 
-fn first_line(output: &Finished) -> String {
+pub(crate) fn first_line(output: &Finished) -> String {
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .next()

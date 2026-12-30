@@ -6,23 +6,25 @@ license.workspace = true
 publish = false
 
 [features]
-# This crate has no test hooks of its own; every part has the feature, so they are built alike.
+# The fields of Hooks; hub-core's test-hooks turns this on, release builds never do.
 test-hooks = ["hub-base/test-hooks"]
 # The testing module: for tests only, so no normal dependency may turn it on.
 testing = ["test-hooks", "hub-base/testing"]
 
 [dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query"] }
 hub-base.workspace = true
 hub-mask.workspace = true
 hub-platform = { workspace = true, features = ["process"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde.workspace = true
-tokio = { workspace = true, features = ["process"] }
+tokio = { workspace = true, features = ["fs", "process"] }
 workspace-hack.workspace = true
 
 [dev-dependencies]
 hub-base = { workspace = true, features = ["testing"] }
 hub-platform = { workspace = true, features = ["fake"] }
+serde_json.workspace = true
 tempfile.workspace = true
 
 # No code uses workspace-hack, and the lint cannot leave out one dependency.

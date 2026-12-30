@@ -67,6 +67,13 @@ fn the_services_part_is_wired() {
 }
 
 #[test]
+fn the_folders_part_is_wired() {
+    let (c, cookie) = core();
+    let r = browser(&c, &cookie, "GET", "/api/git/changes", None);
+    assert_error(&r, 400, "BAD_REQUEST", "Bad query.");
+}
+
+#[test]
 fn the_services_are_offered() {
     let (c, cookie) = core();
     let services = || {

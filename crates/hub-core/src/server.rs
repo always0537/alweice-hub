@@ -110,6 +110,7 @@ impl ServerConfig {
 pub struct TestHooks {
     pub base: BaseHooks,
     pub files: hub_files::Hooks,
+    pub folders: hub_folders::Hooks,
     pub plugins: hub_plugins::Hooks,
     pub services: hub_services::Hooks,
     pub sessions: hub_sessions::Hooks,
@@ -186,6 +187,7 @@ pub struct RunningServer {
     stop_transfers: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_machines: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_sessions: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
+    stop_folders: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_plugins: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_services: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_terminals: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
@@ -322,16 +324,19 @@ impl RunningServer {
         let stop_machines = stop_machines.unwrap_or_else(|p| p.into_inner());
         let stop_sessions = self.stop_sessions.into_inner();
         let stop_sessions = stop_sessions.unwrap_or_else(|p| p.into_inner());
+        let stop_folders = self.stop_folders.into_inner();
+        let stop_folders = stop_folders.unwrap_or_else(|p| p.into_inner());
         let stop_plugins = self.stop_plugins.into_inner();
         let stop_plugins = stop_plugins.unwrap_or_else(|p| p.into_inner());
         let stop_services = self.stop_services.into_inner();
         let stop_services = stop_services.unwrap_or_else(|p| p.into_inner());
         let stop_terminals = self.stop_terminals.into_inner();
         let stop_terminals = stop_terminals.unwrap_or_else(|p| p.into_inner());
-        let (served, (), (), (), (), ()) = tokio::join!(
+        let (served, (), (), (), (), (), ()) = tokio::join!(
             tokio::time::timeout(STOP_GRACE, &mut self.task),
             stop_machines(),
             stop_sessions(),
+            stop_folders(),
             stop_plugins(),
             // A sign-in cut off while it is renewed would be lost.
             stop_services(),
@@ -440,6 +445,15 @@ pub async fn serve(
     .await
     .map_err(io::Error::other)?;
     let sessions = sessions_part.state.sessions.clone();
+    let folders = hub_folders::assemble(
+        &env,
+        hub_folders::Deps {
+            folders: sessions.folders().clone(),
+        },
+        config.hooks.folders.clone(),
+    )
+    .await
+    .map_err(io::Error::other)?;
     let inbox = SessionMails(Arc::downgrade(&sessions));
     machines_part.state.set_inbox(Arc::new(inbox));
     let (notes, notices) = notices_for_push(&sessions, notices);
@@ -532,6 +546,7 @@ pub async fn serve(
         .merge(agents.router)
         .merge(machines_part.router)
         .merge(sessions_part.router)
+        .merge(folders.router)
         .merge(plugins.router)
         .merge(services.router)
         .merge(terminals.router)
@@ -565,6 +580,7 @@ pub async fn serve(
         stop_transfers: Mutex::new(transfers_part.stop),
         stop_machines: Mutex::new(machines_part.stop),
         stop_sessions: Mutex::new(sessions_part.stop),
+        stop_folders: Mutex::new(folders.stop),
         stop_plugins: Mutex::new(plugins.stop),
         stop_services: Mutex::new(services.stop),
         stop_terminals: Mutex::new(terminals.stop),

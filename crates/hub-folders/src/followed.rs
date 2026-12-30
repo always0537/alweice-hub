@@ -1,0 +1,68 @@
+use std::path::{Path, PathBuf};
+
+use hub_platform::{dir_key, normalize_dir};
+
+use crate::Folders;
+use crate::probe::{self, Probe, RepoProbe};
+use crate::reader::Unreadable;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub(crate) root: PathBuf,
+}
+
+impl Place {
+    pub(crate) fn of(probe: &RepoProbe) -> Place {
+        Place {
+            root: probe.toplevel.clone(),
+        }
+    }
+}
+
+fn key_of(path: &str) -> Option<String> {
+    let path = normalize_dir(path, Path::new("/")).ok()?;
+    Some(dir_key(&path))
+}
+
+impl Folders {
+    pub(crate) fn git(&self) -> Option<&Path> {
+        self.git.as_deref()
+    }
+
+    pub(crate) fn followed(&self, folder: &str) -> Option<PathBuf> {
+        let state = self.lock();
+        let entry = state.entries.get(&key_of(folder)?)?;
+        Some(entry.cwd.clone())
+    }
+
+    pub(crate) async fn place_of(&self, cwd: &Path) -> Result<Place, Unreadable> {
+        let key = dir_key(cwd);
+        let mut looked = self.looked.subscribe();
+        loop {
+            {
+                let state = self.lock();
+                let Some(entry) = state.entries.get(&key) else {
+                    break;
+                };
+                if let Some(place) = &entry.place {
+                    return Ok(place.clone());
+                }
+                if entry.checked {
+                    break;
+                }
+            }
+            if looked.changed().await.is_err() {
+                break;
+            }
+        }
+        match probe::probe(self.git(), cwd).await {
+            Probe::Repo(found) => Ok(Place::of(&found)),
+            Probe::Plain { .. } => Err(not_a_repo()),
+            Probe::Unreadable(why) => Err(Unreadable(why)),
+        }
+    }
+}
+
+fn not_a_repo() -> Unreadable {
+    Unreadable("This folder is not in a git repository.".to_string())
+}
