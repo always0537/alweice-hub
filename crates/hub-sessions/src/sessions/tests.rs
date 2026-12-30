@@ -314,6 +314,18 @@ fn errors_have_their_codes_and_messages() {
             "The conversation is being compacted.",
         ),
         (
+            SessionError::BadLead,
+            400,
+            "BAD_LEAD",
+            "This session can't be the lead.",
+        ),
+        (
+            SessionError::TeamTaken,
+            409,
+            "TEAM_TAKEN",
+            "Another Hub runs this team now.",
+        ),
+        (
             SessionError::Internal("disk I/O error".into()),
             500,
             "INTERNAL",
@@ -405,6 +417,9 @@ async fn list_is_newest_first() {
             last_sent_at: None,
             owner: None,
             folder: fx.unknown_folder(),
+            lead: None,
+            team: None,
+            report: None,
         }
     );
     assert_eq!(list[1].agent_name, "off");
@@ -665,6 +680,9 @@ async fn import_adds_a_row() {
             last_sent_at: None,
             owner: None,
             folder: fx.unknown_folder(),
+            lead: None,
+            team: None,
+            report: None,
         }
     );
     assert_eq!(

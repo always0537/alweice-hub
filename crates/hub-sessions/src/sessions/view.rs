@@ -163,6 +163,9 @@ impl Row {
             last_sent_at: self.last_sent_at,
             owner,
             folder: facts.folder.clone(),
+            lead: self.lead.clone(),
+            team: self.team.clone(),
+            report: self.report,
         }
     }
 }

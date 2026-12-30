@@ -105,6 +105,8 @@ fn registered_limits_answer_413() {
         ("POST", "/mcp", &token[..]),
         ("PUT", "/api/agents/x/prompt", &page),
         ("POST", "/api/sessions/x/mail", &token),
+        ("PUT", "/api/sessions/x/team/lead", &token),
+        ("POST", "/api/team-sessions", &token),
         ("POST", "/api/hub-requests/x", &token),
         ("PUT", "/api/service-tools/x", &token),
     ] {

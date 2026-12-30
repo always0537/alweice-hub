@@ -90,7 +90,11 @@ pub fn session_error(log: &Log, context: &str, err: SessionError) -> Response {
 
 /// The refusal to send when the session is not the caller's to talk to. Every route that says
 /// something to the agent asks this first, after its body was read.
-async fn may_talk(state: &SessionsState, id: &str, caller: &Caller) -> Result<(), Response> {
+pub(crate) async fn may_talk(
+    state: &SessionsState,
+    id: &str,
+    caller: &Caller,
+) -> Result<(), Response> {
     state
         .sessions
         .may_talk(id, caller)
@@ -99,7 +103,10 @@ async fn may_talk(state: &SessionsState, id: &str, caller: &Caller) -> Result<()
 }
 
 /// The answer to a start or a take-over: the session, and the launch the caller got.
-fn launched(status: StatusCode, (session, launch): (SessionView, Option<Launch>)) -> Response {
+pub(crate) fn launched(
+    status: StatusCode,
+    (session, launch): (SessionView, Option<Launch>),
+) -> Response {
     let header = launch_header(&session.id, launch);
     (status, header, Json(session)).into_response()
 }
@@ -553,6 +560,19 @@ async fn set_pinned(
     }
 }
 
+pub(crate) fn session_name(typed: &str) -> Result<String, ApiError> {
+    let name = normalize(typed);
+    if name.is_empty() {
+        return Err(ApiError::bad_request("The name can't be empty."));
+    }
+    if graphemes(&name) > MAX_GRAPHEMES {
+        return Err(ApiError::bad_request(format!(
+            "The name can be at most {MAX_GRAPHEMES} characters."
+        )));
+    }
+    Ok(name)
+}
+
 /// `PUT /api/sessions/{id}/title` with `{"title":"…"}`: renames the session to the title,
 /// normalized (PRD-30 I5). The checks come in this order: the body, the title's type, empty,
 /// too long, then whether the session exists.
@@ -561,18 +581,7 @@ async fn rename(
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let name = object(body).and_then(|body| {
-        let name = normalize(string_field(&body, "title")?);
-        if name.is_empty() {
-            return Err(ApiError::bad_request("The name can't be empty."));
-        }
-        if graphemes(&name) > MAX_GRAPHEMES {
-            return Err(ApiError::bad_request(format!(
-                "The name can be at most {MAX_GRAPHEMES} characters."
-            )));
-        }
-        Ok(name)
-    });
+    let name = object(body).and_then(|body| session_name(string_field(&body, "title")?));
     let name = match name {
         Ok(name) => name,
         Err(e) => return e.into_response(),

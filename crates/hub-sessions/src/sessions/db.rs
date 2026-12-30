@@ -4,11 +4,13 @@ use std::collections::HashSet;
 
 use hub_agent_base::AgentError;
 use hub_agent_base::registry;
+use rusqlite::types::Type;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
 use super::SessionError;
 use super::recent;
 use super::rename::normalize;
+use super::teams::{self, Reports, Team, TeamMember};
 
 /// A `sessions` row joined with its agent.
 #[derive(Debug, Clone)]
@@ -27,13 +29,45 @@ pub(super) struct Row {
     pub attention: Option<String>,
     pub pinned_at: Option<i64>,
     pub last_sent_at: Option<i64>,
+    pub lead: Option<TeamMember>,
+    pub team: Option<Team>,
+    pub report: Option<Reports>,
 }
 
 const SELECT: &str = "SELECT s.id, s.agent_id, a.name, a.kind, a.dir, s.agent_session_id, s.cwd,
-        s.title, s.updated_at, s.attention, s.pinned_at, s.last_sent_at
-    FROM sessions s JOIN agents a ON a.id = s.agent_id";
+        s.title, s.updated_at, s.attention, s.pinned_at, s.last_sent_at,
+        w.lead, w.lead_hub, w.lead_title, w.lead_machine, w.no, w.read,
+        t.hub, t.held,
+        (SELECT json_group_array(json_object('session', e.worker, 'hub', e.hub,
+                'title', e.title, 'machine', e.machine) ORDER BY e.rowid)
+            FROM team_elsewhere e WHERE e.lead = t.lead)
+    FROM sessions s JOIN agents a ON a.id = s.agent_id
+    LEFT JOIN workers w ON w.session = s.id
+    LEFT JOIN teams t ON t.lead = s.id";
 
 fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
+    let (mut lead, mut report, mut team) = (None, None, None);
+    if let Some(session) = r.get(12)? {
+        lead = Some(TeamMember {
+            session,
+            hub: r.get(13)?,
+            title: r.get(14)?,
+            machine: r.get(15)?,
+        });
+        report = Some(Reports {
+            no: r.get(16)?,
+            read: r.get(17)?,
+        });
+    }
+    if let Some(hub) = r.get(18)? {
+        let elsewhere: String = r.get(20)?;
+        team = Some(Team {
+            hub,
+            held: r.get(19)?,
+            elsewhere: serde_json::from_str(&elsewhere)
+                .map_err(|e| rusqlite::Error::FromSqlConversionFailure(20, Type::Text, e.into()))?,
+        });
+    }
     Ok(Row {
         id: r.get(0)?,
         agent_id: r.get(1)?,
@@ -47,6 +81,9 @@ fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         attention: r.get(9)?,
         pinned_at: r.get(10)?,
         last_sent_at: r.get(11)?,
+        lead,
+        team,
+        report,
     })
 }
 
@@ -83,7 +120,10 @@ pub(super) fn delete(conn: &mut Connection, id: &str) -> Result<(), SessionError
     {
         // Dropping the transaction rolls it back.
         0 => Err(SessionError::SessionNotFound),
-        _ => tx.commit().map_err(internal),
+        _ => {
+            teams::delete_rows(&tx, id)?;
+            tx.commit().map_err(internal)
+        }
     }
 }
 
@@ -103,13 +143,22 @@ pub(super) fn find_unmarked(conn: &Connection, id: &str) -> Result<Option<Row>, 
 }
 
 /// Removes one session from the list, unless the user named or pinned it; whether it did.
-pub(super) fn delete_unmarked(conn: &Connection, id: &str) -> Result<bool, SessionError> {
-    conn.execute(
-        &format!("DELETE FROM sessions WHERE id = ?1 AND {UNMARKED}"),
-        [id],
-    )
-    .map(|deleted| deleted > 0)
-    .map_err(internal)
+pub(super) fn delete_unmarked(conn: &mut Connection, id: &str) -> Result<bool, SessionError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(internal)?;
+    let deleted = tx
+        .execute(
+            &format!("DELETE FROM sessions WHERE id = ?1 AND {UNMARKED}"),
+            [id],
+        )
+        .map_err(internal)?
+        > 0;
+    if deleted {
+        teams::delete_rows(&tx, id)?;
+    }
+    tx.commit().map_err(internal)?;
+    Ok(deleted)
 }
 
 /// Removes an agent, its sessions and its recent folders together; returns the ids of the
@@ -140,6 +189,9 @@ pub(super) fn remove_agent(
         params![agent_id],
     )
     .map_err(internal)?;
+    for id in &ids {
+        teams::delete_rows(&tx, id)?;
+    }
     registry::remove(&tx, agent_id).map_err(|e| match e {
         AgentError::NotFound => SessionError::RemoveAgentNotFound,
         other => internal(other),
@@ -166,7 +218,9 @@ pub(super) struct NewSession {
     pub agent_session_id: String,
     pub cwd: String,
     pub title: String,
+    pub title_by_user: bool,
     pub updated_at: i64,
+    pub lead: Option<TeamMember>,
 }
 
 /// Adds a session, checking in the same transaction that its agent still exists (so an agent
@@ -187,14 +241,15 @@ pub(super) fn insert(conn: &mut Connection, new: &NewSession) -> Result<Row, Ses
         return Err(SessionError::AgentNotFound);
     }
     let result = tx.execute(
-        "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, title_by_user, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             new.id,
             new.agent_id,
             new.agent_session_id,
             new.cwd,
             new.title,
+            new.title_by_user,
             new.updated_at
         ],
     );
@@ -204,6 +259,9 @@ pub(super) fn insert(conn: &mut Connection, new: &NewSession) -> Result<Row, Ses
             return Err(SessionError::AlreadyAdded);
         }
         Err(e) => return Err(internal(e)),
+    }
+    if let Some(lead) = &new.lead {
+        teams::set_lead(&tx, &new.id, Some(lead))?;
     }
     recent::record(&tx, &new.agent_id, &new.cwd)?;
     let row = find(&tx, &new.id)?.ok_or_else(|| internal("the new session was not stored"))?;

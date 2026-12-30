@@ -12,7 +12,7 @@ use tokio::time::Instant;
 
 const KEPT: Duration = Duration::from_secs(10 * 60);
 
-pub(crate) struct Once<K, V>(Mutex<HashMap<K, Seen<V>>>);
+pub struct Once<K, V>(Mutex<HashMap<K, Seen<V>>>);
 
 struct Seen<V> {
     at: Instant,
@@ -29,7 +29,7 @@ impl<K, V> Default for Once<K, V> {
 impl<K: Eq + Hash, V: Clone + Send + Sync + 'static> Once<K, V> {
     /// What became of `key`: `run` is called only when it was not seen before. It runs in its own
     /// task, so a request that is cut off leaves its result to the next one. `None`: it panicked.
-    pub(crate) async fn once<F>(&self, key: K, run: impl FnOnce() -> F) -> Option<V>
+    pub async fn once<F>(&self, key: K, run: impl FnOnce() -> F) -> Option<V>
     where
         F: Future<Output = V> + Send + 'static,
     {

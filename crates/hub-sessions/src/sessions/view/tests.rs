@@ -38,6 +38,24 @@ fn live_errors_have_their_codes_and_messages() {
             "Unknown model.",
         ),
         (
+            SessionError::NoSuchModel {
+                asked: "x".into(),
+                known: vec!["Default".into(), "Fast".into()],
+            },
+            400,
+            "UNKNOWN_MODEL",
+            "Unknown model \"x\". This agent has: Default, Fast.",
+        ),
+        (
+            SessionError::NoSuchModel {
+                asked: "x".into(),
+                known: Vec::new(),
+            },
+            400,
+            "UNKNOWN_MODEL",
+            "Unknown model \"x\". This agent has no models to choose from.",
+        ),
+        (
             SessionError::UnknownMode,
             400,
             "UNKNOWN_MODE",

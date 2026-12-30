@@ -13,3 +13,4 @@ Only this crate reads and writes these tables.
 | 12 | `0012_session_title_by_user.sql` | changes `sessions` | whether the user gave the title |
 | 15 | `0015_recent_folders.sql` | creates `recent_folders` | the folders each agent last opened a session in |
 | 32 | `0032_agent_variables.sql` | creates `agent_variables` | the environment variables the user gives the agents |
+| 34 | `0034_teams.sql` | creates `workers`, `teams`, `team_elsewhere`, `team_mail` | `workers`: a session here that is a worker, its lead, and its last report (`no`), the last one the lead read (`read`), and whether it was running when the Hub stopped (`running`); no row means it is a lead. `teams`: the Hub that runs the team of a lead here. `team_elsewhere`: its workers on other machines. `team_mail`: messages an agent here has not read, in the order of `seq` |

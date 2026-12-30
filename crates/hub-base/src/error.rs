@@ -85,6 +85,14 @@ impl ApiError {
         )
     }
 
+    pub fn token_required() -> ApiError {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "TOKEN_REQUIRED",
+            "This action is only available from the command line.",
+        )
+    }
+
     /// The fifth wrong password in a row on the lock screen: the sign-in is gone.
     pub fn unlock_signed_out() -> ApiError {
         Self::new(

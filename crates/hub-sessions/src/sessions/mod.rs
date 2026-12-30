@@ -40,6 +40,7 @@ mod notices;
 mod owner;
 mod recent;
 mod rename;
+mod teams;
 mod view;
 
 pub use actor::questions::{Answered, CallId, ToolQuestion};
@@ -50,6 +51,7 @@ pub use notices::{Notice, NoticeKind};
 pub use owner::{Caller, LAUNCH_HEADER, Launch};
 pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
+pub use teams::{NewWorker, Reports, Team, TeamMember};
 
 #[cfg(test)]
 pub(crate) use live::tests as live_tests;
@@ -66,14 +68,6 @@ pub const DRIVER_TIMEOUT: Duration = Duration::from_secs(30);
 /// The reason given when a driver call runs past [`DRIVER_TIMEOUT`].
 pub const TIMEOUT_REASON: &str = "No reply within 30 seconds.";
 
-/// A session in the list. JSON:
-/// `{"id":"01JF9Q…","agentId":"01JF7K…","agentName":"claude code work","kindName":"Claude Code",
-/// "agentSessionId":"8f1c2a4e-…","cwd":"D:\\work\\repo","title":"Refactor main.rs","updatedAt":1765180800,
-/// "state":"running","turnRunning":true,"background":[],"exitReason":null,"resumable":{"ok":true,"reason":null},"agentStatus":"ok","agentHint":null,
-/// "attention":"done","pinnedAt":1765180000,"lastSentAt":1765180790,
-/// "owner":"self",
-/// "folder":{"key":"d:\\work\\repo","kind":"main","repo":{"key":"d:\\work\\repo\\.git","name":"repo",
-/// "root":"D:\\work\\repo"},"subpath":null,"branch":"main","head":null,"gitError":null,"missing":false}}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionView {
@@ -119,6 +113,9 @@ pub struct SessionView {
     /// What git says about the working folder (the last known). Changed only by
     /// `session.patch`.
     pub folder: FolderView,
+    pub lead: Option<TeamMember>,
+    pub team: Option<Team>,
+    pub report: Option<Reports>,
 }
 
 /// A result of a session not seen yet. JSON: `"done"`, `"failed"`.
@@ -279,6 +276,10 @@ pub enum SessionError {
     /// The answer does not fit the request.
     BadAnswer,
     UnknownModel,
+    NoSuchModel {
+        asked: String,
+        known: Vec<String>,
+    },
     UnknownMode,
     UnknownEffort,
     /// The core is stopping: no session is started any more.
@@ -318,6 +319,8 @@ pub enum SessionError {
     Compacting,
     /// The agent's work is held back so that it does not spend extra usage (PRD-58).
     QuotaPaused,
+    BadLead,
+    TeamTaken,
     /// Logged, never shown to the user.
     Internal(String),
 }
@@ -339,7 +342,7 @@ impl SessionError {
             SessionError::StartedElsewhere => "STARTED_ELSEWHERE",
             SessionError::AlreadyAnswered => "ALREADY_ANSWERED",
             SessionError::BadAnswer => "BAD_ANSWER",
-            SessionError::UnknownModel => "UNKNOWN_MODEL",
+            SessionError::UnknownModel | SessionError::NoSuchModel { .. } => "UNKNOWN_MODEL",
             SessionError::UnknownMode => "UNKNOWN_MODE",
             SessionError::UnknownEffort => "UNKNOWN_EFFORT",
             SessionError::ShuttingDown => "SHUTTING_DOWN",
@@ -358,6 +361,8 @@ impl SessionError {
             SessionError::SendNowUnsupported => "SEND_NOW_UNSUPPORTED",
             SessionError::Compacting => "COMPACTING",
             SessionError::QuotaPaused => "QUOTA_PAUSED",
+            SessionError::BadLead => "BAD_LEAD",
+            SessionError::TeamTaken => "TEAM_TAKEN",
             SessionError::Internal(_) => "INTERNAL",
         }
     }
@@ -382,16 +387,19 @@ impl SessionError {
             | SessionError::SendNowUnsupported
             | SessionError::Compacting
             | SessionError::QuotaPaused
+            | SessionError::TeamTaken
             | SessionError::PictureGone => StatusCode::CONFLICT,
             SessionError::CwdNotAbsolute(_)
             | SessionError::CwdNotFound(_)
             | SessionError::BadSessionId
             | SessionError::BadAnswer
             | SessionError::UnknownModel
+            | SessionError::NoSuchModel { .. }
             | SessionError::UnknownMode
             | SessionError::UnknownEffort
             | SessionError::EmptyPrompt
             | SessionError::BadPictures
+            | SessionError::BadLead
             | SessionError::UnknownCommand => StatusCode::BAD_REQUEST,
             SessionError::ListFailed(_)
             | SessionError::AgentStartFailed(_)
@@ -428,6 +436,13 @@ impl fmt::Display for SessionError {
             SessionError::AlreadyAnswered => f.write_str("Already answered."),
             SessionError::BadAnswer => f.write_str("That answer isn't one of the options."),
             SessionError::UnknownModel => f.write_str("Unknown model."),
+            SessionError::NoSuchModel { asked, known } if known.is_empty() => {
+                write!(f, "Unknown model \"{asked}\". This agent has no models to choose from.")
+            }
+            SessionError::NoSuchModel { asked, known } => {
+                let known = known.join(", ");
+                write!(f, "Unknown model \"{asked}\". This agent has: {known}.")
+            }
             SessionError::UnknownMode => f.write_str("Unknown mode."),
             SessionError::UnknownEffort => f.write_str("Unknown effort."),
             SessionError::ShuttingDown => f.write_str("Alweice Hub is shutting down."),
@@ -454,6 +469,8 @@ impl fmt::Display for SessionError {
             SessionError::QuotaPaused => f.write_str(
                 "This agent's plan is almost used up, and going on may cost extra. To go on anyway, choose Use extra usage in the Usage panel.",
             ),
+            SessionError::BadLead => f.write_str("This session can't be the lead."),
+            SessionError::TeamTaken => f.write_str("Another Hub runs this team now."),
             SessionError::ListFailed(reason)
             | SessionError::AgentStartFailed(reason)
             | SessionError::AgentRejected(reason)
@@ -520,6 +537,7 @@ pub struct Sessions {
     tool_wait: Option<Duration>,
     /// The names being written back to the agents (`rename.rs`).
     write_backs: Arc<Mutex<rename::WriteBacks>>,
+    workers_started: Arc<teams::WorkersStarted>,
 }
 
 impl Sessions {
@@ -573,6 +591,7 @@ impl Sessions {
             taken_over: Arc::default(),
             tool_wait: None,
             write_backs: Arc::default(),
+            workers_started: Arc::default(),
         }
     }
 
@@ -857,7 +876,9 @@ impl Sessions {
             agent_session_id: found.agent_session_id,
             cwd: folder.to_string_lossy().into_owned(),
             title: found.title,
+            title_by_user: false,
             updated_at: found.updated_at.unwrap_or_else(|| self.clock.now()),
+            lead: None,
         };
         let row = self.with_db(move |conn| db::insert(conn, &new)).await?;
         let view = self.view(row).await?;

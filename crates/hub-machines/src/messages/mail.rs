@@ -9,12 +9,12 @@ use axum::{Json, Router};
 use hub_base::body::{object, string_field};
 use hub_base::caller::{Caller, launch_header};
 use hub_base::error::ApiError;
+use hub_base::paths::MAX_TEXT;
 use serde_json::{Map, Value, json};
 use ulid::Ulid;
 
-use super::{InboxError, MAX_TEXT, Mail};
+use super::{InboxError, Mail};
 use crate::MachinesState;
-use crate::errors;
 
 const MAIL_PATH: &str = "/api/sessions/{id}/mail";
 
@@ -55,7 +55,7 @@ async fn mail(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if matches!(caller, Caller::Here) {
-        return errors::token_required().into_response();
+        return ApiError::token_required().into_response();
     }
     let (mail_id, mail) = match object(body).and_then(|body| mail_of(&body)) {
         Ok(mail) => mail,

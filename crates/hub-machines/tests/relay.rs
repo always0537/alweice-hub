@@ -734,7 +734,9 @@ fn a_remote_core_that_stops_answering_takes_the_machine_offline() {
         "{elapsed:?}"
     );
     assert_eq!(a.machines().route(&"m1".to_string()), Route::Offline);
-    assert!(!a.relay().runs().contains_key("m1"));
+    eventually(Duration::from_secs(10), "m1 no longer relayed", || {
+        !a.relay().runs().contains_key("m1")
+    });
 }
 
 #[test]
