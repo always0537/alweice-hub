@@ -33,8 +33,8 @@ pub struct Open<'a> {
 
 pub struct Opened {
     pub pty: Arc<dyn Pty>,
-    /// Read it to the end also after [`Pty::end`]: Windows still prints while it closes. On Linux a
-    /// program in the background keeps it open after the shell has exited.
+    /// Its end does not tell that the shell has exited: on Windows it stays open until
+    /// [`Pty::end`], which still prints, and on Linux while a program in the background runs.
     pub reader: Box<dyn Read + Send>,
     pub writer: Box<dyn Write + Send>,
 }

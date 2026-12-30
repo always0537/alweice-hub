@@ -171,8 +171,8 @@ pub(crate) fn command_line(exe: &Path, args: &[OsString]) -> Vec<u16> {
     out
 }
 
-/// This process's environment without the `remove` names (compared ignoring case, as Windows
-/// does) and with `set`, as a Unicode environment block: `NAME=value\0...\0\0`, sorted by name.
+/// Windows compares the names ignoring case, and wants the block as `NAME=value\0...\0\0`, sorted
+/// by name.
 pub(crate) fn environment_block(remove: &[&str], set: &[(&str, &OsStr)]) -> Vec<u16> {
     let mut vars: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(name, _)| {

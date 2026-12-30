@@ -23,7 +23,6 @@ struct Shutdown {
 /// What `FakePlatform::process_started_at` reports for every pid unless a test sets another.
 pub const FAKE_STARTED_AT: u64 = 1_700_000_000_000;
 
-/// One `spawn_detached`, `spawn_outside_service` or `spawn_beside` call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spawned {
     pub exe: PathBuf,
@@ -31,9 +30,7 @@ pub struct Spawned {
     pub cwd: PathBuf,
     pub env_remove: Vec<String>,
     pub pid: u32,
-    /// `spawn_outside_service`'s `under_service`; `None` for the others.
     pub under_service: Option<bool>,
-    /// `spawn_beside`'s `beside`; `None` for the others.
     pub beside: Option<u32>,
 }
 

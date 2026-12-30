@@ -369,8 +369,8 @@ impl Pty for ConPty {
     }
 
     fn end(&self) -> io::Result<()> {
-        self.close();
         let start = Instant::now();
+        self.close();
         loop {
             let mut left = programs_of(self.running()?, |_| true);
             if self.shell_runs() {
