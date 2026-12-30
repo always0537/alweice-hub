@@ -484,6 +484,37 @@ fn what_the_lead_stops_is_read_already() {
     assert_eq!(post(c, &id, "team/end", &json!({})).status, 202);
     wait_ended(c, &id);
     assert_eq!(read_of(4), (Some(4), json!("ended"), json!([])));
+
+    let id = rig.worker();
+    let read_of = |no: i64| {
+        let report = wait_report(c, &id, no);
+        (
+            report["read"].as_i64(),
+            report["state"].clone(),
+            report["userSaid"].clone(),
+        )
+    };
+    for (no, late_end, state) in [
+        (1, turn_done(), "done"),
+        (3, turn_failed("no network"), "failed"),
+    ] {
+        let mut rules = prompt_rules(&[("long", json!([]))]);
+        rules["interrupt"] = json!({"endTurn": false, "steps": [late_end]});
+        write_script(c, new_script(rules));
+        tell(c, &id, "long");
+        wait_busy(c, &id);
+        assert_eq!(post(c, &id, "team/stop", &json!({})).status, 202);
+        assert_eq!(read_of(no), (Some(no - 1), json!(state), json!(["long"])));
+        ok(&post(c, &id, "team/read", &json!({ "no": no })));
+
+        write_script(c, new_script(prompt_rules(&[("long", json!([]))])));
+        tell(c, &id, "long");
+        wait_busy(c, &id);
+        rig.stop(&id);
+        let by_user = read_of(no + 1);
+        assert_eq!(by_user, (Some(no), json!("stopped"), json!(["long"])));
+        ok(&post(c, &id, "team/read", &json!({ "no": no + 1 })));
+    }
 }
 
 #[test]

@@ -393,7 +393,8 @@ pub(super) struct Actor {
     stopped_for_quota: Option<&'static str>,
     is_worker: bool,
     stopping: bool,
-    next_stop_is_read: bool,
+    stop_is_leads: bool,
+    end_is_leads: bool,
     reading: Vec<String>,
     left_with_agent: Vec<String>,
     to_give_again: Vec<Letter>,
@@ -468,7 +469,8 @@ impl Actor {
             stopped_for_quota: None,
             is_worker: false,
             stopping: false,
-            next_stop_is_read: false,
+            stop_is_leads: false,
+            end_is_leads: false,
             reading: Vec::new(),
             left_with_agent: Vec::new(),
             to_give_again: Vec::new(),
@@ -942,10 +944,7 @@ impl Actor {
     async fn on_command(&mut self, command: Command) {
         if self.ending {
             return match command {
-                Command::End { by_lead, grace } => {
-                    self.next_stop_is_read |= by_lead;
-                    self.end(grace).await;
-                }
+                Command::End { grace, .. } => self.end(grace).await,
                 Command::Items { reply } => {
                     let _ = reply.send(self.snapshot());
                 }
@@ -961,7 +960,7 @@ impl Actor {
         }
         match command {
             Command::End { by_lead, grace } => {
-                self.next_stop_is_read |= by_lead;
+                self.end_is_leads = by_lead;
                 self.end(grace).await;
             }
             Command::StopForQuota { reason, grace } => {
@@ -1067,7 +1066,8 @@ impl Actor {
                 running: true,
                 background: count_of(&self.background),
             };
-            let is_read = std::mem::take(&mut self.next_stop_is_read);
+            let is_read =
+                std::mem::take(&mut self.stop_is_leads) && stopped == StoppedAs::Interrupted;
             self.sessions
                 .worker_stopped(&self.id, stopped, now, is_read)
                 .await;
@@ -1084,7 +1084,7 @@ impl Actor {
             (None, None) => StoppedAs::Ended,
         };
         self.sessions
-            .worker_stopped(&self.id, stopped, Now::default(), self.next_stop_is_read)
+            .worker_stopped(&self.id, stopped, Now::default(), self.end_is_leads)
             .await;
     }
 
@@ -1318,7 +1318,7 @@ impl Actor {
             Ok(answer) => {
                 self.stops += 1;
                 self.stopping = true;
-                self.next_stop_is_read |= by_lead && self.turn_running;
+                self.stop_is_leads |= by_lead && self.turn_running;
                 self.wait(answer, Then::Interrupt(reply));
             }
             Err(e) => {
@@ -1577,7 +1577,7 @@ impl Actor {
                     Some(Ok(())) => Ok(()),
                     Some(Err(e)) => {
                         self.stopping = false;
-                        self.next_stop_is_read = false;
+                        self.stop_is_leads = false;
                         Err(interrupt_error(e))
                     }
                 };
