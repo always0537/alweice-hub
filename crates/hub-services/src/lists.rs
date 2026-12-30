@@ -9,7 +9,7 @@ use tokio::time::Instant;
 use crate::errors::{ServiceError, sentence};
 use crate::mcp::McpResult;
 use crate::names::{Tool, Unusable, named};
-use crate::service::Lookup;
+use crate::service::{Lookup, Service};
 use crate::services::{Services, Slot, lock};
 use crate::store::SignIn;
 
@@ -96,7 +96,7 @@ impl Services {
             Err(_) => return,
         };
         let (services, now) = (self.clone(), self.0.clock.now());
-        let id = slot.service.id.clone();
+        let service = slot.service.clone();
         let kept = self.change(slot, move |_, current| {
             // Another sign-in may be another account's, and once the Hub stops the next one may
             // have the database.
@@ -105,7 +105,7 @@ impl Services {
                 Some(current) if ours(&current) && !services.is_stopping() => Some(match read {
                     Ok((tools, shown)) => {
                         let old = current.tools.unwrap_or_default();
-                        services.note_unusable(&id, &old, &tools);
+                        services.note_unusable(&service, &old, &tools);
                         SignIn {
                             tools: Some(Arc::new(tools)),
                             listed_at: Some(now),
@@ -128,11 +128,10 @@ impl Services {
         }
     }
 
-    /// Logs the tools of the service `id` no agent gets for their names; those of the `old` list were
-    /// logged before.
-    fn note_unusable(&self, id: &str, old: &[Value], new: &[Value]) {
-        let old = named(id, old);
-        for tool in named(id, new) {
+    fn note_unusable(&self, service: &Service, old: &[Value], new: &[Value]) {
+        let prefix = service.agent_prefix();
+        let old = named(prefix, old);
+        for tool in named(prefix, new) {
             let is_same = |o: &Tool| o.own_name == tool.own_name && o.unusable == tool.unusable;
             let Some(why) = tool.unusable.filter(|_| !old.iter().any(is_same)) else {
                 continue;
@@ -145,7 +144,8 @@ impl Services {
             let name: String = tool.own_name.chars().take(LOGGED_CHARS).collect();
             let log = &self.0.log;
             log.info(&format!(
-                "service {id}: the agents do not get the tool {name:?}: its name {why}"
+                "service {}: the agents do not get the tool {name:?}: its name {why}",
+                service.id
             ));
         }
     }

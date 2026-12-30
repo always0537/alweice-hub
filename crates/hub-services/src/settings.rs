@@ -14,7 +14,7 @@ use tokio::sync::watch;
 
 use crate::errors::ServiceError;
 use crate::mcp::McpResult;
-use crate::names::{is_of, named};
+use crate::names::{has_prefix, named};
 use crate::services::{Services, Slot, lock};
 use crate::store::{self, SignIn};
 
@@ -121,7 +121,7 @@ pub enum NotSet {
 
 /// The tools of the service of `slot` that are not turned off, wherever the agent is.
 fn usable(slot: &Slot, known: &Known) -> Vec<ToolDef> {
-    named(&slot.service.id, known.list())
+    named(slot.service.agent_prefix(), known.list())
         .into_iter()
         .filter(|tool| tool.unusable.is_none())
         .filter(|tool| known.setting(tool.own_name) != Setting::Off)
@@ -262,7 +262,7 @@ impl Services {
     ) -> Verdict {
         let unknown = || Verdict::Refused(format!("Unknown tool: {name}"));
         let mut slots = self.0.slots.iter();
-        let Some(slot) = slots.find(|slot| is_of(&slot.service.id, name)) else {
+        let Some(slot) = slots.find(|slot| has_prefix(slot.service.agent_prefix(), name)) else {
             return unknown();
         };
         let refused = |e: ServiceError| Verdict::Refused(e.message(&slot.service.name));
@@ -280,7 +280,7 @@ impl Services {
             return Verdict::Refused(why);
         }
         let number = sign_in.number;
-        let mut tools = named(&slot.service.id, known.list()).into_iter();
+        let mut tools = named(slot.service.agent_prefix(), known.list()).into_iter();
         let Some(tool) = tools.find(|tool| tool.name == name && tool.unusable.is_none()) else {
             return unknown();
         };
