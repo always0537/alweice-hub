@@ -51,7 +51,7 @@ pub use notices::{Notice, NoticeKind};
 pub use owner::{Caller, LAUNCH_HEADER, Launch};
 pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
-pub use teams::{Reports, Team, TeamMember};
+pub use teams::{NewWorker, Reports, Team, TeamMember};
 
 #[cfg(test)]
 pub(crate) use live::tests as live_tests;
@@ -276,6 +276,10 @@ pub enum SessionError {
     /// The answer does not fit the request.
     BadAnswer,
     UnknownModel,
+    NoSuchModel {
+        asked: String,
+        known: Vec<String>,
+    },
     UnknownMode,
     UnknownEffort,
     /// The core is stopping: no session is started any more.
@@ -338,7 +342,7 @@ impl SessionError {
             SessionError::StartedElsewhere => "STARTED_ELSEWHERE",
             SessionError::AlreadyAnswered => "ALREADY_ANSWERED",
             SessionError::BadAnswer => "BAD_ANSWER",
-            SessionError::UnknownModel => "UNKNOWN_MODEL",
+            SessionError::UnknownModel | SessionError::NoSuchModel { .. } => "UNKNOWN_MODEL",
             SessionError::UnknownMode => "UNKNOWN_MODE",
             SessionError::UnknownEffort => "UNKNOWN_EFFORT",
             SessionError::ShuttingDown => "SHUTTING_DOWN",
@@ -390,6 +394,7 @@ impl SessionError {
             | SessionError::BadSessionId
             | SessionError::BadAnswer
             | SessionError::UnknownModel
+            | SessionError::NoSuchModel { .. }
             | SessionError::UnknownMode
             | SessionError::UnknownEffort
             | SessionError::EmptyPrompt
@@ -431,6 +436,13 @@ impl fmt::Display for SessionError {
             SessionError::AlreadyAnswered => f.write_str("Already answered."),
             SessionError::BadAnswer => f.write_str("That answer isn't one of the options."),
             SessionError::UnknownModel => f.write_str("Unknown model."),
+            SessionError::NoSuchModel { asked, known } if known.is_empty() => {
+                write!(f, "Unknown model \"{asked}\". This agent has no models to choose from.")
+            }
+            SessionError::NoSuchModel { asked, known } => {
+                let known = known.join(", ");
+                write!(f, "Unknown model \"{asked}\". This agent has: {known}.")
+            }
             SessionError::UnknownMode => f.write_str("Unknown mode."),
             SessionError::UnknownEffort => f.write_str("Unknown effort."),
             SessionError::ShuttingDown => f.write_str("Alweice Hub is shutting down."),
@@ -525,6 +537,7 @@ pub struct Sessions {
     tool_wait: Option<Duration>,
     /// The names being written back to the agents (`rename.rs`).
     write_backs: Arc<Mutex<rename::WriteBacks>>,
+    workers_started: Arc<teams::WorkersStarted>,
 }
 
 impl Sessions {
@@ -578,6 +591,7 @@ impl Sessions {
             taken_over: Arc::default(),
             tool_wait: None,
             write_backs: Arc::default(),
+            workers_started: Arc::default(),
         }
     }
 
@@ -862,7 +876,9 @@ impl Sessions {
             agent_session_id: found.agent_session_id,
             cwd: folder.to_string_lossy().into_owned(),
             title: found.title,
+            title_by_user: false,
             updated_at: found.updated_at.unwrap_or_else(|| self.clock.now()),
+            lead: None,
         };
         let row = self.with_db(move |conn| db::insert(conn, &new)).await?;
         let view = self.view(row).await?;

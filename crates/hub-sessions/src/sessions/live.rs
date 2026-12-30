@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::actor::{self, Command, Snapshot};
+use super::teams::TeamMember;
 use super::{
     Caller, DRIVER_TIMEOUT, Launch, SessionError, SessionState, SessionView, Sessions,
     TIMEOUT_REASON, db, driver_reason, off_db,
@@ -140,6 +141,16 @@ pub(super) struct Counters {
     pub generation: u32,
     /// The number of its last prompt (`p<n>`).
     pub prompts: u64,
+}
+
+pub(super) struct Opening<'a> {
+    pub id: String,
+    pub agent_id: &'a str,
+    pub cwd: &'a str,
+    pub title: String,
+    pub title_by_user: bool,
+    pub lead: Option<TeamMember>,
+    pub has_prompt: bool,
 }
 
 /// Removes a `Starting` entry unless it became running; dropping it wakes the waiters.
@@ -494,23 +505,21 @@ impl Sessions {
         .map_err(db::internal)?
     }
 
-    async fn create_now(
+    pub(super) async fn open_new(
         &self,
-        agent_id: &str,
-        cwd: &str,
-        text: &str,
+        opening: Opening<'_>,
         owner: Owner,
-    ) -> Result<SessionView, SessionError> {
+    ) -> Result<(SessionView, mpsc::UnboundedSender<Command>), SessionError> {
         if self.live().shutting_down {
             return Err(SessionError::ShuttingDown);
         }
         let env = self.env()?;
-        let agent = self.usable_agent(env, agent_id).await?;
-        if !text.trim().is_empty() {
+        let agent = self.usable_agent(env, opening.agent_id).await?;
+        if opening.has_prompt {
             self.refuse_paused(&agent.id)?;
         }
-        let folder: PathBuf = self.working_folder(env, cwd).await?;
-        let id = ulid::Ulid::new().to_string();
+        let folder: PathBuf = self.working_folder(env, opening.cwd).await?;
+        let id = opening.id;
         let guard = self
             .register_start(&id, &agent.id, owner, SessionError::AgentNotFound)?
             .ok_or_else(|| SessionError::Internal("a new session id is taken".to_string()))?;
@@ -538,19 +547,16 @@ impl Sessions {
             agent_id: agent.id.clone(),
             agent_session_id: started.live.agent_session_id().to_string(),
             cwd: folder.to_string_lossy().into_owned(),
-            // Started without a first message: untitled until the first prompt (`actor`).
-            title: if text.trim().is_empty() {
-                String::new()
-            } else {
-                title_of(text)
-            },
+            title: opening.title,
+            title_by_user: opening.title_by_user,
             updated_at: self.clock.now(),
+            lead: opening.lead,
         };
         let row = match self.with_db(move |conn| db::insert(conn, &new)).await {
             Ok(row) => row,
-            Err(SessionError::AgentNotFound) => {
+            Err(e @ (SessionError::AgentNotFound | SessionError::BadLead)) => {
                 started.live.kill();
-                return Err(SessionError::AgentNotFound);
+                return Err(e);
             }
             Err(other) => {
                 started.live.kill();
@@ -573,7 +579,32 @@ impl Sessions {
         // After `session.added`: its folder's first `session.patch` must not come before it.
         let follower = Follower::Session(view.id.clone());
         self.folders.track(&follower, &folder);
-        if text.trim().is_empty() {
+        Ok((view, commands))
+    }
+
+    async fn create_now(
+        &self,
+        agent_id: &str,
+        cwd: &str,
+        text: &str,
+        owner: Owner,
+    ) -> Result<SessionView, SessionError> {
+        let has_prompt = !text.trim().is_empty();
+        let opening = Opening {
+            id: ulid::Ulid::new().to_string(),
+            agent_id,
+            cwd,
+            title: if has_prompt {
+                title_of(text)
+            } else {
+                String::new()
+            },
+            title_by_user: false,
+            lead: None,
+            has_prompt,
+        };
+        let (view, commands) = self.open_new(opening, owner).await?;
+        if !has_prompt {
             return Ok(view);
         }
         // The first prompt goes through the actor as any other; its result is the actor's.

@@ -1,9 +1,15 @@
+use hub_agent_base::session::{Mail, MailFrom, MailKind};
+use hub_base::caller::{Owner, new_owner};
+use hub_base::once::Once;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use ulid::Ulid;
 
+use super::actor::Command;
 use super::db::{self, Row, internal};
-use super::{SessionError, SessionView, Sessions};
+use super::live::{Opening, title_of};
+use super::{Caller, Launch, SessionError, SessionView, Sessions};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamMember {
@@ -26,7 +32,25 @@ pub struct Reports {
     pub read: i64,
 }
 
-fn set_lead(conn: &Connection, id: &str, lead: Option<&TeamMember>) -> Result<(), SessionError> {
+pub struct NewWorker {
+    pub agent_id: String,
+    pub cwd: String,
+    pub lead: TeamMember,
+    pub lead_agent: String,
+    pub opened_by: MailFrom,
+    pub task: String,
+    pub title: Option<String>,
+    pub model: Option<String>,
+}
+
+type StartedWorker = Result<(SessionView, Option<Launch>), SessionError>;
+pub(super) type WorkersStarted = Once<Ulid, StartedWorker>;
+
+pub(super) fn set_lead(
+    conn: &Connection,
+    id: &str,
+    lead: Option<&TeamMember>,
+) -> Result<(), SessionError> {
     let Some(lead) = lead else {
         conn.execute("DELETE FROM workers WHERE session = ?1", [id])
             .map_err(internal)?;
@@ -92,6 +116,75 @@ fn set_team(
 }
 
 impl Sessions {
+    pub async fn start_worker(
+        &self,
+        request: Ulid,
+        worker: NewWorker,
+        caller: Caller,
+    ) -> StartedWorker {
+        let this = self.clone();
+        let start = || async move {
+            let owner = new_owner(&caller);
+            let launch = owner.launch();
+            let id = Ulid::new().to_string();
+            match this.start_with_task(&id, worker, owner).await {
+                Ok(view) => Ok((view, launch)),
+                Err(e) => {
+                    this.remove_failed_worker(&id).await;
+                    Err(e)
+                }
+            }
+        };
+        let started = self.workers_started.once(request, start).await;
+        started.unwrap_or_else(|| Err(internal("starting a worker failed")))
+    }
+
+    async fn start_with_task(
+        &self,
+        id: &str,
+        worker: NewWorker,
+        owner: Owner,
+    ) -> Result<SessionView, SessionError> {
+        if worker.task.trim().is_empty() {
+            return Err(SessionError::EmptyPrompt);
+        }
+        let task = Mail {
+            kind: Some(MailKind::Task),
+            lead: Some(MailFrom {
+                session: worker.lead.session.clone(),
+                title: worker.lead.title.clone(),
+                agent: worker.lead_agent,
+                machine: worker.lead.machine.clone(),
+            }),
+            ..Mail::new(worker.opened_by, worker.task)
+        };
+        let opening = Opening {
+            id: id.to_string(),
+            agent_id: &worker.agent_id,
+            cwd: &worker.cwd,
+            title_by_user: worker.title.is_some(),
+            title: worker.title.unwrap_or_else(|| title_of(&task.text)),
+            lead: Some(worker.lead),
+            has_prompt: true,
+        };
+        let (view, _) = self.open_new(opening, owner).await?;
+        if let Some(id_or_name) = worker.model {
+            self.ask(id, |reply| Command::PickModel { id_or_name, reply })
+                .await?;
+        }
+        self.prompt_mail(id, task).await?;
+        Ok(view)
+    }
+
+    async fn remove_failed_worker(&self, id: &str) {
+        match self.delete(id).await {
+            Ok(()) | Err(SessionError::SessionNotFound) => {}
+            Err(e) => self.log.error(&format!(
+                "Couldn't remove worker {id}, which failed to start: {e}"
+            )),
+        }
+    }
+
     pub async fn set_lead(
         &self,
         id: &str,

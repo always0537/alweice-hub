@@ -8,7 +8,6 @@
 
 mod inbox;
 pub(crate) mod mail;
-mod once;
 mod remote;
 pub(crate) mod requests;
 mod services;
@@ -26,9 +25,9 @@ use ulid::Ulid;
 use hub_base::auth::sha256_hex;
 use hub_base::error::ApiError;
 use hub_base::log::Log;
+use hub_base::once::Once;
 use hub_base::paths::MAX_TEXT;
 pub use inbox::{Delivered, InboxError, Mail, MailFrom, Reachable, SessionInbox};
-use once::Once;
 use requests::{Answer, Requests, Unanswered};
 pub use tool::{ListSessions, SendMessage};
 

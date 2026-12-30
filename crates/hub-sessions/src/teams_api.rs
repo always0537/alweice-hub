@@ -1,19 +1,24 @@
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::put;
+use axum::routing::{post, put};
 use axum::{Json, Router};
-use hub_base::body::object;
+use hub_agent_base::session::MailFrom;
+use hub_base::body::{object, string_field};
 use hub_base::error::ApiError;
 use hub_base::paths::MAX_TEXT;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+use ulid::Ulid;
 
 use crate::SessionsState;
-use crate::sessions::{Caller, Team, TeamMember};
-use crate::sessions_api::may_talk;
+use crate::sessions::{Caller, NewWorker, Team, TeamMember};
+use crate::sessions_api::{launched, may_talk, session_name};
 
+const WORKERS_PATH: &str = "/api/team-sessions";
 const TEAM_PATH: &str = "/api/sessions/{id}/team";
 const LEAD_PATH: &str = "/api/sessions/{id}/team/lead";
 
@@ -22,6 +27,7 @@ const LEAD_SHAPE: &str =
 
 pub(crate) fn routes() -> Router<SessionsState> {
     Router::new()
+        .route(WORKERS_PATH, post(start_worker))
         .route(TEAM_PATH, put(set_team))
         .route(LEAD_PATH, put(set_lead))
 }
@@ -57,6 +63,68 @@ fn field<T: DeserializeOwned>(
     body.get(key)
         .and_then(|value| T::deserialize(value).ok())
         .ok_or_else(|| ApiError::bad_request(shape))
+}
+
+#[derive(Deserialize)]
+struct LeadOfWorker {
+    #[serde(flatten)]
+    member: TeamMember,
+    agent: String,
+}
+
+#[derive(Deserialize)]
+struct Task {
+    from: MailFrom,
+    text: String,
+}
+
+fn optional_text(body: &Map<String, Value>, key: &str) -> Result<Option<String>, ApiError> {
+    match body.get(key) {
+        None => Ok(None),
+        Some(_) => field(body, key, format!("\"{key}\" must be a string or null.")),
+    }
+}
+
+fn new_worker(body: &Map<String, Value>) -> Result<(Ulid, NewWorker), ApiError> {
+    let request = Ulid::from_string(string_field(body, "id")?)
+        .map_err(|_| ApiError::bad_request("\"id\" must be a ULID."))?;
+    let lead: LeadOfWorker = field(
+        body,
+        "lead",
+        "\"lead\" must have the strings \"session\", \"hub\", \"title\", \"agent\" and \"machine\".",
+    )?;
+    let task: Task = field(
+        body,
+        "task",
+        "\"task\" must have \"from\", with the strings \"session\", \"title\", \"agent\" and \"machine\", and the string \"text\".",
+    )?;
+    let title = optional_text(body, "title")?;
+    let worker = NewWorker {
+        agent_id: string_field(body, "agentId")?.to_string(),
+        cwd: string_field(body, "cwd")?.to_string(),
+        lead: lead.member,
+        lead_agent: lead.agent,
+        opened_by: task.from,
+        task: task.text,
+        title: title.as_deref().map(session_name).transpose()?,
+        model: optional_text(body, "model")?,
+    };
+    Ok((request, worker))
+}
+
+async fn start_worker(
+    State(state): State<SessionsState>,
+    caller: Caller,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let (request, worker) = match body_of(&caller, body).and_then(|body| new_worker(&body)) {
+        Ok(asked) => asked,
+        Err(e) => return e.into_response(),
+    };
+    match state.sessions.start_worker(request, worker, caller).await {
+        Ok(started) => launched(StatusCode::CREATED, started),
+        Err(e) => state.session_error("start worker", e),
+    }
 }
 
 async fn set_lead(

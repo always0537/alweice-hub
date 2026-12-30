@@ -3,10 +3,11 @@
 mod common;
 
 use common::live::*;
-use common::{JSON, Resp, Socket, TestCore, browser, connect, sign_in, until};
+use common::{JSON, Resp, START, Socket, TestCore, browser, connect, sign_in, until};
 use serde_json::{Value, json};
 
 const LAUNCH: &str = "x-alweice-launch";
+const WORKERS: &str = "/api/team-sessions";
 const NOBODY: &str = "01JF9Q0000000000000000000";
 
 fn team_core() -> (TestCore, String) {
@@ -173,6 +174,11 @@ fn leads_that_are_refused() {
     let (worker, other) = (start(&c, &agent), start(&c, &agent));
     let elsewhere = member("01LEADA", "Ship v1");
     assert_eq!(ok(&put_lead(&c, &worker, &elsewhere))["lead"], elsewhere);
+    let mut third = new_worker(&c, &agent);
+    third["lead"]["session"] = json!(worker);
+    let r = post_worker(&c, &third);
+    assert_error(&r, 400, "BAD_LEAD", "This session can't be the lead.");
+    assert_eq!(list(&c).len(), 2);
     for (of, lead) in [(&other, &other), (&other, &worker), (&worker, &worker)] {
         let r = put_lead(&c, of, &member(lead, "x"));
         assert_error(&r, 400, "BAD_LEAD", "This session can't be the lead.");
@@ -274,6 +280,7 @@ fn only_with_the_token() {
             team_path(&id),
             json!({"team": team("01HUBA", &[]), "was": null}),
         ),
+        ("POST", WORKERS.to_string(), new_worker(&c, &agent)),
     ];
     for (method, path, body) in &calls {
         let body = body.to_string();
@@ -313,4 +320,190 @@ fn a_running_one_needs_its_launch() {
     assert_eq!(ok(&put(id, None))["lead"], lead);
     let r = put(NOBODY, None);
     assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
+}
+
+const TASK: &str = "Fix the failing tests\nAll of them";
+
+fn new_worker(c: &TestCore, agent: &str) -> Value {
+    let mut lead = member("01LEADA", "Ship v1");
+    lead["agent"] = json!("Boss");
+    json!({
+        "id": ulid::Ulid::new().to_string(),
+        "agentId": agent,
+        "cwd": work_text(c),
+        "lead": lead,
+        "task": {
+            "from": {"session": "01OTHER", "title": "Plan", "agent": "Helper", "machine": "dev-box"},
+            "text": TASK,
+        },
+    })
+}
+
+fn post_worker(c: &TestCore, body: &Value) -> Resp {
+    send(c, "POST", WORKERS, Some(&body.to_string()))
+}
+
+fn calls_named(c: &TestCore, name: &str) -> Vec<Value> {
+    let mut calls = calls(c);
+    calls.retain(|call| call["call"] == name);
+    calls
+}
+
+#[test]
+fn a_worker_starts_with_its_task() {
+    let (c, agent) = team_core();
+    let mut socket = connect(&c);
+    let r = post_worker(&c, &new_worker(&c, &agent));
+    assert_eq!(r.status, 201, "{}", r.body);
+    let view = r.json();
+    let id = view["id"].as_str().unwrap();
+    let lead = member("01LEADA", "Ship v1");
+    let added = until(&mut socket, |e| e["type"] == "session.added");
+    for shown in [&view, &added.last().unwrap()["data"], &listed(&c, id)] {
+        assert_eq!(shown["lead"], lead);
+        assert_eq!(shown["title"], "Fix the failing tests");
+    }
+
+    let given = calls_named(&c, "prompt")[0]["text"].take();
+    let lines: Vec<&str> = given.as_str().unwrap().lines().collect();
+    let opened_by =
+        r#"Opened by: {"session":"01OTHER","title":"Plan","agent":"Helper","machine":"dev-box"}"#;
+    let led_by =
+        r#"Lead: {"session":"01LEADA","title":"Ship v1","agent":"Boss","machine":"OFFICE-PC"}"#;
+    assert_eq!(&lines[1..3], [opened_by, led_by]);
+    assert!(given.as_str().unwrap().ends_with(&format!("\n\n{TASK}")));
+
+    let (of, launch) = r.header(LAUNCH).unwrap().split_once(':').unwrap();
+    assert_eq!(of, id);
+    let no_lead = json!({"lead": null});
+    ok(&put_with_launch(&c, &lead_path(id), Some(launch), &no_lead));
+}
+
+#[test]
+fn a_worker_gets_its_title_and_model() {
+    let (c, agent) = team_core();
+    let named = ev("title", json!({"title": "The agent's own"}));
+    let steps = on_prompt(json!([named, turn_done()]));
+    let models = json!([{"id": "default", "name": "Default"}, {"id": "m-2", "name": "Fast"}]);
+    let start = json!({"agentSessionId": null, "models": models});
+    write_script(&c, live(start, steps));
+    for (id_or_name, title) in [("FAST", " My\ntitle "), ("M-2", "My title")] {
+        let before = call_names(&c).len();
+        let mut body = new_worker(&c, &agent);
+        body["title"] = json!(title);
+        body["model"] = json!(id_or_name);
+        let r = post_worker(&c, &body);
+        assert_eq!(r.status, 201, "{}", r.body);
+        let id = r.json()["id"].as_str().unwrap().to_string();
+        wait_until("the turn to end", || listed(&c, &id)["attention"] == "done");
+        assert_eq!(listed(&c, &id)["title"], "My title");
+        let calls = calls(&c).split_off(before);
+        let names: Vec<_> = calls.iter().map(|call| &call["call"]).collect();
+        assert_eq!(names, ["start", "set_model", "prompt"]);
+        assert_eq!(calls[1]["model"], "m-2");
+    }
+    let too_long = "a".repeat(201);
+    for (title, message) in [
+        (" \n", "The name can't be empty."),
+        (&too_long, "The name can be at most 200 characters."),
+    ] {
+        let mut body = new_worker(&c, &agent);
+        body["title"] = json!(title);
+        assert_error(&post_worker(&c, &body), 400, "BAD_REQUEST", message);
+    }
+    assert_eq!(list(&c).len(), 2);
+}
+
+fn assert_nothing_left(c: &TestCore, body: &Value, status: u16, code: &str) -> Resp {
+    let ids = |c| -> Vec<Value> { list(c).into_iter().map(|mut s| s["id"].take()).collect() };
+    let agents_running = |c| {
+        let ended = calls_named(c, "close").len() + calls_named(c, "kill").len();
+        calls_named(c, "start").len() - ended
+    };
+    let (sessions, running) = (ids(c), agents_running(c));
+    let r = post_worker(c, body);
+    assert_eq!((r.status, r.code().as_str()), (status, code), "{}", r.body);
+    assert_eq!(ids(c), sessions, "{code}");
+    assert_eq!(agents_running(c), running, "{code}");
+    r
+}
+
+#[test]
+fn one_that_fails_leaves_nothing() {
+    let (c, agent) = team_core();
+    let with = |key: &str, value: Value| {
+        let mut body = new_worker(&c, &agent);
+        body[key] = value;
+        body
+    };
+    let missing = work(&c).join("missing").display().to_string();
+    assert_nothing_left(&c, &with("cwd", json!(missing)), 400, "CWD_NOT_FOUND");
+    assert_nothing_left(&c, &with("agentId", json!("x")), 404, "AGENT_NOT_FOUND");
+    let mut blank = new_worker(&c, &agent);
+    blank["task"]["text"] = json!(" \n");
+    assert_nothing_left(&c, &blank, 400, "EMPTY_PROMPT");
+    let mut no_lead_agent = new_worker(&c, &agent);
+    no_lead_agent["lead"]
+        .as_object_mut()
+        .unwrap()
+        .remove("agent");
+    assert_nothing_left(&c, &no_lead_agent, 400, "BAD_REQUEST");
+    assert_nothing_left(&c, &with("id", json!("x")), 400, "BAD_REQUEST");
+    assert!(calls(&c).is_empty());
+
+    let unknown = with("model", json!("x"));
+    let r = assert_nothing_left(&c, &unknown, 400, "UNKNOWN_MODEL");
+    let message = r#"Unknown model "x". This agent has: Default, Fast."#;
+    assert_eq!(r.json()["error"]["message"], message);
+
+    let refuse = json!({"prompts": [{"error": {"kind": "rejected", "message": "no"}}]});
+    write_script(&c, live(json!({"agentSessionId": null}), refuse));
+    assert_nothing_left(&c, &new_worker(&c, &agent), 424, "AGENT_REJECTED");
+    assert_eq!(calls_named(&c, "start").len(), 2);
+
+    let broken = json!({"agentSessionId": null, "error": {"kind": "spawn", "message": "x"}});
+    write_script(&c, live(broken, json!({})));
+    let before = list(&c);
+    let r = post_worker(&c, &new_worker(&c, &agent));
+    assert_eq!((r.status, r.code().as_str()), (424, "AGENT_START_FAILED"));
+    assert_eq!(list(&c), before);
+}
+
+#[test]
+fn an_agent_held_back_by_its_quota_gets_no_worker() {
+    let (c, agent) = team_core();
+    let nearly_full = ev(
+        "quota",
+        json!({
+            "windows": [{"id": "5h", "label": "5h", "usedBp": 9600, "resetsAt": START + 3600}],
+            "extra": {"available": true, "spendingUntil": null},
+        }),
+    );
+    let fill = on_prompt(json!([nearly_full]));
+    write_script(&c, live(json!({"agentSessionId": null}), fill));
+    let filling = start(&c, &agent);
+    wait_until("the pause", || listed(&c, &filling)["state"] == "ended");
+    assert_nothing_left(&c, &new_worker(&c, &agent), 409, "QUOTA_PAUSED");
+}
+
+#[test]
+fn the_same_id_starts_one() {
+    let (c, agent) = team_core();
+    let slow = json!({"agentSessionId": null, "delayMs": 300});
+    write_script(&c, live(slow, on_prompt(json!([turn_done()]))));
+    let body = new_worker(&c, &agent);
+    let ask = || {
+        let r = post_worker(&c, &body);
+        assert_eq!(r.status, 201, "{}", r.body);
+        r.header(LAUNCH).unwrap().to_string()
+    };
+    let (one, two) = std::thread::scope(|scope| {
+        let (one, two) = (scope.spawn(ask), scope.spawn(ask));
+        (one.join().unwrap(), two.join().unwrap())
+    });
+    assert_eq!(one, two);
+    assert_eq!(ask(), one);
+    assert_eq!(list(&c).len(), 1);
+    assert_eq!(calls_named(&c, "start").len(), 1);
+    assert_eq!(calls_named(&c, "prompt").len(), 1);
 }

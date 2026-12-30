@@ -10,7 +10,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, pa
 use super::SessionError;
 use super::recent;
 use super::rename::normalize;
-use super::teams::{Reports, Team, TeamMember};
+use super::teams::{self, Reports, Team, TeamMember};
 
 /// A `sessions` row joined with its agent.
 #[derive(Debug, Clone)]
@@ -203,7 +203,9 @@ pub(super) struct NewSession {
     pub agent_session_id: String,
     pub cwd: String,
     pub title: String,
+    pub title_by_user: bool,
     pub updated_at: i64,
+    pub lead: Option<TeamMember>,
 }
 
 /// Adds a session, checking in the same transaction that its agent still exists (so an agent
@@ -224,14 +226,15 @@ pub(super) fn insert(conn: &mut Connection, new: &NewSession) -> Result<Row, Ses
         return Err(SessionError::AgentNotFound);
     }
     let result = tx.execute(
-        "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, title_by_user, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             new.id,
             new.agent_id,
             new.agent_session_id,
             new.cwd,
             new.title,
+            new.title_by_user,
             new.updated_at
         ],
     );
@@ -241,6 +244,9 @@ pub(super) fn insert(conn: &mut Connection, new: &NewSession) -> Result<Row, Ses
             return Err(SessionError::AlreadyAdded);
         }
         Err(e) => return Err(internal(e)),
+    }
+    if let Some(lead) = &new.lead {
+        teams::set_lead(&tx, &new.id, Some(lead))?;
     }
     recent::record(&tx, &new.agent_id, &new.cwd)?;
     let row = find(&tx, &new.id)?.ok_or_else(|| internal("the new session was not stored"))?;

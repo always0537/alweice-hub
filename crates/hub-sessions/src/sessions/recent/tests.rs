@@ -26,7 +26,9 @@ fn insert(
         agent_session_id: agent_session_id.to_string(),
         cwd: cwd.to_string(),
         title: String::new(),
+        title_by_user: false,
         updated_at: START,
+        lead: None,
     };
     db::insert(conn, &new).map(|_| ())
 }

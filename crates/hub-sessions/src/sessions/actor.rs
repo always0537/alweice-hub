@@ -94,6 +94,10 @@ pub(super) enum Command {
         model: String,
         reply: oneshot::Sender<Result<String, SessionError>>,
     },
+    PickModel {
+        id_or_name: String,
+        reply: oneshot::Sender<Result<String, SessionError>>,
+    },
     /// Switches the mode; answers it once the agent did (K104).
     SetMode {
         mode: String,
@@ -850,6 +854,7 @@ impl Actor {
                 let _ = reply.send(self.reply(&request_id, text).await);
             }
             Command::SetModel { model, reply } => self.set_model(model, reply).await,
+            Command::PickModel { id_or_name, reply } => self.pick_model(&id_or_name, reply).await,
             Command::SetMode { mode, reply } => self.set_mode(mode, reply).await,
             Command::SetEffort { effort, reply } => self.set_effort(effort, reply).await,
             Command::Rename { title, reply } => self.rename(title, reply).await,
@@ -906,6 +911,25 @@ impl Actor {
         }
         let sent = self.live.set_model(&model).await;
         self.wait_switch(sent, model, "set_model", reply);
+    }
+
+    async fn pick_model(
+        &mut self,
+        id_or_name: &str,
+        reply: oneshot::Sender<Result<String, SessionError>>,
+    ) {
+        let asked = id_or_name.to_lowercase();
+        let by_id = self.models.iter().find(|m| m.id.to_lowercase() == asked);
+        let by_name = || self.models.iter().find(|m| m.name.to_lowercase() == asked);
+        match by_id.or_else(by_name) {
+            Some(model) => self.set_model(model.id.clone(), reply).await,
+            None => {
+                let _ = reply.send(Err(SessionError::NoSuchModel {
+                    asked: id_or_name.to_string(),
+                    known: self.models.iter().map(|m| m.name.clone()).collect(),
+                }));
+            }
+        }
     }
 
     async fn set_mode(
