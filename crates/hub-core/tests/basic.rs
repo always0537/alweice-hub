@@ -79,6 +79,7 @@ fn registered_limits_answer_413() {
         ("PUT", "/api/agents/x/prompt", &page),
         ("POST", "/api/sessions/x/mail", &token),
         ("POST", "/api/hub-requests/x", &token),
+        ("PUT", "/api/service-tools/x", &token),
     ] {
         // Only declared: the core refuses it before it reads the body.
         let declared = [headers, &[("Content-Length", &over)]].concat();

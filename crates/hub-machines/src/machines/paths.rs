@@ -2,7 +2,7 @@ use hub_base::paths::PathMatch::{Exact, Prefix, PrefixSuffix, SegmentsThenAny};
 use hub_base::paths::{Forward, Limit, MESSAGE_BODY_LIMIT, PathRule};
 
 use crate::messages::requests::REQUESTS_PATH;
-use crate::service_tools::LISTS_PATH;
+use crate::service_tools::{CHANGES_PATH, LISTS_PATH};
 
 /// The rules of the paths of the machines and of what goes with them.
 pub fn rules() -> Vec<PathRule> {
@@ -32,7 +32,8 @@ fn limits() -> [PathRule; 3] {
 /// remote token (`hub/update`, PRD-35); the browser's devices and pushes are this core's;
 /// `launches` says which sessions are this core's; only a Hub says which session a mail is from,
 /// never a page; `hub-requests` holds what an agent there asked this Hub, and the answer; each Hub
-/// gives its own sessions their tools (`service-tools`).
+/// gives its own sessions their tools (`service-tools`) and says when they change
+/// (`service-changes`).
 fn refused() -> impl Iterator<Item = PathRule> {
     [
         Exact("/api/events"),
@@ -49,6 +50,8 @@ fn refused() -> impl Iterator<Item = PathRule> {
         Prefix("/api/hub-requests/"),
         Exact(LISTS_PATH),
         Prefix("/api/service-tools/"),
+        Exact(CHANGES_PATH),
+        Prefix("/api/service-changes/"),
         Prefix("/api/devices"),
         SegmentsThenAny(&["api", "sessions", "*", "mail"]),
     ]

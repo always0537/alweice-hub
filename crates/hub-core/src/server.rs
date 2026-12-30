@@ -37,7 +37,7 @@ use tokio::task::JoinHandle;
 
 use crate::adapters::{
     AgentParts, MachineFiles, PluginSessions, PluginsOfLaunch, ServicesForMachines, SessionMails,
-    ToolsOfServices, notices_for_push,
+    ToolsOfServices, changes_of_both, notices_for_push,
 };
 use crate::agent_mcp::AgentMcp;
 use crate::agents;
@@ -534,6 +534,10 @@ pub async fn serve(
             elsewhere: machines_part.state.services.clone(),
             messages,
             log: env.log.clone(),
+            changes: changes_of_both(
+                services.state.services.changed(),
+                machines_part.state.services.changed(),
+            ),
         }));
     machines_part
         .state

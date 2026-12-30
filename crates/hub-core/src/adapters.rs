@@ -161,6 +161,29 @@ pub(crate) struct ToolsOfServices {
     pub elsewhere: Arc<ServiceTools>,
     pub messages: Arc<Messages>,
     pub log: Log,
+    /// Goes up with those of `services` and of `elsewhere` ([`changes_of_both`]).
+    pub changes: watch::Receiver<u64>,
+}
+
+/// A number that goes up when either of the two does.
+pub(crate) fn changes_of_both(
+    mut one: watch::Receiver<u64>,
+    mut other: watch::Receiver<u64>,
+) -> watch::Receiver<u64> {
+    let (sender, both) = watch::channel(0);
+    tokio::spawn(async move {
+        loop {
+            let changed = tokio::select! {
+                changed = one.changed() => changed,
+                changed = other.changed() => changed,
+            };
+            if changed.is_err() {
+                return;
+            }
+            sender.send_modify(|changes| *changes += 1);
+        }
+    });
+    both
 }
 
 /// What this machine is called where the services keep what the user allowed.
@@ -278,7 +301,9 @@ impl ToolSource for ToolsOfServices {
     }
 
     fn changed(&self) -> watch::Receiver<u64> {
-        self.services.changed()
+        let mut changes = self.changes.clone();
+        changes.mark_unchanged();
+        changes
     }
 }
 

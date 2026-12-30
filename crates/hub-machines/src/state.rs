@@ -92,10 +92,13 @@ impl MachinesState {
         self.messages.set_inbox(inbox);
     }
 
-    /// Gives this Hub's sessions on the other machines its services; only the first call counts. For
-    /// before [`MachinesState::connect`].
+    /// Gives this Hub's sessions on the other machines its services, and tells those machines of
+    /// their changes. Call it once, before [`MachinesState::connect`].
     pub fn set_service_calls(&self, calls: Arc<dyn ServiceCalls>) {
-        self.services.set_calls(calls);
+        let (services, machines) = (self.services.clone(), (*self.machines).clone());
+        let changed = calls.changed();
+        services.set_calls(calls);
+        tokio::spawn(services.tell_changes(machines, changed, self.closing.clone()));
     }
 
     /// Starts pushing the `notices` of the sessions `notes` knows, which it holds weakly, those of

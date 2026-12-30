@@ -128,7 +128,10 @@ impl Remote {
 /// A Hub whose machine `m1` is the remote, where the Hub's session `S1` runs.
 fn with_remote(calls: Arc<FakeCalls>) -> (TestCore, Remote) {
     let a = common::start();
-    a.state().set_service_calls(calls);
+    {
+        let _runtime = a.rt.enter();
+        a.state().set_service_calls(calls);
+    }
     let remote = Remote {
         requests: Arc::default(),
         answers: Arc::default(),
