@@ -36,8 +36,8 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::adapters::{
-    AgentParts, MachineFiles, PluginSessions, PluginsOfLaunch, SessionMails, ToolsOfServices,
-    notices_for_push,
+    AgentParts, MachineFiles, PluginSessions, PluginsOfLaunch, ServicesForMachines, SessionMails,
+    ToolsOfServices, changes_of_both, notices_for_push,
 };
 use crate::agent_mcp::AgentMcp;
 use crate::agents;
@@ -488,7 +488,7 @@ pub async fn serve(
             files: files.state.clone(),
             tools: vec![
                 Arc::new(ListSessions(messages.clone())),
-                Arc::new(SendMessage(messages)),
+                Arc::new(SendMessage(messages.clone())),
             ],
             browsers,
             // Needs you, done and failed go to the notifier, which pushes them (PRD-25).
@@ -531,8 +531,19 @@ pub async fn serve(
         .set_tool_source(Arc::new(ToolsOfServices {
             sessions: Arc::downgrade(&sessions),
             services: services.state.services.clone(),
+            elsewhere: machines_part.state.services.clone(),
+            messages,
             log: env.log.clone(),
+            changes: changes_of_both(
+                services.state.services.changed(),
+                machines_part.state.services.changed(),
+            ),
         }));
+    machines_part
+        .state
+        .set_service_calls(Arc::new(ServicesForMachines(
+            services.state.services.clone(),
+        )));
     let transfers_part = hub_transfers::assemble(
         &env,
         hub_transfers::Deps {

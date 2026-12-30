@@ -79,7 +79,11 @@ impl Sessions {
         let (_, new) = self.resume_now(id, &caller, WhilePaused::Refuse).await?;
         launch.clone_from(&new);
         let caller = match new {
-            Some(new) => Caller::Elsewhere(Some(new)),
+            Some(new) => Caller::Elsewhere {
+                launch: Some(new),
+                // Its agent has started already.
+                tools: None,
+            },
             None => caller,
         };
         // It may have been taken over since.

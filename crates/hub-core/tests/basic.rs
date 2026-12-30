@@ -53,7 +53,7 @@ fn every_part_needs_sign_in() {
     }
 }
 
-/// No service is offered yet. A path of no part is a 404 with the token too.
+/// A path of no part is a 404 with the token too.
 #[test]
 fn the_services_part_is_wired() {
     let (c, cookie) = core();
@@ -62,7 +62,32 @@ fn the_services_part_is_wired() {
     let message = "This is only for a signed-in browser.";
     assert_error(&r, 403, "BROWSER_ONLY", message);
     let r = browser(&c, &cookie, "DELETE", path, None);
-    assert_error(&r, 404, "NOT_FOUND", "Not found.");
+    assert_eq!(r.status, 204, "{}", r.body);
+}
+
+/// Nobody is signed in, so nothing is asked of it; what the agents get is in `mcp_cross.rs`.
+#[test]
+fn jira_is_offered() {
+    let (c, cookie) = core();
+    let services = || {
+        let r = browser(&c, &cookie, "GET", "/api/services", None);
+        assert_eq!(r.status, 200, "{}", r.body);
+        r.json()["services"].take()
+    };
+    let before = services();
+    assert_eq!(before.as_array().unwrap().len(), 1, "{before}");
+    assert_eq!(
+        (&before[0]["id"], &before[0]["state"]),
+        (&json!("jira"), &json!("off"))
+    );
+    let r = browser(&c, &cookie, "POST", "/api/services/refresh", Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(services(), before);
+
+    let r = with_token(&c, "GET", "/api/hub", None);
+    let features = r.json()["features"].take();
+    let features = features.as_array().unwrap();
+    assert!(features.contains(&json!("service-tools")), "{features:?}");
 }
 
 #[test]
@@ -79,6 +104,7 @@ fn registered_limits_answer_413() {
         ("PUT", "/api/agents/x/prompt", &page),
         ("POST", "/api/sessions/x/mail", &token),
         ("POST", "/api/hub-requests/x", &token),
+        ("PUT", "/api/service-tools/x", &token),
     ] {
         // Only declared: the core refuses it before it reads the body.
         let declared = [headers, &[("Content-Length", &over)]].concat();

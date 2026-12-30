@@ -4,11 +4,9 @@
 // Machines: once shown it stays, only hidden, until the dialog is closed, as unmounting it cancels
 // a machine being added. Plugins and Services draw their own heading, with more beside it. So does
 // System prompt, which has the whole pane to itself: only its text scrolls. Enlarged, it is the only
-// thing in the dialog; above a phone's keyboard the list of parts makes room for it. Services is only listed when there are some, so they are read whichever
-// part is shown.
-import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
+// thing in the dialog; above a phone's keyboard the list of parts makes room for it.
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import { machineOf, machinesState } from '../../machines'
-import { followServices, servicesState } from '../../services'
 import { texts } from '../../texts'
 import { type SettingsSection, ui } from '../../ui'
 import Icon from '../ui/Icon.vue'
@@ -35,17 +33,6 @@ const SECTIONS: { id: SettingsSection; label: string; icon: IconName }[] = [
   { id: 'machines', label: texts.machines, icon: 'server' },
   { id: 'devices', label: texts.devices, icon: 'devices' },
 ]
-onBeforeUnmount(followServices())
-const listed = computed(() =>
-  SECTIONS.filter((s) => s.id !== 'services' || (servicesState.list ?? []).length > 0),
-)
-watch(
-  () => ui.section === 'services' && servicesState.list?.length === 0,
-  (isNothing) => {
-    if (isNothing) ui.section = 'thisDevice'
-  },
-  { immediate: true },
-)
 const heading = computed(() => SECTIONS.find((s) => s.id === ui.section)?.label)
 
 function show(section: SettingsSection, e: MouseEvent) {
@@ -104,7 +91,7 @@ watch(
       :class="ui.section === 'systemPrompt' ? 'max-md:overflow-y-auto' : 'max-md:shrink-0'"
     >
       <button
-        v-for="{ id, label, icon } in listed"
+        v-for="{ id, label, icon } in SECTIONS"
         :key="id"
         type="button"
         class="inline-flex h-8 shrink-0 items-center gap-2 rounded-lg px-2.5 text-left text-[13px] hover:bg-sunken hover:text-fg max-md:gap-1 max-md:px-1"

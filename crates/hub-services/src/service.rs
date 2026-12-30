@@ -5,9 +5,6 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-/// Whether the services are offered. Off until all of PRD-72 is there; only tests have some then.
-const OPEN: bool = false;
-
 /// An outside service with an MCP endpoint. The tests of the web app read theirs from JSON.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,7 +41,7 @@ pub struct Lookup {
 }
 
 pub(crate) fn offered() -> Vec<Service> {
-    if OPEN { vec![jira()] } else { Vec::new() }
+    vec![jira()]
 }
 
 /// The scopes for deleting and administering are left out: companies have those tools off.

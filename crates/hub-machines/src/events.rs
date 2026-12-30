@@ -251,6 +251,8 @@ async fn events(
         // Listed before what is still open is read: a request made in between comes twice rather
         // than never.
         let relay = state.relays.connect();
+        // What changed at that Hub while it could not say so.
+        state.services.note_change();
         for text in state.messages.requests().open() {
             relay.say(text);
         }

@@ -21,6 +21,7 @@ use crate::push::notifier::{self, FromRemote};
 use crate::push::{Notice, Push, SessionNotes};
 use crate::relays::Relays;
 use crate::self_update::SelfUpdate;
+use crate::service_tools::{ServiceCalls, ServiceTools};
 use crate::update_api::{self, Plan, Updates};
 
 /// What the routes of this part work with; its clones share everything.
@@ -45,6 +46,8 @@ pub struct MachinesState {
     pub(crate) received: Arc<Received>,
     /// The messages between sessions, and what other Hubs are asked for them.
     pub messages: Arc<Messages>,
+    /// The tools of the services for the sessions of one Hub on another's machine (PRD-72).
+    pub services: Arc<ServiceTools>,
     /// How many event sockets are open (or being opened); stopping waits for none.
     pub(crate) sockets: watch::Sender<usize>,
     /// How many of those are a browser's (signed in with a cookie, not the CLI's token); the
@@ -87,6 +90,15 @@ impl MachinesState {
     /// agent is told that the core is shutting down.
     pub fn set_inbox(&self, inbox: Arc<dyn SessionInbox>) {
         self.messages.set_inbox(inbox);
+    }
+
+    /// Gives this Hub's sessions on the other machines its services, and tells those machines of
+    /// their changes. Call it once, before [`MachinesState::connect`].
+    pub fn set_service_calls(&self, calls: Arc<dyn ServiceCalls>) {
+        let (services, machines) = (self.services.clone(), (*self.machines).clone());
+        let changed = calls.changed();
+        services.set_calls(calls);
+        tokio::spawn(services.tell_changes(machines, changed, self.closing.clone()));
     }
 
     /// Starts pushing the `notices` of the sessions `notes` knows, which it holds weakly, those of

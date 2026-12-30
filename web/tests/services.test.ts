@@ -126,50 +126,39 @@ const toolNames = (group: string) =>
     .map((t) => t.text())
 
 describe('the page', () => {
-  it('is not listed while there are none', async () => {
+  it('is always listed, and says why it could not be read', async () => {
     const parts = () => wrapper.findAll('nav[aria-label=Settings] button').map((b) => b.text())
-    const others = [
+    const all = [
       'This device',
       'Agents',
       'System prompt',
       'Plugins',
+      'Services',
       'Variables',
       'Machines',
       'Devices',
     ]
-
     await start(list())
     openSettings('agents')
     await settle()
-    expect(reads()).toBe(1)
-    expect(parts()).toEqual(others)
+    expect(parts()).toEqual(all)
+    // Only read where they are shown.
+    expect(reads()).toBe(0)
 
     for (const failure of [error(500, 'INTERNAL', 'No.'), 'network-error'] as const) {
       closeDialog()
       await settle()
       answer('GET /api/services', failure)
-      await press('settings')
-      expect(parts()).toEqual(others)
-      expect(has('this-device-theme')).toBe(true)
+      openSettings('services')
+      await settle()
+      expect(parts()).toEqual(all)
+      expect(ui.section).toBe('services')
+      expect(byTest('services-failed').text()).toBe(`Couldn't load services: ${CANT_REACH}`)
       expect(has('unreachable')).toBe(false)
     }
-
-    closeDialog()
-    await settle()
-    vi.useFakeTimers()
-    try {
-      answer('GET /api/services', 'pending')
-      openSettings()
-      await vi.advanceTimersByTimeAsync(10_000)
-    } finally {
-      vi.useRealTimers()
-    }
-    await settle()
-    expect(parts()).toEqual(others)
-    expect(has('unreachable')).toBe(false)
   })
 
-  it('says why it could not be read', async () => {
+  it('says that it is being read', async () => {
     const reading = later()
     await start(reading.reply)
     openSettings('services')
@@ -198,12 +187,12 @@ describe('the page', () => {
   it('opening it asks for the newest tools', async () => {
     await start(list(connected()))
     await press('settings')
-    expect([reads(), refreshes()]).toEqual([1, 0])
+    expect([reads(), refreshes()]).toEqual([0, 0])
     await press('settings-nav-services')
     expect([reads(), refreshes()]).toEqual([1, 1])
     await press('settings-nav-agents')
     await press('settings-nav-services')
-    expect([reads(), refreshes()]).toEqual([1, 2])
+    expect([reads(), refreshes()]).toEqual([2, 2])
   })
 
   it('a connected service', async () => {
@@ -794,8 +783,8 @@ describe('for which agents a service is on', () => {
   it('a machine that cannot be asked', async () => {
     const machines = [
       machine('off', { state: 'offline' }),
-      machine('old', { features: ['plugins'] }),
-      machine('new', { compatible: false }),
+      machine('old', { features: ['plugins', 'plugin-settings', 'plugin-auto-update'] }),
+      machine('new', { compatible: false, remoteVersion: '0.9.0' }),
       machine('bad'),
     ]
     await showMachines(connected(), ...machines)
@@ -804,7 +793,7 @@ describe('for which agents a service is on', () => {
     for (const [id, said] of [
       ['off', 'box-off is offline. Connect it to choose which of its agents can use the services.'],
       ['old', update('box-old')],
-      ['new', update('box-new')],
+      ['new', "Version doesn't match: this Hub 0.8.0, the machine 0.9.0"],
     ] as const) {
       await pick('services-machine', `box-${id}`)
       expect(byTest('services-notice').text()).toBe(said)

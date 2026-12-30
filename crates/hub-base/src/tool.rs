@@ -144,8 +144,17 @@ pub struct ToolDef {
     pub annotations: Option<Value>,
 }
 
-/// What the user said when asked about a call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What one Hub gives a session it starts on another machine, for one service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GivenService {
+    pub tools: Vec<ToolDef>,
+    /// Those of the machine the session runs on.
+    pub switches: ServiceSwitches,
+}
+
+/// What the user said when asked about a call. Goes from one Hub to another as JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Approved {
     Once,
     /// This tool, for the rest of the session.

@@ -275,7 +275,7 @@ export const machine = (id: string, over: Partial<MachineView> = {}): MachineVie
   compatible: true,
   remoteVersion: '0.18.0',
   remoteApi: 1,
-  features: ['files', 'plugins', 'plugin-settings', 'plugin-auto-update'],
+  features: ['files', 'plugins', 'plugin-settings', 'plugin-auto-update', 'service-tools'],
   ...over,
 })
 export const remote = (id: string) => `/api/machines/${id}/api`

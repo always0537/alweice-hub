@@ -1,8 +1,8 @@
 //! The other machines and what talks to them: adding and connecting machines over SSH and passing
 //! requests on to them ([`machines`]), the event sockets and the relays ([`events`], [`relays`]),
-//! the sessions started there ([`launches`]), the messages between sessions ([`messages`]), Web
-//! Push ([`push`]), the updates of this Hub and the others ([`self_update`], [`update_api`]), what
-//! this Hub says of itself ([`hub`]) and the browsers signed in to it ([`devices`]).
+//! the sessions started there ([`launches`]), the messages between sessions ([`messages`]), the
+//! tools of the services those sessions get ([`service_tools`]), Web Push ([`push`]), the updates of
+//! this Hub and the others ([`self_update`], [`update_api`]), what this Hub says of itself ([`hub`]) and the browsers signed in to it ([`devices`]).
 
 pub mod devices;
 mod errors;
@@ -15,6 +15,7 @@ pub mod messages;
 pub mod push;
 pub mod relays;
 pub mod self_update;
+pub mod service_tools;
 mod state;
 #[cfg(test)]
 mod store;
@@ -41,6 +42,7 @@ use messages::Messages;
 use push::Push;
 use relays::Relays;
 use self_update::{SelfUpdate, Updater};
+use service_tools::ServiceTools;
 use update_api::Updates;
 
 pub use hooks::Hooks;
@@ -91,10 +93,12 @@ pub async fn assemble(
 ) -> Result<Part<MachinesState>, String> {
     let config = &env.config;
     let relays = Relays::new(deps.browsers.clone(), hooks.relay_grace());
+    let services = Arc::new(ServiceTools::new(env.log.clone()));
     let messages = Arc::new(Messages::new(
         config.computer_name.clone(),
         env.log.clone(),
         relays.clone(),
+        services.clone(),
         hooks.mail_wait(),
         hooks.request_wait(),
     ));
@@ -160,6 +164,7 @@ pub async fn assemble(
         base_hooks: env.hooks.clone(),
         received: Arc::default(),
         messages,
+        services,
         sockets: watch::channel(0).0,
         browsers: deps.browsers,
         relays,
@@ -199,5 +204,6 @@ fn routes() -> Router<MachinesState> {
         .merge(machines::forward::routes())
         .merge(launches::routes())
         .merge(messages::requests::routes())
+        .merge(service_tools::routes())
         .merge(update_api::routes())
 }

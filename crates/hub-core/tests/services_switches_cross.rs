@@ -5,13 +5,15 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use common::live::{add_agent, work, work_text};
+use common::live::{work, work_text};
 use common::messages::Hub;
-use common::plugins::{Repo, default_dir, repo_key, sh};
+use common::plugins::{default_dir, sh};
 use common::quota::{cli, until};
-use common::services::{Call, asked, hub_with_jira, questions, service_tools, set};
+use common::services::{
+    Call, asked, hub_with_jira, other_claude, questions, repo, service_tools, set, switch,
+};
 use hub_platform::testing::{write_failing_cli, write_fake_cli};
 use hub_services::testing::{FakeService, Step};
 use serde_json::{Value, json};
@@ -23,27 +25,14 @@ fn hub() -> (Hub, FakeService) {
     hub_with_jira(|_| {})
 }
 
-fn put(hub: &Hub, body: Value) {
-    let r = hub.page("PUT", "/api/services/jira/switches", &body.to_string());
-    assert_eq!(r.status, 200, "{}", r.body);
-}
-
 fn set_agent(hub: &Hub, agent: &str, on: bool) {
-    put(hub, json!({ "machine": "local", "agent": agent, "on": on }));
+    switch(hub, json!({ "machine": "local", "agent": agent, "on": on }));
 }
 
 /// Sets it for the Claude Code agents.
 fn set_project(hub: &Hub, project: &str, on: Value) {
     let body = json!({ "machine": "local", "project": project, "kind": "claude", "on": on });
-    put(hub, body);
-}
-
-/// A signed-in Claude Code agent besides the one there is.
-fn other_claude(hub: &Hub) -> String {
-    let dir = hub.c.home().join(".claude-other");
-    fs::create_dir(&dir).unwrap();
-    fs::write(dir.join(".credentials.json"), "").unwrap();
-    add_agent(&hub.c, dir.to_str(), "Other")
+    switch(hub, body);
 }
 
 fn codex(hub: &Hub) -> String {
@@ -52,13 +41,6 @@ fn codex(hub: &Hub) -> String {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("auth.json"), "").unwrap();
     hub_sessions::testing::live::add_agent(&hub.c, "codex", None, "Codex")
-}
-
-/// A repo, and the key of its project.
-fn repo(hub: &Hub) -> (PathBuf, String) {
-    let dir = Repo::new(&hub.c, "one", &[("a.txt", "a")]).dir;
-    let key = repo_key(&dir);
-    (dir, key)
 }
 
 fn start_in(hub: &Hub, agent: &str, dir: &Path) -> Value {

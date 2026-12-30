@@ -22,7 +22,9 @@
 //!
 //! A session is talked to only by the Hub that started it or took it over (PRD-57). The remote
 //! gives this core a launch for each it starts or takes over: it is kept here (`launches`), goes
-//! out with every request about that session, and never reaches the browser.
+//! out with every request about that session, and never reaches the browser. Before it asks for a
+//! session to be started, this core sends the remote the tools of its services for it
+//! (`service_tools`, PRD-72).
 //!
 //! Every answer that is not the remote's own comes with this core's error body and never as
 //! `502` or `504` (a proxy in front of this core replaces their body) or a bare 5xx (the web app
@@ -40,11 +42,11 @@ use axum::routing::any;
 use axum::{Extension, Json, Router};
 use hub_base::auth::{Auth, VIA_BROWSER, VIA_HEADER};
 use hub_base::body::idle_limited;
-use hub_base::caller::LAUNCH_HEADER;
+use hub_base::caller::{LAUNCH_HEADER, SERVICES_HEADER};
 use hub_base::error::ApiError;
 use hub_base::lock;
 pub(crate) use hub_base::paths::raw_rest;
-use hub_base::paths::{BODY_LIMIT, Forward, PathRules};
+use hub_base::paths::{BODY_LIMIT, Forward, MESSAGE_BODY_LIMIT, PathRules};
 use serde_json::{Value, json};
 
 use super::{HttpClient, MachineId, Machines, Reason, Route};
@@ -85,13 +87,22 @@ fn session_of(rest: &str) -> Option<&str> {
     }
 }
 
-/// Whether the request starts a session or takes one over, so its answer may give a launch.
-fn is_launch(method: &Method, rest: &str) -> bool {
-    method == Method::POST
-        && matches!(
-            rest.split('/').collect::<Vec<_>>().as_slice(),
-            ["sessions"] | ["sessions", _, "resume" | "take-over"]
-        )
+/// A request whose answer may give a launch.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Launching {
+    Start,
+    TakeOver,
+}
+
+fn launching(method: &Method, rest: &str) -> Option<Launching> {
+    if method != Method::POST {
+        return None;
+    }
+    match rest.split('/').collect::<Vec<_>>().as_slice() {
+        ["sessions"] | ["sessions", _, "resume"] => Some(Launching::Start),
+        ["sessions", _, "take-over"] => Some(Launching::TakeOver),
+        _ => None,
+    }
 }
 
 /// Never passed on in either direction: they are about one connection, not the request.
@@ -127,9 +138,9 @@ fn without(headers: &HeaderMap, drop: &[HeaderName]) -> HeaderMap {
 
 /// The headers sent to the remote hub: the browser's (or CLI's) without this core's sign-in,
 /// `Origin`, `Referer`, the hop-by-hop ones and any `X-Alweice-Via` (only this core says a request
-/// is a browser's) and `X-Alweice-Launch` (only this core has launches), with the remote's `Host`
-/// and token. The body is sent whole, so its length is the client library's to set (an upload puts
-/// its own back, [`send_upload`]).
+/// is a browser's), `X-Alweice-Launch` and `X-Alweice-Services` (only this core has launches, and
+/// gives its sessions their tools), with the remote's `Host` and token. The body is sent whole, so its
+/// length is the client library's to set (an upload puts its own back, [`send_upload`]).
 pub(crate) fn request_headers(incoming: &HeaderMap, host: &str, token: &str) -> HeaderMap {
     let mut out = without(
         incoming,
@@ -142,6 +153,7 @@ pub(crate) fn request_headers(incoming: &HeaderMap, host: &str, token: &str) -> 
             header::CONTENT_LENGTH,
             HeaderName::from_static(VIA_HEADER),
             HeaderName::from_static(LAUNCH_HEADER),
+            HeaderName::from_static(SERVICES_HEADER),
         ],
     );
     if let Ok(host) = HeaderValue::from_str(host) {
@@ -259,12 +271,14 @@ async fn pass_on(state: &MachinesState, id: MachineId, rest: String, req: Reques
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
     let path = format!("/api/{raw}{query}");
-    let launches = is_launch(&parts.method, &rest);
-    let machines = state.machines.clone();
+    let launching = launching(&parts.method, &rest);
+    let (machines, services) = (state.machines.clone(), state.services.clone());
     let sending = async move {
         let session = session_of(&rest);
-        let turn = match session {
-            Some(session) if launches => Some(machines.launches().turn(&id, session).await),
+        let _turn = match session {
+            Some(session) if launching.is_some() => {
+                Some(machines.launches().turn(&id, session).await)
+            }
             _ => None,
         };
         // Read only now: the one before may have got another.
@@ -274,13 +288,19 @@ async fn pass_on(state: &MachinesState, id: MachineId, rest: String, req: Reques
         {
             extra.insert(LAUNCH_HEADER, launch);
         }
-        let first = match turn {
-            None => first,
-            // The machine may have connected again while this one waited.
-            Some(_) => match machines.route(&id) {
+        if launching == Some(Launching::Start)
+            && let Some(number) = services.send(&machines, &id).await
+        {
+            extra.insert(SERVICES_HEADER, number);
+        }
+        let first = if launching.is_some() {
+            // The machine may have connected again meanwhile.
+            match machines.route(&id) {
                 Route::Up { base, host, token } => Target { base, host, token },
                 gone => return NotSent::Gone(gone).into_response(),
-            },
+            }
+        } else {
+            first
         };
         let out = Outgoing {
             method: &parts.method,
@@ -293,7 +313,7 @@ async fn pass_on(state: &MachinesState, id: MachineId, rest: String, req: Reques
             .await
             .unwrap_or_else(NotSent::into_response)
     };
-    if !launches {
+    if launching.is_none() {
         return sending.await;
     }
     // In its own task: a browser that goes away meanwhile (a phone switching apps) must not lose
@@ -338,6 +358,37 @@ pub async fn forward_get(
     send_to(machines, id, first, None, &out)
         .await
         .unwrap_or_else(NotSent::into_response)
+}
+
+/// Sends a request of this core's own to machine `id`, with `body` as JSON; the answer, read whole.
+pub(crate) async fn ask_machine(
+    machines: &Machines,
+    id: &MachineId,
+    method: Method,
+    path: &str,
+    mut extra: HeaderMap,
+    body: Option<Bytes>,
+) -> Result<(StatusCode, Bytes), NotSent> {
+    if body.is_some() {
+        let json = HeaderValue::from_static("application/json");
+        extra.insert(header::CONTENT_TYPE, json);
+    }
+    let to = match machines.route(id) {
+        Route::Up { base, host, token } => Target { base, host, token },
+        gone => return Err(NotSent::Gone(gone)),
+    };
+    let out = Outgoing {
+        method: &method,
+        path,
+        headers: &HeaderMap::new(),
+        extra,
+        body: body.unwrap_or_default(),
+    };
+    let (parts, body) = send_to(machines, id, to, None, &out).await?.into_parts();
+    let body = axum::body::to_bytes(body, MESSAGE_BODY_LIMIT)
+        .await
+        .map_err(|e| NotSent::Unreachable(e.to_string()))?;
+    Ok((parts.status, body))
 }
 
 /// What became of a request that got no answer to give back (see [`send_to`]).

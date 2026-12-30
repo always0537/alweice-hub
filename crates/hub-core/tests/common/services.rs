@@ -1,16 +1,19 @@
 //! A core signed in to a fake outside service (PRD-72), and its agents using the service's tools.
 
+use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::path::PathBuf;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use hub_services::testing::{FakeService, tool};
 use serde_json::{Value, json};
 
-use super::TestCore;
-use super::live::{items, wait_until};
+use super::live::{add_agent, items, wait_until};
 use super::messages::{Hub, hub_with, id};
+use super::plugins::{Repo, repo_key};
+use super::{JSON, TestCore, sha256};
 
 pub const HUB_TOOLS: [&str; 3] = ["render_html", "list_sessions", "send_message"];
 
@@ -32,12 +35,55 @@ pub fn set(hub: &Hub, tool: &str, setting: &str) {
     assert_eq!(r.status, 200, "{}", r.body);
 }
 
+/// Changes where the service is on, as `PUT /api/services/jira/switches` takes it.
+pub fn switch(hub: &Hub, body: Value) {
+    let r = hub.page("PUT", "/api/services/jira/switches", &body.to_string());
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
+/// A signed-in Claude Code agent besides the one there is.
+pub fn other_claude(hub: &Hub) -> String {
+    let dir = hub.c.home().join(".claude-other");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join(".credentials.json"), "").unwrap();
+    add_agent(&hub.c, dir.to_str(), "Other")
+}
+
+/// A repo, and the key of its project.
+pub fn repo(hub: &Hub) -> (PathBuf, String) {
+    let dir = Repo::new(&hub.c, "one", &[("a.txt", "a")]).dir;
+    let key = repo_key(&dir);
+    (dir, key)
+}
+
 /// The tools of the services the session's agent has, after the Hub's own.
 pub fn service_tools(hub: &Hub, session: &Value) -> Vec<String> {
     let mut tools = hub.tools(session);
     let others = tools.split_off(HUB_TOOLS.len());
     assert_eq!(tools, HUB_TOOLS);
     others
+}
+
+/// A list with the tools `jira_read` and `jira_write`, which are on everywhere.
+pub fn tool_list() -> String {
+    let tool = |name: &str| {
+        json!({"service": "Jira", "name": name, "title": null, "description": "",
+            "inputSchema": {"type": "object"}, "annotations": null})
+    };
+    let tools = ["jira_read", "jira_write"].map(tool);
+    let switches = json!({"off": [], "projects": {}});
+    json!({"services": [{"tools": tools, "switches": switches}]}).to_string()
+}
+
+/// Gives `hub` the list with its token, as another Hub does; the number of the list.
+pub fn give(hub: &Hub, list: &str) -> String {
+    let number = sha256(list);
+    let bearer = hub.c.bearer();
+    let headers = [("Authorization", bearer.as_str()), JSON];
+    let path = format!("/api/service-tools/{number}");
+    let r = hub.c.req("PUT", &path, &headers, Some(list));
+    assert_eq!(r.status, 204, "{}", r.body);
+    number
 }
 
 /// A call an agent waits for.

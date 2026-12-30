@@ -10,7 +10,8 @@ use axum::response::{IntoResponse, Response};
 use hub_agent::quota::mask;
 use hub_agent::session::{self, PluginSwitches};
 use hub_base::log::Log;
-use hub_base::tool::{Approved, Asker, Called, Decision, Place, ToolDef, ToolOutcome, ToolSource};
+use hub_base::tool::{Approved, Asker, Called, Decision, GivenService, Place, ToolDef, ToolSource};
+use hub_machines::service_tools::{ServiceCalls, ServiceTools};
 use hub_services::Services;
 use hub_sessions::LaunchPlugins;
 use serde_json::Value;
@@ -23,7 +24,7 @@ use crate::files::RemoteFiles;
 use crate::files::view::PathStyle;
 use crate::machines::forward::forward_get;
 use crate::machines::{Machines, Route};
-use crate::messages::{Delivered, InboxError, Mail, MailFrom, Reachable, SessionInbox};
+use crate::messages::{Delivered, InboxError, Mail, MailFrom, Messages, Reachable, SessionInbox};
 use crate::plugins::projects::ProjectPlugins;
 use crate::plugins::{PlaceError, SessionPlaces};
 use crate::push::{self, SessionNotes};
@@ -151,21 +152,65 @@ impl LaunchPlugins for PluginsOfLaunch {
     }
 }
 
-/// The tools of the services for the sessions of this Hub's own. Those of another Hub's get none:
-/// its user decides about them, not this one's.
+/// The tools of the services for the sessions on this machine. Those of another Hub's have the ones
+/// it gave, and their calls go to it: its user decides about them, not this one's.
 pub(crate) struct ToolsOfServices {
     /// Weak: the sessions hold this.
     pub sessions: Weak<Sessions>,
     pub services: Services,
+    pub elsewhere: Arc<ServiceTools>,
+    pub messages: Arc<Messages>,
     pub log: Log,
+    /// Goes up with those of `services` and of `elsewhere` ([`changes_of_both`]).
+    pub changes: watch::Receiver<u64>,
+}
+
+/// A number that goes up when either of the two does.
+pub(crate) fn changes_of_both(
+    mut one: watch::Receiver<u64>,
+    mut other: watch::Receiver<u64>,
+) -> watch::Receiver<u64> {
+    let (sender, both) = watch::channel(0);
+    tokio::spawn(async move {
+        loop {
+            let changed = tokio::select! {
+                changed = one.changed() => changed,
+                changed = other.changed() => changed,
+            };
+            if changed.is_err() {
+                return;
+            }
+            sender.send_modify(|changes| *changes += 1);
+        }
+    });
+    both
 }
 
 /// What this machine is called where the services keep what the user allowed.
 const HERE: &str = "local";
 
-const OWNER_AWAY: &str = "The Hub that started this session is not connected.";
-
 impl ToolsOfServices {
+    /// The tools of the list `number` for `asker`, whose session another Hub starts.
+    async fn given(&self, asker: &Asker, number: &str) -> Vec<ToolDef> {
+        let Some(services) = self.elsewhere.list(number) else {
+            self.log.error(&format!(
+                "Session {} starts without the tools of the services: the list {number} the Hub \
+                 that starts it gave is not known",
+                asker.session
+            ));
+            return Vec::new();
+        };
+        // By the list, not by what this Hub has set: the switches are the owner's.
+        let by_project = services.iter().any(|s| !s.switches.projects.is_empty());
+        let place = if by_project {
+            self.place(asker).await
+        } else {
+            without_project(asker)
+        };
+        let on = services.iter().filter(|s| s.switches.is_on(&place));
+        on.flat_map(|service| service.tools.clone()).collect()
+    }
+
     fn is_own(&self, session: &str) -> bool {
         let sessions = self.sessions.upgrade();
         sessions.is_some_and(|sessions| sessions.is_owner(session, &Caller::Here))
@@ -205,9 +250,12 @@ fn without_project(asker: &Asker) -> Place {
 
 #[async_trait]
 impl ToolSource for ToolsOfServices {
-    async fn tools(&self, asker: &Asker, _from: Option<&str>) -> Vec<ToolDef> {
+    async fn tools(&self, asker: &Asker, from: Option<&str>) -> Vec<ToolDef> {
         if !self.is_own(&asker.session) {
-            return Vec::new();
+            return match from {
+                Some(number) => self.given(asker, number).await,
+                None => Vec::new(),
+            };
         }
         // Git is asked about a folder that is not followed yet: starting takes no longer for it when
         // no project has anything set.
@@ -231,7 +279,10 @@ impl ToolSource for ToolsOfServices {
         // Before looking at whose session it is, as that may change while git is asked.
         let place = self.place(asker).await;
         if !self.is_own(session) {
-            return Called::Done(ToolOutcome::Err(OWNER_AWAY.to_string()));
+            let owner = &self.messages;
+            return owner
+                .call_service(session, &place, tool, args, approved)
+                .await;
         }
         let services = &self.services;
         services
@@ -245,12 +296,46 @@ impl ToolSource for ToolsOfServices {
         if self.is_own(session) {
             self.services.decide(HERE, session, &place, tool)
         } else {
-            Decision::Unreachable
+            self.messages.decide_service(session, &place, tool).await
         }
     }
 
     fn changed(&self) -> watch::Receiver<u64> {
-        self.services.changed()
+        let mut changes = self.changes.clone();
+        changes.mark_unchanged();
+        changes
+    }
+}
+
+/// The services as this Hub's sessions on other machines use them.
+pub(crate) struct ServicesForMachines(pub Services);
+
+#[async_trait]
+impl ServiceCalls for ServicesForMachines {
+    fn tools(&self, machine: &str) -> Vec<GivenService> {
+        self.0.given(machine)
+    }
+
+    async fn call(
+        &self,
+        machine: &str,
+        session: &str,
+        from: &Place,
+        tool: &str,
+        args: Value,
+        approved: Option<Approved>,
+    ) -> Called {
+        self.0
+            .call_as(machine, session, from, tool, args, approved)
+            .await
+    }
+
+    async fn decide(&self, machine: &str, session: &str, from: &Place, tool: &str) -> Decision {
+        self.0.decide(machine, session, from, tool)
+    }
+
+    fn changed(&self) -> watch::Receiver<u64> {
+        self.0.changed()
     }
 }
 

@@ -679,7 +679,10 @@ async fn taken_over_meanwhile() {
     let mut rig = Rig::new().await;
     let call = rig.call(json!({}));
     let request = rig.asked().await;
-    let elsewhere = || Caller::Elsewhere(None);
+    let elsewhere = || Caller::Elsewhere {
+        launch: None,
+        tools: None,
+    };
     let taken = rig.sessions.take_over(&rig.id, elsewhere());
     taken.await.unwrap();
     eventually("a decision", || rig.source.decides() == 1).await;

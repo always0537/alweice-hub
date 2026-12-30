@@ -36,7 +36,7 @@ const machine = (id: string, over: Partial<MachineView> = {}): MachineView => ({
   compatible: true,
   remoteVersion: '0.14.0',
   remoteApi: 1,
-  features: ['files', 'plugins', 'plugin-settings'],
+  features: ['files', 'plugins', 'plugin-settings', 'service-tools'],
   ...over,
 })
 const offline = (id: string, over: Partial<MachineView> = {}) =>
@@ -163,6 +163,7 @@ describe('the parts', () => {
       'Agents',
       'System prompt',
       'Plugins',
+      'Services',
       'Variables',
       'Machines',
       'Devices',
@@ -173,6 +174,7 @@ describe('the parts', () => {
       agents: ['Agents', 'add-form'],
       systemPrompt: ['System prompt', 'system-prompt'],
       plugins: ['Plugins', 'plugin-manager'],
+      services: ['Services', 'services'],
       variables: ['Variables', 'variable-manager'],
       machines: ['Machines', 'machine-local-row'],
       devices: ['Devices', 'device'],

@@ -3107,6 +3107,24 @@ async fn mount_params(init: &Value, agent_mcp: Option<AgentMcpSpec>, resume: boo
     wait_sent(&cli, |l| l["method"] == method).await["params"].clone()
 }
 
+/// What the agent gets of the Hub's MCP server is not for its environment, which every program it
+/// runs can read.
+#[tokio::test]
+async fn live_start_env_has_no_agent_mcp() {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![init_rule(&capable_init(&fake).to_string())]);
+    let live = fake.start(None).await.unwrap();
+    let without = read_recording(&cli).unwrap().env;
+    drop(live);
+    let mcp = agent_mcp(&fake.work.join("hub data"));
+    let live = fake.start_with(None, Some(mcp.clone())).await.unwrap();
+    let with = read_recording(&cli).unwrap().env;
+    drop(live);
+    assert_eq!(with, without);
+    let of_mcp = |value: &&String| value.contains(&mcp.key) || value.contains(&mcp.mcp_url);
+    assert_eq!(with.values().find(of_mcp), None);
+}
+
 #[tokio::test]
 async fn live_new_session_mounts_the_agent_mcp() {
     let fake = Fake::new();

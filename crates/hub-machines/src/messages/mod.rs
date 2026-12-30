@@ -4,13 +4,14 @@
 //! [`Messages`] acts for a session as the Hub that owns it, whoever passed the call on: an agent of
 //! this machine ([`tool`]), or the Hub of another machine whose session is this Hub's
 //! ([`remote`]). What an agent here calls for another Hub's session goes to that Hub
-//! ([`requests`]).
+//! ([`requests`]); so does a call of a service's tool ([`services`]).
 
 mod inbox;
 pub(crate) mod mail;
 mod once;
 mod remote;
 pub(crate) mod requests;
+mod services;
 mod tool;
 
 use std::collections::HashMap;
@@ -27,12 +28,13 @@ use hub_base::error::ApiError;
 use hub_base::log::Log;
 pub use inbox::{Delivered, InboxError, Mail, MailFrom, Reachable, SessionInbox};
 use once::Once;
-use requests::{Requests, Unanswered};
+use requests::{Answer, Requests, Unanswered};
 pub use tool::{ListSessions, SendMessage};
 
 use crate::machines::cache::KnownSession;
 use crate::machines::{MachineId, MachineView, Machines, Route};
 use crate::relays::Relays;
+use crate::service_tools::ServiceTools;
 
 /// The mails another Hub handed in lately (PRD-57 I5).
 pub(crate) type Received = Once<Ulid, Delivered>;
@@ -63,7 +65,8 @@ pub struct Messages {
     mail_wait: Duration,
     requests: Requests,
     /// What was done for the `hub.request`s of the machines.
-    handled: Once<(MachineId, Ulid), ToolOutcome>,
+    handled: Once<(MachineId, Ulid), Option<Answer>>,
+    services: Arc<ServiceTools>,
     /// Set once, after the tools were made: the sessions hold the endpoint that holds the tools,
     /// so what is set must not keep them alive.
     inbox: OnceLock<Arc<dyn SessionInbox>>,
@@ -139,6 +142,7 @@ impl Messages {
         machine: String,
         log: Log,
         relays: Relays,
+        services: Arc<ServiceTools>,
         mail_wait: Duration,
         request_wait: Duration,
     ) -> Messages {
@@ -148,6 +152,7 @@ impl Messages {
             mail_wait,
             requests: Requests::new(relays, request_wait),
             handled: Once::default(),
+            services,
             inbox: OnceLock::new(),
             machines: OnceLock::new(),
         }
@@ -172,16 +177,13 @@ impl Messages {
     /// `tool` called with `args` by the agent of session `by`, which runs here: done here when the
     /// session is this Hub's own, and by the Hub that owns it otherwise.
     async fn call(&self, by: &str, tool: &'static str, args: Value) -> ToolOutcome {
-        let owner = match self.inbox() {
-            Ok(inbox) => inbox.owner_elsewhere(by).await,
-            // It says so itself.
-            Err(_) => None,
-        };
-        let Some(owner) = owner else {
+        let Some(asked) = self.ask_owner(by, tool, args.clone()).await else {
             return self.handle(by, tool, &args).await;
         };
-        let why = match self.requests.ask(owner, by, tool, args).await {
-            Ok(outcome) => return outcome,
+        let why = match asked {
+            Ok(Answer::Done(outcome)) => return outcome,
+            // Only for a call of a service's tool.
+            Ok(Answer::Ask | Answer::Go) => Unanswered::Taken,
             Err(why) => why,
         };
         let text = match (tool, why) {
@@ -191,6 +193,18 @@ impl Messages {
             _ => NO_ANSWER,
         };
         ToolOutcome::Err(text.to_string())
+    }
+
+    /// Has the Hub that owns session `by`, which runs here, do `tool`; `None` when no other Hub does.
+    async fn ask_owner(
+        &self,
+        by: &str,
+        tool: &'static str,
+        args: Value,
+    ) -> Option<Result<Answer, Unanswered>> {
+        // Without an inbox the core is stopping, which whoever does the tool here says itself.
+        let owner = self.inbox().ok()?.owner_elsewhere(by).await?;
+        Some(self.requests.ask(owner, by, tool, args).await)
     }
 
     /// Does `tool` for session `by`, which is this Hub's own, here or on a machine.
@@ -292,7 +306,9 @@ impl Messages {
             text: text.to_string(),
         };
         if let (Some(machine), Some(machines)) = (on, self.machines.get()) {
-            return remote::hand_over(machines.clone(), machine, to, mail, self.mail_wait).await;
+            let (machines, services) = (machines.clone(), self.services.clone());
+            let wait = self.mail_wait;
+            return remote::hand_over(machines, services, machine, to, mail, wait).await;
         }
         self.inbox()?.deliver(to, mail).await?;
         Ok(ToolOutcome::Ok(DELIVERED.to_string()))

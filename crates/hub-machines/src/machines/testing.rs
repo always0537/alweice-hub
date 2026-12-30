@@ -109,6 +109,13 @@ impl Machines {
             .insert(id.clone(), token.to_string());
     }
 
+    /// What the core of a machine of `connect_for_test` can do, as if it were an older one.
+    pub fn set_features_for_test(&self, id: &MachineId, features: &[&str]) {
+        if let Some(entry) = self.inner.table().entries.get_mut(id) {
+            entry.features = features.iter().map(|f| f.to_string()).collect();
+        }
+    }
+
     /// The steps through the forward again (after an update or a restart), for a machine of
     /// `connect_for_test`: it has no SSH, so only `GET /api/hub` is read again; the token,
     /// warnings and hub id stay.

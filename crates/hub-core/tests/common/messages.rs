@@ -110,8 +110,14 @@ impl Hub {
 
     /// Starts a session with the token; it and its launch.
     pub fn start_launched(&self) -> (Value, String) {
+        self.start_given(None)
+    }
+
+    /// The same, naming the list of the services' tools it gets.
+    pub fn start_given(&self, list: Option<&str>) -> (Value, String) {
         let bearer = self.c.bearer();
-        let headers = [("Authorization", bearer.as_str()), JSON];
+        let mut headers = vec![("Authorization", bearer.as_str()), JSON];
+        headers.extend(list.map(|list| ("X-Alweice-Services", list)));
         let body = create_body(&self.agent, &work_text(&self.c), "");
         let r = self.c.req("POST", "/api/sessions", &headers, Some(&body));
         assert_eq!(r.status, 201, "{}", r.body);
@@ -140,7 +146,7 @@ impl Hub {
             .collect()
     }
 
-    fn mcp(&self, session: &Value, method: &str, params: Value) -> Value {
+    pub fn mcp(&self, session: &Value, method: &str, params: Value) -> Value {
         let auth = format!("Bearer {}", self.key(session));
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
         let headers = [("Authorization", auth.as_str()), JSON];

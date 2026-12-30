@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use hub_base::tool::{Approved, Called, Decision, Place, ServiceSwitches, ToolDef, ToolOutcome};
+use hub_base::tool::{
+    Approved, Called, Decision, GivenService, Place, ServiceSwitches, ToolDef, ToolOutcome,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -117,6 +119,16 @@ pub enum NotSet {
     Database(String),
 }
 
+/// The tools of the service of `slot` that are not turned off, wherever the agent is.
+fn usable(slot: &Slot, known: &Known) -> Vec<ToolDef> {
+    named(&slot.service.id, known.list())
+        .into_iter()
+        .filter(|tool| tool.unusable.is_none())
+        .filter(|tool| known.setting(tool.own_name) != Setting::Off)
+        .map(|tool| tool.def(&slot.service))
+        .collect()
+}
+
 /// What comes of a call as things are now.
 enum Verdict {
     Go {
@@ -139,17 +151,29 @@ impl Services {
         self.refresh();
         let tools = |slot: &Arc<Slot>| {
             let known = lock(&slot.known);
-            if !known.is_on(machine, place) {
-                return Vec::new();
+            if known.is_on(machine, place) {
+                usable(slot, &known)
+            } else {
+                Vec::new()
             }
-            let tools = named(&slot.service.id, known.list()).into_iter();
-            tools
-                .filter(|tool| tool.unusable.is_none())
-                .filter(|tool| known.setting(tool.own_name) != Setting::Off)
-                .map(|tool| tool.def(&slot.service))
-                .collect::<Vec<_>>()
         };
         self.0.slots.iter().flat_map(tools).collect()
+    }
+
+    /// The tools for a session that starts on `machine`, another one than this: that machine knows
+    /// where the agent is, so it gets the switches along with them. One entry for each service
+    /// somebody signed in to. Has the lists read again as [`Services::tools`] does.
+    pub fn given(&self, machine: &str) -> Vec<GivenService> {
+        self.refresh();
+        let given = |slot: &Arc<Slot>| {
+            let known = lock(&slot.known);
+            known.sign_in.as_ref()?;
+            Some(GivenService {
+                tools: usable(slot, &known),
+                switches: known.switches.get(machine).cloned().unwrap_or_default(),
+            })
+        };
+        self.0.slots.iter().filter_map(given).collect()
     }
 
     /// Whether any service is on or off for a project on `machine`: without one, the project of an

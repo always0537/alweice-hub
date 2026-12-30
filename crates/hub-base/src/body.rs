@@ -13,16 +13,20 @@ use serde_json::{Map, Value};
 
 use crate::error::ApiError;
 
-/// The body as a JSON object, or the 4xx to send.
-pub fn object(body: Result<Bytes, BytesRejection>) -> Result<Map<String, Value>, ApiError> {
-    let body = body.map_err(|e| {
+/// The whole body, or the 4xx to send.
+pub fn whole(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiError> {
+    body.map_err(|e| {
         if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
             ApiError::payload_too_large()
         } else {
             ApiError::bad_request("Could not read the request body.")
         }
-    })?;
-    match serde_json::from_slice(&body) {
+    })
+}
+
+/// The body as a JSON object, or the 4xx to send.
+pub fn object(body: Result<Bytes, BytesRejection>) -> Result<Map<String, Value>, ApiError> {
+    match serde_json::from_slice(&whole(body)?) {
         Ok(Value::Object(map)) => Ok(map),
         _ => Err(ApiError::bad_request("The body must be a JSON object.")),
     }

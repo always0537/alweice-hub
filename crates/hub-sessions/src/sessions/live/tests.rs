@@ -2888,6 +2888,11 @@ async fn commands_count_as_sent() {
         e["data"]["queueId"] == "p3"
     })
     .await;
+    // The time is kept after the message is shown.
+    until(&mut sub, "session.patch", |e| {
+        e["data"]["lastSentAt"] == START + 180
+    })
+    .await;
     assert_eq!(
         last_sent(sessions.list().await.unwrap().0),
         Some(START + 180)
