@@ -411,6 +411,7 @@ impl Actor {
             }
         }
         loop {
+            self.show_work();
             let send_now_due = self.send_now_due();
             tokio::select! {
                 event = self.live.next_event() => match event {
@@ -488,6 +489,14 @@ impl Actor {
             handle.background = self.background.clone();
         }
         self.publish_state();
+    }
+
+    fn show_work(&self) {
+        if let Some(Entry::Running(handle)) = self.sessions.live().entries.get_mut(&self.id) {
+            handle.compacting = self.compacting;
+            handle.has_unread =
+                !self.unread.is_empty() || self.held.is_some() || !self.queue.is_empty();
+        }
     }
 
     /// Sets running or waiting from the open requests; sends `session.state` when it changed.
@@ -825,16 +834,21 @@ impl Actor {
                 prompt,
                 reply,
             } => {
-                let _ = reply.send(
-                    self.prompt(text, pictures, mail.map(|mail| *mail), prompt)
-                        .await,
-                );
+                let sent = self
+                    .prompt(text, pictures, mail.map(|mail| *mail), prompt)
+                    .await;
+                self.show_work();
+                let _ = reply.send(sent);
             }
             Command::Run { cmd, reply } => {
-                let _ = reply.send(self.run_command(cmd).await);
+                let queued = self.run_command(cmd).await;
+                self.show_work();
+                let _ = reply.send(queued);
             }
             Command::Cancel { queue_id, reply } => {
-                let _ = reply.send(self.cancel_queued(&queue_id));
+                let cancelled = self.cancel_queued(&queue_id);
+                self.show_work();
+                let _ = reply.send(cancelled);
             }
             Command::Interrupt { reply } => self.interrupt(reply).await,
             Command::SendNow { reply } => self.send_now(reply).await,
@@ -851,7 +865,9 @@ impl Actor {
                 text,
                 reply,
             } => {
-                let _ = reply.send(self.reply(&request_id, text).await);
+                let sent = self.reply(&request_id, text).await;
+                self.show_work();
+                let _ = reply.send(sent);
             }
             Command::SetModel { model, reply } => self.set_model(model, reply).await,
             Command::PickModel { id_or_name, reply } => self.pick_model(&id_or_name, reply).await,

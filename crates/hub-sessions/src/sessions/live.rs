@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::actor::{self, Command, Snapshot};
+use super::stopping::Names;
 use super::teams::TeamMember;
 use super::{
     Caller, DRIVER_TIMEOUT, Launch, SessionError, SessionState, SessionView, Sessions,
@@ -88,6 +89,9 @@ pub(super) struct Handle {
     pub turn_running: bool,
     /// The work running in the background; set by the actor.
     pub background: Vec<BackgroundItem>,
+    pub compacting: bool,
+    pub has_unread: bool,
+    pub names: Names,
     /// Asked to end: set by `begin_end` (End, delete, removing its agent, shutdown), and by the
     /// actor when it ends an empty session (`EndIfEmpty`).
     pub ending: bool,
@@ -443,6 +447,12 @@ impl Sessions {
                     state: SessionState::Running,
                     turn_running: false,
                     background: Vec::new(),
+                    compacting: false,
+                    has_unread: false,
+                    names: Names {
+                        title: view.title.clone(),
+                        agent: view.agent_name.clone(),
+                    },
                     ending: false,
                     switches: started.switches,
                     ended: ended_rx,

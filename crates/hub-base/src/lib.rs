@@ -18,6 +18,7 @@ pub mod once;
 mod part;
 pub mod paths;
 pub mod sign_in_watch;
+pub mod still_working;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;

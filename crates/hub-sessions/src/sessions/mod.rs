@@ -40,6 +40,7 @@ mod notices;
 mod owner;
 mod recent;
 mod rename;
+mod stopping;
 mod teams;
 mod view;
 
