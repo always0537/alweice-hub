@@ -21,6 +21,7 @@ const PARTS: &[(&str, &str)] = &[
     ("sessions", "/api/sessions"),
     ("machines", "/api/machines"),
     ("transfers", "/api/transfers"),
+    ("terminals", "/api/terminals"),
 ];
 
 /// The body limit registered for every path in `registered_limits_answer_413`.
@@ -266,6 +267,21 @@ fn the_transfers_part_starts_its_work() {
         assert!(Instant::now() < deadline, "not taken over: {list}");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[test]
+fn the_terminals_part_starts_its_work() {
+    let (mut c, _) = core();
+    let add = "INSERT INTO terminals (id, name, shell, cwd, created_at)
+               VALUES ('t1', 'dev', 'cmd', ?1, 1)";
+    c.db().execute(add, [c.home().to_string_lossy()]).unwrap();
+    c.restart();
+    let cookie = sign_in(&c);
+    let r = browser(&c, &cookie, "GET", "/api/terminals", None);
+    let list = r.json();
+    let terminal = &list["terminals"][0];
+    assert_eq!(terminal["name"], "dev", "{list}");
+    assert_eq!(terminal["endReason"], "hub-stopped", "{list}");
 }
 
 /// The answer is that of the sessions, which take the agent off the list.

@@ -52,6 +52,7 @@ hub-plugins = { path = "crates/hub-plugins" }
 hub-services = { path = "crates/hub-services" }
 hub-sessions = { path = "crates/hub-sessions" }
 hub-ssh = { path = "crates/hub-ssh" }
+hub-terminals = { path = "crates/hub-terminals" }
 hub-transfers = { path = "crates/hub-transfers" }
 workspace-hack = { path = "crates/workspace-hack" }
 clap = { version = "4.6.10", features = ["derive", "env"] }

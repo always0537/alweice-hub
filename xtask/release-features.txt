@@ -1,6 +1,8 @@
 # The third-party features of the release build of alweice-hub: `<package> <feature>`, sorted.
 # `cargo xtask check-release-features` compares it with the build. A feature that only
 # crates/workspace-hack turns on needs a reason why it does not change what alweice-hub does.
+aho-corasick perf-literal  # alacritty_terminal, which keeps the terminals' screens, needs it
+aho-corasick std  # alacritty_terminal, which keeps the terminals' screens, needs it
 allocator-api2 alloc
 anstream auto
 anstream default
@@ -48,6 +50,8 @@ clap_builder std
 clap_builder suggestions
 clap_builder usage
 clap_derive default
+concurrent-queue default  # alacritty_terminal, which keeps the terminals' screens, needs it
+concurrent-queue std  # alacritty_terminal, which keeps the terminals' screens, needs it
 constant_time_eq default
 constant_time_eq std
 core_detect default
@@ -117,6 +121,8 @@ futures-channel std
 futures-core alloc
 futures-core default
 futures-core std
+futures-io default  # alacritty_terminal, which keeps the terminals' screens, needs it
+futures-io std  # alacritty_terminal, which keeps the terminals' screens, needs it
 futures-sink alloc
 futures-sink default
 futures-sink std
@@ -137,6 +143,7 @@ hashbrown default-hasher
 hashbrown equivalent
 hashbrown inline-more
 hashbrown raw-entry
+hermit-abi default  # alacritty_terminal, which keeps the terminals' screens, needs it
 http default
 http std
 http-body-util default
@@ -171,13 +178,15 @@ libsqlite3-sys default
 libsqlite3-sys min_sqlite_version_3_45_3
 libsqlite3-sys pkg-config
 libsqlite3-sys vcpkg
-linux-raw-sys auxvec  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
-linux-raw-sys elf  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
-linux-raw-sys errno  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
-linux-raw-sys general  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
-linux-raw-sys ioctl  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
-linux-raw-sys no_std  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
-linux-raw-sys prctl  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
+linux-raw-sys auxvec  # alacritty_terminal, which keeps the terminals' screens, needs it
+linux-raw-sys elf  # alacritty_terminal, which keeps the terminals' screens, needs it
+linux-raw-sys errno  # alacritty_terminal, which keeps the terminals' screens, needs it
+linux-raw-sys general  # alacritty_terminal, which keeps the terminals' screens, needs it
+linux-raw-sys ioctl  # alacritty_terminal, which keeps the terminals' screens, needs it
+linux-raw-sys no_std  # alacritty_terminal, which keeps the terminals' screens, needs it
+linux-raw-sys prctl  # alacritty_terminal, which keeps the terminals' screens, needs it
+lock_api atomic_usize  # alacritty_terminal, which keeps the terminals' screens, needs it
+lock_api default  # alacritty_terminal, which keeps the terminals' screens, needs it
 matchit default
 memchr alloc
 memchr default
@@ -216,6 +225,7 @@ once_cell alloc
 once_cell race
 once_cell std
 once_cell_polyfill default
+parking_lot default  # alacritty_terminal, which keeps the terminals' screens, needs it
 password-hash alloc
 password-hash getrandom
 password-hash phc
@@ -231,6 +241,9 @@ phf phf_macros
 phf std
 phf_shared default
 phf_shared std
+piper default  # alacritty_terminal, which keeps the terminals' screens, needs it
+piper futures-io  # alacritty_terminal, which keeps the terminals' screens, needs it
+piper std  # alacritty_terminal, which keeps the terminals' screens, needs it
 pkcs8 alloc  # ed25519-dalek's pem uses it; nothing in alweice-hub calls it
 pkcs8 pem  # ed25519-dalek's pem uses it; nothing in alweice-hub calls it
 ppv-lite86 simd
@@ -250,6 +263,45 @@ rand thread_rng
 rand_chacha std
 rand_core os_rng
 rand_core std
+redox_syscall default  # alacritty_terminal, which keeps the terminals' screens, needs it
+redox_syscall userspace  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata alloc  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata default  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata dfa  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata dfa-build  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata dfa-onepass  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata dfa-search  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata hybrid  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata meta  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata nfa  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata nfa-backtrack  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata nfa-pikevm  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata nfa-thompson  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata perf  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata perf-inline  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata perf-literal  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata perf-literal-multisubstring  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata perf-literal-substring  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata std  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata syntax  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata unicode  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata unicode-age  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata unicode-bool  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata unicode-case  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata unicode-gencat  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata unicode-perl  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata unicode-script  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata unicode-segment  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-automata unicode-word-boundary  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-syntax std  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-syntax unicode  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-syntax unicode-age  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-syntax unicode-bool  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-syntax unicode-case  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-syntax unicode-gencat  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-syntax unicode-perl  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-syntax unicode-script  # alacritty_terminal, which keeps the terminals' screens, needs it
+regex-syntax unicode-segment  # alacritty_terminal, which keeps the terminals' screens, needs it
 ring alloc
 ring default
 ring dev_urandom_fallback
@@ -261,17 +313,17 @@ rusqlite hashlink
 rusqlite modern_sqlite
 rustc-hash default
 rustc-hash std
-rustix alloc  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
-rustix default  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
-rustix event  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
-rustix fs  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
-rustix pipe  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
-rustix process  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
-rustix pty  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
-rustix std  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
-rustix stdio  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
-rustix termios  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
-rustix time  # hub-terminals brings it for Linux; nothing in alweice-hub uses it yet
+rustix alloc  # alacritty_terminal, which keeps the terminals' screens, needs it
+rustix default  # alacritty_terminal, which keeps the terminals' screens, needs it
+rustix event  # alacritty_terminal, which keeps the terminals' screens, needs it
+rustix fs  # alacritty_terminal, which keeps the terminals' screens, needs it
+rustix pipe  # alacritty_terminal, which keeps the terminals' screens, needs it
+rustix process  # alacritty_terminal, which keeps the terminals' screens, needs it
+rustix pty  # alacritty_terminal, which keeps the terminals' screens, needs it
+rustix std  # alacritty_terminal, which keeps the terminals' screens, needs it
+rustix stdio  # alacritty_terminal, which keeps the terminals' screens, needs it
+rustix termios  # alacritty_terminal, which keeps the terminals' screens, needs it
+rustix time  # alacritty_terminal, which keeps the terminals' screens, needs it
 rustls log
 rustls logging
 rustls ring
@@ -310,6 +362,9 @@ sha2 default
 sha2 oid
 shlex default
 shlex std
+signal-hook channel  # alacritty_terminal, which keeps the terminals' screens, needs it
+signal-hook default  # alacritty_terminal, which keeps the terminals' screens, needs it
+signal-hook iterator  # alacritty_terminal, which keeps the terminals' screens, needs it
 signature alloc  # the error also carries its cause; hub-client replaces it with its own error
 signature digest  # adds traits and functions, called by nothing in alweice-hub
 signature rand_core  # adds traits and functions, called by nothing in alweice-hub
@@ -421,6 +476,11 @@ uuid default
 uuid rng
 uuid std
 uuid v4
+vte ansi  # alacritty_terminal, which keeps the terminals' screens, needs it
+vte bitflags  # alacritty_terminal, which keeps the terminals' screens, needs it
+vte cursor-icon  # alacritty_terminal, which keeps the terminals' screens, needs it
+vte log  # alacritty_terminal, which keeps the terminals' screens, needs it
+vte std  # alacritty_terminal, which keeps the terminals' screens, needs it
 wasi default
 wasi std
 wasm-bindgen std
@@ -466,7 +526,7 @@ windows-sys Win32_Security_Authorization
 windows-sys Win32_Storage
 windows-sys Win32_Storage_FileSystem
 windows-sys Win32_System
-windows-sys Win32_System_Com  # adds declarations for hub-terminals, which nothing in alweice-hub uses yet
+windows-sys Win32_System_Com  # alacritty_terminal, which keeps the terminals' screens, needs it
 windows-sys Win32_System_Console
 windows-sys Win32_System_Diagnostics
 windows-sys Win32_System_Diagnostics_Debug
@@ -477,8 +537,8 @@ windows-sys Win32_System_SystemInformation
 windows-sys Win32_System_SystemServices
 windows-sys Win32_System_Threading
 windows-sys Win32_System_WindowsProgramming
-windows-sys Win32_UI  # adds declarations for hub-terminals, which nothing in alweice-hub uses yet
-windows-sys Win32_UI_Shell  # adds declarations for hub-terminals, which nothing in alweice-hub uses yet
+windows-sys Win32_UI  # alacritty_terminal, which keeps the terminals' screens, needs it
+windows-sys Win32_UI_Shell  # alacritty_terminal, which keeps the terminals' screens, needs it
 windows-sys default
 windows-time std
 winnow alloc

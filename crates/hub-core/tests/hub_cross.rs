@@ -10,6 +10,7 @@ use common::{JSON, TestCore, req};
 use hub_core::clock::SystemClock;
 use hub_core::server::TestHooks;
 use hub_core::startup::{self, CORE_FILE, ServeOptions};
+use hub_platform::pty::FakePtyHost;
 use hub_platform::{FakePlatform, Platform};
 
 const NOT_INSTALLED: &str = "Web app is not installed. Run alweice-hub web install.";
@@ -31,6 +32,7 @@ fn stop_with_the_token_ends_the_core_and_removes_core_json() {
                 search_path: None,
                 hooks: TestHooks::default(),
                 updater: Arc::new(common::updater::FakeUpdater::default()),
+                pty: Arc::new(FakePtyHost::default()),
             },
             &platform,
             Arc::new(SystemClock),

@@ -255,6 +255,7 @@ pub fn run(port: Option<u16>, web_dir: Option<PathBuf>, data_dir: Option<PathBuf
                 data_dir: data_dir.clone(),
                 asking: Mutex::default(),
             }),
+            pty: Arc::new(hub_platform::pty::Os),
         };
         let shutdown = platform.wait_for_shutdown();
         let running = match startup::start(opts, &*platform, Arc::new(SystemClock)).await {

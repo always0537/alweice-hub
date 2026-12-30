@@ -30,6 +30,8 @@ pub use hub_base::web::CSP;
 use hub_base::web::layers;
 use hub_base::{BaseHooks, PartEnv};
 use hub_machines::MachinesState;
+use hub_platform::pty::PtyHost;
+use hub_terminals::Terminals;
 use rusqlite::Connection;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
@@ -93,6 +95,7 @@ pub struct ServerConfig {
     pub askpass_exe: PathBuf,
     /// How the core updates its own install; the executable hands it in.
     pub updater: Arc<dyn Updater>,
+    pub pty: Arc<dyn PtyHost>,
     /// What this computer is called to an agent on another one.
     pub computer_name: String,
 }
@@ -135,6 +138,7 @@ pub struct TestHooks {
     pub services: hub_services::Hooks,
     pub sessions: hub_sessions::Hooks,
     pub machines: hub_machines::Hooks,
+    pub terminals: hub_terminals::Hooks,
     pub transfers: hub_transfers::Hooks,
 }
 
@@ -213,18 +217,20 @@ pub struct RunningServer {
     #[cfg(feature = "test-hooks")]
     files: FilesState,
     sessions: Arc<Sessions>,
+    terminals: Arc<Terminals>,
     agent_mcp: Arc<AgentMcp>,
     machines: MachinesState,
     /// The state, for the tests of the transfer engine.
     #[cfg(feature = "test-hooks")]
     transfers: Weak<crate::transfers::TransfersInner>,
-    /// `Part::stop` of the transfers, of the machines, of the sessions, of the plugins and of the
-    /// services; the mutex only makes each `Sync`, as the tests share the server.
+    /// `Part::stop` of the transfers, of the machines, of the sessions, of the plugins, of the
+    /// services and of the terminals; the mutex only makes each `Sync`, as the tests share the server.
     stop_transfers: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_machines: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_sessions: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_plugins: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_services: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
+    stop_terminals: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     task: JoinHandle<io::Result<()>>,
 }
 
@@ -250,6 +256,10 @@ impl RunningServer {
     /// The sessions the routes use, so they can be ended together with the server (K24).
     pub fn sessions(&self) -> Arc<Sessions> {
         self.sessions.clone()
+    }
+
+    pub fn terminals(&self) -> Arc<Terminals> {
+        self.terminals.clone()
     }
 
     /// The agents' MCP endpoint, so tests can get a key for it.
@@ -363,7 +373,8 @@ impl RunningServer {
 
     /// Stops accepting, closes the event sockets and the machines' forwards, ends the sign-ins and the
     /// job of the plugins, lets open requests finish and the sockets close (up to a few seconds)
-    /// and returns. The live sessions are not ended here: see [`Sessions::shutdown`].
+    /// and returns. The live sessions and the terminals are not ended here: see
+    /// [`Sessions::shutdown`] and [`Terminals::shutdown`].
     pub async fn stop(mut self) -> io::Result<()> {
         // First: an engine must write nothing once another core may run on the same data.
         let stop_transfers = self.stop_transfers.into_inner();
@@ -382,7 +393,9 @@ impl RunningServer {
         let stop_plugins = stop_plugins.unwrap_or_else(|p| p.into_inner());
         let stop_services = self.stop_services.into_inner();
         let stop_services = stop_services.unwrap_or_else(|p| p.into_inner());
-        let (served, (), (), (), ()) = tokio::join!(
+        let stop_terminals = self.stop_terminals.into_inner();
+        let stop_terminals = stop_terminals.unwrap_or_else(|p| p.into_inner());
+        let (served, (), (), (), (), ()) = tokio::join!(
             tokio::time::timeout(STOP_GRACE, &mut self.task),
             // The caller may drop the runtime next, which would cut an event socket off before
             // its close frame went out.
@@ -392,7 +405,8 @@ impl RunningServer {
             stop_sessions(),
             stop_plugins(),
             // A sign-in cut off while it is renewed would be lost.
-            stop_services()
+            stop_services(),
+            stop_terminals()
         );
         match served {
             Ok(Ok(result)) => result,
@@ -556,6 +570,16 @@ pub async fn serve(
     )
     .await
     .map_err(io::Error::other)?;
+    let terminals = hub_terminals::assemble(
+        &env,
+        hub_terminals::Deps {
+            pty: config.pty.clone(),
+            folders: sessions.folders().clone(),
+        },
+        config.hooks.terminals.clone(),
+    )
+    .await
+    .map_err(io::Error::other)?;
     let state = Arc::new(AppState {
         port: addr.port(),
         log,
@@ -583,6 +607,7 @@ pub async fn serve(
         .merge(sessions_part.router)
         .merge(plugins.router)
         .merge(services.router)
+        .merge(terminals.router)
         .merge(transfers_part.router);
     let app = router(state.clone(), parts);
     let (stop, stopped) = oneshot::channel::<()>();
@@ -607,6 +632,7 @@ pub async fn serve(
         #[cfg(feature = "test-hooks")]
         files: files.state,
         sessions,
+        terminals: terminals.state.terminals,
         agent_mcp: sessions_part.state.agent_mcp,
         machines: machines_part.state,
         #[cfg(feature = "test-hooks")]
@@ -616,6 +642,7 @@ pub async fn serve(
         stop_sessions: Mutex::new(sessions_part.stop),
         stop_plugins: Mutex::new(plugins.stop),
         stop_services: Mutex::new(services.stop),
+        stop_terminals: Mutex::new(terminals.stop),
         task,
     })
 }

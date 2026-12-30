@@ -1211,6 +1211,7 @@ dependencies = [
  "hub-plugins",
  "hub-services",
  "hub-sessions",
+ "hub-terminals",
  "hub-transfers",
  "rand 0.10.4",
  "ring",

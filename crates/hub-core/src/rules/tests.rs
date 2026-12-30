@@ -389,6 +389,21 @@ fn path_rules_match_the_rules_before_hub_base() {
             BrowserOnly,
             None,
         ),
+        (
+            "/api/terminals",
+            (K64, K64),
+            (false, false),
+            BrowserOnly,
+            None,
+        ),
+        (
+            "/api/terminals/t1/start",
+            (K64, K64),
+            (false, false),
+            BrowserOnly,
+            None,
+        ),
+        ("/api/terminalsx", (K64, K64), (false, false), Allowed, None),
         // Policies.
         (
             "/api/pictures/p1/view",

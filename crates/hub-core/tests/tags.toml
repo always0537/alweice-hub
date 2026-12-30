@@ -21,6 +21,7 @@ uses = [
     "hub-plugins",
     "hub-services",
     "hub-sessions",
+    "hub-terminals",
     "hub-transfers",
 ]
 
@@ -169,6 +170,9 @@ uses = ["hub-agents", "hub-machines", "hub-sessions"]
 
 [sign_in]
 uses = ["hub-agents", "hub-machines", "hub-sessions"]
+
+[terminals_cross]
+uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-terminals"]
 
 [transfers_api_cross]
 uses = ["hub-files", "hub-machines", "hub-transfers"]
